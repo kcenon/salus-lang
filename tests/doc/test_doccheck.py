@@ -1,6 +1,7 @@
 """문서 검사기의 공개 CLI를 통한 독립적인 인수 테스트이다."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 COMMAND = REPO / "tools/doccheck/check.py"
+TERMINOLOGY_COMMAND = REPO / "tools/doccheck/terminology.py"
 HEADER = ("| ID | 구분 | 주장 | 조건과 한계 | 검증 수단 | 시험할 수 있는 단계 | 상태(상한) | 선언 위치 |\n"
           "|---|---|---|---|---|---|---|---|\n")
 
@@ -236,6 +238,229 @@ class DocumentChecks(unittest.TestCase):
         for file, line, code in expectations:
             self.assertIn(f"expect-error: {code}", (REPO / file).read_text().splitlines()[line-1])
         self.assertTrue({"E_UNIT", "E_PHI", "E_SPACE", "E_PROFILE"}.issubset({e[2] for e in expectations}))
+        self.assertGreaterEqual(report["terminology"]["rules"], 30)
+        self.assertEqual(report["terminology"]["violations"], 0)
+
+
+def run_terminology(root, *args):
+    return subprocess.run(
+        [sys.executable, "-IB", str(TERMINOLOGY_COMMAND), "--root", str(root), "--json", *args],
+        cwd=root.parent,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+
+class KoreanTerminologyChecks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ("diagrams", "docs", "examples", "spec"):
+            (self.root / name).mkdir(parents=True)
+        self.put("spec/claims.md", HEADER + "| CL-01 | 보장 | 타입 규칙 | safe 코드 | 정적 검사 | P1a | 설계만 | README §1 |\n")
+        self.put("spec/diagnostics.md", "# 진단\n| ID | 의미 | 구현 범위 |\n|---|---|---|\n| @E_TYPE@ | 타입 | 시제품 |\n")
+        self.put("README.md", "# Design\n## 1. Rule\nRule [CL-01].\n")
+        self.put("docs/korean-terminology.ko.md", "# 한국어 용어집\n- `KT-01` lowering\n- `KT-34` 프로토타입\n")
+        self.glossary = {
+            "version": 1,
+            "guide_doc": "docs/korean-terminology.ko.md",
+            "scope": {
+                "include_markdown_suffix": ".ko.md",
+                "include_svg_dir": "diagrams",
+                "include_svg_suffix": ".ko.svg",
+                "skip_dirs": [".git", "build", "node_modules", ".salus-build"],
+                "exclude_files": ["docs/korean-terminology.ko.md", "docs/anomalies.ko.md"],
+                "exclude_prefixes": ["frozen/", "review/", "spec/", "tests/"],
+            },
+            "categories": {"compiler-ir": {"ko": "컴파일러", "en": "Compiler"}},
+            "terms": [
+                {
+                    "id": "KT-01",
+                    "category": "compiler-ir",
+                    "en": "Lowering",
+                    "preferred": "lowering / MIR lowering",
+                    "policy": "keep-english",
+                    "severity": "error",
+                    "avoid": ["MIR 하강"],
+                    "patterns": [r"(?:MIR|IR)\s*하강"],
+                    "note": "use lowering",
+                },
+                {
+                    "id": "KT-34",
+                    "category": "compiler-ir",
+                    "en": "Prototype",
+                    "preferred": "프로토타입",
+                    "policy": "contextual-korean",
+                    "severity": "advisory",
+                    "avoid": ["시제품"],
+                    "patterns": [r"시제품"],
+                    "note": "prefer 프로토타입",
+                },
+            ],
+        }
+        self.write_glossary(self.glossary)
+
+    def put(self, rel, data):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data.replace("@", chr(96)), encoding="utf-8")
+
+    def write_glossary(self, payload):
+        self.put("spec/korean-terminology.json", json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+    def test_detects_awkward_terms_in_ko_markdown_and_svg(self):
+        self.put("docs/sample.ko.md", "# 안내\n컴파일러가 MIR 하강을 수행합니다.\n")
+        self.put("diagrams/flow.ko.svg", '<svg><text x="10" y="20">MIR 하강 단계</text></svg>\n')
+
+        term_res = run_terminology(self.root)
+        self.assertEqual(term_res.returncode, 1, term_res.stdout + term_res.stderr)
+        term_data = json.loads(term_res.stdout)
+        self.assertEqual(term_data["terminology"]["violations"], 2)
+        self.assertEqual(
+            {(e["path"], e["line"], e["rule"]) for e in term_data["errors"]},
+            {("docs/sample.ko.md", 2, "KT-01"), ("diagrams/flow.ko.svg", 1, "KT-01")},
+        )
+
+        check_res = check(self.root)
+        self.assertEqual(check_res.returncode, 1, check_res.stdout + check_res.stderr)
+        check_data = json.loads(check_res.stdout)
+        codes = {e["code"] for e in check_data["errors"]}
+        self.assertIn("awkward-terminology", codes)
+
+    def test_ignores_code_blocks_inline_code_link_targets_comments_and_english_docs(self):
+        self.put("docs/english.md", "# Note\nMIR 하강 wording inside English doc is not scanned.\n")
+        self.put(
+            "docs/safe.ko.md",
+            "# 정상 문서\n"
+            "인라인 코드 `MIR 하강`과 링크 [설명](other.ko.md#mir-하강)는 무시됩니다.\n"
+            "<!-- 주석 안의 MIR 하강 표현도 무시됩니다 -->\n"
+            "```text\n"
+            "MIR 하강\n"
+            "```\n"
+            "~~~\n"
+            "IR 하강\n"
+            "~~~\n"
+            "본문에서는 MIR lowering을 사용합니다.\n",
+        )
+        self.put(
+            "diagrams/clean.ko.svg",
+            '<svg><!-- MIR 하강 comment --><text x="1" y="2">MIR lowering</text></svg>\n',
+        )
+        res = run_terminology(self.root)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["terminology"]["violations"], 0)
+        self.assertEqual(data["errors"], [])
+
+    def test_allow_directives_and_excluded_scopes(self):
+        # Add KT-02 rule to test selective suppression (KT-01 allowed, KT-02 still caught).
+        glossary = json.loads(json.dumps(self.glossary))
+        glossary["terms"].append(
+            {
+                "id": "KT-02",
+                "category": "compiler-ir",
+                "en": "Monomorphization",
+                "preferred": "monomorphization",
+                "policy": "keep-english",
+                "severity": "error",
+                "avoid": ["단형화"],
+                "patterns": [r"단형화"],
+                "note": "use monomorphization",
+            }
+        )
+        self.write_glossary(glossary)
+        self.put("docs/korean-terminology.ko.md", "# 한국어 용어집\n- `KT-01`\n- `KT-02`\n- `KT-34`\n")
+        self.put(
+            "docs/legacy.ko.md",
+            "# 레거시\n"
+            "<!-- terminology-allow: KT-01 (legacy anchor) -->\n"
+            "## MIR 하강\n"
+            "같은 줄 예외 MIR 하강 <!-- terminology-allow: KT-01 -->\n"
+            "<!-- terminology-allow: KT-01 -->\n"
+            "이 줄은 단형화를 검사해야 합니다.\n",
+        )
+        self.put("docs/anomalies.ko.md", "# 이상 목록\nMIR 하강\n")
+        self.put("frozen/record.ko.md", "# 사전 등록\nMIR 하강\n")
+        self.put("review/frozen.ko.md", "# 검토\nMIR 하강\n")
+        self.put("spec/legacy.ko.md", "# 명세\nMIR 하강\n")
+        self.put("tests/fixture.ko.md", "# 시험\nMIR 하강\n")
+
+        res = run_terminology(self.root)
+        self.assertEqual(res.returncode, 1)
+        data = json.loads(res.stdout)
+        self.assertEqual(
+            [(e["path"], e["line"], e["rule"]) for e in data["errors"]],
+            [("docs/legacy.ko.md", 6, "KT-02")],
+        )
+
+    def test_advisory_rules_visibility_and_strict_mode(self):
+        self.put("docs/adv.ko.md", "# 안내\n현재 시제품은 실험용입니다.\n")
+        default_res = run_terminology(self.root)
+        self.assertEqual(default_res.returncode, 0, default_res.stdout)
+        default_data = json.loads(default_res.stdout)
+        self.assertEqual(default_data["terminology"]["advisory"], 1)
+        self.assertEqual(default_data["errors"], [])
+
+        adv_res = run_terminology(self.root, "--advisory")
+        self.assertEqual(adv_res.returncode, 0, adv_res.stdout)
+        adv_data = json.loads(adv_res.stdout)
+        self.assertEqual(len(adv_data["errors"]), 1)
+        self.assertEqual(adv_data["errors"][0]["code"], "advisory-terminology")
+
+        strict_res = run_terminology(self.root, "--advisory", "--strict-advisory")
+        self.assertEqual(strict_res.returncode, 1, strict_res.stdout)
+        self.assertEqual(json.loads(strict_res.stdout)["errors"][0]["rule"], "KT-34")
+
+    def test_sync_and_invalid_glossary_reporting(self):
+        self.put("docs/korean-terminology.ko.md", "# 한국어 용어집\n- `KT-01`\n- `KT-99`\n")
+        sync_res = run_terminology(self.root)
+        self.assertEqual(sync_res.returncode, 1)
+        sync_data = json.loads(sync_res.stdout)
+        self.assertEqual([e["code"] for e in sync_data["errors"]], ["glossary-out-of-sync", "glossary-out-of-sync"])
+
+        bad_regex = json.loads(json.dumps(self.glossary))
+        bad_regex["terms"][0]["patterns"] = ["[unclosed"]
+        self.write_glossary(bad_regex)
+        regex_res = run_terminology(self.root)
+        self.assertEqual(regex_res.returncode, 1)
+        self.assertEqual(json.loads(regex_res.stdout)["errors"][0]["code"], "invalid-terminology-glossary")
+
+        self.put("spec/korean-terminology.json", "{invalid-json")
+        json_res = run_terminology(self.root)
+        self.assertEqual(json_res.returncode, 1)
+        self.assertEqual(json.loads(json_res.stdout)["errors"][0]["code"], "invalid-terminology-glossary")
+
+    def test_repository_glossary_consistency_and_self_check(self):
+        glossary_path = REPO / "spec/korean-terminology.json"
+        self.assertTrue(glossary_path.is_file())
+        glossary = json.loads(glossary_path.read_text(encoding="utf-8"))
+        terms = glossary["terms"]
+        error_terms = [t for t in terms if t["severity"] == "error"]
+        advisory_terms = [t for t in terms if t["severity"] == "advisory"]
+        self.assertGreaterEqual(len(error_terms), 30)
+        self.assertGreaterEqual(len(advisory_terms), 5)
+
+        guide_path = REPO / glossary["guide_doc"]
+        self.assertTrue(guide_path.is_file())
+        for term in terms:
+            regexes = [re.compile(pat) for pat in term["patterns"]]
+            for literal in term["avoid"]:
+                self.assertTrue(
+                    any(rx.search(literal) for rx in regexes),
+                    f"{term['id']}: avoid term {literal!r} not matched by patterns {term['patterns']!r}",
+                )
+            self.assertFalse(
+                any(rx.search(term["preferred"]) for rx in regexes),
+                f"{term['id']}: preferred wording {term['preferred']!r} matches its own avoid patterns",
+            )
+
+        res = run_terminology(REPO)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["terminology"]["violations"], 0)
+        self.assertEqual(data["errors"], [])
 
 
 if __name__ == "__main__":

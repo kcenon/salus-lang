@@ -1,47 +1,47 @@
-# Salus 시제품 사용법
+# Salus 프로토타입 사용법
 
 > **언어**: [English](usage.md) | **한국어**
 
-시제품은 `.sal` 소스나 `.salproj`가 지정하는 시작 파일을 검사하고 실행한다. 빌드에는 C++20 컴파일러(`clang++` 또는 `g++`)와 GNU Make 3.81 이상이 필요하다. 아래 명령은 `README.md`와 `compiler/`가 있는 저장소 루트에서 실행한다. [빌드 설정](../compiler/prototype/Makefile)
+프로토타입은 `.sal` 소스나 `.salproj`가 지정하는 시작 파일을 검사하고 실행합니다. 빌드에는 C++20 컴파일러(`clang++` 또는 `g++`)와 GNU Make 3.81 이상이 필요합니다. 아래 명령은 `README.md`와 `compiler/`가 있는 저장소 루트에서 실행합니다. [빌드 설정](../compiler/prototype/Makefile)
 
-이 문서는 명령과 옵션, 검수 절차를 과제별로 자세히 적는다. 언어를 처음 익히거나 핵심 요약을 먼저 보려면 [사용자 안내서](guide/README.ko.md)와 [예제 모음](../examples/README.ko.md)부터 확인한다.
+이 문서는 명령과 옵션, 검증 절차를 작업별로 자세히 안내합니다. 언어를 처음 익히거나 핵심 요약을 먼저 보려면 [사용자 안내서](guide/README.ko.md)와 [예제 모음](../examples/README.ko.md)부터 확인하시기 바랍니다.
 
 ### 빠른 목차
 
-- **검증과 품질**: [한 번에 검증하기](#한-번에-검증하기) · [올리기 전 로컬 확인](#올리기-전-로컬-확인) · [위해 통제 검증](#위해-통제-하나를-검증하기) · [커버리지](#처리계-소스의-커버리지-재기) · [변이 시험](#처리계-소스에-변이-넣어-보기) · [품질 지표](#처리계-품질-지표-모으기)
-- **핵심 CLI 작업**: [빌드하고 예제 실행하기](#빌드하고-예제-실행하기) · [단위 테스트](#salus-단위-테스트-실행하기) · [요구사항 추적](#요구사항과-테스트-연결-검사하기) · [커밋 변경 영향](#커밋-사이의-변경-영향-분석하기) · [서식 지정](#소스-서식-지정하기) · [REPL](#대화형-인터프리터에서-함수-시험하기)
-- **디버깅·동시성·리플레이**: [MIR 디버거](#중단점에서-mir-실행-살펴보기) · [CPU 잡 우선순위](#cpu-잡의-우선순위와-결과-확인하기) · [스케줄 탐색](#태스크-스케줄을-탐색하고-실패를-재현하기) · [핫 리로드](#디버깅-중-함수-본문-바꾸기) · [실행 기록과 재생](#실행을-기록하고-중단점에서-다시-열기)
+- **검증과 품질**: [한 번에 검증하기](#한-번에-검증하기) · [올리기 전 로컬 확인](#올리기-전-로컬-확인) · [위해 통제 검증](#위해-통제-하나를-검증하기) · [커버리지](#컴파일러-소스-커버리지-측정하기) · [변이 테스트](#처리계-소스에-변이-넣어-보기) · [품질 지표](#컴파일러-품질-지표-수집하기)
+- **핵심 CLI 작업**: [빌드하고 예제 실행하기](#빌드하고-예제-실행하기) · [단위 테스트](#salus-단위-테스트-실행하기) · [요구사항 추적](#요구사항과-테스트-연결-검사하기) · [커밋 변경 영향](#커밋-사이의-변경-영향-분석하기) · [코드 포매팅](#소스-서식-지정하기) · [REPL](#대화형-인터프리터에서-함수-시험하기)
+- **디버깅·동시성·리플레이**: [MIR 디버거](#중단점에서-mir-실행-살펴보기) · [CPU job 우선순위](#cpu-잡의-우선순위와-결과-확인하기) · [스케줄 탐색](#태스크-스케줄을-탐색하고-실패를-재현하기) · [핫 리로드](#디버깅-중-함수-본문-바꾸기) · [실행 기록과 재생](#실행을-기록하고-중단점에서-다시-열기)
 
 ## 한 번에 검증하기
 
-Python 3.9 이상에서 아래 명령을 실행하면 시제품을 빌드한 뒤 검수 사례별 실제 출력과 진단을 보여준다. 처음 검수할 때는 숫자 결과를 직접 예상해 보고, 세 의료 진단에서 어떤 수정을 해야 할지 읽어 본다. [검증 스크립트](../tools/verify.py)
+Python 3.9 이상에서 아래 명령을 실행하면 프로토타입을 빌드한 뒤 검증 사례별 실제 출력과 진단을 확인할 수 있습니다. 처음 검증할 때는 숫자 결과를 직접 예상해 보고, 세 가지 의료 진단에서 어떤 수정이 필요한지 읽어 보시기 바랍니다. [검증 스크립트](../tools/verify.py)
 
 ```sh
 python3 tools/verify.py
 ```
 
-| 검수할 동작 | 기대 결과 |
+| 검증할 동작 | 기대 결과 |
 |---|---|
-| 피보나치 재귀 | `match`로 기저 사례를 골라 연속 두 항을 구조체로 반환한다. AST 실행 결과는 `fib(10) = 55`, `fib(46) = 1836311903`이다. |
-| 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력한다. |
-| 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
-| 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뛴다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력된다. |
-| 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력한다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고한다. |
-| 열거형 | `Job`의 세 변형으로 네 결과를 출력한다. 마지막 `Held` 분기를 지운 사본에서는 10행 5열에서 누락된 변형 `Job::Held`를 보고한다. |
-| 패턴 바인딩 | 같은 필드를 담은 두 변형을 분해하고 대기 상태에서 일찍 반환한다. 사본에서 `return`을 지우면 10행 68열에 `E_MATCH`가 나온다. |
-| 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춘다. |
-| 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
-| 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
-| 채널 수신 | 같은 예제가 두 스케줄에서 각각 `7`을 한 번 출력한다. 부모의 첫 수신은 송신자 우선에서 즉시 완료되고 수신자 우선에서 대기한다. |
-| CPU 잡 우선순위 | `Low`, `High` 순서로 제출하면 기본 스케줄에서는 `High`가 먼저 시작한다. 결과는 제출 순서대로 10, 100이고 채널로 받은 5를 더하면 115다. |
-| 스코프 타임아웃 | 3틱에 자식의 가드가 `audit:drop-child`를 기록한 뒤 부모가 `timeout`을 출력한다. 가상 시계가 5틱에 도달할 때까지 관찰되는 효과는 이 두 줄뿐이다. |
-| 원자적 저장과 읽기 | 두 태스크가 공유하는 셀의 초깃값은 0이다. 저장을 먼저 실행하면 `main`이 1을, 읽기를 먼저 실행하면 0을 반환한다. 두 실행 모두 표준 출력과 감사 기록은 비어 있다. |
-| 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
-| 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
+| 피보나치 재귀 | `match`로 기저 사례를 골라 연속 두 항을 구조체로 반환합니다. AST 실행 결과는 `fib(10) = 55`, `fib(46) = 1836311903`입니다. |
+| 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력합니다. |
+| 참·거짓 분기 | 같은 함수에 1과 0을 전달합니다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 출력됩니다. |
+| 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뜁니다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력됩니다. |
+| 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력합니다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고합니다. |
+| 열거형 | `Job`의 3개 variant로 4개 결과를 출력합니다. 마지막 `Held` 분기를 지운 사본에서는 10행 5열에서 누락된 variant `Job::Held`를 보고합니다. |
+| 패턴 바인딩 | 같은 필드를 담은 두 variant를 분해하고 대기 상태에서 일찍 반환합니다. 사본에서 `return`을 지우면 10행 68열에 `E_MATCH`가 발생합니다. |
+| 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춥니다. |
+| 배열 읽기 | 길이 2인 배열의 인덱스 0과 1은 각각 `5 mg`, `9 mg`을 반환합니다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춥니다. |
+| 가드 해제 | 정상 종료와 assert 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남습니다. assert 실패 예제는 그 뒤 13행 9열의 오류로 끝납니다. |
+| 채널 수신 | 같은 예제가 두 스케줄에서 각각 `7`을 한 번 출력합니다. 부모의 첫 수신은 송신자 우선에서 즉시 완료되고 수신자 우선에서 대기합니다. |
+| CPU job 우선순위 | `Low`, `High` 순서로 제출하면 기본 스케줄에서는 `High`가 먼저 시작합니다. 결과는 제출 순서대로 10, 100이고 채널로 받은 5를 더하면 115입니다. |
+| 스코프 타임아웃 | 3틱에 자식의 가드가 `audit:drop-child`를 기록한 뒤 부모가 `timeout`을 출력합니다. 가상 시계가 5틱에 도달할 때까지 관찰되는 효과는 이 두 줄뿐입니다. |
+| 원자적 저장과 읽기 | 두 태스크가 공유하는 셀의 초깃값은 0입니다. 저장을 먼저 실행하면 `main`이 1을, 읽기를 먼저 실행하면 0을 반환합니다. 두 실행 모두 표준 출력과 감사 기록은 비어 있습니다. |
+| 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 보고합니다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춥니다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인할 수 있습니다. |
+| 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인합니다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력됩니다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 컴파일러 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 보장 명세표(Claim Ledger) 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`는 별도로 실행한다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.ko.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.ko.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.ko.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc, 그리고 Node.js 22 이상이 필요합니다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있습니다. `--full`은 기본 검증에 이어 컴파일러 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 테스트 세트(corpus)와 사전, HU 오라클, 시드 목록)·M2·G2 테스트, Claim Ledger 테스트와 그 변이 하네스, 위해 통제의 수용 시나리오, G1 사전 점검(dry run) 내보내기 경계, 테스트 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 테스트, Rust 비교판, 자동 파일럿 사전 점검, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 Test Explorer 러너, 확장 모듈 단위 테스트, 검증 스크립트 자체 테스트를 실행합니다. M1에서는 프로토타입의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조합니다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 3개 실행 엔진에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조합니다. `m2-network`는 로컬 TCP 연결과 테스트용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현합니다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인합니다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 테스트에서 정상 반환·패닉 뒤의 할당 수도 검사합니다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인합니다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 봅니다. `.sh`·`.cpp`·`.sal` 테스트와 `editors/vscode/test/`의 `.cjs` 테스트는 대상이 아닙니다. `tests/dicom/test_dcmtk.sh`는 별도로 실행합니다. 별도 가상 환경이 필요한 DICOM 피어 테스트(`tests/dicom/`)와 `review/` 아래 검토 기록의 모델 테스트 두 개가 그 목록에 있습니다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.ko.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.ko.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.ko.md#수신기-재시작과-재전송)
 
-`--full`은 VS Code 확장의 `*.test.cjs` 파일 8개를 각각 한 번씩 실행한다. 문법, 실행 설정, 탐색 시험도 포함한다. 처음 사용하거나 잠금 파일이 바뀌면 저장소 루트에서 아래 npm 명령으로 시험 의존성을 설치한다. 검증기는 편집기 단계를 선택했을 때 빌드 전에 설치 여부를 확인한다.
+`--full`은 VS Code 확장의 `*.test.cjs` 파일 8개를 각각 한 번씩 실행합니다. 문법, 실행 설정, 탐색 테스트도 포함합니다. 처음 사용하거나 잠금 파일이 바뀌면 저장소 루트에서 아래 npm 명령으로 테스트 의존성을 설치합니다. 검증기는 편집기 단계를 선택했을 때 빌드 전에 설치 여부를 확인합니다.
 
 ```sh
 npm --prefix editors/vscode ci --ignore-scripts
@@ -49,16 +49,16 @@ python3 tools/verify.py --full
 python3 tools/verify.py --json > /tmp/salus-verify.json
 ```
 
-`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다.
+`--json`은 `--full`과 함께 사용할 수 있습니다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인자·도구·빌드·입력 등 검증기가 확인한 검증 환경 오류를 뜻합니다.
 
-`--full`은 기본적으로 필요한 도구가 없으면 오류(종료 코드 2)로 멈춘다. 편집기 시험을 선택했으면 빌드 전에 Node.js와 설치된 시험 의존성을 확인한다. Node.js 부재를 선언하면 이 검사를 건너뛴다. Node.js가 설치된 환경에서는 누락된 npm 패키지를 설치해야 한다. 그 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언한다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같다(`tools/verify.py`의 `STAGE_TOOLS`).
+`--full`은 기본적으로 필요한 도구가 없으면 오류(종료 코드 2)로 멈춥니다. 편집기 테스트를 선택했으면 빌드 전에 Node.js와 설치된 테스트 의존성을 확인합니다. Node.js 부재를 선언하면 이 검사를 건너뜁니다. Node.js가 설치된 환경에서는 누락된 npm 패키지를 설치해야 합니다. 해당 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언합니다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같습니다(`tools/verify.py`의 `STAGE_TOOLS`).
 
 | 도구 | 필요한 단계 |
 |---|---|
 | `cargo` | `rust`, `comparison`, `pilot` |
 | `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
 | `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
-| `clang++`(`SALUS_CLANGXX`) | 컴파일러 린트·헤더 검사, 네이티브 프로그램을 빌드하는 시험, 두 새니타이저 빌드와 그 산출물을 쓰는 단계. 정확한 목록은 `tools/verify.py`의 `CLANG_STAGES`·`REGRESSION_SUITES`와 `STAGE_TOOLS`의 복수 도구 항목에 있다. |
+| `clang++`(`SALUS_CLANGXX`) | 컴파일러 린트·헤더 검사, 네이티브 프로그램을 빌드하는 테스트, 두 새니타이저 빌드와 그 산출물을 쓰는 단계. 정확한 목록은 `tools/verify.py`의 `CLANG_STAGES`·`REGRESSION_SUITES`와 `STAGE_TOOLS`의 복수 도구 항목에 있습니다. |
 
 ```sh
 python3 -IB tools/verify.py --full --json \
@@ -66,20 +66,20 @@ python3 -IB tools/verify.py --full --json \
   --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
 ```
 
-- 도구 부재를 선언하면 해당 단계는 사유와 함께 `unavailable`(빠짐)로 기록하고 다음 단계로 넘어간다. 그 산출물이 필요한 단계에는 빠진 선행 단계를 기록한다. `native-runtime`은 `native-lifecycle-asan`과 `array-assign-and-float-range`가 쓸 새니타이저 런타임을 일반 컴파일러 옆에 만든다. `sanitizer-build`는 `sanitizer-*` 시험 네 단계에서 쓸 새니타이저 컴파일러와 런타임을 별도 디렉터리에 만든다. 호출자가 `SALUS_BIN`을 지정해도 검증기에 등록된 Python 회귀 시험과 자격 검증 키트는 검증 대상 빌드를 쓴다.
-- 한 단계에 필요한 도구 중 **없는 도구만 모두** 선언한다. 가령 `m2-network`에는 `rustc`와 `clang++`가 필요하다. `rustc`만 없으면 `rustc`만 선언한다. 누락된 도구를 선언하지 않으면 오류로 멈춘다.
-- 성공한 Python 시험의 건너뜀 수가 총 시험 수 이상이면 실제로 실행한 시험이 있는지 요약만으로 확인할 수 없다. 이 단계는 건수와 함께 `unavailable`로 기록한다. 건너뜀이 총 시험 수보다 적으면 통과 단계에 그 건수를 남긴다.
-- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
-- 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
-- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 검증 게이트 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.ko.md#결함과-변경의-처리)
+- 도구 부재를 선언하면 해당 단계는 사유와 함께 `unavailable`(빠짐)로 기록하고 다음 단계로 넘어갑니다. 그 산출물이 필요한 단계에는 빠진 선행 단계를 기록합니다. `native-runtime`은 `native-lifecycle-asan`과 `array-assign-and-float-range`가 쓸 새니타이저 런타임을 일반 컴파일러 옆에 만듭니다. `sanitizer-build`는 `sanitizer-*` 테스트 네 단계에서 쓸 새니타이저 컴파일러와 런타임을 별도 디렉터리에 만듭니다. 호출자가 `SALUS_BIN`을 지정해도 검증기에 등록된 Python 회귀 테스트와 자격 검증 키트는 검증 대상 빌드를 사용합니다.
+- 한 단계에 필요한 도구 중 **없는 도구만 모두** 선언합니다. 가령 `m2-network`에는 `rustc`와 `clang++`가 필요합니다. `rustc`만 없으면 `rustc`만 선언합니다. 누락된 도구를 선언하지 않으면 오류로 멈춥니다.
+- 성공한 Python 테스트의 건너뜀 수가 총 테스트 수 이상이면 실제로 실행한 테스트가 있는지 요약만으로 확인할 수 없습니다. 이 단계는 건수와 함께 `unavailable`로 기록합니다. 건너뜀이 총 테스트 수보다 적으면 통과 단계에 그 건수를 남깁니다.
+- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝납니다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것입니다.
+- 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`입니다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`입니다.
+- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 사용합니다. 검증 게이트 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 합니다. [결함과 변경의 처리](08-roadmap.ko.md#결함과-변경의-처리)
 
-보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
+보고서의 `cases`에는 테스트 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 테스트 건수 또는 실패 사유가 담깁니다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`입니다.
 
-`recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.ko.md#2026-11-18-시제품-기술-검증-승인)
+`recorded_technical_review`에는 시니어가 이미 승인한 테스트의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시됩니다. 해당 기록을 읽을 수 없으면 값은 `null`입니다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용합니다. 새 실행의 `status`는 그 실행의 테스트 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시합니다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.ko.md#2026-11-18-시제품-기술-검증-승인)
 
 ## 올리기 전 로컬 확인
 
-로컬 검증은 비용 순서로 세 단계로 나눠 돌린다. 싼 검사는 수정할 때마다, 변경과 관련된 검사는 커밋할 때, 전체 검증은 pull request를 올리기 직전에 실행한다.
+로컬 검증은 비용 순서로 세 단계로 나눠 실행합니다. 가벼운 검사는 수정할 때마다, 변경과 관련된 검사는 커밋할 때, 전체 검증은 pull request를 올리기 직전에 실행합니다.
 
 ```sh
 python3 -IB tools/verify.py --fast                  # 수정할 때마다: 빌드, 검수 사례, 린트와 싼 시험
@@ -88,34 +88,34 @@ python3 -IB tools/verify.py --changed --base main   # 비교 기준을 바꾼다
 python3 -IB tools/verify.py --full                  # pull request 직전에 한 번: 모든 단계
 ```
 
-- `--fast`는 기본 검수(빌드와 검수 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 단계만 돈다. 지금은 `lint`(컴파일러 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 시험, 진단 카탈로그, CLI 계약, 문서 검사와 그 시험, 설계 문법, 시험 파일 등록 검사, M1의 말뭉치·사전, M2 대조, G2 감사·시제품 관찰, G1 리허설 내보내기 경계, 도구 시험 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 시험, 검증 스크립트 자체 시험은 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남는다.
-- `--changed`는 `기준...HEAD`의 차이, 커밋하지 않은 변경, 추적하지 않는 새 파일을 합친 경로 목록으로 단계를 고른다. 이름을 바꾼 파일은 옛 경로와 새 경로를 둘 다 본다. 단계마다 그 단계가 읽는 경로를 `tools/verify.py`의 `STAGE_INPUTS`에 적어 두었고, 바뀐 경로가 하나라도 걸리는 단계만 돈다. 예를 들어 `docs/` 아래의 Markdown만 바뀌면 저장소 문서를 훑는 단계(`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`)는 돌고 컴파일러만 쓰는 단계(`cli`, 새니타이저 단계 등)는 건너뛴다. `examples`는 `docs/usage.md`에 적힌 문구가 그대로 있는지와 그 문구의 줄·바이트 수치를 대조하므로 `docs/usage.md`나 `README.md`가 바뀌면 함께 돈다.
-- 틀리면 더 많이 도는 쪽으로 정했다. `tools/verify.py`(단계 정의와 대응표가 이 파일에 있다), `compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`이 바뀌었거나, 내용을 읽는 단계가 대응표에 없는 경로가 하나라도 있으면 아무것도 건너뛰지 않는다. 시험 파일의 이름만 훑는 `suite-registry`의 `tests/`·`review/`처럼 넓은 항목(`Broad`)에만 걸리는 경로도 여기에 든다. 그런 항목은 단계를 돌리기는 하지만 그 경로를 아는 경로로 치지 않는다. 예를 들어 `tests/` 아래의 새 도우미, `review/` 아래의 새 디렉터리, `examples/` 아래의 `.sal`·`.md`·`.salproj`가 아닌 새 파일은 전체를 돈다. 그 사유는 출력의 `전체 실행 · …` 줄과 JSON의 `selection.full_reason`에 남는다. 읽는 경로를 다 확인하지 못한 단계(`coverage-tool`·`mutate-tool`·`quality-tool`)는 늘 돈다. 대응표가 시험 파일의 경로를 덮는지 보는 검사가 `verify-tests`에 있어, `tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`도 돈다. 바뀐 경로가 없으면 늘 도는 단계만 돌고, 비교 기준을 잘못 준 경우가 눈에 띄도록 출력에 `경고 · … 바뀐 경로가 없다`가, JSON에 `selection.warning`이 남는다. 저장소 최상위의 `.vscode/`는 `.gitignore`에 넣어 편집기 설정 파일이 새 파일로 잡히지 않게 했다.
-- `--fast`·`--changed`가 건너뛴 단계는 상태 `skipped`("건너뜀")와 사유로 남고 통과로 세지 않는다. 실행한 단계가 모두 통과하면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `selective`이고, 사람용 출력의 마지막 줄 가까이에 `선택 실행 · 건너뛴 단계 N개`가 나온다. 빠진 단계(`--allow-missing-tool`)도 함께 있으면 `status`는 `selective`이고 빠진 단계는 `unavailable_stages`에 따로 남는다. `--changed`가 위 규칙으로 전체를 돌았으면 건너뛴 단계가 없어 `status`는 `--full`과 같은 `passed`·`incomplete`지만 `mode`는 `changed`다. `tools/quality.py`는 `mode`가 `full`인 결과만 단계 지표로 쓴다.
-- 첫 실패에서 멈추는 것, 도구 부재의 처리(`--allow-missing-tool`은 `--fast`·`--changed`에도 쓸 수 있다), 종료 코드는 `--full`과 같다. `--fast`·`--changed`·`--full`은 함께 쓰지 않고, `--hazard`는 `--full`과만 함께 쓴다. 단계를 동시에 돌리지는 않는다. 실행 시간 상한으로 결과를 가르는 시험이 있어 부하에 흔들리기 때문이다.
-- JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검수 사례)가 있다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라진다. 단계별 실측은 [컴파일러 품질 지표](prereg/toolchain-quality.ko.md#단계별-소요-시간과-단계-선택)에 있다.
-- pull request를 올리기 직전의 마지막 확인은 `--full`이다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않는다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 돌리고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 돌린다.
+- `--fast`는 기본 검증(빌드와 검증 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 단계만 실행합니다. 지금은 `lint`(컴파일러 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 테스트, 진단 카탈로그, CLI 계약, 문서 검사와 그 테스트, 설계 문법, 테스트 파일 등록 검사, M1의 테스트 세트(corpus)·사전, M2 대조, G2 감사·프로토타입 관찰, G1 사전 점검(dry run) 내보내기 경계, 도구 테스트 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)입니다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 테스트, 검증 스크립트 자체 테스트는 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남습니다.
+- `--changed`는 `기준...HEAD`의 차이, 커밋하지 않은 변경, 추적하지 않는 새 파일을 합친 경로 목록으로 단계를 고릅니다. 이름을 바꾼 파일은 옛 경로와 새 경로를 둘 다 봅니다. 단계마다 그 단계가 읽는 경로를 `tools/verify.py`의 `STAGE_INPUTS`에 적어 두었고, 바뀐 경로가 하나라도 걸리는 단계만 실행합니다. 예를 들어 `docs/` 아래의 Markdown만 바뀌면 저장소 문서를 훑는 단계(`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`)는 실행하고 컴파일러만 쓰는 단계(`cli`, 새니타이저 단계 등)는 건너뜁니다. `examples`는 `docs/usage.md`에 적힌 문구가 그대로 있는지와 그 문구의 줄·바이트 수치를 대조하므로 `docs/usage.md`나 `README.md`가 바뀌면 함께 실행됩니다.
+- 불확실하면 더 많이 실행하는 쪽으로 정했습니다. `tools/verify.py`(단계 정의와 대응표가 이 파일에 있습니다), `compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`이 바뀌었거나, 내용을 읽는 단계가 대응표에 없는 경로가 하나라도 있으면 아무것도 건너뛰지 않습니다. 테스트 파일의 이름만 훑는 `suite-registry`의 `tests/`·`review/`처럼 넓은 항목(`Broad`)에만 걸리는 경로도 여기에 듭니다. 그런 항목은 단계를 실행하기는 하지만 그 경로를 아는 경로로 치지 않습니다. 예를 들어 `tests/` 아래의 새 도우미, `review/` 아래의 새 디렉터리, `examples/` 아래의 `.sal`·`.md`·`.salproj`가 아닌 새 파일은 전체를 실행합니다. 그 사유는 출력의 `전체 실행 · …` 줄과 JSON의 `selection.full_reason`에 남습니다. 읽는 경로를 다 확인하지 못한 단계(`coverage-tool`·`mutate-tool`·`quality-tool`)는 늘 실행합니다. 대응표가 테스트 파일의 경로를 덮는지 보는 검사가 `verify-tests`에 있어, `tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`도 실행됩니다. 바뀐 경로가 없으면 늘 도는 단계만 실행하고, 비교 기준을 잘못 준 경우가 눈에 띄도록 출력에 `경고 · … 바뀐 경로가 없다`가, JSON에 `selection.warning`이 남습니다. 저장소 최상위의 `.vscode/`는 `.gitignore`에 넣어 편집기 설정 파일이 새 파일로 잡히지 않게 했습니다.
+- `--fast`·`--changed`가 건너뛴 단계는 상태 `skipped`("건너뜀")와 사유로 남고 통과로 세지 않습니다. 실행한 단계가 모두 통과하면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `selective`이고, 사람용 출력의 마지막 줄 가까이에 `선택 실행 · 건너뛴 단계 N개`가 나옵니다. 빠진 단계(`--allow-missing-tool`)도 함께 있으면 `status`는 `selective`이고 빠진 단계는 `unavailable_stages`에 따로 남습니다. `--changed`가 위 규칙으로 전체를 실행했으면 건너뛴 단계가 없어 `status`는 `--full`과 같은 `passed`·`incomplete`지만 `mode`는 `changed`입니다. `tools/quality.py`는 `mode`가 `full`인 결과만 단계 지표로 사용합니다.
+- 첫 실패에서 멈추는 것, 도구 부재의 처리(`--allow-missing-tool`은 `--fast`·`--changed`에도 쓸 수 있습니다), 종료 코드는 `--full`과 같습니다. `--fast`·`--changed`·`--full`은 함께 쓰지 않고, `--hazard`는 `--full`과만 함께 씁니다. 단계를 동시에 돌리지는 않습니다. 실행 시간 상한으로 결과를 가르는 테스트가 있어 부하에 흔들리기 때문입니다.
+- JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검증 사례)가 있습니다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없습니다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라집니다. 단계별 실측은 [컴파일러 품질 지표](prereg/toolchain-quality.ko.md#단계별-소요-시간과-단계-선택)에 있습니다.
+- pull request를 올리기 직전의 마지막 확인은 `--full`입니다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않습니다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 실행하고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 실행합니다.
 
-`lint` 단계는 `python3 -B tools/lint.py`를 돌린다. `compiler/prototype/*.cpp`를 `clang++ -fsyntax-only`로 파일마다 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올린다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 센다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 센다. 경고 목록은 Apple clang 21에서 정했다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적는다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남긴다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝난다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했다(돌려 보지 못한 검사 구성은 넣지 않는다).
+`lint` 단계는 `python3 -B tools/lint.py`를 실행합니다. `compiler/prototype/*.cpp`를 `clang++ -fsyntax-only`로 파일마다 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올립니다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했습니다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 셉니다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2입니다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 셉니다. 경고 목록은 Apple clang 21에서 정했습니다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적습니다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남깁니다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝납니다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했습니다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했습니다(실행해 보지 못한 검사 구성은 넣지 않습니다).
 
 ## 위해 통제 하나를 검증하기
 
-P0 표에서 확인하고 싶은 위해의 ID를 골라 저장소 루트에서 실행한다. 아무 ID도 지정하지 않으면 기본 검증이 모든 사례를 실행하고 위해별로 결과를 묶는다. [위해 분석표와 검증 ID](../spec/p0-hazards.ko.md)
+P0 표에서 확인하고 싶은 위해의 ID를 골라 저장소 루트에서 실행합니다. 아무 ID도 지정하지 않으면 기본 검증이 모든 테스트 사례를 실행하고 위해별로 결과를 묶습니다. [위해 분석표와 검증 ID](../spec/p0-hazards.ko.md)
 
 ```sh
 python3 -IB tools/verify.py --hazard HZ-P0-06
 python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 ```
 
-HZ-P0-06에는 세 사례가 있다. `panic-cleanup`에서 작업 함수의 단언이 실패하면, `combined` 출력에는 `begin`, `audit:worker`, `audit:caller`와 10행 5열의 `E_RUNTIME`이 차례로 나온다. 뒤의 `after`가 나오거나 해제 순서가 바뀌면 이 통제의 결과가 `failed`가 된다. [패닉을 일으키는 소스](../tests/run/p0-panic-cleanup.sal)
+HZ-P0-06에는 3개 테스트 사례가 있습니다. `panic-cleanup`에서 작업 함수의 assert가 실패하면, `combined` 출력에는 `begin`, `audit:worker`, `audit:caller`와 10행 5열의 `E_RUNTIME`이 차례로 나옵니다. 뒤의 `after`가 나오거나 해제 순서가 바뀌면 이 통제의 결과가 `failed`가 됩니다. [패닉을 일으키는 소스](../tests/run/p0-panic-cleanup.sal)
 
-HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1이고 `cases`에는 `nan-min-max`가 있다. 어느 쪽 피연산자가 NaN이든 전파되는지와 유한값 선택을 확인하는 여섯 단언이 모두 성공하면 `status`는 `passed`다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
+HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1이고 `cases`에는 `nan-min-max`가 있습니다. 어느 쪽 피연산자가 NaN이든 전파되는지와 유한값 선택을 확인하는 6개 assert가 모두 성공하면 `status`는 `passed`입니다. [NaN 실행 테스트의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
 
-전체 JSON의 `hazards`에는 각 통제의 근거 주장, 시험 파일, 실행 사례 ID와 결과가 있다. 연결된 사례가 통과해도 직접 실행할 사례가 없는 시험 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담는다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`다. 등록되지 않은 ID, 끊어진 연결, 시험 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인한다. `--full --hazard ID`는 전체 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 준다. 사람 검토 상태는 `human_review`에 따로 기록한다.
+전체 JSON의 `hazards`에는 각 통제의 근거 주장, 테스트 파일, 실행 사례 ID와 결과가 있습니다. 연결된 테스트 사례가 통과해도 직접 실행할 사례가 없는 테스트 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담습니다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`입니다. 등록되지 않은 ID, 끊어진 연결, 테스트 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인합니다. `--full --hazard ID`는 전체 테스트 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 줍니다. 사람 검토 상태는 `human_review`에 따로 기록합니다.
 
-## 처리계 소스의 커버리지 재기
+## 컴파일러 소스 커버리지 측정하기
 
-컴파일러를 만드는 쪽의 품질 활동이다(Salus 프로그램의 시험 기능과는 별개다). clang과 같은 판의 `llvm-profdata`·`llvm-cov`가 필요하며, PATH, `xcrun -f`, macOS 명령줄 도구 경로 순으로 찾고 못 찾으면 종료 코드 2로 안내한다. `LLVM_PROFDATA`·`LLVM_COV`로 경로를 줄 수도 있다. [측정 정의와 기준선](prereg/toolchain-quality.ko.md#커버리지-측정)
+컴파일러·런타임 개발 쪽의 품질 활동입니다(Salus 프로그램의 테스트 기능과는 별개입니다). clang과 같은 판의 `llvm-profdata`·`llvm-cov`가 필요하며, PATH, `xcrun -f`, macOS 명령줄 도구 경로 순으로 찾고 못 찾으면 종료 코드 2로 안내합니다. `LLVM_PROFDATA`·`LLVM_COV`로 경로를 지정할 수도 있습니다. [측정 정의와 기준선](prereg/toolchain-quality.ko.md#커버리지-측정)
 
 ```sh
 python3 -B tools/coverage.py --list-suites
@@ -123,11 +123,11 @@ python3 -B tools/coverage.py --json /tmp/coverage.json
 python3 -B tools/coverage.py --with-cli --exclude-test "cli:클래스.메서드=사유"
 ```
 
-`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 묶음 8개를 돌린 뒤 묶음별 합계와 파일별 줄·분기 표를 출력한다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸린다. 묶음이 하나라도 실패하면 수치 대신 실패한 시험을 보여 주고 종료 코드 1로 끝난다. 환경 때문에 돌릴 수 없는 시험은 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 시험은 보고서에 남는다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나온다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나온다. 디렉터리를 훑는 시험의 수치가 그 항목에 따라 달라질 수 있어서다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1이다. `tools/verify.py`의 단계가 아니어서 `--full`이 돌리지 않는다.
+`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 스위트 8개를 실행한 뒤 스위트별 합계와 파일별 줄·분기 표를 출력합니다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸립니다. 스위트가 하나라도 실패하면 수치 대신 실패한 테스트를 보여 주고 종료 코드 1로 끝납니다. 환경 때문에 실행할 수 없는 테스트는 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 테스트는 보고서에 남습니다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나옵니다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나옵니다. 디렉터리를 훑는 테스트의 수치가 그 항목에 따라 달라질 수 있기 때문입니다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1입니다. `tools/verify.py`의 단계가 아니어서 `--full`에서는 실행되지 않습니다.
 
 ## 처리계 소스에 변이 넣어 보기
 
-컴파일러 소스에 작은 변이(비교 연산자 바꾸기, 식 문장 지우기 등)를 하나씩 넣고 그 파일에 등록한 시험 묶음이 잡는지 본다. 작업 트리의 파일은 고치지 않고, 임시 디렉터리의 작업 공간 사본에서 변이·빌드·시험을 한다. [연산자·점수·판정 묶음](prereg/toolchain-quality.ko.md#변이-시험)
+컴파일러·런타임 소스에 작은 변이(비교 연산자 바꾸기, 식 문장 지우기 등)를 하나씩 넣고 그 파일에 등록한 테스트 스위트가 잡는지 확인합니다. 작업 트리의 파일은 고치지 않고, 임시 디렉터리의 작업 공간 사본에서 변이·빌드·테스트를 수행합니다. [연산자·점수·판정 묶음](prereg/toolchain-quality.ko.md#변이-시험)
 
 ```sh
 python3 -B tools/mutate.py --file ownership.cpp --list
@@ -135,13 +135,13 @@ python3 -B tools/mutate.py --file ownership.cpp --workers 4
 python3 -B tools/mutate.py --file ownership.cpp --summary
 ```
 
-판정 묶음이 등록된 파일은 `ownership.cpp`와 `units.cpp`다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뛴다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 시험을 더한 뒤 생존 변이만 다시 판정한다. 환경 때문에 돌릴 수 없는 시험은 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남는다. 묶음에 없는 시험 이름을 주면 종료 코드 2로 멈춘다. `--suites cli --results 다른파일.json`은 등록한 판정 묶음 대신 그 묶음 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남는다. 잡힌 변이의 기록에는 실패한 시험 ID가 함께 남는다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸다. 동치로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적는다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 묶음 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143이다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌린다. `tools/verify.py`의 단계가 아니다.
+판정 스위트가 등록된 파일은 `ownership.cpp`와 `units.cpp`입니다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뜁니다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 테스트를 더한 뒤 생존 변이만 다시 판정합니다. 환경 때문에 실행할 수 없는 테스트는 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남습니다. 스위트에 없는 테스트 이름을 주면 종료 코드 2로 멈춥니다. `--suites cli --results 다른파일.json`은 등록한 판정 스위트 대신 그 스위트 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남습니다. 잡힌 변이의 기록에는 실패한 테스트 ID가 함께 남습니다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸습니다. 동치 변이(equivalent mutant)로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적습니다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 스위트 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143입니다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌립니다. `tools/verify.py`의 단계가 아닙니다.
 
-변이 컴파일러는 일부러 고장 낸 프로그램이라, 시험 중에 SIGSEGV나 SIGABRT로 죽을 수 있다. macOS에서는 그때마다 크래시 보고가 `~/Library/Logs/DiagnosticReports`에 `.ips` 파일로 남고, 설정에 따라 대화 상자도 뜬다. 변이의 판정은 시험 결과로 하므로 이 보고와 무관하다. 자식 프로세스의 예외 포트를 비워 보고를 막는 방법이 알려져 있으나 이 도구는 그 방법을 쓰지 않고 보고가 생기는 대로 둔다. 대화 상자를 끄는 것은 사용자가 직접 정할 기계 설정이다. 끄려면 `defaults write com.apple.CrashReporter DialogType none`, 되돌리려면 `defaults write com.apple.CrashReporter DialogType crashreport`를 실행한다. 이 설정은 대화 상자만 바꾸며 `.ips` 파일은 계속 남는다.
+변이 컴파일러는 일부러 고장 낸 프로그램이므로, 테스트 중에 SIGSEGV나 SIGABRT로 종료될 수 있습니다. macOS에서는 그때마다 크래시 리포트가 `~/Library/Logs/DiagnosticReports`에 `.ips` 파일로 남고, 설정에 따라 대화 상자도 뜹니다. 변이의 판정은 테스트 결과로 하므로 이 리포트와 무관합니다. 자식 프로세스의 예외 포트를 비워 보고를 막는 방법이 알려져 있으나 이 도구는 그 방법을 쓰지 않고 리포트가 생기는 대로 둡니다. 대화 상자를 끄는 것은 사용자가 직접 정할 기계 설정입니다. 끄려면 `defaults write com.apple.CrashReporter DialogType none`, 되돌리려면 `defaults write com.apple.CrashReporter DialogType crashreport`를 실행합니다. 이 설정은 대화 상자만 바꾸며 `.ips` 파일은 계속 남습니다.
 
 ## 위해 통제의 수용 시나리오 실행하기
 
-[P0 위해 분석](../spec/p0-hazards.ko.md)의 통제 문장을 구절로 나눠, 구절마다 컴파일러가 어떻게 거부·동작하는지를 `tests/acceptance/*.feature`의 시나리오로 세 실행기에서 실행한다. 컴파일러를 만드는 쪽의 시험이며 Salus 프로그램의 시험 기능과는 별개다. 네이티브 실행에 `clang++`가 필요하다. [지원 구문과 단계 정의](prereg/toolchain-quality.ko.md#수용-시나리오)
+[P0 위해 분석](../spec/p0-hazards.ko.md)의 통제 문장을 구절로 나눠, 구절마다 컴파일러·런타임이 어떻게 거부·동작하는지를 `tests/acceptance/*.feature`의 시나리오로 3개 실행 엔진에서 실행합니다. 컴파일러·런타임 개발 쪽의 테스트이며 Salus 프로그램의 테스트 기능과는 별개입니다. 네이티브 실행에 `clang++`가 필요합니다. [지원 구문과 단계 정의](prereg/toolchain-quality.ko.md#수용-시나리오)
 
 ```sh
 python3 -B tools/acceptance.py
@@ -149,11 +149,11 @@ python3 -B tools/acceptance.py --tags "@HZ-P0-07"
 python3 -B tools/acceptance.py --list
 ```
 
-출력은 시나리오마다 통과·실패·정의되지 않음과 실패한 단계의 실행기별 실제 값, 그리고 통제별 구절의 상태다. 실행 근거가 없는 구절은 "근거 없음"과 사유로, 시나리오가 하나도 없는 통제는 목록으로 나온다. 어느 단계 정의에도 맞지 않는 문장은 실패로 센다. 태그에는 위해 표에 있는 `@HZ-P0-NN`만 쓸 수 있고, 없는 ID나 주장 ID(`@CL-`)는 종료 코드 2로 거부한다. `--steps`는 단계 정의 목록, `--json 파일`은 JSON 보고서, `--salus 경로`는 다른 빌드로 실행한다. 종료 코드는 통과 0, 실패 1, 입력·환경 문제 또는 실행한 시나리오 0건이면 2다. `python3 tools/verify.py --full`의 `acceptance` 단계가 같은 시나리오를 돌린다.
+출력은 시나리오마다 통과·실패·정의되지 않음과 실패한 단계의 실행 엔진별 실제 값, 그리고 통제별 구절의 상태입니다. 실행 근거가 없는 구절은 "근거 없음"과 사유로, 시나리오가 하나도 없는 통제는 목록으로 나옵니다. 어느 단계 정의에도 맞지 않는 문장은 실패로 셉니다. 태그에는 위해 표에 있는 `@HZ-P0-NN`만 쓸 수 있고, 없는 ID나 주장 ID(`@CL-`)는 종료 코드 2로 거부합니다. `--steps`는 단계 정의 목록, `--json 파일`은 JSON 보고서, `--salus 경로`는 다른 빌드로 실행합니다. 종료 코드는 통과 0, 실패 1, 입력·환경 문제 또는 실행한 시나리오 0건이면 2입니다. `python3 tools/verify.py --full`의 `acceptance` 단계가 같은 시나리오를 실행합니다.
 
-## 처리계 품질 지표 모으기
+## 컴파일러 품질 지표 수집하기
 
-컴파일러 시험 활동의 결과(묶음별 실패, 커버리지, 변이 점수, 미해결 이상, 주장 상태, 문서 예제, 수용 시나리오 등)를 한 표로 모은다. 커버리지·변이·전체 회귀는 다시 돌리지 않고 `review/quality/`·`review/mutation/`의 결과 파일과 주어진 `verify.py` 결과를 읽는다. [지표 정의와 출처](prereg/toolchain-quality.ko.md#지표-정의와-수집-명령)
+컴파일러·런타임 테스트 활동의 결과(스위트별 실패, 커버리지, 변이 점수, 미해결 이상, Claim 상태, 문서 예제, 수용 시나리오 등)를 한 표로 모읍니다. 커버리지·변이·전체 회귀는 다시 돌리지 않고 `review/quality/`·`review/mutation/`의 결과 파일과 주어진 `verify.py` 결과를 읽습니다. [지표 정의와 출처](prereg/toolchain-quality.ko.md#지표-정의와-수집-명령)
 
 ```sh
 python3 -B tools/quality.py
@@ -164,17 +164,17 @@ python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.jso
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
 
-`--gate`는 시험 파일 등록, 문서 자체의 오류, 안내서 예제와 실행한 수용 시나리오를 검사한다. 먼저 `make -C compiler/prototype`으로 최신 빌드를 준비한다. `--verify-json` 또는 `--run-verify`를 함께 쓰면 HEAD의 전체 회귀 결과도 모든 단계와 사례가 빠짐없이 통과해야 한다. 판정에 실패해도 요청한 보고서를 쓰고 종료 코드 1을 반환한다. 잘못된 입력이나 출력 경로는 종료 코드 2로 처리한다. 입력과 JSON·Markdown 출력에는 각각 다른 파일을 지정한다. [품질 게이트 범위](prereg/toolchain-quality.ko.md#품질-게이트)를 참고한다.
+`--gate`는 테스트 파일 등록, 문서 자체의 오류, 안내서 예제와 실행한 수용 시나리오를 검사합니다. 먼저 `make -C compiler/prototype`으로 최신 빌드를 준비합니다. `--verify-json` 또는 `--run-verify`를 함께 쓰면 HEAD의 전체 회귀 결과도 모든 단계와 테스트 사례가 빠짐없이 통과해야 합니다. 판정에 실패해도 요청한 보고서를 쓰고 종료 코드 1을 반환합니다. 잘못된 입력이나 출력 경로는 종료 코드 2로 처리합니다. 입력과 JSON·Markdown 출력에는 각각 다른 파일을 지정합니다. [품질 게이트 범위](prereg/toolchain-quality.ko.md#품질-게이트)를 참고하시기 바랍니다.
 
-표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 보장 명세표(Claim Ledger)의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)이다. `tools/verify.py`의 단계가 아니다.
+표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"입니다. 이상 목록과 Claim Ledger의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝납니다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(시간이 오래 걸립니다), `--no-commands`는 문서 예제 검사·수용 시나리오·테스트 파일 등록 검사도 돌리지 않습니다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 줄 뿐 판정은 하지 않습니다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적습니다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받습니다(환경 제한으로 실패한 실행은 기준선으로 세지 않습니다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남깁니다. 빠진 단계에서 오는 지표(실행 엔진 간 비교, 새니타이저 등)는 측정 없음입니다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적습니다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)입니다. `tools/verify.py`의 단계가 아닙니다.
 
 ## 빌드하고 예제 실행하기
 
-VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **… → 실행 방식 선택 후 실행**에서 이번 실행에 쓸 AST·MIR 인터프리터 또는 네이티브 컴파일러를 고른다. **네이티브 빌드**는 소스 옆 `.salus-build/`에 실행 파일을 만든다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.ko.md)
+VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함합니다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시됩니다. **… → 실행 방식 선택 후 실행**에서 이번 실행에 쓸 AST·MIR 인터프리터 또는 네이티브 컴파일러를 고릅니다. **네이티브 빌드**는 소스 옆 `.salus-build/`에 실행 파일을 만듭니다. 저장 전의 오류는 **문제** 패널에서 확인합니다. [확장 설치와 실행기 설정](../editors/vscode/README.ko.md)
 
-편집기에서 **Ctrl+F5**는 설정의 `salus.run.engine`에 따라 AST·MIR 인터프리터 또는 네이티브 실행 파일로 프로그램을 시작한다. 같은 예제를 반복해 실행할 때는 **… → 프로젝트 실행 구성에 추가**에서 엔진을 고른다. **실행 및 디버그** 목록에서 해당 구성을 선택하면 다른 파일을 편집하고 있어도 같은 예제를 시작한다. 팀에서 공유할 시작 파일과 실행 방식은 `.vscode/launch.json`에 저장된다. [프로젝트 실행 구성 예제](../editors/vscode/README.ko.md#프로젝트의-시작-파일과-실행-방식-지정하기)
+편집기에서 **Ctrl+F5**는 설정의 `salus.run.engine`에 따라 AST·MIR 인터프리터 또는 네이티브 실행 파일로 프로그램을 시작합니다. 같은 예제를 반복해 실행할 때는 **… → 프로젝트 실행 구성에 추가**에서 엔진을 고릅니다. **실행 및 디버그** 목록에서 해당 구성을 선택하면 다른 파일을 편집하고 있어도 같은 예제를 시작합니다. 팀에서 공유할 시작 파일과 실행 방식은 `.vscode/launch.json`에 저장됩니다. [프로젝트 실행 구성 예제](../editors/vscode/README.ko.md#프로젝트의-시작-파일과-실행-방식-지정하기)
 
-같은 예제를 터미널에서 실행하려면 저장소 루트에서 시제품을 빌드한다.
+같은 예제를 터미널에서 실행하려면 저장소 루트에서 프로토타입을 빌드합니다.
 
 ```sh
 make -C compiler/prototype
@@ -183,7 +183,7 @@ compiler/prototype/build/salus check examples/prototype.sal
 compiler/prototype/build/salus run examples/prototype.sal
 ```
 
-`check`는 파일 전체를 정적으로 검사한다. 성공하면 출력 없이 종료 코드 0을 돌려준다. 편집기처럼 표준 입력으로 소스를 전달할 때는 `salus check --stdin NAME`을 사용한다. `NAME`은 진단에 표시할 이름이다. `NAME`이 `dir/app.sal`이나 절대 경로처럼 디렉터리를 포함하면 표준 입력의 소스를 시작 소스로 삼고 로컬 import는 그 디렉터리에서 읽는다([모듈](#여러-파일을-모듈로-나누어-호출하기)). `run`은 같은 검사를 거친 뒤 `main`을 실행한다. 위 예제의 출력은 다음과 같다.
+`check`는 파일 전체를 정적으로 검사합니다. 성공하면 출력 없이 종료 코드 0을 반환합니다. 편집기처럼 표준 입력으로 소스를 전달할 때는 `salus check --stdin NAME`을 사용합니다. `NAME`은 진단에 표시할 이름입니다. `NAME`이 `dir/app.sal`이나 절대 경로처럼 디렉터리를 포함하면 표준 입력의 소스를 시작 소스로 삼고 로컬 import는 그 디렉터리에서 읽습니다([모듈](#여러-파일을-모듈로-나누어-호출하기)). `run`은 같은 검사를 거친 뒤 `main`을 실행합니다. 위 예제의 출력은 다음과 같습니다.
 
 ```text
 1 g
@@ -191,7 +191,7 @@ compiler/prototype/build/salus run examples/prototype.sal
 accepted
 ```
 
-첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
+첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값입니다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리입니다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지입니다. [예제 소스](../examples/prototype.sal)
 
 ### .salproj로 프로그램과 검증 자료 공유하기
 
@@ -340,7 +340,7 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. `sources`는 적중의 `file` 번호 순서인 문자열 배열이다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 보고서도 엄격한 UTF-8 JSON으로 남도록 그 경로를 적중의 `pathEncoding`과 같은 소문자 16진 표기로 쓴다. 그런 `sources` 항목의 번호만 오름차순으로 `"hexSources":[1]`처럼 `linked`에 덧붙이고, `failure.file`이 16진이면 `"fileEncoding":"hex"`를 덧붙인다. 두 필드는 그때만 나오며, 유효한 UTF-8 경로만 있는 보고서와 단일 소스 보고서의 형식은 그대로다. VS Code의 탐색 목록은 16진 파일 이름을 원래 바이트로 되돌려 UTF-8이 아닌 바이트만 `\xff`처럼 보여 준다. 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 명령줄의 `salus debug`도 같은 경로·식별값을 받아 그 실패를 디버거에서 보여 준다([예제](#여러-파일-프로그램을-디버거로-따라가기)). 가져온 모듈이 바뀌면 식별값이 달라지므로 세 명령 모두 `salus: replay source has changed`로 거부한다.
 
-협상하지 않은 보고서의 `"debugger":false`는 이전 버전과 바이트가 같다. 그 값을 보고 탐색 결과를 디버거 없이 재현하는 이전 편집기 확장을 위한 것이다. 소스 목록 판 1을 이해하는 클라이언트는 `--fingerprint --debug-sources 1`(순서 무관)을 덧붙여 묻고, 연결한 프로그램의 보고서에서 `"linked":{"debugger":true,…}`를 받는다. 바뀌는 바이트는 그 값 하나이고 실행 횟수·결과·지문·`failure`·진단·종료 코드(0·1·3)와 탐색 중 프로그램 출력·감사의 억제는 같다. 단일 소스 보고서는 협상해도 바이트가 같다. `true`는 보고서의 경로·지문을 `salus debug --schedule-path 경로 --expect-replay 식별값 [--input FILE]`이 로더가 읽은 파일 묶음으로 고정해 재생한다는 약속이므로 늘 `--fingerprint`와 함께 쓴다. AST(기본 엔진)와 MIR 탐색은 같은 경로 토큰·결합 지문·보고서를 내므로 어느 엔진으로 탐색해도 같은 MIR 디버거가 재생한다. `--fingerprint`가 없으면 `--debug-sources requires --fingerprint`, 탐색이 아니면 `--debug-sources requires --explore-schedules`, 판이 1이 아니면 `unsupported --debug-sources protocol (this salus supports 1)`, 반복하거나 값이 없으면 `unknown, incomplete or repeated option '--debug-sources'`이고 모두 종료 코드 2다. `debug`·`build`·`emit-llvm`은 이 옵션을 받지 않는다. 기록 메타데이터의 `replay R.salrec --info --debug-sources 1`은 같은 판 번호를 쓰는 별개의 문법이다. 현재 버전 이전의 컴파일러는 이 옵션을 소스를 읽기 전에 `salus: unknown, incomplete or repeated option '--debug-sources'`와 사용법, 빈 표준 출력, 종료 코드 2로 거부한다. VS Code 확장은 이 협상을 먼저 묻고, 그 거부일 때만 이전 `--fingerprint` 탐색으로 돌아간다. [편집기에서 열고 저장하기](../editors/vscode/README.ko.md#여러-파일-프로그램의-탐색-결과-디버그하고-저장하기)
+협상하지 않은 보고서의 `"debugger":false`는 이전 버전과 바이트가 같다. 그 값을 보고 탐색 결과를 디버거 없이 재현하는 이전 편집기 확장을 위한 것이다. 소스 목록 판 1을 이해하는 클라이언트는 `--fingerprint --debug-sources 1`(순서 무관)을 덧붙여 묻고, 연결한 프로그램의 보고서에서 `"linked":{"debugger":true,…}`를 받는다. 바뀌는 바이트는 그 값 하나이고 실행 횟수·결과·해시(fingerprint)·`failure`·진단·종료 코드(0·1·3)와 탐색 중 프로그램 출력·감사의 억제는 같다. 단일 소스 보고서는 협상해도 바이트가 같다. `true`는 보고서의 경로·해시(fingerprint)를 `salus debug --schedule-path 경로 --expect-replay 식별값 [--input FILE]`이 로더가 읽은 파일 묶음으로 고정해 재생한다는 약속이므로 늘 `--fingerprint`와 함께 쓴다. AST(기본 엔진)와 MIR 탐색은 같은 경로 토큰·결합 fingerprint·보고서를 내므로 어느 엔진으로 탐색해도 같은 MIR 디버거가 재생한다. `--fingerprint`가 없으면 `--debug-sources requires --fingerprint`, 탐색이 아니면 `--debug-sources requires --explore-schedules`, 판이 1이 아니면 `unsupported --debug-sources protocol (this salus supports 1)`, 반복하거나 값이 없으면 `unknown, incomplete or repeated option '--debug-sources'`이고 모두 종료 코드 2다. `debug`·`build`·`emit-llvm`은 이 옵션을 받지 않는다. 기록 메타데이터의 `replay R.salrec --info --debug-sources 1`은 같은 판 번호를 쓰는 별개의 문법이다. 현재 버전 이전의 컴파일러는 이 옵션을 소스를 읽기 전에 `salus: unknown, incomplete or repeated option '--debug-sources'`와 사용법, 빈 표준 출력, 종료 코드 2로 거부한다. VS Code 확장은 이 협상을 먼저 묻고, 그 거부일 때만 이전 `--fingerprint` 탐색으로 돌아간다. [편집기에서 열고 저장하기](../editors/vscode/README.ko.md#여러-파일-프로그램의-탐색-결과-디버그하고-저장하기)
 
 ```sh
 compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
@@ -437,7 +437,7 @@ VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 
 
 ## 소스 서식 지정하기
 
-저장소 루트에서 다음 명령을 실행하면 서식을 적용한 소스가 표준 출력으로 나온다. 파일을 편집기에 열어 두었다면 **문서 서식 지정**으로 같은 결과를 적용할 수 있다. 명령줄 기본 들여쓰기는 공백 4개다. [VS Code 사용법](../editors/vscode/README.ko.md#salus-문서-서식-지정)
+저장소 루트에서 다음 명령을 실행하면 서식을 적용한 소스가 표준 출력으로 나온다. 파일을 편집기에 열어 두었다면 **문서 서식 지정**으로 같은 결과를 적용할 수 있다. 명령줄 기본 들여쓰기는 공백 4개다. [VS Code 사용법](../editors/vscode/README.ko.md#salus-문서-포매팅)
 
 ```sh
 compiler/prototype/build/salus fmt examples/prototype.sal
@@ -1089,7 +1089,7 @@ compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
 
 각 실행에서 `total 600 ms, slow 2`가 출력된다. VS Code에서 `var slow`를 `let slow`로 바꾸면 `slow += 1`에 불변 바인딩 오류 `E_TYPE`이 표시된다. 선언을 복구한 뒤 `total += elapsed`를 `total += 1[kg]`로 바꾸면 시간과 질량을 더하는 줄에 `E_UNIT`이 표시된다. `slow += 1`에 중단점을 걸고 **F5**로 실행하면 두 번째로 멈췄을 때 지역 변수 `slow`의 값은 `1`이다.
 
-시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 변경 가능한 구조체 필드와 고정 배열 원소에 직접 대입할 수 있다. 첨자는 한 번만 계산하며, 대입 중에 같은 위치를 가변 대여하면 거부한다.
+시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 변경 가능한 구조체 필드와 고정 배열 원소에 직접 대입할 수 있다. 첨자는 한 번만 계산하며, 대입 중에 같은 위치를 가변 borrow하면 거부한다.
 
 ### for로 고정 길이 배열 순회하기
 
@@ -1500,8 +1500,8 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
 - **후보 묶음.** `reload`는 세션을 시작할 때 고른 시작 소스와 그 디렉터리(모듈 뿌리)에서, 현재 판의 파일 목록 경로를 한 번씩 읽는다. macOS·Linux에서는 정규 파일만 읽으며, FIFO나 장치 파일처럼 정규 파일이 아닌 경로는 작성자를 기다리지 않고 읽을 수 없는 파일과 같다(단일 소스의 `reload`도 같다. Windows는 이전 읽기 방식 그대로이고 이 동작을 검증하지 않았다). 일반 로더가 그 바이트만으로 import를 다시 따라가 연결하고, 일반 검사와 디버그 로워링을 거친 뒤 소스 표까지 만든 다음 한 번에 게시한다. `.salproj`를 다시 읽어 시작 파일을 바꾸지 않는다. 모든 파일의 바이트가 같으면 `source is unchanged`다.
 - **새 리비전이 이어 받는 것.** 진행 중인 프레임, 이미 만든 구조체·열거형·배열, 표준 입출력의 읽은 위치, 가상 시계, 태스크, 감시 중인 `AtomicI32`의 셀 번호는 그대로다. 제출한 CPU 잡은 제출한 판의 커널과 도우미로 끝난다. 함수·명목 타입·소멸자는 (정의한 파일, 이름)으로 구별하므로 두 모듈의 같은 이름은 섞이지 않는다. 터미널 `bt`·정지 알림·패닉·감시·`--trace-mir`의 위치는 그 프레임이 실행하는 판과 파일이다.
 - **재시작이 필요한 편집.** 파일별로 단일 파일과 같은 규칙을 쓴다. 서명·단위·계약·`export`·`#[test]`·추적 속성, 필드·변형의 순서와 타입, 소멸자의 유무, 함수 추가·삭제, 내장 라이브러리 import(`std.*`·`med.*`)가 바뀌면 `declarations, contracts or type layout changed; restart required`다. 가져온 파일의 모듈 선언을 바꾸면 로더의 `edited source failed checking [E_MODULE_NAME] at …/ward/left.sal:1:8`이다. 같은 파일 안에서 선언 순서만 바꾼 본문 편집은 적용한다. 새 모듈을 가져오거나 빼는 편집, 시작 소스의 모듈 선언, 파일 번호(읽는 순서)·경로·논리 이름의 변화는 `the linked source files, their module names, imports or load order changed; restart required`다.
-- **오류에서 복구.** 시작 소스가 사라지면 편집기가 확인한 바이트와 지문이 다르므로 `source changed while preparing the reload; retry`(stale)이고, 터미널이나 편집기도 시작 소스를 읽지 못한 경우에만 `cannot read the edited source`다. 구문·타입 오류는 `edited source failed checking [E_SYNTAX] at …/src/ward/right.sal:4:21`처럼 그 파일과 새 바이트의 행·열이다. 가져온 파일을 지우면 그 import 위치의 `[E_MODULE_NOT_FOUND]`, 시작 소스를 읽을 수 없으면 `cannot read the edited source`다. 파일이 FIFO 같은 특수 파일로 바뀐 경우도 지운 경우와 같은 답을 곧바로 낸다. 바뀐 비동기 함수(그 모듈의 함수)에 실행·대기 중인 퓨처가 있으면 `an edited async function has a live or queued future; retry after it finishes`이고, 다른 모듈의 같은 이름 비동기 함수는 영향을 주지 않는다. 어느 실패든 함께 고친 다른 파일까지 적용하지 않고 원래 코드·중단점·원문으로 계속하며, 고쳐 저장한 뒤 다시 `reload`한다.
-- **기록하는 세션과 고정한 세션.** `debug --record`도 같은 규칙으로 본문을 바꾸고, 적용한 판마다 교체 지점을 기록에 남긴다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. `replay --debug`는 `replay-linked` 사유로, `debug --schedule-path`는 `replay uses a fixed source`로 거부한다. 이 두 세션의 `ready`에는 `linkedReload`가 없고, 소스 목록 판 1만 승인한 편집기에는 이전 버전과 같은 `reloaded` 상태(경로 고정은 `linked`, 재생은 `replay-linked`)로 답한다. 거부는 기록의 바이트·사건·교체 지점·실행 결과를 바꾸지 않는다. 단일 소스의 핫 리로드는 이전과 같고, 그 기록·재생은 [단일 소스 절](#단일-소스-프로그램의-여러-판중단-디버그-기록-재생하기)을 본다. 여러 판 기록은 판별 원문 저장소로 결정적으로 재생한다([아래 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)). 네이티브 실행 파일의 핫 리로드, 파일 묶음·타입 배치를 바꾸는 편집은 아직 지원하지 않는다.
+- **오류에서 복구.** 시작 소스가 사라지면 편집기가 확인한 바이트와 해시(fingerprint)가 다르므로 `source changed while preparing the reload; retry`(stale)이고, 터미널이나 편집기도 시작 소스를 읽지 못한 경우에만 `cannot read the edited source`다. 구문·타입 오류는 `edited source failed checking [E_SYNTAX] at …/src/ward/right.sal:4:21`처럼 그 파일과 새 바이트의 행·열이다. 가져온 파일을 지우면 그 import 위치의 `[E_MODULE_NOT_FOUND]`, 시작 소스를 읽을 수 없으면 `cannot read the edited source`다. 파일이 FIFO 같은 특수 파일로 바뀐 경우도 지운 경우와 같은 답을 곧바로 낸다. 바뀐 비동기 함수(그 모듈의 함수)에 실행·대기 중인 퓨처가 있으면 `an edited async function has a live or queued future; retry after it finishes`이고, 다른 모듈의 같은 이름 비동기 함수는 영향을 주지 않는다. 어느 실패든 함께 고친 다른 파일까지 적용하지 않고 원래 코드·중단점·원문으로 계속하며, 고쳐 저장한 뒤 다시 `reload`한다.
+- **기록하는 세션과 고정한 세션.** `debug --record`도 같은 규칙으로 본문을 바꾸고, 적용한 판마다 교체 지점을 기록에 남긴다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. `replay --debug`는 `replay-linked` 사유로, `debug --schedule-path`는 `replay uses a fixed source`로 거부한다. 이 두 세션의 `ready`에는 `linkedReload`가 없고, 소스 목록 판 1만 승인한 편집기에는 이전 버전과 같은 `reloaded` 상태(경로 고정은 `linked`, 재생은 `replay-linked`)로 답한다. 거부는 기록의 바이트·사건·교체 지점·실행 결과를 바꾸지 않는다. 단일 소스의 핫 리로드는 이전과 같고, 그 기록·재생은 [단일 소스 절](#단일-소스-프로그램의-여러-판중단-디버그-기록-재생하기)을 본다. 여러 판 기록은 리비전별 소스 저장소로 결정적으로 재생한다([아래 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)). 네이티브 실행 파일의 핫 리로드, 파일 묶음·타입 배치를 바꾸는 편집은 아직 지원하지 않는다.
 
 VS Code에서는 같은 `.salproj`나 시작 소스로 F5를 누른 뒤 **수정한 함수 본문 적용**을 실행하거나, `salus.debug.reloadOnSave`가 켜진 상태에서 참여 파일을 저장한다. [VS Code 핫 리로드](../editors/vscode/README.ko.md#디버깅-중-함수-본문-바꾸기)
 
@@ -1550,7 +1550,7 @@ WORK="$(mktemp -d)"
 | 가져온 모듈을 고치거나(주석·공백 포함) 지우거나 이름을 바꿈, 새로 잘못된 소스 | 프로그램 입력을 읽거나 출력·감사를 내기 전에 `salus: replay source has changed`, 종료 코드 2다. 직접 가져오지 않고 다른 모듈을 거쳐 가져온 모듈도 같다. |
 | 가져오지 않은 `.sal` 파일을 같은 디렉터리에 추가함 | 영향이 없다. 재생기도 일반 로더처럼 `import` 선언만 따라 읽는다. |
 | `replay R.salrec --debug` | 로더가 다시 읽은 파일 묶음으로 읽기 전용 디버거를 연다. [아래 절](#저장한-v2-기록을-디버거로-재생하기)을 본다. |
-| `debug --record` | 같은 v2 기록을 MIR 디버그 세션에서 만든다. 적용한 `reload` 없이 끝까지 실행하면 위와 같이 재생하고, 끝나기 전에 멈추면 [멈춘 자리까지 재생하는](#중단한-디버그-세션의-기록을-그-자리까지-재생하기) 중단 기록, `reload`로 본문을 바꾸면 판별 원문 저장소로 재생하는 여러 판 기록이다. [아래 절](#여러-파일-프로그램의-디버그-세션-기록하기)을 본다. |
+| `debug --record` | 같은 v2 기록을 MIR 디버그 세션에서 만든다. 적용한 `reload` 없이 끝까지 실행하면 위와 같이 재생하고, 끝나기 전에 멈추면 [멈춘 자리까지 재생하는](#중단한-디버그-세션의-기록을-그-자리까지-재생하기) 중단 기록, `reload`로 본문을 바꾸면 리비전별 소스 저장소로 재생하는 여러 판 기록이다. [아래 절](#여러-파일-프로그램의-디버그-세션-기록하기)을 본다. |
 | `--input`, `--embed-input`, 입력을 읽지 않는 프로그램 | 위 표와 같다. `--info`의 `input`이 `external`·`embedded`·`empty`다. |
 
 다음 명령은 같은 트리를 위의 `"$WORK"` 안의 새 디렉터리로 복사해 재생하고, 복사본의 가져온 모듈을 바꾸면 거부되는 것을 보여 준다. 저장소의 `examples/modules`와 다른 위치의 파일은 바꾸지 않는다.
@@ -1588,7 +1588,7 @@ printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infu
 | `reload` | 기록한 파일 묶음은 읽기 전용 스냅숏이므로 `this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload`라고 답한다. 단일 소스 v1 재생의 응답은 이전과 같다. |
 | `--debug`와 `--engine`을 함께 줌 | `--debug selects the MIR debugger`, 종료 코드 2다. |
 
-VS Code의 **실행 기록 재생**은 먼저 요약 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 끝까지 실행한 여러 판 기록(`"sourcesFrom":true`)은 판별 원문 저장소 폴더를 고르게 한 뒤 같은 디버거로 연다([편집기 재생](#편집기에서-여러-판-기록을-재생하기)). 멈춘 자리(`end`)를 담은 중단 기록은 그 자리까지 같은 디버거로 연다(여러 판이면 저장소 폴더를 고른다, [아래 절](#중단한-디버그-세션의-기록을-그-자리까지-재생하기)). 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 협상 질의로, 그것도 거부하면 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. 요약의 표준 출력과 모든 질의의 표준 오류는 356바이트까지만 받는다(더 긴 표준 오류는 읽고 버린다). 이전 CLI의 상세 응답은 교체 지점이 많으면 184 MiB 남짓까지 커지므로 모아 두지 않고 읽는 대로 해석한다. [VS Code 기록 재생](../editors/vscode/README.ko.md#실제-실행을-기록하고-다시-재생하기)
+VS Code의 **실행 기록 재생**은 먼저 요약 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 끝까지 실행한 여러 판 기록(`"sourcesFrom":true`)은 리비전별 소스 저장소 폴더를 고르게 한 뒤 같은 디버거로 연다([편집기 재생](#편집기에서-여러-판-기록을-재생하기)). 멈춘 자리(`end`)를 담은 중단 기록은 그 자리까지 같은 디버거로 연다(여러 판이면 저장소 폴더를 고른다, [아래 절](#중단한-디버그-세션의-기록을-그-자리까지-재생하기)). 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 협상 질의로, 그것도 거부하면 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. 요약의 표준 출력과 모든 질의의 표준 오류는 356바이트까지만 받는다(더 긴 표준 오류는 읽고 버린다). 이전 CLI의 상세 응답은 교체 지점이 많으면 184 MiB 남짓까지 커지므로 모아 두지 않고 읽는 대로 해석한다. [VS Code 기록 재생](../editors/vscode/README.ko.md#실제-실행을-기록하고-다시-재생하기)
 
 #### 여러 파일 프로그램의 디버그 세션 기록하기
 
@@ -1650,7 +1650,7 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
 {"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloads":[{"task":"1","revision":1,"source":1,"line":5,"column":5,"changed":[1],"sequence":"3"},{"task":"1","revision":2,"source":1,"line":5,"column":5,"changed":[2],"sequence":"9"}],"sourcesFrom":true}
 ```
 
-요약 질의(`--info --debug-sources 1 --summary`)는 같은 기록에 `{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloadCount":2,"sourcesFrom":true}`를 쓴다. `reloads`의 항목 하나가 적용한 리로드 하나다. `task`·`revision`·`line`·`column`은 단일 소스 v1 기록과 같이 멈춘 태스크, 그 프레임의 리비전과 행·열이고, `source`는 멈춘 파일 번호(`sources`의 FILE_ID), `changed`는 그 판이 바로 앞 판에서 바이트를 바꾼 파일 번호, `sequence`는 그 정지의 실행 순번(10진 문자열)이다. 실행 순번은 프로그램을 시작한 뒤 디버거가 정지를 판단한 횟수(모든 문장·계약 앞의 사이트, 패닉, `AtomicI32` 값 변경을 모든 태스크에서 합산)이므로 중단점·단계 실행과 상관없이 그 순간 하나를 가리킨다. 위의 3은 `main` 5행, `left::twice` 4행에 이은 셋째 정지(`left::twice` 5행)이고, 9는 `left::twice`의 5행을 두 번째로 지나는 정지다. 같은 정지에서 연속으로 적용한 리로드는 같은 순번이다. 끝의 `"sourcesFrom":true`는 이 기록을 판별 원문 저장소로 재생할 수 있다는 뜻이다(`"replayable":false`는 추가 원문 없이 재생할 수 없다는 뜻 그대로다). 첫 프롬프트에서 `c` 전에 적용하면 정지 지점이 없으므로 `task`가 `"0"`이고 `source`·`line`·`column`·`sequence`가 0이며, 프로그램은 처음부터 새 판으로 실행한다.
+요약 질의(`--info --debug-sources 1 --summary`)는 같은 기록에 `{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloadCount":2,"sourcesFrom":true}`를 쓴다. `reloads`의 항목 하나가 적용한 리로드 하나다. `task`·`revision`·`line`·`column`은 단일 소스 v1 기록과 같이 멈춘 태스크, 그 프레임의 리비전과 행·열이고, `source`는 멈춘 파일 번호(`sources`의 FILE_ID), `changed`는 그 판이 바로 앞 판에서 바이트를 바꾼 파일 번호, `sequence`는 그 정지의 실행 순번(10진 문자열)이다. 실행 순번은 프로그램을 시작한 뒤 디버거가 정지를 판단한 횟수(모든 문장·계약 앞의 사이트, 패닉, `AtomicI32` 값 변경을 모든 태스크에서 합산)이므로 중단점·단계 실행과 상관없이 그 순간 하나를 가리킨다. 위의 3은 `main` 5행, `left::twice` 4행에 이은 셋째 정지(`left::twice` 5행)이고, 9는 `left::twice`의 5행을 두 번째로 지나는 정지다. 같은 정지에서 연속으로 적용한 리로드는 같은 순번이다. 끝의 `"sourcesFrom":true`는 이 기록을 리비전별 소스 저장소로 재생할 수 있다는 뜻이다(`"replayable":false`는 추가 원문 없이 재생할 수 없다는 뜻 그대로다). 첫 프롬프트에서 `c` 전에 적용하면 정지 지점이 없으므로 `task`가 `"0"`이고 `source`·`line`·`column`·`sequence`가 0이며, 프로그램은 처음부터 새 판으로 실행한다.
 
 | 경우 | 기록 |
 |---|---|
@@ -1661,11 +1661,12 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
 | `--sources-from` 없는 `replay`(엔진·`--debug`·`--editor`·`--source`·`--input`과 관계없이) | 기록에는 이후 판의 원문이 없으므로 소스·입력을 읽거나 FD 이벤트를 쓰기 전에 거부한다(종료 코드 2). 끝까지 실행한 기록과 멈춘 자리를 담은 중단 기록은 `this session reloaded function bodies; replay it with --sources-from DIR holding the sources of every revision (salus debug --keep-sources DIR saves them)`이다. 멈춘 자리가 없는 이전 버전의 중단 기록은 `this interrupted recording was saved by an earlier salus and does not record where its session ended; record the session again with this salus to replay it up to that point`이고, 직전 판이 쓴 순번 없는 완주 기록은 이전과 같은 `session was reloaded or interrupted; deterministic replay unavailable (use --info)`다. 판마다의 해시는 그 기록이 실행한 코드를 식별하는 자료로 남는다. [재생](#판별-원문을-저장하고-여러-판-기록을-재생하기) |
 | 이전 버전 CLI | 직전 버전은 순번 표지를 모르므로 이 판이 쓴 여러 판 기록을 `--info`와 재생 모두 `invalid or unsupported recording`, 종료 코드 2로 거부한다. 그보다 이전 버전은 v2의 리로드 표지부터 모른다. 직전 판이 쓴 순번 없는 여러 판 기록은 현재 버전에서도 이전과 같은 `--info`(순번·`sourcesFrom` 없음)와 거부 문구다. 적용한 리로드가 없는 기록은 이전 버전과 헤더, 복호화한 내용과 `--info` 출력이 같다(단일 소스의 교체 지점 기록은 이 단위에서는 그대로였고, 뒤의 [단일 소스 절](#단일-소스-프로그램의-여러-판중단-디버그-기록-재생하기)에서 순번을 담게 되었다)(저장할 때마다 무작위 nonce를 새로 쓰므로 암호화한 파일 전체는 같은 CLI로 다시 저장해도 같지 않다). 요약 질의는 그 질의를 모르는 판이 기록을 열기 전에 `invalid or repeated replay option`(종료 코드 2)으로 거부한다. |
 
-편집기는 기록하는 연결 세션의 `ready`에서 `"recordReload":1`을 보고 `sources 1` 뒤에 `revisions 1`을 보내 판을 협상한다. 그 뒤의 명령·이벤트는 [일반 세션](#여러-파일-프로그램에서-함수-본문-바꾸기)과 같다. 이 필드를 모르는 이전 편집기는 협상하지 않으므로 이전과 같은 `linked` 상태를 받고 교체 지점을 남기지 않는다. 직전 버전 CLI는 이 세션에 `recordReload`를 알리지 않는다. VS Code의 기록하는 시작 구성은 `recordFile`과 함께 `keepSources`(판별 원문 저장소)를 받아 `--keep-sources`로 넘긴다. [VS Code에서 기록하는 디버그 세션](../editors/vscode/README.ko.md#실제-실행을-기록하고-다시-재생하기)
+편집기는 기록하는 연결 세션의 `ready`에서 `"recordReload":1`을 보고 `sources 1` 뒤에 `revisions 1`을 보내 판을 협상한다. 그 뒤의 명령·이벤트는 [일반 세션](#여러-파일-프로그램에서-함수-본문-바꾸기)과 같다. 이 필드를 모르는 이전 편집기는 협상하지 않으므로 이전과 같은 `linked` 상태를 받고 교체 지점을 남기지 않는다. 직전 버전 CLI는 이 세션에 `recordReload`를 알리지 않는다. VS Code의 기록하는 시작 구성은 `recordFile`과 함께 `keepSources`(리비전별 소스 저장소)를 받아 `--keep-sources`로 넘긴다. [VS Code에서 기록하는 디버그 세션](../editors/vscode/README.ko.md#실제-실행을-기록하고-다시-재생하기)
 
+<!-- terminology-allow: KT-25 (legacy anchor compatibility) -->
 #### 판별 원문을 저장하고 여러 판 기록을 재생하기
 
-여러 판 기록에는 원문이 없으므로, 세션이 게시한 판마다의 바이트를 따로 둔 **판별 원문 저장소**로 재생한다. `debug --record R.salrec --keep-sources DIR`은 세션이 성립할 때 판 1의 모든 파일을, 리로드를 적용할 때마다 그 판에서 바뀐 파일을 `DIR/<소문자 16진 SHA-256>`(확장자 없음)로 쓴다. `replay R.salrec --sources-from DIR`은 기록한 판을 그 순번의 정지에서 다시 적용하며 실행한다. 아래 명령은 [위 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)과 같은 세션을 저장소와 함께 기록한 뒤 재생한다. 위 절의 `"$SALUS"`와 `"$WORK"`를 그대로 쓴다.
+여러 판 기록에는 원문이 없으므로, 세션이 게시한 판마다의 바이트를 따로 둔 **리비전별 소스 저장소**로 재생한다. `debug --record R.salrec --keep-sources DIR`은 세션이 성립할 때 판 1의 모든 파일을, 리로드를 적용할 때마다 그 판에서 바뀐 파일을 `DIR/<소문자 16진 SHA-256>`(확장자 없음)로 쓴다. `replay R.salrec --sources-from DIR`은 기록한 판을 그 순번의 정지에서 다시 적용하며 실행한다. 아래 명령은 [위 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)과 같은 세션을 저장소와 함께 기록한 뒤 재생한다. 위 절의 `"$SALUS"`와 `"$WORK"`를 그대로 쓴다.
 
 ```sh
 DEMO="$(mktemp -d "${TMPDIR:-/tmp}/salus-reload.XXXXXX")"
@@ -1700,12 +1701,12 @@ printf 'b 1:5\nc\nlocals\nc\nlocals\nbt\nc\n' | "$SALUS" replay "$WORK/kept.salr
 | 저장하는 바이트 | 컴파일러가 읽어 그 판으로 게시한 바로 그 바이트다(디스크를 다시 읽지 않는다). 같은 디렉터리의 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지 않는 링크로 게시하며, 권한은 0600이다. 같은 이름이 이미 있으면 링크를 따르지 않고 열어 정규 파일이고 그 내용의 해시가 이름과 같을 때만 통과한다. 같은 내용 파일의 심볼릭 링크, FIFO·디렉터리 같은 항목은 저장한 것으로 치지 않으므로 아래의 저장하지 못한 경우다(FIFO에서 기다리지 않는다). 같은 바이트이거나 실패한 `reload`는 판을 만들지 않으므로 저장소를 바꾸지 않는다. 기록 파일에는 여전히 원문이 없다. |
 | 저장하지 못함 | 판 1을 쓰지 못하면 프로그램 효과 전에 `salus: cannot keep a source in the --keep-sources directory`, 종료 코드 2다(기록 파일을 만들지 않는다). 실행 중 리로드한 판을 쓰지 못하면 리로드와 실행은 그대로 두고, 세션 끝에 기록을 게시한 뒤 `salus: the recording was saved, but the sources of a reloaded revision could not be kept in the --keep-sources directory`, 종료 코드 2다(패닉으로 끝난 세션이면 그 진단을 먼저 쓴다). |
 | 원문 공급 | 모든 판의 모든 파일에 대해, 일반 경로(기록의 시작 소스 경로 또는 `--source`의 시작 소스와 그 모듈 뿌리)의 디스크 바이트가 그 판의 해시와 같으면 그것을, 아니면 `DIR/<해시>`를 읽어 해시를 다시 확인한다. 일반 경로가 읽을 수 있는 정규 파일이 아니면(FIFO·디렉터리·소켓이거나 열 수 없으면) 기다리지 않고 저장소로 넘어간다. 저장소의 항목은 링크를 따라 읽는다(내용의 해시를 다시 확인한다). 원래 트리가 없어져도 저장소에 모든 판이 있으면 재생한다. 진단·적중·디버거의 경로 이름은 일반 경로다. |
-| 효과 전 확인 | 출력·감사·디버거 배너 전에 두 단계로 확인하고, 틀리면 종료 코드 2다. **입력을 읽기 전:** 키 인증과 기록 형식, 위의 범위 밖 조합, 판 1의 원문(로더가 읽는 순서로 파일마다 고르며 파싱·연결한다)과 결합 식별값·논리 이름·순서, 판 2 이후의 원문, 판 1의 검사·디버그 로워링, 판 2 이후의 준비(판 순서로, 일반 로더·검사·디버그 로워링과 기록하는 세션과 같은 리로드 비교 `modules`·`interface`)다. 여기서 끝나면 `--input`의 파이프·표준 입력은 한 바이트도 읽지 않는다. 빠진 원문은 `replay source for revision R, file F is neither at its path nor in the --sources-from directory`, 해시가 다른 저장소 파일은 `replay source for revision R, file F in the --sources-from directory does not match the recording`이다(경로·모듈 이름·해시는 쓰지 않는다). 판 1을 포함해 어느 판이든 다시 만들지 못하면 `recorded revision N cannot be rebuilt: …`다. 파싱·검사·로워링 실패는 `its sources failed checking [E_TYPE]`처럼 진단 코드만, 리로드 비교의 실패는 그 사유(`interface`·`modules`의 문구)를 쓰고, 판 1의 로더가 기록한 소스 표보다 많은 파일을 요구하면 그 경로를 읽지 않고 `the loader read a different set of files`다. **입력을 읽은 뒤:** 외부 입력은 그다음에 열고 읽는다. 외부 입력을 소비한 기록에 `--input`이 없으면 아무것도 읽지 않고 `replay requires --input FILE …`이다. `--input FILE`을 주면 세 경우다. 파일을 열 수 없으면(디렉터리 포함) 읽기 전에 `cannot read replay input file`, 기록한 바이트 수를 채우기 전에 EOF가 오면 그때까지 읽은 뒤 `replay input has changed`, 기록한 바이트 수를 다 읽은 뒤 입력 지문이 다르면 역시 `replay input has changed`다. 뒤의 두 경우에 파이프·표준 입력에서 읽은 바이트는 돌아오지 않는다. 포함한 입력(`--embed-input`)은 파일을 읽지 않고 기록에서 꺼내 같은 지문을 대조한다. 어느 단계의 거부든 종료 코드 2이고 프로그램 출력·감사·디버거 배너는 없다. |
+| 효과 전 확인 | 출력·감사·디버거 배너 전에 두 단계로 확인하고, 틀리면 종료 코드 2다. **입력을 읽기 전:** 키 인증과 기록 형식, 위의 범위 밖 조합, 판 1의 원문(로더가 읽는 순서로 파일마다 고르며 파싱·연결한다)과 결합 식별값·논리 이름·순서, 판 2 이후의 원문, 판 1의 검사·디버그 로워링, 판 2 이후의 준비(판 순서로, 일반 로더·검사·디버그 로워링과 기록하는 세션과 같은 리로드 비교 `modules`·`interface`)다. 여기서 끝나면 `--input`의 파이프·표준 입력은 한 바이트도 읽지 않는다. 빠진 원문은 `replay source for revision R, file F is neither at its path nor in the --sources-from directory`, 해시가 다른 저장소 파일은 `replay source for revision R, file F in the --sources-from directory does not match the recording`이다(경로·모듈 이름·해시는 쓰지 않는다). 판 1을 포함해 어느 판이든 다시 만들지 못하면 `recorded revision N cannot be rebuilt: …`다. 파싱·검사·로워링 실패는 `its sources failed checking [E_TYPE]`처럼 진단 코드만, 리로드 비교의 실패는 그 사유(`interface`·`modules`의 문구)를 쓰고, 판 1의 로더가 기록한 소스 표보다 많은 파일을 요구하면 그 경로를 읽지 않고 `the loader read a different set of files`다. **입력을 읽은 뒤:** 외부 입력은 그다음에 열고 읽는다. 외부 입력을 소비한 기록에 `--input`이 없으면 아무것도 읽지 않고 `replay requires --input FILE …`이다. `--input FILE`을 주면 세 경우다. 파일을 열 수 없으면(디렉터리 포함) 읽기 전에 `cannot read replay input file`, 기록한 바이트 수를 채우기 전에 EOF가 오면 그때까지 읽은 뒤 `replay input has changed`, 기록한 바이트 수를 다 읽은 뒤 입력 해시가 다르면 역시 `replay input has changed`다. 뒤의 두 경우에 파이프·표준 입력에서 읽은 바이트는 돌아오지 않는다. 포함한 입력(`--embed-input`)은 파일을 읽지 않고 기록에서 꺼내 같은 해시(fingerprint)를 대조한다. 어느 단계의 거부든 종료 코드 2이고 프로그램 출력·감사·디버거 배너는 없다. |
 | 실행 | 디버그 로워링한 MIR을 기록한 스케줄·입력으로 실행하며 순번이 교체 지점과 같아지는 정지에서 그 판을 적용한다(같은 정지의 연속 리로드는 기록 순서대로 모두). 그 정지의 태스크·프레임 리비전·파일·행·열이 다르면 `replay reached the stop of recorded revision N at a different place than the recording`, 순번에 이르기 전에 끝나면 `replay ended before reaching the stop of every recorded revision`, 종료 코드 2다. 자연 종료에서는 기존 재생과 같이 남은 사건·소비한 입력·결과를 대조한다. 디버거 없는 재생의 표준 출력·감사·종료 코드는 원래 세션의 프로그램과 같다(정상 0, 기록한 패닉은 원래 진단과 1). `--input`, `--trace-result`, `--trace-tasks`, `--trace-mir`(디버그 로워링의 적중)를 함께 쓸 수 있다. |
-| `--debug --editor` | 편집기 브리지(명령 FD 3, 이벤트 FD 4)로 같은 재생을 연다. 위의 효과 전 확인을 모두 마친 뒤에야 `ready`를 쓰므로, 거부는 터미널 재생과 같은 문구·종료 코드 2이고 편집기 채널에는 아무 이벤트도 쓰지 않는다. 연결 `ready`에 `"replayReload":1`이 붙고, `sources 1` 뒤에 `revisions 1`을 보낸 클라이언트에게만 기록한 판을 알린다. 소스 목록만 승인하고 판을 협상하지 않은 채 `go`를 보내면 프로그램 출력·태스크 시작 전에(외부 입력은 `ready` 전의 효과 전 확인에서 이미 읽었다) `this editor debugger cannot show the recorded revisions of this replay; update the Salus extension, or run salus replay --sources-from DIR --debug in a terminal`, 종료 코드 2다(소스 목록도 승인하지 않은 이전 클라이언트는 이전과 같은 `E_MODULE_UNSUPPORTED`). 판마다 기록하는 편집기 세션의 판 게시와 같은 `reloaded`(`"status":"applied"`, 판별 소스 표 `sources`, `revision`·`hash`·`lines`)에 `"recorded"`를 더해 알린다. 값은 그 판을 적용한 정지의 `task`·`source`·`line`·`column`(열은 그 프레임의 판 원문으로 센 UTF-16)이고 첫 `go` 전의 판이면 `{}`이며, 이 필드를 빼면 기록 세션의 이벤트와 바이트가 같다. 터미널과 같이 정지의 판은 그 정지의 `go` 뒤, 첫 `go` 전의 판은 시작하는 `go` 뒤 프로그램 효과 전에 적용하고, 판마다 다음 `go`까지 명령을 받으므로 클라이언트는 다음 판을 설치하기 전에 그 판 기준으로 중단점을 다시 건다(새 판의 규칙은 비어 있다). 구독하지 않은 패닉·데이터 변경의 정지도 순번에 들므로 그 판도 같은 이벤트로 알린다. 프레임과 위치의 `revision`은 그 프레임이 시작한 판이다. 컴파일러는 판 2 이후의 원문을 보내지 않는다. 클라이언트는 판별 소스 표의 해시로 그 판의 바이트를 원래 경로(같은 해시일 때)나 `DIR/<해시>`에서 고른다. 클라이언트의 `reload`는 `replay-linked`, 명령 채널의 EOF는 대조 없이 종료 코드 0이다. [아래 예](#편집기에서-여러-판-기록을-재생하기) |
+| `--debug --editor` | 편집기 브리지(명령 FD 3, 이벤트 FD 4)로 같은 재생을 연다. 위의 효과 전 확인을 모두 마친 뒤에야 `ready`를 쓰므로, 거부는 터미널 재생과 같은 문구·종료 코드 2이고 편집기 채널에는 아무 이벤트도 쓰지 않는다. 연결 `ready`에 `"replayReload":1`이 붙고, `sources 1` 뒤에 `revisions 1`을 보낸 클라이언트에게만 기록한 판을 알린다. 소스 목록만 승인하고 판을 협상하지 않은 채 `go`를 보내면 프로그램 출력·태스크 시작 전에(외부 입력은 `ready` 전의 효과 전 확인에서 이미 읽었다) `this editor debugger cannot show the recorded revisions of this replay; update the Salus extension, or run salus replay --sources-from DIR --debug in a terminal`, 종료 코드 2다(소스 목록도 승인하지 않은 이전 클라이언트는 이전과 같은 `E_MODULE_UNSUPPORTED`). 판마다 기록하는 편집기 세션의 판 게시와 같은 `reloaded`(`"status":"applied"`, 리비전별 소스 표 `sources`, `revision`·`hash`·`lines`)에 `"recorded"`를 더해 알린다. 값은 그 판을 적용한 정지의 `task`·`source`·`line`·`column`(열은 그 프레임의 판 원문으로 센 UTF-16)이고 첫 `go` 전의 판이면 `{}`이며, 이 필드를 빼면 기록 세션의 이벤트와 바이트가 같다. 터미널과 같이 정지의 판은 그 정지의 `go` 뒤, 첫 `go` 전의 판은 시작하는 `go` 뒤 프로그램 효과 전에 적용하고, 판마다 다음 `go`까지 명령을 받으므로 클라이언트는 다음 판을 설치하기 전에 그 판 기준으로 중단점을 다시 건다(새 판의 규칙은 비어 있다). 구독하지 않은 패닉·데이터 변경의 정지도 순번에 들므로 그 판도 같은 이벤트로 알린다. 프레임과 위치의 `revision`은 그 프레임이 시작한 판이다. 컴파일러는 판 2 이후의 원문을 보내지 않는다. 클라이언트는 리비전별 소스 표의 해시로 그 판의 바이트를 원래 경로(같은 해시일 때)나 `DIR/<해시>`에서 고른다. 클라이언트의 `reload`는 `replay-linked`, 명령 채널의 EOF는 대조 없이 종료 코드 0이다. [아래 예](#편집기에서-여러-판-기록을-재생하기) |
 | `--debug` | [디버거 재생](#저장한-v2-기록을-디버거로-재생하기)과 같은 규칙이다. 기록한 리로드는 그 순번에서 자동으로 적용한다. 판 하나를 적용할 때마다 사용자의 중단점을 그 판에 다시 걸고(실행할 수 없는 줄이 된 중단점은 기록 세션의 `reload`처럼 `breakpoint on …: line has no executable statement`로 알린다) 표준 오류에 `[recorded reload] revision N applied at FILE:LINE:COLUMN (task T)`(첫 `go` 전이면 배너 앞에 `… applied before the program started`) 한 줄로 알린다. 같은 정지에서 여러 판을 적용하면 판마다 이 순서이므로 경고가 기록 세션과 같은 순서로 나온다. 사용자의 `reload`는 `replay-linked` 문구로 거부한다. 이전 버전의 프레임은 이전 버전의 원문·위치로 보인다. `q`와 명령 입력의 EOF는 대조 없이 종료 코드 0이다. |
 | 범위 밖 | `--engine ast`(끝까지 실행한 여러 판 기록은 `a reloaded recording replays only with the MIR engine`, 멈춘 자리를 담은 여러 판 중단 기록은 `an interrupted recording replays only with the MIR engine`, 모두 종료 코드 2), 멈춘 자리가 없는 이전 버전의 중단 기록(v1·v2, `this interrupted recording was saved by an earlier salus …`), 이전 판이 쓴 순번 없는 여러 판 기록(`this recording does not number the stops of its reloads; …`), 여러 판이 아닌 기록(`--sources-from requires a recording of a linked debug session that reloaded function bodies`, 이전 버전과 같은 문구이며 단일 소스 기록에도 쓴다)은 소스·입력을 읽기 전에 종료 코드 2다. `--info`와 함께 쓰면 사용법 오류다. |
-| `--info` | 순번을 담은 기록은 세 질의 모두 기존 필드를 그대로 두고 교체 지점마다 `sequence`를, 객체 끝에 `"sourcesFrom":true`(멈춘 자리가 없는 이전 버전의 중단 기록은 `false`)를 더한다. 현재 버전의 중단 기록은 그 뒤에 멈춘 자리 `end`를 더한다. 입력 경계가 없으면 요약 질의의 상한은 332바이트다(`end`가 없으면 177바이트). 입력 경계 수가 붙으면 최대 24바이트가 더해진다. 순번 없는 기록의 출력은 이전 버전과 바이트가 같다. VS Code 확장(0.35.0)은 `"sourcesFrom":true`인 기록을 판별 원문 저장소 폴더를 고르게 한 뒤 디버거로 열고(멈춘 자리를 담은 중단 기록은 [그 자리까지](#중단한-디버그-세션의-기록을-그-자리까지-재생하기)), 멈춘 자리가 없는 중단 기록과 순번 없는 기록은 열지 않고 알린다. |
+| `--info` | 순번을 담은 기록은 세 질의 모두 기존 필드를 그대로 두고 교체 지점마다 `sequence`를, 객체 끝에 `"sourcesFrom":true`(멈춘 자리가 없는 이전 버전의 중단 기록은 `false`)를 더한다. 현재 버전의 중단 기록은 그 뒤에 멈춘 자리 `end`를 더한다. 입력 경계가 없으면 요약 질의의 상한은 332바이트다(`end`가 없으면 177바이트). 입력 경계 수가 붙으면 최대 24바이트가 더해진다. 순번 없는 기록의 출력은 이전 버전과 바이트가 같다. VS Code 확장(0.35.0)은 `"sourcesFrom":true`인 기록을 리비전별 소스 저장소 폴더를 고르게 한 뒤 디버거로 열고(멈춘 자리를 담은 중단 기록은 [그 자리까지](#중단한-디버그-세션의-기록을-그-자리까지-재생하기)), 멈춘 자리가 없는 중단 기록과 순번 없는 기록은 열지 않고 알린다. |
 
 #### 편집기에서 여러 판 기록을 재생하기
 
@@ -1791,7 +1792,7 @@ printf 'c\nbt\nn\nq\n' | "$SALUS" replay "$WORK/waited.salrec" --debug
 
 기록 세션은 `waiting`을 쓰고 종료 코드 0이다. `--info`는 `"input":"embedded"`이고 끝에 `"end":{"kind":"input","task":"1","revision":1,"source":0,"line":5,"column":16,"sequence":"2"}`다. 5행 16열은 `io::read_line()`이고, 그 전의 정지는 4·5행의 두 사이트다. 재생은 `waiting`을 쓴 뒤 `salus: reached the end of the interrupted recording: the program was waiting for input at …/app.sal:5:16 (task 1)`과 종료 코드 0이다. `ha`를 읽은 줄도, 그 뒤의 출력도 없다. `--debug`는 `[end of recording] [waiting for input] main at …/app.sal:5:16 (task 1, frame 1)`에서 멈추고, `bt`는 그 읽기의 위치를 보이며 `resume` 없는 `n`은 거부한다.
 
-여러 판 중단 기록도 판별 원문 저장소로 그 자리까지 재생한다. 아래 명령은 [여러 판 기록 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `twins.salproj`를 새 `"$DEMO"`에 처음 상태로 만든다. 그 뒤 `left::twice(1)`에서 판 2를 적용하고, 다음 정지(판 2로 시작한 `left::twice(2)`)에서 `q`로 끝낸다.
+여러 판 중단 기록도 리비전별 소스 저장소로 그 자리까지 재생한다. 아래 명령은 [여러 판 기록 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `twins.salproj`를 새 `"$DEMO"`에 처음 상태로 만든다. 그 뒤 `left::twice(1)`에서 판 2를 적용하고, 다음 정지(판 2로 시작한 `left::twice(2)`)에서 `q`로 끝낸다.
 
 ```sh
 DEMO="$(mktemp -d "${TMPDIR:-/tmp}/salus-reload.XXXXXX")"
@@ -1817,7 +1818,7 @@ VS Code의 **실행 기록 재생**(확장 0.35.0)은 끝난 자리를 담은 �
 
 ### 단일 소스 프로그램의 여러 판·중단 디버그 기록 재생하기
 
-로컬 모듈을 가져오지 않는 프로그램(v1 기록, `SALREC01`)의 기록하는 디버그 세션도 [연결한 프로그램](#판별-원문을-저장하고-여러-판-기록을-재생하기)과 같이 본문을 바꾼 판과 끝나기 전에 멈춘 자리를 기록하고 그대로 재생한다. `--keep-sources DIR`도 같은 규칙으로 판별 원문을 저장한다. 아래 명령은 저장소 루트에서 새 디렉터리에 프로그램을 만들고, 두 번째 반복의 10행 정지에서 `step` 본문을 바꾼 세션을 기록한 뒤 재생한다.
+로컬 모듈을 가져오지 않는 프로그램(v1 기록, `SALREC01`)의 기록하는 디버그 세션도 [연결한 프로그램](#판별-원문을-저장하고-여러-판-기록을-재생하기)과 같이 본문을 바꾼 판과 끝나기 전에 멈춘 자리를 기록하고 그대로 재생한다. `--keep-sources DIR`도 같은 규칙으로 리비전별 소스를 저장한다. 아래 명령은 저장소 루트에서 새 디렉터리에 프로그램을 만들고, 두 번째 반복의 10행 정지에서 `step` 본문을 바꾼 세션을 기록한 뒤 재생한다.
 
 ```sh
 SALUS=./compiler/prototype/build/salus
@@ -1868,7 +1869,7 @@ printf 'c\nbt\nc\nq\n' | "$SALUS" replay "$SOLO/stopped.salrec" --debug
 | 원문 읽기 | `--sources-from` 없이 재생하는 기록(v1·v2, 완주·중단)의 시작 소스·가져온 모듈과, 모든 재생의 `--source FILE.salproj` 매니페스트는 `run`·`debug`와 같은 일반 읽기다. 그래서 `--source /dev/stdin`·프로세스 치환·작성자가 쓰는 FIFO로 준 원문도 읽는다. 없거나 읽을 수 없으면 `cannot read recorded source; use --source FILE`(가져온 모듈은 `replay source has changed`, 매니페스트는 `FILE.salproj:1:1: [E_PROJECT_IO] cannot read the project manifest`), 종료 코드 2다. 남긴 경계: 작성자 없는 FIFO에서는 그 작성자를 기다린다(파이프로 준 소스와 구분할 수 없다). `--sources-from` 재생은 원래 시작 소스·모듈 경로를 기다리지 않고 확인한 뒤 저장소로 넘어가므로, 원래 시작 소스나 모듈의 디렉터리가 통째로 없어도, 다른 작업 디렉터리에서도 같은 결과다(인수가 절대 경로이고 모듈 뿌리는 시작 소스의 경로로 정한다). |
 | 재생 | `replay R [--sources-from DIR] [--source FILE] [--input FILE]`, `--debug`, `--debug --editor`는 연결한 프로그램의 여러 판 재생·중단 기록 재생과 같은 효과 전 확인(키 인증, 범위 밖 조합, 모든 판의 원문과 재구성, 그 뒤의 외부 입력)·문구·종료 코드다. 판의 원문은 원래 경로의 디스크 바이트(그 판의 해시일 때, 정규 파일이 아니면 기다리지 않고 건너뛴다)나 `DIR/<해시>`에서 얻고, 빠진 원문은 `replay source for revision N, file 0 …`이다. 판을 다시 만들지 못하면 `recorded revision N cannot be rebuilt: …`이고 파이프·표준 입력의 바이트를 소비하지 않는다. 완주·중단 기록 모두 `--input`에서 기록이 소비한 바이트 수만큼만 읽는다. |
 | 편집기 협상 | 단일 소스 `ready`에 `"replayReload":1`(여러 판 재생)과 `"replayEnd":1`(중단 기록 재생)을 붙인다. 소스 목록이 없으므로 `sources 1` 없이 `revisions 1`·`ends 1`을 받는다. 판을 협상하지 않은 클라이언트(확장 0.35.0)의 시작하는 `go`는 프로그램 출력·태스크 시작 전에(외부 입력은 `ready` 전의 효과 전 확인에서 이미 읽었다) `this editor debugger cannot show the recorded revisions of this replay; …`(종료 코드 2)이고, 끝난 정지의 `go`는 협상과 상관없이 끝난 자리의 한 줄과 종료 코드 0이다. 끝난 자리에 이른 뒤의 `ends 1`은 무시한다. 사용자의 `reload`는 단일 소스 재생의 기존 문구(`replay uses a fixed source; …`)다. |
-| `--info` | 기존 필드를 그대로 두고, 순번을 담은 기록은 교체 지점의 `sequence`와 끝의 `sourcesFrom`(판별 원문 저장소로 재생할 수 있다는 `true`. 이 판이 쓰는 여러 판 기록은 완주·중단 모두 `true`다)을, 끝난 자리를 담은 기록은 그 뒤에 `end`를 더한다(연결한 프로그램과 같은 뜻이다). 요약 질의의 바이트 상한은 v2 모양이 정한다. 입력 경계 수까지 담으면 356바이트, 경계가 없으면 332바이트다(가장 긴 v1 요약은 `sources`·`debugger`가 없어 그보다 짧다). |
+| `--info` | 기존 필드를 그대로 두고, 순번을 담은 기록은 교체 지점의 `sequence`와 끝의 `sourcesFrom`(리비전별 소스 저장소로 재생할 수 있다는 `true`. 이 판이 쓰는 여러 판 기록은 완주·중단 모두 `true`다)을, 끝난 자리를 담은 기록은 그 뒤에 `end`를 더한다(연결한 프로그램과 같은 뜻이다). 요약 질의의 바이트 상한은 v2 모양이 정한다. 입력 경계 수까지 담으면 356바이트, 경계가 없으면 332바이트다(가장 긴 v1 요약은 `sources`·`debugger`가 없어 그보다 짧다). |
 | 이전 버전의 기록 | 직전 판(`b699fef`)과 그 이전 CLI가 쓴 단일 소스 중단 기록(끝난 자리 없음)은 `this interrupted recording was saved by an earlier salus and does not record where its session ended; record the session again with this salus to replay it up to that point`, 순번 없는 단일 소스 여러 판 기록은 `this recording does not number the stops of its reloads; record the session again with this salus to replay it with --sources-from`이다. 둘 다 소스·입력을 읽기 전에 종료 코드 2이고(`--sources-from`·`--debug`·`--editor`·`--engine ast`와 상관없이), `--info`는 이전과 같은 바이트다. |
 | 이전 CLI | 직전 버전과 그 이전 판독기는 v1의 순번 표지(128)와 v1 중단 기록의 결과 바이트 3을 거부한다. 그래서 이 판이 쓴 단일 소스 여러 판·중단 기록을 `--info`와 재생 모두 `invalid or unsupported recording`(종료 코드 2)으로 거부하며, 다른 종류로 읽어 재생하지 않는다. |
 | 형식 | 순번 표지(128)가 있는 v1 기록(리로드 표지 16·MIR 표지 4와 함께)의 교체 지점은 태스크(8), 프레임 리비전(4), 행(4), 열(4), 순번(8), 게시한 판의 SHA-256(소문자 16진 64자리) 92바이트다. 중단 기록의 결과 바이트 3 뒤의 끝난 자리 37바이트는 v2와 같고 파일 번호는 0이다. 판독기는 v2와 같은 규칙(순번 순서·같은 정지의 같은 자리·바로 앞 판과 다른 해시·끝난 자리와 교체 지점의 관계)으로 본다. |
@@ -1893,7 +1894,7 @@ grep resum "$GO/events.jsonl"
 printf 'c\n' | "$SALUS" debug --input "$GO/input.txt" "$GO/twice.sal"
 ```
 
-기록 세션은 첫 줄 `alpha`(읽은 줄 끝 포함)만 쓰고 종료 코드 0이다. 기록은 소비한 6바이트 `alpha\n`의 지문만 담는다. 두 번째 명령은 첫 `c`로 `[end of recording] main at …/twice.sal:12:9 (task 1, frame 1)`에 멈추고, 그 자리의 `c`를 `the interrupted recording ends here; c, s, n and o would run the program past it (resume runs it on for real; q ends the replay)`로 거부한다. `resume`은 다음 한 줄을 쓴 뒤 같은 정지에 머문다. `bt`는 그 자리의 스택(`#0 main at …/twice.sal:12:9 (frame 1)`)이다. 그 뒤의 `c`가 프로그램을 실제로 계속해 `beta`와 `6`을 쓰고 `[program finished]`와 종료 코드 0이다.
+기록 세션은 첫 줄 `alpha`(읽은 줄 끝 포함)만 쓰고 종료 코드 0이다. 기록은 소비한 6바이트 `alpha\n`의 해시(fingerprint)만 담는다. 두 번째 명령은 첫 `c`로 `[end of recording] main at …/twice.sal:12:9 (task 1, frame 1)`에 멈추고, 그 자리의 `c`를 `the interrupted recording ends here; c, s, n and o would run the program past it (resume runs it on for real; q ends the replay)`로 거부한다. `resume`은 다음 한 줄을 쓴 뒤 같은 정지에 머문다. `bt`는 그 자리의 스택(`#0 main at …/twice.sal:12:9 (frame 1)`)이다. 그 뒤의 `c`가 프로그램을 실제로 계속해 `beta`와 `6`을 쓰고 `[program finished]`와 종료 코드 0이다.
 
 ```text
 [resumed] past the end of the recording the program runs for real: nothing from here on is replayed or checked against the recording
@@ -1917,7 +1918,7 @@ printf 'c\n' | "$SALUS" debug --input "$GO/input.txt" "$GO/twice.sal"
 | 끝난 자리 전의 불일치 | 이어 가기를 요청해도 끝난 자리에 이르기 전의 실행은 기존 재생과 같다. 그 자리를 대조하다 갈라지면(다른 자리, 사건 수, 소비한 입력, 프로그램이 먼저 끝남) 기존 문구와 종료 코드 2로 끝나고 이어 가지 않는다. |
 | 편집기 협상 | 기존 `ends 1` 뒤에, 끝난 자리에 이르기 전에 `resumes 1`을 보낸다(늦거나 `ends 1` 없는 `resumes 1`은 무시한다). 컴파일러는 응답하지 않고, 끝난 자리 이벤트(`"recordingEnd":"stop"`·`"input"`을 붙인 정지 이벤트, `{"event":"recordingEnd","at":"start"}`)의 끝에 `"resumable":true`를 붙인다. 이 필드로 이 명령을 아는 컴파일러를 구별한다. 시작 전의 끝도 그 뒤에 명령을 받는다. |
 | 편집기 `resume` | 협상한 클라이언트가 끝난 자리에서 보낸 `resume`에 `{"event":"resumed"}`로 답하고 `go`까지 명령을 더 받는다. 그 `go`가 프로그램을 계속한다(시작 전이면 처음부터 실행한다). 그 뒤의 정지·패닉·데이터 이벤트는 일반 디버그 세션과 같다. 협상한 클라이언트가 `resume` 없이 `go`를 보내면 이전과 같이 끝난 자리의 한 줄과 종료 코드 0이고, 명령 채널의 EOF는 한 줄 없이 0이다. 협상하지 않은 클라이언트(확장 0.36.0)의 `resume`·`resumes 1`은 모르는 줄로 무시하므로 바이트와 종료가 이전과 같다. |
-| 편집기 핫 리로드 | `resumes 1` 바로 뒤에 선택적으로 `resumeload 1`을 보낸다. 컴파일러는 이어 간 뒤 본문 적용이 가능할 때만 `{"event":"resumed","hotReload":true}`로 응답한다. 그 뒤의 `reload DIGEST`와 판별 원문은 일반 디버거와 같다. 이전 컴파일러는 새 요청을 무시하고 기존 `{"event":"resumed"}`로 응답한다. |
+| 편집기 핫 리로드 | `resumes 1` 바로 뒤에 선택적으로 `resumeload 1`을 보낸다. 컴파일러는 이어 간 뒤 본문 적용이 가능할 때만 `{"event":"resumed","hotReload":true}`로 응답한다. 그 뒤의 `reload DIGEST`와 리비전별 소스는 일반 디버거와 같다. 이전 컴파일러는 새 요청을 무시하고 기존 `{"event":"resumed"}`로 응답한다. |
 | 범위 밖 | 무음 재생의 이어 가기, 네이티브 기록, AST 엔진, 완주 기록(끝난 자리가 없다). |
 
 VS Code 확장 0.37.0은 재생 구성의 `resumeAfterEnd`(기본 `false`)로 이 기능을 쓴다. [VS Code 기록 재생](../editors/vscode/README.ko.md#실제-실행을-기록하고-다시-재생하기)
@@ -1954,7 +1955,7 @@ salus: no recording was saved: the replay did not resume past the end of the int
 | 받는 조합 | 끝난 자리를 담은 중단 기록의 `--debug` 재생(터미널·편집기, `--sources-from`·`--input` 포함, v1·v2)에서만 받는다. `--debug` 없는 재생(무음, `--engine`)과 완주·여러 판 완주 기록은 소스·입력을 읽기 전에 `replay --record requires --debug and an interrupted recording that records where it ended`와 사용법(종료 코드 2)으로 거부한다. `--info`와 함께 주거나 두 번 주면 기존 `invalid or repeated replay option`이다. |
 | 목적지·키·게시 | `debug --record`와 같다. 목적지는 프로그램 효과와 외부 입력 읽기 전에 검사해, 이미 있으면(원 기록 자신 포함) `recording already exists; choose a new filename`과 종료 코드 2로 시작하지 않는다. 키는 목적지를 검사할 때 사용자 키 파일이 있는지 보고(원 기록을 열었으므로 보통 있다. 없으면 `debug --record`와 같이 만든다) 게시할 때 그 파일을 다시 읽어 쓴다. 세션 도중 외부에서 키 파일을 바꾸면 새 기록은 바꾼 키로 쓰고, 원 기록은 이전 키로만 열린다. 게시는 세션이 끝난 뒤 같은 디렉터리의 비공개 임시 파일(`.salus-rec-*`)에 쓰고 덮어쓰지 않는 링크로 공개한다. 그 사이에 강제 종료되면 완성 전의 목적지는 보이지 않지만 임시 파일이 남을 수 있다. 원 기록 파일, 키, `--sources-from` 저장소는 읽기만 한다. `--keep-sources`에 같은 저장소를 지정하면 그 위치에 원문을 추가한다. |
 | 세션 끝의 종류 | 이어 간 뒤 프로그램이 정상 반환하면 결과를 담은 완주 기록(무음 재생·`--debug`로 재생할 수 있다), E_RUNTIME 패닉이면 그 파일·행·열을 담은 완주 기록(재생은 같은 진단과 종료 코드 1)이다. `q`·명령 입력의 EOF·편집기 명령 채널의 EOF는 이어 간 뒤에 처음 끝난 자리(정지, 패닉 정지, 데이터 변경 정지, 입력 대기, 프로그램을 시작하기 전)를 담은 중단 기록이며, `debug --record`의 중단과 같은 규칙이다. 그래서 그 기록을 재생해 또 이어 가며 기록할 수 있다(사슬). 끝난 자리에서 이어 간 바로 그 자리에서 끝내면 새 기록은 원 기록과 평문이 같다(재생이 읽은 시작 소스의 절대 경로가 원 기록의 경로와 같을 때다. `--source`로 옮긴 소스를 읽었으면 그 경로만 다르다). |
-| 입력 | 새 기록의 입력 지문과 바이트 수는 세션 전체에서 소비한 바이트 기준이다(끝난 자리까지 소비한 앞부분과 이어 간 뒤 읽은 바이트). 원 기록이 외부 입력이면 새 기록도 외부 입력이며 재생에 같은 내용의 `--input`이 필요하다. 원 기록이 입력을 담았으면(`--embed-input`) 새 기록도 소비한 바이트를 담는다. 원 기록이 담은 입력만으로 재생할 수 있었던 것처럼 새 기록도 `--input` 없이 재생하게 하기 위해서다. `--input` 없는 이어 간 읽기는 EOF이므로 담는 바이트가 원 기록과 같고, `--input`을 주면 그 나머지에서 읽은 바이트까지 담는다. 입력을 기다리던 자리에서 끝난 기록은 한 읽기가 이음매에 걸쳐도 그 읽기가 받은 바이트 전체가 한 번씩 담긴다. |
+| 입력 | 새 기록의 입력 해시와 바이트 수는 세션 전체에서 소비한 바이트 기준이다(끝난 자리까지 소비한 앞부분과 이어 간 뒤 읽은 바이트). 원 기록이 외부 입력이면 새 기록도 외부 입력이며 재생에 같은 내용의 `--input`이 필요하다. 원 기록이 입력을 담았으면(`--embed-input`) 새 기록도 소비한 바이트를 담는다. 원 기록이 담은 입력만으로 재생할 수 있었던 것처럼 새 기록도 `--input` 없이 재생하게 하기 위해서다. `--input` 없는 이어 간 읽기는 EOF이므로 담는 바이트가 원 기록과 같고, `--input`을 주면 그 나머지에서 읽은 바이트까지 담는다. 입력을 기다리던 자리에서 끝난 기록은 한 읽기가 이음매에 걸쳐도 그 읽기가 받은 바이트 전체가 한 번씩 담긴다. |
 | 입력 경계 | 프로그램이 기록한 앞부분의 EOF를 본 뒤 이어 가서 바이트를 더 읽으면, 그 앞부분의 바이트 수와 이어 가기까지 시작한 읽기 수를 기록에 담는다. 재생은 그 위치에서 EOF를 보이고, 이어 가기 뒤 첫 읽기에서 다음 바이트를 내준다. 예전 경계도 새 기록에 옮긴다. 새 바이트를 소비하지 않았으면 이번에 본 EOF의 위치는 따로 담지 않는다. 이전 CLI는 경계가 있는 기록을 `invalid or unsupported recording`과 종료 코드 2로 거부한다. |
 | 게시하지 않는 경우 | 이어 가지 않고 끝난 세션(끝난 자리 전의 `q`·EOF, 끝난 자리의 `q`·EOF, 편집기의 `resume` 없는 `go`나 채널 EOF, 끝난 자리 전에만 보낸 `resume`)은 새 기록을 남기지 않고 위의 한 줄을 표준 오류 끝에 더한다. 종료 코드·표준 출력과 그 밖의 표준 오류는 `--record` 없는 재생과 같다. 끝난 자리 전의 불일치도 같은 진단과 종료 코드 2이며, 그 한 줄을 진단 뒤의 마지막 줄로 쓴다(어떤 실패에 붙는지는 아래 표). |
 | 여러 판 | 새 기록은 원 기록의 교체 지점(순번·판·해시)을 보존한다. `--keep-sources DIR`을 더하면 이어 가는 순간 판 1과 재생한 모든 판의 검증된 원문을 `DIR`에 담고, 이어 간 뒤 적용한 판의 새 교체 지점을 이어 쓴다. 기존 판을 보관할 수 없으면 진단과 종료 코드 2로 끝나며 새 기록을 게시하지 않는다. 새 원문을 저장하지 못하면 그 리로드는 적용되지 않는다. 이 옵션으로 남긴 여러 판 기록은 `replay NEW.salrec --sources-from DIR`로 재생한다. `--keep-sources`를 생략한 기록은 이어 간 뒤의 리로드를 거부하고, 물려받은 교체 지점은 기존 원문 저장소로 재생한다. |
@@ -2014,11 +2015,11 @@ salus sources kept-auth --keep session.salrec --require-source-auth
 
 중단 기록을 `replay --debug --record NEW.salrec`으로 이어 가며 `--keep-sources`를 지정하면 출력 저장소에 기존 판과 이어 간 뒤의 판을 함께 쓴다. 입력이 인증 저장소이면 출력 저장소도 인증해야 한다. 같은 저장소를 사용하거나 새 인증 저장소를 만들 수 있다. 새 기록은 출력 저장소의 ID를 담는다. 출력 저장소를 생략하면 기존 인증 저장소에 묶인 새 기록을 쓰며, 기록하는 동안 새 판을 적용하려면 출력 `--keep-sources`가 필요하다. 필요한 판의 원문을 모두 보관하지 못하면 인증된 새 기록을 남기지 않는다. Linux에서 검색 권한만 있는 입력 저장소는 재생할 수 있다. 그 저장소를 새 기록에도 쓰려면 잠금용으로 디렉터리를 읽을 수 있어야 한다. 입력 저장소의 권한을 유지하려면 읽고 쓸 수 있는 별도 출력 저장소를 `--keep-sources`로 지정한다.
 
-VS Code의 실행 구성은 `keepSources` 또는 `resumeKeepSources`와 `authenticateSources: true`로 인증 저장소를 만든다. 재생은 `sourcesFrom`과 `requireSourceAuth: true`로 저장소 인증을 요구할 수 있다. **실행 기록 재생** 명령은 인증 정보를 담은 기록에서 저장소 폴더를 자동으로 묻는다. 정리 명령의 `salus.sources.requireAuthentication` 설정은 모든 미리 보기와 정리에 인증 저장소를 요구한다. [VS Code 사용법](../editors/vscode/README.ko.md#판별-원문-저장소-정리하기)
+VS Code의 실행 구성은 `keepSources` 또는 `resumeKeepSources`와 `authenticateSources: true`로 인증 저장소를 만든다. 재생은 `sourcesFrom`과 `requireSourceAuth: true`로 저장소 인증을 요구할 수 있다. **실행 기록 재생** 명령은 인증 정보를 담은 기록에서 저장소 폴더를 자동으로 묻는다. 정리 명령의 `salus.sources.requireAuthentication` 설정은 모든 미리 보기와 정리에 인증 저장소를 요구한다. [VS Code 사용법](../editors/vscode/README.ko.md#리비전별-소스-저장소-정리하기)
 
 ### 원문 저장소를 정리하기
 
-판별 원문 저장소(`--keep-sources DIR`)는 내용 주소이므로 여러 기록이 같은 원문을 함께 쓰고, 세션이 늘면 쌓이기만 한다. `salus sources DIR --keep R.salrec [--keep R2.salrec]… [--require-source-auth] [--prune]`은 남길 기록을 하나 이상 지정받아, 그 기록들이 `replay --sources-from DIR`로 읽을 수 있는 원문이 무엇인지와 어느 기록에도 필요하지 않은 원문이 무엇인지를 JSON 한 줄로 보고한다. 기본은 아무것도 지우지 않는다. `--prune`을 주면 보고한 후보만 지운다. 아래 명령은 [판별 원문 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `"$SALUS"`, `"$WORK"`, `kept.salrec`과 저장소 `"$WORK/kept"`를 그대로 쓴다.
+리비전별 소스 저장소(`--keep-sources DIR`)는 내용 주소이므로 여러 기록이 같은 원문을 함께 쓰고, 세션이 늘면 쌓이기만 한다. `salus sources DIR --keep R.salrec [--keep R2.salrec]… [--require-source-auth] [--prune]`은 남길 기록을 하나 이상 지정받아, 그 기록들이 `replay --sources-from DIR`로 읽을 수 있는 원문이 무엇인지와 어느 기록에도 필요하지 않은 원문이 무엇인지를 JSON 한 줄로 보고한다. 기본은 아무것도 지우지 않는다. `--prune`을 주면 보고한 후보만 지운다. 아래 명령은 [리비전별 소스 저장소 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `"$SALUS"`, `"$WORK"`, `kept.salrec`과 저장소 `"$WORK/kept"`를 그대로 쓴다.
 
 ```sh
 "$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec"
@@ -2053,7 +2054,7 @@ printf 'notes\n' > "$WORK/kept/README"
 | 사용법 오류 | 저장소나 `--keep`이 없으면 `sources requires a source store directory and at least one --keep SESSION.salrec`, 모르는 옵션·`--keep` 뒤의 빈자리·`--prune` 반복은 `invalid or repeated sources option`이며 사용법과 종료 코드 2다. 모든 항목을 지우는 형태는 없다. |
 | 동시성 | `debug --record --keep-sources`와 `replay --debug --record --keep-sources`는 원문을 저장하기 전부터 새 기록을 게시하거나 세션을 끝낼 때까지 저장소 디렉터리에 공유 잠금(`flock`)을 유지한다. 같은 디렉터리에 여러 기록 세션을 열 수 있다. `--prune`은 읽을 수 있는 `--keep` 기록을 확인한 뒤 후보를 검사하기 전부터 삭제가 끝날 때까지 배타 잠금을 유지한다. 경로 표기가 달라도 같은 디렉터리에는 같은 잠금이 적용되고, 프로세스가 끝나면 잠금이 풀린다. 잠금이 겹치면 기다리지 않고 `source store is busy; retry after recording or pruning finishes`와 종료 코드 2를 반환한다. 정리가 잠금을 얻지 못하면 JSON을 쓰거나 원문을 지우지 않는다. 파일 시스템이 잠금을 제공하지 않으면 해당 기록 또는 정리는 `cannot lock the source store directory`로 중단한다. |
 | 읽기와 외부 변경 | 미리 보기와 `replay --sources-from`은 잠금을 잡지 않는다. 미리 본 뒤 새로 게시된 기록도 남기려면 `--keep`에 추가한다. 잠금을 쓰지 않는 이전 Salus의 기록 세션이나 외부 도구와 정리를 동시에 실행하지 않는다. 외부 도구는 잠금과 무관하게 이름이나 내용을 바꿀 수 있다. 격리 중에는 원래 이름이 잠시 비고, 중단되면 임시 이름이 남을 수 있다. 다음 정리는 남은 임시 항목을 `ignored`로 보고한다. |
-| VS Code | **Salus: 원문 저장소 정리**에서 저장소와 남길 기록 모두를 고른다. **다른 폴더에서 기록 더 선택…**으로 기록을 추가할 수 있다. **미리 보기**를 골라 출력 패널의 보고서를 확인한다. **정리 계속…**과 **원문 삭제**를 차례로 누르면 현재 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지운다. 저장소가 사용 중이면 기록이나 정리가 끝난 뒤 다시 시도한다. 도중에 실패해도 출력 패널에 그때까지의 정리 결과와 진단을 표시한다. [VS Code에서 정리하기](../editors/vscode/README.ko.md#판별-원문-저장소-정리하기) |
+| VS Code | **Salus: 원문 저장소 정리**에서 저장소와 남길 기록 모두를 고른다. **다른 폴더에서 기록 더 선택…**으로 기록을 추가할 수 있다. **미리 보기**를 골라 출력 패널의 보고서를 확인한다. **정리 계속…**과 **원문 삭제**를 차례로 누르면 현재 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지운다. 저장소가 사용 중이면 기록이나 정리가 끝난 뒤 다시 시도한다. 도중에 실패해도 출력 패널에 그때까지의 정리 결과와 진단을 표시한다. [VS Code에서 정리하기](../editors/vscode/README.ko.md#리비전별-소스-저장소-정리하기) |
 | 범위 밖 | 여러 저장소의 병합, 기록 파일의 삭제, 네이티브 기록의 저장소 인증. Windows 빌드는 기록을 지원하지 않는다. |
 | 기존 동작 | 이 명령을 쓰지 않은 기록·재생·디버그·`--info`·편집기 채널 바이트·기록 파일은 직전 판(`2ad45b1`)과 같다. 사용법 문구에 이 명령의 한 줄과 설명 여덟 줄을 더했다. |
 

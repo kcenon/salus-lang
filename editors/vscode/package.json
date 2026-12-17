@@ -4,6 +4,12 @@
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
   "version": "0.39.0",
   "publisher": "salus-lang",
+  "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kcenon/salus-lang.git",
+    "directory": "editors/vscode"
+  },
   "private": true,
   "engines": {
     "vscode": "^1.74.0"
@@ -224,10 +230,12 @@
         "id": "salus",
         "aliases": ["Salus", "salus"],
         "extensions": [".sal"],
+        "icon": { "light": "./images/sal-file-light.svg", "dark": "./images/sal-file-dark.svg" },
         "configuration": "./language-configuration.json"
       },
       {
         "id": "salus-project", "aliases": ["Salus Project"], "extensions": [".salproj"],
+        "icon": { "light": "./images/salproj-file-light.svg", "dark": "./images/salproj-file-dark.svg" },
         "configuration": "./language-configuration.json"
       }
     ],
@@ -247,7 +255,7 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
+  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
     "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs test/modules.test.cjs",
     "test:editor": "node test/editor.cjs",

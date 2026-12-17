@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Salus Project File Icon (.salproj Dark)">
+  <defs>
+    <linearGradient id="salproj-sheet-dark" x1="34" y1="16" x2="222" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="salproj-spine-grad-dark" x1="34" y1="16" x2="56" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="salproj-shield-grad-dark" x1="36" y1="24" x2="220" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="salproj-badge-grad-dark" x1="68" y1="188" x2="208" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <!-- Folded-corner project manifest sheet -->
+  <path d="M 54 16 L 166 16 L 222 72 L 222 220 Q 222 240 202 240 L 54 240 Q 34 240 34 220 L 34 36 Q 34 16 54 16 Z" fill="url(#salproj-sheet-dark)" stroke="#475569" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Cobalt/Indigo left project binder spine -->
+  <path d="M 54 19 L 58 19 L 58 237 L 54 237 Q 37 237 37 220 L 37 36 Q 37 19 54 19 Z" fill="url(#salproj-spine-grad-dark)"/>
+  <!-- Dog-ear corner fold -->
+  <path d="M 166 16 L 166 56 Q 166 72 182 72 L 222 72 Z" fill="#334155" stroke="#475569" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Sealed S-Shield mark optically centered to right of spine -->
+  <g transform="translate(80 69) scale(0.45)">
+    <path d="M 64 16 L 192 16 L 224 48 L 224 146 C 224 188 188 214 128 240 C 68 214 32 188 32 146 L 32 48 Z" fill="url(#salproj-shield-grad-dark)"/>
+    <g transform="translate(128 122) rotate(45)" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="butt" stroke-linejoin="round">
+      <path d="M 14 -58 L -18 -58 A 40 40 0 0 0 -58 -18 L -58 2 A 28 28 0 0 0 -30 30 L 18 30 A 12 12 0 0 0 30 18 L 30 12"/>
+      <path d="M -14 58 L 18 58 A 40 40 0 0 0 58 18 L 58 -2 A 28 28 0 0 0 30 -30 L -18 -30 A 12 12 0 0 0 -30 -18 L -30 -12"/>
+    </g>
+    <rect x="111" y="117" width="34" height="10" rx="1.5" fill="#FFFFFF"/>
+    <rect x="123" y="105" width="10" height="34" rx="1.5" fill="#FFFFFF"/>
+  </g>
+  <!-- .salproj extension pill -->
+  <rect x="68" y="188" width="140" height="36" rx="8" fill="url(#salproj-badge-grad-dark)"/>
+  <text x="138" y="213.5" text-anchor="middle" font-family="'Space Grotesk', 'Plus Jakarta Sans', 'Inter', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="800" letter-spacing="1.8" fill="#FFFFFF">PROJ</text>
+</svg>

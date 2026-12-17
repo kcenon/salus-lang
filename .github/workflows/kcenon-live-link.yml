@@ -19,6 +19,7 @@ on:
     paths:
       - "runtime/**"
       - "tools/kcenon_deps.py"
+      - "scripts/ci/install_openssl35.sh"
       - ".github/workflows/kcenon-live-link.yml"
 
 concurrency:
@@ -32,6 +33,8 @@ jobs:
   linux-x86-64:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      OPENSSL_ROOT_DIR: /home/runner/.local/openssl-3.5.5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +42,15 @@ jobs:
 
       - name: Install native build and kcenon dependencies
         run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Restore cached OpenSSL 3.5.5 LTS prefix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: openssl-3.5.5-linux-x86_64-${{ hashFiles('scripts/ci/install_openssl35.sh') }}
+
+      - name: Install OpenSSL 3.5.5 LTS (for kcenon::network TLS)
+        run: bash scripts/ci/install_openssl35.sh "$OPENSSL_ROOT_DIR"
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(nproc)"
@@ -56,15 +68,12 @@ jobs:
             python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
-      - name: Build kcenon static-library adapters (pool, container, observability, database, pacs)
-        run: |
-          python3 -B tools/kcenon_deps.py --build \
-            --adapter pool,container,observability,database,pacs
+      - name: Build all 6 kcenon static-library adapters
+        run: python3 -B tools/kcenon_deps.py --build --adapter all
 
-      - name: Run live static-link and auto-link tests on Linux x86-64
+      - name: Run all 6 live static-link and auto-link tests on Linux x86-64
         env:
           SALUS_TEST_KCENON_LIVE: "1"
-          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
@@ -73,6 +82,8 @@ jobs:
   linux-x86-64-sanitizers:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      OPENSSL_ROOT_DIR: /home/runner/.local/openssl-3.5.5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +91,15 @@ jobs:
 
       - name: Install native build and kcenon dependencies
         run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Restore cached OpenSSL 3.5.5 LTS prefix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: openssl-3.5.5-linux-x86_64-${{ hashFiles('scripts/ci/install_openssl35.sh') }}
+
+      - name: Install OpenSSL 3.5.5 LTS (for kcenon::network TLS)
+        run: bash scripts/ci/install_openssl35.sh "$OPENSSL_ROOT_DIR"
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(nproc)"
@@ -97,16 +117,15 @@ jobs:
             python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
-      - name: Build kcenon static-library adapters with ASan and UBSan
+      - name: Build all 6 kcenon static-library adapters with ASan and UBSan
         run: |
           python3 -B tools/kcenon_deps.py --build --sanitizers \
             --build-dir .salus-build/kcenon-build-asan \
-            --adapter pool,container,observability,database,pacs
+            --adapter all
 
-      - name: Run kcenon live-link tests under ASan and UBSan
+      - name: Run all 6 kcenon live-link tests under ASan and UBSan
         env:
           SALUS_TEST_KCENON_LIVE: "1"
-          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
           SALUS_TEST_SANITIZERS: "1"
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v

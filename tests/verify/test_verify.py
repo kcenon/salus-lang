@@ -1224,6 +1224,7 @@ class StageInputsCoverReads(unittest.TestCase):
            for sid in ("editor-lint", "debug-adapter", "test-explorer", "editor-modules")},
         ("verify-tests", "README.md"): "가져온 tools/doccheck 모듈이 받은 root 아래에서 찾는 이름이다(가짜 체크아웃)",
         ("verify-tests", "spec/diagnostics.md"): "위와 같다",
+        ("verify-tests", "spec/korean-terminology.json"): "위와 같다",
         **{("verify-tests", path): "ChangeSelection이 select_for_changes·path_matches에 넘기는 가상의 경로다(읽지 않는다)"
            for path in ("docs/usage.md", "docs/07-regulatory.md", "docs/guide")},
     }

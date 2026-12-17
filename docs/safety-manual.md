@@ -7,22 +7,24 @@
 ## 1. Target Scope and Safety Classes
 
 - **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer.
-- **Out of Scope**: IEC 62304 Class C / hard real-time / allocation-free embedded targets (`#84`, `#86`), wasm32 web viewers (`#81`), 3D rendering (`#80`), and GUI frameworks (`#79`).
+- **Out of Scope**: IEC 62304 Class C / hard real-time / allocation-free embedded targets, wasm32 web viewers, 3D rendering, and GUI frameworks.
 
 ## 2. Trusted Computing Base (TCB) and Profile Enforcement
 
+![Trusted Computing Base (TCB) & Shared Responsibility](images/diagrams/tcb-shared-responsibility.svg)
+
 - **TCB boundary**: The Salus compiler front-end/type-checker/MIR-to-LLVM backend (`compiler/prototype/`), the native runtime library (`libsalus_rt.a`), and declared SOUP components tracked in `sbom.cdx.json`.
-- **Static profile rules (`#![safety_class(A|B)]`, `#65`)**:
+- **Static profile rules (`#![safety_class(A|B)]`)**:
   - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`E_PROFILE`, `CL-13`).
   - Class B forbids `.unwrap()`, `.expect()`, and explicit `panic(...)`.
-- **`unsafe` audit (`#106`)**: Every `unsafe { ... }` block must carry a non-empty `#[safety("...")]` justification audited in `unsafe-audit.json` (`CL-42`).
+- **`unsafe` audit**: Every `unsafe { ... }` block must carry a non-empty `#[safety("...")]` justification audited in `unsafe-audit.json` (`CL-42`).
 
 ## 3. Known Limitations and Residual Usability Risks
 
-- **Formative usability evaluation**: Per the 2026-12-06 roadmap decision (`docs/08-roadmap.md` 8.15 #19), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured". Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/handoff.json` within their own IEC 62366 usability engineering file.
-- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/hashing (`monocypher`), optional `kcenon` C++ runtime libraries, and host OS libraries are tracked as SOUP in `sbom.cdx.json` with 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
+- **Formative usability evaluation**: Per the 2026-12-06 roadmap decision ([08-roadmap.md](08-roadmap.md) §8.15), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured". Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/handoff.json` within their own IEC 62366 usability engineering file.
+- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/digest (`Monocypher` / `PicoSHA2`), optional `kcenon` C++ runtime libraries, and host OS libraries are inventoried in [spec/soup-inventory.md](../spec/soup-inventory.md) and tracked in `sbom.cdx.json` with a 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
 
-## 4. Tool Qualification Kit Execution (`#71`, `#27`)
+## 4. Tool Qualification Kit Execution
 
 Run the kit against the exact compiler and its adjacent `libsalus_rt.a`. Choose a new output directory to retain the synthetic sample, binary, test results, MIR trace, package and report. Without `--output` the kit prints a report and removes temporary artifacts.
 

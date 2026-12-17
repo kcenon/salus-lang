@@ -571,6 +571,21 @@ class BuildAutolinkTests(unittest.TestCase):
                 self.assertIn("main.sal", dump.stdout)
                 self.assertIn("helper.sal", dump.stdout)
 
+    def test_openssl_root_dir_link_args_resolution(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ossl = Path(tmp) / "openssl35"
+            lib_dir = ossl / "lib"
+            lib_dir.mkdir(parents=True)
+            (lib_dir / "libssl.a").write_bytes(b"")
+            with mock.patch.dict(os.environ, {"OPENSSL_ROOT_DIR": str(ossl)}):
+                self.assertEqual(kcenon_deps._openssl_lib_dir(), str(lib_dir))
+                args = kcenon_deps._adapter_system_link_args(kcenon_deps.ADAPTER_SPECS["network"])
+                self.assertEqual(args[0], f"-L{lib_dir}")
+                self.assertIn("-lssl", args)
+                self.assertIn("-lcrypto", args)
+
     def test_s3_build_default_output_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

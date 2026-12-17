@@ -2,7 +2,7 @@
 
 > **언어**: [English](README.md) | **한국어**
 
-[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) 기반의 4패널 영상 뷰어(MPR 3면 + 3D) 풀스크린 TUI입니다. 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**과 고정 4분할 레이아웃 제자리 갱신(`tui_app.sal`)을 구현합니다.
+[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.ko.md) 기반의 4패널 영상 뷰어(MPR 3면 + 3D) 풀스크린 TUI입니다. 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**과 고정 4분할 레이아웃 기반 화면 제자리 갱신(`tui_app.sal`)을 구현합니다.
 
 ## 실행 화면 (실제 TTY 풀스크린)
 
@@ -16,7 +16,7 @@
 
 ## 구성 파일
 
-- `viewer_state_tui.salproj` / `viewer_state_tui.requirements.txt` — 프로젝트 및 추적 요구사항(`REQ-VWR-001`~`003`)
+- `viewer_state_tui.salproj` / `viewer_state_tui.requirements.txt` — 프로젝트 설정 및 추적 요구사항(`REQ-VWR-001`~`003`)
 - `view/viewport.sal` — 공유 크로스헤어, LPS↔RAS 변환, 프리셋 및 환자 맥락 가림 상태 머신
 - `view/display_list.sal` — 고정 4분할 풀스크린 2D 표시 목록(Display List) 렌더러
 - `tui_app.sal` — `term::*` 기반 실시간 풀스크린 TTY 진입점(`1/2/3/4`, `Up/Down`, `s/v/q`)

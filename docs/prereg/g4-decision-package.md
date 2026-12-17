@@ -12,8 +12,10 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
   - Reconciliation CLI use specification, task inspection results, and residual use-risk handoff (`usability/handoff.json`) noting that representative-user formative evaluation has not been performed ("not measured")
 - **CVD, Patching, Defect Notification & Support Period (`#72`, FD&C Act §524B alignment)**:
   - Public policy and intake channel: [SECURITY.md](../../SECURITY.md) (48-hour initial acknowledgment, emergency patches for critical/high issues, regular quarterly patches, minimum 3-year security support for v1)
-  - All SOUP components in SBOM (`sbom.cdx.json`) include `support_status` and `eol_date` (`tools/salus_sbom_provenance.py`, `#67`)
+  - SOUP inventory and SBOM traceability (`#36`, `#67`): [spec/soup-inventory.md](../../spec/soup-inventory.md) records vendored, C99 system, and pinned `kcenon.lock.json` SOUP dependencies; SBOM (`sbom.cdx.json`) includes `support_status` and `eol_date` for every SOUP component (`tools/salus_sbom_provenance.py`, `#67`)
   - Mock defect intake, affected-version identification, notification, and patched-release verification drill completed: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, contract test `tests/prototype/test_cvd_drill.py`)
+- **Sealed Diagnostics Field Failure Drill (`#69`, G4 ⑤)**:
+  - Simulated field-failure drill completed against the native `salus` CLI (`salus seal` / `salus unseal`) and retention TTL policy: `python3 -IB tools/sealed_diag_drill.py` (`G4-SEALED-DRILL-2026-001`, contract test `tests/prototype/test_cli_seal_diagnostics.py`), verifying consent gating, `ops`/`diag` channel `[E_PHI]` rejection, Monocypher AEAD sealing, tamper/wrong-key rejection, TTL expiration (`1..=90` days), and SHA-256 hash-chained audit logging
 
 ## 2. External Review Package and Sign-Off Form (`#73`, G4 ①·③·④)
 
@@ -25,13 +27,13 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
 
 ## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)
 
-| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-15 `develop`) |
+| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-17 `develop`) |
 |---|---|---|---|
 | P1a | `#16` (closed), `#100` (closed) | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (including `ANO-001` Linux Clang) | **Complete — P1a exit approved by `kcenon` (`2026-12-15`, `develop` @ `fbf59ad`)** |
-| G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | Decision & Track M reproducibility verified · awaiting `kcenon` judgment |
+| G1 | `#17` (closed), `#36` (closed), `#101` (closed) | `docs/prereg/g1-decision-package.md`, `spec/soup-inventory.md`, `tests/m1/test_track_m_reproducibility.py` | **Complete — G1 Continue approved by `kcenon` (`2026-12-17`, `develop` @ `ed3b86b`, Decision #21)** |
 | P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-engine supervisor, `dev::` boundary, P1b acceptance bundle, `Gy`/`Sv`/`HU` kind tags | Implemented and verified |
 | P2·G2 | `#13` (closed), `#19` (closed), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16 · 24/24 · 398/398 complete** (`#13`, `#19` closed) |
-| P3·G3 | `#12` (closed), `#21` (closed), `#57` (closed), `#20`, `#23`, `#30`, `#44`~`#56`, `#104`, `#105` | `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`, `measure_ack.py`, `test_g3_defensive_fuzz.py`, `g3-security-dependency-review.md` | **Linux x86-64 CI 80/80 · 360/360 ACK · defensive fuzzing complete** (`#12`, `#21`, `#57` closed) · awaiting Hypothesis B effort tally (`#105`) and usability approval |
+| P3·G3 | `#12` (closed), `#21` (closed), `#57` (closed), `#105` (closed), `#20`, `#23`, `#30`, `#44`~`#56`, `#104` | `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`, `measure_ack.py`, `test_g3_defensive_fuzz.py`, `g3-security-dependency-review.md`, `p3-entry-freeze.md` | **Linux x86-64 CI 80/80 · 360/360 ACK · defensive fuzzing complete** (`#12`, `#21`, `#57` closed) · Hypothesis B recorded as not measured (retrospective boundary, `#105` closed) · awaiting usability approval |
 | P3b·G3b | `#24` (closed), `#25` (closed), `#60` (closed), `#64` (closed), `#22`, `#26`, `#58`~`#63` | `review/m1-hu/evidence/5fd1439-linux-x86-64/`, `review/m4-gateway/`, `test_g3b_dicom_defensive_fuzz.py`, `g3b-security-review.md` | **Linux x86-64 HU 42/42 dual-path · M4 differential 8/8 · DICOM defensive fuzzing complete** (`#24`, `#25`, `#60`, `#64` closed) · awaiting external domain & usability approval |
 | P5·G4 | `#72` (closed), `#27`, `#28`, `#32`, `#65`~`#71`, `#73`, `#106` | `SECURITY.md`, `tools/cvd_drill.py`, `docs/safety-manual.md`, `tools/qualification_kit.py`, `salus_evidence.py`, this document | **CVD mock defect drill (`#72` closed), Safety Manual & Qualification Kit runs complete** · awaiting external RA (`#71`), pentest/domain approval (`#73`), and `kcenon` G4 sign-off |
 
@@ -41,6 +43,6 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
 - [x] G4 ② Finalize CVD, patching, and defect-notification procedures and complete mock defect drill (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
 - [ ] G4 ③ Confirm 0 critical/high findings in external penetration test (`#73`)
 - [ ] G4 ④ Obtain full v1 approval from domain reviewer (`#73`)
-- [ ] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`)
+- [x] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`, `tools/sealed_diag_drill.py`, `G4-SEALED-DRILL-2026-001`)
 - [x] G4 ⑥ Confirm `salus_evidence.py` rejects non-release profiles (`tools/qualification_kit.py`)
 - [ ] G4 ⑦ Complete long-term roadmap re-evaluation (Stage 9) and sign off on v1 release

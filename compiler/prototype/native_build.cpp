@@ -556,7 +556,22 @@ std::vector<std::string> detect_stdlib_domains(const Module& module) {
     return domains;
 }
 
+std::string openssl_lib_dir(const std::string& prefix) {
+    if (prefix.empty()) return {};
+    std::error_code ec;
+    const fs::path lib = fs::path(prefix) / "lib";
+    if (fs::is_directory(lib, ec)) return lib.string();
+    const fs::path lib64 = fs::path(prefix) / "lib64";
+    if (fs::is_directory(lib64, ec)) return lib64.string();
+    return {};
+}
+
 std::string find_openssl_prefix() {
+    if (const char* env_root = std::getenv("OPENSSL_ROOT_DIR"); env_root && *env_root) {
+        std::error_code ec;
+        const fs::path p(env_root);
+        if (fs::is_directory(p / "include", ec) && !openssl_lib_dir(p.string()).empty()) return p.string();
+    }
     for (const char* cand : {"/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"}) {
         std::error_code ec;
         if (fs::is_directory(fs::path(cand) / "include", ec) && fs::is_directory(fs::path(cand) / "lib", ec))
@@ -899,9 +914,9 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
 
         if (spec->sqlite_link) flags.emplace_back("-lsqlite3");
         if (spec->openssl_link || spec->crypto_link) {
-            const std::string ossl_prefix = find_openssl_prefix();
-            if (!ossl_prefix.empty()) {
-                const std::string flag = "-L" + (fs::path(ossl_prefix) / "lib").string();
+            const std::string ossl_lib = openssl_lib_dir(find_openssl_prefix());
+            if (!ossl_lib.empty()) {
+                const std::string flag = "-L" + ossl_lib;
                 if (seen_L.insert(flag).second) flags.push_back(flag);
             }
             if (spec->openssl_link) {
@@ -909,6 +924,9 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
                 flags.emplace_back("-lcrypto");
             } else {
                 flags.emplace_back("-lcrypto");
+            }
+            if (!target_is_apple(target_triple) && !has_link_flag_containing(flags, "-ldl")) {
+                flags.emplace_back("-ldl");
             }
         }
         if (spec->icu_link) {
@@ -1058,13 +1076,16 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (needs_sqlite && !has_link_flag_containing(effective_link_flags, "sqlite3"))
                 effective_link_flags.emplace_back("-lsqlite3");
             if (needs_openssl) {
-                if (!openssl_prefix.empty()) {
-                    const std::string lib_flag = "-L" + (fs::path(openssl_prefix) / "lib").string();
+                const std::string ossl_lib = openssl_lib_dir(openssl_prefix);
+                if (!ossl_lib.empty()) {
+                    const std::string lib_flag = "-L" + ossl_lib;
                     if (!has_link_flag_containing(effective_link_flags, lib_flag))
                         effective_link_flags.push_back(lib_flag);
                 }
                 if (!has_link_flag_containing(effective_link_flags, "-lssl")) effective_link_flags.emplace_back("-lssl");
                 if (!has_link_flag_containing(effective_link_flags, "-lcrypto")) effective_link_flags.emplace_back("-lcrypto");
+                if (!target_is_apple(target_triple) && !has_link_flag_containing(effective_link_flags, "-ldl"))
+                    effective_link_flags.emplace_back("-ldl");
             }
         };
         maybe_add_shim("container", "framing_shim", nullptr, "libsalus_rt_kcenon_container", "framing_shim.o", false, false);

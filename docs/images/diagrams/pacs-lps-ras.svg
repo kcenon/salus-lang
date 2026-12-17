@@ -1,53 +1,85 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 345" width="100%" role="img" aria-label="Type-Safe Patient Coordinate Systems: Point3&lt;Lps&gt; vs Point3&lt;Ras&gt;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="100%" role="img" aria-label="Type-Safe Patient Coordinate Systems: Point3&lt;Lps&gt; vs Point3&lt;Ras&gt;">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
-    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
-    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
-    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
-    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
-    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="386" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
   </defs>
-  <rect x="2" y="2" width="896" height="341" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-  <text x="450.0" y="28" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Type-Safe Patient Coordinate Systems: Point3&lt;Lps&gt; vs Point3&lt;Ras&gt;</text>
-  <text x="450.0" y="47" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748b">Phantom type tags prevent silent left-right / anterior-posterior anatomical flips</text>
-  <rect x="28" y="66" width="255" height="210" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
-  <rect x="28" y="66" width="255" height="34" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
-  <text x="155.5" y="88.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">DICOM Standard: Point3&lt;Lps&gt;</text>
-  <line x1="125" y1="200" x2="215" y2="200" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-  <text x="215" y="216" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#dc2626">+X Patient Left</text>
-  <line x1="125" y1="200" x2="75" y2="240" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
-  <text x="92" y="256" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#2563eb">+Y Posterior</text>
-  <line x1="125" y1="200" x2="125" y2="118" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
-  <text x="125" y="112" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#059669">+Z Superior</text>
-  <text x="155" y="270" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#475569">DICOM IPP / IOP default</text>
-  <line x1="285" y1="136" x2="336" y2="136" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-  <text x="310.5" y="128" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#dc2626">Mix</text>
-  <line x1="615" y1="136" x2="564" y2="136" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-  <text x="589.5" y="128" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#dc2626">Mix</text>
-  <rect x="338" y="90" width="224" height="92" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
-  <text x="450.0" y="117.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#7f1d1d">Compile Error: E_SPACE</text>
-  <text x="450.0" y="134.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#b91c1c">lps.distance(ras) rejected</text>
-  <text x="450.0" y="150.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#b91c1c">Point3&lt;Lps&gt; != Point3&lt;Ras&gt;</text>
-  <text x="450.0" y="166.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#b91c1c">No implicit frame cast</text>
-  <rect x="338" y="198" width="224" height="78" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
-  <text x="450.0" y="218.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#064e3b">Explicit Bridge</text>
-  <text x="450.0" y="235.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">Affine::&lt;Ras, Lps&gt;::flip_xy()</text>
-  <text x="450.0" y="251.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">(-x, -y, z) transform</text>
-  <text x="450.0" y="267.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">Type checks frame pair</text>
-  <line x1="615" y1="237" x2="564" y2="237" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
-  <text x="589.5" y="229" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#059669">Ras</text>
-  <line x1="336" y1="237" x2="285" y2="237" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
-  <text x="310.5" y="229" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#059669">Lps</text>
-  <rect x="617" y="66" width="255" height="210" rx="10" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
-  <rect x="617" y="66" width="255" height="34" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
-  <text x="744.5" y="88.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#312e81">NIfTI / 3D Viewer: Point3&lt;Ras&gt;</text>
-  <line x1="745" y1="200" x2="835" y2="200" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-  <text x="815" y="216" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#dc2626">+X Patient Right</text>
-  <line x1="745" y1="200" x2="675" y2="240" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow-indigo)"/>
-  <text x="688" y="256" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#4f46e5">+Y Anterior</text>
-  <line x1="745" y1="200" x2="745" y2="118" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
-  <text x="745" y="112" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#059669">+Z Superior</text>
-  <text x="745" y="270" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#475569">NIfTI qform / sform</text>
-  <rect x="28" y="290" width="844" height="42" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6"/>
-  <text x="450.0" y="315.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0f172a">Slice -&gt; Volume: IPP Sort along Normal  |  Spacing &amp; Gantry-Tilt Check  |  CT Stored -&gt; HU Rescale</text>
+  <rect x="2" y="2" width="956" height="386" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">MEDICAL IMAGING GEOMETRY</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">Type-Safe Patient Coordinate Systems: Point3&lt;Lps&gt; vs Point3&lt;Ras&gt;</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">Phantom coordinate tags catch anatomical left-right and anterior-posterior flips at compile time</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="24" y="94" width="270" height="220" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 94 H 284 Q 294 94 294 104 V 122 H 24 V 104 Q 24 94 34 94 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="159.0" y="112.32" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">DICOM Standard: Point3&lt;Lps&gt;</text>
+  <line x1="130" y1="224" x2="222" y2="224" stroke="#DC2626" stroke-width="2" marker-end="url(#arrow-crimson)"/>
+  <text x="224" y="240" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#DC2626">+X Patient Left</text>
+  <line x1="130" y1="224" x2="72" y2="266" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-cobalt)"/>
+  <text x="92" y="282" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#2563EB">+Y Posterior</text>
+  <line x1="130" y1="224" x2="130" y2="146" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <text x="130" y="139" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#059669">+Z Superior</text>
+  <text x="159" y="302" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#475569">DICOM IPP / IOP Patient Basis</text>
+  <rect x="666" y="94" width="270" height="220" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 676 94 H 926 Q 936 94 936 104 V 122 H 666 V 104 Q 666 94 676 94 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="801.0" y="112.32" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#312E81">NIfTI / 3D Viewer: Point3&lt;Ras&gt;</text>
+  <line x1="776" y1="224" x2="868" y2="224" stroke="#DC2626" stroke-width="2" marker-end="url(#arrow-crimson)"/>
+  <text x="858" y="240" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#DC2626">+X Patient Right</text>
+  <line x1="776" y1="224" x2="714" y2="266" stroke="#4F46E5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+  <text x="728" y="282" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#4F46E5">+Y Anterior</text>
+  <line x1="776" y1="224" x2="776" y2="146" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <text x="776" y="139" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#059669">+Z Superior</text>
+  <text x="801" y="302" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#475569">NIfTI qform / sform World Basis</text>
+  <line x1="294" y1="148" x2="352" y2="148" stroke="#DC2626" stroke-width="1.8" marker-end="url(#arrow-crimson)"/>
+  <text x="323" y="140" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#DC2626">Mix</text>
+  <line x1="666" y1="148" x2="608" y2="148" stroke="#DC2626" stroke-width="1.8" marker-end="url(#arrow-crimson)"/>
+  <text x="637" y="140" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#DC2626">Mix</text>
+  <rect x="354" y="102" width="252" height="94" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 364 102 H 596 Q 606 102 606 112 V 128 H 354 V 112 Q 354 102 364 102 Z" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.3"/>
+  <text x="480.0" y="119.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">Compile Error: E_SPACE [CL-11]</text>
+  <text x="480" y="148" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="700" fill="#B91C1C">lps.distance(ras) rejected</text>
+  <text x="480" y="167" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="600" fill="#7F1D1D">Point3&lt;Lps&gt; ≠ Point3&lt;Ras&gt;</text>
+  <text x="480" y="184" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="500" fill="#B91C1C">No implicit frame cast allowed</text>
+  <line x1="666" y1="262" x2="608" y2="262" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <text x="637" y="254" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#059669">Ras</text>
+  <line x1="354" y1="262" x2="296" y2="262" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <text x="325" y="254" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#059669">Lps</text>
+  <rect x="354" y="214" width="252" height="96" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 364 214 H 596 Q 606 214 606 224 V 240 H 354 V 224 Q 354 214 364 214 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="480.0" y="231.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">Explicit Frame Bridge</text>
+  <text x="480" y="260" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.2" font-weight="700" fill="#064E3B">Affine::&lt;Ras, Lps&gt;::flip_xy()</text>
+  <text x="480" y="279" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#047857">Applies (-x, -y, +z) transform</text>
+  <text x="480" y="296" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="500" fill="#047857">Type-checks source &amp; target pair</text>
+  <rect x="24" y="332" width="912" height="40" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>
+  <text x="480.0" y="356.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F172A">Slice → 3D Volume Pipeline:   IPP Projection Sort Along Slice Normal   •   Uniform Spacing &amp; Gantry-Tilt Validation   •   Stored Pixel → HU Rescale</text>
 </svg>

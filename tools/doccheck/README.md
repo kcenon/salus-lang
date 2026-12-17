@@ -72,6 +72,7 @@ Before pushing, run the same checker (`--json`) and the unit tests below locally
 | `fragment-limit` | Supply missing context to convert fragment blocks into runnable ordinary examples, remove their fragment markers, and re-check. |
 | `design-syntax` | Check for missing operands/delimiters, reserved keywords, or unit annotations at the reported source line and column. |
 | `design-grammar` | Fix unclosed rules or undefined symbols at the reported line in `spec/grammar.ebnf`. |
+| `awkward-terminology` / `glossary-out-of-sync` / `invalid-terminology-glossary` | Replace literal Korean phrasing listed in the [Korean Terminology Guide](../../docs/korean-terminology.ko.md), synchronize `KT-*` rule IDs, or fix JSON schema/regex errors in [spec/korean-terminology.json](../../spec/korean-terminology.json). |
 
 ```sh
 python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
@@ -132,3 +133,14 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 ```
 
 The declaration check exits with code 0 and no output. Verification of the runnable example reports two traceability IDs, 0 missing, and two passing tests. [Example File](../../examples/traceability.salproj)
+
+## Checking Korean Terminology Consistency
+
+`check.py` also invokes [terminology.py](terminology.py) against [spec/korean-terminology.json](../../spec/korean-terminology.json) to catch awkward literal phrasing (`awkward-terminology`) across active `.ko.md` documentation and `.ko.svg` diagrams, as well as ID drift (`glossary-out-of-sync`) against [docs/korean-terminology.ko.md](../../docs/korean-terminology.ko.md).
+
+```sh
+python3 -IB tools/doccheck/terminology.py
+python3 -IB tools/doccheck/terminology.py --advisory
+```
+
+Fenced code blocks, inline code spans, link destination URLs, HTML/XML comments, and frozen archive/preregistration scopes are excluded. Pass `--advisory` to inspect advisory style items as well.

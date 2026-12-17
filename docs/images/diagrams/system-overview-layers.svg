@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 488" width="100%" role="img" aria-label="Salus Language &amp; Medical System Stack">
+  <defs>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="484" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect x="2" y="2" width="956" height="484" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">SALUS END-TO-END ARCHITECTURE</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">Salus Language &amp; Medical System Stack</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">Four horizontal execution layers paired with a continuous verification, claim, and parity rail</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="24" y="94" width="670" height="72" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 94 H 684 Q 694 94 694 104 V 120 H 24 V 104 Q 24 94 34 94 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="38" y="111.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">1. Clinical Applications &amp; IDE Tooling</text>
+  <rect x="424.59999999999974" y="97.5" width="259.40000000000026" height="19" rx="9.5" fill="#2563EB" stroke="#2563EB" stroke-width="1.0"/>
+  <text x="554.2999999999998" y="110.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">Working Examples &amp; Target Product Domain</text>
+  <text x="38" y="137" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E293B">Domain flows: med.pacs, med.hl7, med.fhir, med.workflow  •  Tier-0/1 Deterministic TUI (ADR-011)</text>
+  <text x="38" y="154" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#1E40AF">VS Code Extension: salus lsp, MIR DAP debugger, Test Explorer, .salproj traceability</text>
+  <line x1="359" y1="166" x2="359" y2="178" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <rect x="24" y="180" width="670" height="72" rx="10" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 180 H 684 Q 694 180 694 190 V 206 H 24 V 190 Q 24 180 34 180 Z" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.3"/>
+  <text x="38" y="197.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#134E4A">2. Safety Guards &amp; 23 Standard Library Modules</text>
+  <rect x="520.3599999999999" y="183.5" width="163.64000000000004" height="19" rx="9.5" fill="#0D9488" stroke="#0D9488" stroke-width="1.0"/>
+  <text x="602.18" y="196.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">Zero-Cost Compile Checks</text>
+  <text x="38" y="223" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E293B">UCUM Units  •  Phi&lt;T&gt; Isolation  •  Point3&lt;Lps/Ras&gt;  •  Range Types  •  LOINC/SNOMED/KCD  •  Safety Class A/B</text>
+  <text x="38" y="240" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#0F766E">stdlib/salus/: Pure-Salus Core (8)  +  Clinical Domain Prototypes (4)  +  Systems &amp; RAII Wrappers (11)</text>
+  <line x1="359" y1="252" x2="359" y2="264" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <rect x="24" y="266" width="670" height="72" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 266 H 684 Q 694 266 694 276 V 292 H 24 V 276 Q 24 266 34 266 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="38" y="283.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">3. Unified C++20 Compiler &amp; Three-Engine Execution Triad</text>
+  <rect x="574.225" y="269.5" width="109.775" height="19" rx="9.5" fill="#059669" stroke="#059669" stroke-width="1.0"/>
+  <text x="629.1125000000001" y="282.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">One Checked MIR</text>
+  <text x="38" y="309" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E293B">Shared Front-End (parse → sema → NLL ownership → mir_lower) with zero external C++ dependencies</text>
+  <text x="38" y="326" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#047857">AST Interpreter (fast edit)  ↔  MIR VM (DAP &amp; replay)  ↔  LLVM Native AOT (hardened --release)</text>
+  <line x1="359" y1="338" x2="359" y2="350" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <rect x="24" y="352" width="670" height="72" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 352 H 684 Q 694 352 694 362 V 378 H 24 V 362 Q 24 352 34 352 Z" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/>
+  <text x="38" y="369.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#78350F">4. Flat C ABI Bridge &amp; Dual Runtime Backends</text>
+  <rect x="550.285" y="355.5" width="133.715" height="19" rx="9.5" fill="#D97706" stroke="#D97706" stroke-width="1.0"/>
+  <text x="617.1424999999999" y="368.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">extern &quot;C&quot; Boundary</text>
+  <text x="38" y="395" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E293B">Six exception-free headers (runtime/abi/salus_rt_*.h): Pool, Net/TLS, Bytes, SQLite DB, Audit/Log, PACS</text>
+  <text x="38" y="412" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#B45309">Default: Standalone C99 Shims (libsalus_rt.a)   |   Opt-In: kcenon C++20 Adapters (8 ecosystem repos)</text>
+  <rect x="712" y="94" width="224" height="330" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 722 94 H 926 Q 936 94 936 104 V 124 H 712 V 104 Q 712 94 722 94 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="824.0" y="113.32" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#312E81">Continuous Verification</text>
+  <rect x="724" y="134" width="200" height="60" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.3"/>
+  <text x="734" y="152" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064E3B">3-Engine Parity</text>
+  <text x="734" y="168" text-anchor="start" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.4" font-weight="600" fill="#047857">salus test --engines=both</text>
+  <text x="734" y="184" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#334155">Byte-identical stdout &amp; panic site</text>
+  <rect x="724" y="206" width="200" height="60" rx="8" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="734" y="224" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1E3A8A">Claim Ledger [CL-01..78]</text>
+  <text x="734" y="240" text-anchor="start" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.4" font-weight="600" fill="#1E40AF">tools/doccheck --syntax</text>
+  <text x="734" y="256" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#334155">23 Evidenced · 257/257 grammar OK</text>
+  <rect x="724" y="278" width="200" height="60" rx="8" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.3"/>
+  <text x="734" y="296" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#134E4A">IEC 62304 Evidence</text>
+  <text x="734" y="312" text-anchor="start" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.4" font-weight="600" fill="#0F766E">salus verify / trace / sbom</text>
+  <text x="734" y="328" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#334155">Qualification kit &amp; --release SHA</text>
+  <rect x="724" y="350" width="200" height="60" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
+  <text x="734" y="368" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#7F1D1D">Sanitizers &amp; Oracles</text>
+  <text x="734" y="384" text-anchor="start" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.4" font-weight="600" fill="#B91C1C">ASan · UBSan · TSan · Fuzz</text>
+  <text x="734" y="400" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#334155">Track M UCUM/HU/HL7/DICOM</text>
+  <line x1="694" y1="130.0" x2="710" y2="130.0" stroke="#4F46E5" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrow-indigo)"/>
+  <line x1="694" y1="216.0" x2="710" y2="216.0" stroke="#4F46E5" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrow-indigo)"/>
+  <line x1="694" y1="302.0" x2="710" y2="302.0" stroke="#4F46E5" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrow-indigo)"/>
+  <line x1="694" y1="388.0" x2="710" y2="388.0" stroke="#4F46E5" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrow-indigo)"/>
+  <rect x="24" y="440" width="912" height="32" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>
+  <text x="480.0" y="460.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F172A">Design Priority Order:  Safety (Patient Harm Prevention)  ›  Semantic Equivalence  ›  Explicitness  ›  Performance  ›  Conciseness</text>
+</svg>

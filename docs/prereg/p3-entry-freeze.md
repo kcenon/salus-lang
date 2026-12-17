@@ -28,6 +28,12 @@ As of 2026-12-07 at commit `75098fd`, this document freezes the two items that m
 
 ## 3. `kcenon` Freeze Approval Checklist (Before P3 Entry)
 
-- [ ] Verify common starting commit (`75098fd`) and Rust/Salus toolchain & lockfile versions
-- [ ] Approve product acceptance scope for the 6 M3 MVP hazard controls
-- [ ] Approve opening the Hypothesis B raw log sheet (work intervals, code size, review findings, test iterations)
+- [x] Verify common starting commit (`75098fd`) and Rust/Salus toolchain & lockfile versions
+- [x] Approve product acceptance scope for the 6 M3 MVP hazard controls (`HZ-M3-A01-01`–`06` implemented and verified via P3/G3 CI, `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`)
+- [ ] Approve opening the Hypothesis B raw log sheet (work intervals, code size, review findings, test iterations) — *(Not measured — retrospective boundary recorded on 2026-12-17; see §4 below)*
+
+## 4. Retrospective Measurement Boundary Record (2026-12-17, Issue #105)
+
+- **Boundary determination**: 31 of the 32 December 7 P1b–P3 issues closed before contemporaneous active-seconds work-interval logging for Hypothesis B (`docs/prereg/mvp-authoring-cost.md`) was opened. Because `mvp-authoring-cost.md` prohibits retroactive zero-filling or backdated reconstruction after implementation totals are known, the Hypothesis B authoring-cost comparison against `75098fd` is formally recorded as **Not Measured (Inconclusive — Retrospective Boundary)**.
+- **Preserved technical evidence**: All 6 frozen M3 MVP hazard controls (`HZ-M3-A01-01` through `06`) and P3/G3 Linux x86-64 equivalence evidence (`PR #165`–`#173`, `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`) remain intact and verified.
+- **Follow-up & closure**: Any future Hypothesis B authoring-cost evaluation requires opening a fresh preregistered comparison baseline under `docs/prereg/mvp-authoring-cost.md`. Issue `#105` is closed on 2026-12-17 with this retrospective boundary record.

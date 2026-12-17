@@ -7,9 +7,9 @@
 ## 시연하는 Salus 언어 기능
 
 - **DICOM UID & 표준 클래스 검증 (`text::contains_only`, `text::byte_len`, `enum`)**: DICOM UID 최대 길이(64바이트)와 허용 문자(`0-9`, `.`)를 검사하고, CT/MR Image Storage SOP Class와 Explicit/Implicit VR Little Endian Transfer Syntax를 분류합니다.
-- **PHI 비노출 비식별화 (`Phi<str>`, `trace::audit`)**: 원본 `PatientName`·`PatientID`를 `Phi`로 감싸 표준 출력·감사 로그·비식별 헤더로의 실수 유출을 컴파일 타임에 차단하고, 결정적 연구용 가명 ID(`SUBJ-...`)와 날짜 이동(date shift)을 적용합니다.
+- **PHI 비노출 비식별화 (`Phi<str>`, `trace::audit`)**: 원본 `PatientName`·`PatientID`를 PHI 보호 값(`Phi<str>`)으로 감싸 표준 출력·감사 로그·비식별 헤더로 실수 유출되는 것을 컴파일 타임에 차단하고, 결정적 연구용 가명 ID(`SUBJ-...`)와 날짜 이동(date shift)을 적용합니다.
 - **DICOM Part 10 이진 프리앰블 (`Bytes`, `bytes::new/push/get/len/drop`)**: 128바이트 `0x00` 프리앰블과 4바이트 `"DICM"` 매직 시그니처(`0x44 0x49 0x43 0x4D`)를 선형 소유 `Bytes` 버퍼로 생성·검증합니다.
-- **규제 추적성 (`#[req]`, `#[risk_control]`, `#[verifies]`)**: 비식별화 누락 방지·비표준 SOP 거부·Part 10 무결성 검증 요구사항 4건과 위험 통제를 세 실행기에서 대조합니다.
+- **규제 추적성 (`#[req]`, `#[risk_control]`, `#[verifies]`)**: 비식별화 누락 방지·비표준 SOP 거부·Part 10 무결성 검증을 다루는 요구사항 4건과 위험 통제를 3개 실행 엔진에서 대조 검증합니다.
 
 ## 파일 구성
 
