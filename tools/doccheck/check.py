@@ -18,6 +18,7 @@ import anchors  # noqa: E402
 import claims  # noqa: E402
 import markers  # noqa: E402
 import scan  # noqa: E402
+import terminology  # noqa: E402
 
 DEFAULT_ROOT = HERE.parents[1]
 
@@ -40,8 +41,15 @@ def run(root: Path, syntax: bool = False, compiler=None) -> dict:
     claim_stats, claim_issues = claims.check(root, lines)
     example_stats, example_issues = markers.check(root, snippets)
     anchor_stats, anchor_issues = anchors.check(root)
-    errors = list(scan_issues) + list(claim_issues) + list(example_issues) + list(anchor_issues)
-    result = {"claims": claim_stats, "examples": example_stats, "anchors": anchor_stats}
+    term_stats, term_issues = terminology.check(root)
+    errors = (list(scan_issues) + list(claim_issues) + list(example_issues)
+              + list(anchor_issues) + list(term_issues))
+    result = {
+        "claims": claim_stats,
+        "examples": example_stats,
+        "anchors": anchor_stats,
+        "terminology": term_stats,
+    }
     if syntax:
         import design_examples
         result["syntax"], syntax_issues = design_examples.check(root, snippets)
@@ -104,6 +112,8 @@ def print_text(result: dict, show_candidates: bool) -> None:
     print(_summarize("examples", result["examples"]))
     if "anchors" in result:
         print(_summarize("anchors", result["anchors"]))
+    if "terminology" in result:
+        print(_summarize("terminology", result["terminology"]))
     if "syntax" in result:
         stats = result["syntax"]
         print(f"design syntax: {stats['passed']}/{stats['checked']} passed ({stats['grammar']})")

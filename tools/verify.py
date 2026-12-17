@@ -116,7 +116,14 @@ _EXAMPLES = Broad("examples/")
 # tools/doccheck/scan.py가 내용을 훑는 문서·예제(README.md, docs/**/*.md, examples/**/*.{md,sal})와 doccheck가 읽는
 # 등록부(주장 대장, 진단 목록, 문법).
 _DOC_SCAN = ("README.md", "docs/**/*.md", "examples/**/*.md", "examples/**/*.sal")
-_DOC_REGISTRIES = ("spec/claims.md", "spec/diagnostics.md", "spec/grammar.ebnf")
+_DOC_REGISTRIES = ("spec/claims.md", "spec/diagnostics.md", "spec/grammar.ebnf", "spec/korean-terminology.json")
+_KO_TERMINOLOGY_SCAN = (
+    "README.ko.md",
+    "SECURITY.ko.md",
+    "docs/images/diagrams/*.ko.svg",
+    "editors/vscode/README.ko.md",
+    "tools/doccheck/README.ko.md",
+)
 # 검수 사례와 같은 규칙으로 위해 표를 읽는다(tools/verify.py를 가져오면 tools/doccheck의 hazards·scan 등이 함께 온다).
 _VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
@@ -186,9 +193,9 @@ STAGE_INPUTS = {
     "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
-    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES),
+    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
     # 대부분은 임시 디렉터리의 가짜 문서로 시험하지만 test_repository_public_inputs가 저장소 자체에 check.py를 돌린다.
-    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES),
+    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
     "design-syntax": ("tools/doccheck/", "tests/doc/", "spec/grammar.ebnf", "examples/batch_latency.sal"),
     # scan(ROOT)으로 저장소 문서 전체를 훑고 markers.check가 진단 목록을 읽는다.
     "guide-examples": (PROCESSOR, "tools/doccheck/", "tests/doc/", "docs/guide/", *_DOC_SCAN, "spec/diagnostics.md"),

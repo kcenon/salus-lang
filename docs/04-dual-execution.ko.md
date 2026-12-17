@@ -173,7 +173,7 @@ DICOM 파일을 여는 `:load study.dcm`은 DICOM 입력 지원 단계의 설계
 - **MIR 최적화**:
   - 인라이닝
   - 범위 안임을 증명할 수 있는 경계 검사 제거
-  - 단위·`Phi`·범위 타입 래퍼 소거(제로 비용)
+  - 단위·`Phi`·범위 타입 래퍼 소거(Zero-Cost)
   - 이동 최적화
 - 최적화한 MIR을 LLVM IR로 변환(lowering)한 뒤, 다시 기계어로 컴파일합니다.
 - **타깃**: x86-64·AArch64(Linux, Windows, macOS), `wasm32` + WebGPU(웹 뷰어). 장기적으로는 Cortex-R/M(기기 내장)도 지원합니다. v1은 Linux x86-64 하나로 시작하고, 다른 타깃은 타깃마다 교차 검증(differential testing)을 통과한 뒤에 추가합니다. `wasm32`와 Cortex-R/M은 장기 로드맵 과제입니다([08](08-roadmap.ko.md) 8.12, 8.13).

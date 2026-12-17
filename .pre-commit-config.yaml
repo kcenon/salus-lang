@@ -29,3 +29,9 @@ repos:
         language: system
         pass_filenames: false
         files: '^\.github/workflows/.*\.ya?ml$'
+      - id: korean-terminology
+        name: Check Korean documentation terminology glossary
+        entry: python3 -IB tools/doccheck/terminology.py
+        language: system
+        pass_filenames: false
+        files: '(\.ko\.(md|svg)$|^spec/korean-terminology\.json$)'

@@ -72,6 +72,7 @@ let total = 250.0[mg] + 0.75[g]; // expect-error: E_UNIT
 | `fragment-limit` | 빠진 문맥을 보완해 일반 예제로 실행할 수 있는 블록부터 조각 마커를 제거하고 다시 검사합니다. |
 | `design-syntax` | 원본의 행과 열에서 누락된 피연산자·구분자, 예약어, 단위 주석을 확인합니다. |
 | `design-grammar` | `spec/grammar.ebnf`의 표시된 행에서 닫히지 않은 규칙이나 정의되지 않은 기호를 수정합니다. |
+| `awkward-terminology` / `glossary-out-of-sync` / `invalid-terminology-glossary` | [한국어 기술 용어집](../../docs/korean-terminology.ko.md)에 정의된 직역 표현, [용어 규칙 명세](../../spec/korean-terminology.json)와의 ID 불일치, 또는 JSON 스키마·정규식 오류를 수정합니다. |
 
 ```sh
 python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
@@ -132,3 +133,14 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 ```
 
 선언 검사는 출력 없이 종료 코드 0을 반환합니다. 실행 예제의 검증 결과는 추적 ID 두 개, 누락 0건, 테스트 두 개 통과입니다. [예제 파일](../../examples/traceability.salproj)
+
+## 한국어 용어집 및 문체 검사하기
+
+`check.py`는 [용어 규칙 명세](../../spec/korean-terminology.json)를 읽어 활성 한국어 문서(`*.ko.md`)와 한국어 SVG 다이어그램(`docs/images/diagrams/*.ko.svg`)에서 어색한 직역 표현(`awkward-terminology`)과 [한국어 기술 용어집](../../docs/korean-terminology.ko.md) 간의 ID 불일치(`glossary-out-of-sync`)를 함께 검사합니다.
+
+```sh
+python3 -IB tools/doccheck/terminology.py
+python3 -IB tools/doccheck/terminology.py --advisory
+```
+
+코드 블록, 인라인 코드, 링크 대상 URL, HTML/XML 주석은 검사에서 제외됩니다. 권고(`advisory`) 항목까지 확인하려면 `--advisory` 옵션을 사용합니다.
