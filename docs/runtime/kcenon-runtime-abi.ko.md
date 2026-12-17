@@ -2,15 +2,15 @@
 
 > **언어**: [English](kcenon-runtime-abi.md) | **한국어**
 
-이 문서는 Salus 언어 툴체인(`compiler/prototype`)과 `kcenon` C++20 생태계 사이의 런타임 통합 경계를 정의한다.
+이 문서는 Salus 언어 툴체인(`compiler/prototype`)과 `kcenon` C++20 생태계 사이의 런타임 통합 경계를 정의합니다.
 
 ## 아키텍처 경계
 
-Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정적 재생)는 외부 의존성이 전혀 없는 표준 C++20 기반의 독립 구성을 유지한다. 모든 외부 런타임 백엔드는 `runtime/abi/` 아래의 단순한(flat) 무예외(exception-free) C ABI 헤더 뒤에 위치한다:
+Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 리플레이)는 외부 의존성이 전혀 없는 표준 C++20 기반의 독립 구성을 유지합니다. 모든 외부 런타임 백엔드는 `runtime/abi/` 아래의 flat하고 예외를 전파하지 않는(exception-free) C ABI 헤더 뒤에 위치합니다:
 
-![런타임 브리지 아키텍처: 독립 C99 심 vs 선택적 kcenon C++20 어댑터](../images/diagrams/runtime-abi-layers.ko.svg)
+![런타임 브리지 아키텍처: 독립 C99 shim vs 선택형 kcenon C++20 어댑터](../images/diagrams/runtime-abi-layers.ko.svg)
 
-| 비교 기준 | 독립 C99 심 (`기본값`) | 선택형 `kcenon` C++20 어댑터 (`--backend kcenon`) |
+| 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20 어댑터 (`--backend kcenon`) |
 |---|---|---|
 | **정적 아카이브** | `libsalus_rt.a` (`stdlib/salus/*_shim.c`) | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`) |
 | **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL 3 / SQLite3 C 라이브러리만 사용) | `kcenon` 8개 저장소 (`thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
@@ -19,7 +19,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정적 재
 
 ## 런타임 C ABI 표면
 
-| 단계 | C ABI 헤더 | Salus 표준 라이브러리 | 독립 기본 구현 | 선택적 `kcenon` 어댑터 |
+| 단계 | C ABI 헤더 | Salus 표준 라이브러리 | 독립 기본 구현 | 선택형 `kcenon` 어댑터 |
 | --- | --- | --- | --- | --- |
 | R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL 3) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`) |
@@ -28,28 +28,28 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정적 재
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 
-## 브랜치 추적(`develop` 기본값 -> `main` 전환) 및 SOUP 프로비넌스
+## 브랜치 추적(`develop` 기본값 -> `main` 전환) 및 SOUP 출처 증명(Provenance)
 
-모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되며 `tools/kcenon_deps.py`가 해석한다:
+모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되며 `tools/kcenon_deps.py`가 해석합니다:
 
-- **Pre-v1 기본값**: `"default_ref": "develop"` — 모든 어댑터는 대응하는 `kcenon` 저장소의 `develop` 브랜치를 추적한다.
+- **Pre-v1 기본값**: `"default_ref": "develop"` — 모든 어댑터는 대응하는 `kcenon` 저장소의 `develop` 브랜치를 추적합니다.
 - **`main`으로 전환(릴리스)**:
   - CLI: `python3 tools/kcenon_deps.py --release` 또는 `--ref main`
   - 환경 변수: `SALUS_KCENON_REF=main`
-  - 영구 전환: `runtime/adapters/kcenon_ecosystem.json`의 `"default_ref"`를 `"develop"`에서 `"main"`으로 변경하고 IEC 62304 SOUP SBOM/프로비넌스 추적성(`salus sbom`, `salus.lock`)을 위해 정확한 커밋 SHA를 고정한다.
+  - 영구 전환: `runtime/adapters/kcenon_ecosystem.json`의 `"default_ref"`를 `"develop"`에서 `"main"`으로 변경하고 IEC 62304 SOUP SBOM/출처 추적성(`salus sbom`, `salus.lock`)을 위해 정확한 커밋 SHA를 고정합니다.
 
 ## `kcenon` 런타임 어댑터 빌드 및 정적 링크
 
-`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**한다(`compiler/prototype/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾는다:
+`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**합니다(`compiler/prototype/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾습니다:
 
 1. `salus build` CLI의 `--kcenon-prefix DIR` 옵션
 2. `SALUS_KCENON_PREFIX` 환경 변수
 3. 저장소 내부 `.salus-build/kcenon-build` (`--sanitize-native` 지정 시 `.salus-build/kcenon-build-asan` 우선)
 4. 독립 설치 경로의 `<stdlib-root>/kcenon`
 
-프리픽스 안에 `salus-kcenon-links.v1` 매니페스트(`tools/kcenon_deps.py --build`가 자동 생성)가 있으면 사전 해석된 아카이브 경로와 링크 플래그를 그대로 사용하며, `tools/kcenon_deps.py` 없이 `runtime/adapters/CMakeLists.txt`로 직접 빌드한 순수 CMake 프리픽스에 대해서도 C++20에서 `.a` 아카이브를 직접 탐색해 링크한다.
+프리픽스 안에 `salus-kcenon-links.v1` 매니페스트(`tools/kcenon_deps.py --build`가 자동 생성)가 있으면 사전 해석된 아카이브 경로와 링크 플래그를 그대로 사용하며, `tools/kcenon_deps.py` 없이 `runtime/adapters/CMakeLists.txt`로 직접 빌드한 순수 CMake 프리픽스에 대해서도 C++20에서 `.a` 아카이브를 직접 탐색해 링크합니다.
 
-`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`develop` 기본값, 릴리스용 `--release` / `--ref main` / `SALUS_KCENON_REF=main`) 및 CMake 부트스트랩 보조 도구로만 사용된다:
+`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`develop` 기본값, 릴리스용 `--release` / `--ref main` / `SALUS_KCENON_REF=main`) 및 CMake 부트스트랩 보조 도구로만 사용됩니다:
 
 ```bash
 # kcenon 런타임 정적 어댑터 조합 사전 빌드:
@@ -64,10 +64,10 @@ python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-6개 도메인 전체를 다루는 실링크 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에, Python 없는 프리픽스 해석 테스트는 `tests/prototype/test_build_autolink.py`에 있다.
+6개 도메인 전체를 다루는 live-link 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에, Python 없는 프리픽스 해석 테스트는 `tests/prototype/test_build_autolink.py`에 있습니다.
 
 ## 공통 불변식
 
-1. **`extern "C"` 경계에서 C++ 예외 완전 차단**: 모든 어댑터는 C++ 예외를 내부에서 포착해 단순한 음수 오류 코드로 변환한다.
-2. **독립 기본 라이브러리 `libsalus_rt.a`**: 외부 라이브러리 없이 빌드되므로 CI, 크로스 컴파일, 결정적 재생에 영향을 주지 않는다.
-3. **의료 안전 보장**: `CL-04`(운영 로그에 평문 PHI 금지), `CL-09`(필수 네트워크 타임아웃), `CL-10`(감사와 로그 채널 분리), `CL-29`(중복 외부 효과 없는 `SIGKILL` 크래시 복구)를 C ABI 경계에서 강제하고 시험한다.
+1. **`extern "C"` 경계에서 C++ 예외 전파 완전 차단**: 모든 어댑터는 C++ 예외를 내부에서 포착해 단순한 음수 오류 코드로 변환합니다.
+2. **독립 기본 라이브러리 `libsalus_rt.a`**: 외부 라이브러리 없이 빌드되므로 CI, 크로스 컴파일, 결정론적 리플레이에 영향을 주지 않습니다.
+3. **의료 안전 보장**: `CL-04`(운영 로그에 평문 PHI 금지), `CL-09`(필수 네트워크 타임아웃), `CL-10`(감사와 로그 채널 분리), `CL-29`(중복 외부 효과 없는 `SIGKILL` 크래시 복구)를 C ABI 경계에서 강제하고 테스트합니다.
