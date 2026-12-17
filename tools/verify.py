@@ -287,7 +287,7 @@ STAGE_INPUTS = {
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "tests/dicom/test_stgcmt_acceptance.py"),
     "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "tests/prototype/test_fhir_ig_acceptance.py"),
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
-    "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/macos-arm64/", "tests/g2/test_target_approval_contract.py"),
+    "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/", "tests/g2/test_target_approval_contract.py"),
     "dicom-mpps-acceptance": (PROCESSOR, "examples/dicom_mpps/", "tests/dicom/test_mpps_acceptance.py"),
     "fhirpath-subset-acceptance": (PROCESSOR, "examples/fhirpath_subset/", "tests/prototype/test_fhirpath_acceptance.py"),
     "fhir-r5-compat-acceptance": (PROCESSOR, "examples/fhir_r5_compat/", "tests/prototype/test_fhir_r5_acceptance.py"),
