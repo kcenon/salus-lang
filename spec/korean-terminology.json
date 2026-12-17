@@ -1,0 +1,689 @@
+{
+  "version": 1,
+  "guide_doc": "docs/korean-terminology.ko.md",
+  "scope": {
+    "include_markdown_suffix": ".ko.md",
+    "include_svg_dir": "docs/images/diagrams",
+    "include_svg_suffix": ".ko.svg",
+    "skip_dirs": [
+      ".git",
+      "build",
+      "node_modules",
+      ".salus-build"
+    ],
+    "exclude_files": [
+      "docs/korean-terminology.ko.md",
+      "docs/korean-terminology.md",
+      "docs/anomalies.ko.md",
+      "docs/09-conservative-review.ko.md",
+      "docs/analysis-b87359f.ko.md"
+    ],
+    "exclude_prefixes": [
+      "docs/prereg/",
+      "review/",
+      "spec/",
+      "tests/"
+    ]
+  },
+  "categories": {
+    "compiler-ir": {
+      "ko": "컴파일러·IR·백엔드",
+      "en": "Compiler, IR & Backends"
+    },
+    "memory-types": {
+      "ko": "소유권·메모리·타입 시스템",
+      "en": "Ownership, Memory & Type System"
+    },
+    "concurrency-runtime": {
+      "ko": "동시성·런타임·ABI",
+      "en": "Concurrency, Runtime & ABI"
+    },
+    "tooling-qa": {
+      "ko": "검증·도구·워크플로",
+      "en": "Verification, Tooling & Workflow"
+    },
+    "regulatory-medical": {
+      "ko": "의료 도메인·규제·프로토콜",
+      "en": "Medical Domain, Regulation & Protocols"
+    },
+    "diagram-prose": {
+      "ko": "다이어그램·문체 표현",
+      "en": "Diagrams & Technical Prose"
+    }
+  },
+  "terms": [
+    {
+      "id": "KT-01",
+      "category": "compiler-ir",
+      "en": "Lowering",
+      "preferred": "lowering / MIR lowering / LLVM IR 변환(lowering)",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "MIR 하강",
+        "LLVM IR 하강",
+        "IR 하강"
+      ],
+      "patterns": [
+        "(?:MIR|LLVM\\s*IR|IR)\\s*하강"
+      ],
+      "note": "컴파일러 IR 변환은 lowering 또는 변환(lowering)으로 적습니다. '재귀 하강 파서'처럼 표준 CS 용어로 굳어진 표현은 예외입니다."
+    },
+    {
+      "id": "KT-02",
+      "category": "compiler-ir",
+      "en": "Monomorphization",
+      "preferred": "monomorphization / 모노모피제이션(monomorphization)",
+      "policy": "english-first-with-korean",
+      "severity": "error",
+      "avoid": [
+        "단형화"
+      ],
+      "patterns": [
+        "단형화"
+      ],
+      "note": "제네릭 특수화 단계는 직역인 '단형화' 대신 영문 원어 또는 모노모피제이션(monomorphization)을 사용합니다."
+    },
+    {
+      "id": "KT-03",
+      "category": "compiler-ir",
+      "en": "Three-Engine Execution Triad",
+      "preferred": "3개 실행 엔진 / 3-엔진 실행 구조",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "트라이어드",
+        "삼중 실행기"
+      ],
+      "patterns": [
+        "트라이어드",
+        "삼중\\s*실행기"
+      ],
+      "note": "AST·MIR·LLVM 네이티브 실행 구조는 음차 직역 '트라이어드' 대신 '3개 실행 엔진' 또는 '3-엔진 실행 구조'로 표현합니다."
+    },
+    {
+      "id": "KT-04",
+      "category": "compiler-ir",
+      "en": "Zero-Cost Abstraction / Erasure",
+      "preferred": "Zero-Cost / 런타임 오버헤드 없음",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "지연 없는",
+        "제로 비용",
+        "무비용"
+      ],
+      "patterns": [
+        "지연\\s*없는",
+        "제로\\s*비용",
+        "무비용"
+      ],
+      "note": "Zero-Cost 추상화·타입 소거는 Zero-Cost를 유지하거나 '런타임 오버헤드 없음'으로 풀어 씁니다."
+    },
+    {
+      "id": "KT-05",
+      "category": "memory-types",
+      "en": "Borrow / Borrow Checker",
+      "preferred": "borrow / borrow checker / 공유 borrow / 가변 borrow",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "대여 검사기",
+        "단순 대여",
+        "공유 대여",
+        "가변 대여",
+        "배타 대여",
+        "지역 대여",
+        "NLL 대여",
+        "대여 규칙"
+      ],
+      "patterns": [
+        "(?:NLL|단순|공유|가변|배타|지역|분리\\s*필드|함수\\s*단위|스코프\\s*밖의|1차|2차)\\s*대여",
+        "대여\\s*(?:검사기?|규칙|표현|관계|를|가|는|와|의|된|한|할|하)"
+      ],
+      "note": "메모리 안전 모델의 borrow/borrow checker는 일상어 '대여'로 번역하지 않고 borrow/borrow checker로 유지합니다."
+    },
+    {
+      "id": "KT-06",
+      "category": "memory-types",
+      "en": "Non-Lexical Lifetimes (NLL)",
+      "preferred": "NLL / NLL(Non-Lexical Lifetimes)",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "비어휘적 수명"
+      ],
+      "patterns": [
+        "비어휘적\\s*수명"
+      ],
+      "note": "'비어휘적 수명' 같은 직역 대신 NLL 또는 NLL(Non-Lexical Lifetimes)로 표기합니다."
+    },
+    {
+      "id": "KT-07",
+      "category": "memory-types",
+      "en": "Disjoint Field Borrow",
+      "preferred": "개별 필드 borrow 분할(disjoint field borrow)",
+      "policy": "english-first-with-korean",
+      "severity": "error",
+      "avoid": [
+        "분리 필드 대여",
+        "분리 필드 borrow"
+      ],
+      "patterns": [
+        "분리\\s*필드\\s*(?:대여|borrow)"
+      ],
+      "note": "구조체의 서로 다른 필드 접근 규칙은 '개별 필드 borrow 분할(disjoint field borrow)'로 설명합니다."
+    },
+    {
+      "id": "KT-08",
+      "category": "memory-types",
+      "en": "Phantom Type / Marker",
+      "preferred": "Phantom / Phantom 타입",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "팬텀"
+      ],
+      "patterns": [
+        "팬텀"
+      ],
+      "note": "컴파일 타임 마커 타입인 Phantom은 음차 '팬텀' 대신 영문 Phantom을 유지합니다."
+    },
+    {
+      "id": "KT-09",
+      "category": "memory-types",
+      "en": "Nominal Type",
+      "preferred": "nominal 타입",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "명목형"
+      ],
+      "patterns": [
+        "명목형"
+      ],
+      "note": "구조 기반(structural) 타입과 대비되는 개념은 '명목형' 대신 nominal 타입으로 적습니다."
+    },
+    {
+      "id": "KT-10",
+      "category": "memory-types",
+      "en": "Destructor",
+      "preferred": "소멸자",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "파괴자"
+      ],
+      "patterns": [
+        "파괴자"
+      ],
+      "note": "C++/Salus의 ~T()는 표준 한국어 용어인 '소멸자'로 통일합니다."
+    },
+    {
+      "id": "KT-11",
+      "category": "memory-types",
+      "en": "Memory Zeroization",
+      "preferred": "0으로 덮어쓰기(zeroization) / 메모리 초기화(zeroization)",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "제로화"
+      ],
+      "patterns": [
+        "제로화"
+      ],
+      "note": "민감 버퍼 정리는 어색한 한영 혼성어 '제로화' 대신 동작이 드러나는 표현과 원어를 병기합니다."
+    },
+    {
+      "id": "KT-12",
+      "category": "concurrency-runtime",
+      "en": "Owned Future",
+      "preferred": "owned Future",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "소유 퓨처"
+      ],
+      "patterns": [
+        "소유\\s*퓨처"
+      ],
+      "note": "값을 소유하는 비동기 작업 객체는 '소유 퓨처' 대신 owned Future로 표기합니다."
+    },
+    {
+      "id": "KT-13",
+      "category": "concurrency-runtime",
+      "en": "Supervisor / Supervision Tree",
+      "preferred": "Supervisor / Supervisor 트리",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "감독자",
+        "감독자 트리"
+      ],
+      "patterns": [
+        "감독자"
+      ],
+      "note": "OTP/구조적 동시성 모델의 Supervisor는 '감독자' 대신 영문 Supervisor를 유지합니다."
+    },
+    {
+      "id": "KT-14",
+      "category": "concurrency-runtime",
+      "en": "Stack Unwinding",
+      "preferred": "unwinding / 스택 unwinding / Unwinding",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "언와인드"
+      ],
+      "patterns": [
+        "언와인드"
+      ],
+      "note": "패닉 시 호출 스택 정리 과정은 '언와인드' 대신 unwinding(또는 스택 unwinding)으로 통일합니다."
+    },
+    {
+      "id": "KT-15",
+      "category": "concurrency-runtime",
+      "en": "C99 / C ABI Shim",
+      "preferred": "shim / 독립 C99 shim / C ABI shim",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "C99 심",
+        "C ABI 심",
+        "독립 심",
+        "런타임 심"
+      ],
+      "patterns": [
+        "(?:C\\s*ABI|C99|독립|런타임|표준)\\s*심(?=$|[\\s,.)\\]/·:]|[을이는은의로과와도만])"
+      ],
+      "note": "얇은 어댑터/브리지 계층을 가리키는 shim은 일반 한국어 명사('핵심', '중심' 등)와의 혼동을 피하기 위해 영문 shim을 유지합니다."
+    },
+    {
+      "id": "KT-16",
+      "category": "concurrency-runtime",
+      "en": "Flat C ABI",
+      "preferred": "flat C ABI",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "평탄한 C ABI",
+        "평탄한 ABI"
+      ],
+      "patterns": [
+        "평탄한\\s*(?:C|ABI)"
+      ],
+      "note": "중첩/예외 없는 단순 C ABI 계층은 '평탄한 C ABI' 대신 flat C ABI로 유지합니다."
+    },
+    {
+      "id": "KT-17",
+      "category": "concurrency-runtime",
+      "en": "Writer (Single/Log/Audit Writer)",
+      "preferred": "writer / 단일 writer / 로그 writer",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "라이터"
+      ],
+      "patterns": [
+        "라이터"
+      ],
+      "note": "단일 쓰기 주체나 로그 출력 컴포넌트는 외래어 표기 '라이터' 대신 writer로 적습니다."
+    },
+    {
+      "id": "KT-18",
+      "category": "concurrency-runtime",
+      "en": "Virtual Clock Tick",
+      "preferred": "가상 시계 틱(tick)",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "가상 틱"
+      ],
+      "patterns": [
+        "가상\\s*틱"
+      ],
+      "note": "축약 직역 '가상 틱' 대신 의미가 명확한 '가상 시계 틱(tick)'을 사용합니다."
+    },
+    {
+      "id": "KT-19",
+      "category": "tooling-qa",
+      "en": "Claim Ledger / Register",
+      "preferred": "Claim Ledger / 보장 항목(Claim)",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "Claim 원장",
+        "주장 원장",
+        "보장 명세표"
+      ],
+      "patterns": [
+        "Claim\\s*원장",
+        "주장\\s*원장",
+        "보장\\s*명세표"
+      ],
+      "note": "회계 용어 '원장'으로 직역하지 말고 Claim Ledger 또는 보장 항목(Claim)으로 통일합니다."
+    },
+    {
+      "id": "KT-20",
+      "category": "tooling-qa",
+      "en": "Verification Gate",
+      "preferred": "검증 게이트",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "판정 관문"
+      ],
+      "patterns": [
+        "판정\\s*관문"
+      ],
+      "note": "릴리스/단계 통과 기준은 '판정 관문' 대신 '검증 게이트'를 사용합니다."
+    },
+    {
+      "id": "KT-21",
+      "category": "tooling-qa",
+      "en": "Gate / Phase Exit Sign-Off",
+      "preferred": "완료 승인 / 종료 승인",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "출구 승인"
+      ],
+      "patterns": [
+        "출구\\s*승인"
+      ],
+      "note": "exit sign-off를 '출구 승인'으로 직역하지 않고 '완료 승인' 또는 '종료 승인'으로 번역합니다."
+    },
+    {
+      "id": "KT-22",
+      "category": "tooling-qa",
+      "en": "Differential Testing",
+      "preferred": "교차 검증(differential testing)",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "차등 테스트"
+      ],
+      "patterns": [
+        "차등\\s*테스트"
+      ],
+      "note": "여러 구현/엔진의 결과를 비교하는 기법은 '차등 테스트' 대신 '교차 검증(differential testing)'을 사용합니다."
+    },
+    {
+      "id": "KT-23",
+      "category": "tooling-qa",
+      "en": "Security Hardening",
+      "preferred": "보안 강화(hardening)",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "하드닝"
+      ],
+      "patterns": [
+        "하드닝"
+      ],
+      "note": "단독 음차 '하드닝' 대신 '보안 강화(hardening)'로 풀어 씁니다."
+    },
+    {
+      "id": "KT-24",
+      "category": "tooling-qa",
+      "en": "Test Corpus",
+      "preferred": "테스트 세트(corpus) / 적합성 테스트 세트(corpus) / 테스트 코퍼스(corpus)",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "말뭉치"
+      ],
+      "patterns": [
+        "말뭉치"
+      ],
+      "note": "자연어처리 외 프로토콜·파일 입력 집합에는 언어학 용어 '말뭉치' 대신 '테스트 세트(corpus)'를 사용합니다."
+    },
+    {
+      "id": "KT-25",
+      "category": "tooling-qa",
+      "en": "Revision Source Store",
+      "preferred": "리비전별 소스 저장소 / 소스 저장소",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "판별 원문",
+        "판별 원문 저장소"
+      ],
+      "patterns": [
+        "판별\\s*원문"
+      ],
+      "note": "hot reload 리비전별 소스를 뜻하는 문맥에서는 '판별 원문' 대신 '리비전별 소스(저장소)'를 사용합니다."
+    },
+    {
+      "id": "KT-26",
+      "category": "tooling-qa",
+      "en": "Content / Input Fingerprint",
+      "preferred": "해시(fingerprint) / 입력 해시 / 콘텐츠 해시",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "입력 지문",
+        "소스 지문",
+        "지문을",
+        "지문이"
+      ],
+      "patterns": [
+        "(?:소스|파일|입력|기록|내용|코드)\\s*지문",
+        "지문(?:을|이|으로|과|에서|만|\\s*비교|\\s*확인|\\s*옵션|\\s*계산)"
+      ],
+      "note": "암호화/식별용 fingerprint는 생체 용어 '지문' 대신 '해시(fingerprint)'로 적습니다."
+    },
+    {
+      "id": "KT-27",
+      "category": "tooling-qa",
+      "en": "Dead-Letter / Failure Queue",
+      "preferred": "실패 큐(dead-letter queue) / 격리 큐",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "사후 큐"
+      ],
+      "patterns": [
+        "사후\\s*큐"
+      ],
+      "note": "처리 실패 메시지 격리 큐는 '사후 큐'가 아니라 '실패 큐(dead-letter queue)' 또는 '격리 큐'로 적습니다."
+    },
+    {
+      "id": "KT-28",
+      "category": "tooling-qa",
+      "en": "Evidence Artifact / Bundle",
+      "preferred": "증거 산출물 / 증거 패키지",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "증거 부산물"
+      ],
+      "patterns": [
+        "증거\\s*부산물"
+      ],
+      "note": "artifact는 부수적 찌꺼기를 뜻하는 '부산물' 대신 '증거 산출물'로 번역합니다."
+    },
+    {
+      "id": "KT-29",
+      "category": "regulatory-medical",
+      "en": "Qualification Kit",
+      "preferred": "적격성 검증 키트 / 적격성 평가 키트",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "자격 키트"
+      ],
+      "patterns": [
+        "자격\\s*키트"
+      ],
+      "note": "규제·도구 검증 문맥의 qualification은 '자격'이 아니라 '적격성 검증/평가'입니다."
+    },
+    {
+      "id": "KT-30",
+      "category": "regulatory-medical",
+      "en": "Pre-Qualification",
+      "preferred": "적격성 평가 전 / 적격성 검증 준비",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "사전 적격성"
+      ],
+      "patterns": [
+        "사전\\s*적격성"
+      ],
+      "note": "어색한 직역 '사전 적격성' 대신 '적격성 평가 전' 또는 '적격성 검증 준비'로 표현합니다."
+    },
+    {
+      "id": "KT-31",
+      "category": "regulatory-medical",
+      "en": "Reconciliation / Re-reconciliation",
+      "preferred": "조정(reconciliation) / 정합성 재대조",
+      "policy": "contextual-korean",
+      "severity": "error",
+      "avoid": [
+        "대사 위험",
+        "재대사"
+      ],
+      "patterns": [
+        "대사\\s*위험",
+        "재대사"
+      ],
+      "note": "데이터/상태 대조 문맥에서 '대사(metabolism/accounting)'로 오독되는 표현 대신 '조정(reconciliation)'·'정합성 재대조'를 사용합니다."
+    },
+    {
+      "id": "KT-32",
+      "category": "regulatory-medical",
+      "en": "Check Digit",
+      "preferred": "체크 디지트(check digit) / 검증 자릿수",
+      "policy": "english-first-with-korean",
+      "severity": "error",
+      "avoid": [
+        "체크 숫자"
+      ],
+      "patterns": [
+        "체크\\s*숫자"
+      ],
+      "note": "ICD/식별 코드 검증 자릿수는 '체크 숫자' 대신 '체크 디지트(check digit)'를 사용합니다."
+    },
+    {
+      "id": "KT-33",
+      "category": "regulatory-medical",
+      "en": "HTTP Request Smuggling",
+      "preferred": "request smuggling",
+      "policy": "keep-english",
+      "severity": "error",
+      "avoid": [
+        "스머글링"
+      ],
+      "patterns": [
+        "스머글링"
+      ],
+      "note": "보안 취약점 용어는 단독 외래어 '스머글링' 대신 영문 request smuggling을 사용합니다."
+    },
+    {
+      "id": "KT-34",
+      "category": "compiler-ir",
+      "en": "Prototype",
+      "preferred": "프로토타입",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "시제품"
+      ],
+      "patterns": [
+        "시제품"
+      ],
+      "note": "소프트웨어 실험 구현체는 물리적 제품 어감의 '시제품'보다 '프로토타입'이 자연스럽습니다(레거시 구문 점진 정리 대상)."
+    },
+    {
+      "id": "KT-35",
+      "category": "compiler-ir",
+      "en": "Implementation / Toolchain",
+      "preferred": "컴파일러·런타임 / 툴체인",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "처리계"
+      ],
+      "patterns": [
+        "처리계"
+      ],
+      "note": "일본어 한자 투 '처리계' 대신 '컴파일러·런타임' 또는 '툴체인'을 권장합니다('언어 처리계의 구조' 같은 서적 제목 인용은 예외)."
+    },
+    {
+      "id": "KT-36",
+      "category": "concurrency-runtime",
+      "en": "Execution Engine / Async Executor",
+      "preferred": "실행 엔진 / async 런타임",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "실행기"
+      ],
+      "patterns": [
+        "실행기"
+      ],
+      "note": "단순 직역 '실행기' 대신 '실행 엔진' 또는 'async 런타임'처럼 역할을 드러내는 표현을 권장합니다."
+    },
+    {
+      "id": "KT-37",
+      "category": "memory-types",
+      "en": "Method Receiver (self)",
+      "preferred": "리시버(self)",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "수신자"
+      ],
+      "patterns": [
+        "수신자"
+      ],
+      "note": "메서드 self 매개변수는 '리시버(self)'로 표기합니다(HL7/DICOM 네트워크 통신의 메시지 수신자는 정상 용어입니다)."
+    },
+    {
+      "id": "KT-38",
+      "category": "tooling-qa",
+      "en": "Gate",
+      "preferred": "검증 게이트 / 게이트",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "관문"
+      ],
+      "patterns": [
+        "관문"
+      ],
+      "note": "단계 판정 기준점(G0~G4)은 '관문' 대신 '검증 게이트' 또는 '게이트' 사용을 권장합니다."
+    },
+    {
+      "id": "KT-39",
+      "category": "diagram-prose",
+      "en": "Schedule Exploration",
+      "preferred": "스케줄 탐색",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "전수 탐색"
+      ],
+      "patterns": [
+        "전수\\s*탐색"
+      ],
+      "note": "동시성 실행 순서 탐색은 '전수 탐색' 대신 '스케줄 탐색'을 권장합니다(정형 검증의 상태 공간 전수 탐색은 정상 용어입니다)."
+    },
+    {
+      "id": "KT-40",
+      "category": "diagram-prose",
+      "en": "Formatting",
+      "preferred": "포매팅",
+      "policy": "contextual-korean",
+      "severity": "advisory",
+      "avoid": [
+        "서식 지정"
+      ],
+      "patterns": [
+        "서식\\s*지정"
+      ],
+      "note": "코드 정리는 '포매팅'을 권장합니다(VS Code 한국어 UI 공식 메뉴명 '문서 서식 지정' 인용은 예외)."
+    }
+  ]
+}

@@ -71,6 +71,7 @@ jobs:
               sys.exit(0)
 
           claims, examples, syntax = section("claims"), section("examples"), section("syntax")
+          terminology = section("terminology")
           rows = [
               ("Registered claims", claims.get("registered")),
               ("Declared locations", claims.get("declarations")),
@@ -80,6 +81,7 @@ jobs:
               ("Standalone examples", examples.get("example_files")),
               ("Expected diagnostics", examples.get("expectations")),
               ("Parsed with the design grammar", syntax.get("passed")),
+              ("Terminology rules checked", terminology.get("rules")),
               ("Errors", data.get("errors")),
           ]
           print("| Metric | Count |\n|---|---:|")

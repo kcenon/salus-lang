@@ -135,3 +135,4 @@
 - 진단 코드의 뜻: [진단 해결하기](diagnostics.ko.md)
 - 단계와 검증 게이트의 통과 기준: [로드맵 8.3](../08-roadmap.ko.md#83-두-트랙-단계-관문)
 - 보장 항목(Claim) 상태 규칙: [Claim Ledger](../../spec/claims.ko.md)
+- 한국어 기술 용어 번역 규칙 및 자동 검사: [한국어 기술 용어집](../korean-terminology.ko.md)

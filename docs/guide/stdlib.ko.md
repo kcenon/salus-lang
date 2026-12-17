@@ -44,7 +44,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 23개 표준 라이브러리 모
 | `salus.net` | `listen`, `port`, `accept`, `connect`, `try_connect`, `read`, `write` | 내장 TCP 런타임 |
 | `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex`(별칭(alias) `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex`(CSPRNG 버퍼 소거), `uuid_v4` | 내장 / Monocypher |
 | `salus.tls` | RAII `TlsListener`/`TlsStream`(`listen_raii`, `connect_raii`, `TlsError`, NUL 차단) 및 저수준 TLS 1.3/1.2 핸들 API | `tls_http_shim.c` / `kcenon` |
-| `salus.http` | RFC 9112 §6.3 `parse_body_framed`(엄격 CRLF, 청크 디코딩, 스머글링 차단), `parse_header`(엄격 CRLF, obs-fold 차단), `format_response`(상태코드 `100..599` 및 RFC 9110 §15 본문 없는(bodyless) 응답 규칙), NUL 차단 TLS 클라이언트/서버 보조 함수 | `tls_http_shim.c` / `kcenon` |
+| `salus.http` | RFC 9112 §6.3 `parse_body_framed`(엄격 CRLF, 청크 디코딩, request smuggling 차단), `parse_header`(엄격 CRLF, obs-fold 차단), `format_response`(상태코드 `100..599` 및 RFC 9110 §15 본문 없는(bodyless) 응답 규칙), NUL 차단 TLS 클라이언트/서버 보조 함수 | `tls_http_shim.c` / `kcenon` |
 | `salus.framing` | 순수 Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf`(`new_buf_raii`, `FramingError`, NUL 차단), 스레드 안전 MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
 | `salus.db` | RAII `DbHandle`(`open_wal_raii`, `DbError`, NUL 차단), SQLite3 WAL 트랜잭션·내구 멱등 저널(`journal_*`) | `sqlite_shim.c` / `kcenon` |
 | `salus.pool` | RAII `WorkerPool`(`create_raii`, `PoolError`), 우선순위 네이티브 CPU 워커 풀 핸들 API | 런타임 / `kcenon` |
