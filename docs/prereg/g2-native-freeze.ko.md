@@ -35,4 +35,21 @@
   python3 -IB review/m1-units/rehearse.py --engines both
   python3 -IB tests/g2/test_g2_evidence_contract.py -v
   ```
-- `docs/prereg/g2-coverage.md`와 `docs/anomalies.md`의 `ANO-004` 기록을 위 원자료와 연결했으며, 최종 `ANO-004` 종결 및 G2 관문 서명은 `kcenon`이 확정한다.
+- `docs/prereg/g2-coverage.md`와 `docs/anomalies.md`의 `ANO-004` 기록을 위 원자료와 연결했으며, `ANO-004` 공식 종결(`2026-12-13`) 및 G2 관문 서명(`2026-12-17`)은 아래 §4에 기록했다.
+
+## 4. G2 검증 게이트 소유자 서명 및 P1b/P2 종료 승인 (2026-12-17, 결정 #22)
+
+- **서명자**: `kcenon` (G1 계속 결정 #21 이후 P1b/P2 종료 및 G2 관문 사후 승인)
+- **기준 시각 (UTC) 및 커밋**: `2026-12-17T10:36:48Z`, `develop` @ `8cb8c74`
+
+| G2 통과 기준 (§8.3.3) | 검증 근거 요약 | 판정 (`kcenon`) |
+|---|---|---|
+| G2 ① 동결 시험 세트 및 커버리지 하한 불일치 0건 | Linux x86-64 CI `normal.json`: `16/16` `scalar-match`, 관측 지점 `24/24` 하한 충족 (run `48285360398`, `tests/g2/test_g2_evidence_contract.py`) 및 차등 엔진 시험 `108`건 (`tests/g2/test_engines.py`) | **통과** |
+| G2 ② 공통 결함 완화: 독립 UCUM 오라클(`f64` 398건 이상) | `unit-oracle-398.json`: `398/398` (정상 환산 `88`건 + 정적 거부 `310`건), `mir`·`native` 양쪽 불일치 `0`건 | **통과** |
+| G2 ③ ASan 계측 네이티브 unsafe 경로 오류 0건 | Linux x86-64 CI `sanitized.json`: `16/16` `scalar-match`, `24/24` 하한 충족, 새니타이저 오류 `0`건 (LLVM `-fsanitize=address` + 런타임 ASan/UBSan); `ANO-004`는 `2026-12-13` `kcenon` 공식 종결 확인 (`docs/anomalies.md`) | **통과** |
+| G2 ④ 비교 범위 제외 검토·근거·결정 기록 | §2에 제외 근거 고정 (정수 단위 환산 및 CT HU는 별도/G3b 범위로 분리, 호스트 의존 항목 명시 건너뛰기); MIR 명령 커버리지 대조는 [g2-mir-inventory.ko.md](g2-mir-inventory.ko.md)에 추적 | **통과** |
+
+- **P1b/P2 부속 확인 사항**:
+  - P1b 개발 도구 및 VS Code `0.39.0` `.vsix` 패키징(`darwin-arm64`·`linux-x64`) 검증 완료 ([p1b-tooling-checklist.ko.md](p1b-tooling-checklist.ko.md)).
+  - 컴파일러 코어 Python 무의존 경계 확정(`PR #420`, `tools/check_boundary.py`) 및 비-v1 `Linux-aarch64` 타깃 승인 근거 아카이브(`PR #447`, v1 Linux x86-64 G2 기준선 외 v1.1 후보 자료).
+- **최종 판정 (`kcenon`)**: `[x] P1b 종료·P2 종료 및 G2 통과 (P3 진입)` — [docs/08-roadmap.ko.md](../08-roadmap.ko.md#815-결정-기록) **결정 #22**로 기록함.

@@ -1,0 +1,77 @@
+name: vscode-vsix
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "editors/vscode/**"
+      - "compiler/prototype/**"
+      - ".github/workflows/vscode-vsix.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package-linux-x64:
+    name: Package and Verify VSIX (linux-x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain
+        run: bash scripts/ci/pin_apt.sh clang g++ make
+
+      - name: Build Salus compiler and static runtime for extension tests
+        run: make -C compiler/prototype -j"$(nproc)" all
+
+      - name: Install VS Code extension dependencies and run tests
+        run: |
+          npm --prefix editors/vscode ci
+          npm --prefix editors/vscode test
+
+      - name: Package linux-x64 VSIX
+        run: npm --prefix editors/vscode run package
+
+      - name: Verify VSIX contents, ELF64 x86-64 binary, and smoke run
+        run: |
+          set -euo pipefail
+          vsix="editors/vscode/salus-linux-x64-0.39.0.vsix"
+          test -f "$vsix"
+          check_dir="$RUNNER_TEMP/vsix-check"
+          rm -rf "$check_dir"
+          mkdir -p "$check_dir"
+          unzip -q "$vsix" -d "$check_dir"
+          python3 -IB - "$check_dir/extension/package.json" <<'EOF'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              pkg = json.load(fh)
+          assert pkg["version"] == "0.39.0", f"unexpected version: {pkg['version']}"
+          print("Verified VSIX package.json version:", pkg["version"])
+          EOF
+          test -f "$check_dir/extension/bin/libsalus_rt.a"
+          test -f "$check_dir/extension/images/icon.png"
+          test -f "$check_dir/extension/THIRD-PARTY-NOTICES.txt"
+          chmod +x "$check_dir/extension/bin/salus"
+          arch_desc="$(file "$check_dir/extension/bin/salus")"
+          echo "$arch_desc"
+          echo "$arch_desc" | grep -Eq "ELF 64-bit.*x86-64"
+          "$check_dir/extension/bin/salus" check examples/prototype.sal
+          "$check_dir/extension/bin/salus" run examples/prototype.sal
+          sha256sum "$vsix" > "${vsix}.sha256"
+          cat "${vsix}.sha256"
+
+      - name: Upload Linux x64 VSIX artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: salus-vscode-linux-x64-vsix
+          path: editors/vscode/salus-linux-x64-*.vsix*
+          if-no-files-found: error
+          retention-days: 7

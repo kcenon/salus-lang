@@ -17,6 +17,6 @@
 ## 2. `kcenon` G3b 최종 체크리스트
 
 - [x] `.github/workflows/linux-x86-64-g3b.yml` 실행 원자료 확보 (`#25` MIR·네이티브 42/42 불일치 0건, run `48532459621`; `#24`·`#60` M4 차등 8/8)
-- [ ] `kcenon` 합성 환경 조정 CLI 과업 점검 완료 및 잔여 사용 위험의 안전 매뉴얼 이관 확인 (G3b ⑨)
+- [x] `kcenon` 합성 환경 조정 CLI 과업 점검 완료 및 잔여 사용 위험의 안전 매뉴얼 이관 확인 (G3b ⑨ — `python3 -IB tools/g3b_reconcile_walkthrough.py`, `G3B-WALKTHROUGH-2026-001`, 계약 시험 `tests/prototype/test_g3b_reconcile_and_hu.py`; 결정 `#19`에 따라 대표 사용자 형성 평가는 `"측정하지 않음"`으로 분리 기록하고 잔여 사용 위험을 [docs/safety-manual.ko.md](../safety-manual.ko.md) 및 `usability/handoff.json`에 이관함)
 - [ ] 도메인 검토자·사용적합성 검토자 승인 (G3b ①) 및 외부 DICOM 두 구현 상호운용 확인 (G3b ⑤)
 - [ ] G3b 통과 및 P5(규제 툴링·v1 출시 근거) 착수 서명
