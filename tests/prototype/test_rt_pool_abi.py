@@ -204,23 +204,23 @@ class TestRtPoolAbi(unittest.TestCase):
         )
         self.assertEqual(check.returncode, 0, f"adapter guarded syntax check failed:\n{check.stderr}")
 
-    def test_kcenon_ecosystem_manifest_develop_default_and_main_switch(self):
+    def test_kcenon_ecosystem_manifest_main_default_and_develop_override(self):
         import json
         tool = ROOT / "tools/kcenon_deps.py"
-        # Default resolves every adapter to develop
+        # Default resolves every adapter to main
         env_clean = {k: v for k, v in os.environ.items() if k != "SALUS_KCENON_REF"}
-        res_dev = subprocess.run(
+        res_main = subprocess.run(
             [sys.executable, str(tool)],
             capture_output=True, text=True, timeout=20, env=env_clean,
         )
-        self.assertEqual(res_dev.returncode, 0, res_dev.stderr)
-        data_dev = json.loads(res_dev.stdout)
-        self.assertEqual(data_dev["default_ref"], "develop")
-        self.assertEqual(data_dev["release_ref"], "main")
-        for name, info in data_dev["repositories"].items():
-            self.assertEqual(info["effective_ref"], "develop", f"{name} should default to develop")
+        self.assertEqual(res_main.returncode, 0, res_main.stderr)
+        data_main = json.loads(res_main.stdout)
+        self.assertEqual(data_main["default_ref"], "main")
+        self.assertEqual(data_main["release_ref"], "main")
+        for name, info in data_main["repositories"].items():
+            self.assertEqual(info["effective_ref"], "main", f"{name} should default to main")
 
-        # --release switches every adapter to main
+        # --release resolves every adapter to main
         res_rel = subprocess.run(
             [sys.executable, str(tool), "--release"],
             capture_output=True, text=True, timeout=20, env=env_clean,
@@ -228,17 +228,17 @@ class TestRtPoolAbi(unittest.TestCase):
         self.assertEqual(res_rel.returncode, 0, res_rel.stderr)
         data_rel = json.loads(res_rel.stdout)
         for name, info in data_rel["repositories"].items():
-            self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main with --release")
+            self.assertEqual(info["effective_ref"], "main", f"{name} should resolve to main with --release")
 
         # SALUS_KCENON_REF env var overrides ref cleanly
-        env_main = dict(env_clean, SALUS_KCENON_REF="main")
+        env_dev = dict(env_clean, SALUS_KCENON_REF="develop")
         res_env = subprocess.run(
             [sys.executable, str(tool), "--repo", "thread_system"],
-            capture_output=True, text=True, timeout=20, env=env_main,
+            capture_output=True, text=True, timeout=20, env=env_dev,
         )
         self.assertEqual(res_env.returncode, 0, res_env.stderr)
         data_env = json.loads(res_env.stdout)
-        self.assertEqual(data_env["repositories"]["thread_system"]["effective_ref"], "main")
+        self.assertEqual(data_env["repositories"]["thread_system"]["effective_ref"], "develop")
         self.assertEqual(
             data_env["repositories"]["thread_system"]["adapter"],
             "runtime/adapters/kcenon_thread_pool.cpp",

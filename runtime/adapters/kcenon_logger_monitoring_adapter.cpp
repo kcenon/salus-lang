@@ -1,7 +1,7 @@
 /* Opt-in kcenon::logger + kcenon::monitoring backend for runtime/abi/salus_rt_observability.h.
  *
- * Tracks kcenon/logger_system and kcenon/monitoring_system 'develop' branch by default
- * (configurable via runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF=main).
+ * Tracks kcenon/logger_system and kcenon/monitoring_system 'main' branch by default
+ * (configurable via runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF).
  *
  * Enforces CL-04 (zero plaintext PHI/tokens in operational logs) and CL-10 (strict
  * separation between tamper-evident hash-chained audit logs and operational logs)

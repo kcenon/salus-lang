@@ -29,19 +29,19 @@
 
 ## 3. 선택형 `kcenon` C++20 런타임 어댑터 SOUP (`--backend kcenon`)
 
-모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되고 `runtime/adapters/kcenon.lock.json`에 SHA/트리가 고정되며, `runtime/abi/` 아래의 예외를 전파하지 않는 `extern "C"` 경계 뒤에서 정적 링크됩니다. v1 출시 전 통합 단계에서는 기본값으로 `develop`(`pacs_bridge`는 `fallback_ref: "main"`)을 추적하며, 임상 릴리스 후보에서는 `--release` / `main`(`SALUS_KCENON_REF=main`)으로 전환해 `salus sbom --kcenon-lock` 및 `salus provenance --kcenon-lock`으로 CycloneDX 1.5 SBOM 추적성을 확보해야 합니다.
+모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되고 `runtime/adapters/kcenon.lock.json`에 SHA/트리가 고정되며, `runtime/abi/` 아래의 예외를 전파하지 않는 `extern "C"` 경계 뒤에서 정적 링크됩니다. 기본 추적 브랜치가 `develop`에서 `main`으로 전환되었으며(`#196`), `runtime/adapters/kcenon.lock.json`의 정확한 `commit_sha`·`tree_sha`·`tree_sha256` 고정과 `salus sbom --kcenon-lock`·`salus provenance --kcenon-lock`으로 CycloneDX 1.5 SBOM 추적성을 확보합니다(`--ref develop` 또는 `SALUS_KCENON_REF=develop`는 상위 개발 브랜치 사전 검증 전용).
 
 | 저장소 | 단계 | 고정 브랜치 | 잠금 커밋 SHA (`kcenon.lock.json`) | 어댑터 / 헤더 경계 | 역할 및 상위 의존성 |
 |---|---|---|---|---|---|
-| `common_system` | `R0` | `develop` | `4b47fd7a513585a0280c0b245823cce6430d7f28` | `runtime/adapters/CMakeLists.txt` | 모든 `kcenon` 어댑터가 공유하는 Tier-0 C++20 공통 유틸리티 계층 |
-| `thread_system` | `R1` | `develop` | `ac337599d388f05b34597bb8161d851b0ba54a21` | `runtime/adapters/kcenon_thread_pool.cpp` (`runtime/abi/salus_rt_pool.h`) | 우선순위(`High`/`Normal`/`Low`) 기반 네이티브 CPU 워커 풀(`SALUS_USE_KCENON_THREAD=1`) |
-| `network_system` | `R2` | `develop` | `1452de88abab78890ad7c5bd7f8d0e3582fcf56b` | `runtime/adapters/kcenon_network_adapter.cpp` (`runtime/abi/salus_rt_net.h`) | 비동기 TCP/IPv6, TLS 1.3/mTLS, HTTP/1.1 facade(`SALUS_USE_KCENON_NETWORK=1`, `OpenSSL >= 3.5` 필요) |
-| `container_system` | `R3` | `develop` | `d7e994501a83c96120dcb1b769b03c66cbda9106` | `runtime/adapters/kcenon_container_adapter.cpp` (`runtime/abi/salus_rt_bytes.h`) | 유계 zero-copy/스트리밍 MLLP 및 DICOM UL PDU 바이너리 프레이밍(`SALUS_USE_KCENON_CONTAINER=1`) |
-| `database_system` | `R4` | `develop` | `6a2031bf75bb43db2ee9f48809ed19f5ed0aded3` | `runtime/adapters/kcenon_database_adapter.cpp` (`runtime/abi/salus_rt_db.h`) | SQLite WAL(`synchronous=FULL`) 기반 내구성 트랜잭션 저장소(`SALUS_USE_KCENON_DB=1`) |
-| `logger_system` | `R5` | `develop` | `3d97c7839ba3eb4315f83493067a695f873b84ef` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`runtime/abi/salus_rt_observability.h`) | 해시 체인 감사 채널과 PHI 마스킹 운영 로그 분리 기록(`SALUS_USE_KCENON_LOGGER=1`) |
-| `monitoring_system` | `R5` | `develop` | `c5c90388fe824872fc39c0b4006440b393d1a2f1` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`runtime/abi/salus_rt_observability.h`) | 진단/PHI 로그와 분리된 지연 시간 히스토그램 및 지표 카운터(`SALUS_USE_KCENON_MONITORING=1`) |
-| `pacs_system` | `R6` | `develop` | `01965768e0d5873901da07227c9f302eb8f861c3` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`runtime/abi/salus_rt_pacs.h`) | 스트리밍 DICOM Part 10 I/O, 한글 문자셋(`ISO_IR 192`), DIMSE, PS3.15 비식별화(`SALUS_USE_KCENON_PACS=1`, `ICU4C` 링크) |
-| `pacs_bridge` | `R6` | `main` (`fallback_ref`) | `9fd85a92442e41c95a3bb8bd2f0bd7b9538ede27` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`runtime/abi/salus_rt_pacs.h`) | HL7 `ORM^O01` -> DICOM MWL 워크플로 브리지 매핑(`SALUS_USE_KCENON_PACS=1`) |
+| `common_system` | `R0` | `main` | `9fc70d78665a93088647c0eaf46c9b7d9f3aacaf` | `runtime/adapters/CMakeLists.txt` | 모든 `kcenon` 어댑터가 공유하는 Tier-0 C++20 공통 유틸리티 계층 |
+| `thread_system` | `R1` | `main` | `cbfba9288313e39c0188d846f328edcfded1267b` | `runtime/adapters/kcenon_thread_pool.cpp` (`runtime/abi/salus_rt_pool.h`) | 우선순위(`High`/`Normal`/`Low`) 기반 네이티브 CPU 워커 풀(`SALUS_USE_KCENON_THREAD=1`) |
+| `network_system` | `R2` | `main` | `eec0954a25453cda6f5f2cf47b0d398aa0a5ba96` | `runtime/adapters/kcenon_network_adapter.cpp` (`runtime/abi/salus_rt_net.h`) | 비동기 TCP/IPv6, TLS 1.3/mTLS, HTTP/1.1 facade(`SALUS_USE_KCENON_NETWORK=1`, `OpenSSL >= 3.5` 필요) |
+| `container_system` | `R3` | `main` | `831d2f9c7955ef7cbdab71d48f057274bb984d27` | `runtime/adapters/kcenon_container_adapter.cpp` (`runtime/abi/salus_rt_bytes.h`) | 유계 zero-copy/스트리밍 MLLP 및 DICOM UL PDU 바이너리 프레이밍(`SALUS_USE_KCENON_CONTAINER=1`) |
+| `database_system` | `R4` | `main` | `c956ec845880483cfb10f03049a1f341d3b3a49b` | `runtime/adapters/kcenon_database_adapter.cpp` (`runtime/abi/salus_rt_db.h`) | SQLite WAL(`synchronous=FULL`) 기반 내구성 트랜잭션 저장소(`SALUS_USE_KCENON_DB=1`) |
+| `logger_system` | `R5` | `main` | `9e0d8bc509d4f31e17b6f9a1e3f3578fd9100416` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`runtime/abi/salus_rt_observability.h`) | 해시 체인 감사 채널과 PHI 마스킹 운영 로그 분리 기록(`SALUS_USE_KCENON_LOGGER=1`) |
+| `monitoring_system` | `R5` | `main` | `31dd204000eb3410f822380bfa162a48699579f0` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`runtime/abi/salus_rt_observability.h`) | 진단/PHI 로그와 분리된 지연 시간 히스토그램 및 지표 카운터(`SALUS_USE_KCENON_MONITORING=1`) |
+| `pacs_system` | `R6` | `main` | `194999c597b0d6c9588f5a8906b4dce02e5b4133` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`runtime/abi/salus_rt_pacs.h`) | 스트리밍 DICOM Part 10 I/O, 한글 문자셋(`ISO_IR 192`), DIMSE, PS3.15 비식별화(`SALUS_USE_KCENON_PACS=1`, `ICU4C` 링크) |
+| `pacs_bridge` | `R6` | `main` | `dc5b1d4688952681c473ff2244c203448d44ea66` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`runtime/abi/salus_rt_pacs.h`) | HL7 `ORM^O01` -> DICOM MWL 워크플로 브리지 매핑(`SALUS_USE_KCENON_PACS=1`) |
 
 ---
 

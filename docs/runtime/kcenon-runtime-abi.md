@@ -32,19 +32,18 @@ under `runtime/abi/`:
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 
-## Branch Tracking (`develop` Default -> `main` Switch) & SOUP Provenance
+## Branch Tracking (`main` Default & Locked SHAs) & SOUP Provenance
 
 All `kcenon` ecosystem repositories are declared centrally in
-`runtime/adapters/kcenon_ecosystem.json` and resolved by `tools/kcenon_deps.py`:
+`runtime/adapters/kcenon_ecosystem.json`, pinned in `runtime/adapters/kcenon.lock.json`, and resolved by `tools/kcenon_deps.py`:
 
-- **Pre-v1 default**: `"default_ref": "develop"` — every adapter tracks the
-  `develop` branch of its corresponding `kcenon` repository.
-- **Switching to `main` (release)**:
-  - CLI: `python3 tools/kcenon_deps.py --release` or `--ref main`
-  - Environment: `SALUS_KCENON_REF=main`
-  - Permanent switch: change `"default_ref"` in `runtime/adapters/kcenon_ecosystem.json`
-    from `"develop"` to `"main"` and pin exact commit SHAs for IEC 62304 SOUP
-    SBOM/provenance traceability (`salus sbom`, `salus.lock`).
+- **Default release pin**: `"default_ref": "main"` — every adapter tracks the
+  `main` branch of its corresponding `kcenon` repository with exact `commit_sha`
+  and `tree_sha` / `tree_sha256` locks in `runtime/adapters/kcenon.lock.json` for
+  IEC 62304 SOUP SBOM/provenance traceability (`salus sbom`, `salus provenance`).
+- **Pre-release upstream override** (development testing against `develop` or a custom ref):
+  - CLI: `python3 tools/kcenon_deps.py --ref develop`
+  - Environment: `SALUS_KCENON_REF=develop`
 
 ## Building and Static-Linking `kcenon` Runtime Adapters
 
@@ -57,7 +56,7 @@ All `kcenon` ecosystem repositories are declared centrally in
 
 When the prefix contains a `salus-kcenon-links.v1` manifest (emitted automatically by `tools/kcenon_deps.py --build`), `salus build` consumes those pre-resolved archive paths and linker flags directly. When building pure CMake prefixes directly from `runtime/adapters/CMakeLists.txt` without `tools/kcenon_deps.py`, `salus build` discovers each adapter and upstream `.a` archive directly under `--kcenon-prefix`.
 
-Use `tools/kcenon_deps.py` as an offline/CI pre-fetch and CMake bootstrap helper (`develop` by default, `--release` / `--ref main` / `SALUS_KCENON_REF=main` for release):
+Use `tools/kcenon_deps.py` as an offline/CI pre-fetch and CMake bootstrap helper (`main` / locked SHAs by default, `--use-lock runtime/adapters/kcenon.lock.json` for reproducible CI pins, `--ref develop` or `SALUS_KCENON_REF=develop` for upstream pre-release testing):
 
 ```bash
 # Bootstrap/build any combination of kcenon runtime static adapters:
@@ -65,8 +64,8 @@ python3 tools/kcenon_deps.py --fetch --build \
   --adapter pool --adapter container --adapter observability \
   --adapter database --adapter network --adapter pacs
 
-# Switch all adapters to main for release verification:
-python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
+# Fetch and build strictly against the locked release commits in kcenon.lock.json:
+python3 tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json --build --adapter pool
 
 # Build a Salus binary natively against any pre-built prefix (no Python required):
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal

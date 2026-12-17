@@ -748,15 +748,18 @@ export fn main() -> i32 {
 
 
 class KcenonLiveLinkTests(unittest.TestCase):
-    def test_manifest_tracks_pacs_bridge_and_develop_default(self):
+    def test_manifest_tracks_pacs_bridge_and_main_default(self):
+        clean_env = os.environ.copy()
+        clean_env.pop("SALUS_KCENON_REF", None)
         res = subprocess.run(
             [sys.executable, "-B", str(DEPS_TOOL)],
             capture_output=True,
             text=True,
+            env=clean_env,
             check=True,
         )
         data = json.loads(res.stdout)
-        self.assertEqual(data["default_ref"], "develop")
+        self.assertEqual(data["default_ref"], "main")
         self.assertEqual(data["release_ref"], "main")
         repos = data["repositories"]
         self.assertIn("common_system", repos)
@@ -765,16 +768,31 @@ class KcenonLiveLinkTests(unittest.TestCase):
         self.assertNotIn("dicom_bridge", repos)
         self.assertEqual(repos["pacs_bridge"]["repo"], "https://github.com/kcenon/pacs_bridge.git")
         self.assertEqual(repos["pacs_bridge"]["fallback_ref"], "main")
+        for name, info in repos.items():
+            self.assertEqual(info["effective_ref"], "main", f"{name} should default to main")
+
+        dev_env = dict(clean_env, SALUS_KCENON_REF="develop")
+        dev = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL)],
+            capture_output=True,
+            text=True,
+            env=dev_env,
+            check=True,
+        )
+        dev_data = json.loads(dev.stdout)
+        for name, info in dev_data["repositories"].items():
+            self.assertEqual(info["effective_ref"], "develop", f"{name} should override to develop via SALUS_KCENON_REF")
 
         rel = subprocess.run(
             [sys.executable, "-B", str(DEPS_TOOL), "--release"],
             capture_output=True,
             text=True,
+            env=clean_env,
             check=True,
         )
         rel_data = json.loads(rel.stdout)
         for name, info in rel_data["repositories"].items():
-            self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main on --release")
+            self.assertEqual(info["effective_ref"], "main", f"{name} should resolve to main on --release")
 
     def test_soup_lockfile_integrity_and_release_resolution(self):
         lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
@@ -783,7 +801,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
         eco = json.loads(eco_path.read_text(encoding="utf-8"))
 
         self.assertEqual(lock.get("schema"), "salus.kcenon.lock.v1")
-        self.assertEqual(lock.get("default_ref"), "develop")
+        self.assertEqual(lock.get("default_ref"), "main")
         self.assertEqual(lock.get("release_ref"), "main")
         self.assertEqual(lock.get("default_ref"), eco.get("default_ref"))
         self.assertEqual(lock.get("release_ref"), eco.get("release_ref"))
@@ -801,7 +819,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             lock_entry = lock_repos[name]
             self.assertEqual(lock_entry.get("repo"), eco_entry.get("repo"), f"{name} URL mismatch")
             self.assertRegex(lock_entry.get("repo", ""), url_re, f"{name} invalid repo URL")
-            self.assertIn(lock_entry.get("ref"), {"develop", "main"}, f"{name} unexpected ref")
+            self.assertEqual(lock_entry.get("ref"), "main", f"{name} expected ref 'main'")
             self.assertRegex(lock_entry.get("commit_sha", ""), hex40, f"{name} invalid commit_sha")
             self.assertRegex(lock_entry.get("tree_sha", ""), hex40, f"{name} invalid tree_sha")
             self.assertRegex(lock_entry.get("tree_sha256", ""), hex64, f"{name} invalid tree_sha256")

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "kcenon git ref to test when use_lock is false (e.g. develop or main)"
+        description: "kcenon git ref to test when use_lock is false (e.g. main or develop)"
         required: false
-        default: "develop"
+        default: "main"
       use_lock:
         description: "Pin checkouts to runtime/adapters/kcenon.lock.json"
         required: false
@@ -58,7 +58,7 @@ jobs:
       - name: Fetch kcenon ecosystem repositories
         env:
           KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
-          KCENON_REF: ${{ inputs.ref || 'develop' }}
+          KCENON_REF: ${{ inputs.ref || 'main' }}
         run: |
           if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
@@ -107,7 +107,7 @@ jobs:
       - name: Fetch kcenon ecosystem repositories
         env:
           KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
-          KCENON_REF: ${{ inputs.ref || 'develop' }}
+          KCENON_REF: ${{ inputs.ref || 'main' }}
         run: |
           if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
@@ -147,7 +147,7 @@ jobs:
       - name: Fetch kcenon ecosystem repositories
         env:
           KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
-          KCENON_REF: ${{ inputs.ref || 'develop' }}
+          KCENON_REF: ${{ inputs.ref || 'main' }}
         run: |
           if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
@@ -187,7 +187,7 @@ jobs:
       - name: Fetch kcenon ecosystem repositories
         env:
           KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
-          KCENON_REF: ${{ inputs.ref || 'develop' }}
+          KCENON_REF: ${{ inputs.ref || 'main' }}
         run: |
           if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json

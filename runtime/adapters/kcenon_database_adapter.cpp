@@ -1,8 +1,8 @@
 /* Opt-in kcenon::database (database_system) backend for runtime/abi/salus_rt_db.h
  * and stdlib/salus/db.sal.
  *
- * Tracks kcenon/database_system 'develop' branch by default (configurable via
- * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF=main).
+ * Tracks kcenon/database_system 'main' branch by default (configurable via
+ * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF).
  *
  * Implements durable WAL transactional storage and idempotent workflow_journal
  * crash recovery (CL-29) on top of kcenon::database::backends::sqlite_backend
