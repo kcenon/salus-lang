@@ -17,6 +17,6 @@ As of 2026-12-07 at commit `75098fd`, this document compiles the evidence requir
 ## 2. `kcenon` G3b Final Checklist
 
 - [x] Obtained `.github/workflows/linux-x86-64-g3b.yml` raw execution evidence (`#25` MIR & native 42/42 with 0 mismatches, run `48532459621`; `#24`/`#60` M4 differential 8/8)
-- [ ] Completed `kcenon` synthetic-environment reconciliation CLI task walkthrough and verified transfer of residual use risks to the safety manual (G3b ⑨)
+- [x] Completed `kcenon` synthetic-environment reconciliation CLI task walkthrough and verified transfer of residual use risks to the safety manual (G3b ⑨ — `python3 -IB tools/g3b_reconcile_walkthrough.py`, `G3B-WALKTHROUGH-2026-001`, contract test `tests/prototype/test_g3b_reconcile_and_hu.py`; representative-user formative evaluation remains explicitly `"not measured"` per Decision `#19` with residual use risks transferred to [docs/safety-manual.md](../safety-manual.md) and `usability/handoff.json`)
 - [ ] Domain reviewer and usability reviewer sign-off (G3b ①) and two-implementation external DICOM interoperability confirmation (G3b ⑤)
 - [ ] G3b passage and P5 (regulatory tooling / v1 release evidence) kickoff sign-off
