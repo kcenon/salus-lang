@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](g1-decision-package.ko.md)
 
-As of 2026-12-07 at commit `75098fd` (macOS arm64), this document consolidates the three areas required for the G1 gate pass determination: ① remaining schedule estimate and draft alternative comparison (`#17`), ② IEC 62304 development, verification, configuration management, and defect closure procedures for product components (`#36`), and ③ independent reuse verification of Track M assets and the handoff checklist if Track L is halted (`#101`). The final continue/defer/halt determination is made by project owner `kcenon` after fixing the initial data cutoff timestamp (UTC). [Investment Rules](g1-investment.md) · [Comparison Suites](g1-comparison.md) · [Hypothesis A](g1-hypothesis-a.md) · [M1 Readiness](m1-readiness.md) · [Roadmap §8.3.3](../08-roadmap.md#833-gates)
+As of 2026-12-07 at commit `75098fd` (macOS arm64), this document consolidated the three areas required for the G1 gate pass determination: ① remaining schedule estimate and draft alternative comparison (`#17`), ② IEC 62304 development, verification, configuration management, and defect closure procedures for product components (`#36`), and ③ independent reuse verification of Track M assets and the handoff checklist if Track L is halted (`#101`). Project owner `kcenon` recorded the final **G1 Continue** determination on 2026-12-17 (`2026-12-17T07:58:12Z`, `develop` @ `ed3b86b`, [Roadmap Decision #21](../08-roadmap.md#815-decision-log)). [Investment Rules](g1-investment.md) · [Comparison Suites](g1-comparison.md) · [Hypothesis A](g1-hypothesis-a.md) · [M1 Readiness](m1-readiness.md) · [Roadmap §8.3.3](../08-roadmap.md#833-gates)
 
 ---
 
@@ -37,6 +37,12 @@ Actuals baseline: Between 2026-11-18 and 2026-12-07 (~3 weeks), P0 and P1a core 
 The **43 weeks** above describe the December 7 draft. The [issue and PR snapshot](../../review/quality/g1-issues-2026-12-15.json) shows that 31 of those 32 issues had closed by December 10. Of those listed, only [#105](https://github.com/kcenon/salus-lang/issues/105) remained open. Its comparison baselines and authoring-cost rules need evidence that they were fixed before the work. A later rehearsal cannot supply that history.
 
 The repository had 71 open issues. For 45 of them, a PR merged into `develop` before this review explicitly named the issue for closure. Check the acceptance evidence before assigning time to an open item or treating a closed one as complete. Account for remaining implementation, independent checks, corrections, external review and waiting time by phase. Apply the existing 12-month rule to the updated estimate. The observation date leaves the owner's cutoff and decision below unset.
+
+#### G1 Sign-Off Status on 2026-12-17 (`develop` @ `ed3b86b`)
+
+- P1a exit (`#16`, `#100`) was approved on 2026-12-15 (`PR #397`, Decision `#20`). Of the 32 P1b–P3 issues listed in the December 7 draft, 31 are closed; only `#105` remained open prior to this sign-off and is recorded separately as a retrospective measurement boundary in [P3 Entry Freeze](p3-entry-freeze.md#4-retrospective-measurement-boundary-record-2026-12-17-issue-105).
+- Track A technical prerequisites are complete on `develop` @ `ed3b86b`: Dependabot updates (`#438`), AWS NVMe CI fix (`#445`), IEC 62304 SOUP inventory ([`spec/soup-inventory.md`](../../spec/soup-inventory.md)) and G4 ⑤ sealed diagnostics drill (`#444`), Linux OpenSSL 3.5.5 `kcenon::network` full-domain CI (`#446`), and Linux arm64 target approval CI and evidence (`#447`). Track M independent reproducibility was confirmed (`tests/m1/test_track_m_reproducibility.py`, seed SHA-256 `cb134d21...`).
+- **Retrospective owner approval record**: Weekly available hours are recorded as a **retrospective owner approval record** (`사후 승인 기록`) rather than a forward weekly capacity estimate. Because 31 of 32 P1b–P3 issues closed within ~10 calendar days — well inside the 12-month (52-week) acceptance ceiling — the §1.3 ceiling-exceeded alternative comparison table is not triggered. Per 2026-12-06 [Decision #19](../08-roadmap.md#815-decision-log), Hypothesis A participant observations are recorded as **"not measured"** and the 90-day preparation grace period is not triggered.
 
 ### 1.3 Draft Alternative Comparison Table if Ceiling Exceeded (Continue Track L vs. Migrate Diagnostics to Rust)
 
@@ -74,7 +80,7 @@ To satisfy G1 ② ("establish an IEC 62304 development procedure for components 
 ### 2.2 Supplementary Checkpoints for Identified Gaps
 
 Cross-checking existing `docs/07-regulatory.md` and `docs/08-roadmap.md` adds four checkpoints to freeze before P1b entry:
-1. **SOUP inventory freeze point**: Before P3 entry, create `spec/soup-inventory.md` recording versions, licenses, and known anomalies (SOUP Annex) for external dependencies (LLVM runtime support libraries, TLS library, SQLite, etc.).
+1. **SOUP inventory freeze point — Completed (`PR #444`)**: [spec/soup-inventory.md](../../spec/soup-inventory.md) records versions, licenses, SHA-pinned `kcenon.lock.json` provenance, and known anomalies (SOUP Annex) for external dependencies (vendored C/C++ libraries, standalone C99 runtime shims, OpenSSL, SQLite, Clang/LLVM, and opt-in `kcenon` adapters).
 2. **Change approval and impact analysis gate**: Attach `salus trace --impact BASE..TIP` output and retest evidence for affected `#[req]`/`#[risk_control]` items to every product component PR.
 3. **Mandatory 4-step defect closure**: Log in `docs/anomalies.md` → add regression test and fix commit → independent re-verification in a separate session → `kcenon` confirms severity and records `종결` (closed) (no ad-hoc closure).
 4. **Separate tracking of unexecuted targets**: Linux x86-64 and Rust verifications that could not be executed locally (macOS arm64) must not be marked passed; keep them marked "unexecuted (pending)" until CI/Linux evidence links are attached.
@@ -89,7 +95,7 @@ Example tracing an actually completed change — **Issue #10 (`CL-12` integer ra
 | 2. Architecture & design decision | Enforce the same hard range check as `new`/`of` via `T::from_str(s: str) -> Result<T, ParseError>` |
 | 3. Implementation & configuration mgmt | Branch `feat/issue-10-range-deserialize` → PR #115 → `develop` commit `c27fb41` |
 | 4. Unit & boundary verification | 5 cases in `tests/claims/CL-12/` (boundary values, struct bypass rejection, constant out-of-bounds rejection, code-system mixing rejection) + `tests/claims/test_claims.py` passed |
-| 5. Independent review & change approval | 2026-12-07 cross-review (`docs/prereg/p1a-exit-evidence.md` §4: recorded leading-zero acceptance and lack of float `from_str` support) → awaiting final `kcenon` approval |
+| 5. Independent review & change approval | 2026-12-07 cross-review (`docs/prereg/p1a-exit-evidence.md` §4: recorded leading-zero acceptance and lack of float `from_str` support) → approved by `kcenon` under G1 Continue sign-off (2026-12-17) |
 
 - **P1b Adoption Proposal**: The 5-step procedure above can be applied immediately from P1b (`#18`, `#103`) within the current repository structure (`git` + `tests/` + `docs/anomalies.md` + `salus trace`) without additional infrastructure.
 
@@ -138,15 +144,15 @@ If a decision is made to halt Track L at G1, complete the checklist below and cl
 
 ## 4. `kcenon` G1 Continue/Halt Final Determination Summary Report
 
-| G1 Pass Criterion (§8.3.3) | Readiness Status (`75098fd`) | Remaining Owner Input / Determination |
+| G1 Pass Criterion (§8.3.3) | Readiness Status (`2026-12-17`, `ed3b86b`) | Owner Input / Determination |
 |---|---|---|
 | Prerequisite: P1a exit approval (`#16`, `#100`) | **Approved (`2026-12-15`, `develop` @ `fbf59ad`)** — technical evidence, 12/12 anomaly closures, 23 `Evidenced` claims, and Phase 1–3 pre-G1 verification (`PR #394`–`#396`) confirmed | Complete (`kcenon` P1a exit sign-off recorded; `#16` and `#100` closed) |
-| G1 ① Investment, schedule & alternative comparison (`#17`) | The 9.9-month draft used the December 7 issue list. The boundary checks passed. Hypothesis A remains unmeasured. | `kcenon` records the initial cutoff (UTC), reconciles outstanding evidence against the current implementation and recalculates using actual effort and available hours. Complete the KRW and person-hour comparison if the estimate exceeds 12 months. |
-| G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 gap checkpoints, sample trace (`#10`) complete | `kcenon` approves procedure and confirms P1b application |
-| Track M independence and handoff readiness (`#101`) | Independent Python checks and both Rust cases reproduced on 2026-12-15. The handoff checklist is available. | Confirm the support scope and execute the checklist if halting. |
+| G1 ① Investment, schedule & alternative comparison (`#17`) | 31/32 P1b–P3 issues completed well within the 12-month ceiling; boundary check passed; Hypothesis A recorded as `"not measured"` per Decision #19; `#105` recorded as retrospective boundary in `p3-entry-freeze.md` | Complete — **G1 Continue** approved by `kcenon` (`2026-12-17`, UTC cutoff `2026-12-17T07:58:12Z`; retrospective approval record) |
+| G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 checkpoints (incl. `spec/soup-inventory.md` via `PR #444`), and sample trace (`#10`) complete | Complete — IEC 62304 procedure approved by `kcenon` for P1b+ application |
+| Track M independence and handoff readiness (`#101`) | Independent Python isolation checks (`tests/m1/test_track_m_reproducibility.py`) and both Rust reference cases reproduced (seed SHA-256 `cb134d21...`); handoff checklist preserved | Complete — Verified; halt handoff not triggered because Track L continues under G1 Continue |
 
-- **Recommended Determination**: P1a owner sign-off is complete (`2026-12-15`). Once `kcenon` records the initial data cutoff timestamp (UTC), confirms weekly available hours, and approves the `#36` IEC 62304 procedure, if the conservative schedule remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
+- **Final Determination**: Owner P1a exit sign-off (`2026-12-15`, Decision `#20`) and **G1 Continue (P1b entry and `#36` procedure approval)** sign-off (`2026-12-17`, Decision `#21`) are now recorded. Because 31/32 P1b–P3 issues closed well within the 12-month ceiling and Hypothesis A is recorded as `"not measured"` per Decision `#19`, Track L continues formally into P1b without triggering the §1.3 alternative comparison table.
 - **Final Sign-Off (`kcenon`)**:
-  - Initial Data Cutoff Timestamp (UTC): `____________________`
-  - G1 Determination: `[ ] Continue (Enter P1b)` / `[ ] Defer` / `[ ] Halt (Handoff Track M)`
-  - Determination Date & Notes: `____________________`
+  - Initial Data Cutoff Timestamp (UTC): `2026-12-17T07:58:12Z`
+  - G1 Determination: `[x] Continue (Enter P1b)` / `[ ] Defer` / `[ ] Halt (Handoff Track M)`
+  - Determination Date & Notes: `2026-12-17 — G1 Continue (P1b entry and #36 IEC 62304 procedure approved by kcenon; retrospective approval record: 31/32 P1b–P3 issues closed within the 12-month ceiling, spec/soup-inventory.md completed in PR #444, Track M reproducibility confirmed; Hypothesis A recorded as "not measured" per Decision #19; Decision #21 in docs/08-roadmap.md).`

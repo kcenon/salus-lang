@@ -8,8 +8,8 @@ This page summarizes **what works today in the prototype and what remains planne
 
 Salus is at the **language design draft (v0.1.6) and working multi-engine prototype** stage. You can write, check, run, debug, test, and build native binaries with the prototype, but it is **not** a v1 product and **must not be used for medical device software or real patient data.**
 
-- **Official phase**: Track L (language) completed **P0** and **P1a (types and simple borrows)** (`P1a` exit approved on 2026-12-15); Track L now awaits **G1** gate judgment before entering **P1b**.
-- **Gates passed**: **G0 (kickoff)** passed. Next adjudication gate is **G1 (investment & baseline decision)**; no gate from G1 onward has a recorded pass.
+- **Official phase**: Track L (language) completed **P0** and **P1a (types and simple borrows)** (`P1a` exit approved on 2026-12-15) and passed **G1** (`G1 Continue` approved on 2026-12-17, Decision #21), formally entering **P1b**.
+- **Gates passed**: **G0 (kickoff)** and **G1 (investment, IEC 62304 process & Track M baseline)** passed. Next formal adjudication gate is **G2 (semantic equivalence)**; no gate from G2 onward has a recorded formal pass.
 - **Claims Register**: 78 tracked claims (`spec/claims.md`) — **23 promoted to `Evidenced` within prototype scope** (unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, range deserialization, release reproducibility, etc.), with 55 remaining design-only pending product/clinical phases. [Tested claims](../prereg/claims-p1a-tested.md)
 - **Human/clinical review**: External participant studies and medical/regulatory expert reviews stand at 0. All current evidence is automated verification and technical rehearsals.
 
@@ -66,8 +66,8 @@ Key architectural capabilities added beyond the initial P1a baseline:
 |---|---|---|
 | **P0** Syntax experiment | Finalize syntax, parse doc examples, AST interpreter | Complete |
 | **P1a** Types & simple borrows | Types, units, Phase 1 borrow checking, MIR interpreter | **Complete** (P1a exit approved on 2026-12-15) |
-| **G1** Investment decision | Evaluate remaining schedule, alternatives, and development process | **Next gate — awaiting adjudication** (P1a exit approved; participant study removed as gate condition on 2026-12-06) |
-| **P1b / P2** Debugger & Native | REPL, DAP, record/replay, LLVM backend, hardening | Prototype implementations exist; formal phase gates follow G1 |
+| **G1** Investment decision | Evaluate remaining schedule, alternatives, and development process | **Passed — Continue (Enter P1b)** (approved 2026-12-17, Decision #21; `#17`·`#36`·`#101` closed; Hypothesis A "not measured" per 2026-12-06 decision) |
+| **P1b / P2** Debugger & Native | REPL, DAP, record/replay, LLVM backend, hardening | Prototype & Linux x86-64 CI implementations exist; G1 passed, formal P1b/P2 exit & G2 adjudication next |
 | **P3 / P3b** Medical MVP & Gateway | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, imaging gateway, Borrowck Phase 2 | Prototype shims & `kcenon` adapters exist; formal product phase follows G2 |
 | **P5** Regulatory tooling | Safety class profiles (A/B), traceability, SBOM, evidence package | Pre-qualification CLI & Qualification Kit exist; formal validation follows P3b |
 | **v1** | Toolchain for Class A/B medical software (interface engine, PACS gateway) | Requires P0–P3b and P5 |
