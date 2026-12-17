@@ -132,7 +132,7 @@ jobs:
 
   macos-arm64:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,34 +168,6 @@ jobs:
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
           python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
-
-  macos-arm64-sanitizers:
-    needs: [macos-arm64]
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
-        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
-
-      - name: Build Salus prototype compiler and runtime
-        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
-
-      - name: Fetch kcenon ecosystem repositories
-        env:
-          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
-          KCENON_REF: ${{ inputs.ref || 'main' }}
-        run: |
-          if [ "$KCENON_USE_LOCK" = "true" ]; then
-            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
-            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
-          else
-            python3 -B tools/validate_ref.py --env KCENON_REF
-            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
-          fi
 
       - name: Build all 6 kcenon static-library adapters with ASan and UBSan
         run: |
