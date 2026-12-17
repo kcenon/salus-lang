@@ -64,7 +64,7 @@ python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-6개 도메인 전체를 다루는 live-link 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에, Python 없는 프리픽스 해석 테스트는 `tests/prototype/test_build_autolink.py`에 있습니다.
+6개 도메인 전체를 다루는 live-link 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에, Python 없는 프리픽스 해석 테스트는 `tests/prototype/test_build_autolink.py`에 있습니다. Linux에서 `network` 어댑터를 빌드하려면 `OPENSSL_ROOT_DIR`로 `OpenSSL >= 3.5`를 지정해야 합니다(예: `scripts/ci/install_openssl35.sh`로 설치하는 정적 OpenSSL 3.5.5 LTS).
 
 ## 공통 불변식
 
