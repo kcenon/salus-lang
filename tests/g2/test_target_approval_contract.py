@@ -13,6 +13,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PLAN_PATH = ROOT / "review" / "g2-coverage" / "plan.json"
 MACOS_ARM64_DIR = ROOT / "review" / "target-approval" / "macos-arm64"
+LINUX_ARM64_DIR = ROOT / "review" / "target-approval" / "linux-arm64"
 
 
 def _sha256_file(path: pathlib.Path) -> str:
@@ -105,6 +106,16 @@ class TargetApprovalContractTests(unittest.TestCase):
     def test_macos_arm64_approval_evidence_satisfies_issue_89(self) -> None:
         summary = validate_target_approval_dir(
             MACOS_ARM64_DIR, expected_arch="arm64", expected_host="Darwin-arm64",
+        )
+        self.assertEqual(summary["normal_cases"], 16)
+        self.assertEqual(summary["sanitized_cases"], 16)
+        self.assertGreaterEqual(summary["observation_points"], 24)
+        self.assertEqual(summary["unit_oracle_passed"], 398)
+        self.assertEqual(summary["ct_hu_matched"], 42)
+
+    def test_linux_arm64_approval_evidence_satisfies_issue_89(self) -> None:
+        summary = validate_target_approval_dir(
+            LINUX_ARM64_DIR, expected_arch="aarch64", expected_host="Linux-aarch64",
         )
         self.assertEqual(summary["normal_cases"], 16)
         self.assertEqual(summary["sanitized_cases"], 16)
