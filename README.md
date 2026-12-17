@@ -111,7 +111,7 @@ Salus is developed as an active **language design draft (v0.1.6)** and **working
 
 | Architecture Layer | Current State |
 |---|---|
-| **Official Track & Gates** | Track L completed **P0** and **P1a** (`G0` passed; `P1a` exit approved 2026-12-15) and passed **G1** (`G1 Continue` approved 2026-12-17, entering **P1b**; Decision #21); subsequent formal gates **G2–G4** follow. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
+| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; `P1b`/`P2` exit & **G2 Pass** approved 2026-12-17, entering **P3**; Decision #22); subsequent formal gates **G3–G4** follow. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
 | **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
 | **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, priority CPU pools, and `task::supervise`. |
 | **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit`, etc.) over 6 flat `extern "C"` headers backed by standalone C99 shims (ASan/UBSan verified) and opt-in `kcenon` C++20 static adapters (8 repos). |
