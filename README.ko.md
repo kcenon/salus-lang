@@ -111,7 +111,7 @@ Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 C++20/L
 
 | 아키텍처 영역 | 현재 상태 |
 |---|---|
-| **공식 트랙과 검증 게이트** | 트랙 L **P0** 및 **P1a** 완료(`G0` 통과, 2026-12-15 `P1a` 종료 승인); **P1b** 진입 전 **G1** 판정 대기 중입니다. Claim Ledger 78개 항목 중 프로토타입 범위 **23건 `Evidenced`**, 55건 설계 항목입니다. |
+| **공식 트랙과 검증 게이트** | 트랙 L **P0** 및 **P1a** 완료(`G0` 통과, 2026-12-15 `P1a` 종료 승인) 후 **G1** 검증 게이트를 통과했습니다(2026-12-17 `G1 Continue` 승인·**P1b** 진입, 결정 #21). 후속 공식 검증 게이트 **G2–G4** 판정이 남아 있으며, Claim Ledger 78개 항목 중 프로토타입 범위 **23건 `Evidenced`**, 55건 설계 항목입니다. |
 | **컴파일러와 3-엔진 구조** | 외부 의존성 없는 C++20 프론트엔드(`compiler/prototype`) 기반 **AST 인터프리터**, **MIR VM/디버거**, **LLVM 네이티브 AOT**(`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
 | **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 필드 단위 분할 borrow, 다중 파라미터 제네릭, `concept`/연관 타입, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, 우선순위 CPU 워커 풀, `task::supervise`. |
 | **표준·런타임 백엔드** | `stdlib/salus/` 23개 모듈(`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit` 등)과 6개 `extern "C"` 헤더 기반 독립 C99 shim(ASan/UBSan 검증 완료) 및 선택형 `kcenon` C++20 어댑터(8개 저장소). |
