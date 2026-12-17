@@ -8,8 +8,8 @@ This page summarizes **what works today in the prototype and what remains planne
 
 Salus is at the **language design draft (v0.1.6) and working multi-engine prototype** stage. You can write, check, run, debug, test, and build native binaries with the prototype, but it is **not** a v1 product and **must not be used for medical device software or real patient data.**
 
-- **Official phase**: Track L (language) completed **P0** and **P1a (types and simple borrows)** (`P1a` exit approved on 2026-12-15) and passed **G1** (`G1 Continue` approved on 2026-12-17, Decision #21), formally entering **P1b**.
-- **Gates passed**: **G0 (kickoff)** and **G1 (investment, IEC 62304 process & Track M baseline)** passed. Next formal adjudication gate is **G2 (semantic equivalence)**; no gate from G2 onward has a recorded formal pass.
+- **Official phase**: Track L (language) completed **P0**, **P1a**, **P1b**, and **P2** (`P1b`/`P2` exit & **G2 Pass** approved on 2026-12-17, Decision #22), formally entering **P3**.
+- **Gates passed**: **G0 (kickoff)**, **G1 (investment, IEC 62304 process & Track M baseline)**, and **G2 (semantic equivalence)** passed. Next formal adjudication gate is **G3 (Medical Accuracy / MVP)**; no gate from G3 onward has a recorded formal pass.
 - **Claims Register**: 78 tracked claims (`spec/claims.md`) — **23 promoted to `Evidenced` within prototype scope** (unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, range deserialization, release reproducibility, etc.), with 55 remaining design-only pending product/clinical phases. [Tested claims](../prereg/claims-p1a-tested.md)
 - **Human/clinical review**: External participant studies and medical/regulatory expert reviews stand at 0. All current evidence is automated verification and technical rehearsals.
 
@@ -67,8 +67,8 @@ Key architectural capabilities added beyond the initial P1a baseline:
 | **P0** Syntax experiment | Finalize syntax, parse doc examples, AST interpreter | Complete |
 | **P1a** Types & simple borrows | Types, units, Phase 1 borrow checking, MIR interpreter | **Complete** (P1a exit approved on 2026-12-15) |
 | **G1** Investment decision | Evaluate remaining schedule, alternatives, and development process | **Passed — Continue (Enter P1b)** (approved 2026-12-17, Decision #21; `#17`·`#36`·`#101` closed; Hypothesis A "not measured" per 2026-12-06 decision) |
-| **P1b / P2** Debugger & Native | REPL, DAP, record/replay, LLVM backend, hardening | Prototype & Linux x86-64 CI implementations exist; G1 passed, formal P1b/P2 exit & G2 adjudication next |
-| **P3 / P3b** Medical MVP & Gateway | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, imaging gateway, Borrowck Phase 2 | Prototype shims & `kcenon` adapters exist; formal product phase follows G2 |
+| **P1b / P2** Debugger & Native | REPL, DAP, record/replay, LLVM backend, hardening | **Complete — G2 Passed** (2026-12-17, Decision #22; `darwin-arm64` & `linux-x64` `0.39.0` `.vsix` verified, Linux x86-64 `16/16`·`24/24`·`398/398` & `ANO-004` closed) |
+| **P3 / P3b** Medical MVP & Gateway | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, imaging gateway, Borrowck Phase 2 | **Formal P3 entered** (prototype shims & `kcenon` adapters verified; G3 usability sign-off & formal adjudication next) |
 | **P5** Regulatory tooling | Safety class profiles (A/B), traceability, SBOM, evidence package | Pre-qualification CLI & Qualification Kit exist; formal validation follows P3b |
 | **v1** | Toolchain for Class A/B medical software (interface engine, PACS gateway) | Requires P0–P3b and P5 |
 | **Beyond v1** | PACS Q/R & DICOMweb (P4), 3D rendering, GUI foundations, `import cpp`, Class C | Long-term roadmap (unscheduled) |
@@ -88,7 +88,7 @@ To avoid overstating prototype maturity, Salus separates **technical prototype e
 | **Standalone C99 backend + compiler prototype** | **5.0 / 5.0** | 3-engine differential parity (AST/MIR/LLVM), CMake presets, 12 libFuzzer harnesses + nightly fuzzing, TSan/MSan/ASan/UBSan CI, 3 independent M1/M2/HU oracles, LLVM coverage + quality gate, and `ANO-001`–`ANO-012` closed (**0 open findings**). |
 | **`kcenon` C++20 live-link backend** | **5.0 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI (ASan/UBSan + TSan + soak tests), all 6 C ABI adapter suites under nightly fuzzing, 1M concurrent ABA stress on handle tables, cross-backend C99 parity, and SHA/tree lockfile provenance (**0 open findings**). |
 | **Overall prototype-scope quality** | **4.9 / 5.0** | Infrastructure/runtime CI verified at 5.0/5.0 (byte-identical dual-build `--release` reproducibility, ECDSA P-256 signing, CycloneDX 1.5 SBOM, 40-hex action SHA pinning, zero-Python core boundary) combined with 4.9/5.0 core and stdlib (**0C/0H/0M/0L**). |
-| **Production medical device readiness** | **1.5 / 5.0** | Deliberately separate clinical/regulatory axis: officially in Track L **P1a** (`G0` passed only); missing certified clinical `med.*` product libraries, formal P5 tool qualification, external RA review, and penetration testing. **Not for clinical or real-patient use.** |
+| **Production medical device readiness** | **1.5 / 5.0** | Deliberately separate clinical/regulatory axis: officially in Track L **P3** (`G0`–`G2` passed; `G3`–`G4` pending); missing certified clinical `med.*` product libraries, formal P5 tool qualification, external RA review, and penetration testing. **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
 
