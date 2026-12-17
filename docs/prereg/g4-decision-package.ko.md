@@ -12,8 +12,10 @@
   - 조정 CLI 사용 사양·과업 점검 결과 및 대표 사용자 형성 평가 미수행("측정하지 않음") 잔여 사용 위험 이관서(`usability/handoff.json`)
 - **CVD·패치·결함 통지 및 지원 기간 (`#72`, FD&C Act §524B 대응)**:
   - 공개 정책·접수 창구 안내: [SECURITY.md](../../SECURITY.md) (48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원)
-  - SBOM(`sbom.cdx.json`)에 모든 SOUP 구성 요소의 `support_status`와 `eol_date`를 포함(`tools/salus_sbom_provenance.py`, `#67`)
+  - SOUP 목록 및 SBOM 추적성 (`#36`, `#67`): [spec/soup-inventory.ko.md](../../spec/soup-inventory.ko.md)가 내장·C99 시스템·`kcenon.lock.json` 고정 SOUP 구성을 관리하며, SBOM(`sbom.cdx.json`)에 모든 SOUP 구성 요소의 `support_status`와 `eol_date`를 포함합니다(`tools/salus_sbom_provenance.py`, `#67`).
   - 모의 결함 접수·영향 버전 식별·통지·수정판 검증 연습 완료: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, 계약 시험 `tests/prototype/test_cvd_drill.py`)
+- **봉인 진단 현장 장애 모의 연습 (`#69`, G4 ⑤)**:
+  - 네이티브 `salus` CLI(`salus seal` / `salus unseal`)와 보관 만료(TTL) 정책을 대상으로 동의 검증, `ops`/`diag` 채널 `[E_PHI]` 차단, Monocypher AEAD 봉인, 변조·잘못된 키 거부, `1..=90`일 만료 차단, 해시 체인 감사 기록을 검증하는 현장 장애 연습을 완료했습니다: `python3 -IB tools/sealed_diag_drill.py` (`G4-SEALED-DRILL-2026-001`, 계약 시험 `tests/prototype/test_cli_seal_diagnostics.py`).
 
 ## 2. 외부 검토 패키지 및 기록 양식 (`#73`, G4 ①·③·④)
 
@@ -41,6 +43,6 @@
 - [x] G4 ② CVD·패치·결함 통지 절차 확정 및 모의 결함 연습 완료 (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
 - [ ] G4 ③ 외부 침투 시험 치명·높음 0건 확인 (`#73`)
 - [ ] G4 ④ 도메인 검토자 v1 전체 승인 (`#73`)
-- [ ] G4 ⑤ 봉인 진단(`#69`) 현장 장애 연습 통과
+- [x] G4 ⑤ 봉인 진단(`#69`) 현장 장애 연습 통과 (`tools/sealed_diag_drill.py`, `G4-SEALED-DRILL-2026-001`)
 - [x] G4 ⑥ `salus_evidence.py` 비릴리스 프로필 거부 확인 (`tools/qualification_kit.py`)
 - [ ] G4 ⑦ 장기 로드맵 재평가(Stage 9) 완료 및 v1 출시 서명

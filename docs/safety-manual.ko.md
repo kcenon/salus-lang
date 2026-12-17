@@ -22,7 +22,7 @@
 ## 3. 알려진 제한 사항 및 잔여 사용적합성 위험
 
 - **형성 평가(formative usability evaluation)**: 2026-12-06 로드맵 결정([08-roadmap.ko.md](08-roadmap.ko.md) §8.15)에 따라 격리 조정 CLI의 대표 사용자 대상 형성 평가는 "측정하지 않음"으로 기록합니다. 조정 CLI를 배포하는 제품 제조사는 자체 IEC 62366 사용적합성 엔지니어링 파일에서 `usability/handoff.json`에 문서화된 잔여 사용 오류 위험을 검토하고 완화해야 합니다.
-- **외부 SOUP**: TLS(`OpenSSL`), SQLite(`libsqlite3`), AEAD/해싱(`monocypher`), 선택형 `kcenon` C++ 런타임 라이브러리 및 호스트 OS 라이브러리는 90일 검토 주기와 72시간 보안 권고 SLA(`SECURITY.md`)를 적용해 `sbom.cdx.json`에서 SOUP로 추적합니다.
+- **외부 SOUP**: TLS(`OpenSSL`), SQLite(`libsqlite3`), AEAD/해싱(`Monocypher`·`PicoSHA2`), 선택형 `kcenon` C++ 런타임 라이브러리 및 호스트 OS 라이브러리는 [spec/soup-inventory.ko.md](../spec/soup-inventory.ko.md)에 등재되며 90일 검토 주기와 72시간 보안 권고 SLA(`SECURITY.md`)를 적용해 `sbom.cdx.json`으로 추적합니다.
 
 ## 4. 도구 적격성 검증 키트 실행
 

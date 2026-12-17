@@ -9,6 +9,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+TOOLS_DIR = ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+import sealed_diag_drill  # noqa: E402
+
 SALUS = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 
 
@@ -84,5 +89,34 @@ class TestCliSealDiagnostics(unittest.TestCase):
             self.assertIn("authentication failed", r_tamp.stderr)
 
 
+class SealedDiagnosticsFieldDrillTests(unittest.TestCase):
+    def test_g4_sealed_diagnostics_field_failure_drill_end_to_end(self) -> None:
+        result = sealed_diag_drill.run_field_failure_drill(SALUS)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["drill_id"], "G4-SEALED-DRILL-2026-001")
+        self.assertTrue(result["salus_cli_verified"])
+        self.assertTrue(result["consent_denied_without_approval"])
+        self.assertTrue(result["phi_blocked_on_ops_and_diag"])
+        self.assertTrue(result["audit_channel_permitted_with_consent"])
+        self.assertTrue(result["ciphertext_hides_plaintext"])
+        self.assertTrue(result["recovery_exact_match"])
+        self.assertTrue(result["wrong_key_rejected"])
+        self.assertTrue(result["tamper_rejected"])
+        self.assertTrue(result["retention_ttl_enforced"])
+        self.assertTrue(result["audit_chain_valid"])
+        self.assertEqual(result["audit_events"], 6)
+
+    def test_soup_inventory_and_g4_drill_record_present(self) -> None:
+        soup_en = (ROOT / "spec/soup-inventory.md").read_text(encoding="utf-8")
+        soup_ko = (ROOT / "spec/soup-inventory.ko.md").read_text(encoding="utf-8")
+        g4_doc = (ROOT / "docs/prereg/g4-decision-package.md").read_text(encoding="utf-8")
+        for needle in ("Monocypher", "PicoSHA2", "OpenSSL", "SQLite", "kcenon.lock.json", "tools/sealed_diag_drill.py"):
+            self.assertIn(needle, soup_en)
+            self.assertIn(needle, soup_ko)
+        self.assertIn("G4-SEALED-DRILL-2026-001", g4_doc)
+        self.assertIn("[x] G4", g4_doc)
+
+
 if __name__ == "__main__":
-    unittest.main(argv=[sys.argv[0]])
+    argv = [sys.argv[0], *(a for a in sys.argv[1:] if a.startswith("-"))]
+    unittest.main(argv=argv)

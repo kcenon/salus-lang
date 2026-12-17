@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Simulated field-failure sealed diagnostics drill (#69 / G4 item 5).
+
+Exercises default-off consent gating, ops/diag PHI rejection, Monocypher AEAD
+sealing and unsealing against the native `salus` CLI, wrong-key/tamper
+rejection, retention TTL expiry, and tamper-evident audit logging.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import net_audit_policy  # noqa: E402
+import salus_sbom_provenance as sp  # noqa: E402
+
+DRILL_ID = "G4-SEALED-DRILL-2026-001"
+DEFAULT_SALUS = ROOT / "compiler/prototype/build/salus"
+
+
+def _run_salus(salus_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(salus_path), *args],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
+    binary = Path(salus_path) if salus_path is not None else DEFAULT_SALUS
+    if not binary.is_file():
+        raise FileNotFoundError(f"E_DRILL_BINARY: salus binary not found at {binary}")
+
+    consent_id = "DRILL-G4-05"
+    key_text = "g4-field-failure-drill-key-2026"
+    diag_payload = "crash_sig=0xdeadbeef frame=0 subsystem=mllp_rx latency_ms=4\n"
+
+    with tempfile.TemporaryDirectory(prefix="salus-sealed-drill-") as tmp:
+        td = Path(tmp)
+        raw_diag = td / "field-crash-diag.log"
+        raw_diag.write_text(diag_payload, encoding="utf-8")
+        raw_phi = td / "field-crash-phi.log"
+        raw_phi.write_text("event=admit PHI:SYN-KIM-1985 msh10=MSG001\n", encoding="utf-8")
+
+        denied_bundle = td / "denied.saldiag"
+        ops_phi_bundle = td / "ops-phi.saldiag"
+        diag_phi_bundle = td / "diag-phi.saldiag"
+        audit_phi_bundle = td / "audit-phi.saldiag"
+        sealed_bundle = td / "diag.saldiag"
+
+        # 1. Default-off / consent gating: whitespace consent must fail closed with no bundle.
+        r_no_consent = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            "   ",
+            "--key",
+            key_text,
+            "-o",
+            str(denied_bundle),
+            str(raw_diag),
+        )
+        consent_denied = r_no_consent.returncode == 1 and not denied_bundle.exists()
+        if not consent_denied:
+            raise AssertionError(
+                f"consent gating failed: rc={r_no_consent.returncode}, exists={denied_bundle.exists()}"
+            )
+
+        # 2. Channel PHI isolation (CL-04 / CL-10): ops and diag reject PHI; audit allows with consent.
+        r_ops_phi = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            consent_id,
+            "--channel",
+            "ops",
+            "--key",
+            key_text,
+            "-o",
+            str(ops_phi_bundle),
+            str(raw_phi),
+        )
+        r_diag_phi = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            consent_id,
+            "--channel",
+            "diag",
+            "--key",
+            key_text,
+            "-o",
+            str(diag_phi_bundle),
+            str(raw_phi),
+        )
+        r_audit_phi = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            consent_id,
+            "--channel",
+            "audit",
+            "--key",
+            key_text,
+            "-o",
+            str(audit_phi_bundle),
+            str(raw_phi),
+        )
+        phi_blocked = (
+            r_ops_phi.returncode == 1
+            and "[E_PHI]" in r_ops_phi.stderr
+            and not ops_phi_bundle.exists()
+            and r_diag_phi.returncode == 1
+            and "[E_PHI]" in r_diag_phi.stderr
+            and not diag_phi_bundle.exists()
+        )
+        audit_permitted = r_audit_phi.returncode == 0 and audit_phi_bundle.is_file()
+        if not phi_blocked or not audit_permitted:
+            raise AssertionError("channel PHI isolation check failed during field drill")
+
+        # 3. Authenticated sealing on diag channel with retention metadata.
+        r_seal = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            consent_id,
+            "--retention",
+            "14",
+            "--channel",
+            "diag",
+            "--key",
+            key_text,
+            "-o",
+            str(sealed_bundle),
+            str(raw_diag),
+        )
+        if r_seal.returncode != 0 or not sealed_bundle.is_file():
+            raise AssertionError(f"salus seal failed: {r_seal.stderr}")
+        seal_meta = json.loads(r_seal.stdout)
+        sealed_bytes = sealed_bundle.read_bytes()
+        r_meta_only = _run_salus(binary, "unseal", "--key", key_text, "--meta-only", str(sealed_bundle))
+        if r_meta_only.returncode != 0:
+            raise AssertionError(f"salus unseal --meta-only failed: {r_meta_only.stderr}")
+        unseal_meta = json.loads(r_meta_only.stdout)
+        ciphertext_hides_plaintext = (
+            b"crash_sig=0xdeadbeef" not in sealed_bytes
+            and b"subsystem=mllp_rx" not in sealed_bytes
+            and seal_meta.get("consent") == consent_id
+            and seal_meta.get("retention_days") == 14
+            and seal_meta.get("channel") == "diag"
+            and unseal_meta == seal_meta
+        )
+        if not ciphertext_hides_plaintext:
+            raise AssertionError("sealed bundle metadata or confidentiality check failed")
+
+        # 4. Authorized recovery, wrong-key rejection, and tamper rejection.
+        r_unseal = _run_salus(binary, "unseal", "--key", key_text, str(sealed_bundle))
+        recovery_exact_match = r_unseal.returncode == 0 and r_unseal.stdout == diag_payload
+
+        r_wrong = _run_salus(binary, "unseal", "--key", "wrong-drill-key", str(sealed_bundle))
+        wrong_key_rejected = r_wrong.returncode == 1 and "authentication failed" in r_wrong.stderr
+
+        tampered = bytearray(sealed_bytes)
+        tampered[-1] ^= 0xFF
+        sealed_bundle.write_bytes(bytes(tampered))
+        r_tamper = _run_salus(binary, "unseal", "--key", key_text, str(sealed_bundle))
+        tamper_rejected = r_tamper.returncode == 1 and "authentication failed" in r_tamper.stderr
+
+        if not (recovery_exact_match and wrong_key_rejected and tamper_rejected):
+            raise AssertionError("authorized recovery or tamper/key failure detection failed")
+
+    # 5. Retention TTL bounds & expiry policy check (1..=90 days, purge after expiry).
+    ttl_key = b"g4-sealed-ttl-policy-key-32bytes"
+    envelope = sp.create_sealed_diagnostic(
+        diag_payload.encode("utf-8"),
+        user_consent=True,
+        key=ttl_key,
+        retention_days=14,
+        created_day=100,
+    )
+    opened_in_window = sp.open_sealed_diagnostic(envelope, ttl_key, current_day=110).decode("utf-8") == diag_payload
+    expired_rejected = False
+    try:
+        sp.open_sealed_diagnostic(envelope, ttl_key, current_day=115)
+    except PermissionError as exc:
+        expired_rejected = "E_SEALED_EXPIRED" in str(exc)
+
+    excess_ttl_rejected = False
+    try:
+        sp.create_sealed_diagnostic(
+            diag_payload.encode("utf-8"),
+            user_consent=True,
+            key=ttl_key,
+            retention_days=91,
+            created_day=100,
+        )
+    except ValueError as exc:
+        excess_ttl_rejected = "E_SEALED_TTL" in str(exc)
+
+    retention_ttl_enforced = opened_in_window and expired_rejected and excess_ttl_rejected
+    if not retention_ttl_enforced:
+        raise AssertionError("retention TTL window/expiry enforcement failed")
+
+    # 6. Tamper-evident hash-chained security audit trail.
+    bus = net_audit_policy.SeparatedTelemetryBus()
+    bus.security.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
+    bus.security.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
+    bus.security.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['input_digest']}")
+    bus.security.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
+    bus.security.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
+    bus.security.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")
+
+    return {
+        "status": "pass",
+        "drill_id": DRILL_ID,
+        "salus_cli_verified": True,
+        "consent_denied_without_approval": consent_denied,
+        "phi_blocked_on_ops_and_diag": phi_blocked,
+        "audit_channel_permitted_with_consent": audit_permitted,
+        "ciphertext_hides_plaintext": ciphertext_hides_plaintext,
+        "recovery_exact_match": recovery_exact_match,
+        "wrong_key_rejected": wrong_key_rejected,
+        "tamper_rejected": tamper_rejected,
+        "retention_ttl_enforced": retention_ttl_enforced,
+        "audit_chain_valid": bus.security.verify_integrity(),
+        "audit_events": len(bus.security.records),
+        "soup_inventory": "spec/soup-inventory.md",
+        "internal_record": "docs/prereg/g4-decision-package.md",
+        "completed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--salus", type=Path, default=DEFAULT_SALUS, help="Path to salus compiler binary")
+    parser.add_argument("--report-json", type=Path, default=None, help="Optional JSON report output path")
+    args = parser.parse_args(argv)
+
+    result = run_field_failure_drill(args.salus)
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    if args.report_json is not None:
+        args.report_json.parent.mkdir(parents=True, exist_ok=True)
+        args.report_json.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
