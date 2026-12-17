@@ -112,21 +112,38 @@ jobs:
           cp "$build"/{build.sha256,build.txt,a01-*.json,m2-suite.txt,g3-defensive-fuzz.json} "$evidence/"
           head -n 2 "$build/build.sha256" > "$evidence/workers.sha256"
           work=$(mktemp -d "$RUNNER_TEMP/salus-a01.XXXXXX")
-          # A separate block device, when available, isolates journal commits from
-          # checkout, artifact extraction and receiver traces. Never use a RAM disk.
-          disk() {
-            local id node name
-            id=$(findmnt -n -o MAJ:MIN -T "$1") || return 1
-            node=$(realpath -e "/sys/dev/block/${id// /}") || return 1
-            if test -f "$node/partition"; then node=$(dirname "$node"); fi
-            name=$(basename "$node")
+          # Resolve underlying block device nodes so multipath NVMe and LVM/dm-crypt
+          # runner volumes backed by physical disks are accepted while RAM/loop disks fail.
+          real_block_node() {
+            local n="$1" depth="${2:-0}" name s resolved any_slave=0
+            if test -f "$n/partition"; then n=$(dirname "$n"); fi
+            name=$(basename "$n")
             case "$name" in
               ram*|zram*|loop*|brd*|nullb*) return 1 ;;
             esac
-            if ! test -d "$node/device" && [[ "$node" != /sys/devices/virtual/nvme-subsystem/* ]]; then
-              return 1
+            if test -d "$n/device" || [[ "$n" == /sys/devices/virtual/nvme-subsystem/* ]]; then
+              printf '%s\n' "$n"
+              return 0
             fi
-            printf '%s\n' "$node"
+            if [[ "$name" == dm-* || "$name" == md* ]] && [ "$depth" -lt 4 ]; then
+              for s in "$n"/slaves/*; do
+                test -e "$s" || continue
+                any_slave=1
+                resolved=$(realpath -e "$s") || return 1
+                real_block_node "$resolved" "$((depth + 1))" >/dev/null || return 1
+              done
+              if [ "$any_slave" -eq 1 ]; then
+                printf '%s\n' "$n"
+                return 0
+              fi
+            fi
+            return 1
+          }
+          disk() {
+            local id node
+            id=$(findmnt -n -o MAJ:MIN -T "$1") || return 1
+            node=$(realpath -e "/sys/dev/block/${id// /}") || return 1
+            real_block_node "$node" 0
           }
           journal="$work"
           if [[ -d /mnt && -w /mnt && ! -L /mnt ]] &&

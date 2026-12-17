@@ -1,7 +1,7 @@
 /* Opt-in kcenon::container backend for runtime/abi/salus_rt_bytes.h.
  *
- * Tracks kcenon/container_system 'develop' branch by default (configurable via
- * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF=main).
+ * Tracks kcenon/container_system 'main' branch by default (configurable via
+ * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF).
  *
  * Stores bounded MLLP and DICOM Upper Layer PDU frames inside thread-safe
  * kcenon::container::value_container instances with full C++ exception

@@ -28,15 +28,14 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 
-## 브랜치 추적(`develop` 기본값 -> `main` 전환) 및 SOUP 출처 증명(Provenance)
+## 브랜치 추적(`main` 기본값·SHA 고정) 및 SOUP 출처 증명(Provenance)
 
-모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되며 `tools/kcenon_deps.py`가 해석합니다:
+모든 `kcenon` 생태계 저장소는 `runtime/adapters/kcenon_ecosystem.json`에 중앙 선언되고 `runtime/adapters/kcenon.lock.json`에 SHA/트리가 고정되며 `tools/kcenon_deps.py`가 해석합니다:
 
-- **Pre-v1 기본값**: `"default_ref": "develop"` — 모든 어댑터는 대응하는 `kcenon` 저장소의 `develop` 브랜치를 추적합니다.
-- **`main`으로 전환(릴리스)**:
-  - CLI: `python3 tools/kcenon_deps.py --release` 또는 `--ref main`
-  - 환경 변수: `SALUS_KCENON_REF=main`
-  - 영구 전환: `runtime/adapters/kcenon_ecosystem.json`의 `"default_ref"`를 `"develop"`에서 `"main"`으로 변경하고 IEC 62304 SOUP SBOM/출처 추적성(`salus sbom`, `salus.lock`)을 위해 정확한 커밋 SHA를 고정합니다.
+- **기본 릴리스 고정**: `"default_ref": "main"` — 모든 어댑터는 대응하는 `kcenon` 저장소의 `main` 브랜치를 추적하며, IEC 62304 SOUP SBOM/출처 추적성(`salus sbom`, `salus provenance`)을 위해 `runtime/adapters/kcenon.lock.json`에 정확한 `commit_sha` 및 `tree_sha`/`tree_sha256`을 고정합니다.
+- **상위 개발 브랜치 임시 전환**(`develop` 또는 사용자 지정 ref 사전 테스트):
+  - CLI: `python3 tools/kcenon_deps.py --ref develop`
+  - 환경 변수: `SALUS_KCENON_REF=develop`
 
 ## `kcenon` 런타임 어댑터 빌드 및 정적 링크
 
@@ -49,7 +48,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 프리픽스 안에 `salus-kcenon-links.v1` 매니페스트(`tools/kcenon_deps.py --build`가 자동 생성)가 있으면 사전 해석된 아카이브 경로와 링크 플래그를 그대로 사용하며, `tools/kcenon_deps.py` 없이 `runtime/adapters/CMakeLists.txt`로 직접 빌드한 순수 CMake 프리픽스에 대해서도 C++20에서 `.a` 아카이브를 직접 탐색해 링크합니다.
 
-`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`develop` 기본값, 릴리스용 `--release` / `--ref main` / `SALUS_KCENON_REF=main`) 및 CMake 부트스트랩 보조 도구로만 사용됩니다:
+`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`main`/잠금 SHA 기본값, 재현 가능한 CI 고정용 `--use-lock runtime/adapters/kcenon.lock.json`, 상위 개발 브랜치 사전 테스트용 `--ref develop` 또는 `SALUS_KCENON_REF=develop`) 및 CMake 부트스트랩 보조 도구로만 사용됩니다:
 
 ```bash
 # kcenon 런타임 정적 어댑터 조합 사전 빌드:
@@ -57,8 +56,8 @@ python3 tools/kcenon_deps.py --fetch --build \
   --adapter pool --adapter container --adapter observability \
   --adapter database --adapter network --adapter pacs
 
-# 릴리스 검증용으로 모든 어댑터를 main으로 전환해 빌드:
-python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
+# kcenon.lock.json의 잠금 커밋으로 고정 취득 및 빌드:
+python3 tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json --build --adapter pool
 
 # 사전 빌드된 프리픽스를 지정해 Python 없이 네이티브 바이너리 링크:
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
