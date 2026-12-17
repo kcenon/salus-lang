@@ -72,7 +72,7 @@ python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-Live-linked integration tests covering all 6 domains live in `tests/prototype/test_kcenon_live_link.py`, and zero-Python prefix resolution tests live in `tests/prototype/test_build_autolink.py`.
+Live-linked integration tests covering all 6 domains live in `tests/prototype/test_kcenon_live_link.py`, and zero-Python prefix resolution tests live in `tests/prototype/test_build_autolink.py`. Building the `network` adapter on Linux requires `OpenSSL >= 3.5` supplied via `OPENSSL_ROOT_DIR` (for example, static OpenSSL 3.5.5 LTS installed by `scripts/ci/install_openssl35.sh`).
 
 ## Cross-Cutting Invariants
 
