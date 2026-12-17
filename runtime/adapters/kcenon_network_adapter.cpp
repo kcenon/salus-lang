@@ -1,7 +1,7 @@
 /* Opt-in kcenon::network backend for runtime/abi/salus_rt_net.h.
  *
- * Tracks kcenon/network_system 'develop' branch by default (configurable via
- * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF=main).
+ * Tracks kcenon/network_system 'main' branch by default (configurable via
+ * runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF).
  *
  * Implements HTTP/1.1 & HTTPS/mTLS client requests directly via
  * kcenon::network::facade::http_facade::send_request and TLS 1.3 / mTLS

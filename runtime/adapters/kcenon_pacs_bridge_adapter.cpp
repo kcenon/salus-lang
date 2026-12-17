@@ -1,7 +1,7 @@
 /* Opt-in kcenon::pacs (pacs_system) + pacs_bridge backend for runtime/abi/salus_rt_pacs.h.
  *
- * Tracks kcenon/pacs_system ('develop' by default) and kcenon/pacs_bridge
- * ('main' fallback) via runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF=main.
+ * Tracks kcenon/pacs_system and kcenon/pacs_bridge 'main' branches by default
+ * via runtime/adapters/kcenon_ecosystem.json or SALUS_KCENON_REF.
  *
  * Implements DICOM Part 10 Explicit VR Little Endian I/O, ISO_IR 192 UTF-8 Korean
  * tag preservation, PS3.15 Basic Profile de-identification, and HL7 ORM^O01 -> MWL

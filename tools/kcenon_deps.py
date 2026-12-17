@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Resolve, fetch, and build kcenon ecosystem runtime adapters for Salus.
 
-By default, all adapters track 'develop' (from runtime/adapters/kcenon_ecosystem.json).
-To switch to 'main' (or a pinned release tag/SHA), pass --ref main, --release, or set
-SALUS_KCENON_REF=main in the environment.
+By default, all adapters track 'main' (from runtime/adapters/kcenon_ecosystem.json).
+To test pre-release upstream branches (or a specific tag/SHA), pass --ref develop or set
+SALUS_KCENON_REF=develop in the environment.
 """
 import argparse
 from datetime import datetime, timezone
@@ -105,7 +105,7 @@ def resolve_repositories(manifest, ref_override=None, use_release_ref=False, env
     env_map = os.environ if env is None else env
     env_key = manifest.get("override_env", "SALUS_KCENON_REF")
     env_ref = env_map.get(env_key, "").strip() or None
-    default_ref = manifest.get("default_ref", "develop")
+    default_ref = manifest.get("default_ref", "main")
     release_ref = manifest.get("release_ref", "main")
 
     resolved = {}
@@ -210,7 +210,7 @@ def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
         }
     doc = {
         "schema": "salus.kcenon.lock.v1",
-        "default_ref": manifest.get("default_ref", "develop"),
+        "default_ref": manifest.get("default_ref", "main"),
         "release_ref": manifest.get("release_ref", "main"),
         "repositories": entries,
     }
