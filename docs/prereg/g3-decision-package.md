@@ -18,6 +18,6 @@ As of 2026-12-07 at commit `75098fd`, this document compiles the evidence requir
 ## 2. `kcenon` G3 Gate Final Checklist
 
 - [x] Obtained `.github/workflows/linux-x86-64-g3.yml` execution results (`ANO-003` 250 ms: 0 exceedances in 360 ACKs; `#21` Rust vs Salus A01 equivalence and restart regressions confirmed, run `48524009900`)
-- [ ] Completed Hypothesis B (authoring person-hours ≤ 120%, review defects ≤ 100%) actuals aggregation (`#105`)
+- [ ] Completed Hypothesis B (authoring person-hours ≤ 120%, review defects ≤ 100%) actuals aggregation (`#105`) — *(Not measured — retrospective boundary recorded on 2026-12-17 in [p3-entry-freeze.md](p3-entry-freeze.md); `#105` closed as Not Measured (Inconclusive — Retrospective Boundary))*
 - [ ] External usability reviewer sign-off (G3 ④: `med.units` display/input policy `#30` and `med.ops` operator API `#52`)
 - [ ] G3 passage and P3b (imaging gateway) kickoff sign-off
