@@ -35,4 +35,21 @@ Audit findings across `compiler/prototype/mir_llvm.cpp`, `native_owned.cpp`, `na
   python3 -IB review/m1-units/rehearse.py --engines both
   python3 -IB tests/g2/test_g2_evidence_contract.py -v
   ```
-- The `ANO-004` records in `docs/prereg/g2-coverage.md` and `docs/anomalies.md` have been linked to the raw artifacts above; final `ANO-004` closure and G2 gate sign-off will be confirmed by `kcenon`.
+- The `ANO-004` records in `docs/prereg/g2-coverage.md` and `docs/anomalies.md` have been linked to the raw artifacts above; formal `ANO-004` closure (`2026-12-13`) and G2 gate sign-off (`2026-12-17`) are recorded in §4 below.
+
+## 4. G2 Gate Owner Sign-Off and P1b/P2 Exit Approval (2026-12-17, Decision #22)
+
+- **Owner**: `kcenon` (retrospective phase-exit and gate approval following G1 Continue Decision `#21`)
+- **Timestamp (UTC) & Baseline**: `2026-12-17T10:36:48Z`, `develop` @ `8cb8c74`
+
+| G2 Pass Criterion (§8.3.3) | Verified Evidence Summary | Status (`kcenon`) |
+|---|---|---|
+| G2 ① 0 discrepancies across frozen suite & coverage floor | Linux x86-64 CI `normal.json`: `16/16` `scalar-match`, `24/24` observation-point floors met (run `48285360398`, `tests/g2/test_g2_evidence_contract.py`), plus `108` differential engine tests (`tests/g2/test_engines.py`) | **Pass** |
+| G2 ② Common-mode mitigation: independent UCUM oracle (`>= 398` `f64` cases) | `unit-oracle-398.json`: `398/398` (`88` valid conversions + `310` static rejections) with `0` mismatches on both `mir` and `native` | **Pass** |
+| G2 ③ 0 errors on ASan-instrumented native unsafe paths | Linux x86-64 CI `sanitized.json`: `16/16` `scalar-match`, `24/24` floors met, `0` sanitizer errors (LLVM `-fsanitize=address` + runtime ASan/UBSan); `ANO-004` formally closed by `kcenon` on `2026-12-13` (`docs/anomalies.md`) | **Pass** |
+| G2 ④ Comparison-scope exclusion review & decision records | Explicit exclusion rationales frozen in §2 above (integer conversions and CT HU isolated to separate/G3b scope; host-dependent items explicitly skipped); MIR instruction coverage mapped in [g2-mir-inventory.md](g2-mir-inventory.md) | **Pass** |
+
+- **Additional P1b/P2 Infrastructure Notes**:
+  - P1b tooling & VS Code `0.39.0` VSIX packaging verified for both `darwin-arm64` and `linux-x64` ([p1b-tooling-checklist.md](p1b-tooling-checklist.md)).
+  - Zero-Python compiler core boundary ratified (`PR #420`, `tools/check_boundary.py`), and non-v1 `Linux-aarch64` native target approval evidence archived as v1.1 candidate material (`PR #447`, outside v1 Linux x86-64 G2 baseline).
+- **Final Verdict (`kcenon`)**: `[x] P1b Exit, P2 Exit, and G2 Pass (Enter P3)` — recorded as **Decision #22** in [docs/08-roadmap.md](../08-roadmap.md#815-decision-log).

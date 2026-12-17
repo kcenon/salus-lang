@@ -23,4 +23,14 @@
 | 다중 파일 진단·정의 이동 | `compiler/prototype/navigation.cpp`, `editors/vscode/src/` | `salus inspect` JSON 심볼/참조가 실제 가져온 파일·행·열을 가리킴 | 통과 (`test_multifile_inspect_diagnostics_and_definitions`, `editor-modules`) |
 | 포매터 멱등성·원문 보존 | `compiler/prototype/format.cpp` | `fmt(fmt(x)) == fmt(x)`, `--check` 종료 0, 주석 보존, 포맷 전후 실행 결과 일치 | 통과 (`test_formatter_idempotence_comment_preservation_and_semantics`) |
 | 린트·진단·테스트 탐색기 | `editors/vscode/test/lint.test.cjs`, `testing.test.cjs` | `node --test` 전체 통과 | 통과 |
-| 확장 버전 `0.39.0` 패키징 | `editors/vscode/package.json` (`0.39.0`, 기존 검증 설치본 `0.33.0`) | [ ] `darwin-arm64` `.vsix` 빌드·설치 확인 / [ ] `linux-x64` `.vsix` CI 패키징 (로컬 macOS 미실행) | 패키징 검수 대기 (`kcenon`) |
+| 확장 버전 `0.39.0` 패키징 | `editors/vscode/package.json` (`0.39.0`, 기존 `0.33.0`에서 갱신) | [x] `darwin-arm64` `.vsix` 빌드·설치 확인 (`salus-darwin-arm64-0.39.0.vsix` SHA-256 `12ae16ad...`, VS Code `1.150.0` `salus-lang.salus@0.39.0` 설치 확인) / [x] `linux-x64` `.vsix` CI 패키징 (`.github/workflows/vscode-vsix.yml`, PR `#450`, run `50030951438`, SHA-256 `7594753c...`) | **검수 완료 (`kcenon`, 2026-12-17)** |
+
+## 3. P1b 종료 소유자 서명 (2026-12-17, 결정 #22)
+
+- **서명자**: `kcenon` (G1 계속 결정 #21 이후 P1b 단계 사후 종료 승인)
+- **기준 시각 (UTC) 및 커밋**: `2026-12-17T10:36:48Z`, `develop` @ `8cb8c74`
+- **검증된 P1b 범위**:
+  - 디버거, 다중 파일 DAP, v2 암호화 기록·재생, 다중 파일 핫 리로드, 스케줄 탐색, 네이티브 실행 기록 (`#37`, `tests/prototype/test_p1b_acceptance.py` `p1b-acceptance`).
+  - 언어 서비스(`salus inspect`), 포매터 멱등성(`test_formatter_idempotence_comment_preservation_and_semantics`), `node --test` 스위트(`258`건 통과, `0`건 실패, `5`건 건너뜀), `darwin-arm64` `0.39.0` `.vsix` 로컬 빌드·설치(`salus-lang.salus@0.39.0`), `linux-x64` `0.39.0` `.vsix` CI 패키징·ELF64 검증(`.github/workflows/vscode-vsix.yml`, PR `#450`, run `50030951438`) (`#38`).
+  - 3-엔진 감독자(`task::supervise`), `dev::` 경계(`#39`), `Gy`/`Sv`/`HU` 의미 단위 종류 꼬리표(`#103`), 우선순위 CPU 워커 풀(`#18`).
+- **최종 판정 (`kcenon`)**: `[x] P1b 종료 승인` — P2·G2 서명과 함께 [docs/08-roadmap.ko.md](../08-roadmap.ko.md#815-결정-기록) 결정 `#22`로 기록함.
