@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import pathlib
@@ -112,7 +113,23 @@ class TargetApprovalContractTests(unittest.TestCase):
         self.assertEqual(summary["ct_hu_matched"], 42)
 
 
-if __name__ == "__main__":
+def _main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-dir", type=pathlib.Path, default=None, help="Validate a generated target-approval directory")
+    parser.add_argument("--arch", default="aarch64", help="Expected arch in env.txt when --check-dir is used")
+    parser.add_argument("--host", default="Linux-aarch64", help="Expected host string when --check-dir is used")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose unittest output")
+    args = parser.parse_args(argv)
+    if args.check_dir is not None:
+        summary = validate_target_approval_dir(
+            args.check_dir, expected_arch=args.arch, expected_host=args.host,
+        )
+        print(json.dumps(summary, indent=2, sort_keys=True))
+        return 0
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TargetApprovalContractTests)
-    result = unittest.TextTestRunner(verbosity=2 if "-v" in sys.argv else 1).run(suite)
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    result = unittest.TextTestRunner(verbosity=2 if args.verbose else 1).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
