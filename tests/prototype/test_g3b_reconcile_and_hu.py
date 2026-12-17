@@ -108,6 +108,7 @@ class G3bReconcileAndHuTests(unittest.TestCase):
         self.assertIn("G3B-WALKTHROUGH-2026-001", pkg)
         self.assertIn("G3B-WALKTHROUGH-2026-001", formative)
         self.assertIn("- [x] Completed `kcenon` synthetic-environment reconciliation CLI task walkthrough", pkg)
+        self.assertIn("- [x] Two-implementation external DICOM interoperability confirmed in CI (G3b ⑤", pkg)
         self.assertIn("- [ ] Domain reviewer and usability reviewer sign-off (G3b ①)", pkg)
 
 

@@ -8,7 +8,7 @@ Answers to common questions from people encountering Salus for the first time. S
 
 | Question | Short Answer |
 |---|---|
-| **Production / Patient Data Ready?** | **No.** Prototype at P1a exit (awaiting Gate G1); synthetic data & experimentation only (`med.*` libs not yet certified). |
+| **Production / Patient Data Ready?** | **No.** Prototype in P3 (`G0`–`G2` passed; `G3`, `G3b`, `G4` and external reviews pending); synthetic data & experimentation only (`med.*` libs not yet certified). |
 | **Why `7 / 2 == 3.5`?** | Untyped numeric literals default to `f64`; annotate `i32` when integer division is intended. |
 | **Why no auto `mg <-> g` conversion?** | Explicit `as f64[mg]` prevents hidden scale mistakes; `cc` is rejected (`E_UNIT`). |
 | **Does `Phi<T>` provide security?** | Stops **accidental** explicit output/logging (`E_PHI`); not a guard against memory dumps or malicious exfiltration. |
@@ -24,8 +24,8 @@ A **design draft and prototype** of a safety-first systems programming language 
 
 No. Do not use it for medical device software, real patient data, or production environments. The reasons:
 
-- Official stage is P1a (types and simple borrows), and only the kickoff gate G0 has been passed.
-- Of 78 claim statements in `spec/claims.md`, only 11+ are "tested" in prototype scope and the rest are "design only". Even "tested" means sample cases pass.
+- Official stage is P3 (`G0`, `G1`, and `G2` passed; `G3`, `G3b`, and `G4` remain open).
+- Of 78 claim statements in `spec/claims.md`, 23 are "Evidenced" in prototype scope and 55 remain "Design only". Even "Evidenced" applies to prototype-scope verification rather than product-certified binaries.
 - Real participant experiments and reviews by medical-domain or regulatory experts stand at 0.
 - Certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) do not exist yet (current standalone C99 shims and `kcenon` adapters are prototype runtime layers for synthetic data only).
 - There are no syntax or behavioral compatibility guarantees.
@@ -34,11 +34,11 @@ It may be used for learning, evaluation, and language experimentation, with synt
 
 ### When will v1 be released?
 
-There is no schedule. Timelines will be estimated only after measuring actual development velocity at Gate G1. Reaching v1 requires completing P0–P3b and P5; the project is currently in the second of those phases. [Roadmap Summary](status.md#roadmap)
+There is no fixed release date. Gates G0, G1, and G2 have passed; reaching v1 requires completing P3, P3b, and P5 and passing G3, G3b, and G4 (including external regulatory review, penetration testing, and clinical domain approval). [Roadmap Summary](status.md#roadmap)
 
 ### Could the project be discontinued?
 
-Yes — though not for lack of participant observations. Gate G1 decides whether to continue investing in the language track. A participant comparison experiment against Rust (with unit libraries and lints) was originally preregistered to measure diagnostic value, but because recruiting participants for a solo project is impractical, that experiment was removed from G1's criteria on 2026-12-06. G1 is instead decided by remaining schedule estimates, alternative comparisons, and development process; if the schedule exceeds acceptable bounds and the alternative comparison argues against continuing, the language track will stop. If a participant experiment is run later and fails to meet the hypothesis, it will also stop. Repeated failure to pass the same gate remains a stop criterion as well. Even if the language track stops, the medical testing assets (Track M: conformance corpus, oracle, reference implementation) will be wrapped up for use from other languages. Participant observations currently stand at 0, and the claim that the new language's diagnostics are easier to read has not been validated with human subjects. [G1 Decision Rules](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language)
+Yes — though not for lack of participant observations. Gate G1 passed ("Continue", Decision #21 on 2026-12-17) after evaluating schedule bounds, alternative comparisons, and development process; a participant comparison experiment against Rust (with unit libraries and lints) was removed from G1's criteria on 2026-12-06 because recruiting participants for a solo project is impractical. However, if a participant experiment is run later and fails to meet the hypothesis, or if the project repeatedly fails to pass the same gate, the language track will stop and the medical testing assets (Track M: conformance corpus, oracle, reference implementation) will be wrapped up for use from other languages. Participant observations currently stand at 0, and the claim that the new language's diagnostics are easier to read has not been validated with human subjects. [G1 Decision Rules](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language)
 
 ### Why build a new language instead of using Rust or C++?
 
@@ -128,7 +128,7 @@ No certified product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pa
 
 ### Does wrapping data in `Phi` keep patient information secure?
 
-No. `Phi` prevents **accidental** explicit flow of protected values into stdout, logs, and string interpolation at compile time. It is not a security boundary against intentional exfiltration, memory dumps, or external observation. `reveal`, which logs authorized access to the audit stream, is not implemented yet either. [Protected Values](safety.md#protected-values-phi)
+No. `Phi` prevents **accidental** explicit flow of protected values into stdout, logs, and string interpolation at compile time. It is not a security boundary against intentional exfiltration, memory dumps, or external observation. Audited `.reveal(reason)` unwrapping is implemented across the prototype compiler engines (disallowed in `Phi::map` closures and checked against direct log output), while clinical `med.phi` hospital audit-store enforcement remains part of P3/P5 product libraries. [Protected Values](safety.md#protected-values-phi)
 
 ### If `loinc!("2345-7")` compiles, is it a valid code?
 
@@ -140,7 +140,7 @@ No. Set the bounds to the **range the device can produce**. Narrowing to clinica
 
 ### Does Salus satisfy standards like IEC 62304?
 
-There is no evidence to claim compliance. Regulatory tooling such as safety class profiles, SBOMs, and evidence packages is designed for Phase P5 and not yet implemented. Today's requirements traceability (`salus trace`) only verifies that ID links exist. Even the target design only aims to "assist IEC 62304 development" — regulatory compliance must be demonstrated by the organization building the product. [Regulatory](../07-regulatory.md)
+There is no evidence to claim compliance. Pre-qualification CLI commands (`salus sbom`, `salus provenance`, `salus evidence`) and `tools/qualification_kit.py` exist in prototype scope, while formal P5 regulatory validation, external regulatory review, and penetration testing are still pending. Today's requirements traceability (`salus trace`) checks static ID links and prototype coverage matrices. Even the target design only aims to "assist IEC 62304 development" — regulatory compliance must be demonstrated by the organization building the product. [Regulatory](../07-regulatory.md)
 
 ### Can I use execution recording (`--record`) with real data?
 

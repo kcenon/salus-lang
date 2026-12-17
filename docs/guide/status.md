@@ -49,7 +49,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 | **Testing & Traceability** | `#[test]`, requirements traceability (`salus trace`, `--impact`), project verification (`salus verify`), package lock/vendor (`salus pkg`) |
 | **Debugging & Replay** | Multi-file MIR source debugger (breakpoints, conditions, watch, live reload), schedule exploration, encrypted execution record/replay |
 | **Runtime Backends** | Standalone C99 shims (zero external C++ dependencies, ASan/UBSan verified) and opt-in `kcenon` C++20 static-link adapters behind `runtime/abi/salus_rt_*.h` |
-| **VS Code Extension** | Diagnostics, run/build, Test Explorer, DAP debugging, go-to-definition, formatting, schedule exploration, recording replay (source 0.39.0 / audited VSIX 0.33.0) |
+| **VS Code Extension** | Diagnostics, run/build, Test Explorer, DAP debugging, go-to-definition, formatting, schedule exploration, recording replay (0.39.0 — `darwin-arm64` & `linux-x64` VSIX verified) |
 
 ## What Is Still Missing
 
