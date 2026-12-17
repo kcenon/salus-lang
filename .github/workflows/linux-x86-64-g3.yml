@@ -115,11 +115,17 @@ jobs:
           # A separate block device, when available, isolates journal commits from
           # checkout, artifact extraction and receiver traces. Never use a RAM disk.
           disk() {
-            local id node
+            local id node name
             id=$(findmnt -n -o MAJ:MIN -T "$1") || return 1
             node=$(realpath -e "/sys/dev/block/${id// /}") || return 1
             if test -f "$node/partition"; then node=$(dirname "$node"); fi
-            test -d "$node/device" || return 1
+            name=$(basename "$node")
+            case "$name" in
+              ram*|zram*|loop*|brd*|nullb*) return 1 ;;
+            esac
+            if ! test -d "$node/device" && [[ "$node" != /sys/devices/virtual/nvme-subsystem/* ]]; then
+              return 1
+            fi
             printf '%s\n' "$node"
           }
           journal="$work"
@@ -129,8 +135,15 @@ jobs:
              [[ "$data_disk" != "$work_disk" && "$data_disk" != "$build_disk" ]]; then
             journal=$(mktemp -d /mnt/salus-a01.XXXXXX)
           fi
-          [[ $(findmnt -n -o FSTYPE -T "$journal") =~ ^(ext4|xfs)$ ]]
-          disk "$journal" >/dev/null
+          fstype=$(findmnt -n -o FSTYPE -T "$journal")
+          if [[ ! "$fstype" =~ ^(ext4|xfs)$ ]]; then
+            echo "unsupported journal filesystem: path=$journal fstype=$fstype" >&2
+            exit 1
+          fi
+          if ! disk "$journal" >/dev/null; then
+            echo "unsupported journal block device: path=$journal majmin=$(findmnt -n -o MAJ:MIN -T "$journal") sys=$(realpath -e "/sys/dev/block/$(findmnt -n -o MAJ:MIN -T "$journal" | tr -d ' ')" 2>/dev/null || echo missing)" >&2
+            exit 1
+          fi
           {
             cat "$build/build.txt"
             echo "arch=$(uname -m)"
