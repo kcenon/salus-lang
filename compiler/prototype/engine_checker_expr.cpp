@@ -224,8 +224,13 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
     case Expr::Kind::Block: {
         if (e.omitted_block && !doc_omissions_)
             fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
+        if (e.is_unsafe && in_phi_map_)
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot contain an unsafe block [CL-72]");
+        if (e.is_unsafe && in_contract_)
+            fail(e.pos, "E_TYPE", "a contract predicate cannot contain an unsafe block");
         if (e.is_unsafe && e.safety_rationale.find_first_not_of(" \t\r\n") == std::string::npos)
             fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
+        if (e.is_unsafe && current_function_) unsafe_block_effects_.insert(current_function_);
         Scope local{&scope, {}};
         if (e.is_unsafe) ++unsafe_depth_;
         Type type;

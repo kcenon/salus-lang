@@ -592,7 +592,11 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
         try {
             const Program program = modules::load(file, std::move(source), opts.root, files);
             detail::collect_diagnostics(program, false, 64, actual);
-            if (actual.empty()) salus::cli_sub::enforce_safety_class(program, std::nullopt);
+            if (actual.empty()) {
+                detail::Callers callers;
+                const auto analysis = detail::analyze(program, false, &callers);
+                salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
+            }
         } catch (const Diagnostic& d) {
             actual.push_back(d);
         }
@@ -661,7 +665,9 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
     const EngineSelection sel = effective_engines(opts, directives.engines);
     if (directives.is_run()) {
         const Program program = modules::load(file, std::move(*source), opts.root, files);
-        auto analysis = detail::analyze(program, true);
+        detail::Callers callers;
+        auto analysis = detail::analyze(program, true, &callers);
+        salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
         if (!analysis.main || analysis.main->pos.file != 0)
             throw std::runtime_error("declarative run test requires an entry function in " + file);
         if (opts.verifies && !analysis.main->trace.verifies.contains(*opts.verifies)) return;
@@ -688,7 +694,9 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
     }
 
     const Program program = modules::load(file, std::move(*source), opts.root, files);
-    auto analysis = detail::analyze(program, false);
+    detail::Callers callers;
+    auto analysis = detail::analyze(program, false, &callers);
+    salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
     std::optional<mir::Module> module;
     bool has_file0_test = false;
     for (std::size_t i = 0; i < program.functions.size(); ++i) {

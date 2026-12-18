@@ -707,8 +707,19 @@ private:
         co_return Value{};
     }
 
+    void check_loop_bound(const Expr& e, std::int64_t& iter, std::size_t mark) {
+        if (!e.loop_bound) return;
+        if (iter >= *e.loop_bound) {
+            drain(mark);
+            throw Diagnostic{e.pos, "E_RUNTIME",
+                             "bounded loop exceeded iteration limit " + std::to_string(*e.loop_bound)};
+        }
+        ++iter;
+    }
+
     coop::Routine<Value> eval_while(const Expr& e, Env& env) {
         const std::size_t mark = owned_.size();
+        std::int64_t iter = 0;
         for (;;) {
             try {
                 Value subject = co_await eval(e.args.front(), env);
@@ -721,6 +732,7 @@ private:
                     drain(mark);
                     if (!subject.boolean) break;
                 }
+                check_loop_bound(e, iter, mark);
                 co_await eval(e.args.back(), local);
             } catch (LoopJump jump) {
                 drain(mark);
@@ -736,9 +748,11 @@ private:
     // 이 식의 임시값으로 다시 등록한다. 정리 중의 패닉에서는 보관한 값도 언와인드한다.
     coop::Routine<Value> eval_loop(const Expr& e, Env& env) {
         const std::size_t mark = owned_.size();
+        std::int64_t iter = 0;
         for (;;) {
             bool stop = false;
             try {
+                check_loop_bound(e, iter, mark);
                 co_await eval(e.args.front(), env);
             } catch (LoopJump jump) {
                 drain(mark);
@@ -2499,6 +2513,7 @@ private:
     Value eval_while_sync(const Expr& e, Env& env) {
         const std::size_t mark = owned_.size();
         const bool is_while_let = e.kind == Expr::Kind::WhileLet;
+        std::int64_t iter = 0;
         for (;;) {
             try {
                 Value subject = eval_sync(e.args.front(), env);
@@ -2507,10 +2522,12 @@ private:
                     const Pattern* p = selected(e.arms.front().patterns, subject);
                     if (!p) { drain(mark); break; }
                     drain(project(*p, subject, local, mark, false));
+                    check_loop_bound(e, iter, mark);
                     eval_sync(e.args.back(), local);
                 } else {
                     drain(mark);
                     if (!subject.boolean) break;
+                    check_loop_bound(e, iter, mark);
                     eval_sync(e.args.back(), env);
                 }
             } catch (LoopJump jump) {

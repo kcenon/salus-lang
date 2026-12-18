@@ -57,6 +57,7 @@ NETWORK_E2E_TARGETS = (
 )
 
 READY_PORT_RE = re.compile(r"^ready (\d+)$")
+RELEASE_DIAG_PATH_RE = re.compile(r"(?m)^[^\n:]+[/\\]([^/\\\n:]+\.sal)(:\d+:\d+: \[E_RUNTIME\] )")
 MLLP_VALID_ORM = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|MSG1001"
 SYNTHETIC_CT_UID = "2.25.251823734814795433188356063467571808540"
 
@@ -295,12 +296,14 @@ class ExamplesEndToEnd(unittest.TestCase):
             with self.subTest(case.id, target=case.target, flags=case.flags):
                 exe = self._exe(case.target, flags=case.flags, release=True)
                 rc, out_tpl, err_tpl = case.expect
-                want = (rc, expand(out_tpl), expand(err_tpl))
+                want = (rc, expand(out_tpl), RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(err_tpl)))
                 got = self._run_exe(exe, args=case.native_args, stdin=case.stdin)
                 self.assertEqual(got, want)
+                self.assertNotIn(str(ROOT), got[2])
                 if case.merged is not None:
                     merged_got = self._run_exe(exe, args=case.native_args, stdin=case.stdin, merge=True)
-                    self.assertEqual(merged_got, (want[0], expand(case.merged), ""))
+                    want_merged = RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(case.merged))
+                    self.assertEqual(merged_got, (want[0], want_merged, ""))
 
         repl = subprocess.run(
             [str(BINARY), "repl", "--engine", "native", "examples/clinical_math_lib/demo.sal"],

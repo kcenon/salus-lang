@@ -150,6 +150,8 @@ add_library(salus_rt STATIC ${SALUS_RT_SOURCES})
 target_include_directories(salus_rt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(salus_rt PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+  $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -fstack-protector-strong>
+  $<$<AND:$<NOT:$<BOOL:${MSVC}>>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2>
   ${SALUS_INST_COMPILE_FLAGS}
 )
 target_link_libraries(salus_rt PUBLIC Threads::Threads)

@@ -313,7 +313,8 @@ private:
     // 바인딩을 그 어휘 스코프의 이후 지점에서 보이게 한다.
     void bind(const std::string& name, Index slot, const detail::Type& type) {
         if (!debug_) return;
-        fn_.bindings.push_back({name, slot, visible_, detail::type_spelling(type), unit_suffix(type)});
+        const bool masked = fn_.phi_map_body || detail::is_protected_type(type);
+        fn_.bindings.push_back({name, slot, visible_, detail::type_spelling(type), unit_suffix(type), masked});
         visible_ = fn_.bindings.size() - 1;
     }
 
@@ -503,8 +504,36 @@ private:
         return head;
     }
 
+    struct BoundedLoopSlots {
+        Index counter;
+        Index limit;
+        Index one;
+    };
+
+    std::optional<BoundedLoopSlots> init_bounded_loop(const Expr& e) {
+        if (!e.loop_bound) return std::nullopt;
+        const Index counter = slot(Type::I64);
+        const Index limit = slot(Type::I64);
+        const Index one = slot(Type::I64);
+        fn_.code[append(Op::Integer, e.pos, counter)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, limit)].integer = *e.loop_bound;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        return BoundedLoopSlots{counter, limit, one};
+    }
+
+    void step_bounded_loop(const Expr& e, const std::optional<BoundedLoopSlots>& slots) {
+        if (!slots) return;
+        const Index ok = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, ok, {slots->counter, slots->limit})].text = "<";
+        Instruction& guard = fn_.code[append(Op::Guard, e.pos, none, {ok})];
+        guard.text = "bounded";
+        guard.integer = *e.loop_bound;
+        fn_.code[append(Op::Binary, e.pos, slots->counter, {slots->counter, slots->one})].text = "+";
+    }
+
     Index while_loop(const Expr& e, Scope& scope) {
         const Index base = active_.size();
+        const auto bound_slots = init_bounded_loop(e);
         const Index head = loop_site(e.pos);
         LoopTargets targets{base, head, {}};
         LoopTargets* outer = std::exchange(loop_, &targets);
@@ -529,6 +558,7 @@ private:
                 misses.push_back(at);
             }
             drop_from(temps, init.pos);
+            step_bounded_loop(e, bound_slots);
             expression(e.args.back(), body);
             if (live_) {
                 drop_from(base, e.pos);
@@ -551,12 +581,14 @@ private:
     Index loop_expression(const Expr& e, Scope& scope, Type type, bool borrowed_result = false) {
         const Index result = slot(type, borrowed_result);
         const Index base = active_.size();
+        const auto bound_slots = init_bounded_loop(e);
         const Index head = loop_site(e.pos);
         LoopTargets targets{base, head, {}, result};
         LoopTargets* outer = std::exchange(loop_, &targets);
         {
             const Visible restore(visible_);
             Scope body{&scope, {}};
+            step_bounded_loop(e, bound_slots);
             expression(e.args.front(), body);
             if (live_) {
                 drop_from(base, e.pos);
@@ -2830,6 +2862,9 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
+        fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
+            return c->is_phi_map && &c->body == &f;
+        });
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);

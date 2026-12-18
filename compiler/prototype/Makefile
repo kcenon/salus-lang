@@ -60,10 +60,10 @@ $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 # 독립 실행형 런타임은 대상 실행 파일에 링크되며, 컴파일러 자체를 빌드하는 데 쓰는
 # 플래그(새니타이저 포함)와는 무관하다.
 $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) -O2 $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) -O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 $(DEP_FLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 $(REPRO_FLAGS) -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(REPRO_FLAGS) -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
 
 $(RUNTIME): $(RT_OBJS)
 	$(AR) $(AR_FLAGS) "$@" $(call quote,$(RT_OBJS))

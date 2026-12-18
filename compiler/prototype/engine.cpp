@@ -433,6 +433,10 @@ std::string detail::type_spelling(const Type& type) {
     return type_text(type);
 }
 
+bool detail::is_protected_type(const Type& type) {
+    return engine_detail::is_protected(type);
+}
+
 std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Closure) {
         const auto& fn = type.closure->body;

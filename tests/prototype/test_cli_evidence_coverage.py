@@ -170,6 +170,63 @@ fn main() -> i32 {
             self.assertEqual(manifest.read_bytes(), release)
             self.assertEqual(artifact.read_bytes(), release)
 
+    def test_mir_digest_and_live_coverage_matrix_verification(self) -> None:
+        base_src = """module clinic.verify;
+fn id<T>(x: T) -> T { x }
+#[req("REQ-PASS")]
+fn check_val(x: i32) -> i32 { if x > 10 { 1 } else { 0 } }
+#[req("REQ-FAIL")]
+fn check_fail(x: i32) -> i32 { x + 1 }
+#[req("REQ-NZ")]
+fn check_nz(x: i32) -> i32 { x + 2 }
+#[test]
+#[verifies("REQ-PASS")]
+fn test_ok() { assert(id(check_val(11)) == 1); }
+#[test]
+#[verifies("REQ-FAIL")]
+fn test_fail() { assert(check_fail(1) == 999); }
+#[test]
+#[verifies("REQ-NZ")]
+fn test_nonzero() -> i32 { let _ = check_nz(1); 1 }
+fn main() -> i32 { 0 }
+"""
+        mutated_const_src = base_src.replace("x > 10", "x > 20")
+        lib_src = """module clinic.lib_only;
+#[req("REQ-L1")]
+export fn classify(x: i32) -> i32 { if x > 0 { 1 } else { 0 } }
+#[test]
+#[verifies("REQ-L1")]
+fn test_lib() { assert(classify(5) == 1); }
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            f1 = p / "base.sal"
+            f2 = p / "mutated.sal"
+            flib = p / "lib.sal"
+            f1.write_text(base_src, encoding="utf-8")
+            f2.write_text(mutated_const_src, encoding="utf-8")
+            flib.write_text(lib_src, encoding="utf-8")
+
+            r1 = run_salus("coverage-matrix", "--json", str(f1))
+            r2 = run_salus("coverage-matrix", "--json", str(f2))
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            m1 = json.loads(r1.stdout)
+            m2 = json.loads(r2.stdout)
+            self.assertNotEqual(m1["mir_digest"], m2["mir_digest"])
+            by_fn = {fn["name"]: fn for fn in m1["functions"]}
+            self.assertGreaterEqual(by_fn["check_val"]["mir_decision_points"], 1)
+            self.assertTrue(by_fn["check_val"]["requirements"][0]["verified"])
+            self.assertFalse(by_fn["check_fail"]["requirements"][0]["verified"])
+            self.assertFalse(by_fn["check_nz"]["requirements"][0]["verified"])
+
+            rlib = run_salus("coverage-matrix", "--library", "--json", str(flib))
+            self.assertEqual(rlib.returncode, 0, rlib.stderr)
+            mlib = json.loads(rlib.stdout)
+            lby = {fn["name"]: fn for fn in mlib["functions"]}
+            self.assertGreaterEqual(lby["classify"]["mir_decision_points"], 1)
+            self.assertTrue(lby["classify"]["requirements"][0]["verified"])
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

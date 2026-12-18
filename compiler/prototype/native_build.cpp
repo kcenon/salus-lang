@@ -25,7 +25,7 @@ int run_native_exec(const Module&, const std::string&, const std::string&, bool,
                     const BuildBackendOptions&) {
     throw std::runtime_error("native run requires the POSIX Salus linker driver");
 }
-NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
+NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&, bool) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
 NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
@@ -1036,7 +1036,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     const fs::path ll = tmp.path / "program.ll", bin = tmp.path / "program";
     std::ostringstream ir_buf;
     emit_llvm(module, source, ir_buf, release ? false : hits, options, sanitize_native,
-              release ? nullptr : recording, target_triple);
+              release ? nullptr : recording, target_triple, release);
     const std::string ir_text = ir_buf.str();
     const fs::path obj_cache_dir = resolve_obj_cache_dir(cache_dir_override);
     const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
@@ -1239,10 +1239,10 @@ int run_native_exec(const Module& module, const std::string& source, const std::
 }
 
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
-                                 const std::string& input, const RunOptions& options) {
+                                 const std::string& input, const RunOptions& options, bool release) {
     BuildDirectory tmp(fs::temp_directory_path());
     const fs::path program = tmp.path / "program";
-    build_native(module, source, program.string(), driver, false, options, false);
+    build_native(module, source, program.string(), driver, false, options, false, nullptr, release);
     const auto in = anonymous_file(tmp.path / "in");
     const auto out = anonymous_file(tmp.path / "out");
     const auto err = anonymous_file(tmp.path / "err");
