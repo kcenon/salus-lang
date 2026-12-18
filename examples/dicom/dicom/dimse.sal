@@ -24,6 +24,7 @@ export struct Fragment {
     export final: bool;
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn maximum_command() -> i32 {
     1024
 }
@@ -35,11 +36,13 @@ fn append_element_header(output: &mut Bytes, element: i32, size: i32) {
     wire::append_integer(output, size, 4, true);
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn append_us(output: &mut Bytes, element: i32, value: i32) {
     append_element_header(output, element, 2);
     wire::append_integer(output, value, 2, true);
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn append_ae(output: &mut Bytes, element: i32, title: str) {
     let length = text::byte_len(title);
     let value = bytes::from_text(title, 16);
@@ -52,6 +55,7 @@ export fn append_ae(output: &mut Bytes, element: i32, title: str) {
     bytes::drop(value);
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn append_uid(output: &mut Bytes, element: i32, uid: str) {
     let value = bytes::from_text(uid, 64);
     let length = bytes::len(value);
@@ -62,6 +66,7 @@ export fn append_uid(output: &mut Bytes, element: i32, uid: str) {
     bytes::drop(value);
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn append_group(output: &mut Bytes, command: &mut Bytes) {
     let size = bytes::len(command);
     append_element_header(output, 0, 4);
@@ -89,10 +94,12 @@ fn echo_command(output: &mut Bytes, message_id: i32, response: bool, class_uid: 
     bytes::drop(command);
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn echo_request(output: &mut Bytes, id: i32) {
     echo_command(output, id, false, ul::verification_sop_class());
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn echo_response(output: &mut Bytes, id: i32) {
     echo_command(output, id, true, ul::verification_sop_class());
 }
@@ -104,6 +111,7 @@ fn has_verification_uid(input: &mut Bytes, start: i32, length: i32) -> bool {
     wire::matches_text(input, start, length - 1, ul::verification_sop_class())
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn valid_group_header(input: &mut Bytes) -> bool {
     let size = bytes::len(input);
     size >= 12 && wire::integer(input, 0, 4, true, 0) == 0 &&
@@ -111,6 +119,7 @@ export fn valid_group_header(input: &mut Bytes) -> bool {
     wire::integer(input, 8, 4, true, maximum_command()) == size - 12
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn parse_echo(input: &mut Bytes, response: bool) -> Echo {
     let invalid = Echo { id: -1, status: -1 };
     let size = bytes::len(input);
@@ -179,6 +188,7 @@ export fn parse_echo(input: &mut Bytes, response: bool) -> Echo {
 }
 
 // 정렬된 명령 집합에서 공개 필드의 US 값을 읽는다.
+#[req("REQ-DCM-ECHO")]
 export fn command_us(input: &mut Bytes, element: i32) -> i32 {
     if !valid_group_header(input) {
         return -1;
@@ -206,6 +216,7 @@ export fn command_us(input: &mut Bytes, element: i32) -> i32 {
 
 // 성공은 문맥 ID, 새 메시지 시작의 release는 0, A-ABORT는 -7이다.
 // 나머지 음수는 수신 오류(-1..-5) 또는 PDV 위반(-6)이다.
+#[req("REQ-DCM-ECHO")]
 export fn receive_message(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mut Bytes,
     command: &mut Bytes, data: &mut Bytes, identifier_limit: i32, image_limit: i32) -> i32 {
     bytes::clear(command);
@@ -281,6 +292,7 @@ export fn receive_message(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mu
     return -6;
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {
     let invalid = Fragment { context_id: -1, start: 0, end: 0, is_command: false, final: false };
     if size - offset < 6 {
@@ -305,6 +317,7 @@ export fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {
 }
 
 // 하나의 PDU에는 같은 DIMSE 메시지의 PDV만 들어간다. 명령은 여러 PDU에 걸칠 수 있다.
+#[req("REQ-DCM-ECHO")]
 export fn append_command(data: &mut Bytes, output: &mut Bytes, prior_context: i32) -> CommandProgress {
     let invalid = CommandProgress { context_id: -1, complete: false };
     let size = bytes::len(data);
@@ -335,6 +348,7 @@ export fn append_command(data: &mut Bytes, output: &mut Bytes, prior_context: i3
     CommandProgress { context_id, complete }
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn send_fragments(stream: &mut TcpStream, data: &mut Bytes, context_id: i32, peer_maximum: i32, is_command: bool) -> bool {
     var maximum = wire::maximum_pdu();
     if peer_maximum > 0 && peer_maximum < maximum {
@@ -378,11 +392,13 @@ export fn send_fragments(stream: &mut TcpStream, data: &mut Bytes, context_id: i
     true
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn send_command(stream: &mut TcpStream, command: &mut Bytes, context_id: i32, peer_maximum: i32) -> bool {
     send_fragments(stream, command, context_id, peer_maximum, true)
 }
 
 #[test]
+#[verifies("REQ-DCM-ECHO")]
 fn correlates_echo_command_and_response_by_message_id() {
     let command = bytes::new(maximum_command());
     echo_request(command, 51966);

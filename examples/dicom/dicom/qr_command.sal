@@ -20,6 +20,7 @@ export struct Command {
     export warning: i32;
 }
 
+#[req("REQ-DCM-QR")]
 export fn request(output: &mut Bytes, service: i32, id: i32, destination: str) {
     let fields = bytes::new(dimse::maximum_command());
     dimse::append_uid(fields, 2, ul::qr_sop_class(service));
@@ -34,6 +35,7 @@ export fn request(output: &mut Bytes, service: i32, id: i32, destination: str) {
     bytes::drop(fields);
 }
 
+#[req("REQ-DCM-QR")]
 export fn response(output: &mut Bytes, service: i32, id: i32, status: i32, has_data: bool,
     remaining: i32, completed: i32, failed: i32, warning: i32) {
     let fields = bytes::new(dimse::maximum_command());
@@ -59,14 +61,17 @@ export fn response(output: &mut Bytes, service: i32, id: i32, status: i32, has_d
     bytes::drop(fields);
 }
 
+#[req("REQ-DCM-QR")]
 export fn pending(status: i32) -> bool {
     status == 65280 || status == 65281
 }
 
+#[req("REQ-DCM-QR")]
 export fn warning_status(status: i32) -> bool {
     status >= 45056 && status <= 49151
 }
 
+#[req("REQ-DCM-QR")]
 export fn parse(input: &mut Bytes, service: i32, response: bool) -> Command {
     let invalid = Command {
         id: -1, status: -1, has_data: false, destination: "", priority: -1,
@@ -191,6 +196,7 @@ export fn parse(input: &mut Bytes, service: i32, response: bool) -> Command {
 
 // 세 서비스의 명령 종류와 RQ/RSP ID 필드를 구별하고 MOVE AE가 공백으로 패딩되는지 확인한다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn round_trips_all_query_retrieve_commands() {
     let services: [i32; 3] = [32, 33, 16];
     let encoded = bytes::new(dimse::maximum_command());
@@ -234,6 +240,7 @@ fn round_trips_all_query_retrieve_commands() {
 
 // 실제 명령 바이트에서 카운트를 빼거나 상태를 바꾸면 해당 응답을 거절한다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn rejects_inconsistent_retrieve_responses() {
     let fields = bytes::new(dimse::maximum_command());
     let encoded = bytes::new(dimse::maximum_command());
@@ -279,6 +286,7 @@ fn rejects_inconsistent_retrieve_responses() {
 
 // MOVE·GET Failure에서 카운트 세 개와 식별자는 각각 생략할 수 있다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn accepts_optional_retrieve_failure_fields() {
     let fields = bytes::new(dimse::maximum_command());
     let encoded = bytes::new(dimse::maximum_command());
@@ -315,6 +323,7 @@ fn accepts_optional_retrieve_failure_fields() {
 
 // MOVE·GET의 최종 응답에 들어온 Remaining은 0이든 양수든 무시한다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn ignores_remaining_in_final_retrieve_responses() {
     let fields = bytes::new(dimse::maximum_command());
     let encoded = bytes::new(dimse::maximum_command());

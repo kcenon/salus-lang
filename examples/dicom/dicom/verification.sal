@@ -7,6 +7,7 @@ import dicom.wire;
 import dicom.ul;
 import dicom.dimse;
 
+#[req("REQ-DCM-ECHO")]
 export fn abort_association(stream: &mut TcpStream, reason: i32) -> str {
     if ul::send_control(stream, 7, 0, 2, reason) {
         return "protocol-error";
@@ -14,6 +15,7 @@ export fn abort_association(stream: &mut TcpStream, reason: i32) -> str {
     "transport-error"
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
     match code {
         -1 => "peer-eof",
@@ -24,6 +26,7 @@ export fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
     }
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn reject_association(stream: &mut TcpStream, result: i32) -> str {
     let source: i32 = if result == -2 {
         2
@@ -42,6 +45,7 @@ export fn reject_association(stream: &mut TcpStream, result: i32) -> str {
     "transport-error"
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn accept_release(stream: &mut TcpStream, pdu: &mut Bytes) -> str {
     if !ul::send_control(stream, 6, 0, 0, 0) {
         return "transport-error";
@@ -106,6 +110,7 @@ export struct Handshake {
     export outcome: str;
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn negotiate(stream: &mut TcpStream, header: &mut Bytes, contexts: &mut Bytes, storage: bool) -> Handshake {
     let length = wire::receive_header(stream, header, true);
     if length < 0 {
@@ -143,6 +148,7 @@ export fn negotiate(stream: &mut TcpStream, header: &mut Bytes, contexts: &mut B
     Handshake { maximum: peer_maximum, outcome: "" }
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn serve(stream: &mut TcpStream) -> str {
     let request = bytes::new(wire::maximum_pdu());
     let contexts = bytes::new(256);
@@ -153,6 +159,7 @@ export fn serve(stream: &mut TcpStream) -> str {
     receive_commands(stream, request, contexts, handshake.maximum)
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn initiate_release(stream: &mut TcpStream, pdu: &mut Bytes) -> bool {
     if !ul::send_control(stream, 5, 0, 0, 0) {
         return false;
@@ -169,6 +176,7 @@ export fn initiate_release(stream: &mut TcpStream, pdu: &mut Bytes) -> bool {
     false
 }
 
+#[req("REQ-DCM-ECHO")]
 export fn unexpected_response(stream: &mut TcpStream, kind: i32) {
     if kind == -3 {
         abort_association(stream, 6);
@@ -179,6 +187,7 @@ export fn unexpected_response(stream: &mut TcpStream, kind: i32) {
 
 // 외부 피어의 응답을 검사하고 정상 release 뒤에 그 DIMSE 상태를 돌려준다.
 // 음수는 순서대로 연결 협상, 송신, 응답 검증, release 실패다.
+#[req("REQ-DCM-ECHO")]
 export fn echo(stream: &mut TcpStream, called_title: str, id: i32) -> i32 {
     let pdu = bytes::new(wire::maximum_pdu());
     let context_id: i32 = 1;

@@ -12,6 +12,7 @@ import runpy
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -49,6 +50,8 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom/find_scu.sal",
     "examples/dicom/move_scu.sal",
     "examples/dicom/get_scu.sal",
+    "examples/dicom_deid/deid_cli.sal",
+    "examples/dicom_stgcmt/journal_cli.sal",
     "examples/hospital_gateway/gateway_server.sal",
     "examples/hospital_gateway/gateway_client.sal",
 )
@@ -285,7 +288,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 76)
+        self.assertEqual(len(covered_runs | covered_net), 78)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -337,18 +340,36 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertIn("--no-salus-runtime", refused[2])
         self.assertFalse((work / "refused.salrec").exists())
 
+    @staticmethod
+    def _read_mllp_frame(sock: socket.socket) -> str:
+        buf = bytearray()
+        while len(buf) < 8192:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise AssertionError(f"unexpected EOF reading MLLP frame: {bytes(buf)!r}")
+            buf.extend(chunk)
+            if len(buf) >= 4 and buf[-2:] == b"\x1c\x0d":
+                if buf[0] != 0x0B:
+                    raise AssertionError(f"missing MLLP start byte: {bytes(buf)!r}")
+                return bytes(buf[1:-2]).decode("utf-8")
+        raise AssertionError(f"MLLP reply frame exceeded limit: {bytes(buf)!r}")
+
     def test_mllp_bridge_loopback_e2e(self):
         scenarios = (
             ("release-orm", True, MLLP_VALID_ORM, "ack-ok MSA|AA|MSG1001|ACCEPTED:ORM^O01\n",
-             "served MSA|AA|MSG1001|ACCEPTED:ORM^O01\n"),
+             "served MSA|AA|MSG1001|ACCEPTED:ORM^O01\n",
+             "audit:mllp.ack code=AA ctrl=MSG1001 type=ORM^O01 segs=1\n"),
             ("debug-orm", False, MLLP_VALID_ORM, "ack-ok MSA|AA|MSG1001|ACCEPTED:ORM^O01\n",
-             "served MSA|AA|MSG1001|ACCEPTED:ORM^O01\n"),
+             "served MSA|AA|MSG1001|ACCEPTED:ORM^O01\n",
+             "audit:mllp.ack code=AA ctrl=MSG1001 type=ORM^O01 segs=1\n"),
             ("release-malformed", True, "BAD|HEADER", "ack-err MSA|AE|UNKNOWN|MALFORMED_MSH\n",
-             "served MSA|AE|UNKNOWN|MALFORMED_MSH\n"),
+             "served MSA|AE|UNKNOWN|MALFORMED_MSH\n",
+             "audit:mllp.ack code=AE reason=MALFORMED_MSH\n"),
             ("release-unsupported", True, "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ZZZ^Z99|MSG1002",
-             "ack-err MSA|AE|MSG1002|UNSUPPORTED_TYPE\n", "served MSA|AE|MSG1002|UNSUPPORTED_TYPE\n"),
+             "ack-err MSA|AE|MSG1002|UNSUPPORTED_TYPE\n", "served MSA|AE|MSG1002|UNSUPPORTED_TYPE\n",
+             "audit:mllp.ack code=AE ctrl=MSG1002 reason=UNSUPPORTED_TYPE\n"),
         )
-        for label, release, msg, want_client, want_server in scenarios:
+        for label, release, msg, want_client, want_server, want_srv_err in scenarios:
             with self.subTest(label):
                 srv_exe = self._exe("examples/mllp_bridge/server.sal", release=release)
                 cli_exe = self._exe("examples/mllp_bridge/client.sal", release=release)
@@ -360,10 +381,115 @@ class ExamplesEndToEnd(unittest.TestCase):
                     raise
                 srv_res = self._finish_server(srv_proc)
                 self.assertEqual(cli_res, (0, want_client, ""))
-                self.assertEqual(srv_res, (0, want_server, ""))
+                self.assertEqual(srv_res, (0, want_server, want_srv_err))
 
         empty = self._run_exe(self._exe("examples/mllp_bridge/client.sal", release=True), stdin=b"\n\n")
         self.assertEqual(empty, (0, "invalid input\n", ""))
+
+        srv_exe = self._exe("examples/mllp_bridge/server.sal", release=True)
+
+        with self.subTest("multisegment-phi-isolation"):
+            multi_payload = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ADT^A01|MSG2001|P|2.5.1\r"
+                b"PID|1||MRN-PHI-8821||HONG^GILDONG"
+            )
+            srv_proc, port = self._start_ready_server(srv_exe)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                    sock.sendall(b"\x0b" + multi_payload + b"\x1c\x0d")
+                    reply = self._read_mllp_frame(sock)
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(reply, "MSA|AA|MSG2001|ACCEPTED:ADT^A01")
+            self.assertEqual(
+                srv_res,
+                (0, "served MSA|AA|MSG2001|ACCEPTED:ADT^A01\n",
+                 "audit:mllp.ack code=AA ctrl=MSG2001 type=ADT^A01 segs=2\n"),
+            )
+            for phi in ("MRN-PHI-8821", "HONG", "GILDONG"):
+                self.assertNotIn(phi, reply)
+                self.assertNotIn(phi, srv_res[1])
+                self.assertNotIn(phi, srv_res[2])
+
+        with self.subTest("single-conn-pipelining"):
+            msgs = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORM^O01|MSG3001|P|2.5.1",
+                b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ADT^A01|MSG3002|P|2.5.1",
+                b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORU^R01|MSG3003|P|2.5.1",
+            )
+            srv_proc, port = self._start_ready_server(srv_exe)
+            replies: list[str] = []
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                    sock.sendall(b"".join(b"\x0b" + m + b"\x1c\x0d" for m in msgs))
+                    for _ in range(3):
+                        replies.append(self._read_mllp_frame(sock))
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(
+                replies,
+                [
+                    "MSA|AA|MSG3001|ACCEPTED:ORM^O01",
+                    "MSA|AA|MSG3002|ACCEPTED:ADT^A01",
+                    "MSA|AA|MSG3003|ACCEPTED:ORU^R01",
+                ],
+            )
+            self.assertEqual(
+                srv_res[1],
+                "served MSA|AA|MSG3001|ACCEPTED:ORM^O01\n"
+                "served MSA|AA|MSG3002|ACCEPTED:ADT^A01\n"
+                "served MSA|AA|MSG3003|ACCEPTED:ORU^R01\n",
+            )
+            self.assertEqual(srv_res[0], 0)
+
+        with self.subTest("fragmented-3byte-chunks"):
+            frame = b"\x0bMSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORM^O01|MSG4001|P|2.5.1\x1c\x0d"
+            srv_proc, port = self._start_ready_server(srv_exe)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    for i in range(0, len(frame), 3):
+                        sock.sendall(frame[i:i + 3])
+                        time.sleep(0.005)
+                    reply = self._read_mllp_frame(sock)
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(reply, "MSA|AA|MSG4001|ACCEPTED:ORM^O01")
+            self.assertEqual(srv_res[0], 0)
+
+        with self.subTest("frame-smuggling-0x0b"):
+            smuggled = b"\x0bMSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORM^O01|MSG5001\x0bMSH|^~\\&|BAD\x1c\x0d"
+            srv_proc, port = self._start_ready_server(srv_exe)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                    sock.sendall(smuggled)
+                    reply = self._read_mllp_frame(sock)
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(reply, "MSA|AE|UNKNOWN|BAD_FRAME")
+            self.assertEqual(srv_res, (0, "served MSA|AE|UNKNOWN|BAD_FRAME\n", ""))
+
+        with self.subTest("oversized-over-4200B"):
+            oversized = b"\x0bMSH|^~\\&|" + (b"A" * 4200) + b"\x1c\x0d"
+            srv_proc, port = self._start_ready_server(srv_exe)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                    sock.sendall(oversized)
+                    reply = self._read_mllp_frame(sock)
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(reply, "MSA|AE|UNKNOWN|BAD_FRAME")
+            self.assertEqual(srv_res, (0, "served MSA|AE|UNKNOWN|BAD_FRAME\n", ""))
 
     def test_report_vault_cli_e2e(self):
         vault_dir = self.dir / "vault"
@@ -887,6 +1013,76 @@ class ExamplesEndToEnd(unittest.TestCase):
                 self.assertEqual(
                     rec_bad[1],
                     f"recover state=done done=1 pending=0 sha256={digest} chain=tampered chain_rc=-4\n",
+                )
+
+    def test_dicom_deid_part10_cli_e2e(self):
+        work = self.dir / "dicom_deid_cli"
+        work.mkdir(exist_ok=True)
+        in_dcm = work / "ct_in.dcm"
+        ct_res = self._run_exe(
+            self._exe("examples/dicom/ct_fixture.sal", release=True),
+            stdin=f"{in_dcm}\nexplicit\n".encode("utf-8"),
+        )
+        self.assertEqual(ct_res, (0, "fixture written\n", ""))
+        raw_in = in_dcm.read_bytes()
+        for phi_bytes in (b"SYNTHETIC^CT", b"SALUS_SYNTHETIC", b"20260101"):
+            self.assertIn(phi_bytes, raw_in)
+
+        bad_in = work / "not_dicom.bin"
+        bad_in.write_bytes(b"NOT_A_DICOM_FILE_PAYLOAD")
+
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(mode=tag):
+                deid_exe = self._exe("examples/dicom_deid/deid_cli.sal", release=release)
+                out_dcm = work / f"ct_deid_{tag}.dcm"
+                res = self._run_exe(deid_exe, args=(str(in_dcm), str(out_dcm)))
+                self.assertEqual(res, (0, "deid-ok modality=CT deid=YES method=PS3.15-Basic-Profile\n", ""))
+                self.assertTrue(out_dcm.is_file())
+                raw_out = out_dcm.read_bytes()
+                for phi_bytes in (b"SYNTHETIC^CT", b"SALUS_SYNTHETIC", b"20260101"):
+                    self.assertNotIn(phi_bytes, raw_out)
+                self.assertIn(b"ANONYMIZED", raw_out)
+                self.assertIn(b"PS3.15-Basic-Profile", raw_out)
+
+                bad_out = work / f"bad_out_{tag}.dcm"
+                bad_res = self._run_exe(deid_exe, args=(str(bad_in), str(bad_out)))
+                self.assertEqual(bad_res[0], 0, bad_res)
+                self.assertEqual(bad_res[2], "", bad_res)
+                self.assertTrue(bad_res[1].startswith("deid-err op=read_part10 "), bad_res[1])
+                self.assertFalse(bad_out.exists())
+
+    def test_dicom_stgcmt_journal_recovery_e2e(self):
+        work = self.dir / "stgcmt_journal"
+        work.mkdir(exist_ok=True)
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(mode=tag):
+                cli = self._exe("examples/dicom_stgcmt/journal_cli.sal", release=release)
+                db_path = work / f"stgcmt_{tag}.db"
+
+                c_allow = self._run_exe(cli, args=("commit", str(db_path), "2.25.950.1", "1", "1", "1"))
+                self.assertEqual(c_allow, (0, "committed tx=2.25.950.1 event_type=1 committed=3 failed=0\n", ""))
+                r_allow = self._run_exe(cli, args=("recover", str(db_path), "2.25.950.1"))
+                self.assertEqual(
+                    r_allow,
+                    (
+                        0,
+                        "recover tx=2.25.950.1 phase=RECOVERED_AFTER_BOOT gate=ALLOW_ALL committed=3 failed=0 jstate=2\n",
+                        "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.950.1 committed=3 failed=0\n",
+                    ),
+                )
+
+                c_hold = self._run_exe(cli, args=("commit", str(db_path), "2.25.950.2", "1", "0", "1"))
+                self.assertEqual(c_hold, (0, "committed tx=2.25.950.2 event_type=2 committed=2 failed=1\n", ""))
+                r_hold = self._run_exe(cli, args=("recover", str(db_path), "2.25.950.2"))
+                self.assertEqual(
+                    r_hold,
+                    (
+                        0,
+                        "recover tx=2.25.950.2 phase=RECOVERED_AFTER_BOOT gate=HOLD committed=2 failed=1 jstate=1\n",
+                        "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.950.2 committed=2 failed=1\n",
+                    ),
                 )
 
 

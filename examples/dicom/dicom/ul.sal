@@ -30,10 +30,12 @@ fn application_context() -> str {
     "1.2.840.10008.3.1.1.1"
 }
 
+#[req("REQ-DCM-UL")]
 export fn verification_sop_class() -> str {
     "1.2.840.10008.1.1"
 }
 
+#[req("REQ-DCM-UL")]
 export fn qr_sop_class(service: i32) -> str {
     match service {
         32 => "1.2.840.10008.5.1.4.1.2.2.1",
@@ -158,6 +160,7 @@ fn contains_context(contexts: &mut Bytes, id: i32) -> bool {
     false
 }
 
+#[req("REQ-DCM-UL")]
 export fn negotiated_syntax(contexts: &mut Bytes, id: i32) -> i32 {
     let count = bytes::len(contexts);
     for offset in 0..count / 2 {
@@ -172,6 +175,7 @@ export fn negotiated_syntax(contexts: &mut Bytes, id: i32) -> i32 {
     return -1;
 }
 
+#[req("REQ-DCM-UL")]
 export fn is_accepted(contexts: &mut Bytes, id: i32) -> bool {
     negotiated_syntax(contexts, id) >= 0
 }
@@ -278,6 +282,7 @@ fn valid_calling_title(input: &mut Bytes) -> bool {
 // 결과 0 이상은 상대 피어의 P-DATA-TF 최대 본문 크기다.
 // -1은 형식 오류, -2는 UL 버전, -3은 애플리케이션 문맥, -4와 -5는 AE 제목 오류다.
 // contexts는 ID와 문맥 결과를 담는다. 0과 1은 수락한 Implicit/Explicit VR LE, 3과 4는 거절 이유다.
+#[req("REQ-DCM-UL")]
 export fn parse_request(input: &mut Bytes, contexts: &mut Bytes, storage: bool) -> i32 {
     let services = bytes::new(256);
     let profile: i32 = if storage {
@@ -389,6 +394,7 @@ fn request_header(output: &mut Bytes, called_title: str) {
 
 }
 
+#[req("REQ-DCM-UL")]
 export fn request(output: &mut Bytes, context_id: i32, called_title: str, storage: bool, explicit: bool) {
     request_header(output, called_title);
     let sop_class = if storage {
@@ -403,10 +409,12 @@ export fn request(output: &mut Bytes, context_id: i32, called_title: str, storag
     append_user_information(output, false);
 }
 
+#[req("REQ-DCM-UL")]
 export fn accept(output: &mut Bytes, input: &mut Bytes, contexts: &mut Bytes) {
     accept_with_role(output, input, contexts, false);
 }
 
+#[req("REQ-DCM-UL")]
 export fn accept_with_role(output: &mut Bytes, input: &mut Bytes, contexts: &mut Bytes, ct_scp: bool) {
     wire::append_integer(output, 1, 2, false);
     wire::append_zeros(output, 2);
@@ -453,6 +461,7 @@ export struct Accepted {
     export maximum: i32;
 }
 
+#[req("REQ-DCM-UL")]
 export fn parse_accept(input: &mut Bytes, expected_id: i32, proposed_explicit: bool) -> Accepted {
     let invalid = Accepted { context_id: 0, explicit: false, maximum: -1 };
     let size = bytes::len(input);
@@ -523,6 +532,7 @@ export fn parse_accept(input: &mut Bytes, expected_id: i32, proposed_explicit: b
     invalid
 }
 
+#[req("REQ-DCM-UL")]
 export fn qr_request(output: &mut Bytes, service: i32, title: str) {
     request_header(output, title);
     append_proposal(output, 1, qr_sop_class(service), false);
@@ -540,6 +550,7 @@ export struct QrAssociation {
     export called_title: str;
 }
 
+#[req("REQ-DCM-UL")]
 export fn context_service(services: &mut Bytes, id: i32) -> i32 {
     let count = bytes::len(services);
     for index in 0..count / 2 {
@@ -550,6 +561,7 @@ export fn context_service(services: &mut Bytes, id: i32) -> i32 {
     0
 }
 
+#[req("REQ-DCM-UL")]
 export fn storage_context(contexts: &mut Bytes, services: &mut Bytes, explicit: bool) -> i32 {
     let size = bytes::len(contexts);
     var implicit_id: i32 = 0;
@@ -568,6 +580,7 @@ export fn storage_context(contexts: &mut Bytes, services: &mut Bytes, explicit: 
     implicit_id
 }
 
+#[req("REQ-DCM-UL")]
 export fn parse_qr_request(input: &mut Bytes, contexts: &mut Bytes, services: &mut Bytes) -> QrAssociation {
     let user = parse_proposals(input, contexts, services, 2);
     let maximum = user.maximum;
@@ -579,6 +592,7 @@ export fn parse_qr_request(input: &mut Bytes, contexts: &mut Bytes, services: &m
     QrAssociation { maximum, ct_scp: user.ct_scp, calling_title, called_title }
 }
 
+#[req("REQ-DCM-UL")]
 export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32) -> QrAssociation {
     let invalid = QrAssociation { maximum: -1, ct_scp: false, calling_title: "", called_title: "" };
     let size = bytes::len(input);
@@ -642,6 +656,7 @@ export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32)
     QrAssociation { maximum, ct_scp, calling_title: "", called_title: "" }
 }
 
+#[req("REQ-DCM-UL")]
 export fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i32, fourth: i32) -> bool {
     let body = bytes::new(4);
     bytes::push(body, 0);
@@ -654,6 +669,7 @@ export fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i3
 }
 
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn negotiates_verification_context_and_received_maximum() {
     let proposal = bytes::new(wire::maximum_pdu());
     let contexts = bytes::new(256);
@@ -674,6 +690,7 @@ fn negotiates_verification_context_and_received_maximum() {
 
 // 54H 항목의 바이트와 요청자 역할 방향이 RQ·AC에서 동일한지 확인한다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn round_trips_ct_role_selection() {
     let encoded = bytes::new(128);
     append_ct_role(encoded);
@@ -703,6 +720,7 @@ fn round_trips_ct_role_selection() {
 }
 
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn rejects_short_role_selection_before_a_valid_subitem() {
     let user = bytes::new(32);
     let role = bytes::new(4);
@@ -721,6 +739,7 @@ fn rejects_short_role_selection_before_a_valid_subitem() {
 }
 
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn rejects_non_binary_roles_even_for_other_sop_classes() {
     let user = bytes::new(64);
     let maximum = bytes::new(4);
@@ -740,6 +759,7 @@ fn rejects_non_binary_roles_even_for_other_sop_classes() {
 
 // Echo와 Storage의 AC는 CT 역할 (0,0)을 추가하기 전과 바이트 단위로 같다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn keeps_echo_and_store_accepts_for_zero_ct_roles() {
     let proposal = bytes::new(512);
     let contexts = bytes::new(256);
@@ -785,6 +805,7 @@ fn keeps_echo_and_store_accepts_for_zero_ct_roles() {
 }
 
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn accepts_qr_requests_without_reverse_ct_roles() {
     let proposal = bytes::new(512);
     let user = bytes::new(64);
@@ -810,6 +831,7 @@ fn accepts_qr_requests_without_reverse_ct_roles() {
 }
 
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn selects_implicit_for_a_qr_storage_context_offering_both_syntaxes() {
     let proposal = bytes::new(wire::maximum_pdu());
     let presentation = bytes::new(128);
@@ -851,6 +873,7 @@ fn selects_implicit_for_a_qr_storage_context_offering_both_syntaxes() {
 
 // 128개 문맥을 담은 큰 요청에서 문맥별 거절 사유와 수락한 CT의 역할 응답을 확인한다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn answers_all_contexts_in_a_large_associate_request() {
     let proposal = bytes::new(32768);
     let presentation = bytes::new(256);
@@ -953,6 +976,7 @@ fn get_accept_fixture(answer: &mut Bytes, first_id: i32, second_scp: i32) {
 
 // 문맥과 하위 항목의 순서가 달라도 같은 CT 역할 응답 두 개를 하나로 읽는지 확인한다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn accepts_unordered_get_contexts_and_identical_ct_roles() {
     let answer = bytes::new(512);
     let contexts = bytes::new(6);
@@ -966,6 +990,7 @@ fn accepts_unordered_get_contexts_and_identical_ct_roles() {
 
 // 같은 CT SOP Class의 두 응답이 SCP 역할을 다르게 지정하면 협상이 실패해야 한다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn rejects_conflicting_ct_roles() {
     let answer = bytes::new(512);
     let contexts = bytes::new(6);
@@ -976,6 +1001,7 @@ fn rejects_conflicting_ct_roles() {
 
 // 제안 목록 밖의 ID와 두 번 나온 ID는 각각 잘못된 문맥 대응이다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn rejects_unproposed_and_duplicate_get_context_ids() {
     let answer = bytes::new(512);
     let contexts = bytes::new(6);
@@ -991,6 +1017,7 @@ fn rejects_unproposed_and_duplicate_get_context_ids() {
 
 // Storage SCU는 보조 문맥이 먼저 와도 제안했던 Explicit 주 문맥을 우선한다.
 #[test]
+#[verifies("REQ-DCM-UL")]
 fn prefers_primary_storage_context_in_unordered_accept() {
     let answer = bytes::new(512);
     let presentation = bytes::new(32);

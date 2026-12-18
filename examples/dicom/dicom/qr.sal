@@ -65,6 +65,7 @@ fn handle_request(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut B
     retrieve::perform(stream, contexts, services, archive, identifier, operation, port)
 }
 
+#[req("REQ-DCM-QR")]
 export fn serve(stream: &mut TcpStream, archive: &mut Bytes, destinations: &mut Bytes) -> str {
     let pdu = bytes::new(wire::maximum_pdu());
     let contexts = bytes::new(256);
@@ -210,6 +211,7 @@ fn receive_responses(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mut Byt
     false
 }
 
+#[req("REQ-DCM-QR")]
 export fn send(stream: &mut TcpStream, title: str, service: i32, identifier: &mut Bytes,
     destination: str, directory: str) -> bool {
     let pdu = bytes::new(wire::maximum_pdu());
@@ -242,6 +244,7 @@ export fn send(stream: &mut TcpStream, title: str, service: i32, identifier: &mu
 
 // SCU와 SCP의 실제 코덱을 이어 GET 역할·조회 식별자·역방향 STORE·최종 실패 집계를 확인한다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn exchanges_get_and_store_in_memory() {
     let rq = bytes::new(wire::maximum_pdu());
     let ac = bytes::new(wire::maximum_pdu());

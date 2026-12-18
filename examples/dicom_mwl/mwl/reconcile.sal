@@ -34,7 +34,9 @@ export struct ReconcileAudit {
 
 // 판정 열거형을 결정적 감사 코드 문자열로 변환한다.
 #[req("REQ-MWL-RECONCILE")]
-export fn decision_label(d: ReconcileDecision) -> str {
+export fn decision_label(d: ReconcileDecision) -> str
+post(r: r != "")
+{
     match d {
         ReconcileDecision::Verified => "VERIFIED",
         ReconcileDecision::QuarantinedMissingAccession => "QUARANTINED_MISSING_ACCESSION",
@@ -53,7 +55,9 @@ export fn reconcile_patient(
     expected: &worklist::WorklistEntry,
     acquired: &AcquiredStudy,
     matched_order_count: i32,
-) -> ReconcileAudit {
+) -> ReconcileAudit
+pre(matched_order_count >= 0)
+{
     let phi_ref = Phi::new(acquired.patient_id);
 
     if acquired.accession_no == "" {

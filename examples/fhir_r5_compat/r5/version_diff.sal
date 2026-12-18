@@ -8,6 +8,7 @@
 module r5.version_diff;
 
 import r5.negotiate as neg;
+import salus.json;
 
 export struct ResourceEnvelope {
     export resource_type: str;
@@ -29,7 +30,9 @@ export struct CompatVerdict {
 #[req("RC-R5-NO-SILENT-COERCE")]
 #[req("RC-R5-BREAKING-DIFF")]
 #[req("RC-R5-MODEXT-LOCK")]
-export fn evaluate_resource_compat(env: &ResourceEnvelope) -> CompatVerdict {
+export fn evaluate_resource_compat(env: &ResourceEnvelope) -> CompatVerdict
+post(r: !env.has_modifier_extension || (!r.accepted && r.diag_code == "ERR_MODEXT_REJECTED"))
+{
     if env.has_modifier_extension {
         return CompatVerdict {
             accepted: false,
@@ -120,4 +123,82 @@ export fn evaluate_resource_compat(env: &ResourceEnvelope) -> CompatVerdict {
         impact_class: "UNSUPPORTED_RESOURCE",
         diag_code: "ERR_UNSUPPORTED_RESOURCE"
     };
+}
+
+// FHIR R4/R5 JSON 문서를 salus.json 으로 파싱해 버전·구조 차이·modifierExtension 봉투를 구성한다.
+#[req("REQ-R5-02")]
+#[req("REQ-R5-04")]
+export fn parse_envelope_json(doc: str, endpoint_version: str) -> ResourceEnvelope {
+    if !json::is_valid(doc) {
+        return ResourceEnvelope {
+            resource_type: "",
+            payload_version: "",
+            endpoint_version: endpoint_version,
+            field_shape: "",
+            has_modifier_extension: false,
+        };
+    }
+    let rt = json::try_get_str(doc, "resourceType").unwrap_or("");
+    let ver = json::try_get_str(doc, "meta.fhirVersion").unwrap_or("");
+    let has_modext = json::has_path(doc, "modifierExtension.0.url");
+    var shape = "";
+    if rt == "MedicationRequest" {
+        if json::has_path(doc, "medication.concept") || json::has_path(doc, "medication.reference") {
+            shape = "codeable_reference";
+        } else if json::has_path(doc, "medicationCodeableConcept") || json::has_path(doc, "medicationReference") {
+            shape = "medication_x";
+        }
+    } else if rt == "DiagnosticReport" {
+        if json::has_path(doc, "study.0") {
+            shape = "study";
+        } else if json::has_path(doc, "imagingStudy.0") {
+            shape = "imagingStudy";
+        }
+    } else if rt == "Observation" {
+        if json::has_path(doc, "triggeredBy.0") {
+            shape = "triggeredBy";
+        } else if json::has_path(doc, "valueQuantity.value") {
+            shape = "core_value";
+        }
+    } else if rt == "Patient" && json::has_path(doc, "id") {
+        shape = "core_demographics";
+    }
+    ResourceEnvelope {
+        resource_type: rt,
+        payload_version: ver,
+        endpoint_version: endpoint_version,
+        field_shape: shape,
+        has_modifier_extension: has_modext,
+    }
+}
+
+#[test]
+#[verifies("REQ-R5-02")]
+#[verifies("REQ-R5-04")]
+#[verifies("RC-R5-BREAKING-DIFF")]
+#[verifies("RC-R5-MODEXT-LOCK")]
+fn test_parse_r4_r5_json_envelopes_and_compat() {
+    let med_r4_json = "{\"resourceType\":\"MedicationRequest\",\"meta\":{\"fhirVersion\":\"4.0.1\"},\"medicationCodeableConcept\":{\"text\":\"amoxicillin\"}}";
+    let env_r4 = parse_envelope_json(med_r4_json, "4.0.1");
+    let v_r4 = evaluate_resource_compat(&env_r4);
+    assert(v_r4.accepted);
+    assert(v_r4.impact_class == "R4_INVARIANT_PRESERVED");
+
+    let med_r5_json = "{\"resourceType\":\"MedicationRequest\",\"meta\":{\"fhirVersion\":\"5.0.0\"},\"medication\":{\"concept\":{\"text\":\"amoxicillin\"}}}";
+    let env_r5 = parse_envelope_json(med_r5_json, "5.0.0");
+    let v_r5 = evaluate_resource_compat(&env_r5);
+    assert(v_r5.accepted);
+    assert(v_r5.impact_class == "R5_BREAKING_SCHEMA_OK");
+
+    let obs_r5_in_r4 = "{\"resourceType\":\"Observation\",\"meta\":{\"fhirVersion\":\"4.0.1\"},\"triggeredBy\":[{\"observation\":{\"reference\":\"Observation/1\"}}]}";
+    let env_trig = parse_envelope_json(obs_r5_in_r4, "4.0.1");
+    let v_trig = evaluate_resource_compat(&env_trig);
+    assert(!v_trig.accepted);
+    assert(v_trig.diag_code == "ERR_R5_FIELD_IN_R4");
+
+    let mod_json = "{\"resourceType\":\"Patient\",\"meta\":{\"fhirVersion\":\"5.0.0\"},\"id\":\"p1\",\"modifierExtension\":[{\"url\":\"http://example.org/ext\"}]}";
+    let env_mod = parse_envelope_json(mod_json, "5.0.0");
+    let v_mod = evaluate_resource_compat(&env_mod);
+    assert(!v_mod.accepted);
+    assert(v_mod.diag_code == "ERR_MODEXT_REJECTED");
 }

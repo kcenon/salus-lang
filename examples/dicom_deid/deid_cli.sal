@@ -1,0 +1,46 @@
+// 실 DICOM Part 10 파일(.dcm)을 PS3.15 기본 기밀성 프로필로 비식별화해 출력 파일로 저장하는 CLI다.
+// 인수: <input_dcm> <output_dcm>
+module dicom_deid.cli;
+
+import salus.dicom;
+import salus.env;
+
+fn main() -> i32 {
+    if env::arg_count() < 2 {
+        io::println("deid-err usage");
+        return 2;
+    }
+    let in_path = env::arg(0);
+    let out_path = env::arg(1);
+
+    match dicom::open_part10(in_path) {
+        Err(e) => {
+            io::println(f"deid-err op={e.op} code={e.code}");
+            return 1;
+        },
+        Ok(h) => {
+            var ds = h;
+            match ds.deidentify() {
+                Err(de) => {
+                    io::println(f"deid-err op={de.op} code={de.code}");
+                    return 1;
+                },
+                Ok(_) => {
+                    match ds.write(out_path) {
+                        Err(we) => {
+                            io::println(f"deid-err op={we.op} code={we.code}");
+                            return 1;
+                        },
+                        Ok(_) => {
+                            let modality = ds.get_raw(dicom::tag_modality());
+                            let deid_flag = ds.get_raw("00120062");
+                            let method = ds.get_raw("00120063");
+                            io::println(f"deid-ok modality={modality} deid={deid_flag} method={method}");
+                            return 0;
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
