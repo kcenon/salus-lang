@@ -49,8 +49,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             ra = self.run_salus("check", str(case_a))
-            self.assertNotEqual(ra.returncode, 0)
-            self.assertIn("E_BORROW", ra.stderr)
+            self.assertEqual(ra.returncode, 1, ra.stderr)
+            self.assertIn("[E_BORROW]", ra.stderr)
 
             # (B) if-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
             case_b = d / "uaf_if.sal"
@@ -67,8 +67,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rb = self.run_salus("check", str(case_b))
-            self.assertNotEqual(rb.returncode, 0)
-            self.assertIn("E_BORROW", rb.stderr)
+            self.assertEqual(rb.returncode, 1, rb.stderr)
+            self.assertIn("[E_BORROW]", rb.stderr)
             self.assertNotIn("a shared structure parameter can only", rb.stderr)
 
             # (C) block-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
@@ -86,8 +86,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rc = self.run_salus("check", str(case_c))
-            self.assertNotEqual(rc.returncode, 0)
-            self.assertIn("E_BORROW", rc.stderr)
+            self.assertEqual(rc.returncode, 1, rc.stderr)
+            self.assertIn("[E_BORROW]", rc.stderr)
             self.assertNotIn("a shared structure parameter can only", rc.stderr)
 
             # (D) match-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
@@ -105,8 +105,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rd = self.run_salus("check", str(case_d))
-            self.assertNotEqual(rd.returncode, 0)
-            self.assertIn("E_BORROW", rd.stderr)
+            self.assertEqual(rd.returncode, 1, rd.stderr)
+            self.assertIn("[E_BORROW]", rd.stderr)
             self.assertNotIn("a shared structure parameter can only", rd.stderr)
 
             # Positive NLL for If/Block/Match + nested shadowed block alias (N-M1)
@@ -239,8 +239,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             ra = self.run_salus("check", str(bad_alias), cwd=d)
-            self.assertNotEqual(ra.returncode, 0)
-            self.assertIn("E_TYPE", ra.stderr)
+            self.assertEqual(ra.returncode, 1, ra.stderr)
+            self.assertIn("[E_TYPE]", ra.stderr)
 
             # M-3 negative: field access on concept-bounded param must fail at definition site
             bad_field = d / "bad_field.sal"
@@ -254,8 +254,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rf = self.run_salus("check", str(bad_field), cwd=d)
-            self.assertNotEqual(rf.returncode, 0)
-            self.assertIn("E_TYPE", rf.stderr)
+            self.assertEqual(rf.returncode, 1, rf.stderr)
+            self.assertIn("[E_TYPE]", rf.stderr)
 
             # N-L1: pattern, closure, and local fn parameter shadowing of concept param x
             shadow_nl1 = d / "shadow_nl1.sal"
@@ -290,7 +290,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rsel = self.run_salus("check", str(bad_sel), cwd=d)
-            self.assertNotEqual(rsel.returncode, 0)
+            self.assertEqual(rsel.returncode, 1, rsel.stderr)
+            self.assertIn("[E_TYPE]", rsel.stderr)
             self.assertIn("cannot be selectively imported", rsel.stderr)
 
     def test_nc1_borrowed_receiver_method_ref_provenance_five_cases(self) -> None:
@@ -361,8 +362,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                     f = d / fname
                     f.write_text(code, encoding="utf-8")
                     r = self.run_salus("check", str(f))
-                    self.assertNotEqual(r.returncode, 0, f"{fname} should fail")
-                    self.assertIn("E_BORROW", r.stderr, f"{fname}: {r.stderr}")
+                    self.assertEqual(r.returncode, 1, f"{fname} should fail: {r.stderr}")
+                    self.assertIn("[E_BORROW]", r.stderr, f"{fname}: {r.stderr}")
 
             # Positive NLL: after p's last use, rec can be mutated/consumed across all 3 engines
             ok = d / "ok_method_nll.sal"
@@ -400,7 +401,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             for engine in ENGINES:
                 with self.subTest(engine=engine):
                     res = self.run_salus("run", "--engine", engine, str(oob), cwd=d)
-                    self.assertNotEqual(res.returncode, 0, f"{engine} should panic OOB")
+                    self.assertEqual(res.returncode, 1, f"{engine} should panic OOB: {res.stderr}")
+                    self.assertIn("[E_RUNTIME]", res.stderr, f"{engine}: {res.stderr}")
                     self.assertEqual(res.stdout, "rhs\n", f"{engine} stdout mismatch")
 
             # N-L8: JSON integer exceeding i64 stays valid JSON and is readable via get_num_str
@@ -433,8 +435,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r1a = self.run_salus("check", str(c1a))
-            self.assertNotEqual(r1a.returncode, 0)
-            self.assertIn("E_BORROW", r1a.stderr)
+            self.assertEqual(r1a.returncode, 1, r1a.stderr)
+            self.assertIn("[E_BORROW]", r1a.stderr)
 
             # R3-C1(b): temporary receiver method returning &T must fail with E_BORROW
             c1b = d / "r3_c1_temp_recv.sal"
@@ -450,8 +452,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r1b = self.run_salus("check", str(c1b))
-            self.assertNotEqual(r1b.returncode, 0)
-            self.assertIn("E_BORROW", r1b.stderr)
+            self.assertEqual(r1b.returncode, 1, r1b.stderr)
+            self.assertIn("[E_BORROW]", r1b.stderr)
 
             # R3-C1(c): shadowed parameter escape must fail with E_BORROW
             c1c = d / "r3_c1_shadow.sal"
@@ -466,8 +468,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r1c = self.run_salus("check", str(c1c))
-            self.assertNotEqual(r1c.returncode, 0)
-            self.assertIn("E_BORROW", r1c.stderr)
+            self.assertEqual(r1c.returncode, 1, r1c.stderr)
+            self.assertIn("[E_BORROW]", r1c.stderr)
 
             # R3-C1(d): match-arm local binding escape must fail with E_BORROW
             c1d = d / "r3_c1_match.sal"
@@ -484,8 +486,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r1d = self.run_salus("check", str(c1d))
-            self.assertNotEqual(r1d.returncode, 0)
-            self.assertIn("E_BORROW", r1d.stderr)
+            self.assertEqual(r1d.returncode, 1, r1d.stderr)
+            self.assertIn("[E_BORROW]", r1d.stderr)
 
             # R3-C2: loop yielding &T runs destructor exactly once across all 3 engines
             c2_ok = d / "r3_c2_loop_ok.sal"
@@ -518,8 +520,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r2b = self.run_salus("check", str(c2_bad))
-            self.assertNotEqual(r2b.returncode, 0)
-            self.assertIn("E_BORROW", r2b.stderr)
+            self.assertEqual(r2b.returncode, 1, r2b.stderr)
+            self.assertIn("[E_BORROW]", r2b.stderr)
 
             # R3-L2: concept definition-site check propagates through if/else, clone(), and compound receivers (N4-L1)
             l2_bad = d / "r3_l2_concept_if.sal"
@@ -534,8 +536,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rl2 = self.run_salus("check", str(l2_bad))
-            self.assertNotEqual(rl2.returncode, 0)
-            self.assertIn("E_TYPE", rl2.stderr)
+            self.assertEqual(rl2.returncode, 1, rl2.stderr)
+            self.assertIn("[E_TYPE]", rl2.stderr)
 
             l1_clone = d / "n4_l1_clone.sal"
             l1_clone.write_text(
@@ -549,8 +551,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_clone = self.run_salus("check", str(l1_clone))
-            self.assertNotEqual(r_clone.returncode, 0)
-            self.assertIn("E_TYPE", r_clone.stderr)
+            self.assertEqual(r_clone.returncode, 1, r_clone.stderr)
+            self.assertIn("[E_TYPE]", r_clone.stderr)
 
             l1_compound = d / "n4_l1_compound.sal"
             l1_compound.write_text(
@@ -563,8 +565,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_comp = self.run_salus("check", str(l1_compound))
-            self.assertNotEqual(r_comp.returncode, 0)
-            self.assertIn("E_TYPE", r_comp.stderr)
+            self.assertEqual(r_comp.returncode, 1, r_comp.stderr)
+            self.assertIn("[E_TYPE]", r_comp.stderr)
 
             # N5-L1: Call-result receiver, &mut self violation on &T, and instantiated boundary leak
             n5_call = d / "n5_l1_call.sal"
@@ -577,8 +579,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n5_call = self.run_salus("check", str(n5_call))
-            self.assertNotEqual(r_n5_call.returncode, 0)
-            self.assertIn("E_TYPE", r_n5_call.stderr)
+            self.assertEqual(r_n5_call.returncode, 1, r_n5_call.stderr)
+            self.assertIn("[E_TYPE]", r_n5_call.stderr)
 
             n5_mut = d / "n5_l1_mut_recv.sal"
             n5_mut.write_text(
@@ -589,8 +591,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n5_mut = self.run_salus("check", str(n5_mut))
-            self.assertNotEqual(r_n5_mut.returncode, 0)
-            self.assertIn("E_TYPE", r_n5_mut.stderr)
+            self.assertEqual(r_n5_mut.returncode, 1, r_n5_mut.stderr)
+            self.assertIn("[E_TYPE]", r_n5_mut.stderr)
 
             n5_leak = d / "n5_l1_concrete_leak.sal"
             n5_leak.write_text(
@@ -604,8 +606,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n5_leak = self.run_salus("check", str(n5_leak))
-            self.assertNotEqual(r_n5_leak.returncode, 0)
-            self.assertIn("E_TYPE", r_n5_leak.stderr)
+            self.assertEqual(r_n5_leak.returncode, 1, r_n5_leak.stderr)
+            self.assertIn("[E_TYPE]", r_n5_leak.stderr)
 
             # N6-L1(a): var local binding of generic param T allows &mut self concept method across all 3 engines
             n6_var_ok = d / "n6_l1_var_ok.sal"
@@ -630,7 +632,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_byval = self.run_salus("check", str(n6_byval))
-            self.assertNotEqual(r_byval.returncode, 0)
+            self.assertEqual(r_byval.returncode, 1, r_byval.stderr)
+            self.assertIn("[E_TYPE]", r_byval.stderr)
             self.assertIn("takes `self` by value", r_byval.stderr)
 
             # N6-L1(c): calling static concept method with receiver syntax must fail with E_TYPE
@@ -643,7 +646,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_static = self.run_salus("check", str(n6_static))
-            self.assertNotEqual(r_static.returncode, 0)
+            self.assertEqual(r_static.returncode, 1, r_static.stderr)
+            self.assertIn("[E_TYPE]", r_static.stderr)
             self.assertIn("cannot be called with receiver syntax", r_static.stderr)
 
             # N7-L1: var binding initialized from &T must NOT promote to &mut self or by-value self
@@ -656,8 +660,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n7_1 = self.run_salus("check", str(n7_var_ref))
-            self.assertNotEqual(r_n7_1.returncode, 0)
-            self.assertIn("E_TYPE", r_n7_1.stderr)
+            self.assertEqual(r_n7_1.returncode, 1, r_n7_1.stderr)
+            self.assertIn("[E_TYPE]", r_n7_1.stderr)
 
             n7_var_addr = d / "n7_l1_var_addr.sal"
             n7_var_addr.write_text(
@@ -668,7 +672,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n7_2 = self.run_salus("check", str(n7_var_addr))
-            self.assertNotEqual(r_n7_2.returncode, 0)
+            self.assertEqual(r_n7_2.returncode, 1, r_n7_2.stderr)
+            self.assertIn("[E_TYPE]", r_n7_2.stderr)
             self.assertIn("takes `self` by value", r_n7_2.stderr)
 
             # N8-L1: shadowed bindings inside Block / Match / IfLet must NOT leak concept bounds
@@ -713,8 +718,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n8_blk = self.run_salus("check", str(n8_block_alias_bad))
-            self.assertNotEqual(r_n8_blk.returncode, 0)
-            self.assertIn("E_TYPE", r_n8_blk.stderr)
+            self.assertEqual(r_n8_blk.returncode, 1, r_n8_blk.stderr)
+            self.assertIn("[E_TYPE]", r_n8_blk.stderr)
 
             n8_loop_bad = d / "n8_l1_loop_bad.sal"
             n8_loop_bad.write_text(
@@ -728,8 +733,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_n8_loop = self.run_salus("check", str(n8_loop_bad))
-            self.assertNotEqual(r_n8_loop.returncode, 0)
-            self.assertIn("E_TYPE", r_n8_loop.stderr)
+            self.assertEqual(r_n8_loop.returncode, 1, r_n8_loop.stderr)
+            self.assertIn("[E_TYPE]", r_n8_loop.stderr)
 
             # N8-L2: extern "C" returning invalid UTF-8 (Latin-1 "\xB0C") must fail closed at FFI boundary
             import shutil as _shutil
@@ -775,7 +780,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 bb = subprocess.run([str(SALUS), "build", "--link-arg", str(c_obj), "-o", str(bad_exe), str(bad_sal)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(bb.returncode, 0, bb.stderr)
                 rb = subprocess.run([str(bad_exe)], capture_output=True, text=True, timeout=15)
-                self.assertNotEqual(rb.returncode, 0, "invalid UTF-8 from extern C must fail closed")
+                self.assertEqual(rb.returncode, 1, "invalid UTF-8 from extern C must fail closed")
+                self.assertIn("[E_RUNTIME]", rb.stderr)
                 self.assertIn("invalid UTF-8", rb.stderr)
 
             # N9-L1: opaque concept-witness probe rejects container/struct-wrapped generic values
@@ -798,8 +804,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 r_bad = self.run_salus("check", str(p_bad))
-                self.assertNotEqual(r_bad.returncode, 0, f"N9-L1 {label} bypass must fail check")
-                self.assertIn("E_NAME", r_bad.stderr)
+                self.assertEqual(r_bad.returncode, 1, f"N9-L1 {label} bypass must fail check: {r_bad.stderr}")
+                self.assertIn("[E_NAME]", r_bad.stderr)
                 self.assertIn("has no method `.get()`", r_bad.stderr)
 
             n9_l1_ok = d / "n9_l1_some_ok.sal"
@@ -830,8 +836,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_l2c = self.run_salus("check", str(n9_l2_concept))
-            self.assertNotEqual(r_l2c.returncode, 0)
-            self.assertIn("E_NAME", r_l2c.stderr)
+            self.assertEqual(r_l2c.returncode, 1, r_l2c.stderr)
+            self.assertIn("[E_NAME]", r_l2c.stderr)
 
             n9_l2_qty = d / "n9_l2_uncalled_quantity.sal"
             n9_l2_qty.write_text(
@@ -844,8 +850,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_l2q = self.run_salus("check", str(n9_l2_qty))
-            self.assertNotEqual(r_l2q.returncode, 0)
-            self.assertIn("E_NAME", r_l2q.stderr)
+            self.assertEqual(r_l2q.returncode, 1, r_l2q.stderr)
+            self.assertIn("[E_NAME]", r_l2q.stderr)
 
             n9_l2_ret = d / "n9_l2_uncalled_ret.sal"
             n9_l2_ret.write_text(
@@ -856,8 +862,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_l2r = self.run_salus("check", str(n9_l2_ret))
-            self.assertNotEqual(r_l2r.returncode, 0)
-            self.assertIn("E_TYPE", r_l2r.stderr)
+            self.assertEqual(r_l2r.returncode, 1, r_l2r.stderr)
+            self.assertIn("[E_TYPE]", r_l2r.stderr)
 
             # N10-L1: method 2nd+ type param concept bounds validated at declaration, call, and probe sites
             n10_l1_unimpl = d / "n10_l1_unimpl.sal"
@@ -870,8 +876,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_10_1a = self.run_salus("check", str(n10_l1_unimpl))
-            self.assertNotEqual(r_10_1a.returncode, 0)
-            self.assertIn("E_TYPE", r_10_1a.stderr)
+            self.assertEqual(r_10_1a.returncode, 1, r_10_1a.stderr)
+            self.assertIn("[E_TYPE]", r_10_1a.stderr)
             self.assertIn("does not implement concept `Scoreable`", r_10_1a.stderr)
 
             n10_l1_unknown = d / "n10_l1_unknown.sal"
@@ -882,8 +888,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_10_1b = self.run_salus("check", str(n10_l1_unknown))
-            self.assertNotEqual(r_10_1b.returncode, 0)
-            self.assertIn("E_TYPE", r_10_1b.stderr)
+            self.assertEqual(r_10_1b.returncode, 1, r_10_1b.stderr)
+            self.assertIn("[E_TYPE]", r_10_1b.stderr)
 
             n10_l1_wrap = d / "n10_l1_wrap.sal"
             n10_l1_wrap.write_text(
@@ -901,8 +907,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_10_1c = self.run_salus("check", str(n10_l1_wrap))
-            self.assertNotEqual(r_10_1c.returncode, 0)
-            self.assertIn("E_NAME", r_10_1c.stderr)
+            self.assertEqual(r_10_1c.returncode, 1, r_10_1c.stderr)
+            self.assertIn("[E_NAME]", r_10_1c.stderr)
 
             n10_l1_ok = d / "n10_l1_ok.sal"
             n10_l1_ok.write_text(
@@ -927,8 +933,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_10_2a = self.run_salus("check", str(n10_l2_ret))
-            self.assertNotEqual(r_10_2a.returncode, 0)
-            self.assertIn("E_TYPE", r_10_2a.stderr)
+            self.assertEqual(r_10_2a.returncode, 1, r_10_2a.stderr)
+            self.assertIn("[E_TYPE]", r_10_2a.stderr)
             self.assertIn("expects return type str but got i32", r_10_2a.stderr)
 
             n10_l2_param = d / "n10_l2_param.sal"
@@ -941,8 +947,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_10_2b = self.run_salus("check", str(n10_l2_param))
-            self.assertNotEqual(r_10_2b.returncode, 0)
-            self.assertIn("E_TYPE", r_10_2b.stderr)
+            self.assertEqual(r_10_2b.returncode, 1, r_10_2b.stderr)
+            self.assertIn("[E_TYPE]", r_10_2b.stderr)
             self.assertIn("expects i32 but got str", r_10_2b.stderr)
 
             # N10-L3: Quantity bound probe uses opaque orthogonal units (never equals mg, never wraps at 6)
@@ -956,8 +962,8 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 pq = d / f"n10_l3_{label}.sal"
                 pq.write_text(src_txt, encoding="utf-8")
                 rq = self.run_salus("check", str(pq))
-                self.assertNotEqual(rq.returncode, 0, f"N10-L3 {label} must fail check")
-                self.assertIn("E_UNIT", rq.stderr)
+                self.assertEqual(rq.returncode, 1, f"N10-L3 {label} must fail check: {rq.stderr}")
+                self.assertIn("[E_UNIT]", rq.stderr)
 
 
 if __name__ == "__main__":

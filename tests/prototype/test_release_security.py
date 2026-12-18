@@ -3,6 +3,7 @@
 
 import json
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,14 +43,14 @@ fn main() {
                 [str(SALUS), "build", "--release", "--trace-mir", "-o", str(out), str(src)],
                 capture_output=True, text=True,
             )
-            self.assertNotEqual(r_trace.returncode, 0)
+            self.assertEqual(r_trace.returncode, 2, r_trace.stderr)
             self.assertIn("--release", r_trace.stderr)
 
             r_san = subprocess.run(
                 [str(SALUS), "build", "--release", "--sanitize-native", "-o", str(out), str(src)],
                 capture_output=True, text=True,
             )
-            self.assertNotEqual(r_san.returncode, 0)
+            self.assertEqual(r_san.returncode, 2, r_san.stderr)
             self.assertIn("--release", r_san.stderr)
 
     def test_release_binary_hardening_and_no_trace_hooks_vs_control(self):
@@ -78,16 +79,44 @@ fn main() {
             rel_bytes = rel_bin.read_bytes()
             ctl_bytes = ctl_bin.read_bytes()
             self.assertNotIn(b"mir.call", rel_bytes)
+            self.assertNotIn(b"salus_hit", rel_bytes)
             self.assertIn(b"mir.call", ctl_bytes)
+            self.assertIn(b"salus_hit", ctl_bytes)
 
             if platform.system() == "Darwin":
-                otool = subprocess.run(["otool", "-hv", str(rel_bin)], capture_output=True, text=True)
-                self.assertEqual(otool.returncode, 0)
-                self.assertIn("PIE", otool.stdout)
+                otool_hdr = subprocess.run(["otool", "-hv", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(otool_hdr.returncode, 0, otool_hdr.stderr)
+                self.assertIn("PIE", otool_hdr.stdout)
+                otool_load = subprocess.run(["otool", "-l", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(otool_load.returncode, 0, otool_load.stderr)
+                self.assertNotIn("__DWARF", otool_load.stdout)
+                nm_rel = subprocess.run(["nm", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(nm_rel.returncode, 0, nm_rel.stderr)
+                self.assertNotIn("salus_hit", nm_rel.stdout)
+                nm_ctl = subprocess.run(["nm", str(ctl_bin)], capture_output=True, text=True)
+                self.assertEqual(nm_ctl.returncode, 0, nm_ctl.stderr)
+                self.assertIn("salus_hit", nm_ctl.stdout)
             elif platform.system() == "Linux":
-                readelf = subprocess.run(["readelf", "-l", str(rel_bin)], capture_output=True, text=True)
-                self.assertEqual(readelf.returncode, 0)
-                self.assertIn("GNU_RELRO", readelf.stdout)
+                readelf_l = subprocess.run(["readelf", "-l", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(readelf_l.returncode, 0, readelf_l.stderr)
+                self.assertIn("GNU_RELRO", readelf_l.stdout)
+                readelf_d = subprocess.run(["readelf", "-d", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(readelf_d.returncode, 0, readelf_d.stderr)
+                self.assertIn("BIND_NOW", readelf_d.stdout)
+                readelf_s = subprocess.run(["readelf", "-S", str(rel_bin)], capture_output=True, text=True)
+                self.assertEqual(readelf_s.returncode, 0, readelf_s.stderr)
+                self.assertNotIn(".debug_info", readelf_s.stdout)
+                self.assertNotIn(".debug_line", readelf_s.stdout)
+                nm_rel = subprocess.run(["nm", str(rel_bin)], capture_output=True, text=True)
+                if nm_rel.returncode == 0:
+                    self.assertNotIn("salus_hit", nm_rel.stdout)
+                else:
+                    self.assertIn("no symbols", nm_rel.stderr.lower(), nm_rel.stderr)
+                nm_dyn = subprocess.run(["nm", "-D", str(rel_bin)], capture_output=True, text=True)
+                self.assertNotIn("salus_hit", nm_dyn.stdout)
+                nm_ctl = subprocess.run(["nm", str(ctl_bin)], capture_output=True, text=True)
+                self.assertEqual(nm_ctl.returncode, 0, nm_ctl.stderr)
+                self.assertIn("salus_hit", nm_ctl.stdout)
 
     # --- #41: Offline crash signature and release-symbols resolution ---
 
@@ -96,7 +125,8 @@ fn main() {
             src = Path(td) / "demo.sal"
             rel_bin = Path(td) / "demo_release"
             sym_file = Path(td) / "release-symbols.json"
-            src.write_text(self.SAMPLE, encoding="utf-8")
+            panic_sample = self.SAMPLE.replace("io::println(compute(21));", "io::println(compute(0));")
+            src.write_text(panic_sample, encoding="utf-8")
 
             r_rel = subprocess.run(
                 [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],
@@ -104,19 +134,29 @@ fn main() {
             )
             self.assertEqual(r_rel.returncode, 0, r_rel.stderr)
 
+            # Execute actual panicking --release binary and verify PHI never appears in panic output.
+            crash_run = subprocess.run([str(rel_bin)], capture_output=True, text=True)
+            self.assertEqual(crash_run.returncode, 1, crash_run.stderr)
+            self.assertEqual(crash_run.stdout, "")
+            self.assertIn("[E_RUNTIME] assertion failed", crash_run.stderr)
+            self.assertNotIn("SYNTHETIC_PHI", crash_run.stdout + crash_run.stderr)
+            self.assertNotIn("JOHN_DOE", crash_run.stdout + crash_run.stderr)
+            m_line = re.search(r":(\d+):\d+: \[E_RUNTIME\]", crash_run.stderr)
+            self.assertIsNotNone(m_line, crash_run.stderr)
+            panic_line = int(m_line.group(1))
+
             gen = subprocess.run(
                 [sys.executable, "-IB", str(REL_SYMBOLS), "generate",
                  "--binary", str(rel_bin), "--source", str(src), "--output", str(sym_file)],
                 capture_output=True, text=True,
             )
             self.assertEqual(gen.returncode, 0, gen.stderr)
-            sym_data = json.loads(sym_file.read_text(encoding="utf-8"))
+            sym_raw = sym_file.read_text(encoding="utf-8")
+            self.assertNotIn("SYNTHETIC_PHI", sym_raw)
+            self.assertNotIn("JOHN_DOE", sym_raw)
+            sym_data = json.loads(sym_raw)
             build_id = sym_data["build_id"]
-            sig = f"SALUS-CRASH:{build_id}:S0004"
-
-            # Crash signature contains zero PHI markers
-            self.assertNotIn("SYNTHETIC_PHI", sig)
-            self.assertNotIn("JOHN_DOE", sig)
+            sig = f"SALUS-CRASH:{build_id}:S{panic_line:04d}"
 
             res = subprocess.run(
                 [sys.executable, "-IB", str(REL_SYMBOLS), "resolve",
@@ -126,18 +166,22 @@ fn main() {
             self.assertEqual(res.returncode, 0, res.stderr)
             resolved = json.loads(res.stdout)
             self.assertEqual(resolved["file"], "demo.sal")
-            self.assertEqual(resolved["line"], 4)
+            self.assertEqual(resolved["line"], panic_line)
             self.assertEqual(resolved["function"], "compute")
 
-            # Different build_id must be rejected
-            wrong_sig = "SALUS-CRASH:0000000000000000:S0004"
-            bad = subprocess.run(
-                [sys.executable, "-IB", str(REL_SYMBOLS), "resolve",
-                 "--symbols", str(sym_file), "--signature", wrong_sig],
-                capture_output=True, text=True,
-            )
-            self.assertNotEqual(bad.returncode, 0)
-            self.assertIn("build_id mismatch", bad.stderr)
+            # Different build_id, unknown site, and invalid signature format must be rejected
+            for bad_sig, expected_err in (
+                (f"SALUS-CRASH:0000000000000000:S{panic_line:04d}", "build_id mismatch"),
+                (f"SALUS-CRASH:{build_id}:S9999", "unknown"),
+                ("NOT-A-VALID-CRASH-SIG", "invalid"),
+            ):
+                bad = subprocess.run(
+                    [sys.executable, "-IB", str(REL_SYMBOLS), "resolve",
+                     "--symbols", str(sym_file), "--signature", bad_sig],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(bad.returncode, 1, f"{bad_sig}: {bad.stderr}")
+                self.assertIn(expected_err, bad.stderr)
 
     # --- #42: Release-only signing and verification workflow ---
 

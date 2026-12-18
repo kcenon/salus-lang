@@ -1,6 +1,8 @@
 // engines: both
 // expect-stdout: moved:first
 // expect-stdout: done
+// expect-audit: first
+// expect-audit: second
 module decl.run.ownership_drop;
 
 struct Guard {
