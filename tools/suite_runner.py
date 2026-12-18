@@ -31,8 +31,9 @@ _ACTIVE_LOCK = threading.Lock()
 
 
 class Suite:
-    """시험 파일 하나다. arg는 첫 인수로 줄 것: "binary"(salus 실행 파일), "build_dir"(빌드 디렉터리), "none"(인수를
-    받지 않고 저장소의 compiler/prototype/build/salus를 쓴다. 변이 작업 공간처럼 그 경로에 빌드가 있을 때만 쓴다)."""
+    """시험 파일 하나다. arg는 첫 인수로 줄 것: "binary"(salus 실행 파일), "build_dir"(빌드 디렉터리), "env"(인수를
+    받지 않고 환경 변수 SALUS_BIN으로 실행 파일 경로를 넘긴다), "none"(인수를 받지 않고 저장소의
+    compiler/prototype/build/salus를 쓴다. 변이 작업 공간처럼 그 경로에 빌드가 있을 때만 쓴다)."""
 
     def __init__(self, name, path, arg="binary", build_env=False, slow=False):
         self.name, self.path, self.arg, self.build_env, self.slow = name, path, arg, build_env, slow
@@ -51,6 +52,23 @@ SUITES = {suite.name: suite for suite in (
     Suite("g2-engines", "tests/g2/test_engines.py"),
     Suite("g2-parity", "tests/g2/test_engine_parity.py"),
     Suite("cli", "tests/prototype/test_cli.py", slow=True),
+    Suite("cli-pkg-lock", "tests/prototype/test_cli_pkg_lock.py"),
+    Suite("pkg-lock-imports", "tests/prototype/test_pkg_lock_imports.py"),
+    Suite("cli-lint-safety-class", "tests/prototype/test_cli_lint_and_safety_class.py"),
+    Suite("safety-class-phi-map", "tests/prototype/test_safety_class_and_phi_map.py", arg="env"),
+    Suite("cli-extern-bindgen", "tests/prototype/test_cli_extern_bindgen.py"),
+    Suite("nll-cross-feature", "tests/prototype/test_nll_and_cross_feature.py", arg="env"),
+    Suite("local-disjoint-borrows", "tests/prototype/test_local_and_disjoint_borrows.py", arg="env"),
+    Suite("scoped-async-borrow", "tests/prototype/test_scoped_async_borrow.py"),
+    Suite("mut-borrow-params", "tests/prototype/test_mut_borrow_params.py", arg="env"),
+    Suite("ref-returns", "tests/prototype/test_ref_returns_and_concept_check.py", arg="env"),
+    Suite("semantic-units", "tests/prototype/test_semantic_units.py", arg="none"),
+    Suite("units-display", "tests/prototype/test_units_display_entry.py"),
+    Suite("integer-unit-convert", "tests/prototype/test_integer_unit_convert.py"),
+    Suite("i64-arithmetic", "tests/prototype/test_i64_arithmetic.py"),
+    Suite("u32-bitwise", "tests/prototype/test_u32_and_bitwise.py"),
+    Suite("opus55-soundness", "tests/prototype/test_opus55_compiler_soundness.py", arg="env"),
+    Suite("release-security", "tests/prototype/test_release_security.py"),
     # UCUM 오라클과 시제품의 환산 대조다. 실행 파일 경로를 받지 않으므로 커버리지 측정에는 쓰지 못한다.
     Suite("m1-units", "tests/m1/test_unit_oracle.py", arg="none"),
 )}
@@ -151,14 +169,18 @@ def run_suite(suite, binary, *, root=ROOT, include=(), exclude=(), env=None, tim
     with tempfile.TemporaryDirectory(prefix="salus-suite-") as tmp:
         spec_path, report_path = Path(tmp) / "spec.json", Path(tmp) / "report.json"
         sink_path = Path(log) if log else Path(tmp) / "output.log"
-        spec = {"path": str(root / suite.path), "argv": [] if suite.arg == "none" else [target_argument(suite, binary)],
+        spec = {"path": str(root / suite.path), "argv": [] if suite.arg in ("none", "env") else [target_argument(suite, binary)],
                 "include": list(include), "exclude": list(exclude), "report": str(report_path)}
         spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        run_env = env
+        if suite.arg == "env":
+            run_env = dict(os.environ if env is None else env)
+            run_env["SALUS_BIN"] = str(binary)
         argv = [sys.executable, "-IB", str(RUNNER), "--boot", str(spec_path)]
         started = time.monotonic()
         timed_out = False
         with open(sink_path, "wb") as sink:
-            process = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=sink,
+            process = subprocess.Popen(argv, cwd=root, env=run_env, stdin=subprocess.DEVNULL, stdout=sink,
                                        stderr=subprocess.STDOUT, start_new_session=True)
             with _ACTIVE_LOCK:
                 _ACTIVE.add(process)

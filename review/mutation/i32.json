@@ -1,0 +1,4858 @@
+{
+ "schema": 1,
+ "tool": "tools/mutate.py",
+ "file": "i32.cpp",
+ "source_sha256": "0545551eb09853ceacbc6a4a2efe2570670cf4d2648f3802770a82bd10cf5d5d",
+ "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+ "mutants": [
+  {
+   "id": "i32.cpp:18:11:ge-gt",
+   "line": 18,
+   "column": 11,
+   "operator": "ge-gt",
+   "original": "if (c >= '0' && c <= '9') return c - '0';",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:18:18:and-or",
+   "line": 18,
+   "column": 18,
+   "operator": "and-or",
+   "original": "if (c >= '0' && c <= '9') return c - '0';",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:18:23:le-lt",
+   "line": 18,
+   "column": 23,
+   "operator": "le-lt",
+   "original": "if (c >= '0' && c <= '9') return c - '0';",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:19:11:ge-gt",
+   "line": 19,
+   "column": 11,
+   "operator": "ge-gt",
+   "original": "if (c >= 'a' && c <= 'f') return c - 'a' + 10;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.7
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.1
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:19:18:and-or",
+   "line": 19,
+   "column": 18,
+   "operator": "and-or",
+   "original": "if (c >= 'a' && c <= 'f') return c - 'a' + 10;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 5.9
+    }
+   ],
+   "failed_tests": [
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:19:23:le-lt",
+   "line": 19,
+   "column": 23,
+   "operator": "le-lt",
+   "original": "if (c >= 'a' && c <= 'f') return c - 'a' + 10;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.4
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:20:11:ge-gt",
+   "line": 20,
+   "column": 11,
+   "operator": "ge-gt",
+   "original": "if (c >= 'A' && c <= 'F') return c - 'A' + 10;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.0
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:20:18:and-or",
+   "line": 20,
+   "column": 18,
+   "operator": "and-or",
+   "original": "if (c >= 'A' && c <= 'F') return c - 'A' + 10;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 4.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.8
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:20:23:le-lt",
+   "line": 20,
+   "column": 23,
+   "operator": "le-lt",
+   "original": "if (c >= 'A' && c <= 'F') return c - 'A' + 10;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:25:17:eq-ne",
+   "line": 25,
+   "column": 17,
+   "operator": "eq-ne",
+   "original": "return base == 10 ? spelling : spelling.substr(2);",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.2
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:31:26:and-or",
+   "line": 31,
+   "column": 26,
+   "operator": "and-or",
+   "original": "return !text.empty() && text.find_first_not_of(\"0123456789\") == std::string_view::npos;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.2
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:31:66:eq-ne",
+   "line": 31,
+   "column": 66,
+   "operator": "eq-ne",
+   "original": "return !text.empty() && text.find_first_not_of(\"0123456789\") == std::string_view::npos;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.2
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:45:15:lt-le",
+   "line": 45,
+   "column": 15,
+   "operator": "lt-le",
+   "original": "if (first < 0 || first >= base) return false;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:45:19:or-and",
+   "line": 45,
+   "column": 19,
+   "operator": "or-and",
+   "original": "if (first < 0 || first >= base) return false;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:45:28:ge-gt",
+   "line": 45,
+   "column": 28,
+   "operator": "ge-gt",
+   "original": "if (first < 0 || first >= base) return false;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:47:15:eq-ne",
+   "line": 47,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "if (c == '_') continue;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:49:19:lt-le",
+   "line": 49,
+   "column": 19,
+   "operator": "lt-le",
+   "original": "if (value < 0 || value >= base) return false;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:49:23:or-and",
+   "line": 49,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (value < 0 || value >= base) return false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 29.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.8
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:49:32:ge-gt",
+   "line": 49,
+   "column": 32,
+   "operator": "ge-gt",
+   "original": "if (value < 0 || value >= base) return false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 29.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.0
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:59:15:eq-ne",
+   "line": 59,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "if (c == '_') continue;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.8
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:61:23:gt-ge",
+   "line": 61,
+   "column": 23,
+   "operator": "gt-ge",
+   "original": "if (magnitude > (std::numeric_limits<std::uint64_t>::max() - digit) / base)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.0
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_add_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:63:9:stmt-del",
+   "line": 63,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "magnitude = magnitude * base + digit;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.0
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:74:20:or-and",
+   "line": 74,
+   "column": 20,
+   "operator": "or-and",
+   "original": "if (!magnitude || *magnitude > limit)",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:74:34:gt-ge",
+   "line": 74,
+   "column": 34,
+   "operator": "gt-ge",
+   "original": "if (!magnitude || *magnitude > limit)",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.9
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:87:9:stmt-del",
+   "line": 87,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "result = a + b;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.8
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:90:9:stmt-del",
+   "line": 90,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "result = a - b;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.8
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:93:9:stmt-del",
+   "line": 93,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "result = a * b;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:96:15:eq-ne",
+   "line": 96,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "if (b == 0) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:99:9:stmt-del",
+   "line": 99,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "result = a / b;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:104:15:eq-ne",
+   "line": 104,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "if (b == 0) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:107:15:eq-ne",
+   "line": 107,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "if (a == kMin && b == -1) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:107:23:and-or",
+   "line": 107,
+   "column": 23,
+   "operator": "and-or",
+   "original": "if (a == kMin && b == -1) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:107:28:eq-ne",
+   "line": 107,
+   "column": 28,
+   "operator": "eq-ne",
+   "original": "if (a == kMin && b == -1) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:110:9:stmt-del",
+   "line": 110,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "result = a % b;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:115:16:lt-le",
+   "line": 115,
+   "column": 16,
+   "operator": "lt-le",
+   "original": "if (result < kMin || result > kMax) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:115:23:or-and",
+   "line": 115,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (result < kMin || result > kMax) {",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:115:33:gt-ge",
+   "line": 115,
+   "column": 33,
+   "operator": "gt-ge",
+   "original": "if (result < kMin || result > kMax) {",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 29.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 8.9
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/accept-boundaries.sal')",
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/fails-i32-add-overflow.sal')"
+   ]
+  },
+  {
+   "id": "i32.cpp:126:20:gt-ge",
+   "line": 126,
+   "column": 20,
+   "operator": "gt-ge",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 34.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.7
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:126:24:and-or",
+   "line": 126,
+   "column": 24,
+   "operator": "and-or",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 13.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.4
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:126:32:gt-ge",
+   "line": 126,
+   "column": 32,
+   "operator": "gt-ge",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 27.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/accept-boundaries.sal')"
+   ]
+  },
+  {
+   "id": "i32.cpp:126:50:or-and",
+   "line": 126,
+   "column": 50,
+   "operator": "or-and",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.7
+    }
+   ],
+   "failed_tests": [
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='add_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:126:60:lt-le",
+   "line": 126,
+   "column": 60,
+   "operator": "lt-le",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 34.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 14.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:126:64:and-or",
+   "line": 126,
+   "column": 64,
+   "operator": "and-or",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.6
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:126:72:lt-le",
+   "line": 126,
+   "column": 72,
+   "operator": "lt-le",
+   "original": "if ((right > 0 && left > kMax64 - right) || (right < 0 && left < kMin64 - right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 34.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 8.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.6
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:130:20:lt-le",
+   "line": 130,
+   "column": 20,
+   "operator": "lt-le",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 8.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:130:24:and-or",
+   "line": 130,
+   "column": 24,
+   "operator": "and-or",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 33.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 4.1
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:130:32:gt-ge",
+   "line": 130,
+   "column": 32,
+   "operator": "gt-ge",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.7
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:130:50:or-and",
+   "line": 130,
+   "column": 50,
+   "operator": "or-and",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 14.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 3.7
+    }
+   ],
+   "failed_tests": [
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='neg_min')",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='sub_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:130:60:gt-ge",
+   "line": 130,
+   "column": 60,
+   "operator": "gt-ge",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 29.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 8.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.3
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:130:64:and-or",
+   "line": 130,
+   "column": 64,
+   "operator": "and-or",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 3.0
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:130:72:lt-le",
+   "line": 130,
+   "column": 72,
+   "operator": "lt-le",
+   "original": "if ((right < 0 && left > kMax64 + right) || (right > 0 && left < kMin64 + right))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 29.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.5
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.5
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:134:18:eq-ne",
+   "line": 134,
+   "column": 18,
+   "operator": "eq-ne",
+   "original": "if (left == 0 || right == 0) return 0;",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 13.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 3.9
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='mul_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:134:23:or-and",
+   "line": 134,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (left == 0 || right == 0) return 0;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 29.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 3.4
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:134:32:eq-ne",
+   "line": 134,
+   "column": 32,
+   "operator": "eq-ne",
+   "original": "if (left == 0 || right == 0) return 0;",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 13.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.8
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='mul_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:135:32:lt-le",
+   "line": 135,
+   "column": 32,
+   "operator": "lt-le",
+   "original": "const bool neg = (left < 0) != (right < 0);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.6
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:135:37:ne-eq",
+   "line": 135,
+   "column": 37,
+   "operator": "ne-eq",
+   "original": "const bool neg = (left < 0) != (right < 0);",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.7
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:135:47:lt-le",
+   "line": 135,
+   "column": 47,
+   "operator": "lt-le",
+   "original": "const bool neg = (left < 0) != (right < 0);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.0
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:137:22:lt-le",
+   "line": 137,
+   "column": 22,
+   "operator": "lt-le",
+   "original": "return v < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(v) : static_cast<std::uint64_t>(v);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:143:16:gt-ge",
+   "line": 143,
+   "column": 16,
+   "operator": "gt-ge",
+   "original": "if (ua > limit / ub) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `*`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.3
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:146:22:eq-ne",
+   "line": 146,
+   "column": 22,
+   "operator": "eq-ne",
+   "original": "if (prod == max_u + 1) return kMin64;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.0
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:152:19:eq-ne",
+   "line": 152,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 division by zero\"};",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.9
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='div_min_neg1')",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='div_zero')"
+   ]
+  },
+  {
+   "id": "i32.cpp:153:18:eq-ne",
+   "line": 153,
+   "column": 18,
+   "operator": "eq-ne",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `/`\"};",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 13.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 3.2
+    }
+   ],
+   "failed_tests": [
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='div_min_neg1')"
+   ]
+  },
+  {
+   "id": "i32.cpp:153:28:and-or",
+   "line": 153,
+   "column": 28,
+   "operator": "and-or",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `/`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.4
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:153:37:eq-ne",
+   "line": 153,
+   "column": 37,
+   "operator": "eq-ne",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `/`\"};",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 13.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.7
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.8
+    }
+   ],
+   "failed_tests": [
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='div_min_neg1')"
+   ]
+  },
+  {
+   "id": "i32.cpp:156:19:eq-ne",
+   "line": 156,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 division by zero\"};",
+   "status": "killed",
+   "killed_by": "i64-arithmetic",
+   "seconds": 12.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "failed",
+     "seconds": 2.8
+    }
+   ],
+   "failed_tests": [
+    "test_i64_arithmetic_and_const_folding_three_engines (__main__.I64ArithmeticTests)",
+    "test_i64_overflow_and_div_zero_traps_three_engines (__main__.I64ArithmeticTests) (case='rem_zero')"
+   ]
+  },
+  {
+   "id": "i32.cpp:157:18:eq-ne",
+   "line": 157,
+   "column": 18,
+   "operator": "eq-ne",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `%`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:157:28:and-or",
+   "line": 157,
+   "column": 28,
+   "operator": "and-or",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `%`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.5
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:157:37:eq-ne",
+   "line": 157,
+   "column": 37,
+   "operator": "eq-ne",
+   "original": "if (left == kMin64 && right == -1) throw Diagnostic{pos, \"E_RUNTIME\", \"i64 overflow in `%`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.5
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:168:19:gt-ge",
+   "line": 168,
+   "column": 19,
+   "operator": "gt-ge",
+   "original": "if (right > kMaxU32 - left) throw Diagnostic{pos, \"E_RUNTIME\", \"u32 overflow in `+`\"};",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 26.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 7.3
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/accept-boundaries.sal')"
+   ]
+  },
+  {
+   "id": "i32.cpp:171:18:lt-le",
+   "line": 171,
+   "column": 18,
+   "operator": "lt-le",
+   "original": "if (left < right) throw Diagnostic{pos, \"E_RUNTIME\", \"u32 overflow in `-`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.0
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:175:18:gt-ge",
+   "line": 175,
+   "column": 18,
+   "operator": "gt-ge",
+   "original": "if (prod > kMaxU32) throw Diagnostic{pos, \"E_RUNTIME\", \"u32 overflow in `*`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.7
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:179:19:eq-ne",
+   "line": 179,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"u32 division by zero\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.3
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_div_zero')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:182:19:eq-ne",
+   "line": 182,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"u32 division by zero\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_rem_zero')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:193:19:gt-ge",
+   "line": 193,
+   "column": 19,
+   "operator": "gt-ge",
+   "original": "if (right > kMaxU64 - left) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 overflow in `+`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.1
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:196:18:lt-le",
+   "line": 196,
+   "column": 18,
+   "operator": "lt-le",
+   "original": "if (left < right) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 overflow in `-`\"};",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 27.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 7.6
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/accept-boundaries.sal')",
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-06/fails-u64-sub-underflow.sal')"
+   ]
+  },
+  {
+   "id": "i32.cpp:199:18:ne-eq",
+   "line": 199,
+   "column": 18,
+   "operator": "ne-eq",
+   "original": "if (left != 0 && right > kMaxU64 / left) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 overflow in `*`\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.5
+    }
+   ],
+   "failed_tests": [
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_mul_overflow')"
+   ]
+  },
+  {
+   "id": "i32.cpp:199:23:and-or",
+   "line": 199,
+   "column": 23,
+   "operator": "and-or",
+   "original": "if (left != 0 && right > kMaxU64 / left) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 overflow in `*`\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.6
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:199:32:gt-ge",
+   "line": 199,
+   "column": 32,
+   "operator": "gt-ge",
+   "original": "if (left != 0 && right > kMaxU64 / left) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 overflow in `*`\"};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.7
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.7
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:202:19:eq-ne",
+   "line": 202,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 division by zero\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 20.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.3
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.5
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_div_zero')"
+   ]
+  },
+  {
+   "id": "i32.cpp:205:19:eq-ne",
+   "line": 205,
+   "column": 19,
+   "operator": "eq-ne",
+   "original": "if (right == 0) throw Diagnostic{pos, \"E_RUNTIME\", \"u64 division by zero\"};",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 20.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.7
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_rem_zero')"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:15:eq-ne",
+   "line": 213,
+   "column": 15,
+   "operator": "eq-ne",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:22:or-and",
+   "line": 213,
+   "column": 22,
+   "operator": "or-and",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.0
+    }
+   ],
+   "failed_tests": [
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:28:eq-ne",
+   "line": 213,
+   "column": 28,
+   "operator": "eq-ne",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.3
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:35:or-and",
+   "line": 213,
+   "column": 35,
+   "operator": "or-and",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.0
+    }
+   ],
+   "failed_tests": [
+    "test_bitwise_rejects_float_and_unit_quantities (__main__.U32AndBitwiseTests) (case='unit_xor')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:41:eq-ne",
+   "line": 213,
+   "column": 41,
+   "operator": "eq-ne",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.5
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:48:or-and",
+   "line": 213,
+   "column": 48,
+   "operator": "or-and",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 17.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 4.5
+    }
+   ],
+   "failed_tests": [
+    "test_bitwise_rejects_float_and_unit_quantities (__main__.U32AndBitwiseTests) (case='unit_xor')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:54:eq-ne",
+   "line": 213,
+   "column": 54,
+   "operator": "eq-ne",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.4
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:62:or-and",
+   "line": 213,
+   "column": 62,
+   "operator": "or-and",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 16.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 3.7
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:213:68:eq-ne",
+   "line": 213,
+   "column": 68,
+   "operator": "eq-ne",
+   "original": "return op == \"&\" || op == \"|\" || op == \"^\" || op == \"<<\" || op == \">>\";",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.1
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:217:12:eq-ne",
+   "line": 217,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"&\") return left & right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.3
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:218:12:eq-ne",
+   "line": 218,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"|\") return left | right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.5
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:219:12:eq-ne",
+   "line": 219,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"^\") return left ^ right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 7.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:220:12:eq-ne",
+   "line": 220,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"<<\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.6
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:221:19:lt-le",
+   "line": 221,
+   "column": 19,
+   "operator": "lt-le",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:221:23:or-and",
+   "line": 221,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.6
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shl_neg')"
+   ]
+  },
+  {
+   "id": "i32.cpp:221:32:ge-gt",
+   "line": 221,
+   "column": 32,
+   "operator": "ge-gt",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.6
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:225:12:eq-ne",
+   "line": 225,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \">>\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:226:19:lt-le",
+   "line": 226,
+   "column": 19,
+   "operator": "lt-le",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.6
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:226:23:or-and",
+   "line": 226,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.6
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:226:32:ge-gt",
+   "line": 226,
+   "column": 32,
+   "operator": "ge-gt",
+   "original": "if (right < 0 || right >= 32)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.5
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i32_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:234:12:eq-ne",
+   "line": 234,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"&\") return left & right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.8
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:235:12:eq-ne",
+   "line": 235,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"|\") return left | right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.2
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:236:12:eq-ne",
+   "line": 236,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"^\") return left ^ right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 20.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:237:12:eq-ne",
+   "line": 237,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"<<\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:238:19:lt-le",
+   "line": 238,
+   "column": 19,
+   "operator": "lt-le",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 31.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.6
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:238:23:or-and",
+   "line": 238,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:238:32:ge-gt",
+   "line": 238,
+   "column": 32,
+   "operator": "ge-gt",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:242:12:eq-ne",
+   "line": 242,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \">>\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.7
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:243:19:lt-le",
+   "line": 243,
+   "column": 19,
+   "operator": "lt-le",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.5
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:243:23:or-and",
+   "line": 243,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 20.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 7.0
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='i64_shr_neg')"
+   ]
+  },
+  {
+   "id": "i32.cpp:243:32:ge-gt",
+   "line": 243,
+   "column": 32,
+   "operator": "ge-gt",
+   "original": "if (right < 0 || right >= 64)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 31.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:251:12:eq-ne",
+   "line": 251,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"&\") return left & right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:252:12:eq-ne",
+   "line": 252,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"|\") return left | right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:253:12:eq-ne",
+   "line": 253,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"^\") return left ^ right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.8
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:254:12:eq-ne",
+   "line": 254,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"<<\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')",
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:255:19:ge-gt",
+   "line": 255,
+   "column": 19,
+   "operator": "ge-gt",
+   "original": "if (right >= 32)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u32_and_shift_traps_three_engines (__main__.U32AndBitwiseTests) (case='u32_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:259:12:eq-ne",
+   "line": 259,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \">>\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.1
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.2
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.5
+    }
+   ],
+   "failed_tests": [
+    "test_u32_arithmetic_and_bitwise_three_engines (__main__.U32AndBitwiseTests)"
+   ]
+  },
+  {
+   "id": "i32.cpp:260:19:ge-gt",
+   "line": 260,
+   "column": 19,
+   "operator": "ge-gt",
+   "original": "if (right >= 32)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 31.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:268:12:eq-ne",
+   "line": 268,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"&\") return left & right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:269:12:eq-ne",
+   "line": 269,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"|\") return left | right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.1
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:270:12:eq-ne",
+   "line": 270,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"^\") return left ^ right;",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.2
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:271:12:eq-ne",
+   "line": 271,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \"<<\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 18.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.7
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.6
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:272:19:ge-gt",
+   "line": 272,
+   "column": 19,
+   "operator": "ge-gt",
+   "original": "if (right >= 64)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.8
+    }
+   ],
+   "failed_tests": [
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shl_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:276:12:eq-ne",
+   "line": 276,
+   "column": 12,
+   "operator": "eq-ne",
+   "original": "if (op == \">>\") {",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.4
+    }
+   ],
+   "failed_tests": [
+    "test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines (__main__.U32AndBitwiseTests)",
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:277:19:ge-gt",
+   "line": 277,
+   "column": 19,
+   "operator": "ge-gt",
+   "original": "if (right >= 64)",
+   "status": "killed",
+   "killed_by": "u32-bitwise",
+   "seconds": 19.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "failed",
+     "seconds": 6.8
+    }
+   ],
+   "failed_tests": [
+    "test_u64_traps_and_lossy_casts (__main__.U32AndBitwiseTests) (case='u64_shr_oob')"
+   ]
+  },
+  {
+   "id": "i32.cpp:285:16:le-lt",
+   "line": 285,
+   "column": 16,
+   "operator": "le-lt",
+   "original": "if (factor <= 0 || factor > i32_unit_scale_limit)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.8
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:285:21:or-and",
+   "line": 285,
+   "column": 21,
+   "operator": "or-and",
+   "original": "if (factor <= 0 || factor > i32_unit_scale_limit)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:285:31:gt-ge",
+   "line": 285,
+   "column": 31,
+   "operator": "gt-ge",
+   "original": "if (factor <= 0 || factor > i32_unit_scale_limit)",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.4
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:288:16:lt-le",
+   "line": 288,
+   "column": 16,
+   "operator": "lt-le",
+   "original": "if (result < kMin || result > kMax)",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.2
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:288:23:or-and",
+   "line": 288,
+   "column": 23,
+   "operator": "or-and",
+   "original": "if (result < kMin || result > kMax)",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.1,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.3
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "i32.cpp:288:33:gt-ge",
+   "line": 288,
+   "column": 33,
+   "operator": "gt-ge",
+   "original": "if (result < kMin || result > kMax)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 32.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.3
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 12.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:294:16:eq-ne",
+   "line": 294,
+   "column": 16,
+   "operator": "eq-ne",
+   "original": "if (factor == 0 || factor > i64_unit_scale_limit)",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 26.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 7.1
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-32/accept-lossless.sal')"
+   ]
+  },
+  {
+   "id": "i32.cpp:294:21:or-and",
+   "line": 294,
+   "column": 21,
+   "operator": "or-and",
+   "original": "if (factor == 0 || factor > i64_unit_scale_limit)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 26.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.9
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.2
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:294:31:gt-ge",
+   "line": 294,
+   "column": 31,
+   "operator": "gt-ge",
+   "original": "if (factor == 0 || factor > i64_unit_scale_limit)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.0
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 2.8
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 6.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.9
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:298:33:lt-le",
+   "line": 298,
+   "column": 33,
+   "operator": "lt-le",
+   "original": "const bool negative = value < 0;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 27.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.1
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.3
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:301:19:gt-ge",
+   "line": 301,
+   "column": 19,
+   "operator": "gt-ge",
+   "original": "if (magnitude > (negative ? min_magnitude : max) / factor)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 28.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.8
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    }
+   ]
+  },
+  {
+   "id": "i32.cpp:304:17:eq-ne",
+   "line": 304,
+   "column": 17,
+   "operator": "eq-ne",
+   "original": "if (product == min_magnitude) return std::numeric_limits<std::int64_t>::min();",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 27.9,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "integer-unit-convert",
+     "status": "passed",
+     "seconds": 2.1
+    },
+    {
+     "suite": "i64-arithmetic",
+     "status": "passed",
+     "seconds": 3.0
+    },
+    {
+     "suite": "u32-bitwise",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "claims",
+     "status": "failed",
+     "seconds": 7.4
+    }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-32/accept-lossless.sal')"
+   ]
+  }
+ ],
+ "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+ "tests_dirty": [],
+ "plan": [
+  {
+   "suite": "unit",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "integer-unit-convert",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "i64-arithmetic",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "u32-bitwise",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "claims",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  }
+ ],
+ "workers": 4,
+ "baseline": [
+  {
+   "suite": "unit",
+   "seconds": 6.3,
+   "tests_run": 3
+  },
+  {
+   "suite": "integer-unit-convert",
+   "seconds": 2.3,
+   "tests_run": 5
+  },
+  {
+   "suite": "i64-arithmetic",
+   "seconds": 2.9,
+   "tests_run": 3
+  },
+  {
+   "suite": "u32-bitwise",
+   "seconds": 8.2,
+   "tests_run": 6
+  },
+  {
+   "suite": "claims",
+   "seconds": 6.8,
+   "tests_run": 4
+  }
+ ],
+ "timeouts": {
+  "unit": 78.9,
+  "integer-unit-convert": 66.9,
+  "i64-arithmetic": 68.7,
+  "u32-bitwise": 84.6,
+  "claims": 80.4
+ },
+ "updated": "2026-12-19",
+ "elapsed_last_run_seconds": 657.6
+}

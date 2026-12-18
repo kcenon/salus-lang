@@ -160,6 +160,54 @@ class Classification(unittest.TestCase):
             with self.assertRaises(mutate.Infra):
                 mutate.load_equivalents(path, "t.cpp", "aa")
 
+    def test_line_range_and_shard_parsers(self):
+        self.assertEqual(mutate.parse_line_range("7"), (7, 7))
+        self.assertEqual(mutate.parse_line_range("3:12"), (3, 12))
+        for bad in ("0", "5:2", "0:4", "-1:5", "1:2:3", "abc"):
+            with self.subTest(line=bad), self.assertRaises(mutate.Infra):
+                mutate.parse_line_range(bad)
+        self.assertEqual(mutate.parse_shard("1/4"), (1, 4))
+        self.assertEqual(mutate.parse_shard("4/4"), (4, 4))
+        for bad in ("0/4", "5/4", "1/0", "-1/2", "1/2/3", "shard"):
+            with self.subTest(shard=bad), self.assertRaises(mutate.Infra):
+                mutate.parse_shard(bad)
+
+    def test_changed_lines_from_diff_and_filter_sites(self):
+        diff = (
+            "diff --git a/compiler/prototype/t.cpp b/compiler/prototype/t.cpp\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/compiler/prototype/t.cpp\n"
+            "+++ b/compiler/prototype/t.cpp\n"
+            "@@ -4,2 +4,0 @@ int f() {\n"
+            "-    gone1();\n"
+            "-    gone2();\n"
+            "@@ -10 +8 @@ int f() {\n"
+            "+    if (a < b)\n"
+            "@@ -20,2 +18,3 @@ int f() {\n"
+            "+    x();\n"
+            "+    y();\n"
+            "+    z();\n"
+        )
+        # count == 0 삭제 전용 헝크는 건너뛰고, 생략된 count는 1로 본다.
+        self.assertEqual(mutate.changed_lines_from_diff(diff), [(8, 8), (18, 20)])
+        sample = [{"id": f"t.cpp:{line}:1:stmt-del", "line": line} for line in (2, 8, 15, 19, 20, 25)]
+        self.assertEqual(
+            [s["line"] for s in mutate.filter_sites(sample, diff_ranges=[(8, 8), (18, 20)])],
+            [8, 19, 20],
+        )
+        self.assertEqual(
+            [s["line"] for s in mutate.filter_sites(sample, diff_ranges=[], line_ranges=[(1, 100)])],
+            [],
+        )
+        self.assertEqual(
+            [s["line"] for s in mutate.filter_sites(sample, line_ranges=[(8, 20)], shard=(1, 2))],
+            [8, 19],
+        )
+        self.assertEqual(
+            [s["line"] for s in mutate.filter_sites(sample, line_ranges=[(8, 20)], shard=(2, 2))],
+            [15, 20],
+        )
+
 
 TARGET = """int f(int a, int b) {
     if (a < b) return 1;
@@ -353,6 +401,69 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.main("--limit", "1"), 0)
         (self.repo / "compiler/prototype/target.cpp").write_text(TARGET.replace("return 0;", "return 2;"))
         self.assertEqual(self.main(), 2)
+
+    def test_scoped_runs_require_separate_results_and_list_respects_filters(self):
+        for flag in (("--lines", "2"), ("--shard", "1/2"), ("--diff", "HEAD")):
+            with self.subTest(flag=flag):
+                self.assertEqual(mutate.main(["--file", "target.cpp", "--workspace", str(self.workspace), *flag]), 2)
+        self.assertFalse((self.repo / "review").exists())
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", new=buf):
+            self.assertEqual(self.main("--list", "--lines", "3"), 0)
+        listed = [line.split()[0] for line in buf.getvalue().splitlines() if line.strip()]
+        self.assertEqual(listed, ["target.cpp:3:5:stmt-del", "target.cpp:3:9:eq-ne"])
+
+    def test_lines_and_shards_partition_mutants_cleanly(self):
+        self.assertEqual(self.main("--lines", "2:3"), 0, self.stderr_buf.getvalue())
+        data = json.loads(self.results.read_text())
+        self.assertEqual([m["id"] for m in data["mutants"]],
+                         ["target.cpp:2:11:lt-le", "target.cpp:3:5:stmt-del", "target.cpp:3:9:eq-ne"])
+        self.assertEqual(data["sample"]["sites_total"], 5)
+        self.assertEqual(data["sample"]["scope"], {"lines": ["2:3"]})
+        s1_path = self.base / "shard1.json"
+        s2_path = self.base / "shard2.json"
+        self.assertEqual(mutate.main(["--file", "target.cpp", "--shard", "1/2", "--results", str(s1_path),
+                                      "--workspace", str(self.workspace), "--jobs", "1"]), 0)
+        self.assertEqual(mutate.main(["--file", "target.cpp", "--shard", "2/2", "--results", str(s2_path),
+                                      "--workspace", str(self.workspace), "--jobs", "1"]), 0)
+        s1 = {m["id"]: m["status"] for m in json.loads(s1_path.read_text())["mutants"]}
+        s2 = {m["id"]: m["status"] for m in json.loads(s2_path.read_text())["mutants"]}
+        self.assertTrue(s1.keys().isdisjoint(s2.keys()))
+        self.assertEqual({**s1, **s2}, {
+            "target.cpp:2:11:lt-le": "killed",
+            "target.cpp:3:5:stmt-del": "killed",
+            "target.cpp:3:9:eq-ne": "survived",
+            "target.cpp:4:5:stmt-del": "survived",
+            "target.cpp:4:9:and-or": "build_failed",
+        })
+
+    def test_diff_mode_judges_changed_code_and_skips_comment_only_commits(self):
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        src = self.repo / "compiler/prototype/target.cpp"
+        src.write_text(TARGET.replace("g(a == b);", "g(a != b);"))
+        subprocess.run([*git, "add", "compiler/prototype/target.cpp"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "change eq"], check=True)
+        code_res = self.base / "diff-code.json"
+        self.assertEqual(mutate.main(["--file", "target.cpp", "--diff", "HEAD~1", "--results", str(code_res),
+                                      "--workspace", str(self.workspace), "--jobs", "1"]), 0)
+        code_data = json.loads(code_res.read_text())
+        self.assertEqual([m["id"] for m in code_data["mutants"]],
+                         ["target.cpp:3:5:stmt-del", "target.cpp:3:9:ne-eq"])
+        self.assertEqual(code_data["sample"]["scope"], {"diff": "HEAD~1"})
+
+        # 주석만 바꾼 커밋은 변이 자리가 0건이라 묶음 실행 없이 즉시 종료한다.
+        src.write_text(src.read_text() + "// comment only\n")
+        subprocess.run([*git, "add", "compiler/prototype/target.cpp"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "comment only"], check=True)
+        comment_res = self.base / "diff-comment.json"
+        with mock.patch.object(mutate, "run_suites", side_effect=AssertionError("should not run suites")):
+            self.assertEqual(mutate.main(["--file", "target.cpp", "--diff", "HEAD~1", "--results", str(comment_res),
+                                          "--workspace", str(self.workspace), "--jobs", "1"]), 0)
+        comment_data = json.loads(comment_res.read_text())
+        self.assertEqual(comment_data["mutants"], [])
+        self.assertEqual(comment_data["sample"]["sites_total"], 5)
+        self.assertEqual(comment_data["sample"]["scope"], {"diff": "HEAD~1"})
+        self.assertEqual(subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True).stdout, "")
 
 
 if __name__ == "__main__":

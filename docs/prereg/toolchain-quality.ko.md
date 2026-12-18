@@ -74,8 +74,9 @@ python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.jso
 | 처리계 전체 분기 커버리지, 기본 + `cli`(pty 시험 1건 제외) | 85.3%(20247/23749), 같은 측정 | 85.3%(20260/23749), 같은 측정 |
 | 단위 시험(`unit` 묶음)만의 줄·분기 커버리지 | 줄 31.8%(9311/29273), 분기 25.1%(5960/23749), 같은 측정 | 줄 32.6%(9551/29273), 분기 25.8%(6133/23749), 같은 측정 |
 | 주요 파일(기본 + `cli`): `ownership.cpp`·`units.cpp`·`engine.cpp`·`parse.cpp`·`mir_vm.cpp` | 줄/분기 98.9/93.5, 97.8/92.6, 95.8/86.4, 96.8/86.1, 93.5/87.8(%). 기본 묶음만이면 91.0/79.2, 96.0/88.1, 76.1/60.6, 84.5/69.4, 87.5/79.9 | 99.4/94.0, 98.9/95.8, 95.8/86.4, 96.8/86.1, 93.5/87.8(%). 기본 묶음만이면 94.8/82.2, 97.1/91.6, 76.5/60.9, 85.1/69.6, 87.5/80.0 |
-| `ownership.cpp` 변이 점수와 생존 수 | 356건 중 잡힘 261, 생존 93, 빌드 실패 0, 시간 초과 2, 점수 73.7%(261/354). `803997e`의 시험, 2026-11-27, 작업자 4명 35분. [JSON](../../review/mutation/ownership.json). 시험을 더한 뒤 다시 판정한 변이는 이 기준선 판정을 `previous`에 남겼다 | 측정 전 |
-| `units.cpp` 변이 점수와 생존 수 | 239건 중 잡힘 191, 생존 47, 빌드 실패 0, 시간 초과 1, 점수 80.3%(191/238). 같은 날, 작업자 4명 37분. 시험은 이 변경의 CL-31 사례 2건과 `ownership` 단위 행이 더해진 상태였다(단위 기능을 쓰지 않는 사례다). [JSON](../../review/mutation/units.json) | 측정 전 |
+| `ownership.cpp` 변이 점수와 생존 수 | 356건 중 잡힘 261, 생존 93, 빌드 실패 0, 시간 초과 2, 점수 73.7%(261/354). `803997e`의 시험, 2026-11-27, 작업자 4명 35분. [JSON](../../review/mutation/ownership.json). 시험을 더한 뒤 다시 판정한 변이는 이 기준선 판정을 `previous`에 남겼다 | 588건 중 잡힘 461, 생존 112, 동치 8, 빌드 실패 0, 시간 초과 7, 실행 오류 0, 미판정 0, 점수 80.5%(461/573). `a77802f5`, 2026-12-19, 작업자 4명 51.2분. [JSON](../../review/mutation/ownership.json) |
+| `units.cpp` 변이 점수와 생존 수 | 239건 중 잡힘 191, 생존 47, 빌드 실패 0, 시간 초과 1, 점수 80.3%(191/238). 같은 날, 작업자 4명 37분. 시험은 이 변경의 CL-31 사례 2건과 `ownership` 단위 행이 더해진 상태였다(단위 기능을 쓰지 않는 사례다). [JSON](../../review/mutation/units.json) | 279건 중 잡힘 248, 생존 25, 동치 5, 빌드 실패 0, 시간 초과 1, 실행 오류 0, 미판정 0, 점수 90.8%(248/273). `a77802f5`, 2026-12-19, 작업자 4명 30.4분. [JSON](../../review/mutation/units.json) |
+| `spatial.cpp`·`i32.cpp`·`cli_pkg.cpp` 변이 점수 | 측정 없음 | `spatial.cpp`: 16건(8/16, 50.0%, [JSON](../../review/mutation/spatial.json)), `i32.cpp`: 137건(96/137, 70.1%, [JSON](../../review/mutation/i32.json)), `cli_pkg.cpp`: 871건(406/864, 47.0%, 시간 초과 7, [JSON](../../review/mutation/cli_pkg.json)). `a77802f5`, 2026-12-19, 작업자 4명, 미판정·오류 0건 |
 | 묶음별 실패·오류(`stages`) | 부분 기준선. 통과 46 · 실패 0 · 오류 0 · 빠짐 7(`rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot`. 사유: 이 기계에 `cargo`·`rustc`가 설치되지 않았다), 도달하지 않은 단계 0. `8a85a6e`, 2026-11-27. 샌드박스 밖 `verify.py --full --json --allow-missing-tool …` 약 34분. [JSON](../../review/quality/quality-8a85a6e.json) | 부분 기준선. 통과 47 · 실패 0 · 오류 0 · 빠짐 7(측정 1과 같은 단계와 사유), 도달하지 않은 단계 0. 측정 1 뒤에 `lint` 단계가 더해져 통과가 하나 늘었다. `eb01755`, 2026-12-06. 샌드박스 밖 같은 명령 약 35분. [JSON](../../review/quality/quality-eb01755.json) |
 | 단계별 건너뜀(`skips_by_stage`) | 합계 29(`cli` 11, `sanitizer-cli` 11, `m1-fhir-corpus` 2, `m1-hl7-dictionary`·`m1-dicom-corpus`·`m1-dicom-dictionary`·`g2-engines`·`sanitizer-engines` 각 1). 빠진 7단계는 측정 없음. 같은 측정 | 합계 29, 단계별 수도 측정 1과 같다. 같은 측정 |
 | 사유별 건너뜀(`skip_reasons`) | 기준선 파일에서는 낡음(`803997e`의 커버리지 보고서를 읽었다). 같은 커밋의 커버리지 2회차 보고서로 다시 모으면 합계 12, 사유 9종으로 값이 같다(측정) | 기준선 파일에서는 낡음(`8a85a6e`의 커버리지 보고서를 읽었다). 같은 커밋의 커버리지 3회차 보고서로 다시 모으면 합계 12, 사유 9종으로 값이 같다(측정) |
@@ -131,12 +132,16 @@ python3 -B tools/coverage.py --compare 이전.json   # 같은 입력의 재실�
 - **실행**: 파일 단위로, `verify.py --full`과 별도의 명령으로 돌린다. 변이 하나마다 처리계를 다시 빌드하고 아래 "판정 묶음 대응"의 묶음을 빠른 것부터 실행해, 하나가 실패하면 멈춘다.
 
 ```sh
-python3 -B tools/mutate.py --file ownership.cpp --list            # 변이 목록(ID와 원래 줄)
-python3 -B tools/mutate.py --file ownership.cpp --workers 4        # 전수. 결과는 review/mutation/ownership.json
-python3 -B tools/mutate.py --file ownership.cpp --only ID          # 하나만
-python3 -B tools/mutate.py --file ownership.cpp --rerun survived   # 시험을 더한 뒤 생존 변이만 다시 판정
-python3 -B tools/mutate.py --file ownership.cpp --summary          # 결과 파일의 요약과 생존 목록
+python3 -B tools/mutate.py --file ownership.cpp --list                    # 변이 목록(ID와 원래 줄)
+python3 -B tools/mutate.py --file ownership.cpp --workers 4               # 전수. 결과는 review/mutation/ownership.json
+python3 -B tools/mutate.py --file ownership.cpp --only ID                 # 하나만
+python3 -B tools/mutate.py --file ownership.cpp --rerun survived          # 시험을 더한 뒤 생존 변이만 다시 판정
+python3 -B tools/mutate.py --file ownership.cpp --summary                 # 결과 파일의 요약과 생존 목록
+python3 -B tools/mutate.py --file ownership.cpp --diff HEAD~1 --results /tmp/mut-diff.json
+python3 -B tools/mutate.py --file ownership.cpp --lines 90:120 --shard 1/4 --results /tmp/mut-shard.json
 ```
+
+- **범위 제한 및 주간 CI 분할 실행**: `--diff <REF>`는 `git diff -U0 <REF>`에서 바뀐 줄의 변이만 고르고, `--lines N`·`START:END`는 1-기반 닫힌 행 구간을 고르며, `--shard K/N`은 결정적 라운드 로빈 조각(`index % N == K - 1`)만 실행한다. 모든 범위 제한 실행은 별도의 `--results` 파일을 받아 `sample.scope`를 기록하므로 `tools/quality.py`의 기준선 점수에 섞이지 않으며, 선택한 변이가 0건이면 작업 공간 빌드와 시험 묶음 실행을 건너뛴다. [mutation-weekly.yml](../../.github/workflows/mutation-weekly.yml)은 PR에서 도구 시험, 5개 기준선·동치 기록의 해시 정합성 검사, `spatial.cpp --shard 1/4` 스모크 실행(`mutation-smoke`)을 돌리고, 매주 순환 샤드(`mutation-weekly-shards`)로 `PLANS`의 8개 파일을 분할 점검한다.
 
 - **원본 보호**: 작업 트리의 파일을 고치지 않는다. 추적 파일과 `.gitignore`에 걸리지 않은 새 파일을 임시 디렉터리 아래의 작업 공간(작업자마다 하나)에 복사하고, 사본의 소스를 바꿔 사본의 `compiler/prototype/build`에서 다시 빌드하며 시험도 사본에서 돌린다. 그래서 `compiler/prototype/build/salus`를 쓰는 시험(`tests/m1/test_unit_oracle.py`)도 변이 처리계를 본다. 변이 하나가 끝나면(예외, `SIGINT` 중단, `SIGTERM` 종료 요청 포함) 사본을 원래대로 돌리고, 그 파일의 목적 파일과 실행 파일을 지워 다음 빌드가 수정 시각의 해상도와 상관없이 다시 컴파일하게 한다. 실행이 끝나면 작업 트리의 대상 파일 해시와 `git diff --quiet -- compiler/prototype`를 다시 본다.
 - **자리 찾기**: 표준 라이브러리만 쓰는 토큰화로 주석, 문자열·문자 리터럴(원시 문자열 포함), 전처리 줄을 건너뛰고, 함수 본문(람다 포함) 안의 토큰만 본다. `<`·`>`는 앞이 이름이고 형식 표기만 지나 짝이 맞게 닫히면 템플릿 꺾쇠로 보아 바꾸지 않는다. `operator==` 같은 선언, `auto&&`의 `&&`도 바꾸지 않는다. 문장 삭제는 `;`로 끝나는 식 문장의 본문을 지우고 `;`는 남긴다(`if (c) f();`가 `if (c) ;`가 되어 뒤 문장이 본문으로 들어가지 않는다). 선언(형식 이름 뒤에 이름이 오는 모양), `return`, `break`·`continue`, 제어 문장은 지우지 않는다. 완전한 C++ 파싱이 아니므로 잘못 고른 자리(예: 매개변수의 `T&&`)는 대개 빌드 실패로 걸러지고 빌드 실패로 집계되어 점수에 들지 않는다. 반대로 `f(a < b, c > d)`처럼 형식 표기와 모양이 같은 비교는 템플릿으로 보아 놓친다. 변이 ID는 `파일:행:열:연산자`이고 같은 소스에서 같은 목록과 순서가 나온다.
@@ -154,8 +159,14 @@ python3 -B tools/mutate.py --file ownership.cpp --summary          # 결과 파�
 
 | 대상 | 판정 묶음(차례대로) | 근거 |
 |---|---|---|
-| `ownership.cpp` | `unit` → `claims` → `cli`(본문에 `E_MOVE` 또는 `E_BORROW`가 든 시험 63건) | 이 파일이 내는 진단은 `E_MOVE`·`E_BORROW`뿐이다. 단위 시험의 `ownership`·`move_closure` 표와 CL-31·CL-62 사례가 빠르고, 등록 전 실험에서 `merge` 변이를 잡은 것은 `cli`의 이동 시험이었다. 선택한 63건은 원본에서 약 15초로, `cli` 전체(일반 빌드 원본에서 약 350초)보다 변이마다 돌리기에 맞다. 진단 문구·위치 대조(`diagnostics`)는 넣지 않았다 |
-| `units.cpp` | `unit` → `claims` → `m1-units` → `cli`(본문에 `E_UNIT`, `[Cel]`, `[degF]`, `[mg]`, `[mL]`, `[kg]`, `[mm]` 가운데 하나가 든 시험 82건) | 단위 시험의 `units` 표(측정 1에서 84행)가 해석·결합·환산을 직접 부른다. CL-03·CL-27 사례가 차원과 온도를, M1 오라클(`tests/m1/test_unit_oracle.py`)이 환산 값을 UCUM 정의에서 따로 구한 유리수와 대조한다. `cli`의 선택은 단위 진단과 단위 리터럴을 쓰는 실행 시험이다 |
+| `spatial.cpp` | `unit` → `claims` → `cli`(본문에 `Point3`, `E_SPACE`, `Affine`이 든 시험 23건) | `salus_hypot3`, 좌표계 거리 검사(`CL-11`), 네이티브 런타임 기하 시험을 다룬다 |
+| `i32.cpp` | `unit` → `integer-unit-convert` → `i64-arithmetic` → `u32-bitwise` → `claims` | 정수 리터럴 파싱, 부호·비부호 오버플로(`CL-04`), 비트 시프트, 정수 단위 환산을 빠른 전용 묶음으로 판정한다 |
+| `units.cpp` | `unit` → `semantic-units` → `units-display` → `integer-unit-convert` → `claims` → `m1-units` → `cli`(본문에 `E_UNIT`, `[Cel]`, `[degF]`, `[mg]`, `[mL]`, `[kg]`, `[mm]` 가운데 하나가 든 시험 82건) | 단위 해석·표기·환산의 빠른 묶음(`unit`, `semantic-units`, `units-display`, `integer-unit-convert`)을 먼저 돌린 뒤 `claims`, `m1-units` 오라클, `cli` 선택 시험을 실행한다 |
+| `ownership.cpp` | `unit` → `scoped-async-borrow` → `local-disjoint-borrows` → `mut-borrow-params` → `nll-cross-feature` → `ref-returns` → `claims` → `cli`(본문에 `E_MOVE` 또는 `E_BORROW`가 든 시험 63건) | NLL, 분리 대여, 가변 대여 매개변수, 참조 반환 전용 묶음을 약 1초 단위로 먼저 실행해 조기 판정한 뒤 `claims`(`CL-31`·`CL-62`)와 선택 `cli` 63건을 실행한다 |
+| `cli_pkg.cpp` | `cli-pkg-lock` → `cli-extern-bindgen` → `cli-lint-safety-class` → `pkg-lock-imports` → `safety-class-phi-map` → `opus55-soundness` | `salus pkg`, 잠금 파일 검증, `bindgen`, `salus lint`, 안전성 등급, AST 순회 검사를 직접 판정한다 |
+| `engine_checker_calls.cpp` | `unit` → `safety-class-phi-map` → `nll-cross-feature` → `mut-borrow-params` → `claims` → `cli-contract` | 호출 검사, 안전성 등급, 대여 검사, CLI 계약에 초점을 맞춘 증분(`--diff`)·샤드(`--shard`) 대상이다 |
+| `mir_lower.cpp` | `unit` → `claims` → `g2-parity` | AST→MIR 하향 변환 정합성과 안전 검사에 초점을 맞춘 증분·샤드 대상이다 |
+| `mir_llvm.cpp` | `unit` → `release-security` → `claims` → `g2-parity` | LLVM IR 생성, `--release` 정적·동적 패리티, 3실행기 동등성에 초점을 맞춘 증분·샤드 대상이다 |
 
 선택이 좁으면 생존이 부풀고 넓으면 시간이 든다. 생존 변이를 볼 때 그 변이가 선택 밖의 묶음(`cli` 전체 등)에서 잡히는지를 확인해 기록하고, 그런 변이가 많으면 선택을 넓힌다. 측정 1에서는 `ownership.cpp`의 당시 미처리 75건 가운데 네 건마다 하나(19건)를 `--suites cli`로 `cli` 전체(692건, pty 시험 1건 제외)에 다시 돌렸고, 4건(`295:24:eq-ne`, `640:9:stmt-del`, `671:17:stmt-del`, `734:27:ne-eq`)이 잡혔다. 표본의 약 5분의 1이 선택 밖에서만 잡혔으므로 생존 수에는 선택이 좁아 부푼 몫이 있다. 선택을 넓힐지는 측정 2 전에 정한다. 표본 결과는 `review/mutation/ownership-cli-sample.json`에 두었고 기준선 점수에는 넣지 않았다. 이 파일은 판정한 19건만 담고, `sample` 필드에 자리 총수(356)와 고른 방법을 적는다(진단용 `--suites` 실행은 이제 판정한 변이만 결과 파일에 남긴다. 처음 만든 파일에 들어 있던 미판정 337건은 지웠다).
 
@@ -369,3 +380,4 @@ python3 -B tools/acceptance.py --salus 다른/빌드/salus  # 변이 처리계 �
 - 2026-11-30: 재확인을 반영했다. `verify-tests`에 `tests/`·`review/`·`editors/vscode/`·`tools/`의 넓은 항목을 더해, 다른 단계의 시험 파일만 바뀐 변경에서도 대응표 검사(`StageInputsCoverReads`)가 돌게 했고, 그 검사의 넓은 예외 네 개를 실제로 쓰는 가상 경로 세 개로 좁혔다. `lint` 단계는 컴파일러가 지원하지 않아 검사하지 않은 경고의 이름을 통과한 단계에도 `unsupported_warnings`와 사람용 출력에 남기고, `tools/lint.py`는 기본 경고 셋이 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 없으면 종료 코드 2로 끝난다.
 - 2026-12-06: 지표 기준선 2회차를 `eb01755`에서 부분 기준선으로 쟀다(`review/quality/quality-eb01755.json`·`.md`). 1회차와 같은 명령으로 같은 7단계를 뺐고 나머지 47단계가 모두 통과했다. 같은 커밋에서 커버리지 3회차를 재서 기준선 절에 적었다. 변이 시험은 다시 돌리지 않았고 임계값은 등록하지 않았다.
 - 2026-12-15에 전체 기준선 세 건과 같은 버전의 커버리지 측정값, 선별한 변이의 검토 결과를 추가했다.
+- 2026-12-19: `tools/suite_runner.py`에 `arg="env"`(`SALUS_BIN` 주입)와 신규 묶음 17종을 추가하고, `tools/mutate.py`에 `--diff`·`--lines`·`--shard` 및 `PLANS` 8개 대상(`spatial.cpp`, `i32.cpp`, `units.cpp`, `ownership.cpp`, `cli_pkg.cpp`와 증분·샤드 대상 `engine_checker_calls.cpp`, `mir_lower.cpp`, `mir_llvm.cpp`)을 등록했다. `.github/workflows/mutation-weekly.yml`을 신설해 PR 스모크 검증과 주간 순환 샤드 점검을 연결했다. 동결 C++ 소스(`4bff0fcd`, 도구 선커밋 `a77802f5`)에서 `tests_dirty: []`, `미판정 0`, `오류 0` 조건으로 5개 기준선을 새로 생성했고(`spatial.cpp` 50.0% 8/16, `i32.cpp` 70.1% 96/137, `units.cpp` 90.8% 248/273·시간 초과 1·동치 5, `ownership.cpp` 80.5% 461/573·시간 초과 7·동치 8, `cli_pkg.cpp` 47.0% 406/864·시간 초과 7), `review/mutation/equivalent.json`에서 NLL 대여 추적으로 전제가 깨진 3건과 `loop` `break_borrows` 반례가 확인된 `983:13:stmt-del`까지 `ownership.cpp` 4건을 제외하고 남은 13건을 현행 소스에 맞춰 재검증했다(`낡은 동치 기록 0`).
