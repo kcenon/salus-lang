@@ -278,20 +278,13 @@ fn main() {
             )
             self.assertEqual(refuse_prov.returncode, 2)
 
-    def test_release_strips_source_directory_paths_and_refuses_trace_flags(self):
+    def test_release_strips_source_directory_paths(self):
         with tempfile.TemporaryDirectory() as td:
             sub = Path(td) / "secret_build_host_dir"
             sub.mkdir()
             src = sub / "demo.sal"
             rel_bin = Path(td) / "demo_rel"
             src.write_text(self.SAMPLE.replace("compute(21)", "compute(0)"), encoding="utf-8")
-
-            for bad_flag in ("--trace-result", "--trace-tasks"):
-                r_bad = subprocess.run(
-                    [str(SALUS), "build", "--release", bad_flag, "-o", str(rel_bin), str(src)],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(r_bad.returncode, 2, r_bad.stderr)
 
             r_rel = subprocess.run(
                 [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],

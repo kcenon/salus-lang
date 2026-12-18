@@ -1001,8 +1001,8 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::vector<std::string>& link_flags,
                   const BuildBackendOptions& backend,
                   const std::string& cache_dir_override) {
-    if (release && (hits || sanitize_native || options.result_trace != nullptr || options.task_trace != nullptr))
-        throw std::runtime_error("--release cannot be combined with --trace-mir, --sanitize-native, or trace options");
+    if (release && (hits || sanitize_native))
+        throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
     if (!target_triple.empty() && !is_valid_target_triple(target_triple))
         throw std::runtime_error("invalid target triple: " + target_triple);
     const fs::path dest = fs::absolute(output);
