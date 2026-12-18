@@ -35,10 +35,10 @@ Release is orderless patient linking. Discard is explicit deletion of the origin
 
 ## 2026-12-17 Synthetic Task-Check Execution Record (G3b ⑨)
 
-- **Walkthrough ID & Command**: `G3B-WALKTHROUGH-2026-001` — `python3 -IB tools/g3b_reconcile_walkthrough.py` (pinned in `tests/prototype/test_g3b_reconcile_and_hu.py`).
-- **Developer Task Check (`pass`, 4/4 tasks across valid & blocked branches)**:
+- **Walkthrough ID & Command**: `G3B-WALKTHROUGH-2026-001` — `python3 -IB tools/g3b_reconcile_walkthrough.py` (pinned in `tests/prototype/test_g3b_reconcile_and_hu.py`), exercising the in-memory Python controller model (`tools/quarantine_cli.py`, rather than an interactive live CLI build).
+- **Developer Task Check (`pass`, 4/4 tasks across valid & blocked branches, Python controller model)**:
   1. **Assign**: Linked `STUDY-A` to `P11`/`O11` while keeping `P12`/`O12` distractor untouched; verified `E_STALE_REVISION` rejection with 0 writes/audits.
   2. **Release**: Verified `E_AUDIT_OUTAGE` hold (0 writes, break-glass disabled) then orderless release of `STUDY-B` to `P20` (`order_id=None`).
   3. **Correct**: Preserved `STUDY-C` immutable PACS digest (`pacs_content_digest`), verified `E_STALE_REVISION` rejection, verified lost-response `UNCERTAIN` state keeps `correction_task_open=True`, and verified valid `P30 -> P31` reassignment logs handoff and closes task.
   4. **Batch (`max_batch_size=2`)**: Verified `E_BATCH_CAP_EXCEEDED` (3 items) and `E_WILDCARD_FORBIDDEN` (`["*"]`) leave 0 partial effects/audits, while valid 2-item release leaves the 3rd similar item untouched.
-- **Representative-User Formative Evaluation**: Explicitly **"not measured"** (`0` participants, per Decision `#19`). Residual use risks remain handed off to [docs/safety-manual.md](../safety-manual.md) and `usability/handoff.json` (`tools/salus_evidence.py`); external G3b ① domain/usability review remains pending.
+- **Representative-User Formative Evaluation**: Explicitly **"not measured"** (`0` participants, per Decision `#19`). Residual use risks remain handed off to [docs/safety-manual.md](../safety-manual.md) and `usability/reconciliation-cli-handoff.json` (bundled into `evidence/usability/handoff.json` via `tools/salus_evidence.py`); external G3b ① domain/usability review remains pending.

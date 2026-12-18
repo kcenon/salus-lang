@@ -40,3 +40,8 @@
 - **G4 규제 판정 패키지**: [docs/prereg/g4-decision-package.md](docs/prereg/g4-decision-package.md)
 - **자동화된 모의 CVD 훈련**: `python3 -IB tools/cvd_drill.py`
 - **검증 테스트 스위트**: `python3 -IB tests/prototype/test_cvd_drill.py -v`
+
+## SOUP 수명 주기 검토 및 업스트림 권고 분류 SLA
+
+- **90일 정기 검토 및 출시 전 갱신**: [`spec/soup-inventory.ko.md`](spec/soup-inventory.ko.md)와 [`runtime/adapters/kcenon.lock.json`](runtime/adapters/kcenon.lock.json)에 등록된 모든 SOUP 항목은 최소 **90일**마다(`SOUP_REVIEW_CADENCE_DAYS = 90`) 그리고 모든 릴리스 후보 태그 발행 전에 정기 검토하여 지원 상태(`support_status`), 지원 종료일(`eol_date`), 업스트림 CVE 현황을 갱신합니다.
+- **72시간 업스트림 SOUP 권고 분류 SLA**: 내장·링크·`kcenon` SOUP 구성 요소에 영향을 미치는 신규 CVE 또는 업스트림 보안 권고는 48시간 최초 접수 확인 SLA와 별도로 **72시간** 이내(`MAX_SOUP_TRIAGE_HOURS = 72`)에 영향도와 완화 조치를 분류하고 [`tools/cvd_drill.py`](tools/cvd_drill.py) 점검 기록에 반영합니다.

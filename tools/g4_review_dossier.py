@@ -40,7 +40,17 @@ GOVERNANCE_DOCS = (
     "runtime/adapters/kcenon.lock.json",
     "docs/prereg/g4-decision-package.md",
     "docs/prereg/g4-security-medical-review.md",
+    "usability/reconciliation-cli-handoff.json",
+    "review/g4-llm-proxy/ra-review-71.json",
+    "review/g4-llm-proxy/pentest-73.json",
+    "review/g4-llm-proxy/medical-domain-73.json",
 )
+
+LLM_PROXY_REVIEW_PATHS = {
+    "ra_review_71": "review/g4-llm-proxy/ra-review-71.json",
+    "pentest_73": "review/g4-llm-proxy/pentest-73.json",
+    "medical_domain_73": "review/g4-llm-proxy/medical-domain-73.json",
+}
 
 PENTEST_SURFACES = ["PT-01", "PT-02", "PT-03", "PT-04", "PT-05"]
 CLINICAL_FEATURE_DOMAINS = [
@@ -117,6 +127,141 @@ def _is_exact_int(value: Any, target: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == target
 
 
+def load_llm_proxy_reviews() -> dict[str, dict[str, Any]]:
+    """Load and validate Decision #23 LLM-proxy audit artifacts."""
+    summaries: dict[str, dict[str, Any]] = {}
+    for key, rel in LLM_PROXY_REVIEW_PATHS.items():
+        path = ROOT / rel
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema") != "salus-g4-llm-proxy-review-v1":
+            raise ValueError(f"E_LLM_PROXY_SCHEMA: unexpected schema in {rel}")
+        if data.get("decision_ref") != "Decision #23":
+            raise ValueError(f"E_LLM_PROXY_DECISION: unexpected decision_ref in {rel}")
+        if not _is_exact_int(data.get("independent_human_reviewers"), 0):
+            raise ValueError(f"E_LLM_PROXY_HUMAN: independent_human_reviewers must be 0 in {rel}")
+        if data.get("clinical_clearance") is not False:
+            raise ValueError(f"E_LLM_PROXY_CLEARANCE: clinical_clearance must be false in {rel}")
+        if data.get("personal_milestone_ready") is not True or data.get("status") != "verified":
+            raise ValueError(f"E_LLM_PROXY_STATUS: {rel} is not verified")
+
+        findings = data.get("findings")
+        if not isinstance(findings, list) or not findings:
+            raise ValueError(f"E_LLM_PROXY_FINDINGS: missing findings list in {rel}")
+
+        summary: dict[str, Any] = {
+            "path": rel,
+            "sha256": _sha256_file(path),
+            "schema": data["schema"],
+            "decision_ref": data["decision_ref"],
+            "issue": data.get("issue"),
+            "review_type": data.get("review_type"),
+            "status": data["status"],
+            "independent_human_reviewers": data["independent_human_reviewers"],
+            "clinical_clearance": data["clinical_clearance"],
+            "personal_milestone_ready": data["personal_milestone_ready"],
+            "finding_count": len(findings),
+        }
+        if key == "ra_review_71":
+            expected_ids = {f"RA-F{i:02d}" for i in range(1, 13)}
+            if {f.get("id") for f in findings} != expected_ids:
+                raise ValueError("E_LLM_PROXY_RA: missing RA-F01..RA-F12 entries")
+            if any(f.get("disposition") != "remediated" for f in findings):
+                raise ValueError("E_LLM_PROXY_RA: un-remediated RA finding")
+            if not _is_exact_int(data.get("blocking_findings"), 0) or data.get("issue") != "#71":
+                raise ValueError("E_LLM_PROXY_RA: invalid RA gate counters")
+            summary["blocking_findings"] = data["blocking_findings"]
+        elif key == "pentest_73":
+            expected_ids = {f"PT-F{i:02d}" for i in range(1, 23)}
+            if {f.get("id") for f in findings} != expected_ids:
+                raise ValueError("E_LLM_PROXY_PT: missing PT-F01..PT-F22 entries")
+            if any(f.get("disposition") != "remediated" for f in findings):
+                raise ValueError("E_LLM_PROXY_PT: un-remediated PT finding")
+            if (
+                data.get("issue") != "#73"
+                or data.get("attack_surfaces") != list(PENTEST_SURFACES)
+                or not _is_exact_int(data.get("unresolved_critical_high"), 0)
+            ):
+                raise ValueError("E_LLM_PROXY_PT: invalid pentest counters")
+            summary["attack_surfaces"] = list(data["attack_surfaces"])
+            summary["unresolved_critical_high"] = data["unresolved_critical_high"]
+        elif key == "medical_domain_73":
+            expected_ids = {f"MED-F{i:02d}" for i in range(1, 18)}
+            if {f.get("id") for f in findings} != expected_ids:
+                raise ValueError("E_LLM_PROXY_MED: missing MED-F01..MED-F17 entries")
+            deferrals = data.get("prototype_boundary_deferrals")
+            if not isinstance(deferrals, list) or len(deferrals) < 3:
+                raise ValueError("E_LLM_PROXY_MED: missing prototype_boundary_deferrals")
+            total = len(CLINICAL_FEATURE_DOMAINS)
+            if (
+                data.get("issue") != "#73"
+                or data.get("feature_ids") != list(CLINICAL_FEATURE_DOMAINS)
+                or not _is_exact_int(data.get("unresolved_critical_high"), 0)
+                or not _is_exact_int(data.get("verified_features"), total)
+                or not _is_exact_int(data.get("total_features"), total)
+            ):
+                raise ValueError("E_LLM_PROXY_MED: invalid medical domain counters")
+            summary["feature_ids"] = list(data["feature_ids"])
+            summary["unresolved_critical_high"] = data["unresolved_critical_high"]
+            summary["verified_features"] = data["verified_features"]
+            summary["total_features"] = data["total_features"]
+            summary["deferred_prototype_boundaries"] = [d.get("finding_id") for d in deferrals]
+        summaries[key] = summary
+    return summaries
+
+
+def evaluate_personal_milestone_readiness(dossier: dict[str, Any]) -> bool:
+    """Fail-closed Decision #23 Tier-1 gate: automated prereqs + verified LLM-proxy records."""
+    if dossier.get("technical_prerequisites_status") != "pass":
+        return False
+
+    llm_proxy = dossier.get("llm_proxy_review")
+    if not isinstance(llm_proxy, dict):
+        return False
+
+    for key in ("ra_review_71", "pentest_73", "medical_domain_73"):
+        rec = llm_proxy.get(key)
+        if not isinstance(rec, dict):
+            return False
+        if rec.get("decision_ref") != "Decision #23":
+            return False
+        if rec.get("status") != "verified":
+            return False
+        if rec.get("personal_milestone_ready") is not True:
+            return False
+        if rec.get("clinical_clearance") is not False:
+            return False
+        if not _is_exact_int(rec.get("independent_human_reviewers"), 0):
+            return False
+        count = rec.get("finding_count")
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            return False
+
+    ra = llm_proxy["ra_review_71"]
+    if ra.get("issue") != "#71" or not _is_exact_int(ra.get("blocking_findings"), 0):
+        return False
+
+    pt = llm_proxy["pentest_73"]
+    if (
+        pt.get("issue") != "#73"
+        or pt.get("attack_surfaces") != list(PENTEST_SURFACES)
+        or not _is_exact_int(pt.get("unresolved_critical_high"), 0)
+    ):
+        return False
+
+    med = llm_proxy["medical_domain_73"]
+    total = len(CLINICAL_FEATURE_DOMAINS)
+    if (
+        med.get("issue") != "#73"
+        or med.get("feature_ids") != list(CLINICAL_FEATURE_DOMAINS)
+        or not _is_exact_int(med.get("unresolved_critical_high"), 0)
+        or not _is_exact_int(med.get("verified_features"), total)
+        or not _is_exact_int(med.get("total_features"), total)
+    ):
+        return False
+
+    return True
+
+
 def evaluate_v1_readiness(dossier: dict[str, Any]) -> bool:
     """Fail-closed v1 readiness gate across automated prerequisites and all 3 external reviews."""
     if dossier.get("technical_prerequisites_status") != "pass":
@@ -150,6 +295,7 @@ def build_dossier(compiler: Path = DEFAULT_COMPILER) -> dict[str, Any]:
     sealed_report = sealed_diag_drill.run_field_failure_drill(salus_path=resolved_compiler)
     walkthrough_report = g3b_reconcile_walkthrough.run_walkthrough()
     lock_check = verify_kcenon_lock_offline()
+    llm_proxy_review = load_llm_proxy_reviews()
 
     document_sha256 = {rel: _sha256_file(ROOT / rel) for rel in GOVERNANCE_DOCS}
 
@@ -218,7 +364,10 @@ def build_dossier(compiler: Path = DEFAULT_COMPILER) -> dict[str, Any]:
             "approved_features": 0,
             "total_features": len(CLINICAL_FEATURE_DOMAINS),
         },
+        "llm_proxy_review": llm_proxy_review,
     }
+    dossier["personal_milestone_ready"] = evaluate_personal_milestone_readiness(dossier)
+    dossier["clinical_regulatory_ready"] = evaluate_v1_readiness(dossier)
     dossier["v1_release_ready"] = evaluate_v1_readiness(dossier)
     return dossier
 

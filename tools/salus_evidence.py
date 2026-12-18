@@ -41,6 +41,20 @@ def build_evidence_package(
         raise ValueError("E_EVIDENCE_PROFILE: provenance missing valid 64-hex binary_digest")
     if safety_class not in ("A", "B"):
         raise ValueError(f"E_EVIDENCE_CLASS: v1 evidence supports Class A/B only, got '{safety_class}'")
+    if not isinstance(usability_notes, dict):
+        raise ValueError("E_EVIDENCE_USABILITY: usability_notes must be a dictionary")
+    formative = usability_notes.get("formative_usability")
+    participants = usability_notes.get("representative_user_participants")
+    residual_risks = usability_notes.get("residual_use_risks")
+    duties = usability_notes.get("manufacturer_duties")
+    if not isinstance(formative, str) or not formative.strip():
+        raise ValueError("E_EVIDENCE_USABILITY: usability_notes requires non-empty formative_usability")
+    if not isinstance(participants, int) or isinstance(participants, bool) or participants < 0:
+        raise ValueError("E_EVIDENCE_USABILITY: usability_notes requires non-negative integer representative_user_participants")
+    if not isinstance(residual_risks, list) or len(residual_risks) == 0:
+        raise ValueError("E_EVIDENCE_USABILITY: usability_notes requires non-empty residual_use_risks")
+    if not isinstance(duties, list) or len(duties) == 0:
+        raise ValueError("E_EVIDENCE_USABILITY: usability_notes requires non-empty manufacturer_duties")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "usability").mkdir(exist_ok=True)

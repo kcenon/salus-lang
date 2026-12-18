@@ -40,3 +40,8 @@ This document defines the public support lifecycle, private defect/vulnerability
 - **G4 regulatory decision package**: [docs/prereg/g4-decision-package.md](docs/prereg/g4-decision-package.md)
 - **Automated simulated CVD drill**: `python3 -IB tools/cvd_drill.py`
 - **Verification test suite**: `python3 -IB tests/prototype/test_cvd_drill.py -v`
+
+## SOUP Lifecycle Review and Upstream Advisory Triage
+
+- **90-day scheduled review & pre-release refresh**: Every declared SOUP entry in [`spec/soup-inventory.md`](spec/soup-inventory.md) and [`runtime/adapters/kcenon.lock.json`](runtime/adapters/kcenon.lock.json) is reviewed at least once every **90 days** (`SOUP_REVIEW_CADENCE_DAYS = 90`) and prior to every release candidate tag, updating `support_status`, `eol_date`, and upstream CVE status.
+- **72-hour upstream SOUP advisory triage SLA**: Newly published CVEs or upstream advisories affecting declared embedded, linked, or `kcenon` SOUP components are triaged within **72 hours** (`MAX_SOUP_TRIAGE_HOURS = 72`) alongside the 48-hour initial report acknowledgment SLA, with exposure assessment and mitigation/pin updates recorded through [`tools/cvd_drill.py`](tools/cvd_drill.py).

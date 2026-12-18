@@ -77,6 +77,10 @@ class QualificationKitTests(unittest.TestCase):
             for row in rows:
                 self.assertTrue(row["complete"])
                 self.assertEqual((row["mir_decision_covered"], row["mir_decision_total"]), (1, 1))
+            handoff_written = json.loads((output / "evidence/usability/handoff.json").read_bytes())
+            self.assertEqual(handoff_written["formative_usability"], "not measured")
+            self.assertGreaterEqual(len(handoff_written["residual_use_risks"]), 1)
+            self.assertGreaterEqual(len(handoff_written["manufacturer_duties"]), 1)
             self.assertFalse((output / "rejected").exists())
             self.assertEqual(qualification_kit.run_qualification_kit(output_dir=output)["status"], "fail")
             self.assertEqual(json.loads((output / "report.json").read_bytes()), report)
@@ -96,6 +100,22 @@ class QualificationKitTests(unittest.TestCase):
         )
         self.assertEqual(report["profile_errors"], [])
         self.assertEqual(report["unsafe_violations"], [])
+        self.assertEqual(len(report["kit_sha256"]), 64)
+        self.assertEqual(len(report["evidence_tool_sha256"]), 64)
+        self.assertEqual(report["usability_handoff"], "usability/reconciliation-cli-handoff.json")
+        self.assertEqual(len(report["usability_handoff_sha256"]), 64)
+        self.assertEqual(len(report["mir_digest"]), 64)
+        self.assertEqual(
+            set(report["negative_controls_verified"]),
+            {
+                "missing_req",
+                "class_b_import_a",
+                "plaintext_no_reason",
+                "unmarked_unsafe",
+                "salus_evidence_debug_profile",
+                "verify_binary_tampered",
+            },
+        )
         self.assertEqual(report["traceability_rows"], 2)
         self.assertTrue(report["non_release_refused"])
         self.assertIn("provenance.json", report["evidence_files"])
