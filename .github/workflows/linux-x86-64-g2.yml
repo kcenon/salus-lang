@@ -3,13 +3,41 @@ name: Linux x86-64 G2 Equivalence and Sanitized Native (#13, #19, #43)
 on:
   push:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/g2-coverage/**"
+      - "review/m1-units/**"
+      - "tests/g2/**"
+      - "tests/unit/**"
+      - "tests/fuzz/valid_programs.hpp"
+      - "tests/run/p0-panic-cleanup.sal"
+      - "examples/**"
+      - ".github/workflows/linux-x86-64-g2.yml"
   pull_request:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/g2-coverage/**"
+      - "review/m1-units/**"
+      - "tests/g2/**"
+      - "tests/unit/**"
+      - "tests/fuzz/valid_programs.hpp"
+      - "tests/run/p0-panic-cleanup.sal"
+      - "examples/**"
+      - ".github/workflows/linux-x86-64-g2.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   linux-x86-64-g2:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

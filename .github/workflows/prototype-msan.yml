@@ -6,6 +6,10 @@ on:
     paths:
       - "stdlib/salus/framing_shim.c"
       - "stdlib/salus/pacs_bridge_shim.c"
+      - "stdlib/salus/observability_shim.c"
+      - "runtime/abi/salus_rt_bytes.h"
+      - "runtime/abi/salus_rt_pacs.h"
+      - "runtime/abi/salus_rt_observability.h"
       - "compiler/prototype/CMakeLists.txt"
       - ".github/workflows/prototype-msan.yml"
   schedule:
@@ -20,6 +24,9 @@ permissions:
   contents: read
 
 jobs:
+  # Note: sqlite_shim.c (libsqlite3) and tls_http_shim.c (libssl/libcrypto) link against
+  # uninstrumented system shared libraries on Ubuntu and are covered under ASan/UBSan + TSan
+  # instead of MSan to avoid false-positive uninitialized-read reports from uninstrumented code.
   msan-c99-shims:
     name: Linux x86-64 MemorySanitizer (C99 Shims)
     runs-on: ubuntu-24.04
@@ -32,11 +39,13 @@ jobs:
       - name: Install Clang
         run: bash scripts/ci/pin_apt.sh clang
 
-      - name: Build and run C99 framing and PACS/HL7 shims under MemorySanitizer
+      - name: Build and run C99 framing, PACS/HL7, and observability shims under MemorySanitizer
         run: |
           set -euo pipefail
+          trap 'rm -f /tmp/msan_driver.c /tmp/msan_driver /tmp/msan_out.dcm /tmp/msan_audit.log /tmp/msan_ops.log' EXIT
           cat > /tmp/msan_driver.c << 'EOF'
           #include "salus_rt_bytes.h"
+          #include "salus_rt_observability.h"
           #include "salus_rt_pacs.h"
           #include <assert.h>
           #include <stdio.h>
@@ -65,6 +74,38 @@ jobs:
               assert(salus_rt_dicom_free(ds2) == SALUS_PACS_OK);
               assert(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
               remove("/tmp/msan_out.dcm");
+
+              remove("/tmp/msan_audit.log");
+              remove("/tmp/msan_ops.log");
+              assert(strcmp(salus_rt_obs_backend_name(), "standalone-obs") == 0);
+              int32_t ah = salus_rt_audit_open("/tmp/msan_audit.log");
+              assert(ah >= 1);
+              assert(salus_rt_audit_append(ah, "gw", "INGEST", "Patient/P1", 1000) == SALUS_OBS_OK);
+              assert(salus_rt_audit_append(ah, "gw", "INGEST", "PHI:SecretName", 1001) == SALUS_OBS_ERR_INVALID);
+              assert(salus_rt_audit_close(ah) == SALUS_OBS_OK);
+              int32_t ah2 = salus_rt_audit_open("/tmp/msan_audit.log");
+              assert(ah2 >= 1);
+              assert(salus_rt_audit_append(ah2, "gw", "DISPATCH", "Encounter/E1", 1002) == SALUS_OBS_OK);
+              assert(salus_rt_audit_close(ah2) == SALUS_OBS_OK);
+              assert(salus_rt_audit_verify_chain("/tmp/msan_audit.log") == SALUS_OBS_OK);
+
+              assert(salus_rt_log_open("/tmp/msan_audit.log") == SALUS_OBS_ERR_CHANNEL_COLLISION);
+              int32_t lh = salus_rt_log_open("/tmp/msan_ops.log");
+              assert(lh >= 1);
+              assert(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw", "ready") == SALUS_OBS_OK);
+              assert(salus_rt_log_write(lh, SALUS_LOG_WARN, "gw",
+                  "PHI:Jane ssn=123-45-6789 rrn=900101-1234567 Bearer tok") == SALUS_OBS_OK);
+              assert(salus_rt_log_redaction_count(lh) == 4);
+              assert(salus_rt_log_close(lh) == SALUS_OBS_OK);
+
+              assert(salus_rt_metric_counter_inc("msan_ctr", 5) == SALUS_OBS_OK);
+              assert(salus_rt_metric_counter_get("msan_ctr") == 5);
+              assert(salus_rt_metric_hist_observe_ms("msan_lat", 17) == SALUS_OBS_OK);
+              assert(salus_rt_metric_hist_count("msan_lat") == 1);
+              assert(salus_rt_metric_hist_max_ms("msan_lat") == 17);
+              remove("/tmp/msan_audit.log");
+              remove("/tmp/msan_ops.log");
+
               printf("SALUS_MSAN_OK\n");
               return 0;
           }
@@ -73,6 +114,8 @@ jobs:
           clang $MSAN_FLAGS -Iruntime/abi \
             /tmp/msan_driver.c \
             stdlib/salus/framing_shim.c \
+            stdlib/salus/observability_shim.c \
             stdlib/salus/pacs_bridge_shim.c \
             -lpthread -o /tmp/msan_driver
           MSAN_OPTIONS="halt_on_error=1:print_stats=1" /tmp/msan_driver
+          rm -f /tmp/msan_driver.c /tmp/msan_driver

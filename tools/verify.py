@@ -380,7 +380,7 @@ STAGE_INPUTS = {
     "verify-tests": (PROCESSOR, "tests/verify/", *_VERIFY_IMPORT, "tools/lint.py", "spec/grammar.ebnf", "tests/ui/",
                      "tests/run/", _EXAMPLES, "tests/prototype/cases/", "review/g2-coverage/sources/",
                      "review/prototype-pilot/technical-review-3ed62fa.json", Broad("tests/"), Broad("review/"),
-                     Broad("editors/vscode/"), Broad("tools/"), Broad("stdlib/")),
+                     Broad("editors/vscode/"), Broad("tools/"), Broad("stdlib/"), Broad(".github/workflows/")),
 }
 # 수정할 때마다 돌리는 빠른 검증(--fast)의 단계다. 기본 검수(빌드와 검수 사례)에 더해 린트와, 2026-11-30 같은 기계의
 # 실측에서 한 단계가 약 20초 안에 끝난 처리계·문서·도구 시험을 넣었다(합계 약 1분 반. docs/prereg/toolchain-quality.md의
@@ -393,7 +393,56 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
                "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
-SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
+CI_PROFILES = {
+    "safety-pr": (
+        "frontend-golden", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit",
+        "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
+        "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
+        "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog",
+        "m2", "g2-audit", "g2-prototype", "claims",
+        "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
+        "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen",
+        "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
+        "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening",
+        "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+        "release-security", "native-runtime",
+        "net-audit-plaintext", "med-core", "m2-a08-a40", "dicom-gateway",
+        "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
+        "g4-review-dossier", "p4-pacs",
+        "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
+        "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
+        "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
+        "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
+        "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+        "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
+        "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports",
+        "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+        "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
+        "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
+        "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
+        "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
+        "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
+        "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
+        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules",
+        "three-engine-fuzz", "validate-ref", "g1-comparison", "suite-registry",
+        "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
+    ),
+    "safety-pr-sanitizers": (
+        "native-runtime",
+        "native-lifecycle-asan",
+        "g2-parity",
+        "claims-harness",
+        "sanitizer-build",
+        "sanitizer-diagnostics",
+        "sanitizer-frontend",
+        "sanitizer-engines",
+    ),
+}
+SKIP_REASONS = {
+    "changed": "바뀐 경로가 이 단계의 입력에 없다",
+    "fast": "빠른 검증(--fast)에 넣지 않은 단계다",
+    "ci-profile": "CI 프로필(--ci-profile)에 넣지 않은 단계다",
+}
 
 
 def entry_pattern(entry):
@@ -426,6 +475,10 @@ def selection_table_problems(stage_ids, root=None):
     problems = [f"단계 대응표에 없는 단계: {sid}" for sid in stage_ids if sid not in STAGE_INPUTS]
     problems += [f"단계 대응표에 없는 단계 이름: {sid}" for sid in STAGE_INPUTS if sid not in stage_ids]
     problems += [f"빠른 검증에 없는 단계 이름: {sid}" for sid in FAST_STAGES if sid not in stage_ids]
+    for profile, sids in CI_PROFILES.items():
+        problems += [f"CI 프로필 {profile}에 없는 단계 이름: {sid}" for sid in sids if sid not in stage_ids]
+        if len(sids) != len(set(sids)):
+            problems.append(f"CI 프로필 {profile}에 중복된 단계가 있다")
     for sid, entries in STAGE_INPUTS.items():
         if entries == ALWAYS:
             continue
@@ -888,7 +941,7 @@ def missing_tool_declarations(values, runs_stages):
     도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓰지 못하게 하려는 것이다."""
     declared, problems = {}, []
     if values and not runs_stages:
-        problems.append("--allow-missing-tool은 단계를 도는 --full·--fast·--changed와 함께만 쓴다(기본 검수에는 뺄 단계가 없다)")
+        problems.append("--allow-missing-tool은 단계를 도는 --full·--fast·--changed·--ci-profile와 함께만 쓴다(기본 검수에는 뺄 단계가 없다)")
     for value in values:
         tool, sep, reason = value.partition("=")
         tool, reason = tool.strip(), reason.strip()
@@ -1011,7 +1064,9 @@ def run_stage(sid, kind, argv, binary=None):
 
 
 def make(build_dir, *extra):
-    return ["make", "-C", PROTO_REL, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
+    jobs = os.environ.get("SALUS_MAKE_JOBS", "").strip()
+    jflag = [f"-j{jobs}"] if jobs.isascii() and jobs.isdigit() and int(jobs) > 0 else []
+    return ["make", "-C", PROTO_REL, *jflag, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
 
 
 # 실행 순서대로 단계와 필요한 도구를 제공한다. 호출자는 앞 단계의 실패를 보존하고, 뒤 시험의 미실행을 통과와 구별한다.
@@ -1171,6 +1226,112 @@ def full_stages(binary):
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 
+def resolve_ci_profile(name, binary=None):
+    """CI_PROFILES[name]과 선행 단계를 full_stages() 순서대로 해석해 단계·시험 목록을 돌려준다."""
+    if name not in CI_PROFILES:
+        raise ValueError(f"알 수 없는 CI 프로필: {name}")
+    chosen = set(CI_PROFILES[name])
+    chosen |= {prior for sid in chosen for prior in STAGE_PREREQUISITES.get(sid, ())}
+    target = Path(binary) if binary is not None else Path("salus")
+    resolved = []
+    with tempfile.TemporaryDirectory(prefix="salus-profile-") as scratch:
+        prev_proto = globals()["PROTO"]
+        globals()["PROTO"] = Path(scratch)
+        try:
+            with closing(full_stages(target)) as stages:
+                for sid, kind, argv, _ in stages:
+                    if sid not in chosen:
+                        continue
+                    suite = next(
+                        (arg for arg in argv if isinstance(arg, str) and arg.endswith(".py")),
+                        None,
+                    ) if isinstance(argv, list) else None
+                    resolved.append({"id": sid, "kind": kind, "suite": suite})
+        finally:
+            globals()["PROTO"] = prev_proto
+    return resolved
+
+
+def _makefile_test_suites(root):
+    makefile = root / "compiler/prototype/Makefile"
+    if not makefile.is_file():
+        return set()
+    lines = makefile.read_text(encoding="utf-8").splitlines()
+    in_test = False
+    found = set()
+    for line in lines:
+        if re.match(r"^test\s*:", line):
+            in_test = True
+            continue
+        if in_test:
+            if line.startswith("\t"):
+                for match in re.finditer(r"([A-Za-z0-9_./-]*(?:tests|review)/[A-Za-z0-9_./-]+test_[A-Za-z0-9_]+\.py)", line):
+                    norm = os.path.normpath(os.path.join("compiler/prototype", match.group(1))).replace("\\", "/")
+                    if norm.startswith(("tests/", "review/")):
+                        found.add(norm)
+            elif line.strip() and not line.lstrip().startswith("#"):
+                break
+    return found
+
+
+def workflow_covered_suites(root=ROOT):
+    """각 GitHub Actions 워크플로가 실제로 실행하는 tests/**/test_*.py 및 review/**/test_*.py 집합을 돌려준다."""
+    wf_dir = Path(root) / ".github/workflows"
+    covered = {}
+    if not wf_dir.is_dir():
+        return covered
+    direct_re = re.compile(r"(?:^|[^A-Za-z0-9_./-])((?:tests|review)/[A-Za-z0-9_./-]*test_[A-Za-z0-9_]+\.py)\b")
+    discover_re = re.compile(r"\bunittest\s+discover\b([^\n]+)")
+    profile_re = re.compile(r"--ci-profile\s+[\"']?([A-Za-z0-9_-]+)[\"']?")
+    make_test_re = re.compile(r"\bmake\b[^\n]*-C\s+compiler/prototype[^\n]*\btest\b")
+    makefile_suites = None
+    for path in sorted(wf_dir.glob("*.yml")):
+        raw = path.read_text(encoding="utf-8")
+        # Trigger path filters (e.g. `paths:\n - "tests/..."`) do not execute suites; strip them before scanning.
+        non_filter_lines = []
+        in_paths_indent = None
+        for line in raw.splitlines():
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if in_paths_indent is not None:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if indent > in_paths_indent and stripped.startswith("-"):
+                    continue
+                in_paths_indent = None
+            if re.match(r"^\s*paths\s*:\s*$", line):
+                in_paths_indent = indent
+                continue
+            non_filter_lines.append(line)
+        joined = re.sub(r"\\\r?\n\s*", " ", "\n".join(non_filter_lines))
+        suites = {m.group(1) for m in direct_re.finditer(joined)}
+        for m in discover_re.finditer(joined):
+            tail = m.group(1)
+            s_m = re.search(r"(?:^|\s)-s\s+[\"']?([^\s\"']+)[\"']?", tail)
+            if not s_m:
+                continue
+            p_m = re.search(r"(?:^|\s)-p\s+[\"']?([^\s\"']+)[\"']?", tail)
+            pattern = p_m.group(1) if p_m else "test*.py"
+            base = Path(root) / s_m.group(1)
+            if base.is_dir():
+                for candidate in base.rglob(pattern):
+                    if candidate.is_file() and candidate.name.startswith("test_") and candidate.suffix == ".py" \
+                            and "__pycache__" not in candidate.parts:
+                        suites.add(candidate.relative_to(root).as_posix())
+        for m in profile_re.finditer(joined):
+            prof = m.group(1)
+            if prof in CI_PROFILES:
+                for item in resolve_ci_profile(prof):
+                    if item["suite"] and item["suite"].startswith(("tests/", "review/")):
+                        suites.add(item["suite"])
+        if make_test_re.search(joined):
+            if makefile_suites is None:
+                makefile_suites = _makefile_test_suites(Path(root))
+            suites |= makefile_suites
+        covered[path.name] = suites
+    return covered
+
+
 LABEL = {"passed": "통과", "failed": "실패", "error": "오류",
          "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행",
          "unavailable": "빠짐", "incomplete": "통과(빠진 단계 있음)",
@@ -1223,7 +1384,8 @@ def summarize_hazards(rep):
 
 
 def print_console(rep, expected_cases):
-    mode = {"full": "전체", "quick": "기본", "hazard": "위해 통제", "fast": "빠른", "changed": "변경 기반"}[rep["mode"]]
+    mode = {"full": "전체", "quick": "기본", "hazard": "위해 통제", "fast": "빠른",
+            "changed": "변경 기반", "ci-profile": "CI 프로필"}[rep["mode"]]
     print(f"Salus 시제품 {mode} 검증")
     if rep["git_head"]:
         print(f"기준 커밋  {rep['git_head']}")
@@ -1321,6 +1483,10 @@ def main(argv=None):
     tier.add_argument("--changed", action="store_true",
                       help="사례 통과 후 바뀐 경로(--base...HEAD, 커밋하지 않은 변경, 새 파일)가 입력에 걸리는 회귀 단계만 "
                            "실행한다. 검증 도구·빌드 정의나 대응표에 없는 경로가 바뀌면 전체를 돈다")
+    tier.add_argument("--ci-profile", choices=tuple(CI_PROFILES), metavar="NAME",
+                      help="CI 검증 프로필(" + ", ".join(CI_PROFILES) + ")의 단계만 실행한다")
+    ap.add_argument("--list-profile", choices=tuple(CI_PROFILES), metavar="NAME",
+                    help="CI 프로필의 단계와 시험 목록을 JSON으로 출력하고 종료")
     ap.add_argument("--base", metavar="REF", help="--changed의 비교 기준(기본: origin/develop, 없으면 develop)")
     ap.add_argument("--hazard", metavar="ID", help="P0 위해 통제 하나와 연결된 사례 확인. --full과 함께 쓰면 전체 회귀 후 해당 통제를 표시")
     ap.add_argument("--json", action="store_true", help="표준 출력에 JSON 보고서 하나만 출력")
@@ -1328,8 +1494,14 @@ def main(argv=None):
                     help="--full에서 이 기계에 없는 도구(" + ", ".join(KNOWN_TOOLS) + ")가 필요한 단계를 사유와 함께 "
                          "빼고(빠짐) 나머지를 돈다. 여러 번 쓸 수 있다. 사유가 없거나 도구가 실제로 있으면 거부한다")
     args = ap.parse_args(argv)
-    if args.hazard is not None and (args.fast or args.changed):
-        ap.error("--hazard는 --fast·--changed와 함께 쓰지 않는다(--full --hazard ID는 된다)")
+    if args.list_profile:
+        if args.full or args.fast or args.changed or args.ci_profile or args.hazard is not None or args.base is not None:
+            ap.error("--list-profile은 다른 실행 모드 옵션과 함께 쓰지 않는다")
+        sys.stdout.write(json.dumps({"profile": args.list_profile, "stages": resolve_ci_profile(args.list_profile)},
+                                    ensure_ascii=False) + "\n")
+        return 0
+    if args.hazard is not None and (args.fast or args.changed or args.ci_profile):
+        ap.error("--hazard는 --fast·--changed·--ci-profile과 함께 쓰지 않는다(--full --hazard ID는 된다)")
     if args.base is not None and not args.changed:
         ap.error("--base는 --changed와 함께만 쓴다")
     def progress(message):
@@ -1337,13 +1509,16 @@ def main(argv=None):
             print(message, file=sys.stderr, flush=True)
 
     mode = "hazard" if args.hazard is not None else "quick"
-    mode = next((name for name in ("full", "fast", "changed") if getattr(args, name)), mode)
+    if args.ci_profile:
+        mode = "ci-profile"
+    else:
+        mode = next((name for name in ("full", "fast", "changed") if getattr(args, name)), mode)
     rep = {"mode": mode, "status": "passed",
            "git_head": git_head(), "date": date.today().isoformat(), "human_review": "pending",
            "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": [],
            "hazards": [], "selected_hazard": args.hazard, "declared_missing_tools": [], "unavailable_stages": []}
 
-    runs_stages = mode in ("full", "fast", "changed")
+    runs_stages = mode in ("full", "fast", "changed", "ci-profile")
     declared, problems = missing_tool_declarations(args.allow_missing_tool, runs_stages)
     rep["declared_missing_tools"] = [{"tool": tool, "reason": reason} for tool, reason in declared.items()]
     cases, skip = (), frozenset()
@@ -1367,6 +1542,12 @@ def main(argv=None):
             if not paths:
                 rep["selection"]["warning"] = (f"{base}와 비교해 바뀐 경로가 없다. 늘 도는 단계만 돈다. "
                                                "비교 기준(--base)이 맞는지 확인한다")
+    elif mode == "ci-profile":
+        chosen = set(CI_PROFILES[args.ci_profile])
+        chosen |= {prior for sid in chosen for prior in STAGE_PREREQUISITES.get(sid, ())}
+        skip = skipped_for(chosen)
+        rep["selection"] = {"kind": "ci-profile", "profile": args.ci_profile,
+                            "stages": [sid for sid in STAGE_INPUTS if sid in chosen]}
     if runs_stages and not rep["stages"] and "editor-modules" not in skip and "node" not in declared:
         try:
             if not tool_present("node"):

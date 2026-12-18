@@ -876,6 +876,49 @@ class VerificationCLI(unittest.TestCase):
         missing = self.report("--changed", "--base", "no-such-branch", code=2, env=env)
         self.assertEqual(([s["id"] for s in missing["stages"]], missing["cases"]), (["changed-paths"], []))
 
+    def test_ci_profile_runs_only_selected_stages_and_matches_workflow(self):
+        env = self.staged_environment()
+        verify = load_verify()
+        for profile in ("safety-pr", "safety-pr-sanitizers"):
+            with self.subTest(profile=profile):
+                result = self.report("--ci-profile", profile, code=0, env=env, status="selective")
+                self.assertEqual(result["mode"], "ci-profile")
+                self.assertEqual(result["selection"]["kind"], "ci-profile")
+                self.assertEqual(result["selection"]["profile"], profile)
+                chosen = set(verify.CI_PROFILES[profile])
+                chosen |= {prior for sid in chosen for prior in verify.STAGE_PREREQUISITES.get(sid, ())}
+                ran = [s["id"] for s in result["stages"] if s["status"] != "skipped"]
+                self.assertEqual(ran, ["build", *[sid for sid in verify.STAGE_INPUTS if sid in chosen]])
+                self.assertTrue(all(s["status"] == "passed" for s in result["stages"] if s["id"] in ran))
+                skipped = [s for s in result["stages"] if s["status"] == "skipped"]
+                self.assertEqual([s["id"] for s in skipped],
+                                 [sid for sid in verify.STAGE_INPUTS if sid not in chosen])
+                self.assertEqual(result["skipped_stages"],
+                                 [{"id": s["id"], "reason": s["reason"]} for s in skipped])
+                self.assertEqual(result["unavailable_stages"], [])
+                self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
+
+        listed = subprocess.run([sys.executable, "-IB", str(self.script), "--list-profile", "safety-pr"],
+                                cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        payload = json.loads(listed.stdout)
+        self.assertEqual(payload["profile"], "safety-pr")
+        self.assertEqual([s["id"] for s in payload["stages"]],
+                         [sid for sid in verify.STAGE_INPUTS if sid in verify.CI_PROFILES["safety-pr"]])
+        self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
+
+        reg_yml = (ROOT / ".github/workflows/prototype-regression.yml").read_text(encoding="utf-8")
+        self.assertIn("--ci-profile safety-pr", reg_yml)
+        self.assertIn("--ci-profile safety-pr-sanitizers", reg_yml)
+        self.assertNotIn("for suite in", reg_yml)
+        covered = verify.workflow_covered_suites(ROOT)
+        for profile in ("safety-pr", "safety-pr-sanitizers"):
+            for entry in verify.resolve_ci_profile(profile):
+                if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                    self.assertIn(entry["suite"], covered["prototype-regression.yml"], f"{profile}:{entry['id']}")
+        self.assertIn("tests/acceptance/test_acceptance.py", covered["prototype-quality.yml"])
+        self.assertEqual(list((ROOT / "compiler/prototype").glob("build-verify-*")), [])
+
 
 def load_verify():
     spec = importlib.util.spec_from_file_location("salus_verify_for_test", ROOT / "tools/verify.py")
@@ -1196,6 +1239,15 @@ class ChangeSelection(unittest.TestCase):
         self.assertEqual(problems, ["단계 대응표에 없는 단계: new-stage", "단계 대응표에 없는 단계 이름: renamed",
                                     "빠른 검증에 없는 단계 이름: typo", "cli: 없는 경로 examples/gone/",
                                     "frontend-golden: 입력이 비어 어떤 변경에도 실행되지 않는다"])
+
+    def test_ci_profiles_validation_catches_typos_and_duplicates(self):
+        self.verify.CI_PROFILES = {
+            **self.verify.CI_PROFILES,
+            "broken": ("cli", "cli", "no-such-stage"),
+        }
+        problems = self.verify.selection_table_problems(self.stages, ROOT)
+        self.assertIn("CI 프로필 broken에 없는 단계 이름: no-such-stage", problems)
+        self.assertIn("CI 프로필 broken에 중복된 단계가 있다", problems)
 
 
 class StageInputsCoverReads(unittest.TestCase):

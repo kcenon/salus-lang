@@ -9,30 +9,46 @@ on:
       - "runtime/**"
       - "tests/prototype/**"
       - "tests/claims/**"
-      - "tests/g2/test_coverage.py"
+      - "tests/unit/**"
+      - "tests/g2/**"
+      - "tests/dicom/**"
+      - "tests/doc/**"
+      - "tests/m1/**"
+      - "tests/m2/test_equivalence.py"
       - "tests/perf/test_perf_guarantees.py"
       - "tests/bench/**"
-      - "tools/bench.py"
+      - "tests/fuzz/valid_programs.hpp"
       - "tests/verify/**"
-      - "docs/prereg/g2-mir-inventory*.md"
-      - "docs/safety-manual.md"
-      - "docs/usage*.md"
-      - "README*.md"
-      - "examples/**"
-      - "review/g2-coverage/**"
-      - "spec/grammar.ebnf"
-      - "spec/diagnostics.md"
+      - "tests/acceptance/**"
       - "tests/ui/**"
       - "tests/run/**"
-      - "tools/lint.py"
-      - "tools/verify.py"
-      - "tools/qualification_kit.py"
-      - "tools/salus_evidence.py"
-      - "tools/salus_sbom_provenance.py"
-      - "tools/audit_action_pins.py"
-      - "tools/check_boundary.py"
-      - "tools/validate_ref.py"
-      - "tools/kcenon_deps.py"
+      - "docs/**/*.md"
+      - "docs/images/diagrams/*.ko.svg"
+      - "editors/vscode/README.ko.md"
+      - "README*.md"
+      - "SECURITY*.md"
+      - "examples/**"
+      - "review/g1-comparison/**"
+      - "review/g1-ownership/**"
+      - "review/g2-coverage/**"
+      - "review/m1-units/**"
+      - "review/m1-hl7/**"
+      - "review/m1-fhir/**"
+      - "review/m1-dicom/**"
+      - "review/m1-hu/**"
+      - "review/m1-seeds.tsv"
+      - "review/m2-equivalence/**"
+      - "review/p1a-semantics/**"
+      - "review/ai-authoring/**"
+      - "review/g4-llm-proxy/**"
+      - "review/prototype-pilot/**"
+      - "review/prototype-rust/**"
+      - "spec/**"
+      - "tools/**"
+      - "usability/reconciliation-cli-handoff.json"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".devcontainer/**"
       - ".gitattributes"
       - ".github/workflows/**"
 
@@ -47,7 +63,7 @@ jobs:
   prototype-suites:
     name: Linux x86-64 Prototype & Stdlib Regression
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,64 +95,36 @@ jobs:
       - name: Check structural performance guarantees in emitted IR and native code
         run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
 
-      - name: Run compiler, stdlib, LSP, pkg, and runtime ABI regression suites
+      - name: Run registry-driven safety-pr regression profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr
+
+      - name: Run full PrototypeCLI regression suite (test_cli.py)
+        run: python3 -IB tests/prototype/test_cli.py
+
+      - name: Verify stage selection, prerequisites and compiler binding
         run: |
-          set -euo pipefail
-          for suite in \
-            tests/claims/test_claims.py \
-            tests/g2/test_coverage.py \
-            tests/prototype/test_diagnostics_catalog.py \
-            tests/prototype/test_examples.py \
-            tests/prototype/test_examples_e2e.py \
-            tests/prototype/test_qualification_kit.py \
-            tests/prototype/test_m5_and_evidence.py \
-            tests/prototype/test_cli_sbom_provenance.py \
-            tests/prototype/test_cli_evidence_coverage.py \
-            tests/prototype/test_sqlite_and_gateway_live.py \
-            tests/prototype/test_units_display_entry.py \
-            tests/prototype/test_release_security.py \
-            tests/prototype/test_supervisor_and_dev.py \
-            tests/prototype/test_multi_param_generics.py \
-            tests/prototype/test_mut_borrow_params.py \
-            tests/prototype/test_safety_class_and_phi_map.py \
-            tests/prototype/test_i64_arithmetic.py \
-            tests/prototype/test_u32_and_bitwise.py \
-            tests/prototype/test_pkg_lock_imports.py \
-            tests/prototype/test_cli_pkg_lock.py \
-            tests/prototype/test_cli_lsp.py \
-            tests/prototype/test_build_autolink.py \
-            tests/prototype/test_stdlib_codec_datetime_worker.py \
-            tests/prototype/test_stdlib_crypto_and_doc.py \
-            tests/prototype/test_stdlib_path_cli.py \
-            tests/prototype/test_rt_pool_abi.py \
-            tests/prototype/test_rt_framing_abi.py \
-            tests/prototype/test_rt_observability_abi.py \
-            tests/prototype/test_rt_pacs_bridge_abi.py \
-            tests/prototype/test_rt_tls_http_abi.py \
-            tests/prototype/test_rt_db_crash_recovery.py \
-            tests/prototype/test_validate_ref.py \
-            tests/prototype/test_build_stamp_schema.py \
-            tests/prototype/test_generic_enums_and_impls.py \
-            tests/prototype/test_local_and_disjoint_borrows.py \
-            tests/prototype/test_lang_core_completeness.py \
-            tests/prototype/test_lang_ergonomics_and_combinators.py \
-            tests/prototype/test_combinators_and_assoc_types.py \
-            tests/prototype/test_nll_and_cross_feature.py \
-            tests/prototype/test_ref_returns_and_concept_check.py \
-            tests/prototype/test_three_engine_fuzz.py \
-            tests/prototype/test_stdlib_core_modules.py \
-            tests/prototype/test_stdlib_medical_modules.py \
-            tests/prototype/test_opus55_compiler_soundness.py \
-            tests/prototype/test_opus55_stdlib_pure.py \
-            tests/prototype/test_opus55_runtime_systems.py \
-            tests/prototype/test_array_assign_and_float_range.py \
-            tests/prototype/test_boundary_guardrails.py \
-            tests/prototype/test_declarative_sal_runner.py \
-            tests/prototype/test_integer_unit_convert.py \
-            tests/prototype/test_kcenon_live_link.py; do
-            echo "=== Running $suite ==="
-            python3 -IB "$suite" -v
-          done
+          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
+            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
+            VerificationCLI.test_full_mode_registers_every_stage_in_order \
+            VerificationCLI.test_ci_profile_runs_only_selected_stages_and_matches_workflow
+
+  prototype-sanitizers:
+    name: Linux x86-64 ASan/UBSan Compiler, Engine & Claims Harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 openssl libssl-dev libsqlite3-dev
+
+      - name: Build Salus compiler and sanitized runtime with Clang
+        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(nproc)"
 
       - name: Build and run standalone C shims under ASan/UBSan and -Werror
         run: |
@@ -156,11 +144,9 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
             /tmp/shim_san_harness "$SAN_TMP"
 
-      - name: Run full PrototypeCLI regression suite (test_cli.py)
-        run: python3 -IB tests/prototype/test_cli.py
-
-      - name: Verify stage selection, prerequisites and compiler binding
+      - name: Run ASan/UBSan compiler, engine parity, and claims harness profile
+        env:
+          CXX: clang++
+          SALUS_CLANGXX: clang++
         run: |
-          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
-            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
-            VerificationCLI.test_full_mode_registers_every_stage_in_order
+          SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr-sanitizers

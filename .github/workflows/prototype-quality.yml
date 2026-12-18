@@ -5,6 +5,8 @@ on:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "stdlib/**"
+      - "runtime/**"
       - "tools/quality.py"
       - "tools/verify.py"
       - "tools/acceptance.py"
@@ -51,43 +53,31 @@ jobs:
           python3 -B -m unittest tests/fuzz/differential/test_differential_parity.py -v
           python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
-      - name: Build instrumented binary and collect LLVM source coverage
+      - name: Run 3-engine hazard acceptance scenarios (test_acceptance.py)
+        run: python3 -IB tests/acceptance/test_acceptance.py compiler/prototype/build/salus -v
+
+      - name: Collect LLVM source coverage via tools/coverage.py (default 8 suites)
+        env:
+          CXX: clang++
+          SALUS_CLANGXX: clang++
         run: |
           set -euo pipefail
-          cmake -S compiler/prototype -B compiler/prototype/build-cmake-coverage -G Ninja \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSALUS_ENABLE_COVERAGE=ON
-          cmake --build compiler/prototype/build-cmake-coverage -j"$(nproc)"
           mkdir -p /tmp/salus-cov
-          LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
-            compiler/prototype/build-cmake-coverage/salus test --engines=both examples/logic.sal
-          LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
-            compiler/prototype/build-cmake-coverage/salus check examples/prototype.sal
-          LLVM_PROFILE_FILE="/tmp/salus-cov/recursion-%m.profraw" \
-            python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build-cmake-coverage/salus EngineParity.test_recursion_depth_boundaries
-          llvm-profdata merge -sparse /tmp/salus-cov/*.profraw -o /tmp/salus-cov/salus.profdata
-          llvm-cov export --summary-only compiler/prototype/build-cmake-coverage/salus \
-            -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-summary.json
-          llvm-cov report compiler/prototype/build-cmake-coverage/salus \
-            -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-report.txt
-          tail -n 5 /tmp/salus-cov/coverage-report.txt
-          python3 -IB - <<'PY'
-          import json
-          from pathlib import Path
+          python3 -IB tools/coverage.py \
+            --jobs "$(nproc)" \
+            --json /tmp/salus-cov/coverage-default.json \
+            | tee /tmp/salus-cov/coverage-report.txt
 
-          export = json.loads(Path("/tmp/salus-cov/coverage-summary.json").read_text())
-          lines = export["data"][0]["totals"]["lines"]
-          if (type(lines["covered"]) is not int or type(lines["count"]) is not int
-                  or not 0 < lines["covered"] <= lines["count"]):
-              raise SystemExit("LLVM reported no covered lines or invalid line counts")
-          PY
-
-      - name: Run Salus quality gate (tools/quality.py --gate)
+      - name: Run Salus quality gate with coverage floor (tools/quality.py --gate)
         run: |
           set -euo pipefail
           python3 -IB tests/verify/test_quality_tool.py
           mkdir -p /tmp/salus-quality
-          python3 -IB tools/quality.py --gate --format text \
+          python3 -IB tools/quality.py --gate \
+            --coverage-json /tmp/salus-cov/coverage-default.json \
+            --min-line-coverage 58 \
+            --min-branch-coverage 48 \
+            --format text \
             --json /tmp/salus-quality/quality.json \
             --markdown /tmp/salus-quality/quality.md
 
@@ -97,7 +87,7 @@ jobs:
         with:
           name: prototype-quality-and-coverage
           path: |
-            /tmp/salus-cov/coverage-summary.json
+            /tmp/salus-cov/coverage-default.json
             /tmp/salus-cov/coverage-report.txt
             /tmp/salus-quality/quality.json
             /tmp/salus-quality/quality.md
