@@ -90,6 +90,21 @@ class TestCliSbomProvenance(unittest.TestCase):
                 self.assertEqual(props.get("salus:support_status"), "supported")
                 self.assertRegex(props.get("salus:eol_date", ""), r"^\d{4}-\d{2}-\d{2}$")
                 self.assertTrue(by_name[req_soup].get("licenses"))
+            self.assertEqual(
+                by_name["libsalus_rt"]["licenses"],
+                [{"expression": "Apache-2.0 WITH LLVM-exception"}],
+            )
+            lock_json = ROOT / "runtime/adapters/kcenon.lock.json"
+            r_sbom_k = run_salus("sbom", "--json", "--kcenon-lock", str(lock_json), str(proj))
+            self.assertEqual(r_sbom_k.returncode, 0, r_sbom_k.stderr)
+            k_by_name = {c["name"]: c for c in json.loads(r_sbom_k.stdout)["components"]}
+            k_names = [n for n in k_by_name if n.startswith("kcenon/")]
+            self.assertEqual(len(k_names), 9)
+            for k_name in k_names:
+                self.assertEqual(
+                    k_by_name[k_name]["licenses"],
+                    [{"expression": "Apache-2.0 WITH LLVM-exception"}],
+                )
             sources = {"main.sal": main_f, "helper.sal": helper, "helper": helper}
             for name, src_path in sources.items():
                 digest = hashlib.sha256(src_path.read_bytes()).hexdigest()

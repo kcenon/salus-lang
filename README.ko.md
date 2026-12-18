@@ -165,3 +165,13 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 | **언어 설계 (v1)** | [01-concept](docs/01-concept.ko.md) · [02-syntax](docs/02-syntax.ko.md) · [03-safety](docs/03-safety.ko.md) · [04-dual-execution](docs/04-dual-execution.ko.md) | 설계 원칙, 문법, 소유권·안전 타입, MIR 이중 실행 모델, 릴리스 보안 강화(hardening) |
 | **의료와 규제** | [05-network-hl7](docs/05-network-hl7.ko.md) · [06-pacs-3d](docs/06-pacs-3d.ko.md) · [07-regulatory](docs/07-regulatory.ko.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D 렌더링, IEC 62304 등급, 추적성, SBOM/증거 |
 | **거버넌스와 명세** | [08-roadmap](docs/08-roadmap.ko.md) · [09-conservative-review](docs/09-conservative-review.ko.md) · [spec/claims.ko.md](spec/claims.ko.md) · [spec/grammar.ebnf](spec/grammar.ebnf) | 트랙 L/M, 검증 게이트 G0~G4, ADR, 이상 목록, EBNF 문법, 진단·위해 목록, [doccheck](tools/doccheck/README.ko.md) |
+
+## 7. 라이선스
+
+Salus(`salus-lang` 컴파일러·표준 라이브러리·`libsalus_rt.a`·`kcenon` 런타임 어댑터 포함)는 **Apache-2.0 WITH LLVM-exception** 라이선스에 따라 배포됩니다.
+
+- 전체 라이선스 조문: [LICENSE](LICENSE)
+- 저작권 및 내장 SOUP 고지: [NOTICE](NOTICE)
+- 전체 SOUP 목록: [spec/soup-inventory.ko.md](spec/soup-inventory.ko.md)
+- 상표권 및 적격성 주장 정책: [TRADEMARKS.md](TRADEMARKS.md)
+- 기여 안내 및 DCO: [CONTRIBUTING.md](CONTRIBUTING.md)

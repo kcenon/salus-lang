@@ -241,7 +241,11 @@ STAGE_INPUTS = {
     "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
     "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
-    "cli-sbom-provenance": (PROCESSOR, "tests/prototype/test_cli_sbom_provenance.py"),
+    "cli-sbom-provenance": (
+        PROCESSOR,
+        "tests/prototype/test_cli_sbom_provenance.py",
+        "runtime/adapters/kcenon.lock.json",
+    ),
     "cli-seal-diagnostics": (
         PROCESSOR,
         "docs/prereg/g4-decision-package.md",
