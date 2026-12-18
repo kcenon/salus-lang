@@ -5,11 +5,14 @@
   "scope": "prototype-verified",
   "ci_workflows": [
     "prototype-regression.yml",
+    "prototype-quality.yml",
     "kcenon-live-link.yml"
   ],
   "verification_tests": [
+    "tests/prototype/test_cli_extern_bindgen.py",
+    "tests/prototype/test_native_extern_c.py",
     "tests/backends/test_c99_vs_kcenon_parity.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

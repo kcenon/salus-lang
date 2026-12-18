@@ -8,8 +8,9 @@
     "kcenon-live-link.yml"
   ],
   "verification_tests": [
-    "tests/prototype/test_rt_tls_http_abi.py"
+    "tests/prototype/test_rt_tls_http_abi.py",
+    "tests/backends/test_c99_vs_kcenon_parity.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

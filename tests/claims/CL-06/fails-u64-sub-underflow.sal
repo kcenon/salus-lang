@@ -1,0 +1,18 @@
+module cl06_fails_u64_sub_underflow;
+// claim: CL-06
+// rule: u64 뺄셈에서 언더플로가 발생하면 릴리스 빌드에서도 감싸지 않고 해당 위치에서 E_RUNTIME으로 패닉해야 한다. 부호 없는 정수 언더플로 검사가 릴리스에서 빠지는 결함을 가려낸다
+// release
+// out: 0
+
+fn sub_u64(a: u64, b: u64) -> u64 {
+    a - b // fails: E_RUNTIME
+}
+
+fn main() {
+    let a: u64 = 1;
+    let b: u64 = 1;
+    let z: u64 = 0;
+    io::println(sub_u64(a, b));
+    io::println(sub_u64(z, b));
+    io::println("after");
+}

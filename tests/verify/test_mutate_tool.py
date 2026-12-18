@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -208,11 +209,12 @@ class Workflow(unittest.TestCase):
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True)
+        self.stderr_buf = io.StringIO()
         patches = [mock.patch.object(mutate, "ROOT", self.repo),
                    mock.patch.object(mutate, "PLANS", {"target.cpp": [("fake", None)]}),
                    mock.patch.dict(runner.SUITES, {"fake": runner.Suite("fake", "tests/test_fake.py")}),
                    mock.patch("sys.stdout", new_callable=io.StringIO),
-                   mock.patch("sys.stderr", new_callable=io.StringIO)]
+                   mock.patch("sys.stderr", new=self.stderr_buf)]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -259,8 +261,10 @@ class Workflow(unittest.TestCase):
                 time.sleep(1)
             return real(plan, workspace, binary, timeouts, stop_on_failure)
 
+        before_threads = threading.active_count()
         with mock.patch.object(mutate, "run_suites", interrupted):
             self.assertEqual(self.main(), 130)
+        self.assertEqual(threading.active_count(), before_threads)
         self.assert_original_untouched()
         self.assertEqual(sum(status is not None for status in self.statuses().values()), 1)
         calls.clear()
@@ -289,8 +293,10 @@ class Workflow(unittest.TestCase):
                 time.sleep(1)
             return real(plan, workspace, binary, timeouts, stop_on_failure)
 
+        before_threads = threading.active_count()
         with mock.patch.object(mutate, "run_suites", terminated):
-            self.assertEqual(self.main(), 143)
+            self.assertEqual(self.main(), 143, self.stderr_buf.getvalue())
+        self.assertEqual(threading.active_count(), before_threads)
         self.assert_original_untouched()
         self.assertIs(signal.getsignal(signal.SIGTERM), outer)   # 끝나면 앞의 처리기를 되돌린다
 
@@ -304,10 +310,14 @@ class Workflow(unittest.TestCase):
         self.assert_original_untouched()
 
     def test_rerun_keeps_the_previous_verdict(self):
-        self.assertEqual(self.main("--only", "target.cpp:3:9:eq-ne"), 0)
-        self.assertEqual(self.main("--rerun", "survived"), 0)
+        self.assertEqual(self.main("--only", "target.cpp:3:9:eq-ne"), 0, self.stderr_buf.getvalue())
+        self.assertEqual(self.main("--rerun", "survived"), 0, self.stderr_buf.getvalue())
         mutant = next(m for m in json.loads(self.results.read_text())["mutants"] if m["id"].endswith("3:9:eq-ne"))
-        self.assertEqual((mutant["status"], [p["status"] for p in mutant["previous"]]), ("survived", ["survived"]))
+        self.assertEqual(
+            (mutant["status"], [p["status"] for p in mutant["previous"]]),
+            ("survived", ["survived"]),
+            f"mutant={mutant!r}\nstderr={self.stderr_buf.getvalue()}",
+        )
 
     def test_wider_suites_need_their_own_results_file(self):
         # 진단용 --suites 판정이 기준선 결과 파일에 섞이면 등록한 판정 묶음의 점수가 바뀐다.

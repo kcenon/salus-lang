@@ -4,12 +4,15 @@
   "status": "evidenced",
   "scope": "prototype-verified",
   "ci_workflows": [
-    "fuzz-nightly.yml",
-    "prototype-regression.yml"
+    "prototype-regression.yml",
+    "fuzz-nightly.yml"
   ],
   "verification_tests": [
-    "tests/prototype/shim_sanitizer_harness.c"
+    "tests/g2/test_native_lifecycle_asan.py",
+    "tests/prototype/shim_sanitizer_harness.c",
+    "tests/fuzz/framing_fuzz.cc",
+    "tests/fuzz/mir_lower_fuzz.cc"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

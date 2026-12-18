@@ -140,7 +140,7 @@ REGRESSION_SUITES = {
     "c99-vs-kcenon-parity": ("tests/backends/test_c99_vs_kcenon_parity.py",
         PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_tls_http_abi.py"),
     "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
-        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/differential/"),
+        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/"),
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
     "boundary-guardrails": (
         "tests/prototype/test_boundary_guardrails.py",
@@ -229,6 +229,7 @@ STAGE_INPUTS = {
     "g2-engines": _ENGINES,
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
     "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
+    "claims-evidence": ("tests/claims/", "spec/claims.md", "spec/claims.ko.md", Broad(".github/workflows/")),
     "perf-guarantees": (PROCESSOR, "tests/perf/", "tools/bench.py", "tests/bench/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
@@ -388,7 +389,7 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+               "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
                "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
@@ -399,7 +400,7 @@ CI_PROFILES = {
         "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
         "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
         "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog",
-        "m2", "g2-audit", "g2-prototype", "claims",
+        "m2", "g2-audit", "g2-prototype", "claims", "claims-evidence",
         "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
         "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen",
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
@@ -1108,6 +1109,7 @@ def full_stages(binary):
         yield sid, "unittest", py + [path], None
     # 주장 시험은 이 단계의 빌드를 인자로 받는다. 하네스는 그 시험이 어긋난 기대값과 처리계 동작을 잡는지 본다.
     yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
+    yield "claims-evidence", "unittest", py + ["tests/claims/test_claims_evidence.py"], None
     # 결정론적 성능 보장(CL-17 IR 제로 비용, -O0/-O2 안전성, 선형 스케일링, 유계 메모리)을 이 단계의 빌드로 검증한다.
     yield "perf-guarantees", "unittest", py + ["tests/perf/test_perf_guarantees.py", str(binary)], None
     yield "p1b-acceptance", "unittest", py + ["tests/prototype/test_p1b_acceptance.py", str(binary)], None

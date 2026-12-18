@@ -1,0 +1,15 @@
+module cl06_fails_i32_add_overflow;
+// claim: CL-06
+// rule: i32 덧셈이 최댓값을 넘기면 릴리스 빌드에서도 래핑되지 않고 해당 위치에서 E_RUNTIME으로 패닉해야 한다. 릴리스 프로파일에서 오버플로 검사를 생략하는 결함을 가려낸다
+// release
+// out: 2147483647
+
+fn add_i32(a: i32, b: i32) -> i32 {
+    a + b // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println(add_i32(2147483646, 1));
+    io::println(add_i32(2147483647, 1));
+    io::println("after");
+}

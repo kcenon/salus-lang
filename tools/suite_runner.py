@@ -150,13 +150,14 @@ def run_suite(suite, binary, *, root=ROOT, include=(), exclude=(), env=None, tim
     """묶음 하나를 실행해 결과 사전을 돌려준다. timeout이 지나면 프로세스 묶음 전체를 끝낸다."""
     with tempfile.TemporaryDirectory(prefix="salus-suite-") as tmp:
         spec_path, report_path = Path(tmp) / "spec.json", Path(tmp) / "report.json"
+        sink_path = Path(log) if log else Path(tmp) / "output.log"
         spec = {"path": str(root / suite.path), "argv": [] if suite.arg == "none" else [target_argument(suite, binary)],
                 "include": list(include), "exclude": list(exclude), "report": str(report_path)}
         spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
         argv = [sys.executable, "-IB", str(RUNNER), "--boot", str(spec_path)]
         started = time.monotonic()
         timed_out = False
-        with open(log or os.devnull, "wb") as sink:
+        with open(sink_path, "wb") as sink:
             process = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=sink,
                                        stderr=subprocess.STDOUT, start_new_session=True)
             with _ACTIVE_LOCK:
@@ -177,7 +178,15 @@ def run_suite(suite, binary, *, root=ROOT, include=(), exclude=(), env=None, tim
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             report = None
-    status, detail = classify(process.returncode, report, timed_out)
+        status, detail = classify(process.returncode, report, timed_out)
+        log_tail = None
+        if status != "passed" and sink_path.is_file():
+            raw_text = sink_path.read_text(encoding="utf-8", errors="replace")
+            tail = raw_text[-LOG_TAIL:].strip()
+            if status == "error" and tail:
+                detail = f"{detail}\n{tail}" if detail else tail
+            if log:
+                log_tail = raw_text[-LOG_TAIL:]
     result = {"suite": suite.name, "path": suite.path, "status": status, "returncode": process.returncode,
               "seconds": seconds, "include": list(include), "exclude": list(exclude)}
     if report is not None:
@@ -185,9 +194,8 @@ def run_suite(suite, binary, *, root=ROOT, include=(), exclude=(), env=None, tim
                                                      "skipped", "excluded")})
     if detail:
         result["detail"] = detail
-    if status != "passed" and log:
-        text = Path(log).read_text(encoding="utf-8", errors="replace")
-        result["log_tail"] = text[-LOG_TAIL:]
+    if log_tail is not None:
+        result["log_tail"] = log_tail
     return result
 
 

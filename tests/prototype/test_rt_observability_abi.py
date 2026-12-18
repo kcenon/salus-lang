@@ -108,6 +108,40 @@ export fn main() -> i32 {
 """
 
 
+FOUR_RECORD_WRITER_PROGRAM = """
+module audit_four_writer;
+import salus.audit;
+import salus.env;
+
+export fn main() -> i32 {
+    let audit_path: str = env::arg(0);
+    let ah: i32 = audit::open(audit_path);
+    if ah < 1 { return 11; }
+    if audit::append(ah, "gw", "INGEST", "Study/1", 1000) != 0 { return 12; }
+    if audit::append(ah, "gw", "LINK", "Study/2", 1001) != 0 { return 13; }
+    if audit::append(ah, "gw", "STORE", "Study/3", 1002) != 0 { return 14; }
+    if audit::append(ah, "gw", "REGISTER", "Study/4", 1003) != 0 { return 15; }
+    if audit::close(ah) != 0 { return 16; }
+    if audit::verify_chain(audit_path) != 0 { return 17; }
+    io::println("FOUR_WRITTEN_OK");
+    return 0;
+}
+"""
+
+CHAIN_RC_PROGRAM = """
+module audit_chain_rc;
+import salus.audit;
+import salus.env;
+
+export fn main() -> i32 {
+    let audit_path: str = env::arg(0);
+    let rc: i32 = audit::verify_chain(audit_path);
+    io::println(rc);
+    return 0;
+}
+"""
+
+
 class TestRtObservabilityAbi(unittest.TestCase):
     def test_separated_channels_phi_redaction_and_tamper_detection(self):
         cc = find_cc()
@@ -178,6 +212,87 @@ class TestRtObservabilityAbi(unittest.TestCase):
             ver_blank = subprocess.run([str(ver_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(ver_blank.returncode, 0, f"blank-line tamper check failed: {ver_blank.stderr}")
             audit_file.write_text(audit_orig, encoding="utf-8")
+
+    def test_audit_chain_deletion_reordering_and_checkpoint_truncation(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "obs_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, f"obs shim compile failed:\n{comp.stderr}")
+
+            writer_src = tmpdir / "writer4.sal"
+            rc_src = tmpdir / "chain_rc.sal"
+            writer_bin = tmpdir / "writer4"
+            rc_bin = tmpdir / "chain_rc"
+            writer_src.write_text(FOUR_RECORD_WRITER_PROGRAM, encoding="utf-8")
+            rc_src.write_text(CHAIN_RC_PROGRAM, encoding="utf-8")
+            for src, out in ((writer_src, writer_bin), (rc_src, rc_bin)):
+                build = subprocess.run(
+                    [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(out), str(src)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
+
+            audit_file = tmpdir / "audit4.log"
+            wr = subprocess.run([str(writer_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(wr.returncode, 0, wr.stderr)
+            self.assertIn("FOUR_WRITTEN_OK", wr.stdout)
+
+            raw_lines = audit_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(raw_lines), 5)
+            hdr, recs = raw_lines[0], raw_lines[1:]
+
+            def run_verify(lines):
+                audit_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                res = subprocess.run([str(rc_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                return int(res.stdout.strip())
+
+            # Baseline full 4-record chain is valid (0).
+            self.assertEqual(run_verify([hdr, *recs]), 0)
+
+            # 1. Mid-chain deletion (drop record 2) -> -4 (SALUS_OBS_ERR_TAMPERED).
+            self.assertEqual(run_verify([hdr, recs[0], recs[2], recs[3]]), -4)
+
+            # 2. Record reordering (swap records 2 and 3) -> -4.
+            self.assertEqual(run_verify([hdr, recs[0], recs[2], recs[1], recs[3]]), -4)
+
+            # External checkpoint anchored at seq=3: (seq=3, head_hash=recs[2].split("|")[-1]).
+            checkpoint_seq = int(recs[2].split("|")[0])
+            checkpoint_hash = recs[2].split("|")[-1]
+            self.assertEqual(checkpoint_seq, 3)
+            self.assertEqual(len(checkpoint_hash), 64)
+
+            def verify_with_checkpoint(lines):
+                rc = run_verify(lines)
+                if rc != 0:
+                    return False, "CHAIN_TAMPERED"
+                data = [ln for ln in lines if ln and not ln.startswith("#")]
+                if not data:
+                    return False, "MISSING_CHECKPOINT"
+                last_seq = int(data[-1].split("|")[0])
+                # Retained prefix must contain checkpoint_seq with matching hash.
+                seq_map = {int(ln.split("|")[0]): ln.split("|")[-1] for ln in data}
+                if checkpoint_seq not in seq_map or seq_map[checkpoint_seq] != checkpoint_hash:
+                    return False, f"CHECKPOINT_TAIL_TRUNCATED (last_seq={last_seq})"
+                return True, f"OK (last_seq={last_seq})"
+
+            # 3. Tail truncation before external checkpoint (drop recs 3 & 4): hash chain alone
+            # returns 0 on the retained prefix, while external checkpoint detects truncation.
+            ok_pre, msg_pre = verify_with_checkpoint([hdr, recs[0], recs[1]])
+            self.assertFalse(ok_pre, msg_pre)
+            self.assertIn("CHECKPOINT_TAIL_TRUNCATED", msg_pre)
+
+            # 4. Scope boundary reproduction (CL-54): truncation strictly after the external
+            # checkpoint (dropping recs[3] after seq=3) cannot be detected by seq=3 checkpoint.
+            ok_post, msg_post = verify_with_checkpoint([hdr, recs[0], recs[1], recs[2]])
+            self.assertTrue(ok_post, msg_post)
 
     def test_kcenon_logger_monitoring_adapter_guarded_syntax(self):
         cxx = find_cxx()
