@@ -59,6 +59,8 @@ jobs:
               assert(salus_rt_dicom_write_part10(ds, "/tmp/msan_out.dcm") == SALUS_PACS_OK);
               int32_t ds2 = salus_rt_dicom_read_part10("/tmp/msan_out.dcm");
               assert(ds2 >= 1);
+              assert(salus_rt_dicom_deidentify_ps315(ds2) < 0);
+              assert(salus_rt_dicom_set_tag(ds2, "00280301", "CS", "NO") == SALUS_PACS_OK);
               assert(salus_rt_dicom_deidentify_ps315(ds2) == SALUS_PACS_OK);
               assert(salus_rt_dicom_free(ds2) == SALUS_PACS_OK);
               assert(salus_rt_dicom_free(ds) == SALUS_PACS_OK);

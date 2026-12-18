@@ -387,6 +387,7 @@ int new_project(int argc, char** argv) {
                 << "    if ds < 1 { return 1; }\n"
                 << "    let hl7: str = \"MSH|^~\\\\&|HIS|HOSP|PACS|HOSP|20261211||ORM^O01|MSG1|P|2.5\\rPID|1||P100||Kim^Minho||19850101|M\\rOBR|1|ORD1|ACC100|CT^Chest||||||||||||||||||||CT\";\n"
                 << "    if dicom::bridge_hl7_orm_to_mwl(hl7, ds) != 0 { return 2; }\n"
+                << "    if dicom::set_tag(ds, \"00280301\", \"CS\", \"NO\") != 0 { return 6; }\n"
                 << "    if dicom::deidentify_ps315(ds) != 0 { return 3; }\n"
                 << "    if dicom::free_dataset(ds) != 0 { return 4; }\n"
                 << "    io::println(pool::backend_name());\n"
