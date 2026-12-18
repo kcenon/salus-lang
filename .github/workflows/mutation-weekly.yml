@@ -1,0 +1,182 @@
+name: mutation-weekly
+
+on:
+  schedule:
+    - cron: "0 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "Compiler C++ source under compiler/prototype/ (e.g. spatial.cpp)"
+        required: false
+        default: "spatial.cpp"
+      shard:
+        description: "Shard selector K/N when diff_ref is empty"
+        required: false
+        default: "1/4"
+      diff_ref:
+        description: "Optional git diff ref for --diff scoped run"
+        required: false
+        default: ""
+      workers:
+        description: "Parallel mutation workers"
+        required: false
+        default: "2"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "tools/mutate.py"
+      - "tools/suite_runner.py"
+      - "tests/verify/test_mutate_tool.py"
+      - "tests/verify/test_coverage_tool.py"
+      - "review/mutation/**"
+      - ".github/workflows/mutation-weekly.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutation-smoke:
+    name: Mutation Tooling, Baselines & Live Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        run: bash scripts/ci/pin_apt.sh clang g++ make python3 libssl-dev libsqlite3-dev
+
+      - name: Run coverage and mutation tool unit suites
+        run: |
+          python3 -IB tests/verify/test_coverage_tool.py -v
+          python3 -IB tests/verify/test_mutate_tool.py -v
+
+      - name: Validate committed mutation baselines and equivalent records
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -IB - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import mutate, quality
+
+          targets = ("spatial.cpp", "i32.cpp", "units.cpp", "ownership.cpp", "cli_pkg.cpp")
+          for fname in targets:
+              r = subprocess.run(
+                  [sys.executable, "-IB", "tools/mutate.py", "--file", fname, "--summary"],
+                  capture_output=True, text=True, check=True,
+              )
+              if os.environ.get("EVENT_NAME") == "pull_request":
+                  assert "다르다" not in r.stderr, (fname, r.stderr)
+                  assert "다시 확인할 동치 기록" not in r.stdout, (fname, r.stdout)
+
+          git = quality.Git(Path("."))
+          head = git.head()
+          metrics = {m["id"]: m for m in quality.mutation_metrics(Path("."), git, head, mutate)}
+          for fname in targets:
+              m = metrics[f"mutation_{fname}"]
+              val = m["value"]
+              assert val["complete"] is True and val["pending"] == 0, (fname, val)
+              assert val["counts"]["error"] == 0, (fname, val)
+              if os.environ.get("EVENT_NAME") == "pull_request":
+                  assert val["stale_equivalents"] == [], (fname, val)
+                  assert not m["source"].get("source_changed"), (fname, m)
+          print("Validated 5 mutation baselines cleanly.")
+          PY
+
+      - name: Run live mutation smoke shard (spatial.cpp 1/4)
+        run: |
+          mkdir -p /tmp/salus-mut
+          python3 -IB tools/mutate.py --file spatial.cpp --shard 1/4 \
+            --workers 2 --jobs "$(nproc)" --results /tmp/salus-mut/spatial-smoke.json
+
+      - name: Upload mutation smoke report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-smoke-report
+          path: /tmp/salus-mut/
+          if-no-files-found: ignore
+
+  mutation-weekly-shards:
+    name: Weekly Mutation (${{ matrix.file }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: spatial.cpp
+            total_shards: 1
+          - file: i32.cpp
+            total_shards: 2
+          - file: units.cpp
+            total_shards: 4
+          - file: ownership.cpp
+            total_shards: 6
+          - file: cli_pkg.cpp
+            total_shards: 8
+          - file: engine_checker_calls.cpp
+            total_shards: 16
+          - file: mir_lower.cpp
+            total_shards: 16
+          - file: mir_llvm.cpp
+            total_shards: 16
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'schedule' || inputs.file == matrix.file
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        if: github.event_name == 'schedule' || inputs.file == matrix.file
+        run: bash scripts/ci/pin_apt.sh clang g++ make python3 libssl-dev libsqlite3-dev
+
+      - name: Run rotating shard or manual dispatch mutation check
+        if: github.event_name == 'schedule' || inputs.file == matrix.file
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILE: ${{ matrix.file }}
+          TOTAL_SHARDS: ${{ matrix.total_shards }}
+          INPUT_SHARD: ${{ inputs.shard }}
+          INPUT_DIFF_REF: ${{ inputs.diff_ref }}
+          INPUT_WORKERS: ${{ inputs.workers }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/salus-mut
+          WORKERS="${INPUT_WORKERS:-2}"
+          STEM="${FILE%.cpp}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_DIFF_REF" ]; then
+            python3 -IB tools/mutate.py --file "$FILE" --diff "$INPUT_DIFF_REF" \
+              --workers "$WORKERS" --jobs "$(nproc)" \
+              --results "/tmp/salus-mut/${STEM}-diff.json"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SHARD="${INPUT_SHARD:-1/1}"
+            TAG="${SHARD//\//-of-}"
+            python3 -IB tools/mutate.py --file "$FILE" --shard "$SHARD" \
+              --workers "$WORKERS" --jobs "$(nproc)" \
+              --results "/tmp/salus-mut/${STEM}-shard-${TAG}.json"
+          else
+            WEEK_NUM=$((10#$(date -u +%V)))
+            SHARD_K=$(( ((WEEK_NUM - 1) % TOTAL_SHARDS) + 1 ))
+            python3 -IB tools/mutate.py --file "$FILE" --shard "${SHARD_K}/${TOTAL_SHARDS}" \
+              --workers 2 --jobs "$(nproc)" \
+              --results "/tmp/salus-mut/${STEM}-shard-${SHARD_K}-of-${TOTAL_SHARDS}.json"
+          fi
+
+      - name: Upload shard mutation results
+        if: always() && (github.event_name == 'schedule' || inputs.file == matrix.file)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-shard-${{ matrix.file }}
+          path: /tmp/salus-mut/
+          if-no-files-found: ignore
