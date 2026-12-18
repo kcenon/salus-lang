@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -53,6 +54,7 @@ def _build_traceability_from_matrix(matrix: dict, observed_sites_by_fn: dict[str
     return rows
 
 DEFAULT_COMPILER = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
+TOOL_VERSION = "0.1.6"
 SAMPLE_CLASS_B_SOURCE = """#![safety_class(B)]
 module sample_infusion_guard;
 
@@ -109,6 +111,10 @@ def _exercise(compiler: Path, work: Path) -> dict:
 
     runtime = compiler.parent / "libsalus_rt.a"
     compiler_hash, runtime_hash = _sha256(compiler), _sha256(runtime)
+    host_platform = f"{platform.system()}-{platform.machine()}"
+    safety_manual_hash = _sha256(ROOT / "docs/safety-manual.md")
+    soup_inventory_hash = _sha256(ROOT / "spec/soup-inventory.md")
+    kcenon_lock_hash = _sha256(ROOT / "runtime/adapters/kcenon.lock.json")
     source = work / "sample_infusion_guard.sal"
     source.write_text(SAMPLE_CLASS_B_SOURCE, encoding="utf-8")
     source_hash = _sha256(source)
@@ -154,8 +160,21 @@ def _exercise(compiler: Path, work: Path) -> dict:
              and prov["source_digest"] == source_hash and prov["binary_digest"] == artifact_hash,
              "release rebuild or digest mismatch")
     commit = _git_head()
-    prov.update(artifact=artifact.name, kit_repository_head=commit,
-                compiler_sha256=compiler_hash, runtime_sha256=runtime_hash)
+    prov.update(
+        artifact=artifact.name,
+        kit_repository_head=commit,
+        compiler_sha256=compiler_hash,
+        runtime_sha256=runtime_hash,
+        tool_version=TOOL_VERSION,
+        host_platform=host_platform,
+        safety_manual="docs/safety-manual.md",
+        safety_manual_sha256=safety_manual_hash,
+        soup_inventory="spec/soup-inventory.md",
+        soup_inventory_sha256=soup_inventory_hash,
+        kcenon_lock="runtime/adapters/kcenon.lock.json",
+        kcenon_lock_sha256=kcenon_lock_hash,
+        linked_issues=["#27", "#71"],
+    )
     sbom = json.loads(salus("sbom", "--json", source.name).stdout)
     component, = sbom["components"]
     _require(sbom["bomFormat"] == "CycloneDX" and component["name"] == source.name
@@ -192,11 +211,33 @@ def _exercise(compiler: Path, work: Path) -> dict:
     (work / "mir-trace.log").write_text(traced.stderr, encoding="utf-8")
     (work / "debug.bin").unlink()
     return {
-        "status": "pass", "scope": "synthetic sample", "kit_repository_head": commit,
-        "compiler_sha256": compiler_hash, "runtime_sha256": runtime_hash, "binary_sha256": artifact_hash,
-        "safety_manual": "docs/safety-manual.md", "profile_errors": profile_errors,
-        "unsafe_violations": unsafe_violations, "traceability_rows": len(trace),
-        "non_release_refused": True, "evidence_files": manifest["files"],
+        "status": "pass",
+        "scope": "synthetic sample",
+        "tool_version": TOOL_VERSION,
+        "host_platform": host_platform,
+        "kit_repository_head": commit,
+        "compiler_sha256": compiler_hash,
+        "runtime_sha256": runtime_hash,
+        "binary_sha256": artifact_hash,
+        "safety_manual": "docs/safety-manual.md",
+        "safety_manual_sha256": safety_manual_hash,
+        "soup_inventory": "spec/soup-inventory.md",
+        "soup_inventory_sha256": soup_inventory_hash,
+        "kcenon_lock": "runtime/adapters/kcenon.lock.json",
+        "kcenon_lock_sha256": kcenon_lock_hash,
+        "linked_issues": ["#27", "#71"],
+        "external_ra_review": {
+            "issue": "#71",
+            "linked_evidence_issue": "#27",
+            "status": "pending",
+            "external_reviewers": 0,
+            "blocking_findings": [],
+        },
+        "profile_errors": profile_errors,
+        "unsafe_violations": unsafe_violations,
+        "traceability_rows": len(trace),
+        "non_release_refused": True,
+        "evidence_files": manifest["files"],
     }
 
 

@@ -53,3 +53,20 @@ Checklist for adopting organizations:
 2. Execute the qualification kit on the target build environment and retain the output with the product's release evidence package (`evidence-manifest.json`).
 3. Verify patched releases and security advisories per [SECURITY.md](../SECURITY.md).
 4. Complete external Regulatory Affairs (RA) review, penetration testing, and clinical domain approval prior to clinical deployment (`docs/prereg/g4-decision-package.md`).
+
+## 6. External RA Review Submission & Blocking-Finding Resolution Protocol (`#71`, `#27`)
+
+- **Gate Status**: **Pending External RA Review** (`Issue #71`, linked release evidence package `Issue #27`). Prototype automated checks pass, but formal external regulatory sign-off has not been performed.
+- **Version-Bound Artifacts**: Executing `python3 -IB tools/qualification_kit.py --output <dir>` binds `tool_version` (`0.1.6`), `host_platform`, `kit_repository_head`, `compiler_sha256`, `runtime_sha256`, `binary_sha256`, `safety_manual_sha256` (`docs/safety-manual.md`), `soup_inventory_sha256` ([spec/soup-inventory.md](../spec/soup-inventory.md)), and `kcenon_lock_sha256` (`runtime/adapters/kcenon.lock.json`) into both `report.json` and `evidence/provenance.json`, alongside `evidence/evidence-manifest.json` (`salus-evidence-package-v1`) and `evidence/usability/handoff.json`.
+- **Sample Product & Reference Linkage (`#27`, `M14`)**: The kit validates Class B profile enforcement, MIR branch traceability, CycloneDX 1.5 SBOM generation, and non-release rejection via [tools/salus_evidence.py](../tools/salus_evidence.py); runtime integration patterns are illustrated by the `M14` reference example ([examples/hospital_gateway/README.md](../examples/hospital_gateway/README.md)).
+
+### External RA Review Checklist & Finding Ledger
+
+| RA Verification Item | Bound Evidence Artifact | Pass Criterion | Status |
+|---|---|---|---|
+| Class A/B scope, TCB boundary, and manufacturer duties | `docs/safety-manual.md` (`safety_manual_sha256`) | Boundary clarity and 0 unresolved Class A/B applicability gaps | [ ] Pass / [ ] Remediate |
+| SOUP inventory, `kcenon` lockfile, and CycloneDX SBOM | `spec/soup-inventory.md`, `kcenon.lock.json`, `sbom.cdx.json` | All runtime/vendored SOUP accounted for with 90d/72h lifecycle (`SECURITY.md`) | [ ] Pass / [ ] Remediate |
+| Version-bound qualification kit & non-release profile refusal | `report.json`, `evidence/provenance.json`, `evidence/traceability.json` | Exact SHA-256 bindings and `non_release_refused: true` confirmed on target host | [ ] Pass / [ ] Remediate |
+| Reconciliation CLI residual use-risk handoff (`G3b-9`) | `evidence/usability/handoff.json`, `usability/` | Manufacturer IEC 62366 mitigation duty documented (`formative_usability: "not measured"`) | [ ] Pass / [ ] Remediate |
+
+Blocking Finding Log: _None recorded yet — external RA review (#71) not started. Any blocking finding must record ID, severity, affected artifact SHA-256, remediation commit, and external reviewer re-verification before G4 criterion 1 can pass._

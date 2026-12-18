@@ -31,9 +31,14 @@ class QualificationKitTests(unittest.TestCase):
             "not measured",
             "tools/qualification_kit.py",
             "SECURITY.md",
+            "External RA Review Submission",
+            "#71",
+            "#27",
+            "Pending External RA Review",
         ):
             self.assertIn(needle, text)
         self.assertRegex(text, r"Out of Scope[^\n]*IEC 62304 Class C[^\n]*hard real-time")
+        self.assertNotIn("[x] Pass", text)
 
     def test_qualification_kit_executes_on_sample_class_b_product(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -48,6 +53,16 @@ class QualificationKitTests(unittest.TestCase):
             provenance = json.loads((output / "evidence/provenance.json").read_bytes())
             self.assertEqual(provenance["binary_digest"], digest)
             self.assertEqual(provenance["kit_repository_head"], report["kit_repository_head"])
+            self.assertEqual(provenance["tool_version"], qualification_kit.TOOL_VERSION)
+            self.assertEqual(provenance["linked_issues"], ["#27", "#71"])
+            for rel_path, key in (
+                ("docs/safety-manual.md", "safety_manual_sha256"),
+                ("spec/soup-inventory.md", "soup_inventory_sha256"),
+                ("runtime/adapters/kcenon.lock.json", "kcenon_lock_sha256"),
+            ):
+                expected_doc_hash = hashlib.sha256((ROOT / rel_path).read_bytes()).hexdigest()
+                self.assertEqual(report[key], expected_doc_hash)
+                self.assertEqual(provenance[key], expected_doc_hash)
             compiler = qualification_kit.DEFAULT_COMPILER.resolve()
             verified = subprocess.run([str(compiler), "verify-binary", "--provenance",
                                        str(output / "evidence/provenance.json"), str(artifact)],
@@ -66,6 +81,19 @@ class QualificationKitTests(unittest.TestCase):
             self.assertEqual(qualification_kit.run_qualification_kit(output_dir=output)["status"], "fail")
             self.assertEqual(json.loads((output / "report.json").read_bytes()), report)
         self.assertEqual(report["scope"], "synthetic sample")
+        self.assertEqual(report["tool_version"], qualification_kit.TOOL_VERSION)
+        self.assertTrue(report["host_platform"])
+        self.assertEqual(report["linked_issues"], ["#27", "#71"])
+        self.assertEqual(
+            report["external_ra_review"],
+            {
+                "issue": "#71",
+                "linked_evidence_issue": "#27",
+                "status": "pending",
+                "external_reviewers": 0,
+                "blocking_findings": [],
+            },
+        )
         self.assertEqual(report["profile_errors"], [])
         self.assertEqual(report["unsafe_violations"], [])
         self.assertEqual(report["traceability_rows"], 2)
