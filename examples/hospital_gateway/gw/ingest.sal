@@ -59,17 +59,14 @@ export fn ingest_hl7_to_fhir(raw_hl7: str) -> Result<IngestResult, IngestError> 
             let source_app = msg.field("MSH", 3).unwrap_or("UNKNOWN");
             let raw_mrn = msg.patient_id().unwrap_or("");
             let has_phi_mrn = text::byte_len(raw_mrn) > 0;
+            if !has_phi_mrn {
+                return Err(IngestError { code: "E_GW_MISSING_MRN", detail: "missing PID-3 patient identifier" });
+            }
+            let assign_auth = msg.component("PID", 3, 4).unwrap_or("");
             let patient_mrn: Phi<str> = Phi::new(raw_mrn);
             let patient_name: Phi<str> = Phi::new(msg.component("PID", 5, 1).unwrap_or(""));
-
-            let fhir_id = f"pat-{ctrl_id}";
-            let patient = fhir::FhirPatient {
-                id: fhir_id,
-                family: "",
-                given: "",
-                birth_date: "",
-                gender: map_hl7_gender(msg.field("PID", 8).unwrap_or("")),
-            };
+            let fhir_id = pseudonymize_mrn(raw_mrn, assign_auth);
+            let patient = fhir::FhirPatient { id: fhir_id, family: "", given: "", birth_date: "", gender: map_hl7_gender(msg.field("PID", 8).unwrap_or("")) };
             let json_res = fhir::build_patient_json(&patient);
             match json_res {
                 Err(fe) => return Err(IngestError { code: fe.code, detail: fe.detail }),
@@ -120,4 +117,51 @@ export fn summarize_fhir_json(fhir_json: str) -> str {
     let id = json::try_get_str(fhir_json, "id").unwrap_or("UNKNOWN");
     let gender = json::try_get_str(fhir_json, "gender").unwrap_or("unknown");
     f"{rt}/{id}({gender})"
+}
+
+fn hex_nibble(v: i64) -> str {
+    let digits = "0123456789abcdef";
+    let idx = if v >= 0 && v < 16 {
+        text::parse_i32(f"{v}")
+    } else {
+        0
+    };
+    text::slice(digits, idx, idx + 1)
+}
+
+fn hex6(v: i64) -> str {
+    var x = v % 16777216;
+    if x < 0 {
+        x += 16777216;
+    }
+    var out = "";
+    var p: i64 = 1048576;
+    let radix: i64 = 16;
+    var step: i32 = 0;
+    while step < 6 {
+        let q = x / p;
+        out = f"{out}{hex_nibble(q % radix)}";
+        x = x % p;
+        if p > 1 {
+            p = p / radix;
+        }
+        step += 1;
+    }
+    out
+}
+
+fn pseudonymize_mrn(raw_mrn: str, assign_auth: str) -> str {
+    let key = f"{raw_mrn}:{assign_auth}";
+    let n = text::byte_len(key);
+    var h1: i64 = 146527;
+    var h2: i64 = 987653;
+    var i: i32 = 0;
+    while i < n {
+        let bi: i32 = text::byte_at(key, i);
+        let b: i64 = bi.into();
+        h1 = (h1 * 131 + b + 1) % 2147483647;
+        h2 = (h2 * 257 + b * 3 + 7) % 2147483629;
+        i += 1;
+    }
+    f"pat-{hex6(h1)}{hex6(h2)}"
 }

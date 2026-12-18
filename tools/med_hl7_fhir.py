@@ -9,13 +9,18 @@ MLLP_END = b"\x1c\x0d"
 
 
 def mllp_frame(payload: bytes) -> bytes:
+    if MLLP_START in payload or b"\x1c" in payload:
+        raise ValueError("E_MLLP_SMUGGLE: embedded MLLP control bytes in outbound payload")
     return MLLP_START + payload + MLLP_END
 
 
 def mllp_unframe(frame: bytes) -> bytes:
     if not frame.startswith(MLLP_START) or not frame.endswith(MLLP_END):
         raise ValueError("E_MLLP_FRAME: invalid MLLP start/end delimiters")
-    return frame[len(MLLP_START):-len(MLLP_END)]
+    payload = frame[len(MLLP_START):-len(MLLP_END)]
+    if MLLP_START in payload or b"\x1c" in payload:
+        raise ValueError("E_MLLP_SMUGGLE: embedded MLLP framing bytes in payload")
+    return payload
 
 
 @dataclass(frozen=True)
@@ -62,9 +67,11 @@ def build_ack(msg: Hl7Message, code: str, enhanced: bool = False, reason: str = 
     if enhanced:
         mapping = {"AA": "CA", "AE": "CE", "AR": "CR"}
         code = mapping.get(code, code)
+    parts = [p for p in msg.msg_type.split("^") if p]
+    trig = parts[1] if len(parts) >= 2 else (parts[0] if parts else "ACK")
     msh = (
         f"MSH|^~\\&|{msg.receiving_app}|{msg.receiving_fac}|{msg.sending_app}|{msg.sending_fac}"
-        f"||ACK^{msg.msg_type.split('^')[-1]}|ACK-{msg.control_id}|{msg.processing_id}|2.5.1"
+        f"|||ACK^{trig}|ACK-{msg.control_id}|{msg.processing_id}|2.5.1"
     )
     msa = f"MSA|{code}|{msg.control_id}" + (f"|{reason}" if reason else "")
     return (msh + "\r" + msa + "\r").encode("utf-8")
@@ -75,32 +82,52 @@ def build_ack(msg: Hl7Message, code: str, enhanced: bool = False, reason: str = 
 KNOWN_MODIFIER_EXTENSIONS: set[str] = set()
 
 
+def _check_modifier_value(node: object) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _check_modifier_value(item)
+        return
+    if not isinstance(node, dict):
+        return
+    if "modifierExtension" in node:
+        exts = node["modifierExtension"]
+        if not isinstance(exts, list):
+            raise ValueError("E_FHIR_MODIFIER_EXT: malformed non-array modifierExtension (CL-22)")
+        for ext in exts:
+            if not isinstance(ext, dict):
+                raise ValueError("E_FHIR_MODIFIER_EXT: malformed modifierExtension element (CL-22)")
+            url = ext.get("url", "")
+            if not isinstance(url, str) or url not in KNOWN_MODIFIER_EXTENSIONS:
+                raise ValueError(f"E_FHIR_MODIFIER_EXT: unrecognized modifierExtension '{url}' (CL-22)")
+    for v in node.values():
+        _check_modifier_value(v)
+
+
 def check_modifier_extensions(resource: dict) -> None:
-    for ext in resource.get("modifierExtension", []):
-        url = ext.get("url", "")
-        if url not in KNOWN_MODIFIER_EXTENSIONS:
-            raise ValueError(f"E_FHIR_MODIFIER_EXT: unrecognized modifierExtension '{url}' (CL-22)")
-    for v in resource.values():
-        if isinstance(v, dict):
-            check_modifier_extensions(v)
-        elif isinstance(v, list):
-            for item in v:
-                if isinstance(item, dict):
-                    check_modifier_extensions(item)
+    if not isinstance(resource, dict):
+        raise ValueError("E_FHIR_TYPE: FHIR resource must be a JSON object")
+    _check_modifier_value(resource)
 
 
 class InMemoryFhirR4Server:
     def __init__(self) -> None:
         self.patients: dict[str, dict] = {}
         self.drop_next_response = False
+        self._versions: dict[str, int] = {}
 
     def put_patient(self, pid: str, resource: dict) -> dict:
         check_modifier_extensions(resource)
-        self.patients[pid] = dict(resource)
+        next_ver = self._versions.get(pid, 0) + 1
+        self._versions[pid] = next_ver
+        stored = dict(resource)
+        meta = dict(stored.get("meta", {})) if isinstance(stored.get("meta"), dict) else {}
+        meta["versionId"] = str(next_ver)
+        stored["meta"] = meta
+        self.patients[pid] = stored
         if self.drop_next_response:
             self.drop_next_response = False
             raise TimeoutError("simulated HTTP response loss after commit")
-        return {"status": 200, "id": pid}
+        return {"status": 200, "id": pid, "versionId": str(next_ver)}
 
     def get_patient(self, pid: str) -> Optional[dict]:
         return self.patients.get(pid)
@@ -108,14 +135,22 @@ class InMemoryFhirR4Server:
 
 def upsert_patient_with_recovery(server: InMemoryFhirR4Server, pid: str, resource: dict) -> tuple[bool, bool]:
     """Returns (saved, recovered_via_requery)."""
+    before = server.get_patient(pid)
+    before_ver = int(before.get("meta", {}).get("versionId", "0")) if isinstance(before, dict) else 0
     try:
         server.put_patient(pid, resource)
         return True, False
     except TimeoutError:
         existing = server.get_patient(pid)
-        if existing is not None and existing.get("id") == pid:
-            return True, True
-        return False, False
+        if not isinstance(existing, dict) or existing.get("id") != pid:
+            return False, False
+        after_ver = int(existing.get("meta", {}).get("versionId", "0"))
+        if after_ver <= before_ver:
+            return False, False
+        for key, val in resource.items():
+            if key != "meta" and existing.get(key) != val:
+                return False, False
+        return True, True
 
 
 # --- #56: A01 fault-injection drills and demo-only production guard ---

@@ -61,13 +61,23 @@ export fn send_message(stream: &mut TcpStream, payload: str) -> bool {
 export fn recv_frame(stream: &mut TcpStream) -> FrameRead {
     let frame_buf = bytes::new(4100);
     let chunk = bytes::new(1);
+    let deadline_ms = time::now_unix_ms() + 3000;
     var complete = false;
     var oversized = false;
     var prev_b: i32 = -1;
     var total_read: i32 = 0;
     while total_read < 16384 {
+        let rem_ms = deadline_ms - time::now_unix_ms();
+        if rem_ms <= 0 {
+            break;
+        }
+        let step_to: i32 = if rem_ms > 3000 {
+            3000
+        } else {
+            text::parse_i32(f"{rem_ms}")
+        };
         bytes::clear(chunk);
-        let got = tcp::read(stream, chunk, 1, io_timeout_ms());
+        let got = tcp::read(stream, chunk, 1, step_to);
         if got <= 0 {
             break;
         }
@@ -83,11 +93,15 @@ export fn recv_frame(stream: &mut TcpStream) -> FrameRead {
             let n = bytes::len(frame_buf);
             if n >= 4100 {
                 oversized = true;
+                prev_b = bytes::get(frame_buf, 4099);
+                if prev_b == 28 && b == 13 {
+                    break;
+                }
                 prev_b = b;
             } else {
                 bytes::push(frame_buf, b);
                 let new_n = bytes::len(frame_buf);
-                if new_n >= 4 && bytes::get(frame_buf, new_n - 2) == 28 && bytes::get(frame_buf, new_n - 1) == 13 {
+                if new_n >= 3 && bytes::get(frame_buf, new_n - 2) == 28 && bytes::get(frame_buf, new_n - 1) == 13 {
                     complete = true;
                     break;
                 }

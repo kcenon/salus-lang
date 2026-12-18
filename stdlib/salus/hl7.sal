@@ -48,7 +48,11 @@ fn contains_custom_msh2_sep(s: str, msg: &Hl7Message) -> bool {
 fn hl7_days_in_month(yr: i32, mo: i32) -> i32 {
     if mo == 2 {
         let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
-        return if leap { 29 } else { 28 };
+        return if leap {
+            29
+        } else {
+            28
+        };
     }
     if mo == 4 || mo == 6 || mo == 9 || mo == 11 {
         return 30;
@@ -81,15 +85,21 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
     }
     if dlen >= 10 {
         let hr = text::parse_i32(text::slice(ts, 8, 10));
-        if hr < 0 || hr > 23 { return false; }
+        if hr < 0 || hr > 23 {
+            return false;
+        }
     }
     if dlen >= 12 {
         let mi = text::parse_i32(text::slice(ts, 10, 12));
-        if mi < 0 || mi > 59 { return false; }
+        if mi < 0 || mi > 59 {
+            return false;
+        }
     }
     if dlen >= 14 {
         let sc = text::parse_i32(text::slice(ts, 12, 14));
-        if sc < 0 || sc > 59 { return false; }
+        if sc < 0 || sc > 59 {
+            return false;
+        }
     }
     var pos: i32 = dlen;
     // Optional fractional seconds: `.` followed by 1..4 digits, valid only when SS is present (dlen == 14).
@@ -101,7 +111,9 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
         var flen: i32 = 0;
         while pos < n {
             let b = text::byte_at(ts, pos);
-            if b < 48 || b > 57 { break; }
+            if b < 48 || b > 57 {
+                break;
+            }
             flen += 1;
             pos += 1;
         }
@@ -143,11 +155,21 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
             return Err(Hl7Error { code: "E_HL7_INJECTION", detail: "control character (CR/LF/NUL) disallowed in HL7 text" });
         }
         var esc = "";
-        if b == 92 { esc = "\\E\\"; }
-        if b == 124 { esc = "\\F\\"; }
-        if b == 94 { esc = "\\S\\"; }
-        if b == 126 { esc = "\\R\\"; }
-        if b == 38 { esc = "\\T\\"; }
+        if b == 92 {
+            esc = "\\E\\";
+        }
+        if b == 124 {
+            esc = "\\F\\";
+        }
+        if b == 94 {
+            esc = "\\S\\";
+        }
+        if b == 126 {
+            esc = "\\R\\";
+        }
+        if b == 38 {
+            esc = "\\T\\";
+        }
         if !strings::is_empty(esc) {
             if i > run_start {
                 let chunk = text::slice(s, run_start, i);
@@ -183,11 +205,21 @@ export fn unescape_text(s: str) -> str {
         if text::byte_at(s, i) == 92 && i + 2 < n && text::byte_at(s, i + 2) == 92 {
             let code = text::byte_at(s, i + 1);
             var repl = "";
-            if code == 70 { repl = "|"; }
-            if code == 83 { repl = "^"; }
-            if code == 84 { repl = "&"; }
-            if code == 82 { repl = "~"; }
-            if code == 69 { repl = "\\"; }
+            if code == 70 {
+                repl = "|";
+            }
+            if code == 83 {
+                repl = "^";
+            }
+            if code == 84 {
+                repl = "&";
+            }
+            if code == 82 {
+                repl = "~";
+            }
+            if code == 69 {
+                repl = "\\";
+            }
             if !strings::is_empty(repl) {
                 if i > run_start {
                     let chunk = text::slice(s, run_start, i);
@@ -244,6 +276,21 @@ export struct Hl7Message {
         self.segments.len()
     }
 
+    export fn find_all_segments(&self, seg_name: str) -> Vec<str> {
+        let prefix = f"{seg_name}{self.field_sep}";
+        var out: Vec<str> = Vec::<str>::new();
+        var i: i32 = 0;
+        let n = self.segments.len();
+        while i < n {
+            let seg = self.segments[i];
+            if seg == seg_name || strings::starts_with(seg, prefix) {
+                out.push(seg);
+            }
+            i += 1;
+        }
+        return out;
+    }
+
     export fn find_segment(&self, seg_name: str) -> str? {
         let prefix = f"{seg_name}{self.field_sep}";
         var i: i32 = 0;
@@ -272,7 +319,11 @@ export struct Hl7Message {
                     return Some(self.field_sep);
                 }
                 let parts = strings::split(seg, self.field_sep);
-                let idx: i32 = if seg_name == "MSH" { field_index - 1 } else { field_index };
+                let idx: i32 = if seg_name == "MSH" {
+                    field_index - 1
+                } else {
+                    field_index
+                };
                 if idx < 0 || idx >= parts.len() {
                     return None;
                 }
@@ -290,7 +341,7 @@ export struct Hl7Message {
         }
     }
 
-    /// Extracts 1-based component `comp_index` from `seg_name`-`field_index`.
+    /// Extracts 1-based component `comp_index` from the first repetition of `seg_name`-`field_index`.
     export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
         if comp_index <= 0 {
             return None;
@@ -299,7 +350,11 @@ export struct Hl7Message {
         match f_opt {
             None => return None,
             Some(fval) => {
-                let comps = strings::split(fval, self.comp_sep);
+                let reps = strings::split(fval, self.rep_sep);
+                if reps.is_empty() {
+                    return None;
+                }
+                let comps = strings::split(reps[0], self.comp_sep);
                 let cidx: i32 = comp_index - 1;
                 if cidx < 0 || cidx >= comps.len() {
                     return None;
@@ -307,6 +362,23 @@ export struct Hl7Message {
                 return Some(comps[cidx]);
             },
         }
+    }
+
+    /// Extracts 1-based component `comp_index` from 0-based repetition `rep_index` of `seg_name`-`field_index`.
+    export fn component_at(&self, seg_name: str, field_index: i32, rep_index: i32, comp_index: i32) -> str? {
+        if rep_index < 0 || comp_index <= 0 {
+            return None;
+        }
+        let reps = self.repetitions(seg_name, field_index);
+        if rep_index >= reps.len() {
+            return None;
+        }
+        let comps = strings::split(reps[rep_index], self.comp_sep);
+        let cidx: i32 = comp_index - 1;
+        if cidx < 0 || cidx >= comps.len() {
+            return None;
+        }
+        return Some(comps[cidx]);
     }
 
     /// Extracts 1-based subcomponent `sub_index` from `seg_name`-`field_index`.`comp_index`.
@@ -363,8 +435,8 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     let b7 = text::byte_at(raw, 7);
     let b8 = text::byte_at(raw, 8);
     if b4 < 33 || b4 > 126 || b5 < 33 || b5 > 126 || b6 < 33 || b6 > 126 || b7 < 33 || b7 > 126 ||
-       b4 == 124 || b5 == 124 || b6 == 124 || b7 == 124 || b8 != 124 ||
-       b4 == b5 || b4 == b6 || b4 == b7 || b5 == b6 || b5 == b7 || b6 == b7 {
+    b4 == 124 || b5 == 124 || b6 == 124 || b7 == 124 || b8 != 124 ||
+    b4 == b5 || b4 == b6 || b4 == b7 || b5 == b6 || b5 == b7 || b6 == b7 {
         return Err(Hl7Error { code: "E_HL7_ENC", detail: "MSH-2 must contain 4 distinct printable encoding characters followed by '|'" });
     }
     let csep = text::slice(raw, 4, 5);
@@ -410,11 +482,15 @@ export fn build_ack_at(
     let recv_fac = msg.field("MSH", 4).unwrap_or("");
     let ctrl_id = msg.control_id();
     let ver = msg.version();
-    let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
+    let effective_ver = if strings::is_empty(ver) {
+        "2.5.1"
+    } else {
+        ver
+    };
     // Under non-default MSH-2 encoding, fail closed if echoed fields contain either standard
     // ACK delimiters (^ ~ \ &) or custom inbound delimiters so literal data is never reinterpreted.
     let default_msh2 = msg.comp_sep == "^" && msg.rep_sep == "~" &&
-                       msg.esc_char == "\\" && msg.subcomp_sep == "&";
+    msg.esc_char == "\\" && msg.subcomp_sep == "&";
     let bad_inbound_fields = if default_msh2 {
         contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac)
     } else {
@@ -423,8 +499,8 @@ export fn build_ack_at(
         contains_custom_msh2_sep(ctrl_id, msg) || contains_custom_msh2_sep(effective_ver, msg)
     };
     if contains_hl7_hd_forbidden(sending_app) || contains_hl7_hd_forbidden(sending_fac) ||
-       bad_inbound_fields ||
-       contains_hl7_strict_sep(ctrl_id) || contains_hl7_strict_sep(effective_ver) {
+    bad_inbound_fields ||
+    contains_hl7_strict_sep(ctrl_id) || contains_hl7_strict_sep(effective_ver) {
         return Err(Hl7Error {
             code: "E_HL7_INJECTION",
             detail: "HL7 delimiter or control character disallowed in ACK header/control fields",
@@ -432,8 +508,14 @@ export fn build_ack_at(
     }
     let safe_text = escape_text(text_msg)?;
     let ack_ctrl = f"ACK-{ctrl_id}";
-    // MSH-1:| 2:^~\& 3:send_app 4:send_fac 5:recv_app 6:recv_fac 7:ts 8:(sec empty) 9:ACK 10:ack_ctrl 11:P 12:ver
-    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}|{timestamp}||ACK|{ack_ctrl}|P|{effective_ver}";
+    let in_proc = msg.field("MSH", 11).unwrap_or("P");
+    let proc_id = if in_proc == "P" || in_proc == "T" || in_proc == "D" {
+        in_proc
+    } else {
+        "P"
+    };
+    // MSH-1:| 2:^~\& 3:send_app 4:send_fac 5:recv_app 6:recv_fac 7:ts 8:(sec empty) 9:ACK 10:ack_ctrl 11:proc_id 12:ver
+    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}|{timestamp}||ACK|{ack_ctrl}|{proc_id}|{effective_ver}";
     let msa = if strings::is_empty(safe_text) {
         f"MSA|{ack_code}|{ctrl_id}"
     } else {
@@ -451,6 +533,10 @@ export fn build_ack(
     sending_fac: str
 ) -> Result<str, Hl7Error> {
     let inbound_ts = msg.field("MSH", 7).unwrap_or("");
-    let ts = if is_valid_hl7_timestamp(inbound_ts) { inbound_ts } else { "20260101000000" };
+    let ts = if is_valid_hl7_timestamp(inbound_ts) {
+        inbound_ts
+    } else {
+        "20260101000000"
+    };
     return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, ts);
 }

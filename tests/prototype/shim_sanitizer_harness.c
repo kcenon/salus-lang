@@ -263,6 +263,7 @@ static int test_pacs_bridge(const char* dir) {
     CHECK(ds > 0);
     CHECK(salus_rt_dicom_set_tag(ds, "00100010", "PN", "Kim^Minsu") == SALUS_PACS_OK);
     CHECK(salus_rt_dicom_set_tag(ds, "00100020", "LO", "P-1234") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag(ds, "00280301", "CS", "NO") == SALUS_PACS_OK);
     CHECK(salus_rt_dicom_deidentify_ps315(ds) == SALUS_PACS_OK);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "ANONYMIZED") == 0);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120062"), "YES") == 0);
@@ -361,6 +362,8 @@ static int test_pacs_bridge(const char* dir) {
         CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00280010"), "") == 0);
         CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "50003000"), "") == 0);
         CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "60003000"), "") == 0);
+        /* Explicit (0028,0301) = NO required by fail-closed CL-57 before deidentify. */
+        CHECK(salus_rt_dicom_set_tag(ds_ext, "00280301", "CS", "NO") == SALUS_PACS_OK);
         /* De-identify must strip binary 50xx curve and 60xx overlay elements too. */
         CHECK(salus_rt_dicom_deidentify_ps315(ds_ext) == SALUS_PACS_OK);
         char deid_dcm[512];

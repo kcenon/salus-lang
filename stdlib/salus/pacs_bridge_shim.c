@@ -499,6 +499,17 @@ static int cmp_tag_ptr(const void* a, const void* b) {
 }
 
 static int init_uid_key_locked(void) {
+    const char* env_key = getenv("SALUS_DEID_HMAC_KEY");
+    if (env_key && env_key[0] != '\0') {
+        Sha256Ctx st;
+        sha256_init(&st);
+        const char dom[] = "salus-deid-key-v1";
+        sha256_update(&st, (const uint8_t*)dom, sizeof(dom) - 1u);
+        sha256_update(&st, (const uint8_t*)env_key, strlen(env_key));
+        sha256_final(&st, g_uid_key);
+        g_uid_key_ready = 1;
+        return 0;
+    }
     if (g_uid_key_ready) return 0;
     int fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) return -1;
@@ -514,6 +525,14 @@ static int init_uid_key_locked(void) {
     close(fd);
     g_uid_key_ready = 1;
     return 0;
+}
+
+static void format_hmac_patient_id(const uint8_t key[32], const char* input, char out[32]) {
+    uint8_t mac[32];
+    hmac_sha256(key, "salus-patient-id", input, mac);
+    snprintf(out, 32u, "PAT-%02x%02x%02x%02x%02x%02x%02x%02x",
+             (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2], (unsigned)mac[3],
+             (unsigned)mac[4], (unsigned)mac[5], (unsigned)mac[6], (unsigned)mac[7]);
 }
 
 static void format_hmac_uid(const uint8_t key[32], const char* domain, const char* input,
@@ -698,6 +717,11 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
 
     int seen_valid_ts = 0;
     int seen_body = 0;
+    int have_prev_meta = 0;
+    uint16_t prev_meta_e = 0;
+    int have_prev_body = 0;
+    uint16_t prev_body_g = 0;
+    uint16_t prev_body_e = 0;
 
     while (1) {
         uint8_t gbytes[2];
@@ -715,6 +739,25 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
             salus_rt_dicom_free(h);
             fclose(fp);
             return SALUS_PACS_ERR_BAD_DICM;
+        }
+        /* Reject duplicate or out-of-order (group, elem) tags inside Group 0002 or dataset body. */
+        if (g == 0x0002) {
+            if (have_prev_meta && e <= prev_meta_e) {
+                salus_rt_dicom_free(h);
+                fclose(fp);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
+            have_prev_meta = 1;
+            prev_meta_e = e;
+        } else {
+            if (have_prev_body && (g < prev_body_g || (g == prev_body_g && e <= prev_body_e))) {
+                salus_rt_dicom_free(h);
+                fclose(fp);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
+            have_prev_body = 1;
+            prev_body_g = g;
+            prev_body_e = e;
         }
         if (strcmp(vr, "SQ") == 0) {
             salus_rt_dicom_free(h);
@@ -819,23 +862,79 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
 
 /* ---------------- Allow-List PS3.15 Basic Profile De-identification ---------------- */
 
-static int is_safe_technical_tag(uint16_t g, uint16_t e, const char* vr) {
+static int has_ctl_or_nul(const char* s, size_t len) {
+    if (!s && len > 0u) return 1;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20u || c == 0x7Fu) return 1;
+    }
+    return 0;
+}
+
+static int vr_eq(const char* a, const char* b) {
+    return a && b && a[0] == b[0] && a[1] == b[1] && a[2] == '\0';
+}
+
+static int is_safe_technical_tag(const DicomTag* t) {
+    if (!t) return 0;
+    const uint16_t g = t->group;
+    const uint16_t e = t->elem;
+    const char* vr = t->vr;
     if (strcmp(vr, "UN") == 0 || strcmp(vr, "SQ") == 0) return 0;
     if ((g & 1u) != 0u) return 0; /* private */
     if ((g & 0xFF00u) == 0x5000u || (g & 0xFF00u) == 0x6000u) return 0; /* curves / overlays */
-    if (g == 0x0028) {
-        /* Explicit safe Image Pixel Module technical tags (excludes 0028,1199/1214 UIDs & 0028,4000 free text). */
-        return e == 0x0002 || e == 0x0004 || e == 0x0006 || e == 0x0008 ||
-               e == 0x0010 || e == 0x0011 || e == 0x0030 || e == 0x0100 ||
-               e == 0x0101 || e == 0x0102 || e == 0x0103 || e == 0x0301 ||
-               e == 0x1050 || e == 0x1051 || e == 0x1052 || e == 0x1053 || e == 0x1054;
+    if (g == 0x7FE0 && e == 0x0010) {
+        return vr_eq(vr, "OB") || vr_eq(vr, "OW");
     }
-    if (g == 0x7FE0 && e == 0x0010) return 1; /* PixelData */
-    if (g == 0x0008 && (e == 0x0005 || e == 0x0008 || e == 0x0016 || e == 0x0060 || e == 0x0064)) return 1;
-    if (g == 0x0012 && (e == 0x0062 || e == 0x0063)) return 1;
-    if (g == 0x0018 && (e == 0x0015 || e == 0x0050 || e == 0x0060 || e == 0x0088)) return 1;
-    if (g == 0x0020 && (e == 0x0011 || e == 0x0013 || e == 0x0032 || e == 0x0037 || e == 0x1041)) return 1;
-    return 0;
+    const char* req_vr = NULL;
+    const char* alt_vr = NULL;
+    size_t max_len = 64u;
+    if (g == 0x0008) {
+        if (e == 0x0005 || e == 0x0008 || e == 0x0060 || e == 0x0064) {
+            req_vr = "CS";
+            max_len = (e == 0x0008 || e == 0x0005) ? 64u : 16u;
+        } else if (e == 0x0016) {
+            req_vr = "UI";
+            max_len = 64u;
+        }
+    } else if (g == 0x0012) {
+        if (e == 0x0062) { req_vr = "CS"; max_len = 16u; }
+        else if (e == 0x0063) { req_vr = "LO"; max_len = 64u; }
+    } else if (g == 0x0018) {
+        if (e == 0x0015) { req_vr = "CS"; max_len = 16u; }
+        else if (e == 0x0050 || e == 0x0060 || e == 0x0088) { req_vr = "DS"; max_len = 32u; }
+    } else if (g == 0x0020) {
+        if (e == 0x0011 || e == 0x0013) { req_vr = "IS"; max_len = 16u; }
+        else if (e == 0x0032 || e == 0x0037 || e == 0x1041) { req_vr = "DS"; max_len = 128u; }
+    } else if (g == 0x0028) {
+        if (e == 0x0002 || e == 0x0006 || e == 0x0010 || e == 0x0011 ||
+            e == 0x0100 || e == 0x0101 || e == 0x0102 || e == 0x0103) {
+            if (vr_eq(vr, "US") && t->len == 2u) return 1;
+            if (vr_eq(vr, "IS") && t->len <= 12u && !has_ctl_or_nul(t->value, t->len)) return 1;
+            return 0;
+        } else if (e == 0x0004 || e == 0x0301) {
+            req_vr = "CS"; max_len = 16u;
+        } else if (e == 0x0008) {
+            req_vr = "IS"; max_len = 12u;
+        } else if (e == 0x0030 || e == 0x1050 || e == 0x1051 || e == 0x1052 || e == 0x1053) {
+            req_vr = "DS"; max_len = 32u;
+        } else if (e == 0x1054) {
+            req_vr = "LO"; alt_vr = "CS"; max_len = 64u;
+        }
+    }
+    if (!req_vr) return 0;
+    if (!vr_eq(vr, req_vr) && (!alt_vr || !vr_eq(vr, alt_vr))) return 0;
+    if (t->len > max_len || has_ctl_or_nul(t->value, t->len)) return 0;
+    return 1;
+}
+
+static int is_strict_no_cs(const char* raw, size_t len) {
+    if (!raw) return 0;
+    size_t a = 0;
+    while (a < len && (raw[a] == ' ' || raw[a] == '\t' || raw[a] == '\r' || raw[a] == '\n')) ++a;
+    size_t b = len;
+    while (b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t' || raw[b - 1] == '\r' || raw[b - 1] == '\n' || raw[b - 1] == '\0')) --b;
+    return (b - a == 2u) && (raw[a] == 'N' || raw[a] == 'n') && (raw[a + 1] == 'O' || raw[a + 1] == 'o');
 }
 
 static const char* uid_remap_domain(uint16_t g, uint16_t e) {
@@ -858,21 +957,24 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_NOT_FOUND;
     }
-    /* Fail closed if any un-deidentifiable Sequence (SQ) or Burned-In Annotation (0028,0301=YES) is present. */
+    /* Fail closed on any Sequence (SQ), and require explicit Burned-In Annotation (0028,0301 == "NO"). */
+    int saw_burned_no = 0;
     for (size_t i = 0; i < ds->count; ++i) {
         if (strcmp(ds->tags[i].vr, "SQ") == 0) {
             pthread_mutex_unlock(&g_pacs_mu);
             return SALUS_PACS_ERR_INVALID;
         }
-        if (ds->tags[i].group == 0x0028 && ds->tags[i].elem == 0x0301 && ds->tags[i].value) {
-            const char* p = ds->tags[i].value;
-            while (*p == ' ' || *p == '\t') ++p;
-            if ((p[0] == 'Y' || p[0] == 'y') && (p[1] == 'E' || p[1] == 'e') &&
-                (p[2] == 'S' || p[2] == 's') && (p[3] == '\0' || p[3] == ' ' || p[3] == '\t')) {
+        if (ds->tags[i].group == 0x0028 && ds->tags[i].elem == 0x0301) {
+            if (!vr_eq(ds->tags[i].vr, "CS") || !is_strict_no_cs(ds->tags[i].value, ds->tags[i].len)) {
                 pthread_mutex_unlock(&g_pacs_mu);
                 return SALUS_PACS_ERR_INVALID;
             }
+            saw_burned_no = 1;
         }
+    }
+    if (!saw_burned_no) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_INVALID;
     }
 
     /* Phase 1: build a brand-new allow-listed tag array without mutating `ds` until all allocations succeed.
@@ -887,16 +989,22 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
     for (size_t i = 0; i < ds->count && rc == SALUS_PACS_OK; ++i) {
         const DicomTag* t = &ds->tags[i];
         if (t->group == 0x0010 && t->elem == 0x0010) {
-            rc = set_tag_locked(&staged, t->tag_hex, t->vr, "ANONYMIZED");
+            rc = set_tag_locked(&staged, t->tag_hex, "PN", "ANONYMIZED");
         } else if (t->group == 0x0010 && t->elem == 0x0020) {
-            rc = set_tag_locked(&staged, t->tag_hex, t->vr, "ANON-ID");
+            if (t->value && t->value[0] != '\0') {
+                char anon_pat[32];
+                format_hmac_patient_id(g_uid_key, t->value, anon_pat);
+                rc = set_tag_locked(&staged, t->tag_hex, "LO", anon_pat);
+            } else {
+                rc = set_tag_locked(&staged, t->tag_hex, "LO", "ANON-ID");
+            }
         } else if (uid_remap_domain(t->group, t->elem) != NULL && strcmp(t->vr, "UI") == 0) {
             if (t->value && t->value[0] != '\0') {
                 char new_uid[64];
                 format_hmac_uid(g_uid_key, uid_remap_domain(t->group, t->elem), t->value, new_uid);
                 rc = set_tag_locked(&staged, t->tag_hex, t->vr, new_uid);
             }
-        } else if (is_safe_technical_tag(t->group, t->elem, t->vr)) {
+        } else if (is_safe_technical_tag(t)) {
             rc = set_tag_bytes_locked(&staged, t->tag_hex, t->vr, t->value, t->len);
         }
     }
@@ -1078,25 +1186,62 @@ static const char* next_hl7_line(const char* seg) {
     return p;
 }
 
+static void trim_ws(char* s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    size_t a = 0;
+    while (a < len && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    size_t b = len;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    if (a > 0 && b > a) memmove(s, s + a, b - a);
+    s[b - a] = '\0';
+}
+
+static int is_msh2_sep_char(unsigned char c, unsigned char fsep) {
+    if (c < 33u || c > 126u || c == fsep) return 0;
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 0;
+    return 1;
+}
+
+static int is_active_orc1(const char* ctrl) {
+    static const char* const kAllowed[] = {
+        "NW", "XO", "SC", "RE", "RO", "RL", "RU", "PA", "CH"
+    };
+    for (size_t i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); ++i) {
+        if (strcmp(ctrl, kAllowed[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int is_active_orc5(const char* status) {
+    if (status[0] == '\0') return 1;
+    static const char* const kAllowed[] = {"IP", "SC", "CM", "A"};
+    for (size_t i = 0; i < sizeof(kAllowed) / sizeof(kAllowed[0]); ++i) {
+        if (strcmp(status, kAllowed[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
-    const char* msh = find_hl7_segment_from(hl7_orm, "MSH");
-    if (!hl7_orm || !msh || msh[3] == '\0' || msh[3] == '\r' || msh[3] == '\n') {
+    if (!hl7_orm || strncmp(hl7_orm, "MSH", 3) != 0 || strlen(hl7_orm) < 9u) {
         return SALUS_PACS_ERR_INVALID;
     }
+    const char* msh = hl7_orm;
     char field_sep = msh[3];
-    char comp_sep = '^', rep_sep = '~', esc_char = '\\', sub_sep = '&';
-    if (msh[4] && msh[4] != field_sep && msh[4] != '\r' && msh[4] != '\n') {
-        comp_sep = msh[4];
-        if (msh[5] && msh[5] != field_sep && msh[5] != '\r' && msh[5] != '\n') {
-            rep_sep = msh[5];
-            if (msh[6] && msh[6] != field_sep && msh[6] != '\r' && msh[6] != '\n') {
-                esc_char = msh[6];
-                if (msh[7] && msh[7] != field_sep && msh[7] != '\r' && msh[7] != '\n') {
-                    sub_sep = msh[7];
-                }
-            }
+    if (field_sep != '|') return SALUS_PACS_ERR_INVALID;
+    for (int i = 4; i < 8; ++i) {
+        if (!is_msh2_sep_char((unsigned char)msh[i], (unsigned char)field_sep)) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        for (int j = 4; j < i; ++j) {
+            if (msh[i] == msh[j]) return SALUS_PACS_ERR_INVALID;
         }
     }
+    if (msh[8] != field_sep) return SALUS_PACS_ERR_INVALID;
+    char comp_sep = msh[4];
+    char rep_sep = msh[5];
+    char esc_char = msh[6];
+    char sub_sep = msh[7];
 
     char msg_type[32];
     if (extract_hl7_field(msh, 8, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
@@ -1133,7 +1278,7 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         }
     }
 
-    /* Inspect EVERY ORC segment: reject cancelled, discontinued, or held orders. */
+    /* Inspect EVERY ORC segment: enforce strict allowlist of active schedulable order codes. */
     char orc_prefix[5] = {'O', 'R', 'C', field_sep, '\0'};
     const char* scan = hl7_orm;
     while (1) {
@@ -1144,22 +1289,18 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                               order_ctrl, sizeof(order_ctrl)) != 0) {
             return SALUS_PACS_ERR_INVALID;
         }
-        if (strcmp(order_ctrl, "CA") == 0 || strcmp(order_ctrl, "OC") == 0 ||
-            strcmp(order_ctrl, "CR") == 0 || strcmp(order_ctrl, "DC") == 0 ||
-            strcmp(order_ctrl, "OD") == 0 || strcmp(order_ctrl, "DR") == 0 ||
-            strcmp(order_ctrl, "OH") == 0 || strcmp(order_ctrl, "HD") == 0) {
+        trim_ws(order_ctrl);
+        if (!is_active_orc1(order_ctrl)) {
             return SALUS_PACS_ERR_INVALID;
         }
-        if (strcmp(order_ctrl, "SC") == 0) {
-            char order_status[16];
-            if (extract_hl7_field(orc, 5, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
-                                  order_status, sizeof(order_status)) != 0) {
-                return SALUS_PACS_ERR_INVALID;
-            }
-            if (strcmp(order_status, "CA") == 0 || strcmp(order_status, "DC") == 0 ||
-                strcmp(order_status, "HD") == 0) {
-                return SALUS_PACS_ERR_INVALID;
-            }
+        char order_status[16];
+        if (extract_hl7_field(orc, 5, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+                              order_status, sizeof(order_status)) != 0) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        trim_ws(order_status);
+        if (!is_active_orc5(order_status)) {
+            return SALUS_PACS_ERR_INVALID;
         }
         scan = next_hl7_line(orc);
     }
@@ -1169,6 +1310,11 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     const char* pid = find_hl7_segment_from(hl7_orm, pid_prefix);
     const char* obr = find_hl7_segment_from(hl7_orm, obr_prefix);
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
+    /* Fail closed on multi-patient / multi-order batch messages (>1 PID or >1 OBR segment). */
+    if (find_hl7_segment_from(next_hl7_line(pid), pid_prefix) != NULL ||
+        find_hl7_segment_from(next_hl7_line(obr), obr_prefix) != NULL) {
+        return SALUS_PACS_ERR_INVALID;
+    }
 
     char pat_id[128], pat_name[128], accession[64], modality[32], proc_desc[128];
     if (extract_hl7_field(pid, 3, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id)) != 0 ||

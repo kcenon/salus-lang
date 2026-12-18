@@ -115,9 +115,11 @@ class G3DefensiveFuzzTests(unittest.TestCase):
             errs2 = net_audit_policy.validate_net_config(net_audit_policy.TlsConfig(read_timeout_ms=bad_timeout))
             self.assertTrue(any("E_NET_TIMEOUT" in e for e in errs2))
 
-        # Empty SOUP identifier rejected
+        # Empty or whitespace SOUP identifier and unwaived require_mtls=False rejected
         errs = net_audit_policy.validate_net_config(net_audit_policy.TlsConfig(soup_library=""))
         self.assertTrue(any("E_TLS_SOUP" in e for e in errs))
+        errs_mtls = net_audit_policy.validate_net_config(net_audit_policy.TlsConfig(require_mtls=False))
+        self.assertTrue(any("E_TLS_MTLS" in e for e in errs_mtls))
 
         # Plaintext exception requires valid RC- token and explicit phi_plaintext_policy when carrying PHI
         errs_rc = net_audit_policy.validate_net_config(net_audit_policy.TlsConfig(allow_plaintext_rc="BAD-TOKEN"))
@@ -147,20 +149,25 @@ class G3DefensiveFuzzTests(unittest.TestCase):
             boundary.authorize_and_execute(None, "quarantine.release", "study-1", 10)
         self.assertIn("E_OPS_AUTH", str(ctx.exception))
 
-        # Expired session
-        expired = med_core.OpsSession(operator_id="op-1", role="admin", expires_tick=5)
+        # Expired or unsigned sessions rejected
+        expired = boundary.issue_session("op-1", "admin", expires_tick=5)
         with self.assertRaises(PermissionError) as ctx:
             boundary.authorize_and_execute(expired, "quarantine.release", "study-1", 6)
         self.assertIn("E_OPS_EXPIRED", str(ctx.exception))
+        forged_unsigned = med_core.OpsSession(operator_id="op-1", role="admin", expires_tick=100)
+        with self.assertRaises(PermissionError) as ctx:
+            boundary.authorize_and_execute(forged_unsigned, "config.approve", "cfg-2", 10)
+        self.assertIn("E_OPS_AUTH", str(ctx.exception))
 
         # Unauthorized roles & unknown actions
         for bad_role in ("viewer", "guest", "radiology_ops", "", "root"):
-            sess = med_core.OpsSession(operator_id="op-2", role=bad_role, expires_tick=100)
+            sess = med_core.OpsSession(operator_id="op-2", role=bad_role, expires_tick=100) if not bad_role else boundary.issue_session("op-2", bad_role, expires_tick=100)
             with self.assertRaises(PermissionError) as ctx:
                 boundary.authorize_and_execute(sess, "config.approve", "cfg-2", 10)
-            self.assertIn("E_OPS_RBAC", str(ctx.exception))
+            expected_code = "E_OPS_AUTH" if not bad_role else "E_OPS_RBAC"
+            self.assertIn(expected_code, str(ctx.exception))
 
-        # Hash-chained audit channel refuses raw PHI and detects tampering
+        # Hash-chained audit channel refuses raw PHI and detects tampering + truncation
         bus = net_audit_policy.SeparatedTelemetryBus()
         with self.assertRaises(ValueError) as ctx:
             bus.audit.append("op-1", "release", "study-1", raw_phi="Jane Doe 1980-01-01")
@@ -168,6 +175,9 @@ class G3DefensiveFuzzTests(unittest.TestCase):
         bus.audit.append("op-1", "release", "study-1")
         bus.audit.append("op-1", "approve", "cfg-2")
         self.assertTrue(bus.audit.verify_integrity())
+        saved_last = bus.audit.records.pop()
+        self.assertFalse(bus.audit.verify_integrity())
+        bus.audit.records.append(saved_last)
         bus.audit.records[0]["target_id"] = "tampered"
         self.assertFalse(bus.audit.verify_integrity())
 

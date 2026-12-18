@@ -52,6 +52,10 @@ def convert(meta, pixel_hex, count):
     """DICOM 파일을 파싱하는 대신 타입이 정해진 메타데이터와 16비트 저장 칸을 사용한다."""
     if meta["iod"] != "classic-ct" or meta["frames"] != 1:
         raise Rejected("outside-scope", "iod-or-frames")
+    if meta.get("modality", "CT") != "CT":
+        raise Rejected("outside-scope", "modality")
+    if meta.get("modality_lut_sequence"):
+        raise Rejected("outside-scope", "modality-lut")
     if meta["transfer"] not in ("implicit-le", "explicit-le"):
         raise Rejected("outside-scope", "transfer-syntax")
     first, _, third, *_ = meta["image_type"] + [None, None, None]

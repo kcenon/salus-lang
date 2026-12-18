@@ -22,8 +22,27 @@ class ClassicCtHuTwoPathsTests(unittest.TestCase):
         self.assertEqual(report["total"], 42)
         for eng in ("mir", "native"):
             self.assertEqual(report["paths"][eng]["matched"], 42)
+            self.assertEqual(report["paths"][eng]["executed_in_salus"], 42)
             self.assertEqual(report["paths"][eng]["mismatches"], [])
             self.assertEqual(report["paths"][eng]["rejected"], 23)
+
+    def test_salus_engines_reject_non_ct_modality_lut_and_overflow_without_partial_stdout(self) -> None:
+        import json
+
+        salus = ROOT / "compiler" / "prototype" / "build" / "salus"
+        if not salus.is_file():
+            self.skipTest("salus prototype binary not built")
+        corpus = json.loads((ROOT / "review" / "m1-hu" / "corpus.json").read_text(encoding="utf-8"))
+        defaults = corpus["defaults"]
+
+        for extra, pixel_hex, count, expected in (
+            ({"modality": "MR"}, "0100", 1, {"status": "outside-scope", "reason": "modality"}),
+            ({"modality_lut_sequence": [{"LUTDescriptor": [256, 0, 16]}]}, "0100", 1, {"status": "outside-scope", "reason": "modality-lut"}),
+            ({"slope": "1e308"}, "0000ffff", 2, {"status": "invalid", "reason": "hu-range"}),
+        ):
+            res = compare_engines.evaluate_case(salus, defaults | extra, pixel_hex, count, engines=("mir", "native"))
+            for eng in ("mir", "native"):
+                self.assertEqual(res[eng], expected, f"{eng}: {extra}")
 
     def test_archived_linux_x86_64_two_path_evidence(self) -> None:
         import hashlib

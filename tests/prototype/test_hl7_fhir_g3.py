@@ -53,6 +53,47 @@ class Hl7FhirG3Tests(unittest.TestCase):
         self.assertTrue(recovered)
         self.assertEqual(len(srv.patients), 1)
 
+    def test_med_hl7_fhir_hardening_edges(self):
+        # 1. MLLP smuggled framing bytes rejected on both encode and decode
+        with self.assertRaises(ValueError):
+            mhf.mllp_frame(b"MSH|1\x0bINJECT")
+        with self.assertRaises(ValueError):
+            mhf.mllp_frame(b"MSH|1\x1cINJECT")
+        with self.assertRaises(ValueError):
+            mhf.mllp_unframe(b"\x0bMSH|1\x0bBAD\x1c\x0d")
+
+        # 2. build_ack emits valid 12+ field MSH parseable by parse_hl7 and extracts trigger from 3-part MSH-9
+        raw_3part = (
+            b"MSH|^~\\&|HIS|HOSP|RIS|PACS|202612071200||ADT^A01^ADT_A01|CTL-3P|D|2.5.1\r"
+            b"PID|1||MRN-3P\r"
+        )
+        msg = mhf.parse_hl7(raw_3part)
+        ack_bytes = mhf.build_ack(msg, "AA")
+        ack_parsed = mhf.parse_hl7(ack_bytes)
+        self.assertEqual(ack_parsed.msg_type, "ACK^A01")
+        self.assertEqual(ack_parsed.processing_id, "D")
+
+        # 3. Non-list and nested-list modifierExtension fail closed
+        with self.assertRaises(ValueError):
+            mhf.check_modifier_extensions({"resourceType": "Patient", "modifierExtension": {"url": "x"}})
+        with self.assertRaises(ValueError):
+            mhf.check_modifier_extensions({"resourceType": "Patient", "items": [[{"modifierExtension": [{"url": "u"}]}]]})
+
+        # 4. Pre-commit timeout must NOT misreport stale existing record as committed
+        srv = mhf.InMemoryFhirR4Server()
+        srv.put_patient("P-EXIST", {"resourceType": "Patient", "id": "P-EXIST", "active": False})
+        orig_put = srv.put_patient
+
+        def timeout_before_write(pid, resource):
+            raise TimeoutError("timed out before reaching server")
+
+        srv.put_patient = timeout_before_write  # type: ignore[assignment]
+        saved, recovered = mhf.upsert_patient_with_recovery(
+            srv, "P-EXIST", {"resourceType": "Patient", "id": "P-EXIST", "active": True}
+        )
+        self.assertEqual((saved, recovered), (False, False))
+        srv.put_patient = orig_put  # type: ignore[assignment]
+
 
 if __name__ == "__main__":
     unittest.main()
