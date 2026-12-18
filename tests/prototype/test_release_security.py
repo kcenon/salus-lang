@@ -278,6 +278,54 @@ fn main() {
             )
             self.assertEqual(refuse_prov.returncode, 2)
 
+    def test_release_strips_source_directory_paths_and_refuses_trace_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            sub = Path(td) / "secret_build_host_dir"
+            sub.mkdir()
+            src = sub / "demo.sal"
+            rel_bin = Path(td) / "demo_rel"
+            src.write_text(self.SAMPLE.replace("compute(21)", "compute(0)"), encoding="utf-8")
+
+            for bad_flag in ("--trace-result", "--trace-tasks"):
+                r_bad = subprocess.run(
+                    [str(SALUS), "build", "--release", bad_flag, "-o", str(rel_bin), str(src)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r_bad.returncode, 2, r_bad.stderr)
+
+            r_rel = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_rel.returncode, 0, r_rel.stderr)
+            self.assertNotIn(b"secret_build_host_dir", rel_bin.read_bytes())
+
+            crash = subprocess.run([str(rel_bin)], capture_output=True, text=True)
+            self.assertEqual(crash.returncode, 1)
+            self.assertNotIn("secret_build_host_dir", crash.stderr)
+            self.assertIn("demo.sal:", crash.stderr)
+
+            # Multi-file async task build under --release must also strip build-host paths
+            helper = sub / "helper.sal"
+            task_entry = sub / "async_entry.sal"
+            async_bin = Path(td) / "async_rel"
+            helper.write_text("module helper;\nexport fn trip() { assert(false); }\n", encoding="utf-8")
+            task_entry.write_text(
+                "module app;\nimport helper;\nasync fn main() { let _t = time::now(); helper::trip(); }\n",
+                encoding="utf-8",
+            )
+            r_async = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(async_bin), str(task_entry)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_async.returncode, 0, r_async.stderr)
+            self.assertNotIn(b"secret_build_host_dir", async_bin.read_bytes())
+
+            async_crash = subprocess.run([str(async_bin)], capture_output=True, text=True)
+            self.assertEqual(async_crash.returncode, 1)
+            self.assertNotIn("secret_build_host_dir", async_crash.stderr)
+            self.assertIn("helper.sal:", async_crash.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

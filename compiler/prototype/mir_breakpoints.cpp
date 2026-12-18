@@ -69,7 +69,7 @@ DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& 
         while (at != none && fn.bindings.at(at).name != name) at = fn.bindings.at(at).previous;
         if (at == none) throw RuleError{"scope"};
         const Binding& binding = fn.bindings.at(at);
-        if (binding.slot == none) throw RuleError{"scalar"};
+        if (binding.slot == none || binding.masked) throw RuleError{"scalar"};
         const Type kind = fn.slots.at(binding.slot);
         if (kind != Type::I32 && kind != Type::F64 && kind != Type::F32 && kind != Type::Bool) throw RuleError{"scalar"};
         predicate.params.push_back({expr.pos, name, {expr.pos, binding.type}});

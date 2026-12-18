@@ -12,6 +12,7 @@
 #include "units.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <cstdint>
@@ -208,11 +209,103 @@ bool detect_unmasked_phi(std::string_view text, std::string& marker_out) {
 }
 
 std::string compute_mir_digest(const salus::mir::Module& mod) {
-    std::string acc = "salus.mir.v1\n";
+    std::string acc = "salus.mir.v2\n";
+    auto put_u64 = [&](std::uint64_t v) { acc += std::to_string(v) + ";"; };
+    auto put_i64 = [&](std::int64_t v) { acc += std::to_string(v) + ";"; };
+    auto put_str = [&](std::string_view s) {
+        acc += std::to_string(s.size()) + ":" + std::string(s) + ";";
+    };
+    auto put_pos = [&](const salus::Position& p) {
+        put_u64(p.file);
+        put_i64(p.line);
+        put_i64(p.column);
+    };
+    auto put_type = [&](const salus::mir::Type& t) {
+        put_i64(static_cast<int>(t.kind));
+        put_u64(t.shape);
+    };
+    put_u64(mod.entry);
+    put_u64(mod.live_io ? 1 : 0);
+    put_u64(mod.tasks ? 1 : 0);
+    put_u64(mod.result_main ? 1 : 0);
+    acc += "|arr:" + std::to_string(mod.arrays.size()) + "\n";
+    for (const auto& a : mod.arrays) {
+        put_type(a.element);
+        put_i64(a.length);
+    }
+    acc += "|str:" + std::to_string(mod.structures.size()) + "\n";
+    for (const auto& s : mod.structures) {
+        put_u64(s.fields.size());
+        for (const auto& f : s.fields) put_type(f);
+        put_u64(s.destructor);
+        put_u64(s.variants.size());
+        for (const auto& v : s.variants) {
+            put_u64(v.size());
+            for (const auto& f : v) put_type(f);
+        }
+        put_u64(s.vector_element ? 1 : 0);
+        if (s.vector_element) put_type(*s.vector_element);
+    }
+    acc += "|ps:" + std::to_string(mod.point_spaces.size()) + "\n";
+    for (const auto& ps : mod.point_spaces) put_str(ps);
+    acc += "|inf:" + std::to_string(mod.inferred_results.size()) + "\n";
+    for (const auto& [k, v] : mod.inferred_results) {
+        put_u64(k.first);
+        put_str(k.second);
+        put_str(v);
+    }
+    acc += "|eff:" + std::to_string(mod.effectful_functions.size()) + "\n";
+    for (const auto& [file_id, fn_name] : mod.effectful_functions) {
+        put_u64(file_id);
+        put_str(fn_name);
+    }
+    acc += "|ext:" + std::to_string(mod.externs.size()) + "\n";
+    for (const auto& ext : mod.externs) {
+        put_str(ext.name);
+        put_u64(ext.params.size());
+        for (const auto& p : ext.params) put_type(p);
+        put_type(ext.result);
+    }
+    acc += "|fns:" + std::to_string(mod.functions.size()) + "\n";
     for (const auto& mfn : mod.functions) {
-        acc += "fn:" + mfn.name + ":" + std::to_string(mfn.code.size()) + "\n";
+        acc += "fn:";
+        put_str(mfn.name);
+        put_pos(mfn.pos);
+        put_type(mfn.result);
+        put_u64(mfn.parameters);
+        put_u64(mfn.slots.size());
+        for (const auto& s : mfn.slots) put_type(s);
+        put_u64(mfn.owners.size());
+        for (const auto o : mfn.owners) put_u64(o);
+        put_u64(mfn.protected_result);
+        put_u64(mfn.block_local ? 1 : 0);
+        put_u64(mfn.method_specialization ? 1 : 0);
+        put_u64(mfn.phi_map_body ? 1 : 0);
+        put_u64(mfn.code.size());
+        acc += "\n";
         for (const auto& ins : mfn.code) {
-            acc += std::to_string(static_cast<int>(ins.op)) + ";";
+            put_i64(static_cast<int>(ins.op));
+            put_pos(ins.pos);
+            put_u64(ins.dst);
+            put_u64(ins.args.size());
+            for (const auto a : ins.args) put_u64(a);
+            put_str(ins.text);
+            put_i64(ins.integer);
+            put_u64(ins.i64_scale);
+            put_u64(ins.unit_ratio_num);
+            put_u64(ins.unit_ratio_den);
+            put_u64(std::bit_cast<std::uint32_t>(ins.number32));
+            put_u64(std::bit_cast<std::uint64_t>(ins.number));
+            put_u64(std::bit_cast<std::uint64_t>(ins.offset));
+            put_u64(ins.target);
+            put_u64(ins.otherwise);
+            put_u64(ins.secondary_target);
+            put_u64(ins.format_units.size());
+            for (const auto& fu : ins.format_units) put_str(fu);
+            put_u64(ins.predicate_call ? 1 : 0);
+            put_u64(ins.local_closure_call ? 1 : 0);
+            put_u64(ins.direct_repl_call ? 1 : 0);
+            acc.push_back('|');
         }
         acc.push_back('\n');
     }
@@ -792,32 +885,69 @@ int coverage_matrix_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::check(program, !library);
+        const auto analysis = salus::detail::analyze(program, !library);
+        auto mod = salus::mir::lower(program, analysis);
+        if (files.size() > 1) {
+            for (const auto& f : files) mod.sources.push_back(f.path);
+        }
 
-        std::unordered_map<std::string, std::size_t> mir_branches;
         std::optional<std::string> mir_digest;
         if (!library) {
-            const auto mod = salus::cli::lower_linked(program, files, false);
             mir_digest = compute_mir_digest(mod);
-            for (const auto& mfn : mod.functions) {
-                std::size_t branches = 0;
-                for (const auto& ins : mfn.code) {
-                    if (ins.op == salus::mir::Op::Branch) ++branches;
+        }
+
+        auto mir_index_of = [&](const salus::Function& fn) -> salus::mir::Index {
+            for (salus::mir::Index mi = 0; mi < mod.functions.size(); ++mi) {
+                const auto& mfn = mod.functions[mi];
+                if (!mfn.block_local && !mfn.method_specialization && mfn.name == fn.name &&
+                    mfn.pos.file == fn.pos.file && mfn.pos.line == fn.pos.line && mfn.pos.column == fn.pos.column) {
+                    return mi;
                 }
-                mir_branches[mfn.name] = branches;
             }
+            return salus::mir::none;
+        };
+
+        std::vector<std::size_t> fn_branches(program.functions.size(), 0);
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const salus::mir::Index mi = mir_index_of(program.functions[fi]);
+            if (mi == salus::mir::none) continue;
+            std::size_t branches = 0;
+            for (const auto& ins : mod.functions[mi].code) {
+                if (ins.op == salus::mir::Op::Branch) ++branches;
+            }
+            fn_branches[fi] = branches;
         }
 
         std::set<std::string> verified_ids;
-        for (const auto& fn : program.functions) {
-            for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+        const salus::mir::Index orig_entry = mod.entry;
+        const bool orig_result_main = mod.result_main;
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const auto& fn = program.functions[fi];
+            if (!fn.is_test || fn.trace.verifies.empty()) continue;
+            const salus::mir::Index mi = mir_index_of(fn);
+            if (mi == salus::mir::none) continue;
+            mod.entry = mi;
+            mod.result_main = (mod.functions[mi].result.kind == salus::mir::Type::Struct);
+            try {
+                std::ostringstream test_out, test_err;
+                salus::RunOptions test_opts;
+                const salus::EntryOutcome outcome = salus::mir::run(mod, test_out, test_err, nullptr, test_opts);
+                const bool passed = (outcome.kind == salus::EntryKind::Unit) || (outcome.value == 0);
+                if (passed) {
+                    for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+                }
+            } catch (const salus::Diagnostic&) {
+            } catch (const std::exception&) {
+            }
         }
+        mod.entry = orig_entry;
+        mod.result_main = orig_result_main;
 
         std::size_t total_decisions = 0;
         std::cout << "{\"schema\":\"salus.coverage_matrix.v1\",\"functions\":[";
         for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
             const auto& fn = program.functions[fi];
-            const std::size_t decisions = mir_branches.contains(fn.name) ? mir_branches[fn.name] : 0;
+            const std::size_t decisions = fn_branches[fi];
             total_decisions += decisions;
             if (fi) std::cout << ',';
             std::cout << "{\"name\":" << json_escape(fn.name)
@@ -889,8 +1019,9 @@ int evidence_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::check(program, true);
-        enforce_safety_class(program, safety_class);
+        salus::detail::Callers callers;
+        const auto analysis = salus::detail::analyze(program, true, &callers);
+        enforce_safety_class(program, &analysis, &callers, safety_class);
 
         const auto mod = salus::cli::lower_linked(program, files, false);
         if (!uses_host_backend(argv[i]))
@@ -908,24 +1039,14 @@ int evidence_command(int argc, char** argv) {
             }
         }
         std::size_t allow_count = 0, unsafe_count = 0;
-        std::function<void(const salus::Expr&)> count_expr;
-        std::function<void(const std::vector<salus::Statement>&)> count_stmts;
-        count_expr = [&](const salus::Expr& e) {
+        AstWalkCallbacks ev_cb;
+        ev_cb.on_stmt = [&](const salus::Statement& st, const std::string&) {
+            if (st.plaintext_allow) ++allow_count;
+        };
+        ev_cb.on_expr = [&](const salus::Expr& e, const std::string&, bool, bool) {
             if (e.is_unsafe) ++unsafe_count;
-            for (const auto& a : e.args) count_expr(a);
-            count_stmts(e.body);
         };
-        count_stmts = [&](const std::vector<salus::Statement>& stmts) {
-            for (const auto& st : stmts) {
-                if (st.plaintext_allow) ++allow_count;
-                for (const auto& v : st.values) count_expr(v);
-                if (st.function) count_stmts(st.function->body);
-            }
-        };
-        for (const auto& fn : program.functions) count_stmts(fn.body);
-        for (const auto& st : program.structures) {
-            if (st.destructor) count_stmts(st.destructor->body);
-        }
+        walk_program_ast(program, ev_cb);
 
         const std::string src_digest = salus::modules::digest(files);
         const std::string mir_digest = compute_mir_digest(mod);

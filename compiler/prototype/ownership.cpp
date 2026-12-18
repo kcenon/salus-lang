@@ -179,6 +179,7 @@ private:
     };
     std::vector<StructureCallLoan> structure_call_loans_;
     std::vector<Place> exclusive_receivers_;
+    std::vector<Place> exclusive_call_loans_;
     std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     std::vector<Place> iterated_vectors_;
@@ -781,8 +782,10 @@ private:
         const auto shared_base = shared_call_loans_.size();
         const auto structure_base = structure_call_loans_.size();
         const auto receiver_base = exclusive_receivers_.size();
+        const auto exclusive_loan_base = exclusive_call_loans_.size();
         const auto checked = facts_(e);
         const auto* borrowed = checked.borrowed_args;
+        const auto* exclusive_structure_args = checked.exclusive_structure_args;
         const auto text_base = text_call_loans_.size();
         std::optional<Place> closure;
         if (checked.closure_call != CaptureAccess::Read) {
@@ -794,6 +797,8 @@ private:
         for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
+            const bool exclusive_structure_arg =
+                exclusive_structure_args && !exclusive_structure_args->empty() && exclusive_structure_args->at(i);
             const bool shared_structure = facts_(argument).shared_structure;
             const bool receiver = i == 0 && checked.borrowed_receiver;
             expr(argument, exclusive || shared_structure || receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
@@ -812,14 +817,20 @@ private:
                     projection = &projection->args.front();
                 // 직접 기다리는 비동기 호출(공유 수신자나 공유 구조체 인자)에서는 뒤 인자도
                 // 같은 태스크에서 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
-                if (place && facts_(argument).forwards_mutable_borrow) {
+                if (place && exclusive_structure_arg) {
                     require_writable(*place, argument.pos, true);
                     observe_parameter(*place, CaptureAccess::Mutate);
+                    exclusive_call_loans_.push_back(*place);
+                } else {
+                    if (place && facts_(argument).forwards_mutable_borrow) {
+                        require_writable(*place, argument.pos, true);
+                        observe_parameter(*place, CaptureAccess::Mutate);
+                    }
+                    if (place)
+                        structure_call_loans_.push_back({place->var, std::move(place->path), checked.awaited_async_call});
+                    else
+                        hold_returned_borrows(*projection, checked.awaited_async_call);
                 }
-                if (place)
-                    structure_call_loans_.push_back({place->var, std::move(place->path), checked.awaited_async_call});
-                else
-                    hold_returned_borrows(*projection, checked.awaited_async_call);
             }
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -839,6 +850,7 @@ private:
         shared_call_loans_.resize(shared_base);
         structure_call_loans_.resize(structure_base);
         exclusive_receivers_.resize(receiver_base);
+        exclusive_call_loans_.resize(exclusive_loan_base);
         text_call_loans_.resize(text_base);
         if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)
             move_place(*closure, e);
@@ -1002,6 +1014,10 @@ private:
             throw Diagnostic{pos, "E_BORROW", "a shared Vec iteration cannot live across a suspension"};
         if (!exclusive_receivers_.empty())
             throw Diagnostic{pos, "E_BORROW", "a mutable method receiver cannot live across a suspension"};
+        if (!exclusive_call_loans_.empty())
+            throw Diagnostic{pos, "E_BORROW", "a mutable call argument cannot live across a suspension"};
+        if (std::ranges::any_of(scopes_, [](const Scope& scope) { return !scope.local_borrows.empty(); }))
+            throw Diagnostic{pos, "E_BORROW", "a borrowed reference cannot live across a suspension"};
         if (std::ranges::any_of(structure_call_loans_, [](const StructureCallLoan& loan) { return !loan.may_suspend; }))
             throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
         for (auto& timeout : timeouts_) {
@@ -1224,6 +1240,10 @@ private:
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
                                     "' while it is borrowed as a mutable method receiver"};
+        for (const Place& held : exclusive_call_loans_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
+                                    "' while it is borrowed as a mutable call argument"};
         for (const auto& scope : scopes_) {
             for (const auto& b : scope.local_borrows) {
                 if (b.conflicts(place, false))

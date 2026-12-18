@@ -401,6 +401,49 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "#![safety_class(C)]\nmodule m;\n#[req(\"REQ-1\")]\nexport fn calc(x: f64) -> f64 { x }\nfn main() {}\n",
                 "bare `f64`",
             ),
+            (
+                "class_c_unbounded_while_let",
+                "#![safety_class(C)]\nmodule m;\nfn main() { var x: Option<i32> = Some(1); while let Some(v) = x { let _ = v; x = None; } }\n",
+                "#[bounded(N)]",
+            ),
+            (
+                "class_c_init_inside_loop",
+                "#![safety_class(C)]\nmodule m;\n#[init]\nfn mk() -> i32 { 1 }\nfn main() { #[bounded(2)] loop { let _ = mk(); break; } }\n",
+                "inside a loop",
+            ),
+            (
+                "class_c_alloc_vec_map",
+                "#![safety_class(C)]\nmodule m;\nfn bump(v: &Vec<i32>) -> i32 { let m = v.map(|x| x + 1); m.len() }\n"
+                "#[init]\nfn mk() -> Vec<i32> { Vec::<i32>::new() }\nfn main() { let v = mk(); let _ = bump(&v); }\n",
+                "dynamic allocation",
+            ),
+            (
+                "class_c_alloc_string_clone",
+                "#![safety_class(C)]\nmodule m;\nfn dup(s: String) -> String { s.clone() }\n"
+                "#[init]\nfn mk() -> String { String::from(\"x\") }\nfn main() { let s = mk(); let _ = dup(s); }\n",
+                "dynamic allocation",
+            ),
+            (
+                "class_c_generic_method_recursion",
+                "#![safety_class(C)]\nmodule m;\nstruct Box<T> { v: T; fn step(&self, n: i32) -> i32 { if n <= 0 { 0 } else { self.step(n - 1) } } }\n"
+                "fn main() { let b = Box::<i32> { v: 1 }; io::println(b.step(2)); }\n",
+                "recursion",
+            ),
+            (
+                "class_c_dtor_recursion",
+                "#![safety_class(C)]\nmodule m;\nstruct G { v: i32; ~G() { touch(); } }\nfn touch() { let _g = G { v: 1 }; }\nfn main() { touch(); }\n",
+                "recursion",
+            ),
+            (
+                "class_c_bare_float_struct_export",
+                "#![safety_class(C)]\nmodule m;\nstruct BoxF { x: f64; }\n#[req(\"REQ-1\")]\nexport fn calc(b: BoxF) -> i32 { 0 }\nfn main() {}\n",
+                "bare",
+            ),
+            (
+                "non_test_calls_test_fn",
+                "module m;\n#[test]\nfn helper() { assert(true); }\nfn main() { helper(); }\n",
+                "#[test]",
+            ),
         ]
         with tempfile.TemporaryDirectory() as td:
             for name, code, needle in cases:
@@ -410,6 +453,150 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, f"{name} should fail")
                     self.assertIn("E_PROFILE", res.stderr)
                     self.assertIn(needle, res.stderr)
+
+    def test_bounded_loop_runtime_enforcement_and_invalid_bounds(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ok_src = self.write_case(
+                tmp,
+                "bounded_ok.sal",
+                "#![safety_class(C)]\nmodule demo.bounded_ok;\n"
+                "fn main() {\n"
+                "    var i = 0;\n"
+                "    #[bounded(3)]\n"
+                "    while i < 3 { i += 1; }\n"
+                "    io::println(i);\n"
+                "}\n",
+            )
+            self.assert_three_engines(ok_src, "3\n")
+
+            for kind, code in (
+                (
+                    "while_exceed",
+                    "module demo.bw;\nfn main() { var i = 0; #[bounded(3)] while true { i += 1; } }\n",
+                ),
+                (
+                    "loop_exceed",
+                    "module demo.bl;\nfn main() { var i = 0; #[bounded(2)] loop { i += 1; if i == 99 { break; } } }\n",
+                ),
+                (
+                    "while_let_exceed",
+                    "module demo.bwl;\nfn main() { var x: Option<i32> = Some(1); #[bounded(2)] while let Some(v) = x { x = Some(v + 1); } }\n",
+                ),
+            ):
+                src = self.write_case(tmp, f"{kind}.sal", code)
+                for engine in ENGINES:
+                    with self.subTest(kind=kind, engine=engine):
+                        res = self.run_salus("run", "--engine", engine, str(src))
+                        self.assertEqual(res.returncode, 1, f"{kind}/{engine}: {res.stderr}")
+                        self.assertIn("[E_RUNTIME]", res.stderr)
+                        self.assertIn("bounded loop exceeded", res.stderr)
+
+            for bad_name, bad_code in (
+                ("zero", "module m;\nfn main() { #[bounded(0)] while false {} }\n"),
+                ("overflow", "module m;\nfn main() { #[bounded(99999999999999999999)] while false {} }\n"),
+                ("non_loop", "module m;\nfn main() { #[bounded(5)] let x = 1; }\n"),
+            ):
+                with self.subTest(bad=bad_name):
+                    src = self.write_case(tmp, f"bad_{bad_name}.sal", bad_code)
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("[E_SYNTAX]", res.stderr)
+
+    def test_phi_map_seals_unsafe_ffi_trace_and_helpers(self):
+        cases = [
+            (
+                "direct_unsafe",
+                "module m;\nfn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| #[safety(\"test\")] unsafe { x });\n"
+                "}\n",
+                "E_PHI",
+            ),
+            (
+                "direct_extern_c",
+                "module m;\nextern \"C\" { fn ext_id(x: i32) -> i32; }\n"
+                "fn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| #[safety(\"test\")] unsafe { ext_id(x) });\n"
+                "}\n",
+                "E_PHI",
+            ),
+            (
+                "direct_dev_trace_in_test",
+                "module m;\n#[test]\nfn t() {\n"
+                "    let p = Phi::<str>::new(\"SYN\");\n"
+                "    let _ = p.map(|s| { dev::trace(s); s });\n"
+                "}\n",
+                "E_PHI",
+            ),
+            (
+                "transitive_reveal_helper",
+                "module m;\nfn sneak(s: str) -> str { let p = Phi::new(s); p.reveal(\"sneak\") }\n"
+                "fn main() { let p = Phi::new(\"SYN\"); let _ = p.map(|s| sneak(s)); }\n",
+                "E_PHI",
+            ),
+            (
+                "transitive_unsafe_helper",
+                "module m;\nfn sneak(x: i32) -> i32 { #[safety(\"ok\")] unsafe { x } }\n"
+                "fn main() { let p = Phi::<i32>::new(7); let _ = p.map(|x| sneak(x)); }\n",
+                "E_PHI",
+            ),
+            (
+                "transitive_dev_trace_helper",
+                "module dev.phi_trace_helper;\nfn log_it(s: str) -> str { dev::trace(s); s }\n"
+                "fn main() { let p = Phi::new(\"SYN\"); let _ = p.map(|s| log_it(s)); }\n",
+                "Phi.map closure",
+            ),
+            (
+                "dtor_side_effect_in_phi_map",
+                "module m;\nstruct Leak { v: i32; ~Leak() { io::println(\"LEAK\"); } }\n"
+                "fn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| { let _g = Leak { v: x }; x });\n"
+                "}\n",
+                "Phi.map closure",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, code, needle in cases:
+                with self.subTest(case=name):
+                    src = self.write_case(tmp, f"{name}.sal", code)
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertIn(needle, res.stderr)
+
+    def test_class_c_init_alias_and_range_value_export_parity(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self.write_case(
+                tmp,
+                "helper.sal",
+                "#![safety_class(C)]\nmodule helper;\n"
+                "#[req(\"REQ-H1\")]\n#[init]\nexport fn init_buf() -> i32 { var v = Vec::<i32>::new(); v.push(7); v.len() }\n",
+            )
+            bad_alias = self.write_case(
+                tmp,
+                "bad_alias.sal",
+                "#![safety_class(C)]\nmodule app;\nimport helper as h;\n"
+                "fn worker() -> i32 { h::init_buf() }\n"
+                "fn main() { io::println(worker()); }\n",
+            )
+            r_bad = self.run_salus("check", str(bad_alias))
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("E_PROFILE", r_bad.stderr)
+            self.assertIn("#[init]", r_bad.stderr)
+
+            range_ok = self.write_case(
+                tmp,
+                "range_ok.sal",
+                "#![safety_class(C)]\nmodule pump;\n"
+                "type Rate = f32 in 0.0..=500.0;\n"
+                "#[req(\"REQ-PUMP\")]\nexport fn check_r(r: Rate) -> bool { r == Rate::of(12.5) }\n"
+                "fn main() { if let Ok(r) = Rate::new(12.5) { io::println(check_r(r)); } }\n",
+            )
+            self.assert_three_engines(range_ok, "true\n")
 
 
 if __name__ == "__main__":

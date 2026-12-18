@@ -163,6 +163,7 @@ struct Binding {
     Index previous;   // 다음으로 오래된 가시 바인딩이며, 없으면 none이다.
     std::string type; // 검사된 소스 타입 표기이다(예: f64[mg]).
     std::string unit; // 수량의 표시 접미사이며, 그 외에는 비어 있다.
+    bool masked = false;
 };
 
 using NamedParameters = std::map<std::pair<std::uint32_t, std::string>, std::map<std::size_t, std::string>>;
@@ -202,6 +203,7 @@ struct Function {
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
     bool block_local = false;
     bool method_specialization = false;
+    bool phi_map_body = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -464,7 +466,8 @@ public:
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr,
-               const std::string& target_triple = {});
+               const std::string& target_triple = {},
+               bool release = false);
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell = false);
 
 struct NativeReplPanic {
@@ -542,6 +545,6 @@ int run_native_exec(const Module& module, const std::string& source, const std::
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
-                                 const std::string& input, const RunOptions& options);
+                                 const std::string& input, const RunOptions& options, bool release = false);
 
 } // namespace salus::mir

@@ -624,7 +624,10 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
 
     if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
         const std::size_t prefix = raw.starts_with("*const ") ? 7 : 5;
-        (void)parse_type(raw.substr(prefix), pos, named, binding, rank);
+        const Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
+        if (is_protected(pointee)) {
+            fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
+        }
         return simple_type(Kind::Int64);
     }
 

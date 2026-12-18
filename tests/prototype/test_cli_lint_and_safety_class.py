@@ -256,6 +256,17 @@ fn main() {
             self.assertEqual(r_pt.returncode, 1)
             self.assertIn("E_PHI", r_pt.stderr)
 
+            # Nested block reveal inside output call must trigger W_MED_PHI_REVEAL_TO_OUTPUT
+            f_nested_rev = p / "nested_rev.sal"
+            f_nested_rev.write_text(
+                "module m;\nfn main() { let p = Phi::new(\"SYN\"); io::println({ let s = p.reveal(\"ok\"); s }); }\n",
+                encoding="utf-8",
+            )
+            r_nr = run_salus("lint", "--json", str(f_nested_rev))
+            self.assertEqual(r_nr.returncode, 0, r_nr.stderr)
+            codes = [w["code"] for w in json.loads(r_nr.stdout)["warnings"]]
+            self.assertIn("W_MED_PHI_REVEAL_TO_OUTPUT", codes)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

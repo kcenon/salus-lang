@@ -93,6 +93,7 @@ struct Frame {
     Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
     Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
     std::shared_ptr<const CallRequirements> call_lease{};
+    bool in_phi_map = false;
 };
 
 // 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
@@ -461,8 +462,9 @@ private:
             revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
+        const bool in_phi_map = fn.phi_map_body || (!frames_.empty() && frames_.back().in_phi_map);
         frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), acquire_slots(fn.slots.size()),
-                                0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
+                                0, result_slot, debugger_ ? debugger_->frame_started() : 0, none, none, {}, in_phi_map});
         if (debugger_ && debugger_->live && !job_image_)
             frames_.back().call_lease = debugger_->live->retain_call_requirements(fn.call_requirements);
     }
@@ -473,6 +475,7 @@ private:
     // 여기서 마스킹된다. 집합체와 태스크 핸들은 불투명하다.
     std::string render(const Frame& frame, const Binding& binding) const {
         if (binding.slot == none) return "()";
+        if (frame.in_phi_map || binding.masked) return "<masked>";
         const Type type = frame.function->slots.at(binding.slot);
         const Value& value = slot(frame, binding.slot);
         if (std::holds_alternative<std::monostate>(value)) {
@@ -548,6 +551,7 @@ private:
     }
 
     bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
+        if (frame.in_phi_map) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
         std::vector<Value> arguments;
         for (Index index : predicate.inputs) {
             const Value& value = slot(frame, index);
@@ -1513,6 +1517,10 @@ private:
         if (inst.text == "assert") {
             hit("panic.assert", inst.pos);
             fail("assert", inst.pos, "assertion failed");
+        }
+        if (inst.text == "bounded") {
+            hit("panic.bounded", inst.pos);
+            fail("bounded", inst.pos, "bounded loop exceeded iteration limit " + std::to_string(inst.integer));
         }
         throw std::logic_error("mir::run: unknown guard kind " + inst.text);
     }

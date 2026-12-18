@@ -74,7 +74,10 @@ fn test_check_rate() {
 }
 
 fn main() {
-    test_check_rate();
+    assert(!check_rate(0));
+    assert(check_rate(1));
+    assert(check_rate(500));
+    assert(!check_rate(501));
     io::println("sample passed");
 }
 """

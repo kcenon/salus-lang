@@ -102,6 +102,57 @@ async fn main() {
             self.assertIn("child task cannot capture", r_bld.stderr)
             self.assertFalse(out_bin.exists())
 
+    def test_arc_sync_and_send_diamond_struct_check(self) -> None:
+        bad_src = """module clinic.arc_cell;
+struct Leaf { val: Cell<i32>; }
+struct Pair { a: Leaf; b: Leaf; }
+fn read_pair(p: Arc<Pair>) -> i32 { 1 }
+async fn main() {
+    let x = Arc::<Pair>::new(Pair { a: Leaf { val: Cell::new(1) }, b: Leaf { val: Cell::new(2) } });
+    task::scope(async |s| {
+        s.spawn_parallel(read_pair(x));
+    }).await;
+}
+"""
+        bad_direct_wrap = """module clinic.arc_wrap_cell;
+struct Wrap { c: Cell<i32>; }
+fn read_wrap(w: Arc<Wrap>) -> i32 { 1 }
+async fn main() {
+    let x = Arc::<Wrap>::new(Wrap { c: Cell::new(7) });
+    task::scope(async |s| {
+        s.spawn_parallel(read_wrap(x));
+    }).await;
+}
+"""
+        ok_src = """module clinic.arc_dag;
+struct Leaf { val: i32; }
+struct Pair { a: Leaf; b: Leaf; }
+fn read_pair(p: Arc<Pair>) -> i32 { 9 }
+async fn main() {
+    let x = Arc::<Pair>::new(Pair { a: Leaf { val: 4 }, b: Leaf { val: 5 } });
+    task::scope(async |s| {
+        s.spawn_parallel(read_pair(x));
+    }).await;
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            for label, src in (("pair_cell", bad_src), ("wrap_cell", bad_direct_wrap)):
+                with self.subTest(bad=label):
+                    f_bad = td / f"{label}.sal"
+                    f_bad.write_text(src, encoding="utf-8")
+                    r_bad = run_salus("check", str(f_bad))
+                    self.assertEqual(r_bad.returncode, 1, r_bad.stderr)
+                    self.assertIn("[E_TYPE]", r_bad.stderr)
+
+            f_ok = td / "ok.sal"
+            f_ok.write_text(ok_src, encoding="utf-8")
+            r_ok = run_salus("check", str(f_ok))
+            # Arc<Pair> without Cell passes is_sync_type and is_send_type (only rejected for move-only E_MOVE)
+            self.assertEqual(r_ok.returncode, 1, r_ok.stderr)
+            self.assertIn("[E_MOVE]", r_ok.stderr)
+            self.assertNotIn("[E_TYPE]", r_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

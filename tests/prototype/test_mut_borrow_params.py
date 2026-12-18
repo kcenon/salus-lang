@@ -173,6 +173,38 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "fn main() {}\n",
                 "[E_BORROW]",
             ),
+            (
+                "local_borrow_across_await_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "async fn tick() -> i32 { 1 }\n"
+                "async fn bad() {\n"
+                "    var c = Counter { count: 1 };\n"
+                "    let r = &mut c;\n"
+                "    let _ = tick().await;\n"
+                "    r.count = 2;\n"
+                "}\n"
+                "fn main() {}\n",
+                "[E_BORROW]",
+            ),
+            (
+                "mut_arg_concurrent_field_read_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn bump(c: &mut Counter, delta: i32) { c.count = c.count + delta; }\n"
+                "fn main() { var c = Counter { count: 1 }; bump(&mut c, c.count); }\n",
+                "[E_BORROW]",
+            ),
+            (
+                "mut_arg_across_await_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn bump(c: &mut Counter, delta: i32) { c.count = c.count + delta; }\n"
+                "async fn tick() -> i32 { 1 }\n"
+                "async fn bad() { var c = Counter { count: 1 }; bump(&mut c, tick().await); }\n"
+                "fn main() {}\n",
+                "[E_BORROW]",
+            ),
         ]
         with tempfile.TemporaryDirectory() as td:
             for name, code, expected in cases:

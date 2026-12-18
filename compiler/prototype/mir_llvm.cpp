@@ -105,11 +105,16 @@ struct Context {
     std::string_view attributes;
     bool repl = false;
     bool skip_identity_finite_check = false;
+    bool release = false;
     DwarfBuilder* dwarf = nullptr;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
-        return pos.file != 0 && pos.file < module.sources.size() ? std::string_view(module.sources[pos.file]) : source;
+        const std::string_view raw =
+            pos.file != 0 && pos.file < module.sources.size() ? std::string_view(module.sources[pos.file]) : source;
+        if (!release) return raw;
+        const std::size_t sep = raw.find_last_of("/\\");
+        return sep == std::string_view::npos ? raw : raw.substr(sep + 1);
     }
 
     // 다중 파일 모듈은 태스크 런타임과 --trace-mir 적중에 경로 표의 파일 번호를 함께 넘긴다. 산술 패닉은
@@ -1115,6 +1120,11 @@ private:
                 const std::string res = temp();
                 line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
                 free_cstrs();
+                if (ext.result == Type::F64) {
+                    require_finite(res, ins.pos, "numeric overflow: extern \"C\" call returned non-finite f64");
+                } else if (ext.result == Type::F32) {
+                    require_finite32(res, ins.pos, "numeric overflow: extern \"C\" call returned non-finite f32");
+                }
                 store(ins.dst, ext.result, res);
             }
             return;
@@ -2635,6 +2645,9 @@ private:
         } else if (ins.text == "assert") {
             panic = "panic.assert";
             message = "assertion failed";
+        } else if (ins.text == "bounded") {
+            panic = "panic.bounded";
+            message = "bounded loop exceeded iteration limit " + std::to_string(ins.integer);
         } else {
             invalid("unknown guard kind `" + ins.text + "`");
         }
@@ -2884,7 +2897,7 @@ std::string emit_source_table(const Context& ctx, std::ostream& out) {
     const std::size_t count = std::max<std::size_t>(ctx.module.sources.size(), 1);
     out << "@salus.sources = private unnamed_addr constant [" << count << " x ptr] [";
     for (std::size_t i = 0; i < count; ++i)
-        out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(i == 0 ? ctx.source : ctx.module.sources[i]);
+        out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(ctx.source_of({1, 1, static_cast<std::uint32_t>(i)}));
     out << "]\n\n";
     return "ptr @salus.sources, i32 " + std::to_string(count);
 }
@@ -3101,12 +3114,12 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     const int trace = options.task_trace != nullptr ? 1 : 0;
     std::string wrapper = "@salus_tasks_main";
     std::string path_arg;
-    std::string source_arg = "ptr " + ctx.pool.c_string(ctx.source);
+    std::string source_arg = "ptr " + ctx.pool.c_string(ctx.source_of({1, 1, 0}));
     if (ctx.located()) {
         // 다중 파일 모듈은 연결 순서의 경로 표를 넘기고, 세 래퍼 대신 경로·지문이 null일 수 있는 래퍼 하나를 쓴다.
         out << "@salus.sources = private unnamed_addr constant [" << module.sources.size() << " x ptr] [";
         for (std::size_t i = 0; i < module.sources.size(); ++i)
-            out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(i == 0 ? ctx.source : module.sources[i]);
+            out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(ctx.source_of({1, 1, static_cast<std::uint32_t>(i)}));
         out << "]\n\n";
         source_arg = "ptr @salus.sources, i32 " + std::to_string(module.sources.size());
         // --trace-mir는 적중 훅의 모양이 다르므로(salus_hit_at) 같은 인수의 별도 래퍼를 쓴다.
@@ -3153,7 +3166,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
                const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
-               const std::string& target_triple) {
+               const std::string& target_triple, bool release) {
     if (!target_triple.empty()) {
         for (const char ch : target_triple) {
             const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
@@ -3195,10 +3208,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     const bool self_contained = recording && recording->self_contained;
     // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
     // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
-    DwarfBuilder dwarf(source);
+    std::optional<DwarfBuilder> dwarf;
+    if (!release) dwarf.emplace(source);
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address" : "", false,
-                          self_contained && !explicit_nonfinite, &dwarf};
+                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -3248,7 +3262,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     if (!module.externs.empty()) ir << '\n';
     ir << body.view();
-    dwarf.emit(ir);
+    if (dwarf) dwarf->emit(ir);
 }
 
 static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitize) {
