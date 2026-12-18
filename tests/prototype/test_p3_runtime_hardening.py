@@ -49,8 +49,8 @@ class TestP3RuntimeHardening(unittest.TestCase):
 
     def test_ops_rbac_and_matching_config_approval_rollback_52_53(self) -> None:
         ops = med_core.OpsBoundary()
-        admin = med_core.OpsSession(operator_id="op-1", role="admin", expires_tick=100)
-        viewer = med_core.OpsSession(operator_id="op-2", role="viewer", expires_tick=100)
+        admin = ops.issue_session("op-1", "admin", expires_tick=100)
+        viewer = ops.issue_session("op-2", "viewer", expires_tick=100)
         with self.assertRaises(PermissionError):
             ops.authorize_and_execute(viewer, "config.approve", "match-v2", now_tick=10)
         with self.assertRaises(PermissionError):
@@ -58,12 +58,12 @@ class TestP3RuntimeHardening(unittest.TestCase):
         rec = ops.authorize_and_execute(admin, "config.approve", "match-v2", now_tick=10)
         self.assertEqual(rec["operator"], "op-1")
 
-        store = med_core.MatchingConfigStore(med_core.MatchingConfig(version=1, allowed_issuers=("HOSP-A",)))
+        store = med_core.MatchingConfigStore(med_core.MatchingConfig(version=1, allowed_issuers=("HOSP-A",)), ops=ops)
         with self.assertRaises(PermissionError):
-            store.apply(med_core.MatchingConfig(version=2, allowed_issuers=("HOSP-A", "HOSP-B"), approved_by=None))
-        store.apply(med_core.MatchingConfig(version=2, allowed_issuers=("HOSP-A", "HOSP-B"), approved_by="op-1"))
+            store.apply(med_core.MatchingConfig(version=2, allowed_issuers=("HOSP-A", "HOSP-B"), approved_by=None), session=admin)
+        store.apply(med_core.MatchingConfig(version=2, allowed_issuers=("HOSP-A", "HOSP-B"), approved_by="op-1"), session=admin, now_tick=12)
         self.assertEqual(store.active.version, 2)
-        rolled = store.rollback()
+        rolled = store.rollback(session=admin, now_tick=13)
         self.assertEqual(rolled.version, 1)
 
     def test_hl7_fhir_a01_fault_drills_and_demo_guard_50_51_56(self) -> None:

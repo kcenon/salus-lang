@@ -10,16 +10,26 @@ export fn approx_sqrt(x: f64) -> f64
 pre(x > 0.0)
 post(r: r > 0.0)
 {
-    var g = x * 0.5;
-    if g < 1.0 {
-        g = 1.0;
+    var s = x;
+    var scale = 1.0;
+    var red: i32 = 0;
+    while s >= 4.0 && red < 512 {
+        s = s * 0.25;
+        scale = scale * 2.0;
+        red += 1;
     }
+    while s < 0.25 && red < 512 {
+        s = s * 4.0;
+        scale = scale * 0.5;
+        red += 1;
+    }
+    var g = 0.5 * (1.0 + s);
     var step: i32 = 0;
-    while step < 8 {
-        g = 0.5 * (g + x / g);
+    while step < 10 {
+        g = 0.5 * (g + s / g);
         step += 1;
     }
-    g
+    g * scale
 }
 
 // Mosteller 공식: BSA (m2) = sqrt((height_cm * weight_kg) / 3600)

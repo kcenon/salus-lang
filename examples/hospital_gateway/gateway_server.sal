@@ -32,6 +32,7 @@ fn persist_ingest_and_audit(
     digest: str,
     audit_res_id: str,
 ) -> i32 {
+    let now_ms = time::now_unix_ms();
     match db::open_wal_raii(db_path) {
         Err(de) => {
             io::println(f"server-err db op={de.op} code={de.code}");
@@ -39,15 +40,28 @@ fn persist_ingest_and_audit(
         },
         Ok(h) => {
             var dbh = h;
-            match dbh.journal_append(idem_key, fhir_json, 1734500000) {
+            let raw_h = dbh.raw_handle();
+            if db::begin(raw_h) != 0 {
+                io::println("server-err db-begin");
+                return 21;
+            }
+            match dbh.journal_append(idem_key, fhir_json, now_ms) {
                 Err(je) => {
+                    let _ = db::rollback(raw_h);
                     io::println(f"server-err journal op={je.op} code={je.code}");
                     return 22;
                 },
-                Ok(_) => {},
+                Ok(inserted) => {
+                    if inserted == 0 {
+                        let _ = db::rollback(raw_h);
+                        io::println("server-err duplicate-idempotency-key");
+                        return 27;
+                    }
+                },
             }
-            match dbh.put(idem_key, digest, 1734500000) {
+            match dbh.put(idem_key, digest, now_ms) {
                 Err(pe) => {
+                    let _ = db::rollback(raw_h);
                     io::println(f"server-err put op={pe.op} code={pe.code}");
                     return 23;
                 },
@@ -55,27 +69,34 @@ fn persist_ingest_and_audit(
             }
             match dbh.journal_mark_done(idem_key) {
                 Err(me) => {
+                    let _ = db::rollback(raw_h);
                     io::println(f"server-err mark-done op={me.op} code={me.code}");
                     return 24;
                 },
                 Ok(_) => {},
             }
-        },
-    }
-
-    match audit::open_raii(audit_path) {
-        Err(ae) => {
-            io::println(f"server-err audit-open op={ae.op} code={ae.code}");
-            return 25;
-        },
-        Ok(a) => {
-            var alog = a;
-            match alog.append("hospital-gateway", "INGEST_FHIR", audit_res_id, 1734500000) {
-                Err(awe) => {
-                    io::println(f"server-err audit-append op={awe.op} code={awe.code}");
-                    return 26;
+            match audit::open_raii(audit_path) {
+                Err(ae) => {
+                    let _ = db::rollback(raw_h);
+                    io::println(f"server-err audit-open op={ae.op} code={ae.code}");
+                    return 25;
                 },
-                Ok(_) => {},
+                Ok(a) => {
+                    var alog = a;
+                    match alog.append("hospital-gateway", "INGEST_FHIR", audit_res_id, now_ms) {
+                        Err(awe) => {
+                            let _ = db::rollback(raw_h);
+                            io::println(f"server-err audit-append op={awe.op} code={awe.code}");
+                            return 26;
+                        },
+                        Ok(_) => {},
+                    }
+                },
+            }
+            if db::commit(raw_h) != 0 {
+                let _ = db::rollback(raw_h);
+                io::println("server-err db-commit");
+                return 28;
             }
         },
     }
@@ -129,21 +150,28 @@ fn run_serve() -> i32 {
                         var body = "";
                         var body_ok = false;
                         var reads: i32 = 0;
-                        while reads < 16 {
+                        while reads < 64 {
                             let chunk = stream.read(4096, 5000);
                             if text::byte_len(chunk) == 0 {
                                 break;
                             }
                             raw_req = f"{raw_req}{chunk}";
-                            match http::parse_body_framed(raw_req) {
-                                Ok(parsed_body) => {
-                                    body = parsed_body;
-                                    body_ok = true;
-                                    break;
-                                },
-                                Err(_) => {
-                                    reads += 1;
-                                },
+                            if text::contains(raw_req, "\r\n\r\n") {
+                                match http::parse_body_framed_strict(raw_req) {
+                                    Ok(parsed_body) => {
+                                        body = parsed_body;
+                                        body_ok = true;
+                                        break;
+                                    },
+                                    Err(http::HttpFrameError::TruncatedBody) => {
+                                        reads += 1;
+                                    },
+                                    Err(_) => {
+                                        break;
+                                    },
+                                }
+                            } else {
+                                reads += 1;
                             }
                         }
 
@@ -171,6 +199,10 @@ fn run_serve() -> i32 {
                                 let prc = persist_ingest_and_audit(
                                     db_path, audit_path, idem_key, rec.fhir_json, digest, audit_res,
                                 );
+                                if prc == 27 {
+                                    let _ = http::send_tls_response(stream.raw_handle(), 409, "text/plain", "duplicate-idempotency-key", 5000);
+                                    return prc;
+                                }
                                 if prc != 0 {
                                     let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "persist-error", 5000);
                                     return prc;

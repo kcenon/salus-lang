@@ -45,26 +45,31 @@ class TestP3bP4E2eHardening(unittest.TestCase):
 
     def test_quarantine_export_wipe_rematch_and_audit_hold_recovery_26_61_62_63(self) -> None:
         ctrl = quarantine_cli.QuarantineController()
-        ctrl.quarantine("STUDY-1", "MRN-OLD")
+        ingest = ctrl.issue_session("ingest-svc", "ingest")
+        ops = ctrl.issue_session("op-1", "radiology_ops")
+        study_uid = "1.2.826.0.1.3680043.1"
+        ctrl.quarantine(study_uid, "MRN-OLD", session=ingest)
 
         # #63: Audit outage holds release & auto-rematch, then recovers cleanly
         ctrl.audit_outage = True
         with self.assertRaises(RuntimeError):
-            ctrl.release("STUDY-1", "MRN-NEW", actor="op-1", role="radiology_ops")
+            ctrl.release(study_uid, "MRN-NEW", 1, ops)
         self.assertEqual(len(ctrl.pending_audit_hold), 1)
+        self.assertEqual(ctrl.pending_audit_hold[0]["action"], "ACTION_HELD_AUDIT_OUTAGE")
         self.assertEqual(ctrl.auto_rematch_on_order_or_merge("MRN-OLD", "MRN-NEW", "ORD-1"), [])
 
         ctrl.audit_outage = False
         self.assertEqual(ctrl.recover_audit_hold(), 1)
-        self.assertEqual(ctrl.auto_rematch_on_order_or_merge("MRN-OLD", "MRN-NEW", "ORD-1"), ["STUDY-1"])
-        self.assertEqual(ctrl.studies["STUDY-1"].state, "LINKED")
+        self.assertEqual(ctrl.audit_log[-1]["action"], "ACTION_HELD_AUDIT_OUTAGE")
+        self.assertEqual(ctrl.auto_rematch_on_order_or_merge("MRN-OLD", "MRN-NEW", "ORD-1"), [study_uid])
+        self.assertEqual(ctrl.studies[study_uid].state, "LINKED")
 
         # #26 & #61: Review export + verified copy deletion
         with tempfile.TemporaryDirectory() as td_str:
             export_dir = Path(td_str) / "review"
-            copy_p = ctrl.export_for_review("STUDY-1", export_dir, actor="op-1", role="radiology_ops")
+            copy_p = ctrl.export_for_review(study_uid, export_dir, ops)
             self.assertTrue(copy_p.exists())
-            self.assertEqual(ctrl.wipe_review_copies("STUDY-1", actor="op-1", role="radiology_ops"), 1)
+            self.assertEqual(ctrl.wipe_review_copies(study_uid, ops), 1)
             self.assertFalse(copy_p.exists())
 
     def test_p4_scu_scp_dicomweb_deid_and_codec_sandbox_74_78_31(self) -> None:

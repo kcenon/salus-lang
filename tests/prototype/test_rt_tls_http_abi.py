@@ -453,6 +453,7 @@ export fn main() -> i32 {
 
         probe_sal = """
 module http_edge_probe;
+import salus.tls;
 import salus.http;
 import salus.env;
 
@@ -493,12 +494,37 @@ export fn main() -> i32 {
             Ok(_) => { return 73; },
             Err(_) => {},
         }
+        // Strict framing rejects trailing smuggled bytes, malformed request lines, and CL/TE in chunked trailers
+        match http::parse_body_framed_strict("POST /a HTTP/1.1\\r\\nContent-Length: 5\\r\\n\\r\\nhelloEXTRA") {
+            Ok(_) => { return 74; },
+            Err(_) => {},
+        }
+        match http::parse_body_framed_strict("POST /b HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\nSMUGGLED") {
+            Ok(_) => { return 75; },
+            Err(_) => {},
+        }
+        match http::parse_body_framed("BADREQUESTLINE\\r\\nContent-Length: 0\\r\\n\\r\\n") {
+            Ok(_) => { return 76; },
+            Err(_) => {},
+        }
+        match http::parse_body_framed("POST /g HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nContent-Length: 5\\r\\n\\r\\n") {
+            Ok(_) => { return 77; },
+            Err(_) => {},
+        }
+        // Mismatched partial client mTLS (cert without key) must fail closed (-1)
+        if tls::connect("127.0.0.1", 443, "/nonexistent-ca.pem", "/only-cert.pem", "", 0, 100) != -1 {
+            return 78;
+        }
+        // Unknown tls_profile must fail closed (-1)
+        if tls::connect("127.0.0.1", 443, "/nonexistent-ca.pem", "", "", 99, 100) != -1 {
+            return 79;
+        }
         io::println("SALUS_TEST_OK");
         return 0;
     }
     let method: str = if mode == "head" { "HEAD" } else { "GET" };
     let resp: i32 = http::request(method, "127.0.0.1", port, "/probe", "text/plain", "", 400);
-    if mode == "timeout" {
+    if mode == "timeout" || mode == "reject" {
         if resp >= 0 {
             let _c: i32 = http::response_close(resp);
             return 66;
@@ -541,6 +567,10 @@ export fn main() -> i32 {
                 ("head", b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nConnection: close\r\n\r\n", False),
                 ("interim100", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone", False),
                 ("timeout", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npartial", True),
+                ("reject", b"HTTP/1.1 200 OK\r\nX: a\rContent-Length: 4\r\n\r\ndone", False),
+                ("reject", b"HTTP/1.1 200 OK\r\nTransfer-Encoding : chunked\r\n\r\n1\r\nA\r\n0\r\n\r\n", False),
+                ("reject", b"HTTP/1.1 +200 OK\r\nContent-Length: 0\r\n\r\n", False),
+                ("reject", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 ;ext\r\nhi\r\n0\r\n\r\n", False),
             ]
             for mode, raw_resp, stall in cases:
                 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

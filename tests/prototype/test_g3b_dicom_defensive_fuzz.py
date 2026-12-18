@@ -77,31 +77,42 @@ class G3bDicomDefensiveFuzzTests(unittest.TestCase):
 
     def test_quarantine_privilege_boundary_and_audit_outage_hold(self) -> None:
         ctrl = quarantine_cli.QuarantineController()
-        ctrl.quarantine("study-sec-1", "MRN-SEC-1")
+        ingest = ctrl.issue_session("ingest-svc", "ingest")
+        admin = ctrl.issue_session("op1", "admin")
+        study_uid = "1.2.840.10008.99"
+        ctrl.quarantine(study_uid, "MRN-SEC-1", session=ingest)
         with tempfile.TemporaryDirectory(prefix="g3b-exp-") as tmp:
             export_dir = pathlib.Path(tmp)
             for bad_role in ("guest", "viewer", "clinician", "", "superuser"):
+                bad_sess = (
+                    quarantine_cli.QuarantineSession("mallory", bad_role, token="")
+                    if not bad_role
+                    else ctrl.issue_session("mallory", bad_role)
+                )
                 with self.assertRaises(PermissionError) as ctx:
-                    ctrl.release("study-sec-1", "MRN-NEW", "mallory", bad_role)
+                    ctrl.release(study_uid, "MRN-NEW", 1, bad_sess)
                 self.assertIn("E_OPS_FORGED", str(ctx.exception))
                 with self.assertRaises(PermissionError):
-                    ctrl.export_for_review("study-sec-1", export_dir, "mallory", bad_role)
+                    ctrl.export_for_review(study_uid, export_dir, bad_sess)
                 with self.assertRaises(PermissionError):
-                    ctrl.wipe_review_copies("study-sec-1", "mallory", bad_role)
+                    ctrl.wipe_review_copies(study_uid, bad_sess)
 
             # Audit outage holds all external state transitions (CL-28)
             ctrl.audit_outage = True
             with self.assertRaises(RuntimeError) as ctx:
-                ctrl.release("study-sec-1", "MRN-NEW", "op1", "admin")
+                ctrl.release(study_uid, "MRN-NEW", 1, admin)
             self.assertIn("E_AUDIT_OUTAGE", str(ctx.exception))
-            self.assertEqual(ctrl.studies["study-sec-1"].state, "QUARANTINED")
+            self.assertEqual(ctrl.studies[study_uid].state, "QUARANTINED")
             self.assertEqual(ctrl.auto_rematch_on_order_or_merge("MRN-SEC-1", "MRN-SURV", "ORD-1"), [])
             self.assertEqual(len(ctrl.pending_audit_hold), 1)
+            self.assertEqual(ctrl.pending_audit_hold[0]["action"], "ACTION_HELD_AUDIT_OUTAGE")
 
-            # Recovery replays held audit records
+            # Recovery logs held attempt explicitly without fabricating committed release
             ctrl.audit_outage = False
             self.assertEqual(ctrl.recover_audit_hold(), 1)
             self.assertEqual(len(ctrl.pending_audit_hold), 0)
+            self.assertEqual(ctrl.audit_log[-1]["action"], "ACTION_HELD_AUDIT_OUTAGE")
+            self.assertFalse(ctrl.audit_log[-1]["committed"])
 
     def test_ct_hu_oracle_fuzz_handles_arbitrary_metadata_without_crash(self) -> None:
         corpus = json.loads((ROOT / "review" / "m1-hu" / "corpus.json").read_text(encoding="utf-8"))

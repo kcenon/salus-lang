@@ -5,6 +5,23 @@ module dicom_deid.cli;
 import salus.dicom;
 import salus.env;
 
+fn sanitize_cli_field(s: str) -> str {
+    var out = "";
+    var i: i32 = 0;
+    let n = text::byte_len(s);
+    while i < n {
+        let ch = text::slice(s, i, i + 1);
+        let b = text::byte_at(s, i);
+        if b < 32 || b == 127 {
+            out = f"{out}_";
+        } else {
+            out = f"{out}{ch}";
+        }
+        i += 1;
+    }
+    out
+}
+
 fn main() -> i32 {
     if env::arg_count() < 2 {
         io::println("deid-err usage");
@@ -32,9 +49,9 @@ fn main() -> i32 {
                             return 1;
                         },
                         Ok(_) => {
-                            let modality = ds.get_raw(dicom::tag_modality());
-                            let deid_flag = ds.get_raw("00120062");
-                            let method = ds.get_raw("00120063");
+                            let modality = sanitize_cli_field(ds.get_raw(dicom::tag_modality()));
+                            let deid_flag = sanitize_cli_field(ds.get_raw("00120062"));
+                            let method = sanitize_cli_field(ds.get_raw("00120063"));
                             io::println(f"deid-ok modality={modality} deid={deid_flag} method={method}");
                             return 0;
                         },
