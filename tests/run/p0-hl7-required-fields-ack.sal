@@ -1,0 +1,39 @@
+module p0.hl7_ack;
+
+import salus.hl7;
+
+fn ack_for_inbound(raw: str) -> str {
+    match hl7::parse(raw) {
+        Err(_) => "MSA|AE|UNKNOWN|E_PARSE",
+        Ok(msg) => {
+            let pid3 = msg.patient_id().unwrap_or("");
+            if text::byte_len(pid3) == 0 {
+                return hl7::build_ack(&msg, "AE", "MISSING_PID3", "GW", "HOSP")
+                .unwrap_or("MSA|AE|UNKNOWN|MISSING_PID3");
+            }
+            if msg.message_type() == "ORM^O01" {
+                let orc2 = msg.field("ORC", 2).unwrap_or("");
+                if text::byte_len(orc2) == 0 {
+                    return hl7::build_ack(&msg, "AE", "MISSING_ORDER", "GW", "HOSP")
+                    .unwrap_or("MSA|AE|UNKNOWN|MISSING_ORDER");
+                }
+            }
+            hl7::build_ack(&msg, "AA", "ACCEPTED", "GW", "HOSP")
+            .unwrap_or("MSA|AE|UNKNOWN|ACK_BUILD")
+        },
+    }
+}
+
+fn main() {
+    let valid_adt = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01|CTL-101|P|2.5.1\rPID|1||MRN-101^^^HOSP^MR\r";
+    let valid_orm = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ORM^O01|CTL-102|P|2.5.1\rPID|1||MRN-102^^^HOSP^MR\rORC|NW|ORD-102\r";
+    let missing_ctrl = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01||P|2.5.1\rPID|1||MRN-100\r";
+    let missing_pid3 = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01|CTL-103|P|2.5.1\rPID|1||\r";
+    let missing_orc2 = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ORM^O01|CTL-104|P|2.5.1\rPID|1||MRN-104\rORC|NW|\r";
+
+    assert(text::contains(ack_for_inbound(valid_adt), "MSA|AA|CTL-101|ACCEPTED"));
+    assert(text::contains(ack_for_inbound(valid_orm), "MSA|AA|CTL-102|ACCEPTED"));
+    assert(ack_for_inbound(missing_ctrl) == "MSA|AE|UNKNOWN|E_PARSE");
+    assert(text::contains(ack_for_inbound(missing_pid3), "MSA|AE|CTL-103|MISSING_PID3"));
+    assert(text::contains(ack_for_inbound(missing_orc2), "MSA|AE|CTL-104|MISSING_ORDER"));
+}

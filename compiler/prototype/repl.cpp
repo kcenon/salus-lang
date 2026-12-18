@@ -681,7 +681,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     std::map<std::uint32_t, std::map<std::string, std::string, std::less<>>> breakpoints;
     std::vector<modules::File> files;
     std::string source_path = path;
-    constexpr const char* changed_graph = "module graph changed; use :load at the prompt";
+    static constexpr const char changed_graph[] = "module graph changed; use :load at the prompt";
     auto build = [&](const std::string& request, const NativeSession* previous) -> std::shared_ptr<const NativeSession> {
         files.clear();
         const bool project_file = project::is_manifest(request);

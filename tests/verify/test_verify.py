@@ -80,7 +80,7 @@ class VerificationCLI(unittest.TestCase):
             dest = self.project / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)
-        for directory in ("tests/ui", "tests/run"):
+        for directory in ("tests/ui", "tests/run", "stdlib"):
             shutil.copytree(ROOT / directory, self.project / directory)
         # These fixtures stop before the editor stages and have no installed npm packages.
         (self.caller / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -89,15 +89,20 @@ class VerificationCLI(unittest.TestCase):
         self.binary = self.compiler / "build/salus"
         self.binary.parent.mkdir(parents=True)
         self.binary.symlink_to(REAL_BINARY)
+        rt_archive = REAL_BINARY.parent / "libsalus_rt.a"
+        if rt_archive.is_file():
+            (self.binary.parent / "libsalus_rt.a").symlink_to(rt_archive)
         (self.compiler / "Makefile").write_text("all:\n\t@:\n", encoding="utf-8")
 
     def report(self, *args, code=0, env=None, status=None):
-        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. 도구 탐지 시험은 환경을 직접 준다.
+        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. --hazard(3엔진)와 도구 탐지 시험만 실제 Clang/환경을 쓴다.
         if env is None:
-            env = dict(os.environ, SALUS_CLANGXX=sys.executable,
-                       PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
+            env = dict(os.environ, PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
+            if "--hazard" not in args:
+                env["SALUS_CLANGXX"] = sys.executable
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
-                             cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+                             cwd=self.caller, capture_output=True, text=True, env=env,
+                             timeout=60 if "--hazard" in args else 30)
         report = json.loads(run.stdout)
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.returncode, code, (run.stdout, run.stderr))
@@ -135,7 +140,7 @@ class VerificationCLI(unittest.TestCase):
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
-                    "local-modules", "literal-range", "div-zero", "overflow-add",
+                    "local-modules", "hl7-required-fields-ack", "order-version-effects", "hl7-lenient-profile", "literal-range", "div-zero", "overflow-add",
                     "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -153,12 +158,20 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-11"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-12"]["cases"], ["integer-unit-loss"])
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-17"]["cases"], ["hl7-required-fields-ack"])
+        self.assertEqual(rows["HZ-P0-17"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-19"]["cases"], ["order-version-effects"])
+        self.assertEqual(rows["HZ-P0-19"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-20"]["cases"], ["hl7-lenient-profile"])
+        self.assertEqual(rows["HZ-P0-20"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
         fixtures = {path for row in rows.values() for path in row["fixtures"]}
         self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
         self.assertEqual(result["hazard_syntax"]["passed"], len(fixtures))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
+            phases = {o["phase"] for o in case["observations"]}
+            self.assertTrue(phases.isdisjoint({"mir", "mir-combined", "native", "native-combined"}), phases)
         timeout = {obs["phase"]: obs for obs in cases["timeout-cancel"]["observations"]}
         self.assertEqual(timeout["combined"]["stdout"], "audit:drop-child\ntimeout\n")
         self.assertEqual(timeout["task-trace"]["schedule"], "deadline-first")
@@ -254,10 +267,33 @@ class VerificationCLI(unittest.TestCase):
         cases = {case["id"]: case for case in rep["cases"]}
         self.assertEqual(set(cases), {"drop-normal", "unwind-assert", "panic-cleanup"})
         self.assertEqual(len(rep["cases"]), len(cases))
-        combined = next(obs for obs in cases["panic-cleanup"]["observations"] if obs["phase"] == "combined")
-        self.assertEqual(combined["stdout"].splitlines(), [
-            "begin", "audit:worker", "audit:caller", "tests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed"])
-        self.assertEqual((combined["returncode"], row["fixtures"]), (1, ["tests/run/p0-panic-cleanup.sal"]))
+        phases = {obs["phase"] for obs in cases["panic-cleanup"]["observations"]}
+        self.assertLessEqual({"check", "run", "combined", "mir", "mir-combined", "native", "native-combined"}, phases)
+        expected_lines = [
+            "begin", "audit:worker", "audit:caller", "tests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed"]
+        for phase_name in ("combined", "mir-combined", "native-combined"):
+            combined = next(obs for obs in cases["panic-cleanup"]["observations"] if obs["phase"] == phase_name)
+            self.assertEqual(combined["stdout"].splitlines(), expected_lines)
+            self.assertEqual(combined["returncode"], 1)
+        self.assertEqual(row["fixtures"], ["tests/run/p0-panic-cleanup.sal"])
+
+    def test_hazard_mode_runs_all_three_engines_including_static_rejections(self):
+        rep_unit = self.report("--hazard", "HZ-P0-01")
+        self.assertEqual(rep_unit["hazards"][0]["status"], "passed")
+        for case in rep_unit["cases"]:
+            self.assertLessEqual({"check", "run", "mir", "native"}, {o["phase"] for o in case["observations"]})
+        for hid, cid in (("HZ-P0-17", "hl7-required-fields-ack"),
+                         ("HZ-P0-19", "order-version-effects"),
+                         ("HZ-P0-20", "hl7-lenient-profile")):
+            rep = self.report("--hazard", hid)
+            row, = rep["hazards"]
+            self.assertEqual((row["id"], row["status"]), (hid, "passed"))
+            case, = rep["cases"]
+            self.assertEqual((case["id"], case["status"]), (cid, "passed"))
+            phases = {o["phase"] for o in case["observations"]}
+            self.assertLessEqual({"check", "run", "mir", "native"}, phases)
+            if cid == "hl7-lenient-profile":
+                self.assertIn("native-combined", phases)
 
     def test_design_only_hazard_and_failed_build_never_claim_an_observation(self):
         (self.compiler / "Makefile").write_text("all:\n\t@false\n", encoding="utf-8")

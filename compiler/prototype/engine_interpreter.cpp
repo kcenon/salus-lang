@@ -1722,7 +1722,7 @@ private:
             Env declared;
             args[hidden + slot] = co_await eval(value->default_expression(), declared);
         }
-        if (consume) take_field(*environment);
+        if (consume && environment) take_field(*environment);
         const auto& signature = analysis_.signatures.at(meta.callee);
         for (std::size_t i = 0; i < hidden; ++i) {
             auto& captured = captures->slots[i];

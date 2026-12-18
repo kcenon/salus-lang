@@ -1,0 +1,45 @@
+module p0.hl7_lenient;
+
+import salus.hl7;
+
+fn parse_with_profile(raw: str, allow_missing_msh12: bool) -> str {
+    match hl7::parse(raw) {
+        Err(e) => f"REJECT:{e.code}",
+        Ok(msg) => {
+            if text::byte_len(msg.version()) == 0 {
+                if allow_missing_msh12 {
+                    trace::audit("hl7.lenient.warn deviation=missing_msh12");
+                    return "WARN:MISSING_MSH12";
+                }
+                return "REJECT:E_MISSING_MSH12";
+            }
+            "OK"
+        },
+    }
+}
+
+fn main() {
+    let missing_ver = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01|CTL-201|P\rPID|1||MRN-201\r";
+    let complete = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01|CTL-202|P|2.5.1\rPID|1||MRN-202\r";
+    let missing_ctrl = "MSH|^~\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01||P|2.5.1\rPID|1||MRN-203\r";
+    let dup_msh2 = "MSH|^^\\&|HIS|HOSP|GW|HOSP|20260101120000||ADT^A01|CTL-204|P|2.5.1\rPID|1||MRN-204\r";
+
+    // Strict interface profile rejects omitted MSH-12; configured profile admits with audit warning.
+    let strict_res = parse_with_profile(missing_ver, false);
+    assert(strict_res == "REJECT:E_MISSING_MSH12");
+    let lenient_res = parse_with_profile(missing_ver, true);
+    assert(lenient_res == "WARN:MISSING_MSH12");
+    let ok_res = parse_with_profile(complete, false);
+    assert(ok_res == "OK");
+
+    // Decoding errors and unconfigured deviations are rejected without silent substitution even under lenient mode.
+    let no_ctrl_res = parse_with_profile(missing_ctrl, true);
+    assert(no_ctrl_res == "REJECT:E_HL7_NO_CTRL");
+    let dup_enc_res = parse_with_profile(dup_msh2, true);
+    assert(dup_enc_res == "REJECT:E_HL7_ENC");
+    let esc_res = hl7::escape_text("bad\rtext");
+    match esc_res {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == "E_HL7_INJECTION"),
+    }
+}
