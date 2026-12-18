@@ -60,6 +60,8 @@ struct LockedKcenonRepo {
     std::string repo;
     std::string ref;
     std::string commit_sha;
+    std::string tree_sha;
+    std::string tree_sha256;
 };
 
 // salus.lock의 해시·서명·권한(unsafe, ffi 등)을 검증하고 결정적 순서의 패키지 목록을 반환한다.

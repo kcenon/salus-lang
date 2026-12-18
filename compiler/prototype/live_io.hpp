@@ -119,4 +119,10 @@ using Resources = std::array<Resource*, 4>;
 Result call(Op op, const Scalars& scalars, const Resources& resources,
             std::string_view bytes, std::string_view extra = {});
 
+// Strict JSON object inspection helpers reusing Parser (rejects duplicate keys and trailing tokens).
+std::optional<bool> json_get_bool(std::string_view text, std::string_view path);
+std::optional<std::string> json_get_string(std::string_view text, std::string_view path);
+std::optional<std::int64_t> json_get_int(std::string_view text, std::string_view path);
+std::optional<std::vector<std::string>> json_object_keys(std::string_view text, std::string_view path);
+
 } // namespace salus::live_io

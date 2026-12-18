@@ -175,6 +175,18 @@ private:
         entry_.standard_geometry = index;
     }
 
+    static bool has_symlink_in_rel(const fs::path& base, const fs::path& rel) {
+        std::error_code ec;
+        fs::path cur = base;
+        for (const auto& part : rel) {
+            if (part.empty() || part == ".") continue;
+            if (part == ".." || part == ".git") return true;
+            cur /= part;
+            if (fs::is_symlink(cur, ec) || ec) return true;
+        }
+        return false;
+    }
+
     static std::optional<fs::path> resolve_stdlib_file(const std::string& name, const std::optional<fs::path>& root) {
         if (!name.starts_with("salus.")) return std::nullopt;
         const fs::path rel = relative_file(name);
@@ -184,9 +196,9 @@ private:
             const fs::path base = fs::path(raw).lexically_normal();
             std::error_code ec;
             const fs::path direct = base / rel;
-            if (fs::is_regular_file(direct, ec)) return direct;
+            if (!has_symlink_in_rel(base, rel) && fs::is_regular_file(direct, ec)) return direct;
             const fs::path nested = base / "stdlib" / rel;
-            if (fs::is_regular_file(nested, ec)) return nested;
+            if (!has_symlink_in_rel(base, fs::path("stdlib") / rel) && fs::is_regular_file(nested, ec)) return nested;
         }
         std::vector<fs::path> starts;
         if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
@@ -198,9 +210,11 @@ private:
             fs::path cur = start;
             for (int depth = 0; depth < 8; ++depth) {
                 const fs::path installed = cur / "share" / "salus" / "stdlib" / rel;
-                if (fs::is_regular_file(installed, ec)) return installed;
+                if (!has_symlink_in_rel(cur, fs::path("share") / "salus" / "stdlib" / rel) &&
+                    fs::is_regular_file(installed, ec)) return installed;
                 const fs::path candidate = cur / "stdlib" / rel;
-                if (fs::is_regular_file(candidate, ec)) return candidate;
+                if (!has_symlink_in_rel(cur, fs::path("stdlib") / rel) &&
+                    fs::is_regular_file(candidate, ec)) return candidate;
                 if (!cur.has_parent_path() || cur.parent_path() == cur) break;
                 cur = cur.parent_path();
             }
@@ -228,42 +242,46 @@ private:
                 for (const auto& part : raw_target) {
                     if (part == ".git") return false;
                 }
-                if (!base.empty()) {
-                    const fs::path rel = raw_target.lexically_relative(base);
-                    if (rel.empty() || rel.native().rfind("..", 0) == 0 || rel.is_absolute()) return false;
-                    fs::path walk = base;
-                    for (const auto& part : rel) {
-                        if (part == ".git") return false;
-                        walk /= part;
-                        if (fs::is_symlink(walk, lec) || lec) return false;
-                    }
-                }
-                return true;
+                const fs::path rel = raw_target.lexically_relative(base);
+                if (rel.empty() || rel.native().rfind("..", 0) == 0 || rel.is_absolute()) return false;
+                return !has_symlink_in_rel(base, rel);
             };
+            const fs::path lock_dir = fs::weakly_canonical(lock_path.parent_path(), ec);
             const auto packages = project::verify_lockfile(lock_path.string());
             for (const auto& pkg : packages) {
                 if (pkg.name == "salus" || pkg.name.starts_with("salus.")) continue;
+                const fs::path raw_pkg_path(pkg.resolved_path);
+                const fs::path pkg_parent = raw_pkg_path.parent_path();
+                const fs::path pkg_parent_canon = fs::weakly_canonical(pkg_parent, ec);
+                if (ec || pkg_parent_canon.empty()) continue;
+                // Check intermediate symlink safety relative to pkg_parent when sibling ../vendor is used,
+                // or strictly relative to lock_dir when inside lock_dir.
+                const fs::path rel_to_lock = raw_pkg_path.lexically_relative(lock_dir);
+                const bool inside_lock_dir =
+                    !rel_to_lock.empty() && rel_to_lock.native().rfind("..", 0) != 0 && !rel_to_lock.is_absolute();
+                const fs::path check_base = inside_lock_dir ? lock_dir : pkg_parent_canon;
+                const fs::path check_target = inside_lock_dir ? raw_pkg_path : (pkg_parent_canon / raw_pkg_path.filename());
                 if (pkg.name == name) {
-                    const fs::path target(pkg.resolved_path);
-                    if (is_safe_pkg_path({}, target) && fs::is_regular_file(target, ec) && !ec) return target;
+                    if (is_safe_pkg_path(check_base, check_target) && fs::is_regular_file(raw_pkg_path, ec) && !ec) {
+                        return raw_pkg_path;
+                    }
                 }
                 if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
                     const std::string sub = name.substr(pkg.name.size() + 1);
-                    const fs::path base = fs::weakly_canonical(fs::path(pkg.resolved_path).parent_path(), ec);
-                    const fs::path raw_candidate = base / relative_file(sub);
+                    const fs::path base = pkg_parent_canon;
+                    const fs::path rel_sub = relative_file(sub);
+                    const fs::path raw_candidate = base / rel_sub;
                     const fs::path candidate = fs::weakly_canonical(raw_candidate, ec);
                     const auto rel = candidate.lexically_relative(base);
                     const bool confined = !ec && !rel.empty() && rel.native().rfind("..", 0) != 0 && !rel.is_absolute();
                     if (confined && is_safe_pkg_path(base, raw_candidate) &&
                         fs::is_regular_file(candidate, ec) && !ec) return candidate;
                 }
-                const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
-                if (!dep_dir.empty()) {
-                    const fs::path child_lock = dep_dir / "salus.lock";
-                    if (fs::is_regular_file(child_lock, ec) && !ec) queue.push_back(child_lock);
-                    if (dep_dir.has_parent_path() && dep_dir.parent_path() != dep_dir) {
-                        const fs::path parent_lock = dep_dir.parent_path() / "salus.lock";
-                        if (fs::is_regular_file(parent_lock, ec) && !ec) queue.push_back(parent_lock);
+                if (!pkg_parent_canon.empty()) {
+                    const fs::path child_lock = pkg_parent_canon / "salus.lock";
+                    if (fs::is_regular_file(child_lock, ec) && !ec &&
+                        !fs::is_symlink(child_lock, ec)) {
+                        queue.push_back(child_lock);
                     }
                 }
             }
@@ -456,8 +474,9 @@ private:
             if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
         }
         if (root_) {
-            const fs::path local = *root_ / relative_file(name);
-            if (fs::is_regular_file(local, ec)) return local.string();
+            const fs::path rel = relative_file(name);
+            const fs::path local = *root_ / rel;
+            if (!has_symlink_in_rel(*root_, rel) && fs::is_regular_file(local, ec)) return local.string();
             if (!doc_omissions_) {
                 if (const auto locked = resolve_locked_package(name, *root_)) return locked->string();
             }

@@ -42,11 +42,19 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             ssp.create_sealed_diagnostic(b"trace-data", user_consent=False, key=key, retention_days=14, created_day=100)
 
         env = ssp.create_sealed_diagnostic(b"trace-data", user_consent=True, key=key, retention_days=14, created_day=100)
+        env2 = ssp.create_sealed_diagnostic(b"trace-data", user_consent=True, key=key, retention_days=14, created_day=100)
+        self.assertNotEqual(env["nonce_hex"], env2["nonce_hex"])
+        self.assertNotEqual(env["ciphertext_hex"], env2["ciphertext_hex"])
         self.assertEqual(ssp.open_sealed_diagnostic(env, key, current_day=110), b"trace-data")
 
         # Expired retention rejected
         with self.assertRaises(PermissionError):
             ssp.open_sealed_diagnostic(env, key, current_day=115)
+
+        # Tampered expires_day rejected as MAC failure BEFORE expiry check
+        tampered_ttl = dict(env, expires_day=999999)
+        with self.assertRaises(ValueError):
+            ssp.open_sealed_diagnostic(tampered_ttl, key, current_day=110)
 
         # Tampered ciphertext rejected
         bad_env = dict(env, ciphertext_hex="00" * 10)

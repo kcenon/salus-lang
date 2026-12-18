@@ -1246,4 +1246,43 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     throw std::logic_error("unknown binary I/O operation");
 }
 
+std::optional<bool> json_get_bool(std::string_view text, std::string_view path) {
+    json_impl::Value root;
+    json_impl::Parser parser(text);
+    if (!parser.parse(root)) return std::nullopt;
+    const auto* node = json_impl::lookup_path(root, path);
+    if (!node || node->type != json_impl::Value::Type::Bool) return std::nullopt;
+    return node->boolean;
+}
+
+std::optional<std::string> json_get_string(std::string_view text, std::string_view path) {
+    json_impl::Value root;
+    json_impl::Parser parser(text);
+    if (!parser.parse(root)) return std::nullopt;
+    const auto* node = json_impl::lookup_path(root, path);
+    if (!node || node->type != json_impl::Value::Type::String) return std::nullopt;
+    return node->str;
+}
+
+std::optional<std::int64_t> json_get_int(std::string_view text, std::string_view path) {
+    json_impl::Value root;
+    json_impl::Parser parser(text);
+    if (!parser.parse(root)) return std::nullopt;
+    const auto* node = json_impl::lookup_path(root, path);
+    if (!node || node->type != json_impl::Value::Type::Int) return std::nullopt;
+    return node->integer;
+}
+
+std::optional<std::vector<std::string>> json_object_keys(std::string_view text, std::string_view path) {
+    json_impl::Value root;
+    json_impl::Parser parser(text);
+    if (!parser.parse(root)) return std::nullopt;
+    const auto* node = path.empty() ? &root : json_impl::lookup_path(root, path);
+    if (!node || node->type != json_impl::Value::Type::Object) return std::nullopt;
+    std::vector<std::string> keys;
+    keys.reserve(node->obj.size());
+    for (const auto& [k, _] : node->obj) keys.push_back(k);
+    return keys;
+}
+
 } // namespace salus::live_io

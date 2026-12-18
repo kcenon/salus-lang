@@ -159,11 +159,25 @@ class TestRtObservabilityAbi(unittest.TestCase):
             self.assertEqual(log_text.count("[REDACTED]"), 3)
 
             # Tamper 1 byte in audit log and confirm verify_chain detects it (-4).
-            tampered = audit_file.read_text(encoding="utf-8").replace("Patient/pat-01", "Patient/pat-99")
+            audit_orig = audit_file.read_text(encoding="utf-8")
+            self.assertTrue(audit_orig.startswith("#SALUS_AUDIT_V2\n"))
+            # Confirm hash fields are 64-hex SHA-256 digests (not 16-hex FNV-1a).
+            data_lines = [ln for ln in audit_orig.splitlines() if ln and not ln.startswith("#")]
+            self.assertGreaterEqual(len(data_lines), 3)
+            self.assertEqual(len(data_lines[0].split("|")[-1]), 64)
+
+            tampered = audit_orig.replace("Patient/pat-01", "Patient/pat-99")
             audit_file.write_text(tampered, encoding="utf-8")
             ver = subprocess.run([str(ver_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(ver.returncode, 0, f"tamper detection failed rc={ver.returncode}: {ver.stderr}")
             self.assertIn("SALUS_TEST_OK", ver.stdout, f"tamper assertions failed:\n{ver.stdout}\n{ver.stderr}")
+
+            # Blank-line injection must fail verify_chain (-4).
+            blank_inj = audit_orig + "\n"
+            audit_file.write_text(blank_inj, encoding="utf-8")
+            ver_blank = subprocess.run([str(ver_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(ver_blank.returncode, 0, f"blank-line tamper check failed: {ver_blank.stderr}")
+            audit_file.write_text(audit_orig, encoding="utf-8")
 
     def test_kcenon_logger_monitoring_adapter_guarded_syntax(self):
         cxx = find_cxx()

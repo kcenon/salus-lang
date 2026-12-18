@@ -63,9 +63,11 @@ class TestCliSealDiagnostics(unittest.TestCase):
             self.assertEqual(meta["retention_days"], 14)
             self.assertEqual(meta["channel"], "diag")
 
-            # Ciphertext does not contain plaintext
+            # Ciphertext does not contain plaintext or cleartext input_digest oracle, and mode is 0600
             raw_bytes = bundle.read_bytes()
             self.assertNotIn(b"crash_sig=0xdeadbeef", raw_bytes)
+            self.assertNotIn(b"input_digest", raw_bytes)
+            self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
 
             r_meta = run_salus("unseal", "--key", "k-secret-1", "--meta-only", str(bundle))
             self.assertEqual(r_meta.returncode, 0, r_meta.stderr)
@@ -87,6 +89,51 @@ class TestCliSealDiagnostics(unittest.TestCase):
             r_tamp = run_salus("unseal", "--key", "k-secret-1", str(bundle))
             self.assertEqual(r_tamp.returncode, 1)
             self.assertIn("authentication failed", r_tamp.stderr)
+
+    def test_seal_ttl_cap_expiry_key_file_and_broad_phi_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            clean = td / "clean.txt"
+            clean.write_text("subsystem=dicom_scp status=ok\n", encoding="utf-8")
+            key_file = td / "seal.key"
+            key_file.write_text("seal-file-secret-2026\n", encoding="utf-8")
+            key_file.chmod(0o600)
+
+            # Retention > 90 days rejected fail-closed
+            over = td / "over.saldiag"
+            r_over = run_salus(
+                "seal", "--consent", "C-91", "--retention", "91",
+                "--key-file", str(key_file), "-o", str(over), str(clean),
+            )
+            self.assertEqual(r_over.returncode, 1)
+            self.assertIn("[E_SEALED_TTL]", r_over.stderr)
+            self.assertFalse(over.exists())
+
+            # Deterministic --now-unix enforces expiration on unseal
+            bundle = td / "timed.saldiag"
+            r_seal = run_salus(
+                "seal", "--consent", "C-14", "--retention", "14", "--now-unix", "1000000",
+                "--key-file", str(key_file), "-o", str(bundle), str(clean),
+            )
+            self.assertEqual(r_seal.returncode, 0, r_seal.stderr)
+            r_exp = run_salus(
+                "unseal", "--key-file", str(key_file), "--now-unix", str(1000000 + 15 * 86400), str(bundle),
+            )
+            self.assertEqual(r_exp.returncode, 1)
+            self.assertIn("[E_SEALED_EXPIRED]", r_exp.stderr)
+
+            # Lowercase/HL7/RRN PHI markers blocked on diag & ops channels
+            for idx, snippet in enumerate(("lowercase phi:abc\n", "patientname=DOE^JANE\n", "PID|1||MRN1\n", "id=9001011234567\n")):
+                bad_in = td / f"phi_{idx}.txt"
+                bad_out = td / f"phi_{idx}.saldiag"
+                bad_in.write_text(snippet, encoding="utf-8")
+                r_phi = run_salus(
+                    "seal", "--consent", "C-PHI", "--channel", "diag",
+                    "--key-file", str(key_file), "-o", str(bad_out), str(bad_in),
+                )
+                self.assertEqual(r_phi.returncode, 1, f"missed PHI pattern: {snippet!r}")
+                self.assertIn("[E_PHI]", r_phi.stderr)
+                self.assertFalse(bad_out.exists())
 
 
 class SealedDiagnosticsFieldDrillTests(unittest.TestCase):

@@ -80,6 +80,8 @@ bool valid_doc_module_name(std::string_view name) {
     return true;
 }
 
+constexpr std::string_view kSalusVersion = "0.1.6";
+
 constexpr std::string_view usage_text =
     "usage: salus <command> [options] [target]\n"
     "\n"
@@ -94,7 +96,7 @@ constexpr std::string_view usage_text =
     "  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]\n"
     "  salus doc [--json | --markdown] FILE|DIR\n"
     "  salus lsp\n"
-    "  salus -h | --help\n"
+    "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
     "  salus verify FILE.salproj\n"
@@ -721,6 +723,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
                               command.hits ? &std::cerr : nullptr, options, &outcome);
             break;
         case Action::EmitLlvm: {
+            enforce_safety_class(program, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -1308,6 +1311,9 @@ int audit_command(int argc, char** argv) {
         };
 
         for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+        for (const auto& st : program.structures) {
+            if (st.destructor) walk_stmts(st.destructor->body, st.name + "::~" + st.name);
+        }
 
         if (as_json) {
             std::cout << "{\"plaintext_allows\":[";
@@ -1474,6 +1480,9 @@ int lint_command(int argc, char** argv) {
         };
 
         for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+        for (const auto& st : program.structures) {
+            if (st.destructor) walk_stmts(st.destructor->body, st.name + "::~" + st.name);
+        }
 
         if (as_json) {
             std::cout << "{\"warnings\":[";
@@ -1551,6 +1560,10 @@ int main(int argc, char** argv) try {
         const std::string_view arg = argv[1];
         if (arg == "-h" || arg == "--help") {
             std::cout << usage_text;
+            return exit_ok;
+        }
+        if (arg == "-v" || arg == "--version") {
+            std::cout << "salus " << kSalusVersion << '\n';
             return exit_ok;
         }
     }
@@ -1730,7 +1743,7 @@ int main(int argc, char** argv) try {
                 settings.backend.kcenon_prefix = std::string(dir);
             } else if ((arg == "--kcenon-ref" || arg.starts_with("--kcenon-ref=") || arg == "--kcenon-release") && command == "build") {
                 return usage_error("--kcenon-ref/--kcenon-release are no longer accepted by salus build; pre-build adapters with tools/kcenon_deps.py or CMake and pass --kcenon-prefix DIR (or SALUS_KCENON_PREFIX)");
-            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
+            } else if (arg == "--safety-class" && (command == "build" || command == "run" || command == "emit-llvm") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
                     return usage_error("--safety-class expects A, B or C");

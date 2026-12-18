@@ -60,14 +60,18 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         audit_phi_bundle = td / "audit-phi.saldiag"
         sealed_bundle = td / "diag.saldiag"
 
+        key_file = td / "seal.key"
+        key_file.write_text(key_text + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+
         # 1. Default-off / consent gating: whitespace consent must fail closed with no bundle.
         r_no_consent = _run_salus(
             binary,
             "seal",
             "--consent",
             "   ",
-            "--key",
-            key_text,
+            "--key-file",
+            str(key_file),
             "-o",
             str(denied_bundle),
             str(raw_diag),
@@ -86,8 +90,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
             consent_id,
             "--channel",
             "ops",
-            "--key",
-            key_text,
+            "--key-file",
+            str(key_file),
             "-o",
             str(ops_phi_bundle),
             str(raw_phi),
@@ -99,8 +103,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
             consent_id,
             "--channel",
             "diag",
-            "--key",
-            key_text,
+            "--key-file",
+            str(key_file),
             "-o",
             str(diag_phi_bundle),
             str(raw_phi),
@@ -112,8 +116,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
             consent_id,
             "--channel",
             "audit",
-            "--key",
-            key_text,
+            "--key-file",
+            str(key_file),
             "-o",
             str(audit_phi_bundle),
             str(raw_phi),
@@ -130,7 +134,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         if not phi_blocked or not audit_permitted:
             raise AssertionError("channel PHI isolation check failed during field drill")
 
-        # 3. Authenticated sealing on diag channel with retention metadata.
+        # 3. Authenticated sealing on diag channel with deterministic timestamp & 0600 file mode.
+        fixed_now = 1766000000
         r_seal = _run_salus(
             binary,
             "seal",
@@ -138,25 +143,39 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
             consent_id,
             "--retention",
             "14",
+            "--now-unix",
+            str(fixed_now),
             "--channel",
             "diag",
-            "--key",
-            key_text,
+            "--key-file",
+            str(key_file),
             "-o",
             str(sealed_bundle),
             str(raw_diag),
         )
         if r_seal.returncode != 0 or not sealed_bundle.is_file():
             raise AssertionError(f"salus seal failed: {r_seal.stderr}")
+        if (sealed_bundle.stat().st_mode & 0o777) != 0o600:
+            raise AssertionError("sealed bundle must have 0600 file mode")
         seal_meta = json.loads(r_seal.stdout)
         sealed_bytes = sealed_bundle.read_bytes()
-        r_meta_only = _run_salus(binary, "unseal", "--key", key_text, "--meta-only", str(sealed_bundle))
+        r_meta_only = _run_salus(
+            binary,
+            "unseal",
+            "--key-file",
+            str(key_file),
+            "--now-unix",
+            str(fixed_now + 60),
+            "--meta-only",
+            str(sealed_bundle),
+        )
         if r_meta_only.returncode != 0:
             raise AssertionError(f"salus unseal --meta-only failed: {r_meta_only.stderr}")
         unseal_meta = json.loads(r_meta_only.stdout)
         ciphertext_hides_plaintext = (
             b"crash_sig=0xdeadbeef" not in sealed_bytes
             and b"subsystem=mllp_rx" not in sealed_bytes
+            and b"input_digest" not in sealed_bytes
             and seal_meta.get("consent") == consent_id
             and seal_meta.get("retention_days") == 14
             and seal_meta.get("channel") == "diag"
@@ -165,23 +184,51 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         if not ciphertext_hides_plaintext:
             raise AssertionError("sealed bundle metadata or confidentiality check failed")
 
-        # 4. Authorized recovery, wrong-key rejection, and tamper rejection.
-        r_unseal = _run_salus(binary, "unseal", "--key", key_text, str(sealed_bundle))
+        # 4. Authorized recovery, TTL expiry on native CLI, excess cap, wrong-key & tamper rejection.
+        r_unseal = _run_salus(
+            binary, "unseal", "--key-file", str(key_file), "--now-unix", str(fixed_now + 86400), str(sealed_bundle)
+        )
         recovery_exact_match = r_unseal.returncode == 0 and r_unseal.stdout == diag_payload
 
-        r_wrong = _run_salus(binary, "unseal", "--key", "wrong-drill-key", str(sealed_bundle))
+        expired_now = fixed_now + 15 * 86400
+        r_expired = _run_salus(
+            binary, "unseal", "--key-file", str(key_file), "--now-unix", str(expired_now), str(sealed_bundle)
+        )
+        native_ttl_expired = r_expired.returncode == 1 and "[E_SEALED_EXPIRED]" in r_expired.stderr
+
+        excess_bundle = td / "excess.saldiag"
+        r_excess = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            consent_id,
+            "--retention",
+            "91",
+            "--key-file",
+            str(key_file),
+            "-o",
+            str(excess_bundle),
+            str(raw_diag),
+        )
+        native_ttl_capped = r_excess.returncode == 1 and "[E_SEALED_TTL]" in r_excess.stderr and not excess_bundle.exists()
+
+        wrong_key_file = td / "wrong.key"
+        wrong_key_file.write_text("wrong-drill-key\n", encoding="utf-8")
+        r_wrong = _run_salus(binary, "unseal", "--key-file", str(wrong_key_file), str(sealed_bundle))
         wrong_key_rejected = r_wrong.returncode == 1 and "authentication failed" in r_wrong.stderr
 
         tampered = bytearray(sealed_bytes)
         tampered[-1] ^= 0xFF
         sealed_bundle.write_bytes(bytes(tampered))
-        r_tamper = _run_salus(binary, "unseal", "--key", key_text, str(sealed_bundle))
+        r_tamper = _run_salus(binary, "unseal", "--key-file", str(key_file), str(sealed_bundle))
         tamper_rejected = r_tamper.returncode == 1 and "authentication failed" in r_tamper.stderr
 
         if not (recovery_exact_match and wrong_key_rejected and tamper_rejected):
             raise AssertionError("authorized recovery or tamper/key failure detection failed")
+        if not (native_ttl_expired and native_ttl_capped):
+            raise AssertionError("native CLI retention TTL bounds or expiration check failed")
 
-    # 5. Retention TTL bounds & expiry policy check (1..=90 days, purge after expiry).
+    # 5. Authenticated Python TTL helper parity check (1..=90 days, HMAC over expires_day).
     ttl_key = b"g4-sealed-ttl-policy-key-32bytes"
     envelope = sp.create_sealed_diagnostic(
         diag_payload.encode("utf-8"),
@@ -209,7 +256,7 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
     except ValueError as exc:
         excess_ttl_rejected = "E_SEALED_TTL" in str(exc)
 
-    retention_ttl_enforced = opened_in_window and expired_rejected and excess_ttl_rejected
+    retention_ttl_enforced = native_ttl_expired and native_ttl_capped and opened_in_window and expired_rejected and excess_ttl_rejected
     if not retention_ttl_enforced:
         raise AssertionError("retention TTL window/expiry enforcement failed")
 
@@ -217,7 +264,7 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
     bus = net_audit_policy.SeparatedTelemetryBus()
     bus.security.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
     bus.security.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
-    bus.security.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['input_digest']}")
+    bus.security.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['seal_tag']}")
     bus.security.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
     bus.security.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
     bus.security.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")

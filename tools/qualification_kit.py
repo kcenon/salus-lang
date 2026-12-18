@@ -176,9 +176,13 @@ def _exercise(compiler: Path, work: Path) -> dict:
         linked_issues=["#27", "#71"],
     )
     sbom = json.loads(salus("sbom", "--json", source.name).stdout)
-    component, = sbom["components"]
-    _require(sbom["bomFormat"] == "CycloneDX" and component["name"] == source.name
-             and component["hashes"] == [{"alg": "SHA-256", "content": source_hash}], "sample SBOM mismatch")
+    by_name = {c["name"]: c for c in sbom["components"]}
+    component = by_name[source.name]
+    _require(sbom["bomFormat"] == "CycloneDX" and sbom.get("specVersion") == "1.5"
+             and component["hashes"] == [{"alg": "SHA-256", "content": source_hash}]
+             and "monocypher" in by_name and "picosha2" in by_name
+             and all(c.get("scope") in ("required", "optional", "excluded") for c in sbom["components"]),
+             "sample SBOM mismatch")
 
     def evidence(binary: str, output: str, expected: int):
         return salus("evidence", "--binary", binary, "--safety-class", "B", "-o", output, source.name, expected=expected)

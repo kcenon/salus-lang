@@ -11,7 +11,7 @@ Core CLI Commands:
   salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]
   salus doc [--json | --markdown] FILE|DIR
   salus lsp
-  salus -h | --help
+  salus -h | --help | -v | --version
 
 Verification, Debugging & Compliance Commands:
   salus verify FILE.salproj

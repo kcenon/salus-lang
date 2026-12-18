@@ -1,6 +1,7 @@
 #include "project.hpp"
 
 #include "cli_file.hpp"
+#include "live_io.hpp"
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
 
@@ -17,6 +18,20 @@ namespace {
 
 std::string anchored(const std::filesystem::path& base, const std::string& text) {
     return (base / text).lexically_normal().string();
+}
+
+std::string anchored_lock_path(const std::filesystem::path& base, const std::string& text,
+                               const std::string& lock_path, int line) {
+    if (text.empty() || text.find('\0') != std::string::npos)
+        throw LoadError{lock_path, {{line, 1}, "E_PROJECT", "invalid package path in salus.lock"}, 1};
+    const std::filesystem::path p(text);
+    if (p.is_absolute())
+        throw LoadError{lock_path, {{line, 1}, "E_PROJECT", "absolute package path '" + text + "' is not allowed in salus.lock"}, 1};
+    std::error_code ec;
+    const auto joined = (base / p).lexically_normal();
+    if (std::filesystem::is_symlink(joined, ec) && !ec)
+        throw LoadError{lock_path, {{line, 1}, "E_PROJECT", "symlink package path '" + text + "' is not allowed in salus.lock"}, 1};
+    return joined.string();
 }
 
 std::string trim(std::string_view s) {
@@ -142,7 +157,6 @@ std::string package_tree_digest(const std::string& pkg_name, const std::string& 
     // names) can hide a submodule from tree_digest verification.
     const std::string sub_prefix = pkg_name + ".";
     std::vector<std::pair<std::string, std::string>> files;
-    std::size_t submodule_count = 0;
     for (auto it = fs::recursive_directory_iterator(entry_dir, fs::directory_options::none, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_symlink(ec)) {
@@ -154,34 +168,47 @@ std::string package_tree_digest(const std::string& pkg_name, const std::string& 
             it.disable_recursion_pending();
             continue;
         }
-        if (it->is_regular_file(ec) && it->path().extension() == ".sal") {
+        if (it->is_regular_file(ec)) {
             const fs::path canon = fs::weakly_canonical(it->path(), ec);
             if (!ec) {
-                const auto bytes = cli::read_file(canon.string());
-                if (bytes) {
-                    const bool is_entry = (canon == entry_canon);
-                    std::string mod;
-                    if (!is_entry) {
-                        try {
-                            mod = salus::parse(*bytes).module_name;
-                        } catch (const salus::Diagnostic&) {
-                            mod.clear();
+                const bool is_entry = (canon == entry_canon);
+                if (!is_entry) {
+                    if (canon.extension() == ".sal") {
+                        const auto bytes = cli::read_file(canon.string());
+                        if (bytes) {
+                            std::string mod;
+                            try {
+                                mod = salus::parse(*bytes).module_name;
+                            } catch (const salus::Diagnostic&) {
+                                mod.clear();
+                            }
+                            if (mod.starts_with(sub_prefix)) {
+                                const fs::path rel = fs::relative(canon, entry_dir, ec);
+                                if (!ec) {
+                                    files.emplace_back(rel.generic_string(), replay::source_digest(*bytes));
+                                }
+                            }
+                        }
+                    } else if (canon.filename() == "salus.lock") {
+                        if (const auto bytes = cli::read_file(canon.string())) {
+                            const fs::path rel = fs::relative(canon, entry_dir, ec);
+                            if (!ec) {
+                                files.emplace_back(rel.generic_string(), replay::source_digest(*bytes));
+                            }
                         }
                     }
-                    const bool is_sub = !is_entry && mod.starts_with(sub_prefix);
-                    if (is_entry || is_sub) {
+                } else {
+                    const auto bytes = cli::read_file(canon.string());
+                    if (bytes) {
                         const fs::path rel = fs::relative(canon, entry_dir, ec);
-                        if (!ec) {
-                            files.emplace_back(rel.generic_string(), replay::source_digest(*bytes));
-                            if (is_sub) ++submodule_count;
-                        }
+                        if (!ec) files.emplace_back(rel.generic_string(), replay::source_digest(*bytes));
                     }
                 }
             }
         }
         ec.clear();
     }
-    if (submodule_count == 0) return {};
+    if (files.empty()) return {};
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::string manifest;
     for (const auto& [rel, dig] : files) {
@@ -261,7 +288,13 @@ bool is_valid_git_url(std::string_view url) {
         const unsigned char u = static_cast<unsigned char>(c);
         if (u < 0x21 || u == 0x7F) return false;
     }
-    return true;
+    if (url.starts_with("ext::") || url.starts_with("fd::") || url.starts_with("git::")) return false;
+    if (url.starts_with("https://") || url.starts_with("ssh://")) return true;
+    if (url.starts_with("file://")) {
+        const char* strict = std::getenv("SALUS_LOCK_STRICT");
+        return !(strict && std::string_view(strict) == "1");
+    }
+    return false;
 }
 
 } // namespace
@@ -304,7 +337,7 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid digest"}, 1};
         if (!current->tree_digest.empty() && !replay::is_digest(current->tree_digest))
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid tree_digest"}, 1};
-        current->resolved_path = anchored(base, current->path);
+        current->resolved_path = anchored_lock_path(base, current->path, lock_path, current->line);
         packages.push_back(std::move(*current));
         current.reset();
     };
@@ -344,6 +377,17 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         if (!seen.insert(pkg.name).second)
             throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "duplicate package '" + pkg.name + "' in salus.lock"}, 1};
 
+        for (const auto& cap : pkg.capabilities) {
+            if (!pkg.granted.contains(cap))
+                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                    "missing permission '" + cap + "' for dependency '" + pkg.name + "'; grant it in salus.lock"}, 1};
+        }
+
+        const std::string expected_sig = package_entry_signature(signing_key, pkg);
+        if (pkg.signature.empty() || !ct_equal_str(pkg.signature, expected_sig))
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                "signature verification failed for dependency '" + pkg.name + "'"}, 1};
+
         if (!verify_digests) continue;
         const auto bytes = cli::read_file(pkg.resolved_path);
         if (!bytes)
@@ -359,17 +403,6 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
                 throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
                     "tree digest mismatch for dependency '" + pkg.name + "': expected " + pkg.tree_digest + ", got " + actual_tree}, 1};
         }
-
-        for (const auto& cap : pkg.capabilities) {
-            if (!pkg.granted.contains(cap))
-                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
-                    "missing permission '" + cap + "' for dependency '" + pkg.name + "'; grant it in salus.lock"}, 1};
-        }
-
-        const std::string expected_sig = package_entry_signature(signing_key, pkg);
-        if (pkg.signature.empty() || !ct_equal_str(pkg.signature, expected_sig))
-            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
-                "signature verification failed for dependency '" + pkg.name + "'"}, 1};
     }
 
     std::ranges::sort(packages, {}, &LockedPackage::name);
@@ -389,75 +422,58 @@ std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path) {
         return true;
     };
 
-    auto extract_quoted = [&](std::string_view s, std::size_t& pos) -> std::optional<std::string> {
-        const auto start = s.find('"', pos);
-        if (start == std::string_view::npos) return std::nullopt;
-        std::string out;
-        for (std::size_t i = start + 1; i < s.size(); ++i) {
-            if (s[i] == '\\' && i + 1 < s.size()) {
-                out.push_back(s[++i]);
-            } else if (s[i] == '"') {
-                pos = i + 1;
-                return out;
-            } else {
-                out.push_back(s[i]);
-            }
-        }
-        return std::nullopt;
-    };
-
-    if (text->find("\"salus.kcenon.lock.v1\"") == std::string::npos) {
+    const auto schema = live_io::json_get_string(*text, "schema");
+    if (!schema || *schema != "salus.kcenon.lock.v1") {
         throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "unsupported kcenon lockfile schema"}, 1};
     }
 
-    const auto repos_key = text->find("\"repositories\"");
-    if (repos_key == std::string::npos) {
+    const auto names = live_io::json_object_keys(*text, "repositories");
+    if (!names) {
         throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "kcenon lockfile is missing 'repositories'"}, 1};
     }
-    const auto repos_open = text->find('{', repos_key);
-    if (repos_open == std::string::npos) {
-        throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "invalid 'repositories' object in kcenon lockfile"}, 1};
+    if (names->empty()) {
+        throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "kcenon lockfile 'repositories' must not be empty"}, 1};
     }
 
     std::vector<LockedKcenonRepo> repos;
-    std::size_t pos = repos_open + 1;
-    const std::string_view view(*text);
-    while (pos < view.size()) {
-        while (pos < view.size() && (view[pos] == ' ' || view[pos] == '\t' || view[pos] == '\r' ||
-                                     view[pos] == '\n' || view[pos] == ',')) {
-            ++pos;
+    repos.reserve(names->size());
+    for (const auto& name : *names) {
+        if (!is_valid_package_name(name)) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "invalid kcenon repo name '" + name + "'"}, 1};
         }
-        if (pos >= view.size() || view[pos] == '}') break;
-        const auto name = extract_quoted(view, pos);
-        if (!name) break;
-        const auto obj_open = view.find('{', pos);
-        if (obj_open == std::string_view::npos) break;
-        const auto obj_close = view.find('}', obj_open + 1);
-        if (obj_close == std::string_view::npos) {
-            throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "unterminated entry for '" + *name + "' in kcenon lockfile"}, 1};
-        }
-        const std::string_view body = view.substr(obj_open + 1, obj_close - obj_open - 1);
+        const std::string prefix = "repositories." + name + ".";
         LockedKcenonRepo entry;
-        entry.name = *name;
-        std::size_t bpos = 0;
-        while (bpos < body.size()) {
-            const auto k = extract_quoted(body, bpos);
-            if (!k) break;
-            const auto colon = body.find(':', bpos);
-            if (colon == std::string_view::npos) break;
-            bpos = colon + 1;
-            const auto v = extract_quoted(body, bpos);
-            if (!v) break;
-            if (*k == "repo") entry.repo = *v;
-            else if (*k == "ref") entry.ref = *v;
-            else if (*k == "commit_sha") entry.commit_sha = *v;
-        }
+        entry.name = name;
+        if (const auto s = live_io::json_get_string(*text, prefix + "commit_sha")) entry.commit_sha = *s;
         if (!is_hex40(entry.commit_sha)) {
             throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
                 "invalid commit_sha for kcenon repo '" + entry.name + "'"}, 1};
         }
+        if (const auto s = live_io::json_get_string(*text, prefix + "repo")) entry.repo = *s;
+        if (entry.repo.empty() || !entry.repo.starts_with("https://")) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                "invalid repo URL for kcenon repo '" + entry.name + "'"}, 1};
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "ref")) entry.ref = *s;
+        if (entry.ref != "main") {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                "kcenon repo '" + entry.name + "' must track 'main', got '" + entry.ref + "'"}, 1};
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "tree_sha")) {
+            if (!is_hex40(*s)) {
+                throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                    "invalid tree_sha for kcenon repo '" + entry.name + "'"}, 1};
+            }
+            entry.tree_sha = *s;
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "tree_sha256")) {
+            if (!replay::is_digest(*s)) {
+                throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                    "invalid tree_sha256 for kcenon repo '" + entry.name + "'"}, 1};
+            }
+            entry.tree_sha256 = *s;
+        }
         repos.push_back(std::move(entry));
-        pos = obj_close + 1;
     }
     std::ranges::sort(repos, {}, &LockedKcenonRepo::name);
     return repos;
