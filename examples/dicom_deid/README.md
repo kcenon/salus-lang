@@ -21,6 +21,7 @@ A multi-module example project that, before exporting DICOM images to a research
 | `deid/profile.sal` | `Phi`-based PS3.15 de-identification profile (pseudonymized ID, date shift, de-identified metadata generation) |
 | `deid/part10.sal` | DICOM Part 10 `128B + "DICM"` preamble builder/validator and `trace::audit` ingest recording |
 | `main.sal` | CT/MR de-identification pipeline, non-standard UID/SOP rejection, Part 10 validation, and `#[verifies]` tests |
+| `deid_cli.sal` | Real Part 10 `.dcm` CLI using `salus.dicom::open_part10` -> `deidentify()` -> `write()` with fail-closed validation |
 
 ## Run and Verify
 

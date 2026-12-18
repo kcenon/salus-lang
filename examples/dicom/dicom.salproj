@@ -4,3 +4,4 @@
 // 자세한 실행 방법은 examples/dicom/README.md를 참고한다.
 entry "echo_scp.sal"; // 대표 시작 소스다. 다른 SCU/SCP 진입 파일도 같은 디렉터리를 모듈 뿌리로 쓴다.
 checks ".";           // 이 디렉터리와 dicom/ 하위 모듈 전체를 검사하고 모든 #[test]를 실행한다.
+requirements "dicom.requirements.txt";

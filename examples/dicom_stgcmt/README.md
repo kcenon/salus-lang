@@ -17,6 +17,8 @@ Push Model (`SOP Class 1.2.840.10008.1.20.1`, Well-Known Instance
   duplicate report idempotency.
 - `main.sal`: Deterministic harness covering 6 scenarios identically across
   AST, MIR, and LLVM native engines.
+- `journal_cli.sal`: Native SQLite WAL (`salus.db`) commit/recover CLI that
+  persists commitment transactions and enforces `ALLOW_ALL` / `HOLD` on restart.
 
 ## Commands
 

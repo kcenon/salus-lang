@@ -5,6 +5,7 @@ module dicom.wire;
 
 const MAXIMUM_ASSOCIATE_REQUEST: i32 = 65536;
 
+#[req("REQ-DCM-WIRE")]
 export fn maximum_pdu() -> i32 {
     16384
 }
@@ -13,11 +14,13 @@ fn timeout_ms() -> i32 {
     3000
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn remainder(value: i32, divisor: i32) -> i32 {
     value - (value / divisor) * divisor
 }
 
 // 길이와 숫자 필드는 인덱스 연산과 곱셈에 앞서 입력 폭과 상한을 확인한다.
+#[req("REQ-DCM-WIRE")]
 export fn integer(input: &mut Bytes, start: i32, width: i32, little_endian: bool, maximum: i32) -> i32 {
     let size = bytes::len(input);
     if start < 0 || width < 1 || width > 4 || start > size - width || maximum < 0 {
@@ -42,6 +45,7 @@ export fn integer(input: &mut Bytes, start: i32, width: i32, little_endian: bool
     value
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn append_integer(output: &mut Bytes, value: i32, width: i32, little_endian: bool) {
     // 사용하는 최댓값은 i32 양의 범위에 있으므로 첫 바이트의 자릿값도 i32에 든다.
     let places: [i32; 4] = [1, 256, 65536, 16777216];
@@ -55,12 +59,14 @@ export fn append_integer(output: &mut Bytes, value: i32, width: i32, little_endi
     }
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn append_slice(output: &mut Bytes, input: &mut Bytes, start: i32, count: i32) {
     for offset in 0..count {
         bytes::push(output, bytes::get(input, start + offset));
     }
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn equals_slice(input: &mut Bytes, start: i32, count: i32, expected: &mut Bytes) -> bool {
     let size = bytes::len(input);
     let other_size = bytes::len(expected);
@@ -75,6 +81,7 @@ export fn equals_slice(input: &mut Bytes, start: i32, count: i32, expected: &mut
     true
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn matches_text(input: &mut Bytes, start: i32, count: i32, expected: str) -> bool {
     let reference = bytes::from_text(expected, 64);
     let matches = equals_slice(input, start, count, reference);
@@ -82,6 +89,7 @@ export fn matches_text(input: &mut Bytes, start: i32, count: i32, expected: str)
     matches
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn append_zeros(output: &mut Bytes, count: i32) {
     for _ in 0..count {
         bytes::push(output, 0);
@@ -111,6 +119,7 @@ fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
 
 // 결과 1..255는 PDU 종류, -1은 헤더 시작에서 EOF, -2는 미완성 프레임이다.
 // -3은 PDU 형식/길이, -4는 전송 오류, -5는 읽기 기한 초과다.
+#[req("REQ-DCM-WIRE")]
 export fn receive_pdu(stream: &mut TcpStream, body: &mut Bytes) -> i32 {
     let length = receive_header(stream, body, false);
     if length < 0 {
@@ -139,6 +148,7 @@ fn pdu_length(header: &mut Bytes, awaiting_request: bool) -> i32 {
 }
 
 // 연결 요청을 기다릴 때만 별도 상한을 적용하고 본문 버퍼를 만들기 전에 길이를 확인한다.
+#[req("REQ-DCM-WIRE")]
 export fn receive_header(stream: &mut TcpStream, header: &mut Bytes, awaiting_request: bool) -> i32 {
     bytes::clear(header);
     let result = read_exact(stream, header, 6);
@@ -148,6 +158,7 @@ export fn receive_header(stream: &mut TcpStream, header: &mut Bytes, awaiting_re
     pdu_length(header, awaiting_request)
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn receive_body(stream: &mut TcpStream, body: &mut Bytes, length: i32) -> i32 {
     bytes::clear(body);
     let result = read_exact(stream, body, length);
@@ -157,6 +168,7 @@ export fn receive_body(stream: &mut TcpStream, body: &mut Bytes, length: i32) ->
     result
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool {
     let length = bytes::len(body);
     let frame = bytes::new(length + 6);
@@ -169,11 +181,13 @@ export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool 
     sent == length + 6
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn input_line() -> str {
     let line = io::read_line();
     text::field(text::field(line, "\r\n", 0), "\n", 0)
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn slice_text(input: &mut Bytes, start: i32, count: i32) -> str {
     let value = bytes::new(count);
     append_slice(value, input, start, count);
@@ -182,6 +196,7 @@ export fn slice_text(input: &mut Bytes, start: i32, count: i32) -> str {
     result
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn printable_ascii(input: &mut Bytes, start: i32, end: i32) -> bool {
     for index in start..end {
         let digit = bytes::get(input, index);
@@ -192,6 +207,7 @@ export fn printable_ascii(input: &mut Bytes, start: i32, end: i32) -> bool {
     true
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn decimal(line: str, maximum: i32) -> i32 {
     let length = text::byte_len(line);
     if length < 1 || length > 5 {
@@ -214,6 +230,7 @@ export fn decimal(line: str, maximum: i32) -> i32 {
     value
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn read_port() -> i32 {
     let value = decimal(input_line(), 65535);
     if value < 0 {
@@ -222,6 +239,7 @@ export fn read_port() -> i32 {
     value
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn ae_title(data: &mut Bytes, start: i32, size: i32) -> str {
     if size < 1 || size > 16 || !printable_ascii(data, start, start + size) {
         return "";
@@ -242,6 +260,7 @@ export fn ae_title(data: &mut Bytes, start: i32, size: i32) -> str {
     slice_text(data, first, end - first)
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn read_ae_title() -> str {
     let title = input_line();
     let size = text::byte_len(title);
@@ -254,6 +273,7 @@ export fn read_ae_title() -> str {
     result
 }
 
+#[req("REQ-DCM-WIRE")]
 export fn read_called_title() -> str {
     let title = input_line();
     let size = text::byte_len(title);
@@ -284,6 +304,7 @@ export fn read_called_title() -> str {
 }
 
 #[test]
+#[verifies("REQ-DCM-WIRE")]
 fn checks_signed_integer_boundary_in_both_byte_orders() {
     for order in 0..2 {
         let little = order == 1;
@@ -313,6 +334,7 @@ fn checks_signed_integer_boundary_in_both_byte_orders() {
 }
 
 #[test]
+#[verifies("REQ-DCM-WIRE")]
 fn preserves_non_text_bytes() {
     let data = bytes::new(4);
     append_integer(data, 8356095, 4, false);
@@ -326,6 +348,7 @@ fn preserves_non_text_bytes() {
 
 // 큰 RQ를 허용하는 경계가 연결 대기 밖의 P-DATA-TF 한도를 높이지 않는지 확인한다.
 #[test]
+#[verifies("REQ-DCM-WIRE")]
 fn bounds_associate_request_length_before_reading_the_body() {
     let header = bytes::new(6);
     append_integer(header, 256, 2, false);

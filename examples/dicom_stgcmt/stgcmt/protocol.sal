@@ -85,7 +85,10 @@ export fn build_event_report(
     i1: &InstanceDurableState,
     i2: &InstanceDurableState,
     i3: &InstanceDurableState,
-) -> BatchCommitReport {
+) -> BatchCommitReport
+pre(text::byte_len(transaction_uid) > 0)
+post(r: r.committed_count >= 0 && r.failed_count >= 0 && r.committed_count + r.failed_count == 3 && (r.event_type_id == 1 || r.event_type_id == 2))
+{
     let s1 = evaluate_instance(i1);
     let s2 = evaluate_instance(i2);
     let s3 = evaluate_instance(i3);
@@ -136,7 +139,9 @@ export fn can_delete_local_instance(
     expected_tx_uid: str,
     report_tx_uid: str,
     instance_status: str,
-) -> bool {
+) -> bool
+post(r: !r || (expected_tx_uid != "" && expected_tx_uid == report_tx_uid && instance_status == "COMMITTED"))
+{
     expected_tx_uid != "" && expected_tx_uid == report_tx_uid && instance_status == "COMMITTED"
 }
 

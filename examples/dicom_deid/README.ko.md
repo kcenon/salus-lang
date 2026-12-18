@@ -21,6 +21,7 @@
 | `deid/profile.sal` | `Phi` 기반 PS3.15 비식별화 프로필(가명화 ID, 날짜 이동, 비식별 메타데이터 생성) |
 | `deid/part10.sal` | DICOM Part 10 `128B + "DICM"` 프리앰블 빌더·검증기 및 `trace::audit` 인제스트 기록 |
 | `main.sal` | CT/MR 비식별화 파이프라인, 비표준 UID/SOP 거부, Part 10 검증 및 `#[verifies]` 테스트 |
+| `deid_cli.sal` | `salus.dicom::open_part10` -> `deidentify()` -> `write()` 기반 실 Part 10 `.dcm` CLI 및 fail-closed 검증 |
 
 ## 실행과 검증
 

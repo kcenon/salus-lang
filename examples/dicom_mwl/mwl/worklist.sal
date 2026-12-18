@@ -100,7 +100,9 @@ export fn validate_query(q: &MwlQuery) -> Result<bool, QueryError> {
 
 // UTF-8 바이트 단위 접두사 일치 여부를 판정한다(DICOM PN trailing '*' 매칭).
 #[req("REQ-MWL-KEYS")]
-export fn has_prefix(haystack: str, prefix: str) -> bool {
+export fn has_prefix(haystack: str, prefix: str) -> bool
+post(r: !r || text::byte_len(prefix) <= text::byte_len(haystack))
+{
     let h_len = text::byte_len(haystack);
     let p_len = text::byte_len(prefix);
     if p_len > h_len {
@@ -123,7 +125,9 @@ export fn has_prefix(haystack: str, prefix: str) -> bool {
 
 // 워크리스트 단일 항목이 MWL C-FIND 매칭 키를 만족하는지 판정한다.
 #[req("REQ-MWL-KEYS")]
-export fn matches_entry(q: &MwlQuery, e: &WorklistEntry) -> bool {
+export fn matches_entry(q: &MwlQuery, e: &WorklistEntry) -> bool
+pre(e.birth_date > 0)
+{
     if q.modality != "" && q.modality != e.modality {
         return false;
     }

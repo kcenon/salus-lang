@@ -1,29 +1,93 @@
-// HL7 v2 MSH 헤더 검증 및 ACK(MSA|AA / MSA|AE) 응답 생성 모듈이다.
+// HL7 v2 MSH 헤더 검증, Phi<str> 격리 및 ACK(MSA|AA / MSA|AE) 응답 생성 모듈이다.
 module mllp.ack;
 
-// 단순화한 HL7 MSH 헤더 형식(파이프 9필드):
-//   MSH|^~\&|SEND_APP|SEND_FAC|RECV_APP|RECV_FAC|TIMESTAMP|MSG_TYPE|CTRL_ID
+import salus.hl7;
+
+struct AckPhiContext {
+    mrn: Phi<str>;
+    name: Phi<str>;
+}
+
+fn seal_pid_phi(raw_mrn: str, raw_family: str) -> AckPhiContext {
+    let m: Phi<str> = Phi::new(raw_mrn);
+    let n: Phi<str> = Phi::new(raw_family);
+    AckPhiContext { mrn: m, name: n }
+}
+
+// 기존 9필드 약식 MSH(MSH-8 보안 필드 생략)와 표준 10+필드 HL7 v2 메시지를 모두 salus.hl7::parse 로 연결한다.
+fn normalize_msh_for_hl7(raw: str) -> str {
+    let first_seg = text::field(raw, "\r", 0);
+    if text::field_count(first_seg, "|") != 9 || text::field(first_seg, "|", 0) != "MSH" {
+        return raw;
+    }
+    let f0 = text::field(first_seg, "|", 0);
+    let f1 = text::field(first_seg, "|", 1);
+    let f2 = text::field(first_seg, "|", 2);
+    let f3 = text::field(first_seg, "|", 3);
+    let f4 = text::field(first_seg, "|", 4);
+    let f5 = text::field(first_seg, "|", 5);
+    let f6 = text::field(first_seg, "|", 6);
+    let f7 = text::field(first_seg, "|", 7);
+    let f8 = text::field(first_seg, "|", 8);
+    let rebuilt_msh = f"{f0}|{f1}|{f2}|{f3}|{f4}|{f5}|{f6}||{f7}|{f8}";
+    let cr_pos = text::index_of(raw, "\r");
+    if cr_pos >= 0 {
+        let rest = text::slice(raw, cr_pos, text::byte_len(raw));
+        return f"{rebuilt_msh}{rest}";
+    }
+    rebuilt_msh
+}
+
 // 지원 메시지 유형: ADT^A01(입원), ORM^O01(검사처방), ORU^R01(검사결과)
+// PID 세그먼트의 환자 식별자/성명은 Phi<str> 로 격리하고 감사 로그·응답에 절대 노출하지 않는다.
 #[req("REQ-MLLP-002")]
 #[risk_control("RC-MLLP-ACK-VERIFY", hazard = "HAZ-MLLP-SILENT-DROP")]
 export fn build_ack(hl7_message: str) -> str {
-    if text::field_count(hl7_message, "|") < 9 {
+    let first_seg = text::field(hl7_message, "\r", 0);
+    if text::field_count(first_seg, "|") < 9 {
+        trace::audit("mllp.ack code=AE reason=MALFORMED_MSH");
         return "MSA|AE|UNKNOWN|MALFORMED_MSH";
     }
-    if text::field(hl7_message, "|", 0) != "MSH" {
+    if text::field(first_seg, "|", 0) != "MSH" {
+        trace::audit("mllp.ack code=AE reason=MISSING_MSH");
         return "MSA|AE|UNKNOWN|MISSING_MSH";
     }
-    let msg_type = text::field(hl7_message, "|", 7);
-    let ctrl_id = text::field(hl7_message, "|", 8);
-    let ctrl_len = text::byte_len(ctrl_id);
-    let ctrl_ok = ctrl_len >= 1 && ctrl_len <= 20 && text::contains_only(ctrl_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
-    if !ctrl_ok {
-        return "MSA|AE|INVALID|BAD_CONTROL_ID";
-    }
 
-    match msg_type {
-        "ADT^A01" | "ORM^O01" | "ORU^R01" => f"MSA|AA|{ctrl_id}|ACCEPTED:{msg_type}",
-        _ => f"MSA|AE|{ctrl_id}|UNSUPPORTED_TYPE",
+    let normalized = normalize_msh_for_hl7(hl7_message);
+    match hl7::parse(normalized) {
+        Err(e) => {
+            if e.code == "E_HL7_NO_CTRL" {
+                trace::audit("mllp.ack code=AE reason=BAD_CONTROL_ID");
+                return "MSA|AE|INVALID|BAD_CONTROL_ID";
+            }
+            trace::audit("mllp.ack code=AE reason=MALFORMED_MSH");
+            return "MSA|AE|UNKNOWN|MALFORMED_MSH";
+        },
+        Ok(msg) => {
+            let _phi = seal_pid_phi(
+                msg.patient_id().unwrap_or(""),
+                msg.component("PID", 5, 1).unwrap_or(""),
+            );
+            let msg_type = msg.message_type();
+            let ctrl_id = msg.control_id();
+            let seg_count = msg.segment_count();
+            let ctrl_len = text::byte_len(ctrl_id);
+            let ctrl_ok = ctrl_len >= 1 && ctrl_len <= 20 && text::contains_only(ctrl_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+            if !ctrl_ok {
+                trace::audit("mllp.ack code=AE reason=BAD_CONTROL_ID");
+                return "MSA|AE|INVALID|BAD_CONTROL_ID";
+            }
+            match msg_type {
+                "ADT^A01" | "ORM^O01" | "ORU^R01" => {
+                    trace::audit(f"mllp.ack code=AA ctrl={ctrl_id} type={msg_type} segs={seg_count}");
+                    return f"MSA|AA|{ctrl_id}|ACCEPTED:{msg_type}";
+                },
+                _ => {
+                    trace::audit(f"mllp.ack code=AE ctrl={ctrl_id} reason=UNSUPPORTED_TYPE");
+                    return f"MSA|AE|{ctrl_id}|UNSUPPORTED_TYPE";
+                },
+            }
+        },
     }
 }
 
@@ -47,5 +111,19 @@ fn builds_aa_for_supported_messages_and_ae_for_invalid_ones() {
     assert(ack_err == "MSA|AE|MSG1002|UNSUPPORTED_TYPE");
     assert(!is_accepted_ack(ack_err));
 
-    assert(build_ack("BAD|HEADER") == "MSA|AE|UNKNOWN|MALFORMED_MSH");
+    let ack_bad = build_ack("BAD|HEADER");
+    assert(ack_bad == "MSA|AE|UNKNOWN|MALFORMED_MSH");
+}
+
+#[test]
+#[verifies("REQ-MLLP-002")]
+#[verifies("RC-MLLP-ACK-VERIFY")]
+fn parses_multisegment_hl7_with_phi_isolation_without_leaking_pid() {
+    let multi = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ADT^A01|MSG2001|P|2.5.1\rPID|1||MRN-8821||HONG^GILDONG";
+    let ack = build_ack(multi);
+    assert(ack == "MSA|AA|MSG2001|ACCEPTED:ADT^A01");
+    let accepted = is_accepted_ack(ack);
+    assert(accepted);
+    assert(!text::contains(ack, "MRN-8821"));
+    assert(!text::contains(ack, "HONG"));
 }

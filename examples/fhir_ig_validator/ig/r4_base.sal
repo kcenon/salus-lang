@@ -3,6 +3,8 @@
 // 그리고 미지원 modifierExtension의 fail-closed 차단을 담당한다.
 module ig.r4_base;
 
+import salus.json;
+
 // FHIR R4 Patient 리소스 핵심 요소 요약이다.
 export struct PatientResource {
     export resource_type: str; // "Patient"
@@ -50,7 +52,9 @@ export fn is_valid_r4_obs_status(status: str) -> bool {
 #[req("REQ-IG-BASE-R4")]
 #[req("REQ-IG-MODEXT")]
 #[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
-export fn validate_patient_base_r4(p: &PatientResource) -> str {
+export fn validate_patient_base_r4(p: &PatientResource) -> str
+post(r: r != "" && (!p.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
+{
     if p.has_unknown_modifier_ext {
         return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";
     }
@@ -67,7 +71,9 @@ export fn validate_patient_base_r4(p: &PatientResource) -> str {
 #[req("REQ-IG-BASE-R4")]
 #[req("REQ-IG-MODEXT")]
 #[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
-export fn validate_observation_base_r4(o: &ObservationResource) -> str {
+export fn validate_observation_base_r4(o: &ObservationResource) -> str
+post(r: r != "" && (!o.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
+{
     if o.has_unknown_modifier_ext {
         return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";
     }
@@ -107,4 +113,53 @@ fn test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext() {
         has_unknown_modifier_ext: true,
     };
     assert(validate_patient_base_r4(&mod_ext) == "ERR_MODIFIER_EXTENSION_UNSUPPORTED");
+}
+
+// FHIR R4 Patient JSON 원문을 salus.json 으로 파싱해 PatientResource 구조체로 변환한다.
+#[req("REQ-IG-BASE-R4")]
+export fn parse_patient_json(doc: str) -> PatientResource {
+    if !json::is_valid(doc) {
+        return PatientResource {
+            resource_type: "",
+            has_identifier: false,
+            identifier_system: "",
+            has_name: false,
+            gender: "",
+            has_unknown_modifier_ext: false,
+        };
+    }
+    let rt = json::try_get_str(doc, "resourceType").unwrap_or("");
+    let has_id = json::has_path(doc, "identifier.0.system") || json::has_path(doc, "identifier.0.value");
+    let id_sys = json::try_get_str(doc, "identifier.0.system").unwrap_or("");
+    let has_nm = json::has_path(doc, "name.0.family") || json::has_path(doc, "name.0.text");
+    let gender = json::try_get_str(doc, "gender").unwrap_or("");
+    let has_modext = json::has_path(doc, "modifierExtension.0.url");
+    PatientResource {
+        resource_type: rt,
+        has_identifier: has_id,
+        identifier_system: id_sys,
+        has_name: has_nm,
+        gender: gender,
+        has_unknown_modifier_ext: has_modext,
+    }
+}
+
+#[test]
+#[verifies("REQ-IG-BASE-R4")]
+#[verifies("REQ-IG-MODEXT")]
+#[verifies("RC-FHIR-MODIFIER-EXT")]
+fn test_parse_patient_json_roundtrip_and_modifier_extension() {
+    let valid_json = "{\"resourceType\":\"Patient\",\"identifier\":[{\"system\":\"urn:oid:2.16.410.100001.1\",\"value\":\"P-1\"}],\"name\":[{\"family\":\"KIM\"}],\"gender\":\"female\"}";
+    let p_ok = parse_patient_json(valid_json);
+    let r_ok = validate_patient_base_r4(&p_ok);
+    assert(p_ok.resource_type == "Patient");
+    assert(p_ok.has_identifier);
+    assert(p_ok.has_name);
+    assert(r_ok == "OK");
+
+    let mod_json = "{\"resourceType\":\"Patient\",\"modifierExtension\":[{\"url\":\"http://example.org/ext\",\"valueBoolean\":true}],\"gender\":\"female\"}";
+    let p_mod = parse_patient_json(mod_json);
+    let r_mod = validate_patient_base_r4(&p_mod);
+    assert(p_mod.has_unknown_modifier_ext);
+    assert(r_mod == "ERR_MODIFIER_EXTENSION_UNSUPPORTED");
 }

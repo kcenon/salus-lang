@@ -10,12 +10,12 @@
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-엔진 실행 결과 일치 검증
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
-python3 -IB tests/prototype/test_examples_e2e.py                             # 실행 가능 예제 76종 빌드·실행·결과 검증
+python3 -IB tests/prototype/test_examples_e2e.py                             # 실행 가능 예제 78종 빌드·실행·결과 검증
 make -C compiler/prototype test                                              # 컴파일러·예제·E2E 통합 검증 타깃
 python3 -IB tools/verify.py --full                                           # 저장소 전체 검증(examples 및 examples-e2e 포함)
 ```
 
-`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 76종 전부**(`run` `57`종 + 루프백 MLLP/DICOM/병원 게이트웨이·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `19`종)를 디버그 및 `--release` 모드로 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
+`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 78종 전부**(`run` `57`종 + 루프백 MLLP/DICOM/병원 게이트웨이·실 `.dcm` 비식별화 CLI·`salus.db` StgCmt 저널 CLI·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `21`종)를 디버그 및 `--release` 모드로 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
 
 | 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
 |---|---|---|

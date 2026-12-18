@@ -1,0 +1,145 @@
+// DICOM Storage Commitment SQLite WAL 영속 저널 커밋/복구 CLI다.
+// 모드 1: commit <db_path> <tx_uid> <f1> <f2> <f3>  (f1..f3은 "1"이면 fsync 완료, "0"이면 미완료)
+// 모드 2: recover <db_path> <tx_uid>
+module dicom_stgcmt.journal_cli;
+
+import salus.db;
+import salus.env;
+import stgcmt.protocol;
+import stgcmt.recovery;
+
+fn make_state(uid: str, fsync_flag: str) -> protocol::InstanceDurableState {
+    protocol::InstanceDurableState {
+        sop_instance_uid: uid,
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: fsync_flag == "1",
+        checksum_valid: true,
+    }
+}
+
+fn run_commit() -> i32 {
+    let db_path = env::arg(1);
+    let tx_uid = env::arg(2);
+    let f1 = env::arg(3);
+    let f2 = env::arg(4);
+    let f3 = env::arg(5);
+    if text::byte_len(tx_uid) == 0 {
+        io::println("stgcmt-err empty-tx");
+        return 2;
+    }
+
+    let i1 = make_state("2.25.102.1", f1);
+    let i2 = make_state("2.25.102.2", f2);
+    let i3 = make_state("2.25.102.3", f3);
+    let rep = protocol::build_event_report(tx_uid, &i1, &i2, &i3);
+    let payload = f"{rep.event_type_id}|{rep.committed_count}|{rep.failed_count}|{rep.inst1_status}|{rep.inst2_status}|{rep.inst3_status}";
+
+    match db::open_wal_raii(db_path) {
+        Err(de) => {
+            io::println(f"stgcmt-err db op={de.op} code={de.code}");
+            return 10;
+        },
+        Ok(h) => {
+            var dbh = h;
+            match dbh.journal_append(tx_uid, payload, 100) {
+                Err(je) => {
+                    io::println(f"stgcmt-err journal op={je.op} code={je.code}");
+                    return 11;
+                },
+                Ok(_) => {},
+            }
+            match dbh.put(tx_uid, payload, 100) {
+                Err(pe) => {
+                    io::println(f"stgcmt-err put op={pe.op} code={pe.code}");
+                    return 12;
+                },
+                Ok(_) => {},
+            }
+            if rep.failed_count == 0 {
+                match dbh.journal_mark_done(tx_uid) {
+                    Err(me) => {
+                        io::println(f"stgcmt-err mark-done op={me.op} code={me.code}");
+                        return 13;
+                    },
+                    Ok(_) => {},
+                }
+            }
+            io::println(
+                f"committed tx={tx_uid} event_type={rep.event_type_id} committed={rep.committed_count} failed={rep.failed_count}",
+            );
+            0
+        },
+    }
+}
+
+fn run_recover() -> i32 {
+    let db_path = env::arg(1);
+    let tx_uid = env::arg(2);
+
+    match db::open_wal_raii(db_path) {
+        Err(de) => {
+            io::println(f"stgcmt-err db op={de.op} code={de.code}");
+            return 20;
+        },
+        Ok(h) => {
+            let dbh = h;
+            let raw_h = dbh.raw_handle();
+            let jstate = db::journal_state(raw_h, tx_uid);
+            let saved = dbh.get(tx_uid).unwrap_or("");
+            if saved == "" || jstate == db::journal_missing() {
+                io::println(f"recover tx={tx_uid} gate=HOLD reason=MISSING");
+                return 0;
+            }
+            let ev_id = text::parse_i32(text::field(saved, "|", 0));
+            let c_cnt = text::parse_i32(text::field(saved, "|", 1));
+            let f_cnt = text::parse_i32(text::field(saved, "|", 2));
+            let s1 = text::field(saved, "|", 3);
+            let s2 = text::field(saved, "|", 4);
+            let s3 = text::field(saved, "|", 5);
+            let rep = protocol::BatchCommitReport {
+                transaction_uid: tx_uid,
+                event_type_id: ev_id,
+                committed_count: c_cnt,
+                failed_count: f_cnt,
+                inst1_status: s1,
+                inst2_status: s2,
+                inst3_status: s3,
+            };
+            let jentry = recovery::JournalEntry {
+                transaction_uid: tx_uid,
+                created_tick: 100,
+                max_delay_ticks: 300,
+                already_resolved: false,
+                restarted_before_reply: true,
+            };
+            let out = recovery::reconcile_event_report(&jentry, &rep, 450);
+            let gate = if out.allow_delete_all && jstate == db::journal_done() {
+                "ALLOW_ALL"
+            } else {
+                "HOLD"
+            };
+            io::println(
+                f"recover tx={tx_uid} phase={out.phase_code} gate={gate} committed={out.committed_count} failed={out.failed_count} jstate={jstate}",
+            );
+            0
+        },
+    }
+}
+
+fn main() -> i32 {
+    let argc = env::arg_count();
+    if argc < 1 {
+        io::println("stgcmt-err usage");
+        return 2;
+    }
+    let mode = env::arg(0);
+    if mode == "commit" && argc >= 6 {
+        return run_commit();
+    }
+    if mode == "recover" && argc >= 3 {
+        return run_recover();
+    }
+    io::println("stgcmt-err usage");
+    2
+}

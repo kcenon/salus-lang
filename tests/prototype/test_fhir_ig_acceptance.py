@@ -160,7 +160,7 @@ class FhirIgAcceptanceTest(unittest.TestCase):
 
         test_res = self._run_salus("test", str(PROJECT.relative_to(ROOT)))
         self.assertEqual(test_res.returncode, 0, test_res.stderr)
-        self.assertIn("3 passed, 0 failed, 0 errors", test_res.stdout)
+        self.assertIn("4 passed, 0 failed, 0 errors", test_res.stdout)
 
 
 if __name__ == "__main__":

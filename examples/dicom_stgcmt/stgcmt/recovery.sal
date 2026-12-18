@@ -54,7 +54,10 @@ export fn reconcile_event_report(
     journal: &JournalEntry,
     report: &protocol::BatchCommitReport,
     reply_tick: i32,
-) -> RecoveryOutcome {
+) -> RecoveryOutcome
+pre(journal.max_delay_ticks > 0 && reply_tick >= journal.created_tick)
+post(r: !r.allow_delete_all || (r.failed_count == 0 && r.event_type_id == 1))
+{
     if journal.already_resolved {
         trace::audit(
             f"stgcmt.recovery phase=DUPLICATE_IGNORED tx={journal.transaction_uid}",
