@@ -53,3 +53,20 @@ python3 -IB tests/prototype/test_qualification_kit.py -v
 2. 대상 빌드 환경에서 적격성 검증 키트를 실행하고 출력을 제품의 릴리스 증거 패키지(`evidence-manifest.json`)와 함께 보관합니다.
 3. [SECURITY.md](../SECURITY.ko.md)에 따라 패치된 릴리스와 보안 권고를 검증합니다.
 4. 임상 배포 전에 외부 인허가(RA) 검토, 침투 테스트 및 임상 도메인 승인을 완료합니다(`docs/prereg/g4-decision-package.md`).
+
+## 6. 외부 RA 검토 제출 및 차단 발견사항 해결 절차 (`#71`, `#27`)
+
+- **검증 게이트 상태**: **외부 RA 검토 대기 중**(`Issue #71`, 연계 릴리스 증거 패키지 `Issue #27`). 프로토타입 자동화 검증은 통과했으나 공식 외부 규제 전문가 서명은 아직 수행되지 않았습니다.
+- **버전 결합 산출물 해시**: `python3 -IB tools/qualification_kit.py --output <dir>` 실행 시 `tool_version`(`0.1.6`), `host_platform`, `kit_repository_head`, `compiler_sha256`, `runtime_sha256`, `binary_sha256`, `safety_manual_sha256`(`docs/safety-manual.md`), `soup_inventory_sha256`([spec/soup-inventory.ko.md](../spec/soup-inventory.ko.md)), `kcenon_lock_sha256`(`runtime/adapters/kcenon.lock.json`)이 `evidence/evidence-manifest.json`(`salus-evidence-package-v1`) 및 `evidence/usability/handoff.json`과 함께 `report.json` 및 `evidence/provenance.json`에 기록됩니다.
+- **샘플 제품·참조 연동(`#27`, `M14`)**: 본 적격성 검증 키트는 [tools/salus_evidence.py](../tools/salus_evidence.py)로 Class B 프로파일 강제, MIR 분기 추적성, CycloneDX 1.5 SBOM 생성 및 비릴리스 바이너리 거부를 확인하며, 런타임 연동 구성은 `M14` 참조 예제([examples/hospital_gateway/README.ko.md](../examples/hospital_gateway/README.ko.md))에서 확인할 수 있습니다.
+
+### 외부 RA 검토 체크리스트 및 차단 발견사항 기록표
+
+| RA 검토 항목 | 결합된 증거 패키지 산출물 | 통과 기준 | 판정 상태 |
+|---|---|---|---|
+| Class A·B 범위, TCB 경계 및 제조사 책임 | `docs/safety-manual.md` (`safety_manual_sha256`) | 경계 명확성 확보 및 Class A·B 적용 공백 0건 | [ ] 통과 / [ ] 보완 |
+| SOUP 목록, `kcenon` lockfile 및 CycloneDX SBOM | `spec/soup-inventory.md`, `kcenon.lock.json`, `sbom.cdx.json` | 모든 런타임·내장 SOUP 및 90일/72시간 관리 체계(`SECURITY.md`) 일치 | [ ] 통과 / [ ] 보완 |
+| 버전 결합 적격성 검증 키트 및 비릴리스 거부 | `report.json`, `evidence/provenance.json`, `evidence/traceability.json` | 대상 호스트에서 SHA-256 일치 및 `non_release_refused: true` 확인 | [ ] 통과 / [ ] 보완 |
+| 조정(reconciliation) CLI 잔여 사용 위험 인계 (`G3b-9`) | `evidence/usability/handoff.json`, `usability/` | 제조사 IEC 62366 완화 의무 명시(`formative_usability: "not measured"`) | [ ] 통과 / [ ] 보완 |
+
+차단 발견사항 기록: _아직 기록 없음 — 외부 RA 검토(`#71`) 미착수 상태. 차단 발견사항 발생 시 ID, 심각도, 영향받는 산출물 SHA-256, 수정 커밋 및 외부 검토자 재검증 결과를 기록해야 G4 ① 기준을 통과할 수 있습니다._
