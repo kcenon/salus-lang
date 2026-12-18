@@ -60,5 +60,6 @@ Before pushing a branch to `origin`, run the relevant checks locally:
 
 ## 5. Regulatory and External Review Integrity
 
-- Never fabricate, self-approve, or close external human or expert review gates (`#71`, `#73`, G3 item 4, G3b item 1, G4 items 1/3/4/7).
+- Never fabricate, self-approve, or close external human or expert review gates (`G3 item 4`, `G3b item 1`, `G4 items 1/3/4/7`, `#32`).
+- Under **Decision #23** ([docs/08-roadmap.md](docs/08-roadmap.md#815-decision-log)), solo-project LLM-proxy audits (`review/g4-llm-proxy/*.json`, label `review:llm-proxy-verified`) may set `personal_milestone_ready: true` and close personal-project milestones (`#71`, `#73`), **provided** `independent_human_reviewers` stays `0`, `clinical_regulatory_ready` and `v1_release_ready` stay `false`, all human sign-off checkboxes (`[ ] Pass`, `[ ] Approved`, `[ ] G4 ①/③/④/⑦`) remain unchecked, and `#32` remains OPEN until independent human review completes.
 - Keep prototype-scope engineering metrics clearly separated from clinical/regulatory medical-device readiness in [docs/guide/status.md](docs/guide/status.md), [spec/claims.md](spec/claims.md), and [docs/08-roadmap.md](docs/08-roadmap.md).

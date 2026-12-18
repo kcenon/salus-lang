@@ -35,10 +35,10 @@ FDA CDRH의 2026-08-03 개발 가이던스 §6.4.3은 개발 중 형성 평가�
 
 ## 2026-12-17 합성 환경 과업 점검 실행 기록 (G3b ⑨)
 
-- **점검 식별자 및 명령**: `G3B-WALKTHROUGH-2026-001` — `python3 -IB tools/g3b_reconcile_walkthrough.py` (`tests/prototype/test_g3b_reconcile_and_hu.py` 계약 시험 고정).
-- **개발자 과업 점검 (`pass`, 정상·차단 분기 포함 4/4 과업 통과)**:
+- **점검 식별자 및 명령**: `G3B-WALKTHROUGH-2026-001` — `python3 -IB tools/g3b_reconcile_walkthrough.py` (`tests/prototype/test_g3b_reconcile_and_hu.py` 계약 시험 고정), 대화형 실제 CLI 빌드가 아닌 메모리 내 Python 컨트롤러 모델(`tools/quarantine_cli.py`)을 대상으로 실행함.
+- **개발자 과업 점검 (`pass`, 정상·차단 분기 포함 4/4 과업 통과, Python 컨트롤러 모델)**:
   1. **배정**: `STUDY-A`를 `P11`/`O11`로 연결하고 유사 항목 `P12`/`O12` 미변경 확인, 낡은 판(`E_STALE_REVISION`) 거부 시 상태·감사 쓰기 0건 검증.
   2. **해제**: 감사 장애(`E_AUDIT_OUTAGE`, 응급 경로 비활성) 시 외부 쓰기 0건 보류 후, 복구 상태에서 오더 없는 `STUDY-B`→`P20`(`order_id=None`) 해제 검증.
   3. **정정**: `STUDY-C` 기존 PACS 다이제스트(`pacs_content_digest`) 무변조 보존, `E_STALE_REVISION` 차단, 응답 유실 시 `UNCERTAIN` 유지 및 과업 열림 보존, 정상 `P30 -> P31` 대상 변경·인계 기록·과업 닫힘 검증.
   4. **일괄 처리 (`max_batch_size=2`)**: 상한 초과(`E_BATCH_CAP_EXCEEDED`)와 와일드카드(`E_WILDCARD_FORBIDDEN`, `["*"]`) 요청 시 부분 효과/감사 0건 확인, 정상 2건 처리 시 제3 유사 항목 미변경 검증.
-- **대표 사용자 형성 평가**: 결정 `#19`에 따라 **"측정하지 않음"**(`0`명)으로 분리 기록하고, 잔여 사용 위험은 [docs/safety-manual.ko.md](../safety-manual.ko.md) 및 `usability/handoff.json`(`tools/salus_evidence.py`)으로 이관함. 외부 G3b ① 도메인·사용적합성 검토는 별도 대기.
+- **대표 사용자 형성 평가**: 결정 `#19`에 따라 **"측정하지 않음"**(`0`명)으로 분리 기록하고, 잔여 사용 위험은 [docs/safety-manual.ko.md](../safety-manual.ko.md) 및 `usability/reconciliation-cli-handoff.json`(`tools/salus_evidence.py`가 `evidence/usability/handoff.json`에 포함)으로 이관함. 외부 G3b ① 도메인·사용적합성 검토는 별도 대기.

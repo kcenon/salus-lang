@@ -36,22 +36,41 @@ class M5AndEvidenceTests(unittest.TestCase):
                     se.build_evidence_package(out, "sample", "B", "release", provenance, {}, [], [], {})
                 self.assertFalse(out.exists())
 
+            valid_prov = {
+                "schema": "salus.provenance.v1",
+                "profile": "release",
+                "reproducible": True,
+                "host_release_comparison": "match",
+                "binary_digest": "a" * 64,
+            }
+            for bad_usability in (
+                {},
+                {"formative_usability": "", "representative_user_participants": 0,
+                 "residual_use_risks": ["x"], "manufacturer_duties": ["y"]},
+                {"formative_usability": "not measured", "representative_user_participants": True,
+                 "residual_use_risks": ["x"], "manufacturer_duties": ["y"]},
+                {"formative_usability": "not measured", "representative_user_participants": -1,
+                 "residual_use_risks": ["x"], "manufacturer_duties": ["y"]},
+                {"formative_usability": "not measured", "representative_user_participants": 0,
+                 "residual_use_risks": [], "manufacturer_duties": ["y"]},
+                {"formative_usability": "not measured", "representative_user_participants": 0,
+                 "residual_use_risks": ["x"], "manufacturer_duties": []},
+            ):
+                with self.assertRaisesRegex(ValueError, "E_EVIDENCE_USABILITY"):
+                    se.build_evidence_package(out, "sample", "B", "release", valid_prov, {}, [], [], bad_usability)
+                self.assertFalse(out.exists())
+
+            handoff = json.loads((ROOT / "usability/reconciliation-cli-handoff.json").read_text(encoding="utf-8"))
             manifest = se.build_evidence_package(
                 out,
                 product_name="salus-a01-gateway",
                 safety_class="B",
                 profile="release",
-                provenance={
-                    "schema": "salus.provenance.v1",
-                    "profile": "release",
-                    "reproducible": True,
-                    "host_release_comparison": "match",
-                    "binary_digest": "a" * 64,
-                },
+                provenance=valid_prov,
                 sbom={"bomFormat": "CycloneDX", "specVersion": "1.5"},
                 traceability_matrix=[{"id": "SRS-A01-01", "complete": True}],
                 unsafe_inventory=[],
-                usability_notes={"formative_usability": "not measured"},
+                usability_notes=handoff,
             )
             data = json.loads(manifest.read_text(encoding="utf-8"))
             self.assertEqual(data["profile"], "release")
@@ -61,6 +80,11 @@ class M5AndEvidenceTests(unittest.TestCase):
             for rel in data["files"]:
                 self.assertTrue((out / rel).is_file(), f"missing {rel}")
                 self.assertEqual(len(data["file_sha256"][rel]), 64)
+            written_handoff = json.loads((out / "usability/handoff.json").read_text(encoding="utf-8"))
+            self.assertEqual(written_handoff["formative_usability"], "not measured")
+            self.assertEqual(written_handoff["representative_user_participants"], 0)
+            self.assertGreaterEqual(len(written_handoff["residual_use_risks"]), 1)
+            self.assertGreaterEqual(len(written_handoff["manufacturer_duties"]), 1)
 
 
 if __name__ == "__main__":

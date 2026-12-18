@@ -111,24 +111,73 @@ def _exercise(compiler: Path, work: Path) -> dict:
 
     runtime = compiler.parent / "libsalus_rt.a"
     compiler_hash, runtime_hash = _sha256(compiler), _sha256(runtime)
+    version_out = salus("--version").stdout.strip()
+    _require(version_out == f"salus {TOOL_VERSION}", f"unexpected salus version: {version_out!r}")
     host_platform = f"{platform.system()}-{platform.machine()}"
     safety_manual_hash = _sha256(ROOT / "docs/safety-manual.md")
     soup_inventory_hash = _sha256(ROOT / "spec/soup-inventory.md")
     kcenon_lock_hash = _sha256(ROOT / "runtime/adapters/kcenon.lock.json")
+    kit_sha256 = _sha256(Path(__file__).resolve())
+    evidence_tool_sha256 = _sha256(ROOT / "tools/salus_evidence.py")
+    usability_handoff_path = ROOT / "usability/reconciliation-cli-handoff.json"
+    usability_handoff_sha256 = _sha256(usability_handoff_path)
+    usability_handoff = json.loads(usability_handoff_path.read_text(encoding="utf-8"))
     source = work / "sample_infusion_guard.sal"
     source.write_text(SAMPLE_CLASS_B_SOURCE, encoding="utf-8")
     source_hash = _sha256(source)
     salus("check", source.name)
+
+    # Class B negative controls: missing #[req], Class A import, missing allow(plaintext) reason, unmarked unsafe.
     invalid = work / "missing_req.sal"
     invalid.write_text("#![safety_class(B)]\nmodule negative;\nexport fn api() {}\nfn main() {}\n", encoding="utf-8")
     diagnostic = salus("check", invalid.name, expected=1).stderr
     _require("[E_PROFILE]" in diagnostic and "#[req(" in diagnostic, "Class B negative control failed")
 
-    audit = json.loads(salus("audit", "--json", source.name).stdout)
-    unsafe_inv = audit["unsafe_blocks"]
-    _require(isinstance(unsafe_inv, list), "unexpected salus audit output")
+    (work / "mod_a.sal").write_text(
+        "#![safety_class(A)]\nmodule mod_a;\nexport fn helper() -> i32 { 1 }\n", encoding="utf-8"
+    )
+    import_a = work / "class_b_import_a.sal"
+    import_a.write_text(
+        '#![safety_class(B)]\nmodule class_b_import_a;\nimport mod_a;\n'
+        '#[req("R1")]\nexport fn api() -> i32 { mod_a::helper() }\nfn main() {}\n',
+        encoding="utf-8",
+    )
+    diag_import_a = salus("check", import_a.name, expected=1).stderr
+    _require("[E_PROFILE]" in diag_import_a and "[CL-13]" in diag_import_a, "Class B importing Class A not rejected")
+
+    pt_no_reason = work / "plaintext_no_reason.sal"
+    pt_no_reason.write_text(
+        '#![safety_class(B)]\nmodule pt_no_reason;\n'
+        'fn main() {\n#[allow(plaintext, risk = "RC-1", phi = "no-phi")]\nlet x: i32 = 1;\nio::println(f"{x}");\n}\n',
+        encoding="utf-8",
+    )
+    diag_pt = salus("check", pt_no_reason.name, expected=1).stderr
+    _require("[E_TYPE]" in diag_pt and "Class B" in diag_pt, "Class B allow(plaintext) without reason not rejected")
+
+    unmarked_unsafe = work / "unmarked_unsafe.sal"
+    unmarked_unsafe.write_text(
+        "#![safety_class(B)]\nmodule unmarked_unsafe;\nfn main() { let x: i32 = unsafe { 1 }; io::println(f\"{x}\"); }\n",
+        encoding="utf-8",
+    )
+    diag_unsafe = salus("check", unmarked_unsafe.name, expected=1).stderr
+    _require("[E_TYPE]" in diag_unsafe and '#[safety("' in diag_unsafe, "Unmarked unsafe block not rejected")
+
+    audit = json.loads(salus("audit", "--safety-class", "B", "--json", source.name).stdout)
+    unsafe_inv = audit.get("unsafe_blocks")
+    plaintext_allows = audit.get("plaintext_allows")
+    extern_functions = audit.get("extern_functions")
+    _require(
+        isinstance(unsafe_inv, list)
+        and isinstance(plaintext_allows, list)
+        and isinstance(extern_functions, list),
+        "unexpected salus audit output",
+    )
+    unsafe_violations = [f"{b.get('function', '?')}:{b.get('line', '?')}" for b in unsafe_inv]
     profile_errors: list[str] = []
-    unsafe_violations: list[str] = []
+    _require(
+        not unsafe_violations and not plaintext_allows and not extern_functions,
+        "unexpected unsafe, plaintext, or extern usage in Class B sample",
+    )
 
     tests = json.loads(salus("test", "--engines=both", "--json", source.name).stdout)
     case, = tests["cases"]
@@ -160,13 +209,34 @@ def _exercise(compiler: Path, work: Path) -> dict:
              and prov["source_digest"] == source_hash and prov["binary_digest"] == artifact_hash,
              "release rebuild or digest mismatch")
     commit = _git_head()
+    import subprocess as _subprocess
+
+    git_dirty = bool(
+        _subprocess.run(
+            ["git", "-C", str(ROOT), "status", "--porcelain"],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout.strip()
+    )
+    mir_digest = str(prov.get("mir_digest", ""))
+    _require(
+        len(mir_digest) == 64 and mir_digest == matrix.get("mir_digest"),
+        "mir_digest mismatch between provenance and coverage-matrix",
+    )
     prov.update(
         artifact=artifact.name,
         kit_repository_head=commit,
+        kit_repository_dirty=git_dirty,
         compiler_sha256=compiler_hash,
         runtime_sha256=runtime_hash,
         tool_version=TOOL_VERSION,
         host_platform=host_platform,
+        kit_sha256=kit_sha256,
+        evidence_tool="tools/salus_evidence.py",
+        evidence_tool_sha256=evidence_tool_sha256,
+        usability_handoff="usability/reconciliation-cli-handoff.json",
+        usability_handoff_sha256=usability_handoff_sha256,
         safety_manual="docs/safety-manual.md",
         safety_manual_sha256=safety_manual_hash,
         soup_inventory="spec/soup-inventory.md",
@@ -195,14 +265,48 @@ def _exercise(compiler: Path, work: Path) -> dict:
     cli_manifest = json.loads((work / "cli/manifest.json").read_text(encoding="utf-8"))
     _require(cli_manifest["release_only"] is True and cli_manifest["safety_class"] == "B"
              and cli_manifest["source_digest"] == source_hash and cli_manifest["binary_digest"] == artifact_hash
-             and cli_manifest["mir_decision_points"] == matrix["total_decision_points"], "CLI evidence mismatch")
+             and cli_manifest["mir_decision_points"] == matrix["total_decision_points"]
+             and cli_manifest.get("mir_digest") == mir_digest, "CLI evidence mismatch")
     _require((_sha256(compiler), _sha256(runtime), _sha256(source), _sha256(artifact)) ==
              (compiler_hash, runtime_hash, source_hash, artifact_hash), "toolchain or sample changed during execution")
 
+    usability_notes = {
+        **usability_handoff,
+        "safety_manual": "docs/safety-manual.md",
+        "handoff_doc": "usability/reconciliation-cli-handoff.json",
+        "scope": "synthetic sample",
+    }
+    py_refused = False
+    try:
+        salus_evidence.build_evidence_package(
+            work / "rejected-py",
+            "sample-infusion-guard",
+            "B",
+            "debug",
+            prov,
+            sbom,
+            trace,
+            unsafe_inv,
+            usability_notes,
+        )
+    except ValueError as exc:
+        py_refused = "E_EVIDENCE_PROFILE" in str(exc)
+    _require(
+        py_refused and not (work / "rejected-py").exists(),
+        "salus_evidence.build_evidence_package did not refuse debug profile",
+    )
+
     package = work / "evidence"
     manifest_path = salus_evidence.build_evidence_package(
-        package, "sample-infusion-guard", "B", "release", prov, sbom, trace, unsafe_inv,
-        {"formative_usability": "not measured", "safety_manual": "docs/safety-manual.md", "scope": "synthetic sample"},
+        package,
+        "sample-infusion-guard",
+        "B",
+        "release",
+        prov,
+        sbom,
+        trace,
+        unsafe_inv,
+        usability_notes,
     )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     _require(manifest["profile"] == "release" and manifest["safety_class"] == "B"
@@ -210,19 +314,38 @@ def _exercise(compiler: Path, work: Path) -> dict:
     integrity = json.loads(salus("verify-binary", "--provenance", "evidence/provenance.json", artifact.name).stdout)
     _require(integrity["status"] == "verified" and integrity["binary_digest"] == artifact_hash,
              "packaged provenance does not verify the sample")
+    tampered_artifact = work / f"{artifact.name}.tampered"
+    bin_bytes = artifact.read_bytes()
+    _require(len(bin_bytes) > 0, "empty compiled artifact")
+    tampered_artifact.write_bytes(bin_bytes[:-1] + bytes([bin_bytes[-1] ^ 0xFF]))
+    salus("verify-binary", "--provenance", "evidence/provenance.json", tampered_artifact.name, expected=1)
     for name, data in (("tests.json", tests), ("coverage-matrix.json", matrix)):
         (work / name).write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
     (work / "mir-trace.log").write_text(traced.stderr, encoding="utf-8")
-    (work / "debug.bin").unlink()
+    for tmp_path in (
+        work / "debug.bin",
+        work / "mod_a.sal",
+        import_a,
+        pt_no_reason,
+        unmarked_unsafe,
+        tampered_artifact,
+    ):
+        tmp_path.unlink()
     return {
         "status": "pass",
         "scope": "synthetic sample",
         "tool_version": TOOL_VERSION,
         "host_platform": host_platform,
         "kit_repository_head": commit,
+        "kit_repository_dirty": git_dirty,
         "compiler_sha256": compiler_hash,
         "runtime_sha256": runtime_hash,
         "binary_sha256": artifact_hash,
+        "mir_digest": mir_digest,
+        "kit_sha256": kit_sha256,
+        "evidence_tool_sha256": evidence_tool_sha256,
+        "usability_handoff": "usability/reconciliation-cli-handoff.json",
+        "usability_handoff_sha256": usability_handoff_sha256,
         "safety_manual": "docs/safety-manual.md",
         "safety_manual_sha256": safety_manual_hash,
         "soup_inventory": "spec/soup-inventory.md",
@@ -239,6 +362,14 @@ def _exercise(compiler: Path, work: Path) -> dict:
         },
         "profile_errors": profile_errors,
         "unsafe_violations": unsafe_violations,
+        "negative_controls_verified": [
+            "missing_req",
+            "class_b_import_a",
+            "plaintext_no_reason",
+            "unmarked_unsafe",
+            "salus_evidence_debug_profile",
+            "verify_binary_tampered",
+        ],
         "traceability_rows": len(trace),
         "non_release_refused": True,
         "evidence_files": manifest["files"],

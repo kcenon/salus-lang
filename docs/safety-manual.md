@@ -13,15 +13,18 @@
 
 ![Trusted Computing Base (TCB) & Shared Responsibility](images/diagrams/tcb-shared-responsibility.svg)
 
-- **TCB boundary**: The Salus compiler front-end/type-checker/MIR-to-LLVM backend (`compiler/prototype/`), the native runtime library (`libsalus_rt.a`), and declared SOUP components tracked in `sbom.cdx.json`.
+- **TCB boundary**: The Salus compiler front-end/type-checker/MIR-to-LLVM backend (`compiler/prototype/`), external `clang++`/`clang` (`LLVM 16+`) driver and linker, standard library modules (`stdlib/salus/*.sal`), auto-compiled standalone C99 runtime shims (`stdlib/salus/*_shim.c`), opt-in `runtime/adapters/` C++20/C++23 adapters, the native runtime archive (`libsalus_rt.a`), and declared SOUP components tracked in `sbom.cdx.json`.
 - **Static profile rules (`#![safety_class(A|B)]`)**:
-  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`E_PROFILE`, `CL-13`).
-  - Class B forbids `.unwrap()`, `.expect()`, and explicit `panic(...)`.
-- **`unsafe` audit**: Every `unsafe { ... }` block must carry a non-empty `#[safety("...")]` justification audited in `unsafe-audit.json` (`CL-42`).
+  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`[E_PROFILE]`, referencing `CL-13` — note `CL-13` remains `Design only` in `spec/claims.md` while mixed-class linking lint warnings remain unimplemented).
+  - **IEC 62304 §5.3.5 non-segregation warning**: Static module-import rules restrict compile-time symbol direction only and do **not** provide runtime memory, CPU, or fault segregation (`docs/07-regulatory.md`); co-located software items share the process failure domain unless isolated at the OS/process boundary.
+  - Class B forbids `.unwrap()`, `.expect()`, and explicit `panic(...)` across functions, nested functions, and `~T()` destructors (`[E_PROFILE]`).
+  - Exported non-test Class B functions must carry `#[req("...")]` traceability (`[E_PROFILE]`).
+  - Any `#[allow(plaintext, ...)]` annotation in Class B requires a non-empty `reason = "..."` (`[E_TYPE]`).
+- **`unsafe` audit**: Every `unsafe { ... }` block (including inside `~T()` destructors) must carry a non-empty `#[safety("...")]` justification audited in `unsafe-audit.json` (`CL-42`).
 
 ## 3. Known Limitations and Residual Usability Risks
 
-- **Formative usability evaluation**: Per the 2026-12-06 roadmap decision ([08-roadmap.md](08-roadmap.md) §8.15), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured". Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/handoff.json` within their own IEC 62366 usability engineering file.
+- **Formative usability evaluation**: Per the 2026-12-06 roadmap decision ([08-roadmap.md](08-roadmap.md) §8.15), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured" (`0` clinical participants), and `G3B-WALKTHROUGH-2026-001` exercised the in-memory Python controller model (`tools/quarantine_cli.py`) rather than an interactive live CLI build. Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/reconciliation-cli-handoff.json` (bundled as `usability/handoff.json` inside the evidence package) within their own IEC 62366 usability engineering file.
 - **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/digest (`Monocypher` / `PicoSHA2`), optional `kcenon` C++ runtime libraries, and host OS libraries are inventoried in [spec/soup-inventory.md](../spec/soup-inventory.md) and tracked in `sbom.cdx.json` with a 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
 
 ## 4. Tool Qualification Kit Execution
@@ -34,9 +37,9 @@ python3 -IB tools/qualification_kit.py --compiler compiler/prototype/build/salus
 python3 -IB tests/prototype/test_qualification_kit.py -v
 ```
 
-The kit checks a Class B rejection, audits the sample, runs its test on AST, MIR and native, and executes its release binary. The two traceability rows share one decision. The kit requires both MIR branch outcomes at that location. Its SBOM covers the sample source. A passing report applies only to this fixture. The product team must separately assess the actual product, dependencies, target and tool qualification.
+The kit checks Class B rejections (missing `#[req]`, Class B importing Class A, missing `allow(plaintext)` reason, unmarked `unsafe {}`, `salus_evidence.py` debug-profile refusal, and tampered binary refusal), audits the sample (`--safety-class B --json`), runs its test on AST, MIR and native, and executes its release binary. The two traceability rows share one decision. The kit requires both MIR branch outcomes at that location and asserts `mir_digest` equality across `coverage-matrix`, `provenance`, and `salus evidence` (`CL-59`). Its SBOM covers the sample source plus vendored `Monocypher` and `PicoSHA2` SOUP. A passing report applies only to this fixture. The product team must separately assess the actual product, dependencies, target and tool qualification.
 
-`salus evidence` accepts a binary only when its bytes match a fresh default standalone host `--release` build. The command never runs the supplied binary. `salus provenance` reports the comparison in `host_release_comparison`. Only `match` sets `reproducible` to true and `profile` to `release`. A different toolchain, custom link options, signing or a different backend may prevent a match. Rebuild older macOS releases to exclude temporary debug-map data. Matching bytes establish local reproducibility. Source history and signer identity require separate verification.
+Native `salus evidence` writes `cli/manifest.json` (schema `salus.evidence.v1`, recording pre-instrumentation `mir_digest`) and accepts a binary only when its bytes match a fresh default standalone host `--release` build. By contrast, `python3 -IB tools/salus_evidence.py` produces the composite package directory ending in `evidence/evidence-manifest.json` (schema `salus-evidence-package-v1`) with per-file `file_sha256` digests and `usability/handoff.json` (`usability/reconciliation-cli-handoff.json`). The command never runs the supplied binary. `salus provenance` reports the comparison in `host_release_comparison`. Only `match` sets `reproducible` to true and `profile` to `release`. A different toolchain, custom link options, signing or a different backend may prevent a match. Rebuild older macOS releases to exclude temporary debug-map data. Matching bytes establish local reproducibility. Source history and signer identity require separate verification.
 
 ## 5. Product-Manufacturer Responsibilities
 
@@ -57,6 +60,7 @@ Checklist for adopting organizations:
 ## 6. External RA Review Submission & Blocking-Finding Resolution Protocol (`#71`, `#27`)
 
 - **Gate Status**: **Pending External RA Review** (`Issue #71`, linked release evidence package `Issue #27`). Prototype automated checks pass, but formal external regulatory sign-off has not been performed.
+- **Decision #23 Two-Tier LLM-Proxy Milestone Record**: For solo-project milestone tracking (`[08-roadmap.md](08-roadmap.md)` Decision `#23`), an adversarial LLM-proxy RA audit (`review/g4-llm-proxy/ra-review-71.json`, `independent_human_reviewers: 0`) satisfies `personal_milestone_ready: true` only; `clinical_regulatory_ready` and `v1_release_ready` remain `false` until independent human external RA review signs off below.
 - **Version-Bound Artifacts**: Executing `python3 -IB tools/qualification_kit.py --output <dir>` binds `tool_version` (`0.1.6`), `host_platform`, `kit_repository_head`, `compiler_sha256`, `runtime_sha256`, `binary_sha256`, `safety_manual_sha256` (`docs/safety-manual.md`), `soup_inventory_sha256` ([spec/soup-inventory.md](../spec/soup-inventory.md)), and `kcenon_lock_sha256` (`runtime/adapters/kcenon.lock.json`) into both `report.json` and `evidence/provenance.json`, alongside `evidence/evidence-manifest.json` (`salus-evidence-package-v1`) and `evidence/usability/handoff.json`.
 - **Sample Product & Reference Linkage (`#27`, `M14`)**: The kit validates Class B profile enforcement, MIR branch traceability, CycloneDX 1.5 SBOM generation, and non-release rejection via [tools/salus_evidence.py](../tools/salus_evidence.py); runtime integration patterns are illustrated by the `M14` reference example ([examples/hospital_gateway/README.md](../examples/hospital_gateway/README.md)).
 

@@ -70,9 +70,26 @@ class G4ReviewDossierTests(unittest.TestCase):
         dossier = g4_review_dossier.build_dossier(compiler=SALUS)
         self.assertEqual(dossier["schema"], "salus-g4-review-dossier-v1")
         self.assertEqual(dossier["technical_prerequisites_status"], "pass")
+        self.assertTrue(dossier["personal_milestone_ready"])
+        self.assertFalse(dossier["clinical_regulatory_ready"])
         self.assertFalse(dossier["v1_release_ready"])
         self.assertTrue(dossier["kcenon_lock"]["verified"])
         self.assertEqual(dossier["kcenon_lock"]["repository_count"], 9)
+
+        llm_proxy = dossier["llm_proxy_review"]
+        self.assertEqual(set(llm_proxy), {"ra_review_71", "pentest_73", "medical_domain_73"})
+        for key in llm_proxy:
+            self.assertEqual(llm_proxy[key]["decision_ref"], "Decision #23")
+            self.assertEqual(llm_proxy[key]["independent_human_reviewers"], 0)
+            self.assertIs(llm_proxy[key]["clinical_clearance"], False)
+            self.assertEqual(llm_proxy[key]["status"], "verified")
+        self.assertEqual(llm_proxy["ra_review_71"]["blocking_findings"], 0)
+        self.assertEqual(llm_proxy["pentest_73"]["unresolved_critical_high"], 0)
+        self.assertEqual(llm_proxy["medical_domain_73"]["verified_features"], 7)
+        self.assertEqual(
+            llm_proxy["medical_domain_73"]["deferred_prototype_boundaries"],
+            ["MED-F01", "MED-F05", "MED-F15(2)"],
+        )
 
         for rel in g4_review_dossier.GOVERNANCE_DOCS:
             expected = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
@@ -108,6 +125,29 @@ class G4ReviewDossierTests(unittest.TestCase):
             with self.subTest(path=path, val=val):
                 self.assertFalse(g4_review_dossier.evaluate_v1_readiness(candidate))
 
+    def test_evaluate_personal_milestone_readiness_is_fail_closed(self) -> None:
+        base = g4_review_dossier.build_dossier(compiler=SALUS)
+        self.assertTrue(g4_review_dossier.evaluate_personal_milestone_readiness(base))
+
+        mutations = (
+            ("technical_prerequisites_status", "fail"),
+            (("llm_proxy_review", "ra_review_71", "status"), "pending"),
+            (("llm_proxy_review", "ra_review_71", "blocking_findings"), 1),
+            (("llm_proxy_review", "ra_review_71", "independent_human_reviewers"), True),
+            (("llm_proxy_review", "pentest_73", "unresolved_critical_high"), 1),
+            (("llm_proxy_review", "pentest_73", "clinical_clearance"), True),
+            (("llm_proxy_review", "medical_domain_73", "verified_features"), 6),
+            (("llm_proxy_review", "medical_domain_73", "decision_ref"), "Decision #99"),
+        )
+        for path, val in mutations:
+            candidate = copy.deepcopy(base)
+            if isinstance(path, tuple) and len(path) == 3:
+                candidate[path[0]][path[1]][path[2]] = val
+            else:
+                candidate[path] = val
+            with self.subTest(path=path, val=val):
+                self.assertFalse(g4_review_dossier.evaluate_personal_milestone_readiness(candidate))
+
     def test_cli_writes_json_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_file = Path(tmp) / "g4-dossier.json"
@@ -115,6 +155,8 @@ class G4ReviewDossierTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             written = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(written["technical_prerequisites_status"], "pass")
+            self.assertTrue(written["personal_milestone_ready"])
+            self.assertFalse(written["clinical_regulatory_ready"])
             self.assertFalse(written["v1_release_ready"])
 
 

@@ -6,7 +6,7 @@
 
 - **이슈 및 검증 게이트 범위**: Track L / **G4 ③·④ 기준**(`#73`, 선행 **G4 ① 기준** `#71` 및 출시 증거 패키지 `#27` 기반, 상위 v1 추적 이슈 `#32` 차단 해제 전제 조건).
 - **제출 전 기준선**: `#71` 보강 반영 후 `develop` 기준선(`tools/qualification_kit.py` 버전 결합 Class A/B 적격성 검증 키트, `docs/safety-manual.ko.md` §6, `spec/soup-inventory.ko.md`, `main` 고정 `runtime/adapters/kcenon.lock.json`) 및 `M14`(`examples/hospital_gateway/`).
-- **외부 평가 상태**: **대기 중**(`external_ra_review: pending`, `external_pentest: pending`, `medical_domain_review: pending`). 프로토타입 자동화 훈련·검증은 통과했으나 독립 외부 검토자의 서명 판정이 기록되기 전까지 Salus는 임상 승인 또는 침투 테스트 완료로 간주하지 않습니다.
+- **외부 평가 상태**: **대기 중**(`external_ra_review: pending`, `external_pentest: pending`, `medical_domain_review: pending`). 프로토타입 자동화 훈련·검증은 통과했으며 **결정 #23**([08-roadmap.ko.md](../08-roadmap.ko.md#815-결정-기록))의 개인 프로젝트 LLM-대리 감사 기록(`review/g4-llm-proxy/{ra-review-71,pentest-73,medical-domain-73}.json`, `independent_human_reviewers: 0`)은 `personal_milestone_ready: true`만 충족합니다. 독립 외부 검토자의 서명 판정이 기록되기 전까지 Salus는 임상 승인 또는 침투 테스트 완료로 간주하지 않습니다(`clinical_regulatory_ready: false`, `v1_release_ready: false`).
 - **참조 문서**: [G4 결정 패키지](g4-decision-package.ko.md) · [안전 매뉴얼](../safety-manual.ko.md) · [SOUP 목록](../../spec/soup-inventory.ko.md) · [SECURITY.md](../../SECURITY.md)
 
 ---
@@ -52,8 +52,8 @@ v1 범위의 모든 임상 기능은 합성 테스트 산출물과 잔여 위험
 
 | 기능 ID | 임상 기능 및 보장 항목 | 지정 검토자 역할 | 검증 근거 및 재현 범위 | 잔여 위험·경계 중점 검토 | 도메인 판정 |
 |---|---|---|---|---|---|
-| `MED-01` | UCUM 용량·단위 산술 및 nominal 타입 범위 (`CL-01`, `CL-12`, `Gy`/`Sv`/`Bq`/`Hz`/`HU`) | 임상 약사 / 환자안전 담당자 | `398/398` 단위 오라클 일치(AST·MIR·네이티브); `tests/prototype/test_semantic_units.py` | 명시적 단위 변환, 모호 약어(`cc`) 금지, 수치 오버플로·유한성 검증 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
-| `MED-02` | `Phi<T>` 오염 전파 및 운영·감사 채널 격리 (`CL-24`, `[E_PHI]`) | 의료 개인정보 및 정보보안 책임자 | `tests/prototype/test_phi_generic.py`, `salus seal` `[E_PHI]` 훈련 | 컴파일 단계 `Phi<T>` reveal 감사 추적, 운영·계측 로그와 PHI 감사 로그 분리 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
+| `MED-01` | UCUM 용량·단위 산술 및 nominal 타입 범위 (`CL-03`, `CL-12`, `Gy`/`Sv`/`Bq`/`Hz`/`HU`) | 임상 약사 / 환자안전 담당자 | `398/398` 단위 오라클 일치(AST·MIR·네이티브); `tests/prototype/test_semantic_units.py` | 명시적 단위 변환, 모호 약어(`cc`) 금지, 수치 오버플로·유한성 검증 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
+| `MED-02` | `Phi<T>` 오염 전파 및 운영·감사 채널 격리 (`CL-04`, `CL-10`, `[E_PHI]`) | 의료 개인정보 및 정보보안 책임자 | `tests/prototype/test_phi_generic.py`, `salus seal` `[E_PHI]` 훈련 | 컴파일 단계 `Phi<T>` reveal 감사 추적, 운영·계측 로그와 PHI 감사 로그 분리 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
 | `MED-03` | HL7 v2 / MLLP A01 입원, Original/Enhanced ACK 및 지연 제한 (`#12`, `#21`, `#50`) | 보건의료정보학 / HL7 연동 전문가 | `80/80` A01 시험 및 `360/360` ACK `<= 250 ms`; `examples/mllp_bridge/` 프레이밍·request smuggling E2E | 비정상·절단 프레임 거부(`MSA\|AE`), 환자 매칭 롤백 규칙, 멱등 저널 커밋 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
 | `MED-04` | FHIR R4 클라이언트, `modifierExtension` 거부 및 `hospital_gateway` (`#51`, `M14`) | 임상 상호운용성 / FHIR 아키텍트 | `tests/prototype/test_hl7_fhir_g3.py`, `examples/hospital_gateway/` mTLS/WAL E2E | 미등록 `modifierExtension` 재귀 거부, 응답 유실 시 GET 재조회 복구, mTLS CA 검증 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
 | `MED-05` | DICOM C-ECHO/C-STORE SCP, 격리 조정(reconciliation) CLI 및 IEC 62366 인계 (`#24`, `#26`, `#59`) | 의공학 엔지니어 / IEC 62366 사용적합성 책임자 | `G3B-WALKTHROUGH-2026-001`, DCMTK `3.6.9`·`pynetdicom` 상호운용, [g3b-decision-package.ko.md](g3b-decision-package.ko.md) | 잔여 사용 오류 이관(`usability/handoff.json` 내 `formative_usability: "not measured"`), `0o600` 원자적 저장, 감사 장애 보류 | `[ ] 승인 / [ ] 조건부 승인 / [ ] 보완` |
@@ -73,4 +73,5 @@ python3 -IB tests/prototype/test_g4_review_dossier.py -v
 ```
 
 - 모든 로컬 모의 훈련, `kcenon.lock.json` `main` 고정 무결성 및 문서 해시 검증이 통과하면 `technical_prerequisites_status`가 `"pass"`로 보고됩니다.
-- 반면 세 외부 검토 게이트(`external_ra_review`, `external_pentest`, 7개 기능 도메인 `MED-01..MED-07` 전체 `medical_domain_review`)가 실제 외부 승인을 기록하기 전까지 `v1_release_ready`는 **항상 `false`**로 평가됩니다.
+- **결정 #23**에 따라 세 건의 LLM-대리 검토 기록(`review/g4-llm-proxy/{ra-review-71,pentest-73,medical-domain-73}.json`, `independent_human_reviewers: 0`)까지 함께 검증되면 `personal_milestone_ready`만 `true`로 평가됩니다.
+- 반면 세 독립 인력 기반 외부 검토 게이트(`external_ra_review`, `external_pentest`, 7개 기능 도메인 `MED-01..MED-07` 전체 `medical_domain_review`)가 실제 외부 승인을 기록하기 전까지 `clinical_regulatory_ready`와 `v1_release_ready`는 **항상 `false`**로 평가됩니다.

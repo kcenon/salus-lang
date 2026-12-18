@@ -1,0 +1,63 @@
+{
+  "schema": "salus-g4-llm-proxy-review-v1",
+  "decision_ref": "Decision #23",
+  "issue": "#73",
+  "gate_criteria": ["G4-4"],
+  "review_type": "llm-proxy-medical-domain-review",
+  "baseline_commit": "7c5444a",
+  "feature_ids": ["MED-01", "MED-02", "MED-03", "MED-04", "MED-05", "MED-06", "MED-07"],
+  "remediation_prs": [
+    {"pr": "#466", "merge_commit": "fcebd6c"},
+    {"pr": "#467", "merge_commit": "2bdd999"},
+    {"pr": "PR-C", "branch": "feat/p5-decision-23-llm-proxy-gates"}
+  ],
+  "independent_human_reviewers": 0,
+  "clinical_clearance": false,
+  "personal_milestone_ready": true,
+  "status": "verified",
+  "unresolved_critical_high": 0,
+  "verified_features": 7,
+  "total_features": 7,
+  "prototype_boundary_deferrals": [
+    {
+      "finding_id": "MED-F01",
+      "domain": "MED-01",
+      "target_milestone": "v1.1",
+      "rationale": "Compiler range-type extension over f64[unit] and expanded clinical UCUM vocabulary (dL, uL, mmol, [iU]) deferred beyond synthetic prototype baseline; examples/clinical_math_lib enforces explicit unit and dosing-weight preconditions.",
+      "blocking_personal_milestone": false
+    },
+    {
+      "finding_id": "MED-F05",
+      "domain": "MED-02",
+      "target_milestone": "v1.1",
+      "rationale": "Typing all stdlib/salus/hl7 and stdlib/salus/fhir patient demographic accessors directly as Phi<str> is deferred beyond prototype parser compatibility; ingestion examples enforce explicit Phi<str> wrapping at clinical boundaries.",
+      "blocking_personal_milestone": false
+    },
+    {
+      "finding_id": "MED-F15(2)",
+      "domain": "MED-07",
+      "target_milestone": "v1.1",
+      "rationale": "Annotating all 23 stdlib/salus/*.sal modules with #![safety_class(B)] and #[req] is deferred as a v1.1 stdlib qualification milestone; destructor (~T()) enforcement MED-F15(1) is remediated in PR #466.",
+      "blocking_personal_milestone": false
+    }
+  ],
+  "findings": [
+    {"id": "MED-F01", "domain": "MED-01", "severity": "High", "disposition": "deferred_v1_1_prototype_boundary", "remediation_ref": "PR-C: explicitly scoped in prototype_boundary_deferrals for v1.1", "verification_ref": "tests/prototype/test_semantic_units.py, tests/prototype/test_g4_review_dossier.py"},
+    {"id": "MED-F02", "domain": "MED-01", "severity": "Medium", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): examples/clinical_math_lib uses convergent range-reduced approx_sqrt and explicit DosingWeight guard", "verification_ref": "tests/prototype/test_examples.py"},
+    {"id": "MED-F03", "domain": "MED-01", "severity": "Low", "disposition": "remediated", "remediation_ref": "PR #467 + PR-C: cli_sbom.cpp rejects negative --kind dose and accepts scientific notation measurements; Bq.s/Hz.s normalized; g4-security-medical-review MED-01 updated to CL-03", "verification_ref": "tests/prototype/test_units_display_entry.py, tests/prototype/test_g4_review_dossier.py"},
+    {"id": "MED-F04", "domain": "MED-02", "severity": "Critical", "disposition": "remediated", "remediation_ref": "PR #466 (fcebd6c): AST PhiReveal escapes via audit_line(); observability_shim.c upgraded to SHA-256 hash chain and broad PHI redaction", "verification_ref": "tests/prototype/test_phi_generic.py, tests/prototype/test_rt_observability_abi.py"},
+    {"id": "MED-F05", "domain": "MED-02", "severity": "High", "disposition": "deferred_v1_1_prototype_boundary", "remediation_ref": "PR-C: stdlib Phi<str> accessor migration scoped in prototype_boundary_deferrals for v1.1; g4-security-medical-review MED-02 updated to CL-04, CL-10", "verification_ref": "tests/prototype/test_phi_generic.py, tests/prototype/test_g4_review_dossier.py"},
+    {"id": "MED-F06", "domain": "MED-03", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): examples/mllp_bridge fixes 4098B framing, emits full MSH\\rMSA\\r ACKs, enforces PID-3/ORC/OBR checks, and increases frame limit", "verification_ref": "tests/prototype/test_examples_e2e.py"},
+    {"id": "MED-F07", "domain": "MED-03", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): stdlib/salus/hl7.sal handles ~ repetitions, find_all_segments, MSH-11 propagation, UTC ACK timestamps; tools/med_hl7_fhir.py fixes build_ack field count", "verification_ref": "tests/prototype/test_hl7_fhir_g3.py"},
+    {"id": "MED-F08", "domain": "MED-04", "severity": "Critical", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): stdlib/salus/fhir.sal implements recursive E_FHIR_MODIFIER_EXT rejection; tools/med_hl7_fhir.py hardens nested/non-list modifierExtension checks", "verification_ref": "tests/prototype/test_hl7_fhir_g3.py"},
+    {"id": "MED-F09", "domain": "MED-04", "severity": "Critical", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): examples/hospital_gateway requires PID-3 patient identity (not MSH-10), logs audit before WAL commit, enforces idempotency, and reads full HTTP frames", "verification_ref": "tests/prototype/test_examples_e2e.py"},
+    {"id": "MED-F10", "domain": "MED-04", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): tools/med_hl7_fhir.py treats unverified timeout GET recovery as Uncertain; stdlib/salus/fhir.sal & workflow.sal add UCUM system/code, bundle entry.request, and reconciliation transitions", "verification_ref": "tests/prototype/test_hl7_fhir_g3.py"},
+    {"id": "MED-F11", "domain": "MED-05", "severity": "Critical", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): pacs_bridge_shim.c and kcenon_pacs_bridge_adapter.cpp enforce CL-57 explicit (0028,0301)=\"NO\" fail-closed check, persistent cohort UID keying, and MWL (0040,0100) nesting", "verification_ref": "tests/prototype/test_rt_pacs_bridge_abi.py, tests/prototype/test_examples_e2e.py"},
+    {"id": "MED-F12", "domain": "MED-05", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): tools/med_dicom.py uses full os.write loop, persistent SOP UID store, and multi-valued ISO 2022 IR 149 decoding; tools/quarantine_cli.py adds optimistic locks & audit holds", "verification_ref": "tests/prototype/test_dicom_gateway.py, tests/prototype/test_g3b_reconcile_and_hu.py"},
+    {"id": "MED-F13", "domain": "MED-06", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): review/m1-hu/{oracle,compare_engines}.py execute all 42/42 cases in MIR & Native with buffered stdout (zero partial HU on failure) and Modality LUT Sequence rejection", "verification_ref": "tests/m1/test_hu_two_paths.py, tests/prototype/test_g3b_reconcile_and_hu.py"},
+    {"id": "MED-F14", "domain": "MED-06", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #467 (2bdd999): examples/volume_3d_measure validates 3D IOP normal projection, lateral XY shear, finite NaN-safe gantry tilt, and typed f64[mm] -> f64[mL] lesion_volume_ml", "verification_ref": "tests/prototype/test_volume_3d_acceptance.py"},
+    {"id": "MED-F15", "domain": "MED-07", "severity": "Critical", "disposition": "remediated_partial_deferred_v1_1_prototype_boundary", "remediation_ref": "PR #466 (fcebd6c): compiler visits ~T() destructors in enforce_safety_class, salus audit, and salus evidence (MED-F15(1)); Class B stdlib annotation MED-F15(2) deferred in prototype_boundary_deferrals", "verification_ref": "tests/prototype/test_cli_lint_and_safety_class.py, tests/prototype/test_g4_review_dossier.py"},
+    {"id": "MED-F16", "domain": "MED-07", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #466 (fcebd6c): cli_sbom.cpp SALDIAG2 AEAD with Argon2, CSPRNG nonce, 1..=90d TTL cap & expiry rejection, 0600 atomic write, and native drill in tools/sealed_diag_drill.py", "verification_ref": "tests/prototype/test_cli_seal_diagnostics.py"},
+    {"id": "MED-F17", "domain": "MED-07", "severity": "High", "disposition": "remediated", "remediation_ref": "PR #466 (fcebd6c) + PR-C: cli_sbom.cpp CycloneDX 1.5 SOUP emission; tools/cvd_drill.py exercises linked Monocypher 4.0.3 / OpenSSL SOUP and 72h/90d SLA", "verification_ref": "tests/prototype/test_cli_sbom_provenance.py, tests/prototype/test_cvd_drill.py"}
+  ]
+}
