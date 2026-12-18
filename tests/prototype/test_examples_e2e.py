@@ -10,6 +10,7 @@ import pty
 import re
 import runpy
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -48,6 +49,8 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom/find_scu.sal",
     "examples/dicom/move_scu.sal",
     "examples/dicom/get_scu.sal",
+    "examples/hospital_gateway/gateway_server.sal",
+    "examples/hospital_gateway/gateway_client.sal",
 )
 
 READY_PORT_RE = re.compile(r"^ready (\d+)$")
@@ -62,7 +65,13 @@ class ExamplesEndToEnd(unittest.TestCase):
     def setUpClass(cls):
         cls.scratch = tempfile.TemporaryDirectory(prefix="salus-examples-e2e-")
         cls.dir = Path(cls.scratch.name)
-        cls.env = dict(os.environ, XDG_STATE_HOME=str(cls.dir / "state"))
+        cache_dir = cls.dir / "cache"
+        (cache_dir / "obj-cache").mkdir(parents=True, mode=0o700, exist_ok=True)
+        cls.env = dict(
+            os.environ,
+            XDG_STATE_HOME=str(cls.dir / "state"),
+            SALUS_CACHE_DIR=str(cache_dir),
+        )
         if cls.env.get("SALUS_CLANGXX"):
             cls.env["SALUS_CLANGXX"] = caller_tool(cls.env["SALUS_CLANGXX"])
 
@@ -276,7 +285,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 73)
+        self.assertEqual(len(covered_runs | covered_net), 76)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -726,6 +735,159 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(get_res, (0, "status 0 completed 2 failed 0 warning 0 released\n", ""))
         for uid in ("2.25.901.1.dcm", "2.25.901.2.dcm"):
             self.assertEqual((got_dir / uid).read_bytes(), (archive_dir / uid).read_bytes())
+
+    @staticmethod
+    def _generate_mtls_certs(cert_dir: Path) -> dict[str, str] | None:
+        openssl = shutil.which("openssl")
+        if not openssl:
+            return None
+        cert_dir.mkdir(parents=True, exist_ok=True)
+        ext_cfg = cert_dir / "server_ext.cnf"
+        ext_cfg.write_text(
+            "[v3_req]\n"
+            "subjectAltName = IP:127.0.0.1,IP:::1,DNS:localhost\n"
+            "extendedKeyUsage = serverAuth\n",
+            encoding="utf-8",
+        )
+        cli_ext = cert_dir / "client_ext.cnf"
+        cli_ext.write_text(
+            "[v3_req]\n"
+            "extendedKeyUsage = clientAuth\n",
+            encoding="utf-8",
+        )
+
+        def run_ossl(*args: str) -> None:
+            res = subprocess.run([openssl, *args], cwd=cert_dir, capture_output=True, text=True, timeout=30)
+            if res.returncode != 0:
+                raise RuntimeError(f"openssl {' '.join(args)} failed:\n{res.stderr}")
+
+        run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                 "-subj", "/CN=SalusGatewayCA", "-keyout", "ca.key", "-out", "ca.pem")
+        run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                 "-subj", "/CN=UntrustedGatewayCA", "-keyout", "bad_ca.key", "-out", "bad_ca.pem")
+        run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+                 "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
+        run_ossl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                 "-CAcreateserial", "-out", "server.pem", "-days", "1",
+                 "-extfile", str(ext_cfg), "-extensions", "v3_req")
+        run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+                 "-subj", "/CN=SalusGatewayClient", "-keyout", "client.key", "-out", "client.csr")
+        run_ossl("x509", "-req", "-in", "client.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                 "-CAcreateserial", "-out", "client.pem", "-days", "1",
+                 "-extfile", str(cli_ext), "-extensions", "v3_req")
+        return {
+            "ca": str(cert_dir / "ca.pem"),
+            "bad_ca": str(cert_dir / "bad_ca.pem"),
+            "server_cert": str(cert_dir / "server.pem"),
+            "server_key": str(cert_dir / "server.key"),
+            "client_cert": str(cert_dir / "client.pem"),
+            "client_key": str(cert_dir / "client.key"),
+        }
+
+    @staticmethod
+    def _wait_port_file(port_file: Path, proc: subprocess.Popen[bytes], timeout: float = 10.0) -> int:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                out_b, err_b = proc.communicate(timeout=3)
+                raise AssertionError(
+                    f"hospital gateway exited early ({proc.returncode}): "
+                    f"stdout={out_b.decode('utf-8', errors='replace')!r} "
+                    f"stderr={err_b.decode('utf-8', errors='replace')!r}"
+                )
+            if port_file.is_file():
+                text_val = port_file.read_text(encoding="utf-8").strip()
+                if text_val.isdigit() and int(text_val) > 0:
+                    return int(text_val)
+            time.sleep(0.02)
+        raise TimeoutError(f"timed out waiting for port file {port_file}")
+
+    def test_hospital_gateway_mtls_sqlite_audit_e2e(self):
+        hl7_payload = (
+            "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-GW-E2E-1|P|2.5.1\r"
+            "PID|1||MRN-SECRET-9001||HONG^GILDONG||19850412|M"
+        )
+        idem_key = "3:HIS|7:ADT^A01|12:MSG-GW-E2E-1"
+        phi_tokens = ("MRN-SECRET-9001", "HONG", "GILDONG")
+
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(mode=tag):
+                work = self.dir / f"hospital_gw_{tag}"
+                certs = self._generate_mtls_certs(work / "certs")
+                if certs is None:
+                    self.skipTest("openssl CLI required for mTLS E2E")
+                db_path = work / "gateway.db"
+                audit_path = work / "gateway.audit"
+                port_file = work / "port.txt"
+
+                srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=release)
+                cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=release)
+
+                srv_proc = subprocess.Popen(
+                    [
+                        str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                        str(db_path), str(audit_path), str(port_file),
+                    ],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=self.env,
+                )
+                try:
+                    port = self._wait_port_file(port_file, srv_proc)
+                    cli_res = self._run_exe(
+                        cli_exe,
+                        args=(
+                            str(port), certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"],
+                            hl7_payload,
+                        ),
+                    )
+                except Exception:
+                    self._abort_proc(srv_proc)
+                    raise
+                srv_res = self._finish_server(srv_proc)
+
+                self.assertEqual(cli_res[0], 0, cli_res)
+                self.assertEqual(cli_res[2], "", cli_res)
+                self.assertIn("tls-rejected\n", cli_res[1])
+                cli_match = re.search(r"client-ok status=201 sha256=([0-9a-f]{64})\n", cli_res[1])
+                self.assertIsNotNone(cli_match, cli_res[1])
+                digest = cli_match.group(1)
+
+                self.assertEqual(srv_res[0], 0, srv_res)
+                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id=pat-MSG-GW-E2E-1 sha256={digest}\n", srv_res[1])
+                self.assertIn("audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id=pat-MSG-GW-E2E-1\n", srv_res[2])
+
+                audit_bytes = audit_path.read_bytes()
+                db_bytes = db_path.read_bytes()
+                wal_path = Path(str(db_path) + "-wal")
+                wal_bytes = wal_path.read_bytes() if wal_path.is_file() else b""
+                for tok in phi_tokens:
+                    self.assertNotIn(tok, cli_res[1])
+                    self.assertNotIn(tok, cli_res[2])
+                    self.assertNotIn(tok, srv_res[1])
+                    self.assertNotIn(tok, srv_res[2])
+                    self.assertNotIn(tok.encode("utf-8"), audit_bytes)
+                    self.assertNotIn(tok.encode("utf-8"), db_bytes)
+                    self.assertNotIn(tok.encode("utf-8"), wal_bytes)
+
+                rec_ok = self._run_exe(srv_exe, args=("recover", str(db_path), str(audit_path), idem_key))
+                self.assertEqual(rec_ok[0], 0, rec_ok)
+                self.assertEqual(
+                    rec_ok[1],
+                    f"recover state=done done=1 pending=0 sha256={digest} chain=ok chain_rc=0\n",
+                )
+
+                tampered = bytearray(audit_bytes)
+                self.assertGreater(len(tampered), 16)
+                tampered[len(tampered) // 2] ^= 0x01
+                audit_path.write_bytes(bytes(tampered))
+                rec_bad = self._run_exe(srv_exe, args=("recover", str(db_path), str(audit_path), idem_key))
+                self.assertEqual(rec_bad[0], 0, rec_bad)
+                self.assertEqual(rec_bad[2], "", rec_bad)
+                self.assertEqual(
+                    rec_bad[1],
+                    f"recover state=done done=1 pending=0 sha256={digest} chain=tampered chain_rc=-4\n",
+                )
 
 
 if __name__ == "__main__":
