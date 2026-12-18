@@ -238,6 +238,23 @@ class Runner(unittest.TestCase):
         empty = self.run_fake(include=["no_such_test"])
         self.assertEqual((empty["status"], empty["tests_run"]), ("error", 0))
 
+    def test_env_arg_suite_sets_salus_bin_without_argv(self):
+        env_suite = """import os, sys, unittest
+class EnvCheck(unittest.TestCase):
+    def test_env(self):
+        self.assertEqual(len(sys.argv), 1)
+        self.assertEqual(os.environ.get("SALUS_BIN"), "/custom/salus")
+        self.assertEqual(os.environ.get("KEEP"), "yes")
+if __name__ == "__main__":
+    unittest.main()
+"""
+        (self.root / "tests/test_env.py").write_text(env_suite, encoding="utf-8")
+        suite = runner.Suite("env_check", "tests/test_env.py", arg="env")
+        caller_env = {**os.environ, "KEEP": "yes"}
+        result = runner.run_suite(suite, Path("/custom/salus"), root=self.root, env=caller_env, timeout=60)
+        self.assertEqual((result["status"], result["tests_run"]), ("passed", 1))
+        self.assertNotIn("SALUS_BIN", caller_env)
+
     def test_classify(self):
         report = {"tests_run": 2, "failures": [], "errors": [], "unexpected_successes": [], "was_successful": True}
         self.assertEqual(runner.classify(0, report, False), ("passed", None))
