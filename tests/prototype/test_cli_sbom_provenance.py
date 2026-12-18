@@ -31,6 +31,26 @@ class TestCliSbomProvenance(unittest.TestCase):
                     result = run_salus("verify-binary", "--provenance", str(prov), str(binary))
                     self.assertEqual((result.returncode, result.stdout), (2, ""))
             prov.write_text(json.dumps({"binary_digest": digest}, indent=2), encoding="utf-8")
+            bad_missing = run_salus("verify-binary", "--provenance", str(prov), str(binary))
+            self.assertEqual((bad_missing.returncode, bad_missing.stdout), (2, ""))
+
+            prov.write_text(json.dumps({
+                "schema": "salus.provenance.v1",
+                "profile": "release",
+                "reproducible": False,
+                "host_release_comparison": "mismatch",
+                "binary_digest": digest,
+            }, indent=2), encoding="utf-8")
+            bad_repro = run_salus("verify-binary", "--provenance", str(prov), str(binary))
+            self.assertEqual(bad_repro.returncode, 1)
+
+            prov.write_text(json.dumps({
+                "schema": "salus.provenance.v1",
+                "profile": "release",
+                "reproducible": True,
+                "host_release_comparison": "match",
+                "binary_digest": digest,
+            }, indent=2), encoding="utf-8")
             result = run_salus("verify-binary", "--provenance", str(prov), str(binary))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "verified")
@@ -51,7 +71,7 @@ class TestCliSbomProvenance(unittest.TestCase):
             r_build = run_salus("build", "--release", "-o", str(bin_path), str(proj))
             self.assertEqual(r_build.returncode, 0, r_build.stderr)
 
-            # #67: Deterministic CycloneDX SBOM including SOUP entries
+            # #67: Deterministic CycloneDX 1.5 SBOM including valid SOUP scope, SPDX license & EOL metadata
             r_sbom1 = run_salus("sbom", "--json", str(proj))
             r_sbom2 = run_salus("sbom", "--json", str(proj))
             self.assertEqual(r_sbom1.returncode, 0, r_sbom1.stderr)
@@ -60,12 +80,20 @@ class TestCliSbomProvenance(unittest.TestCase):
             self.assertEqual(sbom["bomFormat"], "CycloneDX")
             self.assertEqual(sbom["specVersion"], "1.5")
             scopes = {c["scope"] for c in sbom["components"]}
+            self.assertTrue(scopes.issubset({"required", "optional", "excluded"}))
             self.assertIn("required", scopes)
-            self.assertIn("soup", scopes)
+            by_name = {c["name"]: c for c in sbom["components"]}
+            for req_soup in ("monocypher", "picosha2", "libsalus_rt", "helper"):
+                self.assertIn(req_soup, by_name)
+                props = {p["name"]: p["value"] for p in by_name[req_soup].get("properties", [])}
+                self.assertIn(props.get("salus:component_class"), ("soup", "runtime"))
+                self.assertEqual(props.get("salus:support_status"), "supported")
+                self.assertRegex(props.get("salus:eol_date", ""), r"^\d{4}-\d{2}-\d{2}$")
+                self.assertTrue(by_name[req_soup].get("licenses"))
             sources = {"main.sal": main_f, "helper.sal": helper, "helper": helper}
-            for component in sbom["components"]:
-                digest = hashlib.sha256(sources[component["name"]].read_bytes()).hexdigest()
-                self.assertEqual(component["hashes"], [{"alg": "SHA-256", "content": digest}])
+            for name, src_path in sources.items():
+                digest = hashlib.sha256(src_path.read_bytes()).hexdigest()
+                self.assertEqual(by_name[name]["hashes"], [{"alg": "SHA-256", "content": digest}])
 
             # #66: Deterministic build provenance linking source, lockfile, and binary
             r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))

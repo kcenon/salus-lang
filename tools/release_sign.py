@@ -52,6 +52,22 @@ def cmd_sign(args: argparse.Namespace) -> int:
         return 2
 
     digest = sha256_file(artifact)
+    if getattr(args, "provenance", None):
+        prov_path = Path(args.provenance)
+        if not prov_path.is_file():
+            print("release-sign: provenance file not found", file=sys.stderr)
+            return 2
+        prov = json.loads(prov_path.read_text(encoding="utf-8"))
+        if (
+            prov.get("schema") != "salus.provenance.v1"
+            or prov.get("profile") != "release"
+            or prov.get("reproducible") is not True
+            or prov.get("host_release_comparison") != "match"
+            or prov.get("binary_digest") != digest
+        ):
+            print("release-sign: refusing to sign binary without matching release provenance", file=sys.stderr)
+            return 2
+
     payload = canonical_payload(args.profile, artifact.name, digest)
 
     with tempfile.TemporaryDirectory() as td:
@@ -86,8 +102,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     envelope = json.loads(sig_path.read_text(encoding="utf-8"))
     meta = envelope.get("payload", {})
+    if meta.get("schema") != "salus-release-signature-v1":
+        print("release-sign: unsupported or missing signature schema", file=sys.stderr)
+        return 1
     if meta.get("profile") not in ALLOWED_PROFILES:
         print(f"release-sign: verification blocked for non-release profile '{meta.get('profile')}'", file=sys.stderr)
+        return 1
+    if meta.get("artifact") != artifact.name:
+        print("release-sign: verification failed (artifact filename mismatch)", file=sys.stderr)
         return 1
 
     actual_sha = sha256_file(artifact)
@@ -95,7 +117,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print("release-sign: verification failed (artifact SHA-256 mismatch)", file=sys.stderr)
         return 1
 
-    payload = canonical_payload(meta["profile"], meta["artifact"], meta["artifact_sha256"])
+    payload = canonical_payload(meta["profile"], artifact.name, actual_sha)
     sig_bytes = base64.b64decode(envelope["signature_b64"])
 
     with tempfile.TemporaryDirectory() as td:
@@ -123,6 +145,7 @@ def main() -> int:
     s.add_argument("--profile", required=True)
     s.add_argument("--artifact", required=True)
     s.add_argument("--key", required=True)
+    s.add_argument("--provenance", required=False, default=None)
     s.add_argument("--output", required=True)
     s.set_defaults(func=cmd_sign)
 

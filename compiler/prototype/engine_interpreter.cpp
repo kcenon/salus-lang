@@ -2065,7 +2065,7 @@ private:
             co_return Value{};
         }
         case Method::PhiReveal: {
-            audit_ << "audit:" << args.at(0).text << '\n';
+            audit_ << salus::audit_line(args.at(0).text);
             co_return receiver;
         }
         case Method::Clone:

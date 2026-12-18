@@ -16,6 +16,13 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 namespace salus::cli_sub {
 
@@ -74,25 +81,88 @@ char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
     return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
 }
 
+std::string_view trim_ws(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
+        raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
+        raw.remove_suffix(1);
+    return raw;
+}
+
+std::vector<std::string_view> split_top_level_types(std::string_view body) {
+    std::vector<std::string_view> parts;
+    int depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '<' || c == '(' || c == '[') ++depth;
+        else if ((c == '>' || c == ')' || c == ']') && depth > 0) --depth;
+        else if (c == ',' && depth == 0) {
+            parts.push_back(body.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (start <= body.size()) parts.push_back(body.substr(start));
+    return parts;
+}
+
 bool is_bare_float_type(std::string_view raw) {
-    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
-    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
-    return raw == "f64" || raw == "f32";
+    raw = trim_ws(raw);
+    if (raw.empty()) return false;
+    if (raw.starts_with("&mut ")) return is_bare_float_type(raw.substr(5));
+    if (raw.front() == '&') return is_bare_float_type(raw.substr(1));
+    if (raw.back() == '?') return is_bare_float_type(raw.substr(0, raw.size() - 1));
+    if (raw == "f64" || raw == "f32") return true;
+    // Unit-qualified floats (f64[mg], f32[mL/h]) are explicit physical quantities, not bare floats.
+    if ((raw.starts_with("f64[") || raw.starts_with("f32[")) && raw.back() == ']' &&
+        raw.find(';') == std::string_view::npos) {
+        return false;
+    }
+    if (raw.front() == '[' && raw.back() == ']') {
+        const std::string_view inner = raw.substr(1, raw.size() - 2);
+        const auto semi = inner.find(';');
+        return is_bare_float_type(semi == std::string_view::npos ? inner : inner.substr(0, semi));
+    }
+    if (raw.front() == '(' && raw.back() == ')') {
+        for (const auto part : split_top_level_types(raw.substr(1, raw.size() - 2))) {
+            if (is_bare_float_type(part)) return true;
+        }
+        return false;
+    }
+    const auto lt = raw.find('<');
+    if (lt != std::string_view::npos && raw.back() == '>') {
+        const std::string_view inner = raw.substr(lt + 1, raw.size() - lt - 2);
+        for (const auto part : split_top_level_types(inner)) {
+            if (is_bare_float_type(part)) return true;
+        }
+    }
+    return false;
 }
 
 bool is_dynamic_alloc_call(std::string_view path) {
     return path == "String::from" ||
+           path == "bytes::new" || path == "bytes::from_text" || path == "map::new" ||
            (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
            (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
            path == "Vec::new" || path == "Arc::new";
 }
 
+bool is_plaintext_net_primitive(std::string_view path) {
+    return path == "tcp::listen_loopback_plaintext" || path == "tcp::listen_addr" ||
+           path == "tcp::connect_loopback_plaintext" || path == "tcp::try_connect_loopback_plaintext" ||
+           path == "tcp::connect_addr" || path == "tcp::try_connect_addr" ||
+           path == "http::request" ||
+           path == "net::listen" || path == "net::connect" || path == "net::try_connect";
+}
+
 void enforce_function_safety_class(const salus::Function& fn, char cls,
+                                   const std::set<std::string>& init_fns,
+                                   bool in_destructor,
                                    std::vector<std::pair<std::string, salus::Position>>& callees_out) {
     if (cls != 'B' && cls != 'C') return;
 
     // Class B/C: exported non-test functions must carry #[req("...")] traceability.
-    if (!fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
+    if (!in_destructor && !fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
         throw salus::Diagnostic{
             fn.pos, "E_PROFILE",
             "IEC 62304 Class " + std::string(1, cls) + " requires #[req(\"...\")] on exported function `" +
@@ -100,7 +170,7 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
     }
 
     // Class C: async functions and bare f64/f32 public boundaries are forbidden.
-    if (cls == 'C' && !fn.is_test) {
+    if (cls == 'C' && !fn.is_test && !in_destructor) {
         if (fn.is_async) {
             throw salus::Diagnostic{fn.pos, "E_PROFILE",
                                     "async fn is forbidden in IEC 62304 Class C [CL-13]"};
@@ -123,9 +193,9 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
         }
     }
 
-    std::function<void(const salus::Expr&)> walk_expr;
-    std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
-    walk_expr = [&](const salus::Expr& e) {
+    std::function<void(const salus::Expr&, bool)> walk_expr;
+    std::function<void(const std::vector<salus::Statement>&, bool)> walk_stmts;
+    walk_expr = [&](const salus::Expr& e, bool has_plaintext_allow) {
         if (cls == 'C' && e.is_unsafe) {
             throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
         }
@@ -135,6 +205,19 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
                     throw salus::Diagnostic{
                         e.pos, "E_PROFILE",
                         "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                }
+                if (is_plaintext_net_primitive(e.text)) {
+                    if (cls == 'C') {
+                        throw salus::Diagnostic{
+                            e.pos, "E_PHI",
+                            "plaintext network primitive `" + e.text + "` is forbidden in IEC 62304 Class C [CL-49]"};
+                    }
+                    if (!has_plaintext_allow) {
+                        throw salus::Diagnostic{
+                            e.pos, "E_PHI",
+                            "plaintext network primitive `" + e.text +
+                                "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
+                    }
                 }
                 if (cls == 'C') {
                     if (e.text.starts_with("task::")) {
@@ -147,6 +230,12 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
                             "dynamic allocation (`" + e.text +
                                 "`) is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
                     }
+                    if (!fn.is_init && fn.name != "main" && init_fns.contains(e.text)) {
+                        throw salus::Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "calling #[init] function `" + e.text +
+                                "` is only permitted from main or another #[init] function in IEC 62304 Class C [CL-13]"};
+                    }
                     callees_out.emplace_back(e.text, e.pos);
                 }
             } else if (e.kind == salus::Expr::Kind::Method) {
@@ -155,7 +244,15 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
                         e.pos, "E_PROFILE",
                         "`." + e.text + "()` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
                 }
+                if (cls == 'C') {
+                    callees_out.emplace_back(e.text, e.pos);
+                }
             } else if (cls == 'C') {
+                if (e.kind == salus::Expr::Kind::Format && !fn.is_init && fn.name != "main") {
+                    throw salus::Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "dynamic string formatting is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
+                }
                 if (e.kind == salus::Expr::Kind::Await || e.kind == salus::Expr::Kind::AsyncMove || e.closure_async) {
                     throw salus::Diagnostic{e.pos, "E_PROFILE",
                                             "async/.await is forbidden in IEC 62304 Class C [CL-13]"};
@@ -167,11 +264,12 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
                 }
             }
         }
-        for (const auto& arg : e.args) walk_expr(arg);
-        walk_stmts(e.body);
+        for (const auto& arg : e.args) walk_expr(arg, has_plaintext_allow);
+        walk_stmts(e.body, has_plaintext_allow);
     };
-    walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
+    walk_stmts = [&](const std::vector<salus::Statement>& stmts, bool parent_plaintext_allow) {
         for (const auto& st : stmts) {
+            bool stmt_allow = parent_plaintext_allow;
             if (st.plaintext_allow) {
                 const auto& a = *st.plaintext_allow;
                 if (cls == 'C') {
@@ -183,45 +281,94 @@ void enforce_function_safety_class(const salus::Function& fn, char cls,
                         a.pos, "E_TYPE",
                         "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
                 }
+                stmt_allow = true;
             }
-            for (const auto& v : st.values) walk_expr(v);
-            if (st.function) walk_stmts(st.function->body);
+            for (const auto& v : st.values) walk_expr(v, stmt_allow);
+            if (st.function) {
+                std::vector<std::pair<std::string, salus::Position>> local_callees;
+                enforce_function_safety_class(*st.function, cls, init_fns, false, local_callees);
+                for (const auto& lc : local_callees) callees_out.push_back(lc);
+            }
         }
     };
-    walk_stmts(fn.body);
+    walk_stmts(fn.body, false);
 }
 } // namespace
 
 void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls) {
+    std::set<std::string> init_fns;
+    for (const auto& fn : program.functions) {
+        if (fn.is_init) {
+            init_fns.insert(fn.name);
+            if (!fn.associated_type.empty()) init_fns.insert(fn.associated_type + "::" + fn.name);
+        }
+    }
+    for (const auto& st : program.structures) {
+        const std::optional<char> mod_cls =
+            st.pos.file < program.modules.size() ? program.modules[st.pos.file].safety_class : program.safety_class;
+        if (stricter_safety_class(mod_cls, cli_cls) == 'C' && st.exported) {
+            for (const auto& fld : st.fields) {
+                if (is_bare_float_type(fld.type.name)) {
+                    throw salus::Diagnostic{
+                        fld.type.pos, "E_PROFILE",
+                        "bare `" + fld.type.name +
+                            "` cannot appear in exported Class C struct `" + st.name + "` [CL-13]"};
+                }
+            }
+        }
+    }
+
     std::map<std::string, std::vector<std::pair<std::string, salus::Position>>> class_c_edges;
     std::map<std::string, salus::Position> class_c_fns;
-    for (const auto& fn : program.functions) {
+    auto record_fn = [&](const salus::Function& fn, bool in_destructor) {
         const std::optional<char> mod_cls =
             fn.pos.file < program.modules.size() ? program.modules[fn.pos.file].safety_class : program.safety_class;
         const char eff = stricter_safety_class(mod_cls, cli_cls);
         std::vector<std::pair<std::string, salus::Position>> callees;
-        enforce_function_safety_class(fn, eff, callees);
+        enforce_function_safety_class(fn, eff, init_fns, in_destructor, callees);
         if (eff == 'C' && !fn.is_test) {
             class_c_fns.emplace(fn.name, fn.pos);
             class_c_edges[fn.name] = std::move(callees);
         }
+    };
+    for (const auto& fn : program.functions) {
+        record_fn(fn, false);
     }
-    // Class C: detect direct and mutual recursion via DFS cycle detection.
+    for (const auto& st : program.structures) {
+        if (st.destructor) record_fn(*st.destructor, true);
+    }
+    // Class C: detect direct and mutual recursion via DFS cycle detection (calls & methods).
     if (!class_c_fns.empty()) {
+        std::map<std::string, std::set<std::string>> method_targets;
+        for (const auto& fn : program.functions) {
+            if (!fn.associated_type.empty() && class_c_fns.contains(fn.name)) {
+                method_targets[fn.name].insert(fn.name);
+            }
+        }
         std::map<std::string, int> state; // 0=unvisited, 1=visiting, 2=done
         std::function<void(const std::string&)> dfs = [&](const std::string& name) {
             state[name] = 1;
             if (const auto it = class_c_edges.find(name); it != class_c_edges.end()) {
-                for (const auto& [callee, call_pos] : it->second) {
-                    if (!class_c_fns.contains(callee)) continue;
-                    const int st = state[callee];
-                    if (st == 1) {
-                        throw salus::Diagnostic{
-                            call_pos, "E_PROFILE",
-                            "recursion (`" + name + "` -> `" + callee +
-                                "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                for (const auto& [raw_callee, call_pos] : it->second) {
+                    std::vector<std::string> targets;
+                    if (class_c_fns.contains(raw_callee)) {
+                        targets.push_back(raw_callee);
+                    } else if (const auto sep = raw_callee.rfind("::"); sep != std::string::npos) {
+                        const std::string short_name = raw_callee.substr(sep + 2);
+                        if (class_c_fns.contains(short_name)) targets.push_back(short_name);
+                    } else if (const auto mit = method_targets.find(raw_callee); mit != method_targets.end()) {
+                        for (const auto& m : mit->second) targets.push_back(m);
                     }
-                    if (st == 0) dfs(callee);
+                    for (const auto& callee : targets) {
+                        const int st = state[callee];
+                        if (st == 1) {
+                            throw salus::Diagnostic{
+                                call_pos, "E_PROFILE",
+                                "recursion (`" + name + "` -> `" + callee +
+                                    "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                        }
+                        if (st == 0) dfs(callee);
+                    }
                 }
             }
             state[name] = 2;
@@ -241,46 +388,6 @@ int pkg_command(int argc, char** argv) {
 
     struct LockEntry {
         std::string name, path, digest, tree_digest, sig, git_url, git_rev, caps;
-    };
-
-    auto shell_quote = [](const std::string& s) {
-#ifdef _WIN32
-        std::string out = "\"";
-        for (char c : s) {
-            if (c == '"') out += "\\\"";
-            else out.push_back(c);
-        }
-        out.push_back('"');
-        return out;
-#else
-        std::string out = "'";
-        for (char c : s) {
-            if (c == '\'') out += "'\\''";
-            else out.push_back(c);
-        }
-        out.push_back('\'');
-        return out;
-#endif
-    };
-
-    auto capture_cmd = [](const std::string& cmd) -> std::optional<std::string> {
-#ifdef _WIN32
-        FILE* pipe = _popen(cmd.c_str(), "r");
-#else
-        FILE* pipe = popen(cmd.c_str(), "r");
-#endif
-        if (!pipe) return std::nullopt;
-        std::string out;
-        char buf[256];
-        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
-#ifdef _WIN32
-        const int rc = _pclose(pipe);
-#else
-        const int rc = pclose(pipe);
-#endif
-        if (rc != 0) return std::nullopt;
-        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
-        return out;
     };
 
     auto is_safe_pkg_name = [](std::string_view n) {
@@ -370,40 +477,140 @@ int pkg_command(int argc, char** argv) {
         return !rel.empty() && rel != "." && *rel.begin() != ".." && rel.is_relative();
     };
 
+    auto is_valid_git_url_cli = [](std::string_view url) {
+        if (url.empty() || url.front() == '-') return false;
+        for (const char c : url) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u < 0x21 || u == 0x7F) return false;
+        }
+        if (url.starts_with("ext::") || url.starts_with("fd::") || url.starts_with("git::")) return false;
+        if (url.starts_with("https://") || url.starts_with("ssh://")) return true;
+        if (url.starts_with("file://")) {
+            const char* strict = std::getenv("SALUS_LOCK_STRICT");
+            return !(strict && std::string_view(strict) == "1");
+        }
+        return false;
+    };
+
+    auto is_hex40_str = [](std::string_view rev) {
+        if (rev.size() != 40) return false;
+        for (const char c : rev) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+        }
+        return true;
+    };
+
+    auto is_safe_lock_str = [](std::string_view s) {
+        for (const char c : s) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u < 0x20 || u == 0x7f || c == '"' || c == '\\') return false;
+        }
+        return true;
+    };
+
+    auto run_git = [](const std::vector<std::string>& git_args, std::string* stdout_out = nullptr) -> bool {
+        const char* strict = std::getenv("SALUS_LOCK_STRICT");
+        std::vector<std::string> words{"git", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"};
+        if (strict && std::string_view(strict) == "1") {
+            words.emplace_back("-c");
+            words.emplace_back("protocol.file.allow=never");
+        }
+        words.insert(words.end(), git_args.begin(), git_args.end());
+#ifdef _WIN32
+        (void)stdout_out;
+        return false;
+#else
+        int pipefd[2]{-1, -1};
+        if (stdout_out && ::pipe(pipefd) != 0) return false;
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        const int devnull_fd = ::open("/dev/null", O_WRONLY);
+        if (stdout_out) {
+            posix_spawn_file_actions_addclose(&fa, pipefd[0]);
+            posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDOUT_FILENO);
+            posix_spawn_file_actions_addclose(&fa, pipefd[1]);
+        } else if (devnull_fd >= 0) {
+            posix_spawn_file_actions_adddup2(&fa, devnull_fd, STDOUT_FILENO);
+        }
+        if (devnull_fd >= 0) {
+            posix_spawn_file_actions_adddup2(&fa, devnull_fd, STDERR_FILENO);
+            posix_spawn_file_actions_addclose(&fa, devnull_fd);
+        }
+        std::vector<char*> c_argv;
+        c_argv.reserve(words.size() + 1);
+        for (std::string& w : words) c_argv.push_back(w.data());
+        c_argv.push_back(nullptr);
+        pid_t pid = 0;
+        const int src = ::posix_spawnp(&pid, "git", &fa, nullptr, c_argv.data(), environ);
+        posix_spawn_file_actions_destroy(&fa);
+        if (devnull_fd >= 0) ::close(devnull_fd);
+        if (stdout_out) ::close(pipefd[1]);
+        if (src != 0) {
+            if (stdout_out) ::close(pipefd[0]);
+            return false;
+        }
+        if (stdout_out) {
+            stdout_out->clear();
+            char buf[256];
+            for (;;) {
+                const ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (n == 0) break;
+                stdout_out->append(buf, static_cast<std::size_t>(n));
+            }
+            ::close(pipefd[0]);
+            while (!stdout_out->empty() &&
+                   (stdout_out->back() == '\n' || stdout_out->back() == '\r' || stdout_out->back() == ' ')) {
+                stdout_out->pop_back();
+            }
+        }
+        int status = 0;
+        pid_t waited = -1;
+        do {
+            waited = ::waitpid(pid, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        return waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+    };
+
     auto fetch_git_pkg = [&](const std::filesystem::path& lock_dir, const std::string& name,
                              const std::string& raw_url, const std::string& ref,
                              std::string& out_rel, std::string& out_rev) -> std::optional<std::string> {
         if (!is_safe_pkg_name(name)) return "invalid package name '" + name + "'";
-        if (raw_url.empty() || raw_url.front() == '-') return "invalid git URL '" + raw_url + "'";
-        if (!ref.empty() && ref.front() == '-') return "invalid git ref '" + ref + "'";
+        if (!is_valid_git_url_cli(raw_url)) return "invalid git URL '" + raw_url + "'";
+        if (!ref.empty() && (ref.front() == '-' || !is_safe_lock_str(ref))) return "invalid git ref '" + ref + "'";
         std::error_code ec;
         const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
         std::filesystem::create_directories(pkgs_dir, ec);
         if (ec) return "cannot create package cache directory";
         const std::filesystem::path dest = pkgs_dir / name;
         if (!is_safe_child(pkgs_dir, dest)) return "package destination escapes cache directory";
-        const std::string qurl = shell_quote(raw_url);
-        const std::string qdest = shell_quote(dest.string());
-#ifdef _WIN32
-        const std::string devnull = " >NUL 2>&1";
-#else
-        const std::string devnull = " >/dev/null 2>&1";
-#endif
         if (std::filesystem::is_directory(dest / ".git", ec) && !ec) {
-            std::string cmd = "git -C " + qdest + " fetch --depth 1 origin --";
-            if (!ref.empty()) cmd += " " + shell_quote(ref);
-            cmd += devnull + " && git -C " + qdest + " checkout --detach FETCH_HEAD" + devnull;
-            if (std::system(cmd.c_str()) != 0) return "git fetch failed for '" + raw_url + "'";
+            std::vector<std::string> fetch_args{"-C", dest.string(), "fetch", "--depth", "1", "origin", "--"};
+            if (!ref.empty()) fetch_args.push_back(ref);
+            if (!run_git(fetch_args) || !run_git({"-C", dest.string(), "checkout", "--detach", "FETCH_HEAD"})) {
+                return "git fetch failed for '" + raw_url + "'";
+            }
         } else {
             if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
-            std::string cmd = "git clone --depth 1 ";
-            if (!ref.empty()) cmd += "--branch " + shell_quote(ref) + " ";
-            cmd += "-- " + qurl + " " + qdest + devnull;
-            if (std::system(cmd.c_str()) != 0) return "git clone failed for '" + raw_url + "'";
+            std::vector<std::string> clone_args{"clone", "--depth", "1"};
+            if (!ref.empty()) {
+                clone_args.emplace_back("--branch");
+                clone_args.push_back(ref);
+            }
+            clone_args.emplace_back("--");
+            clone_args.push_back(raw_url);
+            clone_args.push_back(dest.string());
+            if (!run_git(clone_args)) return "git clone failed for '" + raw_url + "'";
         }
-        const auto rev = capture_cmd("git -C " + qdest + " rev-parse HEAD");
-        if (!rev || rev->empty()) return "cannot read git commit SHA for '" + name + "'";
-        out_rev = *rev;
+        std::string rev;
+        if (!run_git({"-C", dest.string(), "rev-parse", "HEAD"}, &rev) || rev.empty()) {
+            return "cannot read git commit SHA for '" + name + "'";
+        }
+        out_rev = rev;
         const std::vector<std::filesystem::path> candidates{
             dest / (name + ".sal"),
             dest / "src" / (name + ".sal"),
@@ -411,7 +618,9 @@ int pkg_command(int argc, char** argv) {
             dest / "src" / "lib.sal",
         };
         for (const auto& c : candidates) {
-            if (std::filesystem::is_regular_file(c, ec) && !ec) {
+            if (!std::filesystem::is_symlink(c, ec) && !ec &&
+                std::filesystem::is_regular_file(c, ec) && !ec &&
+                !std::filesystem::is_symlink(c.parent_path(), ec)) {
                 out_rel = std::filesystem::relative(c, lock_dir, ec).generic_string();
                 return std::nullopt;
             }
@@ -439,6 +648,12 @@ int pkg_command(int argc, char** argv) {
         std::ostringstream buf;
         buf << "# salus.lock v1\n";
         for (const auto& [k, e] : entries) {
+            if (!is_safe_lock_str(e.name) || !is_safe_lock_str(e.path) ||
+                !is_safe_lock_str(e.digest) || !is_safe_lock_str(e.tree_digest) ||
+                !is_safe_lock_str(e.sig) || !is_safe_lock_str(e.git_url) ||
+                !is_safe_lock_str(e.git_rev) || !is_safe_lock_str(e.caps)) {
+                return false;
+            }
             buf << "\n[package]\n"
                 << "name = \"" << e.name << "\"\n"
                 << "path = \"" << e.path << "\"\n"
@@ -452,7 +667,7 @@ int pkg_command(int argc, char** argv) {
                     << "granted = \"" << e.caps << "\"\n";
             }
         }
-        return salus::cli::write_file_atomic(lock_path, buf.str());
+        return salus::cli::write_file_atomic(lock_path, buf.str(), false);
     };
 
     if (sub == "verify" || sub == "list") {
@@ -746,32 +961,33 @@ int pkg_command(int argc, char** argv) {
                     }
                     const auto hash = p.git_url.find('#');
                     const std::string raw_url = hash == std::string::npos ? p.git_url : p.git_url.substr(0, hash);
-                    if (raw_url.empty() || raw_url.front() == '-') {
+                    if (!is_valid_git_url_cli(raw_url)) {
                         return usage_error("install: invalid git URL '" + raw_url + "'");
                     }
-                    const std::string qurl = shell_quote(raw_url);
-                    const std::string qdest = shell_quote(dest.string());
+                    if (!is_hex40_str(p.git_rev)) {
+                        return usage_error("install: git package '" + p.name + "' requires a pinned 40-hex git_rev");
+                    }
                     bool needs_checkout = true;
-                    if (std::filesystem::is_directory(dest / ".git", ec) && !ec && !p.git_rev.empty()) {
-                        const auto cur = capture_cmd("git -C " + qdest + " rev-parse HEAD");
-                        if (cur && *cur == p.git_rev) needs_checkout = false;
+                    std::string cur;
+                    if (std::filesystem::is_directory(dest / ".git", ec) && !ec &&
+                        run_git({"-C", dest.string(), "rev-parse", "HEAD"}, &cur) && cur == p.git_rev) {
+                        needs_checkout = false;
                     }
                     if (needs_checkout) {
                         if (!std::filesystem::is_directory(dest / ".git", ec) || ec) {
                             if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
-                            const std::string cmd = "git clone -- " + qurl + " " + qdest + devnull;
-                            if (std::system(cmd.c_str()) != 0)
+                            if (!run_git({"clone", "--", raw_url, dest.string()}))
                                 return usage_error("git clone failed for '" + raw_url + "'");
                         } else {
-                            const std::string cmd = "git -C " + qdest + " fetch origin" + devnull;
-                            if (std::system(cmd.c_str()) != 0)
+                            if (!run_git({"-C", dest.string(), "fetch", "origin"}))
                                 return usage_error("git fetch failed for '" + raw_url + "'");
                         }
-                        if (!p.git_rev.empty()) {
-                            const std::string cmd =
-                                "git -C " + qdest + " checkout --detach " + shell_quote(p.git_rev) + " --" + devnull;
-                            if (std::system(cmd.c_str()) != 0)
-                                return usage_error("git checkout failed for pinned rev '" + p.git_rev + "'");
+                        if (!run_git({"-C", dest.string(), "checkout", "--detach", p.git_rev, "--"})) {
+                            return usage_error("git checkout failed for pinned rev '" + p.git_rev + "'");
+                        }
+                        std::string post_rev;
+                        if (!run_git({"-C", dest.string(), "rev-parse", "HEAD"}, &post_rev) || post_rev != p.git_rev) {
+                            return usage_error("git HEAD mismatch after checkout for '" + p.name + "'");
                         }
                         ++restored;
                     }
@@ -894,6 +1110,13 @@ int pkg_command(int argc, char** argv) {
             const auto colon = rest.find(':');
             const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
             const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+            if (!is_safe_lock_str(rel) || !is_safe_lock_str(caps)) {
+                return usage_error("unsafe character in package lock entry '" + name + "'");
+            }
+            const std::filesystem::path rel_p(rel);
+            if (rel_p.is_absolute()) {
+                return usage_error("absolute package path '" + rel + "' is not allowed in salus.lock");
+            }
             const std::string full = (lock_dir / rel).lexically_normal().string();
             const auto bytes = salus::cli::read_file(full);
             if (!bytes) return usage_error("cannot read package source '" + full + "'");
@@ -911,10 +1134,7 @@ int pkg_command(int argc, char** argv) {
                     << "granted = \"" << caps << "\"\n";
             }
         }
-        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
-        if (!out) return usage_error("cannot write lockfile '" + out_path + "'");
-        out << buf.str();
-        return out ? exit_ok : exit_usage;
+        return salus::cli::write_file_atomic(out_path, buf.str(), false) ? exit_ok : exit_usage;
     }
     return usage_error("expected pkg verify, lock, add, remove, update, install, tree or list");
 }

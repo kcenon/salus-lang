@@ -141,6 +141,70 @@ fn main() {
             self.assertIn("Class C", r_build_c.stderr)
             self.assertFalse(out_bin.exists())
 
+    def test_version_emit_llvm_destructor_compound_float_and_plaintext_gates(self) -> None:
+        r_ver = run_salus("--version")
+        self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
+        self.assertRegex(r_ver.stdout.strip(), r"^salus \d+\.\d+\.\d+$")
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            # emit-llvm honors --safety-class B
+            f_no_req = p / "emit_b.sal"
+            f_no_req.write_text("module m;\nexport fn api(x: i32) -> i32 { x }\nfn main() {}\n", encoding="utf-8")
+            r_emit = run_salus("emit-llvm", "--safety-class", "B", str(f_no_req))
+            self.assertEqual(r_emit.returncode, 1)
+            self.assertIn("[E_PROFILE]", r_emit.stderr)
+
+            # Destructor (~T) cannot smuggle .unwrap(), unsafe{}, or #[allow(plaintext)]
+            f_dtor = p / "dtor.sal"
+            f_dtor.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "struct G {\n"
+                "    v: i32;\n"
+                "    ~G() { let x: Option<i32> = None; let _ = x.unwrap(); }\n"
+                "}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor = run_salus("check", str(f_dtor))
+            self.assertEqual(r_dtor.returncode, 1)
+            self.assertIn("unwrap", r_dtor.stderr)
+
+            # Destructor unsafe block appears in salus audit --json
+            f_dtor_audit = p / "dtor_audit.sal"
+            f_dtor_audit.write_text(
+                "module m;\nstruct G {\n    v: i32;\n"
+                "    ~G() { let _u = #[safety(\"dtor audit\")] unsafe { self.v }; }\n"
+                "}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_audit = run_salus("audit", "--json", str(f_dtor_audit))
+            self.assertEqual(r_audit.returncode, 0, r_audit.stderr)
+            unsafe_blocks = json.loads(r_audit.stdout)["unsafe_blocks"]
+            self.assertEqual(len(unsafe_blocks), 1)
+            self.assertIn("~G", unsafe_blocks[0]["function"])
+
+            # Compound bare float Option<f64> rejected in exported Class C function
+            f_cfloat = p / "cfloat.sal"
+            f_cfloat.write_text(
+                "#![safety_class(C)]\nmodule m;\n#[req(\"R1\")]\n"
+                "export fn f(x: Option<f64>) -> i32 { 0 }\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_cf = run_salus("check", str(f_cfloat))
+            self.assertEqual(r_cf.returncode, 1)
+            self.assertIn("bare", r_cf.stderr)
+
+            # Raw plaintext primitive rejected in Class B without #[allow(plaintext)]
+            f_pt = p / "pt_b.sal"
+            f_pt.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "fn main() { let l = tcp::listen_loopback_plaintext(0); tcp::close_listener(l); }\n",
+                encoding="utf-8",
+            )
+            r_pt = run_salus("check", str(f_pt))
+            self.assertEqual(r_pt.returncode, 1)
+            self.assertIn("E_PHI", r_pt.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

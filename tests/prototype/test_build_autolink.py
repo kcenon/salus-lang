@@ -389,14 +389,18 @@ class BuildAutolinkTests(unittest.TestCase):
             comps = json.loads(sbom_k.stdout)["components"]
             k_comps = {c["name"]: c for c in comps if c["name"].startswith("kcenon/")}
             self.assertEqual(len(k_comps), 9)
-            self.assertEqual(k_comps["kcenon/thread_system"]["scope"], "soup")
+            ts_comp = k_comps["kcenon/thread_system"]
+            self.assertEqual(ts_comp["scope"], "required")
+            ts_props = {p["name"]: p["value"] for p in ts_comp.get("properties", [])}
+            self.assertEqual(ts_props.get("salus:component_class"), "soup")
+            self.assertEqual(ts_comp["version"], repos["thread_system"]["commit_sha"])
             self.assertEqual(
-                k_comps["kcenon/thread_system"]["version"],
-                repos["thread_system"]["commit_sha"],
+                ts_comp["purl"],
+                f"pkg:github/kcenon/thread_system@{repos['thread_system']['commit_sha']}",
             )
             self.assertEqual(
-                k_comps["kcenon/thread_system"]["purl"],
-                f"pkg:github/kcenon/thread_system@{repos['thread_system']['commit_sha']}",
+                {h["alg"]: h["content"] for h in ts_comp["hashes"]},
+                {"SHA-256": repos["thread_system"]["tree_sha256"], "SHA-1": repos["thread_system"]["commit_sha"]},
             )
 
             # Provenance emits kcenon_lock_digest for kcenon .salproj

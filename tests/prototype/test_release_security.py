@@ -206,6 +206,34 @@ fn main() {
             self.assertEqual(verify_bad.returncode, 1)
             self.assertIn("SHA-256 mismatch", verify_bad.stderr)
 
+            # Renaming artifact must fail filename verification (PT-F02)
+            rel_bin2 = Path(td) / "renamed_release"
+            rel_bin2.write_bytes(rel_bin.read_bytes())
+            verify_renamed = subprocess.run(
+                [sys.executable, "-IB", str(REL_SIGN), "verify",
+                 "--artifact", str(rel_bin2), "--signature", str(sig_file), "--pubkey", str(pub)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(verify_renamed.returncode, 1)
+            self.assertIn("filename mismatch", verify_renamed.stderr)
+
+            # Sign with mismatched provenance must fail
+            bad_prov = Path(td) / "bad.prov.json"
+            bad_prov.write_text(json.dumps({
+                "schema": "salus.provenance.v1",
+                "profile": "release",
+                "reproducible": False,
+                "host_release_comparison": "mismatch",
+                "binary_digest": "0" * 64,
+            }), encoding="utf-8")
+            refuse_prov = subprocess.run(
+                [sys.executable, "-IB", str(REL_SIGN), "sign",
+                 "--profile", "release", "--provenance", str(bad_prov),
+                 "--artifact", str(rel_bin), "--key", str(priv), "--output", str(sig_file)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(refuse_prov.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

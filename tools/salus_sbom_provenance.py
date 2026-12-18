@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -77,6 +78,37 @@ def generate_sbom(product_name: str, product_version: str, components: list[Soup
 
 # --- #69: Sealed diagnostics & input capture (consent + authenticated sealing + retention TTL) ---
 
+def _derive_sealed_subkeys(key: bytes) -> tuple[bytes, bytes]:
+    enc_key = hmac.new(key, b"salus-sealed-v2:enc", hashlib.sha256).digest()
+    mac_key = hmac.new(key, b"salus-sealed-v2:mac", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def _ctr_xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    off = 0
+    counter = 0
+    while off < len(data):
+        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        take = min(len(block), len(data) - off)
+        for i in range(take):
+            out[off + i] = data[off + i] ^ block[i]
+        off += take
+        counter += 1
+    return bytes(out)
+
+
+def _canonical_sealed_aad(retention_days: int, created_day: int, expires_day: int, nonce_hex: str) -> bytes:
+    obj = {
+        "schema": "salus-sealed-diag-v2",
+        "retention_days": retention_days,
+        "created_day": created_day,
+        "expires_day": expires_day,
+        "nonce_hex": nonce_hex,
+    }
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def create_sealed_diagnostic(
     payload: bytes,
     user_consent: bool,
@@ -86,30 +118,57 @@ def create_sealed_diagnostic(
 ) -> dict:
     if not user_consent:
         raise PermissionError("E_SEALED_CONSENT: explicit operator consent is required for sealed diagnostic capture")
-    if retention_days <= 0 or retention_days > 90:
+    if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days <= 0 or retention_days > 90:
         raise ValueError("E_SEALED_TTL: retention_days must be within 1..=90")
-    tag = hmac.new(key, payload, hashlib.sha256).hexdigest()
-    # Stream-mask payload with key-derived pad for sealed storage representation
-    pad = hashlib.sha256(key + b"salus-sealed-v1").digest()
-    sealed = bytes(b ^ pad[i % len(pad)] for i, b in enumerate(payload))
+    if isinstance(created_day, bool) or not isinstance(created_day, int) or created_day < 0:
+        raise ValueError("E_SEALED_TTL: created_day must be a non-negative integer")
+    nonce = os.urandom(16)
+    nonce_hex = nonce.hex()
+    expires_day = created_day + retention_days
+    enc_key, mac_key = _derive_sealed_subkeys(key)
+    ciphertext = _ctr_xor_keystream(enc_key, nonce, payload)
+    aad = _canonical_sealed_aad(retention_days, created_day, expires_day, nonce_hex)
+    tag = hmac.new(mac_key, aad + b"\x00" + ciphertext, hashlib.sha256).hexdigest()
     return {
-        "schema": "salus-sealed-diag-v1",
-        "ciphertext_hex": sealed.hex(),
+        "schema": "salus-sealed-diag-v2",
+        "nonce_hex": nonce_hex,
+        "ciphertext_hex": ciphertext.hex(),
         "mac_sha256": tag,
-        "expires_day": created_day + retention_days,
+        "retention_days": retention_days,
+        "created_day": created_day,
+        "expires_day": expires_day,
     }
 
 
 def open_sealed_diagnostic(envelope: dict, key: bytes, current_day: int) -> bytes:
-    if current_day > envelope["expires_day"]:
-        raise PermissionError("E_SEALED_EXPIRED: sealed diagnostic retention window expired; must be purged")
-    pad = hashlib.sha256(key + b"salus-sealed-v1").digest()
-    raw = bytes.fromhex(envelope["ciphertext_hex"])
-    plain = bytes(b ^ pad[i % len(pad)] for i, b in enumerate(raw))
-    expected_mac = hmac.new(key, plain, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_mac, envelope["mac_sha256"]):
+    if envelope.get("schema") != "salus-sealed-diag-v2":
+        raise ValueError("E_SEALED_TAMPER: unsupported or missing sealed diagnostic schema")
+    try:
+        nonce_hex = envelope["nonce_hex"]
+        nonce = bytes.fromhex(nonce_hex)
+        ciphertext = bytes.fromhex(envelope["ciphertext_hex"])
+        retention_days = envelope["retention_days"]
+        created_day = envelope["created_day"]
+        expires_day = envelope["expires_day"]
+        provided_mac = envelope["mac_sha256"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("E_SEALED_TAMPER: malformed sealed diagnostic envelope") from exc
+    if (
+        len(nonce) != 16
+        or any(isinstance(v, bool) or not isinstance(v, int) for v in (retention_days, created_day, expires_day, current_day))
+        or retention_days <= 0
+        or retention_days > 90
+        or expires_day != created_day + retention_days
+    ):
+        raise ValueError("E_SEALED_TAMPER: invalid authenticated retention metadata")
+    enc_key, mac_key = _derive_sealed_subkeys(key)
+    aad = _canonical_sealed_aad(retention_days, created_day, expires_day, nonce_hex)
+    expected_mac = hmac.new(mac_key, aad + b"\x00" + ciphertext, hashlib.sha256).hexdigest()
+    if not isinstance(provided_mac, str) or not hmac.compare_digest(expected_mac, provided_mac):
         raise ValueError("E_SEALED_TAMPER: sealed diagnostic authentication tag mismatch")
-    return plain
+    if current_day > expires_day:
+        raise PermissionError("E_SEALED_EXPIRED: sealed diagnostic retention window expired; must be purged")
+    return _ctr_xor_keystream(enc_key, nonce, ciphertext)
 
 
 # --- #70: Deployment integrity self-check (fail-closed halt/quarantine on mismatch) ---

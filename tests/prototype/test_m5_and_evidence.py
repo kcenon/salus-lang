@@ -41,17 +41,26 @@ class M5AndEvidenceTests(unittest.TestCase):
                 product_name="salus-a01-gateway",
                 safety_class="B",
                 profile="release",
-                provenance={"schema": "salus-provenance-v1", "profile": "release"},
+                provenance={
+                    "schema": "salus.provenance.v1",
+                    "profile": "release",
+                    "reproducible": True,
+                    "host_release_comparison": "match",
+                    "binary_digest": "a" * 64,
+                },
                 sbom={"bomFormat": "CycloneDX", "specVersion": "1.5"},
                 traceability_matrix=[{"id": "SRS-A01-01", "complete": True}],
                 unsafe_inventory=[],
-                usability_notes={"formative_user_study": "측정하지 않음 (2026-12-06 #19)"},
+                usability_notes={"formative_usability": "not measured"},
             )
             data = json.loads(manifest.read_text(encoding="utf-8"))
             self.assertEqual(data["profile"], "release")
             self.assertEqual(data["safety_class"], "B")
+            self.assertIn("file_sha256", data)
+            self.assertEqual(set(data["file_sha256"]), set(data["files"]))
             for rel in data["files"]:
                 self.assertTrue((out / rel).is_file(), f"missing {rel}")
+                self.assertEqual(len(data["file_sha256"][rel]), 64)
 
 
 if __name__ == "__main__":
