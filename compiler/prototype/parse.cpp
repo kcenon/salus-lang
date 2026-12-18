@@ -361,7 +361,7 @@ private:
         if (cur_.kind != Tok::String) unexpected("a quoted trace ID");
         if (!valid_trace_id(cur_.text))
             syntax_error(cur_.pos, "trace IDs must start with an ASCII letter or digit and contain only letters, digits, '-', '_' or '.'");
-        std::string id = std::move(cur_.text);
+        std::string id = cur_.text;
         advance();
         return id;
     }
@@ -2821,7 +2821,7 @@ private:
         constexpr const char* string_range = "range patterns require i32 literals";
         if (cur_.kind == Tok::String) {
             Pattern pattern{.kind = Pattern::Kind::String, .pos = pos, .fields = {}};
-            pattern.literal = std::move(cur_.text);
+            pattern.literal = cur_.text;
             advance();
             if (is_range_op()) syntax_error(cur_.pos, string_range);
             return pattern;

@@ -26,6 +26,7 @@ REVIEW_RECORD = f"review/prototype-pilot/technical-review-{REVIEWED_COMMIT[:7]}.
 PROTO_REL = "compiler/prototype"
 PROTO = ROOT / PROTO_REL
 PROBE_TIMEOUT = 12
+NATIVE_BUILD_TIMEOUT = 60
 BUILD_TIMEOUT = 1200
 SUITE_TIMEOUT = 1800
 LOG_TAIL = 4000
@@ -342,7 +343,7 @@ STAGE_INPUTS = {
     "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
     **REGRESSION_SUITES,
-    "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
+    "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
     # review/g1-ownership의 후보를 읽고 compiler/prototype의 Git 상태를 기록한다.
@@ -701,6 +702,13 @@ CASES = (
                      ("task=2 job-start priority=High", "task=1 job-start priority=Low", "task=0 collect child=1",
                       "task=0 collect child=2", "task=0 timer op=deadline tick=5", "task=3 timer op=sleep tick=1",
                       "task=4 timer op=sleep tick=4", "clock tick=1", "clock tick=4"))),
+    Case("hl7-required-fields-ack", "tests/run/p0-hl7-required-fields-ack.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("order-version-effects", "tests/run/p0-order-version-effects.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("hl7-lenient-profile", "tests/run/p0-hl7-lenient-profile.sal", merge=True,
+         check=(0, "", None), run=(0, "", None),
+         effects=("audit:hl7.lenient.warn deviation=missing_msh12",)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -748,9 +756,11 @@ class Infra(Exception):
     """인프라 문제: 도구/픽스처 없음, 실행 실패, 시간 초과."""
 
 
-def execute(argv, timeout, merge=False, env=None):
+def execute(argv, timeout, merge=False, env=None, stdin_bytes=None):
     try:
-        p = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(argv, cwd=ROOT,
+                           stdin=subprocess.DEVNULL if stdin_bytes is None else None,
+                           input=stdin_bytes, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT if merge else subprocess.PIPE,
                            timeout=timeout, env=env)
     except FileNotFoundError:
@@ -839,7 +849,8 @@ def verify(label, rc, exp_rc, streams, path):
 
 
 # 예제 하나의 검사·실행·결합 스트림을 고정 기대값과 각각 대조한다. 한 스트림만 확인하면 출력과 감사의 순서 회귀를 놓칠 수 있다.
-def evaluate(case, binary, tmp):
+# multi_engine=True(--hazard 모드)에서는 MIR 실행기와 네이티브 빌드/실행기까지 3엔진으로 동일하게 대조한다.
+def evaluate(case, binary, tmp, multi_engine=False):
     obs, probs, status = [], [], "passed"
     try:
         src = ROOT / case.src
@@ -869,12 +880,12 @@ def evaluate(case, binary, tmp):
             exp_rc, exp_out, diag = getattr(case, phase)
             probs += verify(phase, rc, exp_rc,
                             [("stdout", out, exp_out, None), ("stderr", err, audit if phase == "run" else "", diag)], arg)
+        exp_rc, pre, diag = case.run
+        if case.effects:
+            pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
         if case.merge:
             rc, out, _ = execute([str(binary), "run", *run_options, arg], PROBE_TIMEOUT, merge=True)
             obs.append({"phase": "combined", "returncode": rc, "stdout": out, "stderr": ""})
-            exp_rc, pre, diag = case.run
-            if case.effects:
-                pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
             probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
         if case.trace:
             flags = ["--trace-tasks"]
@@ -892,6 +903,42 @@ def evaluate(case, binary, tmp):
                 observed = [line for line in lines if line.startswith("result ")]
                 if observed != ["result " + case.trace.result]:
                     probs.append(f"main 반환값 기대 {case.trace.result}, 실제 {observed}")
+        if multi_engine:
+            _, run_out, _ = case.run
+            rc, out, err = execute([str(binary), "run", "--engine", "mir", *run_options, arg], PROBE_TIMEOUT)
+            obs.append({"phase": "mir", "returncode": rc, "stdout": out, "stderr": err})
+            probs += verify("mir", rc, exp_rc, [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+            if case.merge:
+                mrc, mout, _ = execute([str(binary), "run", "--engine", "mir", *run_options, arg], PROBE_TIMEOUT, merge=True)
+                obs.append({"phase": "mir-combined", "returncode": mrc, "stdout": mout, "stderr": ""})
+                probs += verify("mir-combined", mrc, exp_rc, [("stdout+stderr", mout, pre, diag)], arg)
+            if not case.schedule:
+                out_bin = tmp / f"{case.id}.native"
+                if case.check[0] != 0:
+                    rc, out, err = execute([str(binary), "build", "-o", str(out_bin), arg], NATIVE_BUILD_TIMEOUT)
+                    obs.append({"phase": "native", "returncode": rc, "stdout": out, "stderr": err})
+                    probs += verify("native", rc, exp_rc,
+                                    [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+                    if out_bin.exists():
+                        probs.append("native: 거부 사례에서 실행 파일이 생성됨")
+                else:
+                    if not tool_present("clang++"):
+                        raise Infra(CLANG_GUIDANCE)
+                    brc, bout, berr = execute([str(binary), "build", "-o", str(out_bin), arg], NATIVE_BUILD_TIMEOUT)
+                    if brc != 0 or not out_bin.is_file():
+                        obs.append({"phase": "native-build", "returncode": brc, "stdout": bout, "stderr": berr})
+                        probs.append(f"native-build: 종료 코드 기대 0, 실제 {brc}\n{block(berr or bout)}")
+                    else:
+                        rc, out, err = execute([str(out_bin)], PROBE_TIMEOUT, stdin_bytes=case.input_bytes)
+                        obs.append({"phase": "native", "returncode": rc, "stdout": out, "stderr": err})
+                        probs += verify("native", rc, exp_rc,
+                                        [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+                        if case.merge:
+                            mrc, mout, _ = execute([str(out_bin)], PROBE_TIMEOUT, merge=True,
+                                                   stdin_bytes=case.input_bytes)
+                            obs.append({"phase": "native-combined", "returncode": mrc, "stdout": mout, "stderr": ""})
+                            probs += verify("native-combined", mrc, exp_rc,
+                                            [("stdout+stderr", mout, pre, diag)], arg)
     except (Infra, OSError, UnicodeError) as exc:
         status = "error"
         probs.append(str(exc))
@@ -1573,7 +1620,8 @@ def main(argv=None):
         try:
             cases_started = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="salus-verify-") as tmp:
-                rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in cases]
+                multi_engine = rep["mode"] == "hazard"
+                rep["cases"] = [evaluate(c, binary, Path(tmp), multi_engine=multi_engine) for c in cases]
             rep["cases_seconds"] = round(time.monotonic() - cases_started, 1)
             if runs_stages and all(c["status"] == "passed" for c in rep["cases"]):
                 with closing(full_stages(binary)) as stages:
