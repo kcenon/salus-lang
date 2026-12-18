@@ -319,6 +319,233 @@ fn main() {
             self.assertNotIn("secret_build_host_dir", async_crash.stderr)
             self.assertIn("helper.sal:", async_crash.stderr)
 
+    # --- Release safety trap & unwind parity ---
+
+    def _run_four_engines(self, source: str, name: str = "case.sal") -> dict[str, tuple[int, str, str]]:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / name).write_text(source, encoding="utf-8")
+
+            chk = subprocess.run(
+                [str(SALUS), "check", name],
+                cwd=td, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual((chk.returncode, chk.stdout, chk.stderr), (0, "", ""), f"check failed:\n{chk.stderr}")
+
+            ast = subprocess.run(
+                [str(SALUS), "run", "--engine", "ast", name],
+                cwd=td, capture_output=True, text=True, timeout=60,
+            )
+            mir = subprocess.run(
+                [str(SALUS), "run", "--engine", "mir", name],
+                cwd=td, capture_output=True, text=True, timeout=60,
+            )
+
+            b_dbg = subprocess.run(
+                [str(SALUS), "build", "-o", "dbg.out", name],
+                cwd=td, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual((b_dbg.returncode, b_dbg.stdout, b_dbg.stderr), (0, "", ""), f"debug build failed:\n{b_dbg.stderr}")
+            dbg = subprocess.run(["./dbg.out"], cwd=td, capture_output=True, text=True, timeout=60)
+
+            b_rel = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", "rel.out", name],
+                cwd=td, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual((b_rel.returncode, b_rel.stdout, b_rel.stderr), (0, "", ""), f"release build failed:\n{b_rel.stderr}")
+            rel = subprocess.run(["./rel.out"], cwd=td, capture_output=True, text=True, timeout=60)
+
+            return {
+                label: (proc.returncode, proc.stdout, proc.stderr)
+                for label, proc in (("ast", ast), ("mir", mir), ("debug", dbg), ("release", rel))
+            }
+
+    def test_release_preserves_safety_traps_with_four_engine_parity(self):
+        cases = [
+            (
+                "i32_add_overflow",
+                'module m;\nfn main() {\n    let a: i32 = 2147483647;\n    io::println("before");\n    io::println(a + 1);\n    io::println("after");\n}\n',
+                "i32 overflow in `+`",
+            ),
+            (
+                "i32_min_div_neg1",
+                'module m;\nfn main() {\n    let a: i32 = -2147483648;\n    let b: i32 = -1;\n    io::println("before");\n    io::println(a / b);\n    io::println("after");\n}\n',
+                "i32 overflow in `/`",
+            ),
+            (
+                "i32_div_zero",
+                'module m;\nfn main() {\n    let a: i32 = 7;\n    let b: i32 = 0;\n    io::println("before");\n    io::println(a / b);\n    io::println("after");\n}\n',
+                "i32 division by zero",
+            ),
+            (
+                "i32_rem_zero",
+                'module m;\nfn main() {\n    let a: i32 = 7;\n    let b: i32 = 0;\n    io::println("before");\n    io::println(a % b);\n    io::println("after");\n}\n',
+                "i32 division by zero",
+            ),
+            (
+                "i32_min_rem_neg1",
+                'module m;\nfn main() {\n    let a: i32 = -2147483648;\n    let b: i32 = -1;\n    io::println("before");\n    io::println(a % b);\n    io::println("after");\n}\n',
+                "i32 overflow in `%`",
+            ),
+            (
+                "i64_add_overflow",
+                'module m;\nfn main() {\n    let a: i64 = 9223372036854775807;\n    io::println("before");\n    io::println(a + 1);\n    io::println("after");\n}\n',
+                "i64 overflow in `+`",
+            ),
+            (
+                "u32_add_overflow",
+                'module m;\nfn main() {\n    let a: u32 = 4294967295;\n    io::println("before");\n    io::println(a + 1);\n    io::println("after");\n}\n',
+                "u32 overflow in `+`",
+            ),
+            (
+                "u64_sub_underflow",
+                'module m;\nfn main() {\n    let a: u64 = 0;\n    io::println("before");\n    io::println(a - 1);\n    io::println("after");\n}\n',
+                "u64 overflow in `-`",
+            ),
+            (
+                "i32_shift_oob",
+                'module m;\nfn main() {\n    let a: i32 = 1;\n    let s: i32 = 32;\n    io::println("before");\n    io::println(a << s);\n    io::println("after");\n}\n',
+                "i32 shift count out of range [0, 31]",
+            ),
+            (
+                "array_oob_high",
+                'module m;\nfn main() {\n    let xs = [10, 20, 30];\n    let i: i32 = 3;\n    io::println("before");\n    io::println(xs[i]);\n    io::println("after");\n}\n',
+                "array index out of bounds",
+            ),
+            (
+                "array_oob_neg",
+                'module m;\nfn main() {\n    let xs = [10, 20, 30];\n    let i: i32 = -1;\n    io::println("before");\n    io::println(xs[i]);\n    io::println("after");\n}\n',
+                "array index out of bounds",
+            ),
+            (
+                "vec_oob",
+                'module m;\nfn main() {\n    var v = Vec::<i32>::new();\n    v.push(1);\n    let i: i32 = 1;\n    io::println("before");\n    io::println(v[i]);\n    io::println("after");\n}\n',
+                "Vec index out of bounds",
+            ),
+            (
+                "assert_false",
+                'module m;\nfn main() {\n    io::println("before");\n    assert(1 > 2);\n    io::println("after");\n}\n',
+                "assertion failed",
+            ),
+            (
+                "bounded_loop_exceeded",
+                'module m;\nfn main() {\n    var i: i32 = 0;\n    io::println("before");\n    #[bounded(3)]\n    while i < 10 {\n        i += 1;\n    }\n    io::println("after");\n}\n',
+                "bounded loop exceeded iteration limit 3",
+            ),
+            (
+                "precondition_failed",
+                'module m;\nfn guard_fn(x: i32) -> i32 pre(x > 0) { x }\nfn main() {\n    io::println("before");\n    io::println(guard_fn(0));\n    io::println("after");\n}\n',
+                "precondition failed in `guard_fn`",
+            ),
+            (
+                "postcondition_failed",
+                'module m;\nfn post_fn(x: i32) -> i32 post(r: r > 0) { x }\nfn main() {\n    io::println("before");\n    io::println(post_fn(0));\n    io::println("after");\n}\n',
+                "postcondition failed in `post_fn`",
+            ),
+            (
+                "f64_overflow",
+                'module m;\nfn main() {\n    let a = 1e300;\n    io::println("before");\n    io::println(a * a);\n    io::println("after");\n}\n',
+                "numeric overflow: the result of `*` is not a finite f64",
+            ),
+            (
+                "f64_zero_div_zero",
+                'module m;\nfn main() {\n    let a = 0.0;\n    let b = 0.0;\n    io::println("before");\n    io::println(a / b);\n    io::println("after");\n}\n',
+                "division by zero",
+            ),
+            (
+                "f32_overflow",
+                'module m;\nfn main() {\n    let a: f32 = 1e30;\n    io::println("before");\n    io::println(a * a);\n    io::println("after");\n}\n',
+                "numeric overflow: the result of `*` is not a finite f32",
+            ),
+            (
+                "duration_nan",
+                'module m;\nfn main() {\n    io::println("before");\n    io::println(Duration::from_secs_f64(f64::NAN, round: Nearest));\n    io::println("after");\n}\n',
+                "Duration conversion requires finite seconds",
+            ),
+            (
+                "duration_overflow",
+                'module m;\nfn main() {\n    io::println("before");\n    io::println(Duration::from_secs_f64(1e12, round: Nearest));\n    io::println("after");\n}\n',
+                "Duration conversion is outside the signed 64-bit nanosecond range",
+            ),
+            (
+                "i32_unit_overflow",
+                'module m;\nfn main() {\n    let a: i32[kg] = 2147483647[kg];\n    io::println("before");\n    io::println(a as i32[mg]);\n    io::println("after");\n}\n',
+                "i32 unit conversion overflow",
+            ),
+        ]
+        for case_id, source, expected_msg in cases:
+            with self.subTest(case=case_id):
+                res = self._run_four_engines(source)
+                rel_rc, rel_out, rel_err = res["release"]
+                self.assertEqual(rel_rc, 1, f"release did not trap with rc=1: {res['release']}")
+                self.assertEqual(rel_out, "before\n", f"release stdout mismatch: {rel_out!r}")
+                self.assertIn(f"[E_RUNTIME] {expected_msg}", rel_err, rel_err)
+                for engine in ("ast", "mir", "debug"):
+                    self.assertEqual(
+                        res[engine], res["release"],
+                        f"{engine} differed from release on {case_id}: {res[engine]!r} vs {res['release']!r}",
+                    )
+
+    def test_release_preserves_unwind_drop_order_on_trap(self):
+        cases = [
+            (
+                "unwind_on_i32_overflow",
+                '''module unwind_ovf;
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+fn inner(x: i32) -> i32 {
+    let g_in_1 = Guard { label: "in-1" };
+    let g_in_2 = Guard { label: "in-2" };
+    x + 1
+}
+fn main() {
+    let g_main = Guard { label: "main" };
+    io::println("before");
+    io::println(inner(2147483647));
+    io::println("after");
+}
+''',
+                (1, "before\n", "audit:in-2\naudit:in-1\naudit:main\ncase.sal:9:7: [E_RUNTIME] i32 overflow in `+`\n"),
+            ),
+            (
+                "unwind_on_array_oob",
+                '''module unwind_oob;
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+fn inner(i: i32) -> i32 {
+    let g_in_1 = Guard { label: "in-1" };
+    let xs: [i32; 2] = [10, 20];
+    let g_in_2 = Guard { label: "in-2" };
+    xs[i]
+}
+fn main() {
+    let g_main = Guard { label: "main" };
+    io::println("before");
+    io::println(inner(5));
+    io::println("after");
+}
+''',
+                (1, "before\n", "audit:in-2\naudit:in-1\naudit:main\ncase.sal:10:7: [E_RUNTIME] array index out of bounds\n"),
+            ),
+        ]
+        for case_id, source, expected in cases:
+            with self.subTest(case=case_id):
+                res = self._run_four_engines(source)
+                self.assertEqual(res["release"], expected)
+                for engine in ("ast", "mir", "debug"):
+                    self.assertEqual(
+                        res[engine], res["release"],
+                        f"{engine} differed from release on {case_id}: {res[engine]!r} vs {res['release']!r}",
+                    )
+
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
+        SALUS = Path(sys.argv.pop(1)).resolve()
+    elif len(sys.argv) > 1 and not sys.argv[1].startswith("-") and "/" in sys.argv[1]:
+        sys.exit(f"compiler binary not found: {sys.argv[1]}")
     unittest.main()

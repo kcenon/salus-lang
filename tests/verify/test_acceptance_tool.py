@@ -43,10 +43,13 @@ if args[0] == "run":
     sys.stderr.write("audit:first\naudit:second\n")
     sys.exit(0 if os.environ.get("FAKE_MIR_DIFFERS") != "1" or engine != "mir" else 3)
 if args[0] == "build":
+    release = "--release" in args
     out = args[args.index("-o") + 1]
     with open(out, "w") as f:
-        if os.environ.get("FAKE_SIGNAL") == "native":
+        if os.environ.get("FAKE_SIGNAL") == ("release" if release else "native"):
             f.write("#!/bin/sh\nkill -KILL $$\n")
+        elif release and os.environ.get("FAKE_RELEASE_DIFFERS") == "1":
+            f.write("#!/bin/sh\nprintf 'hello\\n'; cat; printf 'audit:first\\naudit:second\\n' >&2\nexit 4\n")
         else:
             f.write("#!/bin/sh\nprintf 'hello\\n'; cat; printf 'audit:first\\naudit:second\\n' >&2\n")
     os.chmod(out, 0o755)
@@ -413,6 +416,67 @@ class Running(Fixture):
         self.assertEqual(code, 1)
         failed = [s for s in report["scenarios"][0]["steps"] if s["status"] == "failed"]
         self.assertIn("MIR", failed[0]["message"])
+
+    def test_release_engine_and_four_engine_agreement(self):
+        # 단일 릴리스 실행기와 네 실행기(AST/MIR/네이티브/릴리스) 동등성·차이·신호 종료를 구별한다.
+        single = self.body("""
+            시나리오: 릴리스 단독
+              만일 릴리스 실행기로 실행하면
+              그러면 종료 코드는 0이다
+              그리고 표준 출력은 다음과 같다
+                \"\"\"
+                hello
+                \"\"\"
+        """)
+        code, report, err = self.main(single)
+        self.assertEqual((code, report["status"]), (0, "passed"), err)
+        self.assertEqual([run["engine"] for run in report["scenarios"][0]["runs"]], ["release"])
+
+        four = self.body("""
+            시나리오: 네 실행기 동등
+              만일 네 실행기로 실행하면
+              그러면 종료 코드는 0이다
+              그리고 네 실행기의 결과가 같다
+        """)
+        code, report, err = self.main(four)
+        self.assertEqual((code, report["status"]), (0, "passed"), err)
+        self.assertEqual([run["engine"] for run in report["scenarios"][0]["runs"]],
+                         ["ast", "mir", "native", "release"])
+
+        code, report, _ = self.main(four, env={"FAKE_RELEASE_DIFFERS": "1"})
+        self.assertEqual(code, 1)
+        failed = [s for s in report["scenarios"][0]["steps"] if s["status"] == "failed"]
+        self.assertIn("릴리스", failed[0]["message"])
+
+        sig_text = self.body("""
+            시나리오: 릴리스 신호 종료
+              만일 네 실행기로 실행하면
+              그러면 표준 출력은 비어 있다
+              그리고 네 실행기의 결과가 같다
+        """)
+        code, report, err = self.main(sig_text, env={"FAKE_SIGNAL": "release"})
+        self.assertEqual(code, 2, err)
+        scenario = report["scenarios"][0]
+        self.assertEqual((report["status"], scenario["status"], scenario.get("error_kind")),
+                         ("error", "error", "signal"))
+        self.assertIn("SIGKILL", scenario["detail"])
+
+    def test_three_vs_four_engine_agreement_mismatch(self):
+        # 세 실행기 단계 뒤에 네 실행기 동등성 단언(및 반대)을 쓰면 실패한다.
+        for when_word, then_word, expected in (
+            ("세", "네", "네 실행기 실행이 아니다"),
+            ("네", "세", "세 실행기 실행이 아니다"),
+        ):
+            with self.subTest(when_word=when_word, then_word=then_word):
+                text = self.body(f"""
+                    시나리오: 실행기 수 불일치
+                      만일 {when_word} 실행기로 실행하면
+                      그러면 {then_word} 실행기의 결과가 같다
+                """)
+                code, report, _ = self.main(text)
+                self.assertEqual(code, 1)
+                failed = [s for s in report["scenarios"][0]["steps"] if s["status"] == "failed"]
+                self.assertIn(expected, failed[0]["message"])
 
     def test_undefined_steps_fail_and_skip_the_rest(self):
         # 정의되지 않은 단계를 건너뛰고 통과로 세면 문장만 그럴듯한 시나리오가 근거로 집계된다.
