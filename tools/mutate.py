@@ -777,8 +777,9 @@ def run(args):
                  f"({seconds}s)")
 
     failures = []
+    done_events = [threading.Event() for _ in workspaces]
 
-    def worker(workspace):
+    def worker(workspace, done):
         try:
             while not stop.is_set():
                 with lock:
@@ -794,22 +795,34 @@ def run(args):
             failures.append(exc)
             stop.set()
             suite_runner.kill_all()
+        finally:
+            done.set()
 
-    threads = [threading.Thread(target=worker, args=(w,), daemon=True) for w in workspaces]
+    threads = [threading.Thread(target=worker, args=(w, done), daemon=True)
+               for w, done in zip(workspaces, done_events)]
+    started = []
     interrupted = None
     previous_handler = signal.signal(signal.SIGTERM, terminate) \
         if threading.current_thread() is threading.main_thread() else None
     try:
-        for thread in threads:
+        for thread, done in zip(threads, done_events):
             thread.start()
-        for thread in threads:
-            while thread.is_alive():
-                thread.join(timeout=0.5)
+            started.append((thread, done))
+        # Wait on Event rather than Thread.join() while interruptible: on CPython 3.12.3
+        # (bpo-45274 / gh-116893) interrupting join() can mark a live worker stopped early.
+        for _, done in started:
+            while not done.is_set():
+                done.wait(timeout=0.5)
+        for thread, _ in started:
+            thread.join()
     except (KeyboardInterrupt, Terminated) as exc:
         interrupted = 143 if isinstance(exc, Terminated) else 130
         stop.set()
         suite_runner.kill_all()
-        for thread in threads:
+        for _, done in started:
+            while not done.is_set():
+                done.wait(timeout=0.5)
+        for thread, _ in started:
             thread.join()
     finally:
         if previous_handler is not None:

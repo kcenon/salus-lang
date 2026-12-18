@@ -28,7 +28,6 @@ LOG_TAIL = 4000
 # 실행 중인 묶음 프로세스다. 여러 스레드가 묶음을 돌릴 때 중단(kill_all)하려고 모은다.
 _ACTIVE = set()
 _ACTIVE_LOCK = threading.Lock()
-_KILL_EVENTS = []
 
 
 class Suite:
@@ -188,13 +187,6 @@ def run_suite(suite, binary, *, root=ROOT, include=(), exclude=(), env=None, tim
                 detail = f"{detail}\n{tail}" if detail else tail
             if log:
                 log_tail = raw_text[-LOG_TAIL:]
-        if status == "error" and process.returncode is not None and process.returncode < 0:
-            with _ACTIVE_LOCK:
-                active_cnt = len(_ACTIVE)
-                kills = list(_KILL_EVENTS[-10:])
-            diag = (f"[diag pid={process.pid} ppid={os.getpid()} "
-                    f"threads={threading.active_count()} active={active_cnt} kills={kills}]")
-            detail = f"{detail}\n{diag}" if detail else diag
     result = {"suite": suite.name, "path": suite.path, "status": status, "returncode": process.returncode,
               "seconds": seconds, "include": list(include), "exclude": list(exclude)}
     if report is not None:
@@ -211,9 +203,6 @@ def kill_all():
     """실행 중인 모든 묶음의 프로세스 묶음을 끝낸다(다른 스레드가 기다리던 wait가 돌아온다)."""
     with _ACTIVE_LOCK:
         processes = list(_ACTIVE)
-        for process in processes:
-            _KILL_EVENTS.append(("kill_all", process.pid, round(time.monotonic(), 3)))
-        del _KILL_EVENTS[:-20]
     for process in processes:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -223,9 +212,6 @@ def kill_all():
 
 def kill_group(process):
     """시험이 띄운 처리계와 손자 프로세스까지 끝낸다."""
-    with _ACTIVE_LOCK:
-        _KILL_EVENTS.append(("kill_group", process.pid, round(time.monotonic(), 3)))
-        del _KILL_EVENTS[:-20]
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):

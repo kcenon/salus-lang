@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -260,8 +261,10 @@ class Workflow(unittest.TestCase):
                 time.sleep(1)
             return real(plan, workspace, binary, timeouts, stop_on_failure)
 
+        before_threads = threading.active_count()
         with mock.patch.object(mutate, "run_suites", interrupted):
             self.assertEqual(self.main(), 130)
+        self.assertEqual(threading.active_count(), before_threads)
         self.assert_original_untouched()
         self.assertEqual(sum(status is not None for status in self.statuses().values()), 1)
         calls.clear()
@@ -290,8 +293,10 @@ class Workflow(unittest.TestCase):
                 time.sleep(1)
             return real(plan, workspace, binary, timeouts, stop_on_failure)
 
+        before_threads = threading.active_count()
         with mock.patch.object(mutate, "run_suites", terminated):
             self.assertEqual(self.main(), 143, self.stderr_buf.getvalue())
+        self.assertEqual(threading.active_count(), before_threads)
         self.assert_original_untouched()
         self.assertIs(signal.getsignal(signal.SIGTERM), outer)   # 끝나면 앞의 처리기를 되돌린다
 
