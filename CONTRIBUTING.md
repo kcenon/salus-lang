@@ -63,6 +63,13 @@ python3 -IB tests/doc/test_doccheck.py -v
 python3 -IB tools/audit_action_pins.py --check-sha
 ```
 
+## License and DCO
+
+- This repository is licensed under the **Apache License 2.0 with LLVM Exception** (`Apache-2.0 WITH LLVM-exception`); see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- Contributions are submitted under the terms of Apache License 2.0 Section 5 unless explicitly stated otherwise.
+- Every commit must include a Developer Certificate of Origin (DCO) sign-off trailer (`git commit -s`):
+  `Signed-off-by: Your Name <you@example.com>`.
+
 ## References
 
 - [AGENTS.md](AGENTS.md) -- Authoritative project and merge rules
@@ -70,3 +77,7 @@ python3 -IB tools/audit_action_pins.py --check-sha
 - [README.md](README.md) -- Project introduction and architecture tour
 - [docs/08-roadmap.md](docs/08-roadmap.md) -- Track L/M phases and gate criteria
 - [SECURITY.md](SECURITY.md) -- Security support policy and Coordinated Vulnerability Disclosure
+- [LICENSE](LICENSE) -- Apache-2.0 WITH LLVM-exception license text
+- [NOTICE](NOTICE) -- Copyright and attribution notices
+- [TRADEMARKS.md](TRADEMARKS.md) -- Trademark and certification mark guidelines
+- [docs/safety-manual.md](docs/safety-manual.md) -- Safety qualification manual

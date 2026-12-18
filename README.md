@@ -165,3 +165,13 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 | **Language Design (v1)** | [01-concept](docs/01-concept.md) · [02-syntax](docs/02-syntax.md) · [03-safety](docs/03-safety.md) · [04-dual-execution](docs/04-dual-execution.md) | Target design principles, grammar, ownership/safety types, MIR dual execution, and release hardening |
 | **Medical & Regulatory** | [05-network-hl7](docs/05-network-hl7.md) · [06-pacs-3d](docs/06-pacs-3d.md) · [07-regulatory](docs/07-regulatory.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D rendering, IEC 62304 profiles, traceability, and SBOM/evidence |
 | **Governance & Specs** | [08-roadmap](docs/08-roadmap.md) · [09-conservative-review](docs/09-conservative-review.md) · [spec/claims.md](spec/claims.md) · [spec/grammar.ebnf](spec/grammar.ebnf) | Tracks L & M, gates G0–G4, ADRs, anomalies, EBNF grammar, diagnostic/hazard catalogs, and [doccheck](tools/doccheck/README.md) |
+
+## 7. License
+
+Salus (`salus-lang`, including the compiler, standard library, `libsalus_rt.a`, and `kcenon` runtime adapters) is licensed under **Apache-2.0 WITH LLVM-exception**.
+
+- Full license terms: [LICENSE](LICENSE)
+- Attribution & embedded SOUP notices: [NOTICE](NOTICE)
+- Full SOUP inventory: [spec/soup-inventory.md](spec/soup-inventory.md)
+- Trademarks & qualification claims: [TRADEMARKS.md](TRADEMARKS.md)
+- Contributing & DCO: [CONTRIBUTING.md](CONTRIBUTING.md)

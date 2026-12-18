@@ -52,6 +52,13 @@ class SoupComponent:
     sha256: str
 
 
+def _cyclonedx_license_entry(license_str: str) -> dict:
+    """Return CycloneDX 1.5 license entry using 'expression' for compound SPDX strings."""
+    if any(op in license_str for op in (" WITH ", " OR ", " AND ")):
+        return {"expression": license_str}
+    return {"license": {"id": license_str}}
+
+
 def generate_sbom(product_name: str, product_version: str, components: list[SoupComponent]) -> dict:
     for c in components:
         if not c.support_status or not c.eol_date:
@@ -64,7 +71,7 @@ def generate_sbom(product_name: str, product_version: str, components: list[Soup
             {
                 "name": c.name,
                 "version": c.version,
-                "licenses": [{"license": {"id": c.license}}],
+                "licenses": [_cyclonedx_license_entry(c.license)],
                 "hashes": [{"alg": "SHA-256", "content": c.sha256}],
                 "properties": [
                     {"name": "salus:support_status", "value": c.support_status},

@@ -429,18 +429,29 @@ int sbom_command(int argc, char** argv) {
                     rt_sha = digest_files_concat({rt_path}, "salus-runtime-libsalus_rt-0.1.6");
                 }
             }
+            auto emit_licenses = [](std::string_view lic) {
+                const bool is_expr = lic.find(" WITH ") != std::string_view::npos
+                    || lic.find(" OR ") != std::string_view::npos
+                    || lic.find(" AND ") != std::string_view::npos;
+                if (is_expr) {
+                    std::cout << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
+                } else {
+                    std::cout << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
+                }
+            };
             struct BuiltinSoup { const char* name; const char* ver; const char* purl; const char* lic; const std::string* sha; const char* cls; const char* eol; };
             const std::array<BuiltinSoup, 3> builtins{{
                 {"monocypher", "4.0.3", "pkg:generic/monocypher@4.0.3", "BSD-2-Clause", &mono_sha, "soup", "2028-12-31"},
                 {"picosha2", "1.0.1", "pkg:generic/picosha2@1.0.1", "MIT", &pico_sha, "soup", "2028-12-31"},
-                {"libsalus_rt", "0.1.6", "pkg:generic/libsalus_rt@0.1.6", "NOASSERTION", &rt_sha, "runtime", "2029-12-31"},
+                {"libsalus_rt", "0.1.6", "pkg:generic/libsalus_rt@0.1.6", "Apache-2.0 WITH LLVM-exception", &rt_sha, "runtime", "2029-12-31"},
             }};
             for (const auto& b : builtins) {
                 std::cout << ",{\"type\":\"library\",\"name\":" << json_escape(b.name)
                           << ",\"version\":" << json_escape(b.ver)
                           << ",\"purl\":" << json_escape(b.purl)
-                          << ",\"scope\":\"required\",\"licenses\":[{\"license\":{\"id\":" << json_escape(b.lic) << "}}]"
-                          << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(*b.sha) << "}]";
+                          << ",\"scope\":\"required\"";
+                emit_licenses(b.lic);
+                std::cout << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(*b.sha) << "}]";
                 emit_soup_props(b.cls, "supported", b.eol);
                 std::cout << '}';
             }
@@ -474,7 +485,7 @@ int sbom_command(int argc, char** argv) {
             std::cout << ",{\"type\":\"library\",\"name\":" << json_escape("kcenon/" + k.name)
                       << ",\"version\":" << json_escape(k.commit_sha)
                       << ",\"purl\":" << json_escape("pkg:github/kcenon/" + k.name + "@" + k.commit_sha)
-                      << ",\"scope\":\"required\",\"licenses\":[{\"license\":{\"id\":\"BSD-3-Clause\"}}]"
+                      << ",\"scope\":\"required\",\"licenses\":[{\"expression\":\"Apache-2.0 WITH LLVM-exception\"}]"
                       << ",\"hashes\":[";
             if (!k.tree_sha256.empty()) {
                 std::cout << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(k.tree_sha256) << "},";
