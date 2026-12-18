@@ -95,8 +95,35 @@ jobs:
       - name: Check structural performance guarantees in emitted IR and native code
         run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
 
+      - name: "[TEMP DIAG] Run mutate-tool standalone 5x before safety-pr"
+        continue-on-error: true
+        run: |
+          for n in 1 2 3 4 5; do
+            echo "=== pre-safety-pr mutate-tool run $n ==="
+            python3 -IB tests/verify/test_mutate_tool.py -v || break
+          done
+
       - name: Run registry-driven safety-pr regression profile (tools/verify.py)
         run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr
+
+      - name: "[TEMP DIAG] Capture runner kernel, memory, cgroup, and process telemetry"
+        if: failure()
+        run: |
+          uname -a
+          python3 --version
+          ulimit -a || true
+          free -m || true
+          df -h / /tmp || true
+          for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max; do
+            echo "--- $f ---"
+            cat "$f" 2>/dev/null || true
+          done
+          echo "--- ps -ef ---"
+          ps -ef || true
+          echo "--- dmesg tail ---"
+          sudo dmesg -T | tail -n 100 || true
+          echo "--- post-failure standalone mutate-tool ---"
+          python3 -IB tests/verify/test_mutate_tool.py -v || true
 
       - name: Run full PrototypeCLI regression suite (test_cli.py)
         run: python3 -IB tests/prototype/test_cli.py
