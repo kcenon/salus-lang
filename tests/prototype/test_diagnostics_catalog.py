@@ -1489,6 +1489,92 @@ RUNTIME_CASES = (
          "module m;\nstruct G { ~G() { assert(false); } }\nfn main() {\n    let g = G {};\n    let a: i32 = 0;\n"
          "    io::println(1 / a);\n}\n",
          (1, "", "$SRC:2:19: [E_RUNTIME] double panic while unwinding: assertion failed\n"), RUNTIME),
+    Case("E_RUNTIME-i64-add", "i64 덧셈 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = 9223372036854775807; io::println(a + 1);"),
+         (1, "", "$SRC:3:49: [E_RUNTIME] i64 overflow in `+`\n"), RUNTIME),
+    Case("E_RUNTIME-i64-subtract", "i64 뺄셈 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = -9223372036854775808; io::println(a - 1);"),
+         (1, "", "$SRC:3:50: [E_RUNTIME] i64 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-i64-multiply", "i64 곱셈 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = 4000000000; io::println(a * a);"),
+         (1, "", "$SRC:3:40: [E_RUNTIME] i64 overflow in `*`\n"), RUNTIME),
+    Case("E_RUNTIME-i64-division-by-zero", "i64 0 나눗셈", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = 7; let b: i64 = 0; io::println(a / b);"),
+         (1, "", "$SRC:3:47: [E_RUNTIME] i64 division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-i64-min-div", "i64 최솟값 / -1 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = -9223372036854775808; let b: i64 = -1; io::println(a / b);"),
+         (1, "", "$SRC:3:67: [E_RUNTIME] i64 overflow in `/`\n"), RUNTIME),
+    Case("E_RUNTIME-i64-min-remainder", "i64 최솟값 % -1 넘침", "spec/diagnostics.md:24; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = -9223372036854775808; let b: i64 = -1; io::println(a % b);"),
+         (1, "", "$SRC:3:67: [E_RUNTIME] i64 overflow in `%`\n"), RUNTIME),
+    Case("E_RUNTIME-i64-negate", "i64 최솟값 단항 부정 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp",
+         in_main("let a: i64 = -9223372036854775808; io::println(-a);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] i64 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-u32-add", "u32 덧셈 넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: u32 = 4294967295; io::println(a + 1);"),
+         (1, "", "$SRC:3:40: [E_RUNTIME] u32 overflow in `+`\n"), RUNTIME),
+    Case("E_RUNTIME-u32-subtract", "u32 뺄셈 아래넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: u32 = 0; io::println(a - 1);"),
+         (1, "", "$SRC:3:31: [E_RUNTIME] u32 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-u32-division-by-zero", "u32 0 나눗셈", "compiler/prototype/i32.cpp",
+         in_main("let a: u32 = 7; let b: u32 = 0; io::println(a / b);"),
+         (1, "", "$SRC:3:47: [E_RUNTIME] u32 division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-u64-add", "u64 덧셈 넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: u64 = 18446744073709551615; io::println(a + 1);"),
+         (1, "", "$SRC:3:50: [E_RUNTIME] u64 overflow in `+`\n"), RUNTIME),
+    Case("E_RUNTIME-u64-subtract", "u64 뺄셈 아래넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: u64 = 0; io::println(a - 1);"),
+         (1, "", "$SRC:3:31: [E_RUNTIME] u64 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-u64-division-by-zero", "u64 0 나눗셈", "compiler/prototype/i32.cpp",
+         in_main("let a: u64 = 7; let b: u64 = 0; io::println(a / b);"),
+         (1, "", "$SRC:3:47: [E_RUNTIME] u64 division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-i32-shift-range", "i32 시프트 범위 [0, 31] 밖", "compiler/prototype/i32.cpp",
+         in_main("let a: i32 = 1; let s: i32 = 32; io::println(a << s);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] i32 shift count out of range [0, 31]\n"), RUNTIME),
+    Case("E_RUNTIME-i64-shift-range", "i64 시프트 범위 [0, 63] 밖", "compiler/prototype/i32.cpp",
+         in_main("let a: i64 = 1; let s: i64 = 64; io::println(a << s);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] i64 shift count out of range [0, 63]\n"), RUNTIME),
+    Case("E_RUNTIME-u32-shift-range", "u32 시프트 범위 [0, 31] 밖", "compiler/prototype/i32.cpp",
+         in_main("let a: u32 = 1; let s: u32 = 32; io::println(a >> s);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] u32 shift count out of range [0, 31]\n"), RUNTIME),
+    Case("E_RUNTIME-u64-shift-range", "u64 시프트 범위 [0, 63] 밖", "compiler/prototype/i32.cpp",
+         in_main("let a: u64 = 1; let s: u64 = 64; io::println(a >> s);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] u64 shift count out of range [0, 63]\n"), RUNTIME),
+    Case("E_RUNTIME-i32-unit-overflow", "i32 단위 환산 넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: i32[kg] = 2147483647[kg]; io::println(a as i32[mg]);"),
+         (1, "", "$SRC:3:48: [E_RUNTIME] i32 unit conversion overflow\n"), RUNTIME),
+    Case("E_RUNTIME-i64-unit-overflow", "i64 단위 환산 넘침", "compiler/prototype/i32.cpp",
+         in_main("let a: i64[kg] = 9223372036854775807[kg]; io::println(a as i64[mg]);"),
+         (1, "", "$SRC:3:57: [E_RUNTIME] i64 unit conversion overflow\n"), RUNTIME),
+    Case("E_RUNTIME-f32-division-by-zero", "f32 0 나눗셈", "spec/diagnostics.md:20",
+         in_main("let a: f32 = 1.0; let b: f32 = 0.0; io::println(a / b);"),
+         (1, "", "$SRC:3:51: [E_RUNTIME] division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-f32-overflow", "유한하지 않은 f32 곱셈 결과", "spec/diagnostics.md:20",
+         in_main("let a: f32 = 1e30; io::println(a * a);"),
+         (1, "", "$SRC:3:34: [E_RUNTIME] numeric overflow: the result of `*` is not a finite f32\n"), RUNTIME),
+    Case("E_RUNTIME-f32-literal", "f32로 나타낼 수 없는 리터럴(1e40)은 실행 시 보고한다", "spec/diagnostics.md:20",
+         in_main("let a: f32 = 1e40; io::println(a);"),
+         (1, "", "$SRC:3:14: [E_RUNTIME] numeric overflow: the numeric literal is not a finite f32\n"), RUNTIME),
+    Case("E_RUNTIME-bounded-loop", "#[bounded(N)] 반복 횟수 초과", "compiler/prototype/mir_llvm.cpp:2648",
+         in_main("var i: i32 = 0;\n    #[bounded(3)]\n    while i < 10 { i += 1; }"),
+         (1, "", "$SRC:5:5: [E_RUNTIME] bounded loop exceeded iteration limit 3\n"), RUNTIME),
+    Case("E_RUNTIME-duration-non-finite", "Duration::from_secs_f64 비유한 초 거부", "compiler/prototype/duration.hpp:12",
+         in_main("io::println(Duration::from_secs_f64(f64::NAN, round: Nearest));"),
+         (1, "", "$SRC:3:13: [E_RUNTIME] Duration conversion requires finite seconds\n"), RUNTIME),
+    Case("E_RUNTIME-duration-overflow", "Duration::from_secs_f64 64비트 나노초 범위 초과", "compiler/prototype/duration.hpp:12",
+         in_main("io::println(Duration::from_secs_f64(1e12, round: Nearest));"),
+         (1, "", "$SRC:3:13: [E_RUNTIME] Duration conversion is outside the signed 64-bit nanosecond range\n"), RUNTIME),
+    Case("E_RUNTIME-vec-remove-oob", "빈 Vec의 remove(0) 범위 밖 첨자", "spec/diagnostics.md:26",
+         in_main("var v = Vec::<i32>::new(); io::println(v.remove(0));"),
+         (1, "", "$SRC:3:42: [E_RUNTIME] Vec index out of bounds\n"), RUNTIME),
+    Case("E_RUNTIME-supervise-negative-restarts", "task::supervise 음수 max_restarts", "docs/03-safety.md §3.10 (#18)",
+         "module m;\nfn on_fail(a: i32) {}\nasync fn child() {}\n"
+         "async fn main() { let _ = task::supervise(-1, 10, child(), on_fail).await; }\n",
+         (1, "", "$SRC:4:27: [E_RUNTIME] supervisor max_restarts must be non-negative\n"), RUNTIME),
+    Case("E_RUNTIME-supervise-negative-window", "task::supervise 음수 within_ticks", "docs/03-safety.md §3.10 (#18)",
+         "module m;\nfn on_fail(a: i32) {}\nasync fn child() {}\n"
+         "async fn main() { let _ = task::supervise(1, -1, child(), on_fail).await; }\n",
+         (1, "", "$SRC:4:27: [E_RUNTIME] supervisor within_ticks must be non-negative\n"), RUNTIME),
 )
 
 # ----- check --max-errors ---------------------------------------------------------------------------
@@ -1583,9 +1669,9 @@ MAX_ERRORS_CASES = (
                  "spelling\n$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"), ("check --max-errors 3",)),
 )
 
-# ----- E_MIR: MIR 낮춤이 받아야 하는 구성 ------------------------------------------------------------
-# MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
-# 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
+# ----- E_MIR: MIR 낮춤이 받아야 하는 구성(세 엔진 동등 실행) -------------------------------------------------
+# MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 세 엔진(AST·MIR·네이티브)에서 실행해 E_MIR 없이 정해진 출력이
+# 나오는지 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
 # 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch
 # 앞의 구조체 분기가, Method::Spawn·SpawnJob은 메서드 switch 앞의 전용 분기가 맡아 각
@@ -1593,45 +1679,44 @@ MAX_ERRORS_CASES = (
 # 전용 경로에서 낮춘다. Option·Result·Vec의 조합 메서드도 switch 전에 각각의 전용 경로에서 낮춘다.
 # 클로저 식과 Closure 타입은 지역 let에서 처리한다).
 # 이 표는 그 도달 여부를 다시 확인하지 않는다.
-MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp (unsupported → E_MIR, type.kind·e.kind·meta.method·meta.builtin 분기)"
 
 MIR_CASES = (
-    Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 MIR이 낮춘다", MIR_BASIS,
+    Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 세 엔진이 실행한다", MIR_BASIS,
          in_main("assert(f64::NAN.min(4.0).is_nan()); assert(4.0[mg].is_finite()); io::println(2.0.max(4.0));"),
-         (0, "4\n", ""), MIR, mir=(("meta.method", "FloatMin FloatMax FloatIsNan FloatIsFinite"),)),
+         (0, "4\n", ""), RUNTIME, mir=(("meta.method", "FloatMin FloatMax FloatIsNan FloatIsFinite"),)),
     Case("OK-mir-return-expression", "match의 반환 식은 가장 안쪽 함수를 끝낸다", MIR_BASIS,
          "module m;\nfn pick(flag: bool) -> i32 { match flag { true => return 7, false => 9 } }\n"
          "fn main() { io::println(pick(true)); io::println(pick(false)); }\n",
-         (0, "7\n9\n", ""), MIR, mir=(("e.kind", "Return"),)),
+         (0, "7\n9\n", ""), RUNTIME, mir=(("e.kind", "Return"),)),
     Case("OK-mir-async-move", "소유 퓨처의 생성과 저장, await에서 본문 실행", MIR_BASIS,
          "module m;\nasync fn main() { let value: i32 = 7; let pending = async move { value }; io::println(pending.await); }\n",
-         (0, "7\n", ""), MIR, mir=(("e.kind", "AsyncMove"),)),
+         (0, "7\n", ""), RUNTIME, mir=(("e.kind", "AsyncMove"),)),
     Case("OK-mir-scalars-and-branches", "스칼라 타입, 리터럴·이름·보간·사용자 함수 호출·단항·이항·변환·조건식·복합 대입, "
-         "io::println을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#부호-있는-32비트-정수로-계산하기",
+         "io::println을 세 엔진이 실행한다", f"{MIR_BASIS}; docs/usage.md#부호-있는-32비트-정수로-계산하기",
          "module m;\nfn twice(n: i32) -> i32 { n * 2 }\nfn main() {\n    var total: i32 = 0;\n    total += twice(3);\n"
          "    let ratio = 1.5 * 2.0;\n    let flag = !(total > 5);\n    let label = \"n\";\n"
          "    if flag { io::println(\"small\"); } else { io::println(f\"{label}={total}\"); }\n"
          "    io::println(total as f64 / ratio);\n    io::println(Some(true) ?? false);\n    ()\n}\n",
-         (0, "n=6\n2\ntrue\n", ""), MIR,
+         (0, "n=6\n2\ntrue\n", ""), RUNTIME,
          mir=(("type.kind", "Void Number Int32 Bool Text"),
               ("e.kind", "Number String Unit Name Format Call Unary Binary Cast Boolean If Assign Coalesce"),
               ("meta.builtin", "None Println"))),
-    Case("OK-mir-loops", "while·while let·for, break·continue, 범위 식과 Range 타입을 MIR이 낮춘다",
+    Case("OK-mir-loops", "while·while let·for, break·continue, 범위 식과 Range 타입을 세 엔진이 실행한다",
          f"{MIR_BASIS}; examples/loops.sal",
          "module m;\nenum Next { More(i32), Done }\nfn step(n: i32) -> Next { if n < 2 { Next::More(n) } else { Next::Done } }\n"
          "fn main() {\n    var n: i32 = 0;\n"
          "    while n < 10 { n += 1; if n == 2 { continue; } if n == 4 { break; } io::println(n); }\n"
          "    for i in 0..2 { io::println(i); }\n    var k: i32 = 0;\n"
          "    while let Next::More(v) = step(k) { io::println(v + 10); k += 1; }\n}\n",
-         (0, "1\n3\n0\n1\n10\n11\n", ""), MIR,
+         (0, "1\n3\n0\n1\n10\n11\n", ""), RUNTIME,
          mir=(("type.kind", "Range"), ("e.kind", "While WhileLet For Break Continue Range"))),
-    Case("OK-mir-loop-value", "값 있는 break로 끝나는 loop, i32 `%`, Vec 첨자 읽기를 MIR이 낮춘다", MIR_BASIS,
+    Case("OK-mir-loop-value", "값 있는 break로 끝나는 loop, i32 `%`, Vec 첨자 읽기를 세 엔진이 실행한다", MIR_BASIS,
          "module m;\nfn main() {\n    var xs = Vec::<i32>::new();\n    xs.push(9); xs.push(12);\n    var i: i32 = 0;\n"
          "    let found = loop { if xs[i] % 4 == 0 { break i; } i += 1; };\n    io::println(found);\n}\n",
-         (0, "1\n", ""), MIR, mir=(("e.kind", "Loop"),)),
+         (0, "1\n", ""), RUNTIME, mir=(("e.kind", "Loop"),)),
     Case("OK-mir-structs-and-patterns", "구조체·열거형·튜플 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
-         "if let을 MIR이 낮춘다", f"{MIR_BASIS}, :752 (구조체·변형 생성); examples/enum.sal",
+         "if let을 세 엔진이 실행한다", f"{MIR_BASIS}, :752 (구조체·변형 생성); examples/enum.sal",
          "module m;\nstruct Dose { mg: i32; label: str; }\nenum Kind { Bolus(i32), Drip }\nfn main() {\n"
          "    let d = Dose { mg: 5, label: \"a\" };\n    let copy = d.label.clone();\n    io::println(f\"{d.mg} {copy}\");\n"
          "    let k = Kind::Bolus(d.mg);\n"
@@ -1639,19 +1724,19 @@ MIR_CASES = (
          "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n"
          "    let maybe: Dose? = Some(Dose { mg: 5, label: \"a\" });\n"
          "    if let Some(5) = maybe?.mg {}\n    let (number, _) = (7, true); io::println(number);\n}\n",
-         (0, "5 a\nbig\ndrip\n7\n", ""), MIR,
+         (0, "5 a\nbig\ndrip\n7\n", ""), RUNTIME,
          mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field OptionalChain ChainValue Tuple"),
               ("meta.method", "Clone"))),
-    Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 MIR이 낮춘다",
+    Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md#고정-길이-배열에서-원소-읽기",
          "module m;\nfn main() {\n    let a = [3, 4, 5];\n    let z = [0.5; 2];\n    io::println(a[2]);\n"
          "    io::println(a.len());\n    io::println(z[1]);\n}\n",
-         (0, "5\n3\n0.5\n", ""), MIR,
+         (0, "5\n3\n0.5\n", ""), RUNTIME,
          mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
-    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제·보존을 MIR이 낮춘다", MIR_BASIS,
+    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제·보존을 세 엔진이 실행한다", MIR_BASIS,
          "module m;\nfn main() { var values = Vec::<i32>::new(); values.push(7); io::println(values.len()); "
          "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
-         (0, "1\n7\n", ""), MIR,
+         (0, "1\n7\n", ""), RUNTIME,
          mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
     Case("OK-mir-option-methods", "Some의 변환과 연결, None의 기본값 선택을 확인한다", MIR_BASIS,
          "module m;\nfn half(x: i32) -> i32? { Some(x / 2) }\n"
@@ -1659,7 +1744,7 @@ MIR_CASES = (
          "io::println(a.is_some()); io::println(b.is_none()); "
          "io::println(a.map(|x| x + 4).and_then(|x| half(x)).unwrap_or(-1)); "
          "io::println(b.unwrap_or(17)); }\n",
-         (0, "true\ntrue\n5\n17\n", ""), MIR,
+         (0, "true\ntrue\n5\n17\n", ""), RUNTIME,
          mir=(("meta.method", "OptionMap OptionIsSome OptionIsNone OptionUnwrapOr OptionAndThen"),)),
     Case("OK-mir-result-methods", "성공값과 오류값을 구별하고 각각 변환한다", MIR_BASIS,
          "module m;\nstruct Fault { code: i32; }\n"
@@ -1672,7 +1757,7 @@ MIR_CASES = (
          "io::println(a.map(|x| x + 1).and_then(|x| twice(x)).unwrap_or(-1)); "
          "match b.map_err(|e| Fault { code: e.code + 2 }) { "
          "Ok(_) => io::println(-1), Err(e) => io::println(e.code), } }\n",
-         (0, "true\ntrue\n7\ntrue\n12\n11\n", ""), MIR,
+         (0, "true\ntrue\n7\ntrue\n12\n11\n", ""), RUNTIME,
          mir=(("meta.method", "ResultMap ResultMapOr ResultIsOk ResultIsErr ResultUnwrapOr ResultAndThen ResultMapErr"),)),
     Case("OK-mir-vector-methods", "Vec의 변환·집계·조건 판정과 삭제 후 상태를 확인한다", MIR_BASIS,
          in_main("var v = Vec::<i32>::new(); v.push(2); v.push(3); v.push(4); "
@@ -1680,173 +1765,173 @@ MIR_CASES = (
                  "io::println(w.fold(1, |acc, x| acc + x)); "
                  "io::println(w.any(|x| x == 6)); io::println(w.all(|x| x < 8)); "
                  "io::println(v.pop().unwrap_or(-1)); v.clear(); io::println(v.is_empty());"),
-         (0, "15\ntrue\nfalse\n4\ntrue\n", ""), MIR,
+         (0, "15\ntrue\nfalse\n4\ntrue\n", ""), RUNTIME,
          mir=(("meta.method", "VecMap VecFilter VecIsEmpty VecPop VecClear VecFold VecAny VecAll"),)),
-    Case("OK-mir-arc", "Arc 생성·복제와 공유 수신자 전달을 MIR이 낮춘다", MIR_BASIS,
+    Case("OK-mir-arc", "Arc 생성·복제와 공유 수신자 전달을 세 엔진이 실행한다", MIR_BASIS,
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
-         (0, "7\n", ""), MIR, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
+         (0, "7\n", ""), RUNTIME, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
     Case("OK-mir-f32", "binary32의 리터럴과 산술은 float 슬롯을 사용한다", MIR_BASIS,
          "module m;\nfn inc(x: f32) -> f32 { x + 1 }\nfn main() { io::println(inc(16777216)); }\n",
-         (0, "16777216\n", ""), MIR, mir=(("type.kind", "Float32"),)),
+         (0, "16777216\n", ""), RUNTIME, mir=(("type.kind", "Float32"),)),
     Case("OK-mir-loinc-literal", "검사한 LOINC 리터럴의 코드를 보존한다", MIR_BASIS,
          'module m;\nfn main() { io::println(loinc!("12345-5")); }\n',
-         (0, "12345-5\n", ""), MIR, mir=(("type.kind", "LoincCode"), ("e.kind", "CodeLiteral"))),
+         (0, "12345-5\n", ""), RUNTIME, mir=(("type.kind", "LoincCode"), ("e.kind", "CodeLiteral"))),
     Case("OK-mir-snomed-literal", "검사한 SCTID의 18자리 코드를 보존한다", MIR_BASIS,
          'module m;\nfn main() { io::println(snomed!("999999990989121104")); }\n',
-         (0, "999999990989121104\n", ""), MIR, mir=(("type.kind", "SnomedCode"),)),
-    Case("OK-mir-kcd-literals", "KCD 두 판의 코드를 원래 자릿수로 낮춘다", MIR_BASIS,
+         (0, "999999990989121104\n", ""), RUNTIME, mir=(("type.kind", "SnomedCode"),)),
+    Case("OK-mir-kcd-literals", "KCD 두 판의 코드를 원래 자릿수로 실행한다", MIR_BASIS,
          'module m;\nfn main() { io::println(kcd!("H26.00", edition: 8)); io::println(kcd!("H26.000", edition: 9)); }\n',
-         (0, "H26.00\nH26.000\n", ""), MIR, mir=(("type.kind", "Kcd8Code Kcd9Code"),)),
-    Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
+         (0, "H26.00\nH26.000\n", ""), RUNTIME, mir=(("type.kind", "Kcd8Code Kcd9Code"),)),
+    Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 실행한다", MIR_BASIS,
          "module m;\ntype Window = u16 in 1..=7;\n"
          "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",
-         (0, "7\n", ""), MIR, mir=(("type.kind", "RangeValue"), ("meta.builtin", "BoundedRangeNew"))),
-    Case("OK-mir-integer-range-from-str", "정수 범위 타입의 외부 문자열 역직렬화와 ParseError 분기를 낮춘다", MIR_BASIS,
+         (0, "7\n", ""), RUNTIME, mir=(("type.kind", "RangeValue"), ("meta.builtin", "BoundedRangeNew"))),
+    Case("OK-mir-integer-range-from-str", "정수 범위 타입의 외부 문자열 역직렬화와 ParseError 분기를 실행한다", MIR_BASIS,
          "module m;\ntype Window = u16 in 1..=7;\n"
          'fn main() { if let Ok(n) = Window::from_str("7") { io::println(n); } }\n',
-         (0, "7\n", ""), MIR, mir=(("meta.builtin", "BoundedRangeFromStr"),)),
+         (0, "7\n", ""), RUNTIME, mir=(("meta.builtin", "BoundedRangeFromStr"),)),
     Case("OK-mir-duration", "명시적 초 변환은 반올림 후 i64[ns]를 반환한다", MIR_BASIS,
          "module m;\nfn main() { io::println(Duration::from_secs_f64(0.5, round: Nearest)); }\n",
-         (0, "500000000 ns\n", ""), MIR, mir=(("meta.builtin", "DurationFromSeconds"),)),
-    Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
+         (0, "500000000 ns\n", ""), RUNTIME, mir=(("meta.builtin", "DurationFromSeconds"),)),
+    Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 세 엔진이 실행한다",
          f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
          "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"
          "    let ch = channel::bounded(1);\n    task::scope(async |s| {\n        s.spawn(give(ch));\n"
          "        io::println(ch.recv().await);\n    }).await;\n}\n",
-         (0, "7\n", ""), MIR,
+         (0, "7\n", ""), RUNTIME,
          mir=(("type.kind", "Channel TaskScope"), ("e.kind", "Await Scope"),
               ("meta.method", "Spawn ChannelSend ChannelRecv"), ("meta.builtin", "ChannelBounded"))),
-    Case("OK-mir-cpu-jobs", "우선순위 값(task::Priority)을 준 s.spawn_parallel과 join_next를 MIR이 낮추고 제출 순서로 회수한다",
+    Case("OK-mir-cpu-jobs", "우선순위 값(task::Priority)을 준 s.spawn_parallel과 join_next를 세 엔진이 실행하고 제출 순서로 회수한다",
          f"{MIR_BASIS}, :835; examples/cpu_jobs.sal",
          "module m;\nfn square(n: i32) -> i32 { n * n }\nasync fn main() {\n"
          "    let level: task::Priority = task::Priority::High;\n    task::scope(async |s| {\n"
          "        s.spawn_parallel(square(3), level);\n        s.spawn_parallel(square(4));\n"
          "        io::println(s.join_next().await);\n        io::println(s.join_next().await);\n    }).await;\n}\n",
-         (0, "9\n16\n", ""), MIR,
+         (0, "9\n16\n", ""), RUNTIME,
          mir=(("type.kind", "JobPriority"), ("meta.method", "SpawnJob NextJob"))),
-    Case("OK-mir-atomic", "AtomicI32::new·load·store를 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#원자적-읽기의-반환값-확인하기",
+    Case("OK-mir-atomic", "AtomicI32::new·load·store를 세 엔진이 실행한다", f"{MIR_BASIS}; docs/usage.md#원자적-읽기의-반환값-확인하기",
          "module m;\nfn main() {\n    let cell = AtomicI32::new(1);\n    cell.store(cell.load() + 4);\n"
          "    io::println(cell.load());\n}\n",
-         (0, "5\n", ""), MIR,
+         (0, "5\n", ""), RUNTIME,
          mir=(("type.kind", "Atomic"), ("meta.method", "AtomicLoad AtomicStore"), ("meta.builtin", "AtomicNew"))),
-    Case("OK-mir-owned-cell", "Cell<i32> 생성·정수 읽기·쓰기와 소유 이동을 MIR의 스칼라 슬롯으로 낮춘다",
+    Case("OK-mir-owned-cell", "Cell<i32> 생성·정수 읽기·쓰기와 소유 이동을 세 엔진이 실행한다",
          f"{MIR_BASIS}, :891 (소유 셀); review/p1a-semantics/README.md",
          "module m;\nfn main() {\n    let cell: Cell<i32> = Cell::new(2);\n"
          "    let moved = cell;\n    moved.set(moved.get() + 3);\n    io::println(moved.get());\n}\n",
-         (0, "5\n", ""), MIR,
+         (0, "5\n", ""), RUNTIME,
          mir=(("type.kind", "Cell"), ("meta.method", "CellGet CellSet"), ("meta.builtin", "CellNew"))),
     Case("OK-mir-shared-cell", "공유 셀 인자는 소유자의 저장 위치를 함께 읽고 변경한다",
          "compiler/prototype/mir_lower.cpp (CellAddress/CellRead/CellWrite); review/p1a-semantics/README.md",
          "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
          "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
-         (0, "7\n", ""), MIR, mir=(("type.kind", "CellRef"),)),
+         (0, "7\n", ""), RUNTIME, mir=(("type.kind", "CellRef"),)),
     Case("OK-mir-move-closure", "이동 클로저 호출 사이에 자신의 Cell 변경을 보존한다",
          "compiler/prototype/mir_lower.cpp (클로저 캡처 슬롯과 지역 호출); review/p1a-semantics/README.md",
          "module m;\nfn main() {\n    let cell = Cell::new(2);\n"
          "    let advance = move |delta: i32| { cell.set(cell.get() + delta); cell.get() };\n"
          "    io::println(advance(3));\n    io::println(advance(7));\n}\n",
-         (0, "5\n12\n", ""), MIR, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
+         (0, "5\n12\n", ""), RUNTIME, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
     Case("OK-mir-closure", "비캡처 클로저를 지역 이름으로 호출하고 즉시 호출의 매개변수 타입을 추론한다",
          "compiler/prototype/mir_lower.cpp (클로저 지역 바인딩과 호출); docs/02-syntax.md#29-클로저와-파이프라인",
          "module m;\nfn main() {\n    let twice = |n: i32| n + n;\n"
          "    let n: i32 = 3;\n    io::println(twice((|item| item)(n)));\n}\n",
-         (0, "6\n", ""), MIR, mir=(("e.kind", "Closure"),)),
+         (0, "6\n", ""), RUNTIME, mir=(("e.kind", "Closure"),)),
     Case("OK-mir-small-unsigned", "u8와 u16은 서로 다른 슬롯이며 부호 없는 확장이 값을 보존한다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { let small: u8 = 255; let wide = small as u16; io::println(wide); }\n",
-         (0, "255\n", ""), MIR, mir=(("type.kind", "UInt8 UInt16"),)),
+         (0, "255\n", ""), RUNTIME, mir=(("type.kind", "UInt8 UInt16"),)),
     Case("OK-mir-u32", "u32는 높은 비트를 보존하고 f64로 무손실 변환한다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { const WORD: u32 = 65536 * 32768; io::println(WORD as f64); }\n",
-         (0, "2147483648\n", ""), MIR, mir=(("type.kind", "UInt32"),)),
+         (0, "2147483648\n", ""), RUNTIME, mir=(("type.kind", "UInt32"),)),
     Case("OK-mir-i64-into", "음수 i32의 부호를 넓은 타입에 보존한다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { let signed: i32 = -15; let widened: i64 = signed.into(); io::println(widened); }\n",
-         (0, "-15\n", ""), MIR, mir=(("type.kind", "Int64"), ("meta.method", "Into"))),
+         (0, "-15\n", ""), RUNTIME, mir=(("type.kind", "Int64"), ("meta.method", "Into"))),
     Case("OK-mir-checked-result", "checked conversion and successful propagation produce a byte",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn f() -> Result<void> { let n = u8::try_from(255)?; io::println(n); }\n"
          "fn main() { let _ = f(); }\n",
-         (0, "255\n", ""), MIR, mir=(("e.kind", "Propagate"), ("meta.builtin", "TryFromU8"))),
-    Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
+         (0, "255\n", ""), RUNTIME, mir=(("e.kind", "Propagate"), ("meta.builtin", "TryFromU8"))),
+    Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"
          "    let done = task::timeout_at(5, async |s| { time::sleep_until(9).await; }).await;\n"
          "    io::println(done);\n    io::println(time::now());\n}\n",
-         (0, "3\nfalse\n5\n", ""), MIR,
+         (0, "3\nfalse\n5\n", ""), RUNTIME,
          mir=(("e.kind", "Timeout"), ("meta.builtin", "SleepUntil ClockNow"))),
-    Case("OK-mir-spatial", "Point3::new, Affine::flip_xy와 변환 적용, distance를 MIR이 낮춘다",
+    Case("OK-mir-spatial", "Point3::new, Affine::flip_xy와 변환 적용, distance를 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md#ras와-lps를-맞춰-거리-계산하기",
          "module m;\nfn main() {\n    let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);\n"
          "    let b = Affine::<Ras, Lps>::flip_xy() * Point3::<Ras>::new(-1.0[mm], -2.0[mm], 7.0[mm]);\n"
          "    io::println(a.distance(b));\n}\n",
-         (0, "4 mm\n", ""), MIR,
+         (0, "4 mm\n", ""), RUNTIME,
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
-    Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
+    Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 세 엔진이 실행한다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
          "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let mapped = wrapped.map(|s| text::byte_len(s) > 0);\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let _flag = mapped.reveal(\"map-tag\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
-         (0, "accepted 0\n", "audit:audit-tag\naudit:map-tag\n"), MIR,
+         (0, "accepted 0\n", "audit:audit-tag\naudit:map-tag\n"), RUNTIME,
          mir=(
              ("type.kind", "Phi"),
              ("type.kind", "PatientId"),
              ("meta.builtin", "PhiNew LogInfo"),
              ("meta.method", "PhiReveal PhiMap"),
          )),
-    Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 MIR이 낮춘다",
+    Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",
          "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",
-         (0, "checked\n", "audit:start\n"), MIR,
+         (0, "checked\n", "audit:start\n"), RUNTIME,
          mir=(("meta.builtin", "TraceAudit Assert"),)),
-    Case("OK-mir-dev-hooks", "dev::breakpoint_if와 dev::trace를 MIR이 낮추고 인자 부작용을 보존한다",
+    Case("OK-mir-dev-hooks", "dev::breakpoint_if와 dev::trace를 세 엔진이 실행하고 인자 부작용을 보존한다",
          f"{MIR_BASIS}; docs/02-syntax.md §2.14 (#103)",
          "module dev.probe;\nfn main() {\n    dev::breakpoint_if(true);\n    dev::trace(\"probe\");\n    io::println(\"ok\");\n}\n",
-         (0, "ok\n", ""), MIR,
+         (0, "ok\n", ""), RUNTIME,
          mir=(("meta.builtin", "DevBreakpointIf DevTrace"),)),
-    Case("OK-mir-code-parse", "loinc::parse 런타임 용어 코드 검증을 MIR이 낮춘다",
+    Case("OK-mir-code-parse", "loinc::parse 런타임 용어 코드 검증을 세 엔진이 실행한다",
          f"{MIR_BASIS}; #47",
          "module m;\nfn main() {\n    match loinc::parse(\"2345-7\") {\n        Ok(_) => io::println(\"ok\"),\n        Err(_) => io::println(\"err\"),\n    }\n}\n",
-         (0, "ok\n", ""), MIR,
+         (0, "ok\n", ""), RUNTIME,
          mir=(("meta.builtin", "CodeParse"),)),
-    Case("OK-mir-task-supervise", "task::supervise를 MIR이 낮추고 실패 통지·재시작을 실행한다",
+    Case("OK-mir-task-supervise", "task::supervise를 세 엔진이 실행하고 실패 통지·재시작을 실행한다",
          f"{MIR_BASIS}; docs/03-safety.md §3.10 (#18)",
          "module m;\nfn on_fail(a: i32) { io::println(a); }\nasync fn child() { assert(false); }\n"
          "async fn main() { io::println(task::supervise(0, 10, child(), on_fail).await); }\n",
-         (0, "1\nfalse\n", ""), MIR,
+         (0, "1\nfalse\n", ""), RUNTIME,
          mir=(("meta.builtin", "TaskSupervise"),)),
-    Case("OK-mir-read-line-text", "io::read_line, String::from, 공유 String 대여와 text:: 연산을 MIR이 낮춘다",
+    Case("OK-mir-read-line-text", "io::read_line, String::from, 공유 String 대여와 text:: 연산을 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
          "module m;\nfn main() {\n    let line = io::read_line();\n    let row = String::from(text::field(line, \"\\n\", 0));\n"
          "    let view = &row;\n    io::println(text::field(view, \",\", 1));\n    io::println(text::field_count(view, \",\"));\n"
          "    io::println(text::byte_len(view));\n    io::println(text::contains_only(view, \"ab,\"));\n}\n",
-         (0, "ba\n2\n5\ntrue\n", ""), ("run", *MIR), stdin=b"ab,ba\n",
+         (0, "ba\n2\n5\ntrue\n", ""), RUNTIME, stdin=b"ab,ba\n",
          mir=(("meta.builtin", "ReadLine StringFrom TextField TextFieldCount TextByteLen TextContainsOnly"),)),
-    Case("OK-mir-binary-io", "MIR이 바이트·루프백·터미널 자원 타입, 대여 호출과 명시 해제를 낮춘다",
+    Case("OK-mir-binary-io", "MIR이 바이트·루프백·터미널 자원 타입, 대여 호출과 명시 해제를 낮추고 세 엔진이 실행한다",
          f"{MIR_BASIS}; compiler/prototype/live_io.cpp",
          "module m;\nfn types(listener: &mut TcpListener, stream: &mut TcpStream, term: &mut Terminal) {}\n"
          "fn main() { let data = bytes::new(1); bytes::push(data, 255); "
          "io::println(bytes::get(data, 0)); bytes::drop(data); }\n",
          (0, "255\n", ""), RUNTIME,
          mir=(("type.kind", "Bytes TcpListener TcpStream Terminal"), ("meta.builtin", "LiveIo LiveDrop"))),
-    Case("OK-mir-from-absolute", "Cel::from_absolute를 MIR이 낮추고 환산 반올림 오차를 그대로 쓴다",
+    Case("OK-mir-from-absolute", "Cel::from_absolute를 세 엔진이 실행하고 환산 반올림 오차를 그대로 쓴다",
          f"{MIR_BASIS}; examples/temperature.sal",
          "module m;\nfn main() {\n    let t = Cel::from_absolute(300.0[K]);\n    io::println(t);\n}\n",
-         (0, "26.850000000000023 Cel\n", ""), MIR,
+         (0, "26.850000000000023 Cel\n", ""), RUNTIME,
          mir=(("meta.builtin", "FromAbsolute"),)),
-    Case("OK-mir-never-receiver-method", "수신자가 Never인 `.clone()`(검사기가 Method::None으로 남긴다)도 MIR이 낮춘다. "
+    Case("OK-mir-never-receiver-method", "수신자가 Never인 `.clone()`(검사기가 Method::None으로 남긴다)도 세 엔진이 실행한다. "
          "수신자 블록의 return으로 흐름이 끝나 메서드 switch의 default에 닿지 않는다",
          "compiler/prototype/engine.cpp:2300; compiler/prototype/mir_lower.cpp:862 (if (!live_) return none)",
          "module m;\nfn first() -> i32 {\n    { return 1; }.clone()\n}\nfn main() {\n    io::println(first());\n}\n",
          (0, "1\n", ""), RUNTIME,
          mir=(("type.kind", "Never"), ("e.kind", "Block"), ("meta.method", "None"))),
-    Case("OK-mir-strmap-u64", "StrMap과 u64 타입을 MIR이 낮춘다",
+    Case("OK-mir-strmap-u64", "StrMap과 u64 타입을 세 엔진이 실행한다",
          f"{MIR_BASIS}; tests/prototype/test_map_and_json.py",
          "module m;\nfn main() {\n    let m: StrMap = map::new();\n    map::set(m, \"k\", \"v\");\n"
          "    let n: u64 = 42;\n    io::println(map::get(m, \"k\"));\n    io::println(n);\n    map::drop(m);\n}\n",
-         (0, "v\n42\n", ""), MIR,
+         (0, "v\n42\n", ""), RUNTIME,
          mir=(("type.kind", "StrMap UInt64"),)),
-    Case("OK-mir-text-extended", "확장 text:: 연산 12종을 MIR이 낮춘다",
+    Case("OK-mir-text-extended", "확장 text:: 연산 12종을 세 엔진이 실행한다",
          f"{MIR_BASIS}; tests/prototype/test_ergonomics_text_dx.py",
          "module m;\nfn main() {\n    let s: str = \"  hello,42  \";\n    let t: str = text::trim(s);\n"
          "    io::println(text::starts_with(t, \"he\"));\n    io::println(text::ends_with(t, \"42\"));\n"
@@ -1855,9 +1940,9 @@ MIR_CASES = (
          "    io::println(text::replace(t, \"hello\", \"hi\"));\n"
          "    io::println(text::parse_i32_ok(\"42\"));\n    io::println(text::parse_i32(\"42\"));\n"
          "    io::println(text::parse_i64_ok(\"99\"));\n    io::println(text::parse_i64(\"99\"));\n}\n",
-         (0, "true\ntrue\ntrue\n5\n104\nhello\nhi,42\ntrue\n42\ntrue\n99\n", ""), MIR,
+         (0, "true\ntrue\ntrue\n5\n104\nhello\nhi,42\ntrue\n42\ntrue\n99\n", ""), RUNTIME,
          mir=(("meta.builtin", "TextTrim TextStartsWith TextEndsWith TextContains TextIndexOf TextByteAt TextSlice TextReplace TextParseI32Ok TextParseI32 TextParseI64Ok TextParseI64"),)),
-    Case("OK-mir-integer-unit-convert", "RoundingMode와 checked_convert/round_convert를 MIR이 낮춘다",
+    Case("OK-mir-integer-unit-convert", "RoundingMode와 checked_convert/round_convert를 세 엔진이 실행한다",
          f"{MIR_BASIS}; tests/prototype/test_integer_unit_convert.py",
          "module m;\nfn main() {\n"
          "    let elapsed: i32[ms] = 1500[ms];\n"
@@ -1871,7 +1956,7 @@ MIR_CASES = (
          "        Option::None => io::println(\"none\"),\n"
          "    }\n"
          "}\n",
-         (0, "none\n2 s\n", ""), MIR,
+         (0, "none\n2 s\n", ""), RUNTIME,
          mir=(("type.kind", "RoundingMode"), ("meta.method", "CheckedConvert RoundConvert"))),
 )
 
@@ -1937,10 +2022,10 @@ NOT_CATALOGUED = {  # 소스에 있지만 이 카탈로그에서 출력으로 �
     "E_DEBUG": "디버거 조건식 평가의 내부 신호다(compiler/prototype/mir_vm.cpp:247). 위치 없이 던지고 디버거가 받아 처리하며 "
                "사용자 진단 형식으로 나오지 않는다",
     "E_MIR": "MIR 낮춤이 받지 못하는 구성에 compiler/prototype/mir_lower.cpp:13 unsupported()가 낸다. 출력으로 고정한 사례는 "
-             "없다. 대신 test_mir_lowers_every_enum_value(MIR_CASES)가 네 switch 열거형의 현재 값 각각의 대표 구성 하나가 MIR에서 "
-             "E_MIR 없이 실행됨을, test_mir_cases_cover_each_value_once가 열거값과 행의 일대일 대응을, test_e_mir_literal_count가 "
-             "소스의 \"E_MIR\" 리터럴 수를 본다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 거부한다(E_SPACE-affine-self-map, "
-             "E_SPACE-affine-self-type). 어떤 입력으로도 E_MIR에 닿지 않는다는 보장은 아니다",
+             "없다. 대신 test_mir_lowers_every_enum_value(MIR_CASES)가 네 switch 열거형의 현재 값 각각의 대표 구성 하나가 세 "
+             "엔진(AST·MIR·네이티브)에서 E_MIR 없이 실행됨을, test_mir_cases_cover_each_value_once가 열거값과 행의 일대일 대응을, "
+             "test_e_mir_literal_count가 소스의 \"E_MIR\" 리터럴 수를 본다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 "
+             "거부한다(E_SPACE-affine-self-map, E_SPACE-affine-self-type). 어떤 입력으로도 E_MIR에 닿지 않는다는 보장은 아니다",
 }
 
 # 묶음 B(tests/prototype/test_cli_contract.py)가 정확한 stdout·stderr를 고정하는 코드와, 그 코드를 내는 묶음 B 사례 하나다.
@@ -2167,7 +2252,7 @@ class DiagnosticsCatalog(unittest.TestCase):
         self.run_registered()
 
     def test_mir_lowers_every_enum_value(self):
-        """MIR_CASES: 네 열거형의 현재 값 각각의 대표 구성 하나가 MIR에서 E_MIR 없이 정해진 출력을 낸다. 어떤 입력으로도
+        """MIR_CASES: 네 열거형의 현재 값 각각의 대표 구성 하나가 세 엔진(AST·MIR·네이티브)에서 E_MIR 없이 정해진 출력을 낸다. 어떤 입력으로도
         E_MIR에 닿지 않는다는 보장은 아니다(같은 값의 다른 구성이나 이 행들이 지나지 않는 경로는 보지 않는다)."""
         self.run_registered()
 
@@ -2283,8 +2368,8 @@ class DiagnosticsCatalog(unittest.TestCase):
 
     def test_mir_cases_cover_each_value_once(self):
         """MIR_CASES의 mir가 MIR_SWITCHES 네 열거형의 현재 값을 하나도 빠짐없이, 값마다 정확히 한 행에 배정한다. 헤더에
-        열거값이 생기면 그 값을 담은 MIR 실행 사례를 더할 때까지 실패한다. 행은 모두 MIR을 실행하고 성공(종료 코드 0)을
-        기대한다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 거부하므로 그 두 행도 MIR에서 실행한다.
+        열거값이 생기면 그 값을 담은 세 엔진(AST·MIR·네이티브) 실행 사례를 더할 때까지 실패한다. 행은 모두 RUNTIME(세 엔진)을
+        실행하고 성공(종료 코드 0)을 기대한다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 거부하므로 그 두 행도 MIR에서 실행한다.
         보장하지 않는 것: 행의 프로그램이 배정한 값의 switch에 실제로 닿는다는 것(작성할 때 사본으로 확인했다. MIR_CASES 앞
         주석)과 같은 값의 다른 구성이 E_MIR에 닿지 않는다는 것."""
         subjects = {row.subject: row for row in MIR_SWITCHES}
@@ -2292,7 +2377,7 @@ class DiagnosticsCatalog(unittest.TestCase):
         for case in MIR_CASES:
             with self.subTest(case.id):
                 self.assertTrue(case.mir, "MIR_CASES의 행은 맡은 열거값을 적는다")
-                self.assertIn("run --engine mir", case.commands)
+                self.assertEqual(case.commands, RUNTIME, "MIR_CASES의 모든 행은 세 엔진(RUNTIME)에서 실행한다")
                 self.assertEqual(case.expect[0], 0)
                 for subject, names in case.mir:
                     self.assertIn(subject, subjects)

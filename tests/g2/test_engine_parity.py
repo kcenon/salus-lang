@@ -4,7 +4,7 @@
 세 엔진이 모두 그 값을 내는지 정확히 대조한다. 한 엔진의 출력을 다른 엔진의 기대값으로 쓰지 않는다.
 
 주제
-- i32 산술: 경계값 조합 × `+ - * /`, 단항 `-`, 비교 여섯 개를 Python으로 독립 계산한 오라클과 대조한다.
+- i32 산술: 경계값 조합 × `+ - * / %`, 단항 `-`, 비교 여섯 개를 Python으로 독립 계산한 오라클과 대조한다.
   stdin으로 사례를 고르는 프로그램 하나를 한 번만 빌드해 여러 입력으로 돌린다. 리터럴만 쓴 식(상수 접기)도 따로 본다.
 - f64 표기: 가장 짧은 왕복 표현, 지수 표기 전환점, 음의 영, 비정규수, 리터럴 반올림.
 - 태스크: 타이머·채널·원자·타임아웃 시나리오를 다섯 `--schedule` 순서에서 고정한다.
@@ -58,13 +58,12 @@ def lines(*events):
 # 오라클 규칙(docs/usage.md#부호-있는-32비트-정수로-계산하기):
 #  1. `+ - *`는 Python의 무한 정수로 정확히 계산한다. 정답이 [-2147483648, 2147483647] 밖이면 그 연산자 위치의
 #     `[E_RUNTIME] i32 overflow in `op``와 종료 코드 1이다.
-#  2. `/`는 0 방향 절삭이다: |a| // |b|에 부호를 붙인다. b == 0이면 `i32 division by zero`다. 절삭한 몫이 범위 밖인
-#     경우(최솟값 / -1)는 규칙 1처럼 `/`의 넘침이다.
+#  2. `/`와 `%`는 0 방향 절삭이다: `a / b`는 |a| // |b|에 부호를 붙이고, `a % b`는 |a| % |b|에 피제수 `a`의 부호를 붙인다.
+#     b == 0이면 둘 다 `i32 division by zero`다. 절삭한 몫이 범위 밖인 경우(최솟값 / -1)와 `최솟값 % -1`은 규칙 1처럼
+#     해당 연산자(`/`, `%`)의 넘침이다.
 #  3. 단항 `-a`는 -a를 정확히 계산하고 범위 밖(최솟값)이면 `i32 overflow in `-``다.
 #  4. 비교 `< <= == != >= >`는 Python 비교 결과를 `true`/`false`로 쓴다. 비교는 실패하지 않는다.
 #  5. 실패하면 그 사례 뒤의 입력 줄은 실행하지 않는다(뒤에 붙인 "0 + 0"이 출력되지 않아야 한다).
-# 나머지 연산자 `%`는 spec/grammar.ebnf의 mul_expr에는 있지만 시제품은 `E_SYNTAX`로 거부하므로(사칙연산만 지원)
-# 이 오라클에 넣지 않는다.
 I32_MIN, I32_MAX = -2**31, 2**31 - 1
 I32_VALUES = (-2147483648, -2147483647, -1073741824, -46341, -46340, -2, -1, 0, 1, 2, 46340, 46341,
               1073741824, 2147483647)
@@ -108,6 +107,7 @@ fn main() {
                 "-" => { io::println(a - b); }
                 "*" => { io::println(a * b); }
                 "/" => { io::println(a / b); }
+                "%" => { io::println(a % b); }
                 "cmp" => { io::println(f"{a < b} {a <= b} {a == b} {a != b} {a >= b} {a > b}"); }
                 _ => { assert(false); }
             }
@@ -118,7 +118,7 @@ fn main() {
 '''
 # 연산별 진단 위치(행, 열)와 메시지에 쓰는 연산자 기호. test_tables_are_well_formed가 위치의 문자를 확인한다.
 I32_SITES = {"+": (34, 40, "+"), "-": (35, 40, "-"), "*": (36, 40, "*"), "/": (37, 40, "/"),
-             "neg": (29, 25, "-")}
+             "%": (38, 40, "%"), "neg": (29, 25, "-")}
 I32_SENTINEL = "0 + 0\n"
 
 
@@ -128,11 +128,17 @@ def i32_oracle(a, op, b):
         return " ".join("true" if v else "false" for v in (a < b, a <= b, a == b, a != b, a >= b, a > b))
     if op == "neg":
         exact = -a
-    elif op == "/":
+    elif op in ("/", "%"):
         if b == 0:
             return ("fail", "i32 division by zero")
-        quotient = abs(a) // abs(b)
-        exact = quotient if (a < 0) == (b < 0) else -quotient
+        if op == "/":
+            quotient = abs(a) // abs(b)
+            exact = quotient if (a < 0) == (b < 0) else -quotient
+        else:
+            if a == I32_MIN and b == -1:
+                return ("fail", "i32 overflow in `%`")
+            rem = abs(a) % abs(b)
+            exact = -rem if a < 0 and rem != 0 else rem
     else:
         exact = {"+": a + b, "-": a - b, "*": a * b}[op]
     if I32_MIN <= exact <= I32_MAX:
@@ -143,7 +149,7 @@ def i32_oracle(a, op, b):
 def i32_cases():
     """(stdin 줄, 되풀이 줄, 오라클 결과)의 목록이다."""
     cases = [(f"{a} neg\n", f"-({a})", i32_oracle(a, "neg", None)) for a in I32_VALUES]
-    for op in ("+", "-", "*", "/", "cmp"):
+    for op in ("+", "-", "*", "/", "%", "cmp"):
         cases += [(f"{a} {op} {b}\n", f"{a} {op} {b}", i32_oracle(a, op, b))
                   for a, b in itertools.product(I32_VALUES, repeat=2)]
     return cases
@@ -179,6 +185,15 @@ I32_LITERAL_RUNS = (
     Run("i32-unknown-operand", "표에 없는 피연산자는 오라클 프로그램 자체가 멈춘다(빈 결과로 통과하지 않는다)",
         "tests/g2/test_engine_parity.py I32_PROGRAM", I32_PROGRAM, 1,
         lines("$SRC:18:16: [E_RUNTIME] assertion failed"), stdin=b"3 + 1\n"),
+    Run("i32-rem-signs-and-zero", "부호가 다른 `%`는 0 방향 절삭 나머지(피제수 부호), 0 나머지는 0 나눗셈이다",
+        I32_BASIS, I32_PROGRAM, 1,
+        lines("-46341 % 2", "-1", "46341 % -2", "1", "-46341 % -2", "-1", "0 % 0",
+              "$SRC:38:40: [E_RUNTIME] i32 division by zero"),
+        stdin=b"-46341 % 2\n46341 % -2\n-46341 % -2\n0 % 0\n0 + 0\n"),
+    Run("i32-rem-min-by-minus-one", "최솟값 % -1은 `%` 위치(38:40)에서 넘침이고 뒤 사례를 실행하지 않는다",
+        I32_BASIS, I32_PROGRAM, 1,
+        lines("-2147483648 % -1", "$SRC:38:40: [E_RUNTIME] i32 overflow in `%`"),
+        stdin=b"-2147483648 % -1\n0 + 0\n"),
 )
 
 
@@ -995,6 +1010,269 @@ fn main() { let _ = bad(); }
 )
 
 
+I64_ARITH_RUNS = (
+    Run("i64-boundary-arith-and-shifts", "i64 경계 사칙연산·절삭 나눗셈/나머지·부호 확장 시프트·비트 연산",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module i64ops;
+fn main() {
+    let min: i64 = -9223372036854775808;
+    let max: i64 = 9223372036854775807;
+    let seven: i64 = -7;
+    let two: i64 = 2;
+    let neg_two: i64 = -2;
+    io::println(max - 1);
+    io::println(min + 1);
+    io::println(seven / two);
+    io::println(seven % two);
+    io::println((-seven) % neg_two);
+    io::println(seven % neg_two);
+    io::println(-(-9223372036854775807 as i64));
+    let shl: i64 = (1 as i64) << 63;
+    let ashr: i64 = min >> 62;
+    let zero_shift: i64 = max << 0;
+    io::println(shl == min);
+    io::println(ashr);
+    io::println(zero_shift == max);
+    io::println((0xF0F0 as i64) & (0x0FF0 as i64));
+    io::println((0xF000 as i64) | (0x00F0 as i64));
+    io::println((0xFF00 as i64) ^ (0x0FF0 as i64));
+    io::println(~(0 as i64));
+}
+''', 0, lines("9223372036854775806", "-9223372036854775807", "-3", "-1", "1", "-1", "9223372036854775807",
+              "true", "-2", "true", "240", "61680", "61680", "-1")),
+    Run("i64-add-overflow", "i64 최댓값 + 1은 `+` 위치에서 넘친다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: i64 = 9223372036854775807;\n    io::println("before");\n'
+        '    io::println(a + 1);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:5:19: [E_RUNTIME] i64 overflow in `+`")),
+    Run("i64-min-rem-overflow", "i64 최솟값 % -1은 `%` 위치에서 넘친다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: i64 = -9223372036854775808;\n    let b: i64 = -1;\n'
+        '    io::println("before");\n    io::println(a % b);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:6:19: [E_RUNTIME] i64 overflow in `%`")),
+    Run("i64-neg-min-overflow", "i64 최솟값 단항 `-`은 넘친다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: i64 = -9223372036854775808;\n'
+        '    io::println("before");\n    io::println(-a);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:5:17: [E_RUNTIME] i64 overflow in `-`")),
+    Run("i64-shift-range-trap", "i64 음수 시프트 횟수는 범위 오류로 멈춘다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: i64 = 1;\n    let s: i64 = -1;\n'
+        '    io::println("before");\n    io::println(a << s);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:6:19: [E_RUNTIME] i64 shift count out of range [0, 63]")),
+)
+
+
+U32_U64_SHIFT_RUNS = (
+    Run("u32-u64-arith-and-logical-shifts", "u32·u64 MSB 논리 시프트·경계 산술·비트 연산",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module unsigned_ops;
+fn main() {
+    let u32_max: u32 = 4294967295;
+    let u32_hi: u32 = (1 as u32) << 31;
+    io::println(u32_hi >> 31);
+    io::println(u32_max - u32_hi);
+    io::println(u32_hi % (7 as u32));
+    io::println((0xF0F0 as u32) & (0x0FF0 as u32));
+    io::println(~(0xFFFFFF00 as u32));
+    let u64_max: u64 = ~0;
+    let u64_hi: u64 = (1 as u64) << 63;
+    io::println(u64_hi >> 63);
+    io::println(u64_max - u64_hi);
+    io::println(u64_hi / (2 as u64));
+    io::println(u64_hi % (97 as u64));
+}
+''', 0, lines("1", "2147483647", "2", "240", "255", "1", "9223372036854775807", "4611686018427387904", "79")),
+    Run("u32-add-overflow", "u32 최댓값 + 1은 넘친다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: u32 = 4294967295;\n    io::println("before");\n'
+        '    io::println(a + 1);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:5:19: [E_RUNTIME] u32 overflow in `+`")),
+    Run("u32-shift-range-trap", "u32 시프트 횟수 32는 범위 오류다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: u32 = 1;\n    let s: u32 = 32;\n'
+        '    io::println("before");\n    io::println(a << s);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:6:19: [E_RUNTIME] u32 shift count out of range [0, 31]")),
+    Run("u64-sub-underflow", "u64 0 - 1은 아래넘침이다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: u64 = 0;\n    io::println("before");\n'
+        '    io::println(a - 1);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:5:19: [E_RUNTIME] u64 overflow in `-`")),
+    Run("u64-shift-range-trap", "u64 시프트 횟수 64는 범위 오류다",
+        "compiler/prototype/i32.cpp",
+        'module m;\nfn main() {\n    let a: u64 = 1;\n    let s: u64 = 64;\n'
+        '    io::println("before");\n    io::println(a >> s);\n    io::println("after");\n}\n',
+        1, lines("before", "$SRC:6:19: [E_RUNTIME] u64 shift count out of range [0, 63]")),
+)
+
+
+COMPOUND_ASSIGN_RUNS = (
+    Run("compound-assign-eval-order-and-ops", "i32·u64·f64 복합 대입 연산자와 우변 평가 순서",
+        "docs/04-dual-execution.md#41-overall-architecture",
+        r'''module comp;
+fn delta(label: str, n: i32) -> i32 { trace::audit(label); n }
+fn u64delta(label: str, n: u64) -> u64 { trace::audit(label); n }
+fn main() {
+    var x: i32 = 10;
+    x += delta("add", 5);
+    x -= delta("sub", 3);
+    x *= delta("mul", 4);
+    x /= delta("div", 6);
+    x %= delta("rem", 5);
+    io::println(x);
+    var u: u64 = 1;
+    u <<= 63;
+    u >>= 60;
+    u |= u64delta("or", 3);
+    u &= 10;
+    u ^= 15;
+    io::println(u);
+    var f: f64 = 1.5;
+    f += 2.5;
+    f *= 2.0;
+    f -= 1.0;
+    f /= 3.5;
+    io::println(f);
+}
+''', 0, lines("audit:add", "audit:sub", "audit:mul", "audit:div", "audit:rem", "3", "audit:or", "5", "2")),
+    Run("compound-assign-overflow-trap", "복합 대입 += 넘침을 정확한 위치에서 잡는다",
+        "compiler/prototype/i32.cpp",
+        'module covf;\nfn main() {\n    var x: i32 = 2147483647;\n    x += 1;\n}\n',
+        1, lines("$SRC:4:7: [E_RUNTIME] i32 overflow in `+`")),
+    Run("compound-assign-div-zero-trap", "복합 대입 /= 0 나눗셈을 정확한 위치에서 잡는다",
+        "compiler/prototype/i32.cpp",
+        'module cdiv;\nfn main() {\n    var x: u64 = 9;\n    var z: u64 = 0;\n    x /= z;\n}\n',
+        1, lines("$SRC:5:7: [E_RUNTIME] u64 division by zero")),
+    Run("compound-assign-shift-oob-trap", "복합 대입 <<= 범위 밖 시프트 횟수를 잡는다",
+        "compiler/prototype/i32.cpp",
+        'module csh;\nfn main() {\n    var x: u32 = 1;\n    var s: u32 = 32;\n    x <<= s;\n}\n',
+        1, lines("$SRC:5:7: [E_RUNTIME] u32 shift count out of range [0, 31]")),
+)
+
+
+F32_RUNS = (
+    Run("f32-rounding-negative-zero-and-units", "binary32 정밀도 반올림, 음의 영 0 표기, f32 단위 산술",
+        "compiler/prototype/scalar_io.cpp",
+        r'''module f32ops;
+fn main() {
+    let exact: f32 = 16777216.0;
+    io::println(exact + 1.0);
+    io::println(exact + 2.0);
+    let nz: f32 = -0.0;
+    let pz: f32 = 0.0 * -1.0;
+    io::println(nz);
+    io::println(pz);
+    let a: f32[mg] = 1.5[mg];
+    let b: f32[mg] = 2.5[mg];
+    io::println(a + b);
+}
+''', 0, lines("16777216", "16777218", "0", "0", "4 mg")),
+    Run("f32-zero-div-zero-trap", "f32 0.0 / 0.0은 NaN 대신 0 나눗셈으로 멈춘다",
+        "spec/diagnostics.md:20",
+        'module m;\nfn main() {\n    let a: f32 = 0.0; let b: f32 = 0.0;\n    io::println("before");\n    io::println(a / b);\n}\n',
+        1, lines("before", "$SRC:5:19: [E_RUNTIME] division by zero")),
+    Run("f32-overflow-trap", "f32 유한 범위 초과 곱셈은 넘침으로 멈춘다",
+        "spec/diagnostics.md:20",
+        'module m;\nfn main() {\n    let a: f32 = 1e30;\n    io::println("before");\n    io::println(a * a);\n}\n',
+        1, lines("before", "$SRC:5:19: [E_RUNTIME] numeric overflow: the result of `*` is not a finite f32")),
+    Run("f32-literal-overflow-trap", "f32 표현 범위 밖 리터럴 1e40은 실행 시 멈춘다",
+        "spec/diagnostics.md:20",
+        'module m;\nfn main() {\n    io::println("before");\n    let a: f32 = 1e40;\n    io::println(a);\n}\n',
+        1, lines("before", "$SRC:4:18: [E_RUNTIME] numeric overflow: the numeric literal is not a finite f32")),
+)
+
+
+DURATION_RUNS = (
+    Run("duration-nearest-halfway-and-bounds", "Duration::from_secs_f64 정확한 1회 반올림(0, 0.5, 5e-10, 1.5e-9, 큰 초)",
+        "compiler/prototype/duration.hpp",
+        r'''module dur;
+fn main() {
+    io::println(Duration::from_secs_f64(0.0, round: Nearest));
+    io::println(Duration::from_secs_f64(-0.0, round: Nearest));
+    io::println(Duration::from_secs_f64(0.5, round: Nearest));
+    io::println(Duration::from_secs_f64(-0.5, round: Nearest));
+    io::println(Duration::from_secs_f64(1e-10, round: Nearest));
+    io::println(Duration::from_secs_f64(5e-10, round: Nearest));
+    io::println(Duration::from_secs_f64(-5e-10, round: Nearest));
+    io::println(Duration::from_secs_f64(1.5e-9, round: Nearest));
+    io::println(Duration::from_secs_f64(-1.5e-9, round: Nearest));
+    io::println(Duration::from_secs_f64(1e-30, round: Nearest));
+    io::println(Duration::from_secs_f64(9223372036.0, round: Nearest));
+    io::println(Duration::from_secs_f64(-9223372036.0, round: Nearest));
+}
+''', 0, lines("0 ns", "0 ns", "500000000 ns", "-500000000 ns", "0 ns", "1 ns", "-1 ns", "1 ns", "-1 ns", "0 ns",
+              "9223372036000000000 ns", "-9223372036000000000 ns")),
+    Run("duration-non-finite-trap", "Duration::from_secs_f64는 NaN을 거부한다",
+        "compiler/prototype/duration.hpp",
+        'module m;\nfn main() {\n    io::println("before");\n'
+        '    io::println(Duration::from_secs_f64(f64::NAN, round: Nearest));\n}\n',
+        1, lines("before", "$SRC:4:17: [E_RUNTIME] Duration conversion requires finite seconds")),
+    Run("duration-overflow-pos-trap", "Duration::from_secs_f64 양수 범위 초과를 거부한다",
+        "compiler/prototype/duration.hpp",
+        'module m;\nfn main() {\n    io::println("before");\n'
+        '    io::println(Duration::from_secs_f64(1e12, round: Nearest));\n}\n',
+        1, lines("before", "$SRC:4:17: [E_RUNTIME] Duration conversion is outside the signed 64-bit nanosecond range")),
+    Run("duration-overflow-neg-trap", "Duration::from_secs_f64 음수 범위 초과를 거부한다",
+        "compiler/prototype/duration.hpp",
+        'module m;\nfn main() {\n    io::println("before");\n'
+        '    io::println(Duration::from_secs_f64(-1e12, round: Nearest));\n}\n',
+        1, lines("before", "$SRC:4:17: [E_RUNTIME] Duration conversion is outside the signed 64-bit nanosecond range")),
+)
+
+
+SUPERVISE_RUNS = (
+    Run("supervise-recovery-exhaust-and-window-reset", "task::supervise 재시도 복구, 한도 소진, 창 재설정과 RAII 해제·콜백 순서(다섯 순서 모두)",
+        "docs/03-safety.md §3.10 (#18)",
+        r'''module sup;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn on_fail(attempt: i32) { trace::audit(f"fail-{attempt}@{time::now()}"); }
+async fn recover(c: AtomicI32) {
+    let n = c.load() + 1;
+    c.store(n);
+    let g = Guard { label: f"g-{n}" };
+    time::sleep_until(time::now() + 2).await;
+    if n < 3 { assert(false); }
+    io::println(f"ok@{time::now()}");
+}
+async fn exhaust(c: AtomicI32) {
+    let n = c.load() + 1;
+    c.store(n);
+    time::sleep_until(time::now() + 1).await;
+    assert(false);
+}
+async fn spaced(c: AtomicI32) {
+    let n = c.load() + 1;
+    c.store(n);
+    time::sleep_until(time::now() + 12).await;
+    if n < 3 { assert(false); }
+    io::println(f"spaced@{time::now()}");
+}
+async fn main() {
+    let c1 = AtomicI32::new(0);
+    io::println(task::supervise(2, 10, recover(c1), on_fail).await);
+    let c2 = AtomicI32::new(0);
+    io::println(task::supervise(1, 10, exhaust(c2), on_fail).await);
+    let c3 = AtomicI32::new(0);
+    io::println(task::supervise(1, 10, spaced(c3), on_fail).await);
+}
+''', 0, lines("audit:fail-1@2", "audit:g-1", "audit:fail-2@4", "audit:g-2", "ok@6", "audit:g-3", "true",
+              "audit:fail-1@7", "audit:fail-2@8", "false", "audit:fail-1@20", "audit:fail-2@32",
+              "spaced@44", "true"), ORDERS),
+    Run("supervise-negative-restarts-trap", "task::supervise 음수 max_restarts는 실행 시 멈춘다",
+        "docs/03-safety.md §3.10 (#18)",
+        'module m;\nfn on_fail(a: i32) {}\nasync fn child() {}\n'
+        'async fn main() {\n    io::println("before");\n'
+        '    io::println(task::supervise(-1, 10, child(), on_fail).await);\n}\n',
+        1, lines("before", "$SRC:6:17: [E_RUNTIME] supervisor max_restarts must be non-negative"), ORDERS),
+    Run("supervise-negative-window-trap", "task::supervise 음수 within_ticks는 실행 시 멈춘다",
+        "docs/03-safety.md §3.10 (#18)",
+        'module m;\nfn on_fail(a: i32) {}\nasync fn child() {}\n'
+        'async fn main() {\n    io::println("before");\n'
+        '    io::println(task::supervise(1, -1, child(), on_fail).await);\n}\n',
+        1, lines("before", "$SRC:6:17: [E_RUNTIME] supervisor within_ticks must be non-negative"), ORDERS),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -1013,6 +1291,12 @@ SUITES = {
     "test_block_constants_and_u32_in_every_engine": (CONST_RUNS,),
     "test_signed_i64_in_every_engine": (I64_RUNS,),
     "test_checked_results_in_every_engine": (RESULT_RUNS,),
+    "test_i64_arithmetic_shifts_and_traps_in_every_engine": (I64_ARITH_RUNS,),
+    "test_u32_u64_arithmetic_and_shifts_in_every_engine": (U32_U64_SHIFT_RUNS,),
+    "test_compound_assignments_in_every_engine": (COMPOUND_ASSIGN_RUNS,),
+    "test_f32_boundaries_and_traps_in_every_engine": (F32_RUNS,),
+    "test_duration_rounding_and_traps_in_every_engine": (DURATION_RUNS,),
+    "test_supervisor_scenarios_under_every_schedule": (SUPERVISE_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -1131,14 +1415,17 @@ class EngineParity(unittest.TestCase):
             self.assertTrue(set(dict(case.variants)) <= set(case.orders), case.id)
             self.assertEqual(case.code, int(any(e.startswith("$SRC:") for e in case.events)), case.id)
         cases = i32_cases()
-        # 단항 14건 + 다섯 연산 × 196쌍. 실패 수는 손으로 센 값이다: `+` 34(양수 쪽 12, 음수 쪽 22), `-` 34,
-        # `*` 87, `/` 15(0 나눗셈 14와 최솟값 / -1), 단항 1(최솟값).
+        # 단항 14건 + 여섯 연산 × 196쌍. 실패 수는 손으로 센 값이다: `+` 34(양수 쪽 12, 음수 쪽 22), `-` 34,
+        # `*` 87, `/` 15(0 나눗셈 14와 최솟값 / -1), `%` 15(0 나머지 14와 최솟값 % -1), 단항 1(최솟값).
         failing = sorted(c[0].split()[1] for c in cases if isinstance(c[2], tuple))
-        self.assertEqual(len(cases), 14 + 5 * 196)
-        self.assertEqual({op: failing.count(op) for op in set(failing)}, {"+": 34, "-": 34, "*": 87, "/": 15, "neg": 1})
-        # 오라클 규칙 자체의 대표값: 0 방향 절삭, 최솟값 / -1, 정확히 맞는 최솟값.
+        self.assertEqual(len(cases), 14 + 6 * 196)
+        self.assertEqual({op: failing.count(op) for op in set(failing)},
+                         {"+": 34, "-": 34, "*": 87, "/": 15, "%": 15, "neg": 1})
+        # 오라클 규칙 자체의 대표값: 0 방향 절삭 나눗셈/나머지, 최솟값 / -1, 최솟값 % -1, 정확히 맞는 최솟값.
         self.assertEqual((i32_oracle(-1, "/", 2), i32_oracle(-46341, "/", 2), i32_oracle(7, "/", -2)), ("0", "-23170", "-3"))
+        self.assertEqual((i32_oracle(-1, "%", 2), i32_oracle(1, "%", -2), i32_oracle(-1, "%", -2)), ("-1", "1", "-1"))
         self.assertEqual(i32_oracle(-2147483648, "/", -1), ("fail", "i32 overflow in `/`"))
+        self.assertEqual(i32_oracle(-2147483648, "%", -1), ("fail", "i32 overflow in `%`"))
         self.assertEqual(i32_oracle(-1073741824, "*", 2), "-2147483648")
         self.assertEqual(i32_oracle(-2147483648, "neg", None), ("fail", "i32 overflow in `-`"))
 
@@ -1206,6 +1493,24 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_checked_results_in_every_engine(self):
+        self.check_runs()
+
+    def test_i64_arithmetic_shifts_and_traps_in_every_engine(self):
+        self.check_runs()
+
+    def test_u32_u64_arithmetic_and_shifts_in_every_engine(self):
+        self.check_runs()
+
+    def test_compound_assignments_in_every_engine(self):
+        self.check_runs()
+
+    def test_f32_boundaries_and_traps_in_every_engine(self):
+        self.check_runs()
+
+    def test_duration_rounding_and_traps_in_every_engine(self):
+        self.check_runs()
+
+    def test_supervisor_scenarios_under_every_schedule(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):
