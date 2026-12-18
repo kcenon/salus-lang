@@ -39,14 +39,15 @@ fn main() {
             src = Path(td) / "dbg_demo.sal"
             src.write_text(code, encoding="utf-8")
             # Break on line 4 (inside compute), inspect locals, continue to 2nd call, quit cleanly
-            cmds = "b 4\nc\nl\nc\nc\n"
+            cmds = "b 4\nc\nlocals\nc\nc\n"
             r = subprocess.run(
                 [str(SALUS), "debug", str(src)],
                 input=cmds, capture_output=True, text=True, env=sandbox_env(td),
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout, "11\n21\n")
-            self.assertIn("x", r.stderr)
+            self.assertNotIn("unknown command", r.stderr)
+            self.assertIn("x: i32 = 5", r.stderr)
 
     def test_debugger_panic_stop_before_termination(self):
         code = """module dbg_panic;
@@ -59,13 +60,15 @@ fn main() {
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "dbg_panic.sal"
             src.write_text(code, encoding="utf-8")
-            cmds = "panic on\nc\nl\nq\n"
+            cmds = "panic on\nc\nlocals\nq\n"
             r = subprocess.run(
                 [str(SALUS), "debug", str(src)],
                 input=cmds, capture_output=True, text=True, env=sandbox_env(td),
             )
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("v", r.stderr)
+            self.assertNotIn("unknown command", r.stderr)
+            self.assertIn("[panic] [E_RUNTIME] assert", r.stderr)
+            self.assertIn("v: f64 = 42", r.stderr)
 
     def test_encrypted_v1_and_v2_record_replay_and_tamper_detection(self):
         # v2 multi-file local module recording + virtual clock concurrency
