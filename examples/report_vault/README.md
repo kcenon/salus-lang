@@ -8,14 +8,14 @@ It protects immutable clinical reading reports with `create-new` semantics that 
 ## Project Structure
 
 - **Type**: Filesystem artifact publishing/verification pipeline (`main.sal` + `publish_cli.sal` + `verify_cli.sal`)
-- **Binary Format (`SLVR`)**: 4-byte magic (`"SLVR"`) + 1-byte version (`1`) + 2-byte big-endian length + payload + 1-byte additive checksum
+- **Binary Format (`SLVR` v2)**: 4-byte magic (`"SLVR"`) + 1-byte version (`2`) + 2-byte big-endian length + payload + 4-byte big-endian IEEE CRC-32
 
 ## Files
 
 - `report_vault.salproj` — Project definition and requirement linkage
 - `report_vault.requirements.txt` — Requirement list (`REQ-VLT-001`–`003`)
-- `vault/checksum.sal` — 8-bit additive checksum calculation
-- `vault/format.sal` — SLVR envelope encoder/decoder and single-byte tamper detection
+- `vault/checksum.sal` — IEEE 802.3 CRC-32 integrity calculation
+- `vault/format.sal` — SLVR v2 envelope encoder/decoder and bit/swap/canceling/truncation tamper detection
 - `vault/storage.sal` — Atomic publishing with `file::publish_new` and verified loader with `file::read`
 - `main.sal` — In-memory serialization and tamper-detection demo plus 3 unit tests
 - `publish_cli.sal` — CLI that publishes a new SLVR file to disk

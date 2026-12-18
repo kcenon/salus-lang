@@ -37,7 +37,9 @@ export fn compute_duty(
     setpoint_c: f64,
     measured_c: f64,
     dt_s: f64,
-) -> f64 {
+) -> f64
+post(r: r >= 0.0 && r <= 100.0)
+{
     if dt_s <= 0.0 {
         return 0.0;
     }

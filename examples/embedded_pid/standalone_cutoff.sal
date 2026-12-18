@@ -5,25 +5,60 @@
 //   clang++ -Wno-override-module /tmp/cutoff.ll -o /tmp/cutoff && /tmp/cutoff
 module embedded_pid.standalone_cutoff;
 
-// 3개 서미스터(밀리섭씨, mC)와 목표 온도(37000 mC), 과온 차단 한계(38500 mC)를 비교해
-// 단 하나라도 임계 이상이거나 센서 단선(10000 mC 미만)이면 안전 차단(duty = 0)을 선택한다.
+// 정상·과온·경계값(38.5 C)·단선(< 10.0 C) 4개 분기를 함수 호출·산술·런타임 없이 검증해 0을 반환한다.
 fn main() -> i32 {
-    let sensor_a_mc: i32 = 36800; // 서미스터 A: 36.8 C
-    let sensor_b_mc: i32 = 37100; // 서미스터 B: 37.1 C
-    let sensor_c_mc: i32 = 38600; // 서미스터 C: 38.6 C (과온 임계 초과)
     let cutoff_mc: i32 = 38500; // 비상 과온 차단 임계: 38.5 C
     let min_valid_mc: i32 = 10000; // 센서 단선 하한: 10.0 C
 
-    var heater_enable: i32 = 1;
-    if sensor_a_mc >= cutoff_mc || sensor_b_mc >= cutoff_mc || sensor_c_mc >= cutoff_mc {
-        heater_enable = 0;
+    // 1) 정상 범위(36.8 C, 37.1 C, 37.2 C) -> 가온 허용(1)
+    var en1: i32 = 1;
+    let c1a: i32 = 36800;
+    let c1b: i32 = 37100;
+    let c1c: i32 = 37200;
+    if c1a >= cutoff_mc || c1b >= cutoff_mc || c1c >= cutoff_mc {
+        en1 = 0;
     }
-    if sensor_a_mc < min_valid_mc || sensor_b_mc < min_valid_mc || sensor_c_mc < min_valid_mc {
-        heater_enable = 0;
+    if c1a < min_valid_mc || c1b < min_valid_mc || c1c < min_valid_mc {
+        en1 = 0;
     }
 
-    // 과온 센서가 있으므로 히터는 반드시 차단(0)되어야 하며, 정상 동작을 뜻하는 0을 반환한다.
-    if heater_enable == 0 {
+    // 2) 과온 초과(38.6 C >= 38.5 C) -> 비상 차단(0)
+    var en2: i32 = 1;
+    let c2a: i32 = 36800;
+    let c2b: i32 = 37100;
+    let c2c: i32 = 38600;
+    if c2a >= cutoff_mc || c2b >= cutoff_mc || c2c >= cutoff_mc {
+        en2 = 0;
+    }
+    if c2a < min_valid_mc || c2b < min_valid_mc || c2c < min_valid_mc {
+        en2 = 0;
+    }
+
+    // 3) 정확히 차단 경계값(38.5 C == 38.5 C) -> 비상 차단(0)
+    var en3: i32 = 1;
+    let c3a: i32 = 36800;
+    let c3b: i32 = 38500;
+    let c3c: i32 = 37000;
+    if c3a >= cutoff_mc || c3b >= cutoff_mc || c3c >= cutoff_mc {
+        en3 = 0;
+    }
+    if c3a < min_valid_mc || c3b < min_valid_mc || c3c < min_valid_mc {
+        en3 = 0;
+    }
+
+    // 4) 센서 단선 하한 미만(9.5 C < 10.0 C) -> 안전 차단(0)
+    var en4: i32 = 1;
+    let c4a: i32 = 9500;
+    let c4b: i32 = 37000;
+    let c4c: i32 = 37100;
+    if c4a >= cutoff_mc || c4b >= cutoff_mc || c4c >= cutoff_mc {
+        en4 = 0;
+    }
+    if c4a < min_valid_mc || c4b < min_valid_mc || c4c < min_valid_mc {
+        en4 = 0;
+    }
+
+    if en1 == 1 && en2 == 0 && en3 == 0 && en4 == 0 {
         0
     } else {
         1

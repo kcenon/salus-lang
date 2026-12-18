@@ -661,9 +661,10 @@ RUNS = (
             "REJECT malformed\nSUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n",
          "audit:audit.stream.summary SUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n"),
         stdin=b"ALARM|CRIT|VENT-02|apnea-15s\nACCESS|INFO|PUMP-01|ok\nBADLINE\nEND\n"),
-    Run("report-vault", "SLVR 바이너리 임상 리포트 직렬화·체크섬·변조 탐지를 세 엔진에서 대조한다",
+    Run("report-vault", "SLVR v2 바이너리 임상 리포트 직렬화·IEEE CRC-32·비트/교환/상쇄 변조 탐지를 세 엔진에서 대조한다",
         "examples/report_vault/README.md", "examples/report_vault/main.sal",
-        (0, "packed=true bytes=58 verified=true\ntamper-rejected=true\n", "")),
+        (0, "packed=true bytes=61 verified=true\n"
+            "tamper-rejected=true swap-rejected=true cancel-rejected=true\n", "")),
     Run("signal-batch", "우선순위 병렬 CPU 워커 풀과 비동기 기준선 보정 배치를 세 엔진에서 대조한다",
         "examples/signal_batch/README.md", "examples/signal_batch/main.sal",
         (0, "batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n",
@@ -1889,7 +1890,7 @@ PROJECT_COMMANDS = (
     Command("verify-embedded-pid", "embedded_pid 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/embedded_pid/README.md", ("verify", PID),
             (0, "RC-PID-OVERTEMP [risk_control, hazard=HAZ-PID-THERMAL-BURN]\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:38:11 apply_overtemp_cutoff\n"
                 "  test $ROOT/examples/embedded_pid/main.sal:68:4 overtemp_forces_zero_duty_and_clears_integral\n"
                 "RC-PID-SAFE-STEP [risk_control, hazard=HAZ-PID-CONTROL-LOSS]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
@@ -1903,14 +1904,14 @@ PROJECT_COMMANDS = (
                 "REQ-PID-002 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:7:11 clamp_range\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:19:11 clamp_duty\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:25:11 clamp_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:28:11 clamp_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:26:11 incubator_integral_limit\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:32:11 incubator_max_duty\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
                 "  test $ROOT/examples/embedded_pid/main.sal:57:4 saturation_and_anti_windup_hold\n"
                 "REQ-PID-003 [requirement]\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:38:11 apply_overtemp_cutoff\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:38:11 incubator_cutoff_temp\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
@@ -1932,27 +1933,27 @@ PROJECT_COMMANDS = (
     Command("verify-clinical-math-lib", "clinical_math_lib 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/clinical_math_lib/README.md", ("verify", PKLIB),
             (0, "RC-PK-MAX-LOAD [risk_control, hazard=HAZ-PK-OVERDOSE]\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading\n"
                 "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "RC-PK-RENAL-BOUNDS [risk_control, hazard=HAZ-PK-NEPHROTOXICITY]\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:11:11 cockcroft_gault\n"
                 "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-001 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:9:11 approx_sqrt\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:28:11 mosteller_bsa\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:39:11 devine_ibw_kg\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:41:11 devine_ibw\n"
                 "  test $ROOT/examples/clinical_math_lib/demo.sal:41:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
                 "REQ-PK-002 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:32:11 renal_tier\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:11:11 cockcroft_gault\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:34:11 renal_tier\n"
                 "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-003 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval_h\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate_mg_per_h\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate\n"
                 "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "5 IDs, 0 issues (static links)\n"
                 "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:41)\n"
@@ -2034,27 +2035,28 @@ PROJECT_COMMANDS = (
             "examples/report_vault/README.md", ("verify", VAULT),
             (0, "RC-VLT-ATOMIC-NO-OVERWRITE [risk_control, hazard=HAZ-VLT-RECORD-OVERWRITE]\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "  test $ROOT/examples/report_vault/main.sal:151:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
                 "RC-VLT-TAMPER-DETECT [risk_control, hazard=HAZ-VLT-CORRUPT-RECORD]\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:55:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:80:4 rejects_corrupted_checksum_and_wrong_magic\n"
                 "REQ-VLT-001 [requirement]\n"
                 "  implementation $ROOT/examples/report_vault/vault/checksum.sal:6:11 mod_u8\n"
-                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:12:11 compute\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:18:11 pack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:34:4 packs_and_unpacks_valid_slvr_report\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:30:11 byte_at_u32\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:53:11 crc32\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:20:11 pack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:55:4 packs_and_unpacks_valid_slvr_report\n"
                 "REQ-VLT-002 [requirement]\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:55:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:80:4 rejects_corrupted_checksum_and_wrong_magic\n"
                 "REQ-VLT-003 [requirement]\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:9:11 read_line_trimmed\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:38:11 load_and_verify\n"
-                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "  test $ROOT/examples/report_vault/main.sal:151:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed packs_and_unpacks_valid_slvr_report ($ROOT/examples/report_vault/main.sal:34)\n"
-                "passed rejects_corrupted_checksum_and_wrong_magic ($ROOT/examples/report_vault/main.sal:51)\n"
-                "passed rejects_empty_path_or_empty_payload_before_disk_io ($ROOT/examples/report_vault/main.sal:83)\n"
+                "passed packs_and_unpacks_valid_slvr_report ($ROOT/examples/report_vault/main.sal:55)\n"
+                "passed rejects_corrupted_checksum_and_wrong_magic ($ROOT/examples/report_vault/main.sal:80)\n"
+                "passed rejects_empty_path_or_empty_payload_before_disk_io ($ROOT/examples/report_vault/main.sal:151)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
     Command("project-signal-batch", "signal_batch.salproj의 경로를 JSON으로 푼다",
             "examples/signal_batch/signal_batch.salproj", ("project", SIGBATCH),
