@@ -52,14 +52,35 @@ DEFAULT_SEEDS: dict[str, dict[str, bytes]] = {
         "obj.json": b'{"a":"hello","b":42,"arr":[1,2,3]}',
         "malformed.json": b'{"a":[1,2,',
     },
-    "sal_dicom": {
-        "pn_basic.txt": b"DOE^JOHN^Q^DR^JR",
+    "sal_hl7": {
+        "adt_a01.hl7": b"MSH|^~\\&|HIS|HOSP|RIS|PACS|20261218120000||ADT^A01|MSG001|P|2.5\rPID|1||P001||DOE^JANE\r",
+        "orm_o01.hl7": b"MSH|^~\\&|HIS|HOSP|RIS|PACS|20261218120000||ORM^O01|MSG002|P|2.5\rPID|1||P002||KIM^MIN\rOBR|1||ACC-1|CT\r",
+        "malformed_short.hl7": b"MSH|^~\\&",
+    },
+    "sal_fhir": {
+        "patient.json": b'{"resourceType":"Patient","id":"pat-1","gender":"female","birthDate":"1990-01-15","name":[{"use":"official","family":"Doe","given":["Jane"]}]}',
+        "modifier_ext.json": b'{"resourceType":"Patient","id":"pat-2","modifierExtension":[{"url":"https://example.org/ext"}]}',
+        "observation.json": b'{"resourceType":"Observation","id":"obs-1","status":"final"}',
     },
     "sal_framing": {
-        "mllp_basic.txt": b"MSH|^~\\&|A|B|C|D|2026||ADT^A01|1|P|2.5",
+        "mllp_wrapped.bin": b"\x0bMSH|^~\\&|A|B|C|D|2026||ADT^A01|1|P|2.5\x1c\r",
+        "mllp_smuggle.bin": b"\x0bMSH|A\x0bINJECTED\x1c\r",
     },
     "sal_http": {
-        "path_basic.txt": b"/fhir/R4/Patient?identifier=12345",
+        "post_cl.http": b"POST /fhir/R4/Patient HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        "chunked_te.http": b"POST /ingest HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    },
+    "diff_c99_framing": {
+        "valid_hl7.bin": b"\x01MSH|^~\\&|HIS|HOSP|RIS|PACS|2026||ADT^A01|1|P|2.5",
+        "invalid_vt.bin": b"\x04BAD\x0bPAYLOAD",
+    },
+    "diff_ast_mir": {
+        "seed_norm.bin": b"\x2a\x03\x05\x01\x12\x34\x04\x02",
+        "seed_trap.bin": b"\x10\x0f\x04\x03\xff\x01\x20\x05",
+    },
+    "diff_mir_llvm": {
+        "seed_norm.bin": b"\x2a\x03\x05\x01\x12\x34\x04\x02",
+        "seed_neg.bin": b"\x05\x85\x07\x02\xab\xcd\x07\x03",
     },
 }
 

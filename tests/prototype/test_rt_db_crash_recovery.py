@@ -128,6 +128,76 @@ export fn main() -> i32 {
 """
 
 
+MULTI_BOUNDARY_SAL = """
+module multi_boundary_crash;
+import salus.db;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    if db::backend_name() != "standalone-sqlite3" {
+        return 10;
+    }
+    let mode: str = env::arg(0);
+    let db_path: str = env::arg(1);
+
+    let h: i32 = db::open_wal(db_path);
+    if h < 1 { return 11; }
+
+    if mode == "commit-pending-then-crash" {
+        let ready_file: str = env::arg(2);
+        if db::begin(h) != 0 { return 12; }
+        if db::journal_append(h, "msg-p1", "ADT^A01|pat-p1", 1000) != 1 { return 13; }
+        if db::commit(h) != 0 { return 14; }
+
+        if db::begin(h) != 0 { return 15; }
+        if db::journal_append(h, "msg-p2", "UNCOMMITTED_APPEND", 1001) != 1 { return 16; }
+        let _w: i32 = fs::write_text(ready_file, "READY_1");
+        while fs::exists(ready_file) {
+            let _p: i32 = db::journal_pending_count(h);
+        }
+        return 17;
+    }
+
+    if mode == "uncommitted-mark-done-crash" {
+        let ready_file: str = env::arg(2);
+        if db::journal_state(h, "msg-p1") != db::journal_pending() { return 21; }
+        if db::journal_state(h, "msg-p2") != db::journal_missing() { return 22; }
+        if db::journal_pending_count(h) != 1 { return 23; }
+        if db::journal_done_count(h) != 0 { return 24; }
+
+        if db::begin(h) != 0 { return 25; }
+        if db::journal_mark_done(h, "msg-p1") != 0 { return 26; }
+        let _w: i32 = fs::write_text(ready_file, "READY_2");
+        while fs::exists(ready_file) {
+            let _p: i32 = db::journal_done_count(h);
+        }
+        return 27;
+    }
+
+    if mode == "recover-and-complete" {
+        if db::journal_state(h, "msg-p1") != db::journal_pending() { return 31; }
+        if db::journal_state(h, "msg-p2") != db::journal_missing() { return 32; }
+        if db::journal_pending_count(h) != 1 { return 33; }
+        if db::journal_done_count(h) != 0 { return 34; }
+        // Duplicate replay across multiple SIGKILL crashes must still return 0.
+        if db::journal_append(h, "msg-p1", "DUP_REPLAY", 2000) != 0 { return 35; }
+        if db::begin(h) != 0 { return 36; }
+        if db::journal_mark_done(h, "msg-p1") != 0 { return 37; }
+        if db::commit(h) != 0 { return 38; }
+        if db::journal_state(h, "msg-p1") != db::journal_done() { return 39; }
+        if db::journal_pending_count(h) != 0 { return 40; }
+        if db::journal_done_count(h) != 1 { return 41; }
+        if db::close(h) != 0 { return 42; }
+        io::println("SALUS_MULTI_BOUNDARY_OK");
+        return 0;
+    }
+
+    return 99;
+}
+"""
+
+
 class TestRtDbCrashRecovery(unittest.TestCase):
     def test_sigkill_wal_crash_recovery_and_idempotency(self):
         cc = find_cc()
@@ -179,6 +249,56 @@ class TestRtDbCrashRecovery(unittest.TestCase):
             self.assertIn("SALUS_TEST_OK", rec.stdout, f"recovery assertions failed:\n{rec.stdout}\n{rec.stderr}")
             if os.name == "posix":
                 self.assertEqual(db_path.stat().st_mode & 0o777, 0o600, "SQLite DB file must be 0600")
+
+    def test_sigkill_multi_boundary_recovery_and_uncommitted_mark_done(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "sqlite_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            if comp.returncode != 0:
+                self.skipTest(f"sqlite3 headers unavailable: {comp.stderr}")
+
+            src = tmpdir / "multi_boundary.sal"
+            bin_path = tmpdir / "multi_boundary"
+            src.write_text(MULTI_BOUNDARY_SAL, encoding="utf-8")
+            build = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "--link-lib", "sqlite3",
+                 "-o", str(bin_path), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
+
+            db_path = tmpdir / "multi.db"
+            for phase_mode, ready_name in (
+                ("commit-pending-then-crash", "ready_a.flag"),
+                ("uncommitted-mark-done-crash", "ready_b.flag"),
+            ):
+                ready_file = tmpdir / ready_name
+                proc = subprocess.Popen([str(bin_path), phase_mode, str(db_path), str(ready_file)])
+                try:
+                    deadline = time.time() + 5.0
+                    while not ready_file.is_file() and time.time() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(ready_file.is_file(), f"{phase_mode} failed (poll={proc.poll()})")
+                    os.kill(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=5)
+                    self.assertEqual(proc.returncode, -signal.SIGKILL)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+            rec = subprocess.run(
+                [str(bin_path), "recover-and-complete", str(db_path)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(rec.returncode, 0, f"multi-boundary recovery failed rc={rec.returncode}: {rec.stderr}")
+            self.assertIn("SALUS_MULTI_BOUNDARY_OK", rec.stdout)
 
     def test_kcenon_database_adapter_guarded_syntax(self):
         cxx = find_cxx()

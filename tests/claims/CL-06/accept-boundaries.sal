@@ -1,0 +1,27 @@
+module cl06_accept_boundaries;
+// claim: CL-06
+// rule: i32, i64, u32, u64의 경계값까지 이르는 산술 연산은 디버그·릴리스 빌드에서 오버플로 패닉 없이 정확한 값을 내야 한다. 오버플로 검사가 정상 경계 값까지 잘못 차단하는 결함을 가려낸다
+// release
+// out: 2147483647
+// out: -2147483648
+// out: 9223372036854775807
+// out: 4294967295
+// out: 0
+
+fn add_i32(a: i32, b: i32) -> i32 { a + b }
+fn sub_i32(a: i32, b: i32) -> i32 { a - b }
+fn add_i64(a: i64, b: i64) -> i64 { a + b }
+fn add_u32(a: u32, b: u32) -> u32 { a + b }
+fn sub_u64(a: u64, b: u64) -> u64 { a - b }
+
+fn main() {
+    io::println(add_i32(2147483646, 1));
+    io::println(sub_i32(-2147483647, 1));
+    io::println(add_i64(9223372036854775806, 1));
+    let u32_a: u32 = 4294967294;
+    let u32_b: u32 = 1;
+    io::println(add_u32(u32_a, u32_b));
+    let u64_a: u64 = 1;
+    let u64_b: u64 = 1;
+    io::println(sub_u64(u64_a, u64_b));
+}

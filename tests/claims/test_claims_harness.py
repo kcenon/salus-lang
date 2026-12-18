@@ -37,6 +37,38 @@ if [ "$1" = run ]; then
 fi
 exec "{salus}" "$@"
 """
+# 릴리스 네이티브 빌드 산출물만 감싸 실행 중 패닉(E_RUNTIME)을 숨기고 정상 종료한다.
+SWALLOWS_RELEASE_PANICS = """#!/bin/sh
+if [ "$1" = build ]; then
+  is_rel=0
+  out=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "-o" ]; then out="$arg"; fi
+    if [ "$arg" = "--release" ]; then is_rel=1; fi
+    prev="$arg"
+  done
+  "{salus}" "$@"
+  rc=$?
+  if [ $rc -eq 0 ] && [ "$is_rel" -eq 1 ] && [ -n "$out" ] && [ -x "$out" ]; then
+    mv "$out" "$out.real"
+    cat >"$out" <<EOF_BIN
+#!/bin/sh
+"$out.real" "\\$@" 2>"$out.err"
+code=\\$?
+if grep -q "E_RUNTIME" "$out.err"; then
+  grep -v "E_RUNTIME" "$out.err" >&2
+  exit 0
+fi
+cat "$out.err" >&2
+exit \\$code
+EOF_BIN
+    chmod +x "$out"
+  fi
+  exit $rc
+fi
+exec "{salus}" "$@"
+"""
 # `check`의 진단을 두 번 낸다.
 REPEATS_DIAGNOSTICS = """#!/bin/sh
 if [ "$1" = check ]; then
@@ -169,6 +201,10 @@ class ClaimHarness(unittest.TestCase):
     def test_swallowed_panic_is_caught(self):
         # 범위 밖 첨자에서 패닉하지 않고 끝나는 실행기는 fails 사례에서 잡혀야 한다.
         self.assert_caught("CL-70/fails-vec-negative.sal", wrapper=SWALLOWS_PANICS)
+
+    def test_swallowed_release_panic_is_caught(self):
+        # 릴리스 네이티브 바이너리에서 오버플로 패닉을 숨기는 경우 CL-06의 release fails 사례가 잡아야 한다.
+        self.assert_caught("CL-06/fails-i32-add-overflow.sal", wrapper=SWALLOWS_RELEASE_PANICS)
 
     def test_repeated_diagnostic_is_caught(self):
         self.assert_caught("CL-03/reject-add.sal", wrapper=REPEATS_DIAGNOSTICS)

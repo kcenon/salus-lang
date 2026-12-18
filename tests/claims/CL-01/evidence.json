@@ -4,12 +4,12 @@
   "status": "evidenced",
   "scope": "prototype-verified",
   "ci_workflows": [
-    "prototype-regression.yml",
-    "release-multiplatform.yml"
+    "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/prototype/test_release_security.py"
+    "tests/prototype/test_release_security.py",
+    "tests/prototype/test_cli_evidence_coverage.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

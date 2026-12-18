@@ -111,6 +111,106 @@ class DifferentialParityTests(unittest.TestCase):
                     nat = subprocess.run([str(native_bin)], capture_output=True, text=True, check=True)
                     self.assertEqual((nat.stdout, nat.stderr), expected, f"case {idx} native")
 
+                    rel_bin = Path(tmp) / f"case_{idx}.release.bin"
+                    subprocess.run(
+                        [str(SALUS), "build", "--release", "-o", str(rel_bin), str(sal_file)],
+                        capture_output=True, text=True, check=True,
+                    )
+                    rel = subprocess.run([str(rel_bin)], capture_output=True, text=True, check=True)
+                    self.assertEqual((rel.stdout, rel.stderr), expected, f"case {idx} release")
+
+    def test_cpp_differential_and_sal_fuzzers_compile_and_run(self) -> None:
+        if "SALUS_BIN" in os.environ:
+            self.assertTrue(SALUS.is_file() and os.access(SALUS, os.X_OK), f"invalid SALUS_BIN: {SALUS}")
+        elif not SALUS.is_file():
+            self.skipTest(f"salus binary not built at {SALUS}")
+
+        build_dir = SALUS.parent
+        static_lib = build_dir / "libsalus_compiler_lib.a"
+        if static_lib.is_file():
+            link_inputs = [str(static_lib)]
+        else:
+            objs = [
+                str(p) for p in sorted(build_dir.glob("*.o"))
+                if p.name != "main.o" and not p.name.startswith(("rt-", "san-rt-"))
+            ]
+            if not objs:
+                self.skipTest(f"no compiler archive or object files under {build_dir}")
+            link_inputs = objs
+
+        cxx = os.environ.get("SALUS_CLANGXX") or os.environ.get("CXX") or "c++"
+        targets = (
+            ("diff_ast_mir", ROOT / "tests/fuzz/differential/ast_vs_mir_fuzz.cc", ROOT / "tests/fuzz/corpus/diff_ast_mir"),
+            ("diff_mir_llvm", ROOT / "tests/fuzz/differential/mir_vs_llvm_fuzz.cc", ROOT / "tests/fuzz/corpus/diff_mir_llvm"),
+            ("sal_framing", ROOT / "tests/fuzz/sal/framing_fuzz.cc", ROOT / "tests/fuzz/corpus/sal_framing"),
+            ("sal_http", ROOT / "tests/fuzz/sal/http_fuzz.cc", ROOT / "tests/fuzz/corpus/sal_http"),
+            ("sal_json", ROOT / "tests/fuzz/sal/json_fuzz.cc", ROOT / "tests/fuzz/corpus/sal_json"),
+            ("sal_hl7", ROOT / "tests/fuzz/sal/hl7_fuzz.cc", ROOT / "tests/fuzz/corpus/sal_hl7"),
+            ("sal_fhir", ROOT / "tests/fuzz/sal/fhir_fuzz.cc", ROOT / "tests/fuzz/corpus/sal_fhir"),
+        )
+
+        driver_code = """\
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
+
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::filesystem::is_directory(argv[1])) {
+        for (const auto& entry : std::filesystem::directory_iterator(argv[1])) {
+            if (!entry.is_regular_file()) continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            std::vector<uint8_t> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            LLVMFuzzerTestOneInput(buf.data(), buf.size());
+        }
+    }
+    const uint8_t empty[1] = {0};
+    LLVMFuzzerTestOneInput(empty, 0);
+    uint64_t state = 0x9e3779b97f4a7c15ULL;
+    for (int i = 0; i < 64; ++i) {
+        size_t len = static_cast<size_t>((i % 48) + 8);
+        std::vector<uint8_t> buf(len);
+        for (size_t j = 0; j < len; ++j) {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            buf[j] = static_cast<uint8_t>((state * 0x2545F4914F6CDD1DULL) >> 56);
+        }
+        LLVMFuzzerTestOneInput(buf.data(), buf.size());
+    }
+    return 0;
+}
+"""
+        env = dict(os.environ, SALUS_STDLIB_DIR=str(ROOT / "stdlib"))
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / "fuzz_smoke_driver.cc"
+            driver.write_text(driver_code, encoding="utf-8")
+            driver_obj = Path(tmp) / "fuzz_smoke_driver.o"
+            subprocess.run(
+                [cxx, "-std=c++20", "-O1", "-c", str(driver), "-o", str(driver_obj)],
+                check=True, capture_output=True, text=True,
+            )
+            for name, src, corpus in targets:
+                with self.subTest(fuzzer=name):
+                    self.assertTrue(src.is_file(), f"missing fuzzer source: {src}")
+                    bin_path = Path(tmp) / f"{name}_smoke"
+                    comp = subprocess.run(
+                        [cxx, "-std=c++20", "-O1", "-I", str(ROOT / "compiler/prototype"),
+                         "-I", str(ROOT / "tests/fuzz/sal"), str(src), str(driver_obj),
+                         *link_inputs, "-ldl", "-lpthread", "-o", str(bin_path)],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(comp.returncode, 0, f"{name} compile failed:\n{comp.stderr}")
+                    run = subprocess.run(
+                        [str(bin_path), str(corpus)],
+                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                    )
+                    self.assertEqual(run.returncode, 0, f"{name} smoke run failed:\n{run.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

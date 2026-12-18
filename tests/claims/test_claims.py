@@ -9,6 +9,7 @@
 - `// out: 문자열`    허용 사례의 표준 출력 한 줄. 적은 순서가 출력 순서다.
 - `// audit: 문자열`  허용 사례의 감사 출력(표준 오류의 `audit:` 줄) 한 줄. 하나라도 적으면 감사 줄 전체를 대조한다.
 - `// fails: 코드`    검사는 통과하지만 실행 중 이 줄에서 이 진단으로 멈춘다. `out`은 멈추기 전의 출력이다.
+- `// release`        허용·실패 사례의 네이티브 실행에 `--release` 프로파일 검증을 추가한다.
 
 거부 사례는 `check`와 AST·MIR 실행이 모두 표지와 같은 정적 진단만 내고, 표준 출력이 없으며, 네이티브 빌드가
 실행 파일을 만들지 않아야 한다. 실행기가 프로그램에 들어간 뒤 실패한 것은 거부로 치지 않는다.
@@ -31,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
-PROMOTED = ("CL-03", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-62", "CL-70")
+PROMOTED = ("CL-03", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-62", "CL-70")
 # 사례는 통과하지만 올리지 않은 주장을 둔다.
 # CL-08은 여기 있다가 ANO-006을 고친 뒤 올렸다. CL-11·CL-35·CL-70은 시험 단계가 P1a 밖(P2·P3b)까지 걸쳐 여기 있었고,
 # 2026-11-30에 소유자가 관제의 권고대로 진행을 지시해 판정 기준을 바꿔 범위를 적은 "시험함"으로 올렸다.
@@ -43,7 +44,7 @@ OBSERVED = ()
 # 주장에는 fails를 더한다. CL-35(거짓 계약의 패닉과 부작용 계약식의 거부)와 CL-62(정적 거부와 실행 중 오류의
 # 구분)는 셋을 모두, 음성 사례가 실행 중 패닉뿐인 CL-70은 정적 거부 대신 fails를 요구한다.
 REQUIRED = {claim: ("reject", "accept") for claim in PROMOTED + OBSERVED}
-REQUIRED.update({"CL-35": ("reject", "fails", "accept"), "CL-62": ("reject", "fails", "accept"), "CL-70": ("fails", "accept")})
+REQUIRED.update({"CL-06": ("reject", "fails", "accept"), "CL-35": ("reject", "fails", "accept"), "CL-62": ("reject", "fails", "accept"), "CL-70": ("fails", "accept")})
 MISSING = {"reject": "거부 사례가 없다", "fails": "실행 중 실패 사례가 없다", "accept": "허용 사례가 없다"}
 DIAGNOSTIC = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] ")
 REJECT = re.compile(r"//\s*reject:\s*(E_[A-Z_]+)\s*$")
@@ -52,6 +53,7 @@ OUT = re.compile(r"^//\s*out:\s?(.*)$")
 AUDIT = re.compile(r"^//\s*audit:\s?(.*)$")
 CLAIM = re.compile(r"^//\s*claim:\s*(CL-\d+)\s*$")
 RULE = re.compile(r"^//\s*rule:\s*\S")
+RELEASE = re.compile(r"^//\s*release\s*$")
 TIMEOUT = 60
 
 
@@ -64,6 +66,7 @@ class Case:
         rows = entry.read_text().splitlines()
         self.claims = [found.group(1) for found in map(CLAIM.match, rows) if found]
         self.has_rule = any(RULE.match(row) for row in rows)
+        self.release = any(RELEASE.match(row) for row in rows)
         self.out = "".join(found.group(1) + "\n" for found in map(OUT.match, rows) if found)
         self.audit = [found.group(1) for found in map(AUDIT.match, rows) if found]
         self.rejects, self.fails = [], []
@@ -166,6 +169,13 @@ class ClaimCases(unittest.TestCase):
                     built = invoke("build", "-o", binary, case.entry)
                     self.assertEqual(built.returncode, 0, built.stderr)
                     self.check_run(case, "native", subprocess.run([str(binary)], capture_output=True, text=True, timeout=TIMEOUT))
+                    if case.release:
+                        with self.subTest(case=case.name, engine="native-release"):
+                            rel_binary = Path(work) / f"case{index}_release"
+                            built_rel = invoke("build", "--release", "-o", rel_binary, case.entry)
+                            self.assertEqual(built_rel.returncode, 0, built_rel.stderr)
+                            self.check_run(case, "native-release",
+                                           subprocess.run([str(rel_binary)], capture_output=True, text=True, timeout=TIMEOUT))
 
     def test_grammar_has_no_null_or_exception_constructs(self):
         # CL-19: null 값과 예외를 던지고 받는 구문이 설계 문법의 종결 기호에 없다.

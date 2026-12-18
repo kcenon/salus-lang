@@ -5,11 +5,14 @@
   "scope": "prototype-verified",
   "ci_workflows": [
     "linux-x86-64-g2.yml",
-    "prototype-quality.yml"
+    "prototype-quality.yml",
+    "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/fuzz/differential/test_differential_parity.py"
+    "tests/g2/test_engines.py",
+    "tests/fuzz/differential/test_differential_parity.py",
+    "tests/g2/test_engine_parity.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }
