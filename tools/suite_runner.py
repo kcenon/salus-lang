@@ -65,10 +65,10 @@ SUITES = {suite.name: suite for suite in (
     Suite("semantic-units", "tests/prototype/test_semantic_units.py", arg="none"),
     Suite("units-display", "tests/prototype/test_units_display_entry.py"),
     Suite("integer-unit-convert", "tests/prototype/test_integer_unit_convert.py"),
-    Suite("i64-arithmetic", "tests/prototype/test_i64_arithmetic.py", arg="none"),
-    Suite("u32-bitwise", "tests/prototype/test_u32_and_bitwise.py", arg="none"),
+    Suite("i64-arithmetic", "tests/prototype/test_i64_arithmetic.py"),
+    Suite("u32-bitwise", "tests/prototype/test_u32_and_bitwise.py"),
     Suite("opus55-soundness", "tests/prototype/test_opus55_compiler_soundness.py", arg="env"),
-    Suite("release-security", "tests/prototype/test_release_security.py", arg="none"),
+    Suite("release-security", "tests/prototype/test_release_security.py"),
     # UCUM 오라클과 시제품의 환산 대조다. 실행 파일 경로를 받지 않으므로 커버리지 측정에는 쓰지 못한다.
     Suite("m1-units", "tests/m1/test_unit_oracle.py", arg="none"),
 )}

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "tools/mutate.py가 읽는 동치 변이 기록이다. 형식과 규칙은 docs/prereg/toolchain-quality.md의 \"동치 변이 기록\"에 있다. judged_by의 판정은 모두 자동화 세션의 것이며 kcenon의 확인 전이다. 2026-12-19 동결 C++ 소스 기준으로 전체 재검증해 NLL·unread 도입으로 근거가 깨진 ownership.cpp 3건(옛 74:62:and-or, 396:22:stmt-del, 449:13:stmt-del)을 지우고 나머지 14건의 행 번호와 소스 해시를 현행화했다",
+ "note": "tools/mutate.py가 읽는 동치 변이 기록이다. 형식과 규칙은 docs/prereg/toolchain-quality.md의 \"동치 변이 기록\"에 있다. judged_by의 판정은 모두 자동화 세션의 것이며 kcenon의 확인 전이다. 2026-12-19 동결 C++ 소스 기준으로 전체 재검증해 NLL·unread 및 loop break_borrows 도입으로 근거가 깨진 ownership.cpp 4건(옛 74:62:and-or, 396:22:stmt-del, 449:13:stmt-del, 575:13:stmt-del/현행 983:13:stmt-del)을 지우고 나머지 13건의 행 번호와 소스 해시를 현행화했다",
  "entries": [
   {
    "id": "ownership.cpp:94:9:stmt-del",
@@ -30,15 +30,7 @@
    "id": "ownership.cpp:284:13:stmt-del",
    "file": "ownership.cpp",
    "source_sha256": "39be5348c68ad1f8c249c2645fdf7763a5a3b8ba46b67e95c25a5d5cb4f8ae5a",
-   "reason": "블록이 끝난 바인딩의 moved 항목이 남을 뿐이다. 그 ID는 스코프에서 빠져 lookup으로 다시 얻을 수 없고, record_return은 매개변수 ID(parameter_count_ 미만)만 모으며, cell()은 셀 스코프의 이름만 읽는다. ID가 다시 쓰이는 곳은 반복문 끝의 bindings_.resize(983행)뿐인데, 그때 state_가 되는 flow.exits와 다음 바퀴의 머리를 만드는 flow.repeats는 984~987행이 first_local 이상의 항목을 지운다. 반복문 앞에서 끝난 블록의 항목(first_local 미만)은 머리와 repeats에 똑같이 들어 있어 고정점 비교(989행)와 require_read_on_exit·record_return 검사를 바꾸지 않는다. 시간 제한의 possible과 merge는 합집합이라 남은 항목은 다시 읽히지 않는다",
-   "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
-   "date": "2026-12-19"
-  },
-  {
-   "id": "ownership.cpp:983:13:stmt-del",
-   "file": "ownership.cpp",
-   "source_sha256": "39be5348c68ad1f8c249c2645fdf7763a5a3b8ba46b67e95c25a5d5cb4f8ae5a",
-   "reason": "반복문 지역 바인딩의 ID를 다시 쓰지 않게 될 뿐이다. ID는 선언 순서대로 커지므로 스코프에 있는 바인딩끼리의 순서, 매개변수 경계(parameter_count_), 시간 제한의 first_local, assert의 borrowed_until_, 984~987행의 lower_bound(first_local)가 고르는 집합이 원본과 같다. 원본에서도 반복문 뒤에 first_local 이상의 ID를 가리키는 항목은 남지 않으므로(exits·repeats는 지우고, 반복문 안의 스코프·대여 목록은 반복문 안에서 닫힌다) ID 재사용이 관측되는 입력이 없다",
+   "reason": "블록이 끝난 바인딩의 moved 항목이 남을 뿐이다. 그 ID는 스코프에서 빠져 lookup으로 다시 얻을 수 없고, record_return은 매개변수 ID(parameter_count_ 미만)만 모으며, cell()은 셀 스코프의 이름만 읽는다. ID가 다시 쓰이는 곳은 반복문 끝의 bindings_.resize(983행)인데, 그때 state_가 되는 flow.exits와 다음 바퀴의 머리를 만드는 flow.repeats는 984~987행이 first_local 이상의 항목을 지운다. 반복문 앞에서 끝난 블록의 항목(first_local 미만)은 머리와 repeats에 똑같이 들어 있어 고정점 비교(989행)와 require_read_on_exit·record_return 검사를 바꾸지 않는다. 시간 제한의 possible과 merge는 합집합이라 남은 항목은 다시 읽히지 않는다",
    "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
    "date": "2026-12-19"
   },
@@ -70,7 +62,7 @@
    "id": "ownership.cpp:1257:70:lt-le",
    "file": "ownership.cpp",
    "source_sha256": "39be5348c68ad1f8c249c2645fdf7763a5a3b8ba46b67e95c25a5d5cb4f8ae5a",
-   "reason": "parameter_access는 클로저 본문 검사(engine.cpp의 check_closure)에서만 설정하고, 받은 i가 캡처 수보다 작을 때만 쓴다. 캡처는 매개변수 목록의 앞에 들어가고 parameter_count_는 캡처와 명시 매개변수를 합한 수이므로, 변이가 더하는 i == parameter_count_는 늘 캡처 수 이상이라 무시된다",
+   "reason": "parameter_access는 클로저 본문 검사(engine_checker_decls.cpp의 check_closure)에서만 설정하고, 받은 i가 캡처 수보다 작을 때만 쓴다. 캡처는 매개변수 목록의 앞에 들어가고 parameter_count_는 캡처와 명시 매개변수를 합한 수이므로, 변이가 더하는 i == parameter_count_는 늘 캡처 수 이상이라 무시된다",
    "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
    "date": "2026-12-19"
   },
@@ -102,7 +94,7 @@
    "id": "units.cpp:726:40:gt-ge",
    "file": "units.cpp",
    "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
-   "reason": "지수가 0인 항목에서만 결과가 달라진다. 처리계가 만드는 Unit은 parse_unit·combine_units(둘 다 add_exponent로 지수를 더하고 0이 되면 항목을 지운다), difference_unit(지수 1), 빈 Unit{}뿐이어서 unit_text가 받는 Unit에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
+   "reason": "지수가 0인 항목에서만 결과가 달라진다. 처리계가 만드는 Unit은 parse_unit·combine_units(둘 다 add_exponent로 지수를 더하고 0이 되면 항목을 지운다), difference_unit(지수 1), engine_checker_decls.cpp의 Quantity 탐침(지수 1), 빈 Unit{}뿐이어서 unit_text가 받는 Unit에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
    "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
    "date": "2026-12-19"
   },
@@ -110,7 +102,7 @@
    "id": "units.cpp:728:28:lt-le",
    "file": "units.cpp",
    "source_sha256": "552067ab32a67d363aedef0b64f4d90eeb97c79c7f5563c0f1015b17656b81ac",
-   "reason": "726:40:gt-ge와 같다. 지수가 0인 항목에서만 '/'를 붙이는지가 달라지고, 처리계가 만드는 Unit에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
+   "reason": "726:40:gt-ge와 같다. 지수가 0인 항목에서만 '/'를 붙이는지가 달라지고, 처리계가 만드는 Unit(Quantity 탐침 지수 1 포함)에는 지수 0 항목이 없다. 지수가 0이 아니라는 불변식은 units.cpp 머리 주석에 적혀 있다",
    "judged_by": "자동화 세션(측정 1 처리 담당, 2026-12-19 현행 소스 재검증 완료). kcenon의 확인 전이다",
    "date": "2026-12-19"
   }
