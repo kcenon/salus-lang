@@ -2,13 +2,13 @@
 
 > **언어**: [English](g4-decision-package.md) | **한국어**
 
-2026-12-07 기준 커밋 `75098fd`에서 P5 규제 툴링·M5 말뭉치·v1 출시 증거 패키지 및 G4 관문 통과 판단에 필요한 모든 근거와 외부 검토 양식을 정리한다. 최종 v1 출시 승인은 외부 RA·침투 시험·도메인 검토 완료 후 `kcenon`이 서명한다.
+2026-12-18 기준(`M14` 이후 기준선, 2026-12-07 `75098fd` 패키지 갱신)에서 P5 규제 툴링·M5 테스트 세트(corpus)·v1 출시 증거 패키지 및 G4 검증 게이트 통과 판단에 필요한 모든 근거와 외부 검토 양식을 정리한다. 최종 v1 출시 승인은 외부 RA(`#71`)·침투 시험·도메인 검토(`#73`) 완료 후 `kcenon`이 서명한다.
 
 ## 1. 안전 매뉴얼·도구 자격 키트(`#71`) 및 CVD·패치·지원 절차(`#72`)
 
 - **안전 매뉴얼 및 도구 자격 키트 구성 (`#71`)**:
-  - 안전 매뉴얼: [docs/safety-manual.md](../safety-manual.md) (Class A/B 적용 범위, TCB 경계, 알려진 제한, 잔여 사용 위험 이관, 제품 제조사 책임)
-  - 실행형 도구 자격 키트: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, 샘플 Class B 제품 대상 `#65`·`#106`·`#68`·`#66`·`#67`·`#27` 일괄 검증 및 비릴리스 프로필 거부 확인)
+  - 안전 매뉴얼: [docs/safety-manual.ko.md](../safety-manual.ko.md) (Class A/B 적용 범위, TCB 경계, 알려진 제한, 잔여 사용 위험 이관, 제품 제조사 책임 및 §6 외부 RA 절차)
+  - 실행형 도구 적격성 검증 키트: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, 샘플 Class B 제품 대상 `#65`·`#106`·`#68`·`#66`·`#67`·`#27` 일괄 검증, `docs/safety-manual.md`·`spec/soup-inventory.md`·`runtime/adapters/kcenon.lock.json` 해시 결합 및 비릴리스 프로필 거부 확인)
   - 조정 CLI 사용 사양·과업 점검 결과 및 대표 사용자 형성 평가 미수행("측정하지 않음") 잔여 사용 위험 이관서(`usability/handoff.json`)
 - **CVD·패치·결함 통지 및 지원 기간 (`#72`, FD&C Act §524B 대응)**:
   - 공개 정책·접수 창구 안내: [SECURITY.md](../../SECURITY.md) (48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원)
@@ -19,11 +19,13 @@
 
 ## 2. 외부 검토 패키지 및 기록 양식 (`#73`, G4 ①·③·④)
 
+- **상세 범위·공격 표면·도메인 책임 매트릭스**: [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) (`PT-01..PT-05` 독립 침투 테스트 범위, `MED-01..MED-07` 임상 도메인 검토 책임 매트릭스, `python3 -IB tools/g4_review_dossier.py` 실패 안전(fail-closed) 근거 생성기)
+
 | 외부 검토 항목 | 제출 산출물 (`evidence/`) | 통과 기준 (G4) | 판정 입력란 |
 |---|---|---|---|
-| 외부 규제 전문가(RA) 검토 (G4 ①) | 안전 매뉴얼, 자격 키트, `evidence-manifest.json`, `sbom.cdx.json` | Class A/B SOUP·도구 근거 차단 사항 0건 | [ ] 통과 / [ ] 보완 |
-| 외부 침투 시험 (G4 ③) | `salus build --release` 바이너리, `med.ops` 운영자 경계 API, HL7/DICOM 수신기 | 미해결 치명·높음 취약점 0건 | [ ] 통과 / [ ] 보완 |
-| 도메인 검토자 승인 (G4 ④) | A01 인터페이스 엔진·영상 게이트웨이 인수 근거, M5 볼륨 말뭉치(`#28`) | v1 의료 기능 전체 승인 | [ ] 통과 / [ ] 보완 |
+| 외부 규제 전문가(RA) 검토 (G4 ①) | 안전 매뉴얼, 적격성 검증 키트(`tools/qualification_kit.py`), `evidence-manifest.json`, `sbom.cdx.json` | Class A/B SOUP·도구 근거 차단 사항 0건 | [ ] 통과 / [ ] 보완 |
+| 외부 침투 시험 (G4 ③) | [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) §2 (`PT-01..PT-05`), `salus build --release` 바이너리, `med.ops` 운영자 경계 API, HL7/FHIR/DICOM 수신기 | 미해결 치명·높음 취약점 0건 | [ ] 통과 / [ ] 보완 |
+| 도메인 검토자 승인 (G4 ④) | [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) §3 (`MED-01..MED-07`), A01 인터페이스 엔진·영상 게이트웨이 인수 근거, M5 볼륨 테스트 세트(`#28`) | v1 의료 기능 전체 승인 | [ ] 통과 / [ ] 보완 |
 
 ## 3. P1a ~ v1 전 단계 완료 근거 추적표 (`#32`)
 

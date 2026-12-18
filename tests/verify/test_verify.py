@@ -527,6 +527,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_g3b_dicom_defensive_fuzz.py",
                      "tests/prototype/test_sbom_sealed_integrity.py", "tests/prototype/test_m5_and_evidence.py",
                      "tests/prototype/test_cvd_drill.py", "tests/prototype/test_qualification_kit.py",
+                     "tests/prototype/test_g4_review_dossier.py",
                      "tests/prototype/test_p4_pacs.py", "tests/dicom/test_mwl_acceptance.py", "tests/dicom/test_stgcmt_acceptance.py", "tests/prototype/test_fhir_ig_acceptance.py", "tests/prototype/test_volume_3d_acceptance.py", "tests/g2/test_target_approval_contract.py", "tests/dicom/test_mpps_acceptance.py", "tests/prototype/test_fhirpath_acceptance.py", "tests/prototype/test_fhir_r5_acceptance.py", "tests/prototype/test_process_env_time_io.py", "tests/prototype/test_filesystem_io.py", "tests/prototype/test_ergonomics_text_dx.py", "tests/prototype/test_map_and_json.py", "tests/prototype/test_native_extern_c.py", "tests/prototype/test_general_net_and_stdlib.py", "tests/prototype/test_sqlite_and_gateway_live.py", "tests/prototype/test_rt_pool_abi.py", "tests/prototype/test_rt_tls_http_abi.py", "tests/prototype/test_rt_framing_abi.py", "tests/prototype/test_rt_db_crash_recovery.py", "tests/prototype/test_rt_observability_abi.py", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_build_autolink.py", "tests/prototype/test_i64_arithmetic.py", "tests/prototype/test_pkg_lock_imports.py", "tests/prototype/test_cli_lsp.py", "tests/prototype/test_u32_and_bitwise.py", "tests/prototype/test_stdlib_codec_datetime_worker.py", "tests/prototype/test_stdlib_crypto_and_doc.py", "tests/prototype/test_stdlib_path_cli.py",
                      "tests/backends/test_c99_vs_kcenon_parity.py",
                      "tests/fuzz/differential/test_differential_parity.py",
@@ -605,7 +606,7 @@ class VerificationCLI(unittest.TestCase):
             "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -684,7 +685,7 @@ class VerificationCLI(unittest.TestCase):
                              code=0, env=env, status="incomplete")
         stages = {s["id"]: s for s in report["stages"]}
         native = set(load_verify().REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}
-        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "perf-guarantees",
+        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "g4-review-dossier", "perf-guarantees",
                              "frontend-unit", "sanitizer-build", "sanitizer-frontend", "sanitizer-engines"}:
             self.assertEqual(stages[sid]["status"], "unavailable", sid)
         self.assertEqual(stages["native-lifecycle-asan"]["requires"], ["native-runtime"])
@@ -766,7 +767,7 @@ class VerificationCLI(unittest.TestCase):
             "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -915,7 +916,7 @@ class StageExecution(unittest.TestCase):
             binary = Path(tmp) / "another build" / "salus"
             binary.parent.mkdir()
             binary.symlink_to(sys.executable)
-            target = (set(self.verify.REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
+            target = (set(self.verify.REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}) | {"qualification-kit", "g4-review-dossier"}
             with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
                     self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
                 for stage in self.verify.full_stages(binary):

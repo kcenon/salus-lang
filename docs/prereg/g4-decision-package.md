@@ -2,13 +2,13 @@
 
 > **Language**: **English** | [한국어](g4-decision-package.ko.md)
 
-As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and external review forms required for the P5 regulatory tooling, M5 corpus, v1 release evidence package, and G4 gate passage judgment. Final v1 release approval will be signed by `kcenon` upon completion of external RA review, penetration testing, and domain review.
+As of 2026-12-18 (post-`M14` baseline, updating the 2026-12-07 `75098fd` package), this document compiles all evidence and external review forms required for the P5 regulatory tooling, M5 corpus, v1 release evidence package, and G4 gate passage judgment. Final v1 release approval will be signed by `kcenon` upon completion of external RA review (`#71`), penetration testing, and domain review (`#73`).
 
 ## 1. Safety Manual & Tool Qualification Kit (`#71`) and CVD, Patching & Support Procedures (`#72`)
 
 - **Safety Manual and Tool Qualification Kit (`#71`)**:
-  - Safety Manual: [docs/safety-manual.md](../safety-manual.md) (Class A/B applicability scope, TCB boundary, known limitations, residual use-risk handoff, product manufacturer responsibilities)
-  - Executable Tool Qualification Kit: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, batch verification of `#65`·`#106`·`#68`·`#66`·`#67`·`#27` against a sample Class B product and confirmation of non-release profile rejection)
+  - Safety Manual: [docs/safety-manual.md](../safety-manual.md) (Class A/B applicability scope, TCB boundary, known limitations, residual use-risk handoff, product manufacturer responsibilities, and Section 6 external RA protocol)
+  - Executable Tool Qualification Kit: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, batch verification of `#65`·`#106`·`#68`·`#66`·`#67`·`#27` against a sample Class B product, SHA-256 bindings to `docs/safety-manual.md` / `spec/soup-inventory.md` / `runtime/adapters/kcenon.lock.json`, and confirmation of non-release profile rejection)
   - Reconciliation CLI use specification, task inspection results, and residual use-risk handoff (`usability/handoff.json`) noting that representative-user formative evaluation has not been performed ("not measured")
 - **CVD, Patching, Defect Notification & Support Period (`#72`, FD&C Act §524B alignment)**:
   - Public policy and intake channel: [SECURITY.md](../../SECURITY.md) (48-hour initial acknowledgment, emergency patches for critical/high issues, regular quarterly patches, minimum 3-year security support for v1)
@@ -19,11 +19,13 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
 
 ## 2. External Review Package and Sign-Off Form (`#73`, G4 ①·③·④)
 
+- **Detailed Scope, Attack Surfaces & Responsibility Matrix**: [g4-security-medical-review.md](g4-security-medical-review.md) (`PT-01..PT-05` independent penetration test scope, `MED-01..MED-07` clinical domain responsibility matrix, and fail-closed readiness dossier via `python3 -IB tools/g4_review_dossier.py`)
+
 | External Review Item | Submitted Artifacts (`evidence/`) | Pass Criterion (G4) | Verdict |
 |---|---|---|---|
-| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit, `evidence-manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
-| External penetration test (G4 ③) | `salus build --release` binaries, `med.ops` operator boundary API, HL7/DICOM receivers | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
-| Domain reviewer approval (G4 ④) | A01 interface engine & imaging gateway acceptance evidence, M5 volume corpus (`#28`) | Full approval of v1 clinical functionality | [ ] Pass / [ ] Remediate |
+| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit (`tools/qualification_kit.py`), `evidence-manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
+| External penetration test (G4 ③) | [g4-security-medical-review.md](g4-security-medical-review.md) §2 (`PT-01..PT-05`), `salus build --release` binaries, `med.ops` operator boundary API, HL7/FHIR/DICOM receivers | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
+| Domain reviewer approval (G4 ④) | [g4-security-medical-review.md](g4-security-medical-review.md) §3 (`MED-01..MED-07`), A01 interface engine & imaging gateway acceptance evidence, M5 volume corpus (`#28`) | Full approval of v1 clinical functionality | [ ] Pass / [ ] Remediate |
 
 ## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)
 
