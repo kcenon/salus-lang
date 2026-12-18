@@ -7,8 +7,8 @@ It implements a closed-loop PID temperature controller and emergency over-temper
 
 ## Project Form
 
-- **Form**: Freestanding embedded control kernel (`salus emit-llvm --no-salus-runtime`)
-- **Highlights**: The `main()` path contains no `io::println`, `trace::audit`, tasks, or runtime panics, allowing direct linking with host or embedded toolchains without the Salus runtime.
+- **Form**: Freestanding embedded control kernel (`salus emit-llvm --no-salus-runtime`) + multi-module PID verification suite
+- **Highlights**: `standalone_cutoff.sal` uses zero `io::println`, `trace::audit`, tasks, or runtime panics so it links directly via `emit-llvm --no-salus-runtime` without `libsalus_rt.a`, while `main.sal` verifies the 4-tick PID loop and prints `pid-cycle ticks=4 overtemp-cutoff=true recovery=true status=0`.
 
 ## Project Files
 
@@ -17,7 +17,7 @@ It implements a closed-loop PID temperature controller and emergency over-temper
 - `pid/gains.sal` — Incubator/blood-warmer PID gains and over-temperature cutoff thresholds
 - `pid/clamp.sal` — Duty-cycle saturation, anti-windup integral clamping, and emergency over-temperature cutoff
 - `pid/step.sal` — Discrete-time single-step PID state transition function
-- `main.sal` — Multi-module 4-tick closed-loop simulation entry point and 4 unit tests
+- `main.sal` — Multi-module 4-tick closed-loop simulation entry point (prints `pid-cycle ... status=0`) and 4 unit tests
 - `standalone_cutoff.sal` — Freestanding (`--no-salus-runtime`) triple-thermistor over-temperature cutoff watchdog kernel linked without `libsalus_rt.a`
 
 ## Run and Verify

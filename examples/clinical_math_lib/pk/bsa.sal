@@ -22,30 +22,32 @@ post(r: r > 0.0)
     g
 }
 
-// Mosteller 공식: BSA (m^2) = sqrt((height_cm * weight_kg) / 3600)
+// Mosteller 공식: BSA (m2) = sqrt((height_cm * weight_kg) / 3600)
 // 항암제·소아 약물 체표면적 기반 용량 산출의 표준 기초 함수다.
 #[req("REQ-PK-001")]
-export fn mosteller_bsa(height_cm: f64, weight_kg: f64) -> f64
-pre(height_cm >= 30.0 && height_cm <= 250.0)
-pre(weight_kg >= 1.0 && weight_kg <= 300.0)
-post(r: r > 0.0 && r < 5.0)
+export fn mosteller_bsa(height: f64[cm], weight: f64[kg]) -> f64[m2]
+pre(height >= 30.0[cm] && height <= 250.0[cm])
+pre(weight >= 1.0[kg] && weight <= 300.0[kg])
+post(r: r > 0.0[m2] && r < 5.0[m2])
 {
-    approx_sqrt((height_cm * weight_kg) / 3600.0)
+    let h_val = height / 1.0[cm];
+    let w_val = weight / 1.0[kg];
+    approx_sqrt((h_val * w_val) / 3600.0) * 1.0[m2]
 }
 
 // Devine 공식으로 성인 이상체중(IBW, kg)을 계산한다.
 // is_female == 1 이면 여성(45.5 kg 기준), 0 이면 남성(50.0 kg 기준)을 적용한다.
 #[req("REQ-PK-001")]
-export fn devine_ibw_kg(height_cm: f64, is_female: i32) -> f64
-pre(height_cm >= 152.4 && height_cm <= 230.0)
+export fn devine_ibw(height: f64[cm], is_female: i32) -> f64[kg]
+pre(height >= 152.4[cm] && height <= 230.0[cm])
 pre(is_female == 0 || is_female == 1)
-post(r: r >= 45.0)
+post(r: r >= 45.0[kg])
 {
-    let inches_over_5ft = (height_cm - 152.4) / 2.54;
+    let inches_over_5ft = (height - 152.4[cm]) / 2.54[cm];
     let base = if is_female == 1 {
-        45.5
+        45.5[kg]
     } else {
-        50.0
+        50.0[kg]
     };
-    base + 2.3 * inches_over_5ft
+    base + 2.3[kg] * inches_over_5ft
 }

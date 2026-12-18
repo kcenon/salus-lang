@@ -20,15 +20,18 @@ export struct Image {
     export error: i32;
 }
 
+#[req("REQ-DCM-STORE")]
 export fn maximum_dataset() -> i32 {
     // 파일을 읽을 때 공통 바이트 상한 1 MiB 안에 메타 헤더를 둘 자리를 남긴다.
     1044480
 }
 
+#[req("REQ-DCM-STORE")]
 export fn ct_sop_class() -> str {
     "1.2.840.10008.5.1.4.1.1.2"
 }
 
+#[req("REQ-DCM-STORE")]
 export fn transfer_syntax(explicit: bool) -> str {
     if explicit {
         "1.2.840.10008.1.2.1"
@@ -37,6 +40,7 @@ export fn transfer_syntax(explicit: bool) -> str {
     }
 }
 
+#[req("REQ-DCM-STORE")]
 export fn read_uid(input: &mut Bytes, start: i32, count: i32) -> str {
     if count < 2 || count > 64 || wire::remainder(count, 2) != 0 {
         return "";
@@ -102,6 +106,7 @@ fn malformed() -> Element {
     Element { group: 0, number: 0, vr: 0, start: 0, end: 0, error: 1 }
 }
 
+#[req("REQ-DCM-STORE")]
 export fn element(input: &mut Bytes, offset: i32, end: i32, explicit: bool) -> Element {
     if end - offset < 8 {
         return malformed();
@@ -151,6 +156,7 @@ export fn element(input: &mut Bytes, offset: i32, end: i32, explicit: bool) -> E
 
 // 0은 통과, 1은 형식, 2는 지원하지 않는 미정 길이, 3은 허용되지 않는 미정 길이,
 // 4는 협상·명령과 데이터셋의 UID 불일치다.
+#[req("REQ-DCM-STORE")]
 export fn validate(input: &mut Bytes, explicit: bool, instance: str) -> i32 {
     let size = bytes::len(input);
     if size > maximum_dataset() {
@@ -199,6 +205,7 @@ export fn validate(input: &mut Bytes, explicit: bool, instance: str) -> i32 {
     }
 }
 
+#[req("REQ-DCM-STORE")]
 export fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
     wire::append_integer(output, group, 2, true);
     wire::append_integer(output, number, 2, true);
@@ -219,6 +226,7 @@ export fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr
     }
 }
 
+#[req("REQ-DCM-STORE")]
 export fn text_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: str) {
     let length = text::byte_len(value);
     let data = bytes::from_text(value, length);
@@ -241,11 +249,13 @@ fn unsigned_short(output: &mut Bytes, explicit: bool, group: i32, number: i32, v
     wire::append_integer(output, value, 2, true);
 }
 
+#[req("REQ-DCM-STORE")]
 export fn fixture_uid() -> str {
     "2.25.251823734814795433188356063467571808540"
 }
 
 // 2x2 비압축 정수 픽셀과 고정 DICOM LPS 기하 입력을 가진 합성 CT다.
+#[req("REQ-DCM-STORE")]
 export fn synthetic_ct(output: &mut Bytes, explicit: bool, instance: str) {
     synthetic_ct_with_keys(output, explicit, instance, FixtureKeys {
         study: "2.25.251823734814795433188356063467571808541",
@@ -266,6 +276,7 @@ export struct FixtureKeys {
     export instance_number: str;
 }
 
+#[req("REQ-DCM-STORE")]
 export fn synthetic_ct_with_keys(output: &mut Bytes, explicit: bool, instance: str, keys: FixtureKeys) {
     text_element(output, explicit, 8, 8, "CS", "ORIGINAL\\PRIMARY\\AXIAL");
     text_element(output, explicit, 8, 22, "UI", ct_sop_class());
@@ -312,6 +323,7 @@ export fn synthetic_ct_with_keys(output: &mut Bytes, explicit: bool, instance: s
     wire::append_integer(output, 65535, 2, true);
 }
 
+#[req("REQ-DCM-STORE")]
 export fn publish(path: str, dataset: &mut Bytes, explicit: bool, instance: str) -> i32 {
     let size = bytes::len(dataset);
     let meta = bytes::new(512); // File Meta는 협상한 전송 구문과 관계없이 Explicit VR LE다.
@@ -340,6 +352,7 @@ export fn publish(path: str, dataset: &mut Bytes, explicit: bool, instance: str)
     result
 }
 
+#[req("REQ-DCM-STORE")]
 export fn load(path: str, output: &mut Bytes) -> Image {
     let malformed = Image { instance: "", explicit: false, error: 1 };
     let input = bytes::new(maximum_dataset() + 4096);
@@ -421,6 +434,7 @@ export fn load(path: str, output: &mut Bytes) -> Image {
 
 // 두 전송 구문은 모두 LE이므로 단순 요소의 값 바이트를 그대로 옮길 수 있다.
 // 정의 길이 시퀀스와 Unknown VR은 이 변환에서 지원하지 않는다.
+#[req("REQ-DCM-STORE")]
 export fn to_implicit(input: &mut Bytes, output: &mut Bytes) -> bool {
     let size = bytes::len(input);
     var offset: i32 = 0;
@@ -438,6 +452,7 @@ export fn to_implicit(input: &mut Bytes, output: &mut Bytes) -> bool {
 }
 
 #[test]
+#[verifies("REQ-DCM-STORE")]
 fn validates_uid_in_both_transfer_syntaxes() {
     let data = bytes::new(2048);
     for syntax in 0..2 {
@@ -452,6 +467,7 @@ fn validates_uid_in_both_transfer_syntaxes() {
 }
 
 #[test]
+#[verifies("REQ-DCM-STORE")]
 fn converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un() {
     let explicit = bytes::new(2048);
     let implicit = bytes::new(2048);
@@ -477,6 +493,7 @@ fn converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un() {
 }
 
 #[test]
+#[verifies("REQ-DCM-STORE")]
 fn distinguishes_disallowed_and_unsupported_undefined_lengths() {
     let data = bytes::new(12);
     wire::append_integer(data, 8, 2, true);

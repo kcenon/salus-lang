@@ -1,18 +1,71 @@
-// 임상 리포트 아카이브(SLVR)의 8비트 가산 체크섬 계산 모듈이다.
+// 임상 리포트 아카이브(SLVR)의 IEEE 802.3 CRC-32 무결성 계산 모듈이다.
 module vault.checksum;
 
-// 양수 정수 나눗셈의 나머지를 구한다.
+// 양수 정수 나눗셈의 하위 8비트(0..255)를 구한다.
 #[req("REQ-VLT-001")]
-export fn mod_u8(value: i32) -> i32 {
+export fn mod_u8(value: i32) -> i32
+pre(value >= 0)
+post(r: r >= 0 && r <= 255)
+{
     value - (value / 256) * 256
 }
 
-// 버퍼의 앞에서 count 바이트에 대한 8비트 가산 체크섬(0..255)을 계산한다.
-#[req("REQ-VLT-001")]
-export fn compute(buf: &mut Bytes, count: i32) -> i32 {
-    var acc: i32 = 0;
-    for idx in 0..count {
-        acc = mod_u8(acc + bytes::get(buf, idx));
+// 8비트 범위(0..255)의 부호 있는 바이트를 u32로 안전하게 확장한다.
+fn byte_to_u32(v: i32) -> u32 {
+    var cur = v;
+    var out: u32 = 0;
+    var bit_val: u32 = 1;
+    for _ in 0..8 {
+        if cur % 2 != 0 {
+            out += bit_val;
+        }
+        cur = cur / 2;
+        bit_val *= 2;
     }
-    acc
+    out
+}
+
+// 32비트 부호 없는 정수에서 지정 바이트 인덱스(0=최하위..3=최상위)의 값(0..255)을 추출한다.
+#[req("REQ-VLT-001")]
+export fn byte_at_u32(val: u32, byte_index: i32) -> i32
+pre(byte_index >= 0 && byte_index <= 3)
+post(r: r >= 0 && r <= 255)
+{
+    var shifted = val;
+    for _ in 0..byte_index {
+        shifted = shifted / 256;
+    }
+    var low = shifted % 256;
+    var out: i32 = 0;
+    var bit_val: i32 = 1;
+    for _ in 0..8 {
+        if low % 2 != 0 {
+            out += bit_val;
+        }
+        low = low / 2;
+        bit_val *= 2;
+    }
+    out
+}
+
+// 버퍼의 앞에서 count 바이트에 대한 IEEE 802.3 CRC-32 체크섬을 계산한다.
+#[req("REQ-VLT-001")]
+export fn crc32(buf: &mut Bytes, count: i32) -> u32
+pre(count >= 0)
+{
+    var crc: u32 = 0xFFFFFFFF;
+    for idx in 0..count {
+        let b = byte_to_u32(bytes::get(buf, idx));
+        crc = crc ^ b;
+        var bit: i32 = 0;
+        while bit < 8 {
+            let lsb = crc % 2;
+            crc = crc / 2;
+            if lsb != 0 {
+                crc = crc ^ 0xEDB88320;
+            }
+            bit += 1;
+        }
+    }
+    crc ^ 0xFFFFFFFF
 }

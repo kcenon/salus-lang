@@ -11,6 +11,7 @@ import dicom.storage;
 import dicom.query;
 import dicom.qr_command;
 
+#[req("REQ-DCM-QR")]
 export fn read_destinations(output: &mut Bytes) -> bool {
     let count = wire::decimal(wire::input_line(), 64);
     if count < 0 {
@@ -32,6 +33,7 @@ export fn read_destinations(output: &mut Bytes) -> bool {
     true
 }
 
+#[req("REQ-DCM-QR")]
 export fn destination_port(table: &mut Bytes, title: str) -> i32 {
     let size = bytes::len(table);
     var offset: i32 = 0;
@@ -57,6 +59,7 @@ export struct Operation {
     export destination: str;
 }
 
+#[req("REQ-DCM-QR")]
 export fn respond(stream: &mut TcpStream, operation: &Operation, status: i32, identifier: &mut Bytes,
     completed: i32, failed: i32, warning: i32) -> bool {
     let has_data = bytes::len(identifier) > 0;
@@ -107,10 +110,12 @@ export struct Totals {
     export failed_uids: str;
 }
 
+#[req("REQ-DCM-QR")]
 export fn empty_totals() -> Totals {
     Totals { completed: 0, failed: 0, warning: 0, failed_uids: "" }
 }
 
+#[req("REQ-DCM-QR")]
 export fn record(totals: Totals, status: i32, instance: str) -> Totals {
     var completed = totals.completed;
     var failed = totals.failed;
@@ -131,6 +136,7 @@ export fn record(totals: Totals, status: i32, instance: str) -> Totals {
     Totals { completed, failed, warning, failed_uids }
 }
 
+#[req("REQ-DCM-QR")]
 export fn finalize(totals: &Totals, identifier: &mut Bytes) -> i32 {
     if totals.failed > 0 {
         query::append_failed(identifier, totals.failed_uids);
@@ -144,6 +150,7 @@ export fn finalize(totals: &Totals, identifier: &mut Bytes) -> i32 {
     0
 }
 
+#[req("REQ-DCM-QR")]
 export fn perform(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut Bytes, archive: &mut Bytes,
     identifier: &mut Bytes, operation: &Operation, port: i32) -> bool {
     let seen = bytes::new(query::maximum_files() * 65);
@@ -175,6 +182,7 @@ export fn perform(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut B
 
 // 최종 상태와 실패 UID 식별자가 하위 응답 집계에 따라 함께 바뀌는지 확인한다.
 #[test]
+#[verifies("REQ-DCM-QR")]
 fn finalizes_retrieve_totals() {
     let identifier = bytes::new(query::maximum_identifier());
     let empty = empty_totals();

@@ -91,6 +91,7 @@ INVENTORY = {
     "language/packing_plan.sal": "run",
     "dicom/README.md": "docs",
     "dicom/ct_fixture.sal": "network",
+    "dicom/dicom.requirements.txt": "requirements",
     "dicom/dicom.salproj": "project",
     "dicom/dicom/dataset.sal": "library",
     "dicom/dicom/dimse.sal": "library",
@@ -171,6 +172,7 @@ INVENTORY = {
     "dicom_deid/dicom_deid.salproj": "project",
     "dicom_deid/dicom_deid.requirements.txt": "requirements",
     "dicom_deid/main.sal": "run",
+    "dicom_deid/deid_cli.sal": "network",
     "dicom_deid/deid/uid.sal": "library",
     "dicom_deid/deid/profile.sal": "library",
     "dicom_deid/deid/part10.sal": "library",
@@ -258,6 +260,7 @@ INVENTORY = {
     "dicom_stgcmt/dicom_stgcmt.salproj": "project",
     "dicom_stgcmt/dicom_stgcmt.requirements.txt": "requirements",
     "dicom_stgcmt/main.sal": "run",
+    "dicom_stgcmt/journal_cli.sal": "network",
     "dicom_stgcmt/stgcmt/protocol.sal": "library",
     "dicom_stgcmt/stgcmt/recovery.sal": "library",
     "fhir_ig_validator/README.md": "docs",
@@ -289,12 +292,23 @@ INVENTORY = {
     "fhir_r5_compat/main.sal": "run",
     "fhir_r5_compat/r5/negotiate.sal": "library",
     "fhir_r5_compat/r5/version_diff.sal": "library",
+    "hospital_gateway/README.md": "docs",
+    "hospital_gateway/hospital_gateway.salproj": "project",
+    "hospital_gateway/hospital_gateway.requirements.txt": "requirements",
+    "hospital_gateway/main.sal": "run",
+    "hospital_gateway/gateway_server.sal": "network",
+    "hospital_gateway/gateway_client.sal": "network",
+    "hospital_gateway/gw/ingest.sal": "library",
+    "hospital_gateway/gw/policy.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
                    "examples/dicom/find_scu.sal", "examples/dicom/get_scu.sal", "examples/dicom/move_scu.sal",
                    "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
                    "examples/dicom/store_scu.sal",
+                   "examples/dicom_deid/deid_cli.sal",
+                   "examples/dicom_stgcmt/journal_cli.sal",
+                   "examples/hospital_gateway/gateway_server.sal", "examples/hospital_gateway/gateway_client.sal",
                    "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
                    "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal",
                    "examples/med_ops_tui/tui_app.sal", "examples/icu_dashboard_tui/tui_app.sal",
@@ -642,21 +656,29 @@ RUNS = (
          "audit:pacs-cstore-retry attempt=1 tick=2\naudit:pacs-cstore-retry attempt=2 tick=4\n"
          "audit:pacs-fanout-done aet=AI_STROKE\naudit:pacs-fanout-done aet=PACS_MAIN\n"
          "audit:pacs-fanout-done aet=AI_STROKE\n")),
-    Run("embedded-pid", "순수 스칼라 임베디드 PID 온도 제어 커널 4틱 폐루프를 세 엔진에서 대조한다",
-        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal", QUIET),
-    Run("embedded-pid-cutoff", "libsalus_rt.a 없이 링크되는 무런타임 과온 차단 워치독 커널을 세 엔진에서 대조한다",
-        "examples/embedded_pid/README.md", "examples/embedded_pid/standalone_cutoff.sal", QUIET),
-    Run("clinical-math-lib", "임상 약동학·체표면적·신기능 라이브러리 패키지 진입점을 세 엔진에서 대조한다",
-        "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/demo.sal", QUIET),
+    Run("embedded-pid", "순수 스칼라 임베디드 PID 온도 제어 커널 4틱 폐루프 요약 출력과 반환값 0을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal",
+        (0, "pid-cycle ticks=4 overtemp-cutoff=true recovery=true status=0\n", "result i32:0\n"),
+        flags=("--trace-result",)),
+    Run("embedded-pid-output", "임베디드 PID 커널의 기본 실행 표준 출력 요약을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal",
+        (0, "pid-cycle ticks=4 overtemp-cutoff=true recovery=true status=0\n", "")),
+    Run("embedded-pid-cutoff", "libsalus_rt.a 없이 링크되는 무런타임 과온 차단 워치독 커널의 반환값 0을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/standalone_cutoff.sal",
+        (0, "", "result i32:0\n"), flags=("--trace-result",)),
+    Run("clinical-math-lib", "임상 약동학·체표면적·신기능 라이브러리 패키지 진입점의 반환값 0을 세 엔진에서 대조한다",
+        "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/demo.sal",
+        (0, "", "result i32:0\n"), flags=("--trace-result",)),
     Run("audit-stream-cli", "표준입력 파이프 감사 스트림 필터·집계 CLI를 세 엔진에서 대조한다",
         "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/main.sal",
         (0, "ESCALATE VENT-02 ALARM/CRIT apnea-15s\nARCHIVE PUMP-01 ACCESS/INFO ok\n"
             "REJECT malformed\nSUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n",
          "audit:audit.stream.summary SUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n"),
         stdin=b"ALARM|CRIT|VENT-02|apnea-15s\nACCESS|INFO|PUMP-01|ok\nBADLINE\nEND\n"),
-    Run("report-vault", "SLVR 바이너리 임상 리포트 직렬화·체크섬·변조 탐지를 세 엔진에서 대조한다",
+    Run("report-vault", "SLVR v2 바이너리 임상 리포트 직렬화·IEEE CRC-32·비트/교환/상쇄 변조 탐지를 세 엔진에서 대조한다",
         "examples/report_vault/README.md", "examples/report_vault/main.sal",
-        (0, "packed=true bytes=58 verified=true\ntamper-rejected=true\n", "")),
+        (0, "packed=true bytes=61 verified=true\n"
+            "tamper-rejected=true swap-rejected=true cancel-rejected=true\n", "")),
     Run("signal-batch", "우선순위 병렬 CPU 워커 풀과 비동기 기준선 보정 배치를 세 엔진에서 대조한다",
         "examples/signal_batch/README.md", "examples/signal_batch/main.sal",
         (0, "batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n",
@@ -803,6 +825,11 @@ RUNS = (
             "CASE unknown_version_r4b: type=Patient ver=4.3.0->4.0.1 impact=VERSION_REJECTED diag=ERR_FHIR_VERSION_UNSUPPORTED status=REJECT\n"
             "CASE modext_rejected_r5: type=Patient ver=5.0.0->5.0.0 impact=BLOCKED_MODEXT diag=ERR_MODEXT_REJECTED status=REJECT\n",
          "")),
+    Run("hospital-gateway", "stdlib/salus/(hl7,fhir,json,workflow) 기반 HL7->FHIR 비식별 변환과 전이 정책 요약을 세 엔진에서 대조한다",
+        "examples/hospital_gateway/README.md", "examples/hospital_gateway/main.sal",
+        (0, "fhir=Patient/pat-MSG-GW-001(male) audit_res=Patient/pat-MSG-GW-001 phi_mrn=true\n"
+            "idem=3:HIS|7:ADT^A01|10:MSG-GW-001 start=true finish=true reopen=false backoff_ms=1000\n",
+            "audit:gw.ingest ctrl=MSG-GW-001 type=ADT^A01 fhir_id=pat-MSG-GW-001\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -914,6 +941,7 @@ VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
 DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
 FHIRPATH_SUBSET = "examples/fhirpath_subset/fhirpath_subset.salproj"
 FHIR_R5_COMPAT = "examples/fhir_r5_compat/fhir_r5_compat.salproj"
+HOSPITAL_GATEWAY = "examples/hospital_gateway/hospital_gateway.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -980,6 +1008,12 @@ LIBRARIES = (
     Library("vital-types", "생체신호 범위 타입·의료 코드 모듈은 단독 check에서 진입점 없음이다",
             "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/types.sal", VITAL,
             (1, "", NO_MAIN.format("examples/vital_monitor/vitals/types.sal"))),
+    Library("gw-ingest", "hospital_gateway HL7 인제스트·FHIR 변환 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hospital_gateway/README.md", "examples/hospital_gateway/gw/ingest.sal", HOSPITAL_GATEWAY,
+            (1, "", NO_MAIN.format("examples/hospital_gateway/gw/ingest.sal"))),
+    Library("gw-policy", "hospital_gateway 전달 상태 전이·백오프 정책 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hospital_gateway/README.md", "examples/hospital_gateway/gw/policy.sal", HOSPITAL_GATEWAY,
+            (1, "", NO_MAIN.format("examples/hospital_gateway/gw/policy.sal"))),
     Library("vital-news2", "NEWS2 점수 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
             "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/news2.sal", VITAL,
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/vital_monitor/vitals/news2.sal", "vitals.types",
@@ -1427,42 +1461,194 @@ PROJECT_COMMANDS = (
             ("test", "--project", BAG, "--engines=both", "examples/bag_timer/main.sal"),
             (0, "passed running_states_have_a_finite_time_left (examples/bag_timer/main.sal:34)\n"
                 "1 passed, 0 failed, 0 errors\n", "")),
+    Command("dicom-project", "dicom.salproj의 경로와 요구사항 목록 경로를 JSON으로 푼다",
+            "examples/dicom/dicom.salproj", ("project", DICOM),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom/echo_scp.sal",'
+                '"checks":"$JSON_ROOT/examples/dicom/",'
+                '"requirements":"$JSON_ROOT/examples/dicom/dicom.requirements.txt"}\n', "")),
     Command("dicom-project-check", "DICOM 실습 프로젝트를 검사한다",
             "examples/dicom/dicom.salproj", ("project", "--check", DICOM), QUIET),
-    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋 코덱의 테스트를 세 엔진에서 대조한다",
+    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋 코덱의 요구사항 추적과 테스트를 세 엔진에서 대조한다",
             "examples/dicom/README.md", ("verify", DICOM),
-            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:441)\n"
-                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:455)\n"
-                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:480)\n"
-                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:386)\n"
-                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:245)\n"
-                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:194)\n"
-                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:237)\n"
-                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:282)\n"
-                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:318)\n"
-                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:558)\n"
-                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:599)\n"
-                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:619)\n"
-                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:675)\n"
-                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:696)\n"
-                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:178)\n"
-                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:321)\n"
-                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:340)\n"
-                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:657)\n"
-                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:677)\n"
-                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:706)\n"
-                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:724)\n"
-                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:743)\n"
-                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:788)\n"
-                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:813)\n"
-                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:854)\n"
-                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:956)\n"
-                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:969)\n"
-                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:979)\n"
-                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:994)\n"
-                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:287)\n"
-                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:316)\n"
-                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:329)\n"
+            (0, "REQ-DCM-ECHO [requirement]\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:28:11 maximum_command\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:40:11 append_us\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:46:11 append_ae\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:59:11 append_uid\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:70:11 append_group\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:98:11 echo_request\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:103:11 echo_response\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:115:11 valid_group_header\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:123:11 parse_echo\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:192:11 command_us\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:220:11 receive_message\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:296:11 fragment\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:321:11 append_command\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:352:11 send_fragments\n"
+                "  implementation $ROOT/examples/dicom/dicom/dimse.sal:396:11 send_command\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:11:11 abort_association\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:19:11 receive_failure\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:30:11 reject_association\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:49:11 accept_release\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:114:11 negotiate\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:152:11 serve\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:163:11 initiate_release\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:180:11 unexpected_response\n"
+                "  implementation $ROOT/examples/dicom/dicom/verification.sal:191:11 echo\n"
+                "  test $ROOT/examples/dicom/dicom/dimse.sal:402:4 correlates_echo_command_and_response_by_message_id\n"
+                "REQ-DCM-QR [requirement]\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr.sal:69:11 serve\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr.sal:215:11 send\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr_command.sal:24:11 request\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr_command.sal:39:11 response\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr_command.sal:65:11 pending\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr_command.sal:70:11 warning_status\n"
+                "  implementation $ROOT/examples/dicom/dicom/qr_command.sal:75:11 parse\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:10:11 maximum_identifier\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:15:11 maximum_files\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:157:11 parse\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:216:11 valid_find_response\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:301:11 matches\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:315:11 instance\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:320:11 response\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:333:11 print_match\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:346:11 append_failed\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:351:11 failed_uids\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:399:11 append_file\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:431:11 read_row\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:444:11 first_match\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:465:11 read_find\n"
+                "  implementation $ROOT/examples/dicom/dicom/query.sal:530:11 read_retrieve\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:15:11 read_destinations\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:37:11 destination_port\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:63:11 respond\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:114:11 empty_totals\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:119:11 record\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:140:11 finalize\n"
+                "  implementation $ROOT/examples/dicom/dicom/retrieve.sal:154:11 perform\n"
+                "  test $ROOT/examples/dicom/dicom/qr.sal:248:4 exchanges_get_and_store_in_memory\n"
+                "  test $ROOT/examples/dicom/dicom/qr_command.sal:200:4 round_trips_all_query_retrieve_commands\n"
+                "  test $ROOT/examples/dicom/dicom/qr_command.sal:244:4 rejects_inconsistent_retrieve_responses\n"
+                "  test $ROOT/examples/dicom/dicom/qr_command.sal:290:4 accepts_optional_retrieve_failure_fields\n"
+                "  test $ROOT/examples/dicom/dicom/qr_command.sal:327:4 ignores_remaining_in_final_retrieve_responses\n"
+                "  test $ROOT/examples/dicom/dicom/query.sal:574:4 encodes_sorted_identifier_with_vr_padding\n"
+                "  test $ROOT/examples/dicom/dicom/query.sal:616:4 matches_exact_universal_uid_list_and_wildcards\n"
+                "  test $ROOT/examples/dicom/dicom/query.sal:637:4 rejects_missing_or_multiple_ancestor_uids\n"
+                "  test $ROOT/examples/dicom/dicom/query.sal:694:4 deduplicates_at_the_selected_level\n"
+                "  test $ROOT/examples/dicom/dicom/query.sal:716:4 extracts_archive_keys_and_encodes_missing_values\n"
+                "  test $ROOT/examples/dicom/dicom/retrieve.sal:186:4 finalizes_retrieve_totals\n"
+                "REQ-DCM-STORE [requirement]\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:24:11 maximum_dataset\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:30:11 ct_sop_class\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:35:11 transfer_syntax\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:44:11 read_uid\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:110:11 element\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:160:11 validate\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:209:11 header\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:230:11 text_element\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:253:11 fixture_uid\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:259:11 synthetic_ct\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:280:11 synthetic_ct_with_keys\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:327:11 publish\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:356:11 load\n"
+                "  implementation $ROOT/examples/dicom/dicom/dataset.sal:438:11 to_implicit\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:19:11 store_command\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:48:11 parse_store\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:128:11 save\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:149:11 serve\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:242:11 send\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:248:11 send_move\n"
+                "  implementation $ROOT/examples/dicom/dicom/storage.sal:285:11 exchange\n"
+                "  test $ROOT/examples/dicom/dicom/dataset.sal:456:4 validates_uid_in_both_transfer_syntaxes\n"
+                "  test $ROOT/examples/dicom/dicom/dataset.sal:471:4 converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un\n"
+                "  test $ROOT/examples/dicom/dicom/dataset.sal:497:4 distinguishes_disallowed_and_unsupported_undefined_lengths\n"
+                "  test $ROOT/examples/dicom/dicom/storage.sal:329:4 parses_store_command_and_optional_response_uids\n"
+                "  test $ROOT/examples/dicom/dicom/storage.sal:349:4 encodes_suboperation_priority\n"
+                "REQ-DCM-UL [requirement]\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:34:11 verification_sop_class\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:39:11 qr_sop_class\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:164:11 negotiated_syntax\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:179:11 is_accepted\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:286:11 parse_request\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:398:11 request\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:413:11 accept\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:418:11 accept_with_role\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:465:11 parse_accept\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:536:11 qr_request\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:554:11 context_service\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:565:11 storage_context\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:584:11 parse_qr_request\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:596:11 parse_qr_accept\n"
+                "  implementation $ROOT/examples/dicom/dicom/ul.sal:660:11 send_control\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:673:4 negotiates_verification_context_and_received_maximum\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:694:4 round_trips_ct_role_selection\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:724:4 rejects_short_role_selection_before_a_valid_subitem\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:743:4 rejects_non_binary_roles_even_for_other_sop_classes\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:763:4 keeps_echo_and_store_accepts_for_zero_ct_roles\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:809:4 accepts_qr_requests_without_reverse_ct_roles\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:835:4 selects_implicit_for_a_qr_storage_context_offering_both_syntaxes\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:877:4 answers_all_contexts_in_a_large_associate_request\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:980:4 accepts_unordered_get_contexts_and_identical_ct_roles\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:994:4 rejects_conflicting_ct_roles\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:1005:4 rejects_unproposed_and_duplicate_get_context_ids\n"
+                "  test $ROOT/examples/dicom/dicom/ul.sal:1021:4 prefers_primary_storage_context_in_unordered_accept\n"
+                "REQ-DCM-WIRE [requirement]\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:9:11 maximum_pdu\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:18:11 remainder\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:24:11 integer\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:49:11 append_integer\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:63:11 append_slice\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:70:11 equals_slice\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:85:11 matches_text\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:93:11 append_zeros\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:123:11 receive_pdu\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:152:11 receive_header\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:162:11 receive_body\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:172:11 send_pdu\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:185:11 input_line\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:191:11 slice_text\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:200:11 printable_ascii\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:211:11 decimal\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:234:11 read_port\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:243:11 ae_title\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:264:11 read_ae_title\n"
+                "  implementation $ROOT/examples/dicom/dicom/wire.sal:277:11 read_called_title\n"
+                "  test $ROOT/examples/dicom/dicom/wire.sal:308:4 checks_signed_integer_boundary_in_both_byte_orders\n"
+                "  test $ROOT/examples/dicom/dicom/wire.sal:338:4 preserves_non_text_bytes\n"
+                "  test $ROOT/examples/dicom/dicom/wire.sal:352:4 bounds_associate_request_length_before_reading_the_body\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:456)\n"
+                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:471)\n"
+                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:497)\n"
+                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:402)\n"
+                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:248)\n"
+                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:200)\n"
+                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:244)\n"
+                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:290)\n"
+                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:327)\n"
+                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:574)\n"
+                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:616)\n"
+                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:637)\n"
+                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:694)\n"
+                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:716)\n"
+                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:186)\n"
+                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:329)\n"
+                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:349)\n"
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:673)\n"
+                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:694)\n"
+                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:724)\n"
+                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:743)\n"
+                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:763)\n"
+                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:809)\n"
+                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:835)\n"
+                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:877)\n"
+                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:980)\n"
+                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:994)\n"
+                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:1005)\n"
+                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:1021)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:308)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:338)\n"
+                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:352)\n"
                 "32 passed, 0 failed, 0 errors\n", "")),
     Command("vital-monitor-project", "생체신호 조기경보 모니터 프로젝트의 진입점·검사 범위·요구사항 경로를 해석한다",
             "examples/vital_monitor/vital_monitor.salproj", ("project", VITAL),
@@ -1882,38 +2068,38 @@ PROJECT_COMMANDS = (
     Command("verify-embedded-pid", "embedded_pid 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/embedded_pid/README.md", ("verify", PID),
             (0, "RC-PID-OVERTEMP [risk_control, hazard=HAZ-PID-THERMAL-BURN]\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:38:11 apply_overtemp_cutoff\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:68:4 overtemp_forces_zero_duty_and_clears_integral\n"
                 "RC-PID-SAFE-STEP [risk_control, hazard=HAZ-PID-CONTROL-LOSS]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:78:4 invalid_timestep_fails_safe_to_zero\n"
                 "REQ-PID-001 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:8:11 incubator_kp\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:14:11 incubator_ki\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:20:11 incubator_kd\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:46:4 warming_produces_positive_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:49:4 warming_produces_positive_duty\n"
                 "REQ-PID-002 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:7:11 clamp_range\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:19:11 clamp_duty\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:25:11 clamp_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:28:11 clamp_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:26:11 incubator_integral_limit\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:32:11 incubator_max_duty\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:54:4 saturation_and_anti_windup_hold\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:57:4 saturation_and_anti_windup_hold\n"
                 "REQ-PID-003 [requirement]\n"
-                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:38:11 apply_overtemp_cutoff\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:38:11 incubator_cutoff_temp\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:68:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:78:4 invalid_timestep_fails_safe_to_zero\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed warming_produces_positive_duty ($ROOT/examples/embedded_pid/main.sal:46)\n"
-                "passed saturation_and_anti_windup_hold ($ROOT/examples/embedded_pid/main.sal:54)\n"
-                "passed overtemp_forces_zero_duty_and_clears_integral ($ROOT/examples/embedded_pid/main.sal:65)\n"
-                "passed invalid_timestep_fails_safe_to_zero ($ROOT/examples/embedded_pid/main.sal:75)\n"
+                "passed warming_produces_positive_duty ($ROOT/examples/embedded_pid/main.sal:49)\n"
+                "passed saturation_and_anti_windup_hold ($ROOT/examples/embedded_pid/main.sal:57)\n"
+                "passed overtemp_forces_zero_duty_and_clears_integral ($ROOT/examples/embedded_pid/main.sal:68)\n"
+                "passed invalid_timestep_fails_safe_to_zero ($ROOT/examples/embedded_pid/main.sal:78)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-clinical-math-lib", "clinical_math_lib.salproj의 경로를 JSON으로 푼다",
             "examples/clinical_math_lib/clinical_math_lib.salproj", ("project", PKLIB),
@@ -1925,32 +2111,32 @@ PROJECT_COMMANDS = (
     Command("verify-clinical-math-lib", "clinical_math_lib 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/clinical_math_lib/README.md", ("verify", PKLIB),
             (0, "RC-PK-MAX-LOAD [risk_control, hazard=HAZ-PK-OVERDOSE]\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "RC-PK-RENAL-BOUNDS [risk_control, hazard=HAZ-PK-NEPHROTOXICITY]\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:11:11 cockcroft_gault\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-001 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:9:11 approx_sqrt\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:28:11 mosteller_bsa\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:39:11 devine_ibw_kg\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:39:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:41:11 devine_ibw\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:41:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
                 "REQ-PK-002 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:32:11 renal_tier\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:11:11 cockcroft_gault\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:34:11 renal_tier\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-003 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval_h\n"
-                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate_mg_per_h\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:39)\n"
-                "passed cockcroft_gault_distinguishes_sex_and_renal_tiers ($ROOT/examples/clinical_math_lib/demo.sal:50)\n"
-                "passed vancomycin_loading_cap_and_interval_adjust_for_renal_function ($ROOT/examples/clinical_math_lib/demo.sal:68)\n"
+                "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:41)\n"
+                "passed cockcroft_gault_distinguishes_sex_and_renal_tiers ($ROOT/examples/clinical_math_lib/demo.sal:52)\n"
+                "passed vancomycin_loading_cap_and_interval_adjust_for_renal_function ($ROOT/examples/clinical_math_lib/demo.sal:70)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
     Command("project-audit-stream-cli", "audit_stream_cli.salproj의 경로를 JSON으로 푼다",
             "examples/audit_stream_cli/audit_stream_cli.salproj", ("project", AUDCLI),
@@ -1992,8 +2178,9 @@ PROJECT_COMMANDS = (
     Command("verify-mllp-bridge", "mllp_bridge 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/mllp_bridge/README.md", ("verify", MLLP),
             (0, "RC-MLLP-ACK-VERIFY [risk_control, hazard=HAZ-MLLP-SILENT-DROP]\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:9:11 build_ack\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:39:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:45:11 build_ack\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:103:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:121:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
                 "RC-MLLP-FRAME-BOUNDARY [risk_control, hazard=HAZ-MLLP-FRAME-SMUGGLE]\n"
                 "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:38:11 decode\n"
                 "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:69:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
@@ -2002,20 +2189,23 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:38:11 decode\n"
                 "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:69:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
                 "REQ-MLLP-002 [requirement]\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:9:11 build_ack\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:32:11 is_accepted_ack\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:39:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:45:11 build_ack\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:96:11 is_accepted_ack\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:103:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:121:4 parses_multisegment_hl7_with_phi_isolation_without_leaking_pid\n"
                 "REQ-MLLP-003 [requirement]\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:13:11 read_line_trimmed\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:23:11 parse_port\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:42:11 send_message\n"
-                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:56:11 recv_message\n"
-                "  test $ROOT/examples/mllp_bridge/mllp/transport.sal:88:4 parses_valid_and_rejects_invalid_tcp_ports\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:18:11 read_line_trimmed\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:28:11 parse_port\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:47:11 send_message\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:61:11 recv_frame\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:116:11 recv_message\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/transport.sal:126:4 parses_valid_and_rejects_invalid_tcp_ports\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed builds_aa_for_supported_messages_and_ae_for_invalid_ones ($ROOT/examples/mllp_bridge/mllp/ack.sal:39)\n"
+                "passed builds_aa_for_supported_messages_and_ae_for_invalid_ones ($ROOT/examples/mllp_bridge/mllp/ack.sal:103)\n"
+                "passed parses_multisegment_hl7_with_phi_isolation_without_leaking_pid ($ROOT/examples/mllp_bridge/mllp/ack.sal:121)\n"
                 "passed encodes_and_decodes_mllp_and_rejects_smuggled_delimiters ($ROOT/examples/mllp_bridge/mllp/frame.sal:69)\n"
-                "passed parses_valid_and_rejects_invalid_tcp_ports ($ROOT/examples/mllp_bridge/mllp/transport.sal:88)\n"
-                "3 passed, 0 failed, 0 errors\n", "")),
+                "passed parses_valid_and_rejects_invalid_tcp_ports ($ROOT/examples/mllp_bridge/mllp/transport.sal:126)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-report-vault", "report_vault.salproj의 경로를 JSON으로 푼다",
             "examples/report_vault/report_vault.salproj", ("project", VAULT),
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/report_vault/main.sal",'
@@ -2027,27 +2217,28 @@ PROJECT_COMMANDS = (
             "examples/report_vault/README.md", ("verify", VAULT),
             (0, "RC-VLT-ATOMIC-NO-OVERWRITE [risk_control, hazard=HAZ-VLT-RECORD-OVERWRITE]\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "  test $ROOT/examples/report_vault/main.sal:151:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
                 "RC-VLT-TAMPER-DETECT [risk_control, hazard=HAZ-VLT-CORRUPT-RECORD]\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:55:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:80:4 rejects_corrupted_checksum_and_wrong_magic\n"
                 "REQ-VLT-001 [requirement]\n"
                 "  implementation $ROOT/examples/report_vault/vault/checksum.sal:6:11 mod_u8\n"
-                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:12:11 compute\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:18:11 pack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:34:4 packs_and_unpacks_valid_slvr_report\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:30:11 byte_at_u32\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:53:11 crc32\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:20:11 pack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:55:4 packs_and_unpacks_valid_slvr_report\n"
                 "REQ-VLT-002 [requirement]\n"
-                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
-                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:55:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:80:4 rejects_corrupted_checksum_and_wrong_magic\n"
                 "REQ-VLT-003 [requirement]\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:9:11 read_line_trimmed\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
                 "  implementation $ROOT/examples/report_vault/vault/storage.sal:38:11 load_and_verify\n"
-                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "  test $ROOT/examples/report_vault/main.sal:151:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed packs_and_unpacks_valid_slvr_report ($ROOT/examples/report_vault/main.sal:34)\n"
-                "passed rejects_corrupted_checksum_and_wrong_magic ($ROOT/examples/report_vault/main.sal:51)\n"
-                "passed rejects_empty_path_or_empty_payload_before_disk_io ($ROOT/examples/report_vault/main.sal:83)\n"
+                "passed packs_and_unpacks_valid_slvr_report ($ROOT/examples/report_vault/main.sal:55)\n"
+                "passed rejects_corrupted_checksum_and_wrong_magic ($ROOT/examples/report_vault/main.sal:80)\n"
+                "passed rejects_empty_path_or_empty_payload_before_disk_io ($ROOT/examples/report_vault/main.sal:151)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
     Command("project-signal-batch", "signal_batch.salproj의 경로를 JSON으로 푼다",
             "examples/signal_batch/signal_batch.salproj", ("project", SIGBATCH),
@@ -2198,35 +2389,35 @@ PROJECT_COMMANDS = (
             "examples/dicom_mwl/README.md", ("verify", DICOM_MWL),
             (0, "RC-MWL-CHARSET [risk_control, hazard=HAZ-MWL-MOJIBAKE-MISID]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:23:11 classify_charset\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:156:4 test_charset_classification\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:160:4 test_charset_classification\n"
                 "RC-MWL-HOMONYM [risk_control, hazard=HAZ-MWL-WRONG-PATIENT]\n"
-                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:52:11 reconcile_patient\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:134:4 test_homonym_different_dob_is_rejected\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:54:11 reconcile_patient\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:138:4 test_homonym_different_dob_is_rejected\n"
                 "RC-MWL-PHI-SCOPE [risk_control, hazard=HAZ-MWL-BULK-PHI-LEAK]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:177:4 test_rejects_unbounded_wildcard_and_empty_query\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:181:4 test_rejects_unbounded_wildcard_and_empty_query\n"
                 "REQ-MWL-CHARSET [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:23:11 classify_charset\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:156:4 test_charset_classification\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:160:4 test_charset_classification\n"
                 "REQ-MWL-KEYS [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:8:11 sop_class_uid\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:103:11 has_prefix\n"
-                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:126:11 matches_entry\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:213:4 test_date_range_and_korean_prefix_matching\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:128:11 matches_entry\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:217:4 test_date_range_and_korean_prefix_matching\n"
                 "REQ-MWL-RECONCILE [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:37:11 decision_label\n"
-                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:52:11 reconcile_patient\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:134:4 test_homonym_different_dob_is_rejected\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:160:4 test_missing_accession_and_duplicate_order_are_quarantined\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:54:11 reconcile_patient\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:138:4 test_homonym_different_dob_is_rejected\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:164:4 test_missing_accession_and_duplicate_order_are_quarantined\n"
                 "REQ-MWL-WILDCARD [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
-                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:177:4 test_rejects_unbounded_wildcard_and_empty_query\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:181:4 test_rejects_unbounded_wildcard_and_empty_query\n"
                 "7 IDs, 0 issues (static links)\n"
-                "passed test_homonym_different_dob_is_rejected ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:134)\n"
-                "passed test_missing_accession_and_duplicate_order_are_quarantined ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:160)\n"
-                "passed test_charset_classification ($ROOT/examples/dicom_mwl/mwl/worklist.sal:156)\n"
-                "passed test_rejects_unbounded_wildcard_and_empty_query ($ROOT/examples/dicom_mwl/mwl/worklist.sal:177)\n"
-                "passed test_date_range_and_korean_prefix_matching ($ROOT/examples/dicom_mwl/mwl/worklist.sal:213)\n"
+                "passed test_homonym_different_dob_is_rejected ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:138)\n"
+                "passed test_missing_accession_and_duplicate_order_are_quarantined ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:164)\n"
+                "passed test_charset_classification ($ROOT/examples/dicom_mwl/mwl/worklist.sal:160)\n"
+                "passed test_rejects_unbounded_wildcard_and_empty_query ($ROOT/examples/dicom_mwl/mwl/worklist.sal:181)\n"
+                "passed test_date_range_and_korean_prefix_matching ($ROOT/examples/dicom_mwl/mwl/worklist.sal:217)\n"
                 "5 passed, 0 failed, 0 errors\n", "")),
     Command("project-dicom-stgcmt", "dicom_stgcmt.salproj의 경로를 JSON으로 푼다",
             "examples/dicom_stgcmt/dicom_stgcmt.salproj", ("project", DICOM_STGCMT),
@@ -2238,41 +2429,41 @@ PROJECT_COMMANDS = (
     Command("verify-dicom-stgcmt", "dicom_stgcmt 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/dicom_stgcmt/README.md", ("verify", DICOM_STGCMT),
             (0, "RC-STGCMT-DELETE-GATE [risk_control, hazard=HAZ-STGCMT-PREMATURE-DELETE]\n"
-                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:135:11 can_delete_local_instance\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:138:11 can_delete_local_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:169:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
                 "RC-STGCMT-FSYNC [risk_control, hazard=HAZ-STGCMT-VOLATILE-ACK]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:39:11 evaluate_instance\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146:4 test_unflushed_instance_is_never_committed\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:151:4 test_unflushed_instance_is_never_committed\n"
                 "RC-STGCMT-PARTIAL [risk_control, hazard=HAZ-STGCMT-PARTIAL-LOSS]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:83:11 build_event_report\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:169:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
                 "RC-STGCMT-RECOVERY [risk_control, hazard=HAZ-STGCMT-ORPHAN-TX]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134:4 test_delayed_reply_within_window_and_expired_retry\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163:4 test_restart_recovery_and_duplicate_idempotency\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:137:4 test_delayed_reply_within_window_and_expired_retry\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:166:4 test_restart_recovery_and_duplicate_idempotency\n"
                 "REQ-STGCMT-DELAYED [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:38:11 phase_label\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134:4 test_delayed_reply_within_window_and_expired_retry\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:137:4 test_delayed_reply_within_window_and_expired_retry\n"
                 "REQ-STGCMT-FSYNC [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:8:11 sop_class_uid\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:14:11 sop_instance_uid\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:39:11 evaluate_instance\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146:4 test_unflushed_instance_is_never_committed\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:151:4 test_unflushed_instance_is_never_committed\n"
                 "REQ-STGCMT-PARTIAL [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:54:11 status_code\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:65:11 is_committed_code\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:83:11 build_event_report\n"
-                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:135:11 can_delete_local_instance\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:138:11 can_delete_local_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:169:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
                 "REQ-STGCMT-RESTART [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
-                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163:4 test_restart_recovery_and_duplicate_idempotency\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:166:4 test_restart_recovery_and_duplicate_idempotency\n"
                 "8 IDs, 0 issues (static links)\n"
-                "passed test_unflushed_instance_is_never_committed ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146)\n"
-                "passed test_partial_failure_blocks_deletion_of_failed_instance_only ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164)\n"
-                "passed test_delayed_reply_within_window_and_expired_retry ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134)\n"
-                "passed test_restart_recovery_and_duplicate_idempotency ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163)\n"
+                "passed test_unflushed_instance_is_never_committed ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:151)\n"
+                "passed test_partial_failure_blocks_deletion_of_failed_instance_only ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:169)\n"
+                "passed test_delayed_reply_within_window_and_expired_retry ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:137)\n"
+                "passed test_restart_recovery_and_duplicate_idempotency ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:166)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-fhir-ig", "fhir_ig_validator.salproj의 경로를 JSON으로 푼다",
             "examples/fhir_ig_validator/fhir_ig_validator.salproj", ("project", FHIR_IG),
@@ -2284,39 +2475,44 @@ PROJECT_COMMANDS = (
     Command("verify-fhir-ig", "fhir_ig_validator 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/fhir_ig_validator/README.md", ("verify", FHIR_IG),
             (0, "RC-FHIR-MODIFIER-EXT [risk_control, hazard=HAZ-FHIR-SILENT-MODEXT]\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:55:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:74:11 validate_observation_base_r4\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:96:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:151:4 test_parse_patient_json_roundtrip_and_modifier_extension\n"
                 "RC-IG-CARDINALITY [risk_control, hazard=HAZ-IG-INCOMPLETE-PATIENT]\n"
                 "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:36:11 validate_krcore_patient\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:153:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:157:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
                 "RC-IG-LOINC-BINDING [risk_control, hazard=HAZ-IG-UNBOUND-CODE]\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:93:11 validate_krcore_vitals\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:171:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:95:11 validate_krcore_vitals\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:175:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
                 "REQ-IG-BASE-R4 [requirement]\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:31:11 is_valid_r4_gender\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:41:11 is_valid_r4_obs_status\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:33:11 is_valid_r4_gender\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:43:11 is_valid_r4_obs_status\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:55:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:74:11 validate_observation_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:120:11 parse_patient_json\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:96:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:151:4 test_parse_patient_json_roundtrip_and_modifier_extension\n"
                 "REQ-IG-BINDING [requirement]\n"
                 "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:22:11 krcore_vitals_profile\n"
                 "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:28:11 is_krcore_identifier_system\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:93:11 validate_krcore_vitals\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:171:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:95:11 validate_krcore_vitals\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:175:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
                 "REQ-IG-KRCORE [requirement]\n"
                 "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:17:11 krcore_patient_profile\n"
                 "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:36:11 validate_krcore_patient\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:153:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:157:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
                 "REQ-IG-MODEXT [requirement]\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
-                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
-                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:55:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:74:11 validate_observation_base_r4\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:96:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:151:4 test_parse_patient_json_roundtrip_and_modifier_extension\n"
                 "7 IDs, 0 issues (static links)\n"
-                "passed test_patient_passes_base_r4_but_fails_krcore_cardinality ($ROOT/examples/fhir_ig_validator/ig/profile.sal:153)\n"
-                "passed test_observation_passes_base_r4_but_fails_loinc_binding ($ROOT/examples/fhir_ig_validator/ig/profile.sal:171)\n"
-                "passed test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext ($ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90)\n"
-                "3 passed, 0 failed, 0 errors\n", "")),
+                "passed test_patient_passes_base_r4_but_fails_krcore_cardinality ($ROOT/examples/fhir_ig_validator/ig/profile.sal:157)\n"
+                "passed test_observation_passes_base_r4_but_fails_loinc_binding ($ROOT/examples/fhir_ig_validator/ig/profile.sal:175)\n"
+                "passed test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext ($ROOT/examples/fhir_ig_validator/ig/r4_base.sal:96)\n"
+                "passed test_parse_patient_json_roundtrip_and_modifier_extension ($ROOT/examples/fhir_ig_validator/ig/r4_base.sal:151)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-volume-3d", "volume_3d_measure.salproj의 경로를 JSON으로 푼다",
             "examples/volume_3d_measure/volume_3d_measure.salproj", ("project", VOL3D),
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/volume_3d_measure/main.sal",'
@@ -2363,44 +2559,44 @@ PROJECT_COMMANDS = (
     Command("verify-dicom-mpps", "dicom_mpps 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/dicom_mpps/README.md", ("verify", DICOM_MPPS),
             (0, "RC-MPPS-COMPLETION-GATE [requirement]\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:154:4 test_completion_and_discontinue_gates\n"
                 "RC-MPPS-DUP-ORDER [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:203:4 test_out_of_order_set_rejected\n"
                 "RC-MPPS-STATE-TRANSITION [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:56:11 empty_instance\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:221:11 apply_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:257:11 apply_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:129:4 test_create_and_duplicate_rejection\n"
                 "RC-MPPS-TERMINAL-LOCK [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:24:11 record_transition_audit\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:257:11 apply_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:221:4 test_terminal_state_immutable\n"
                 "REQ-MPPS-01 [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:50:11 mpps_sop_class_uid\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:56:11 empty_instance\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:221:11 apply_create\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:129:4 test_create_and_duplicate_rejection\n"
                 "REQ-MPPS-02 [requirement]\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:221:11 apply_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:257:11 apply_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:154:4 test_completion_and_discontinue_gates\n"
                 "REQ-MPPS-03 [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:203:4 test_out_of_order_set_rejected\n"
                 "REQ-MPPS-04 [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:15:11 new_patient_context\n"
                 "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:24:11 record_transition_audit\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
-                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:127:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:257:11 apply_set\n"
                 "  test $ROOT/examples/dicom_mpps/main.sal:221:4 test_terminal_state_immutable\n"
                 "8 IDs, 0 issues (static links)\n"
                 "passed test_create_and_duplicate_rejection ($ROOT/examples/dicom_mpps/main.sal:129)\n"
@@ -2419,41 +2615,41 @@ PROJECT_COMMANDS = (
             "examples/fhirpath_subset/README.md", ("verify", FHIRPATH_SUBSET),
             (0, "RC-FP-BOUNDED-DEPTH [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:15:11 max_eval_depth\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:68:11 check_depth\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:70:11 check_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:151:4 test_bounded_depth_limit\n"
                 "RC-FP-FAIL-CLOSED [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:21:11 check_operator\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:127:4 test_unsupported_operators_fail_closed\n"
                 "RC-FP-THREE-VALUED [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:26:11 fp_or\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:39:11 fp_and\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:54:11 fp_implies\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:42:11 fp_and\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:60:11 fp_implies\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:113:4 test_three_valued_logic_and_empty_propagation\n"
                 "RC-FP-TYPE-SAFE [requirement]\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:70:11 fp_gt_optional\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:79:11 fp_gt_optional\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:85:4 test_ig_invariants_pass_and_fail\n"
                 "REQ-FP-01 [requirement]\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:85:4 test_ig_invariants_pass_and_fail\n"
                 "REQ-FP-02 [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:26:11 fp_or\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:39:11 fp_and\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:54:11 fp_implies\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:70:11 fp_gt_optional\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:42:11 fp_and\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:60:11 fp_implies\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:79:11 fp_gt_optional\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:113:4 test_three_valued_logic_and_empty_propagation\n"
                 "REQ-FP-03 [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:21:11 check_operator\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:127:4 test_unsupported_operators_fail_closed\n"
                 "REQ-FP-04 [requirement]\n"
                 "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:15:11 max_eval_depth\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:68:11 check_depth\n"
-                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:70:11 check_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:103:11 eval_invariant\n"
                 "  test $ROOT/examples/fhirpath_subset/main.sal:151:4 test_bounded_depth_limit\n"
                 "8 IDs, 0 issues (static links)\n"
                 "passed test_ig_invariants_pass_and_fail ($ROOT/examples/fhirpath_subset/main.sal:85)\n"
@@ -2471,14 +2667,16 @@ PROJECT_COMMANDS = (
     Command("verify-fhir-r5-compat", "fhir_r5_compat 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
             "examples/fhir_r5_compat/README.md", ("verify", FHIR_R5_COMPAT),
             (0, "RC-R5-BREAKING-DIFF [requirement]\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:145:4 test_breaking_resource_diffs\n"
+                "  test $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:180:4 test_parse_r4_r5_json_envelopes_and_compat\n"
                 "RC-R5-MODEXT-LOCK [requirement]\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:199:4 test_modifier_extension_fail_closed\n"
+                "  test $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:180:4 test_parse_r4_r5_json_envelopes_and_compat\n"
                 "RC-R5-NO-SILENT-COERCE [requirement]\n"
                 "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:172:4 test_r4_invariants_preserved_without_silent_coercion\n"
                 "RC-R5-VERSION-GUARD [requirement]\n"
                 "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:15:11 is_known_version\n"
@@ -2489,21 +2687,64 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:128:4 test_version_negotiation_guard\n"
                 "REQ-R5-02 [requirement]\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:131:11 parse_envelope_json\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:145:4 test_breaking_resource_diffs\n"
+                "  test $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:180:4 test_parse_r4_r5_json_envelopes_and_compat\n"
                 "REQ-R5-03 [requirement]\n"
                 "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:172:4 test_r4_invariants_preserved_without_silent_coercion\n"
                 "REQ-R5-04 [requirement]\n"
-                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:33:11 evaluate_resource_compat\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:131:11 parse_envelope_json\n"
                 "  test $ROOT/examples/fhir_r5_compat/main.sal:199:4 test_modifier_extension_fail_closed\n"
+                "  test $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:180:4 test_parse_r4_r5_json_envelopes_and_compat\n"
                 "8 IDs, 0 issues (static links)\n"
                 "passed test_version_negotiation_guard ($ROOT/examples/fhir_r5_compat/main.sal:128)\n"
                 "passed test_breaking_resource_diffs ($ROOT/examples/fhir_r5_compat/main.sal:145)\n"
                 "passed test_r4_invariants_preserved_without_silent_coercion ($ROOT/examples/fhir_r5_compat/main.sal:172)\n"
                 "passed test_modifier_extension_fail_closed ($ROOT/examples/fhir_r5_compat/main.sal:199)\n"
-                "4 passed, 0 failed, 0 errors\n", "")),
+                "passed test_parse_r4_r5_json_envelopes_and_compat ($ROOT/examples/fhir_r5_compat/r5/version_diff.sal:180)\n"
+                "5 passed, 0 failed, 0 errors\n", "")),
+    Command("project-hospital-gateway", "hospital_gateway.salproj의 경로를 JSON으로 푼다",
+            "examples/hospital_gateway/hospital_gateway.salproj", ("project", HOSPITAL_GATEWAY),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/hospital_gateway/main.sal",'
+                '"checks":"$JSON_ROOT/examples/hospital_gateway/",'
+                '"requirements":"$JSON_ROOT/examples/hospital_gateway/hospital_gateway.requirements.txt"}\n', "")),
+    Command("verify-hospital-gateway", "hospital_gateway 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/hospital_gateway/README.md", ("verify", HOSPITAL_GATEWAY),
+            (0, "RC-GW-PHI-ISOLATION [risk_control, hazard=HAZ-GW-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "RC-GW-RETRY-BOUND [risk_control, hazard=HAZ-GW-RETRY-STORM]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "RC-GW-STATE-LOCK [risk_control, hazard=HAZ-GW-ILLEGAL-TRANSITION]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "REQ-GW-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:109:11 audit_resource_id\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "REQ-GW-INGEST [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:115:11 summarize_fhir_json\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:60:4 rejects_malformed_and_unsupported_hl7_messages\n"
+                "REQ-GW-PHI [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "REQ-GW-POLICY [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:36:11 delivery_idempotency_key\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:45:11 is_terminal_code\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed ingests_hl7_into_deidentified_fhir_json_without_leaking_phi ($ROOT/examples/hospital_gateway/main.sal:36)\n"
+                "passed rejects_malformed_and_unsupported_hl7_messages ($ROOT/examples/hospital_gateway/main.sal:60)\n"
+                "passed enforces_workflow_transitions_and_bounded_retry_backoff ($ROOT/examples/hospital_gateway/main.sal:76)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2535,7 +2776,7 @@ CANONICAL = (
     "telemetry_frame/wire/waveform.sal",
     "infusion_pump/main.sal", "infusion_pump/pump/dosing.sal", "infusion_pump/pump/state.sal",
     "infusion_pump/pump/controller.sal",
-    "dicom_deid/main.sal", "dicom_deid/deid/uid.sal", "dicom_deid/deid/profile.sal",
+    "dicom_deid/main.sal", "dicom_deid/deid_cli.sal", "dicom_deid/deid/uid.sal", "dicom_deid/deid/profile.sal",
     "dicom_deid/deid/part10.sal",
     "pacs_router/main.sal", "pacs_router/pacs/aet.sal", "pacs_router/pacs/worklist.sal",
     "pacs_router/pacs/forwarder.sal",
@@ -2555,12 +2796,14 @@ CANONICAL = (
     "icu_dashboard_tui/main.sal", "icu_dashboard_tui/tui_app.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
     "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
-    "dicom_stgcmt/main.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
+    "dicom_stgcmt/main.sal", "dicom_stgcmt/journal_cli.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
     "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
     "fhirpath_subset/main.sal", "fhirpath_subset/fp/diagnostics.sal", "fhirpath_subset/fp/evaluator.sal",
     "fhir_r5_compat/main.sal", "fhir_r5_compat/r5/negotiate.sal", "fhir_r5_compat/r5/version_diff.sal",
+    "hospital_gateway/main.sal", "hospital_gateway/gateway_server.sal", "hospital_gateway/gateway_client.sal",
+    "hospital_gateway/gw/ingest.sal", "hospital_gateway/gw/policy.sal",
 )
 
 
@@ -2819,7 +3062,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 30)
+        self.assertEqual(len(rows), 32)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

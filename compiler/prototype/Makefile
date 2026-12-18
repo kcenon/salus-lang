@@ -113,6 +113,7 @@ test: all
 	python3 ../../tests/prototype/test_diagnostics_catalog.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_cli_contract.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_examples_e2e.py "$(abspath $(BINARY))"
 	python3 ../../tests/unit/test_frontend.py "$(abspath $(BINARY))"
 	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_generic_enums_and_impls.py
 	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_local_and_disjoint_borrows.py

@@ -3,6 +3,11 @@ module mllp.transport;
 
 import mllp.frame;
 
+export struct FrameRead {
+    export status: str;
+    export payload: str;
+}
+
 // TCP 송수신 타임아웃(밀리초)이다.
 fn io_timeout_ms() -> i32 {
     3000
@@ -51,36 +56,69 @@ export fn send_message(stream: &mut TcpStream, payload: str) -> bool {
     sent == expected
 }
 
-// TCP 스트림에서 MLLP 프레임(0x0B ... 0x1C 0x0D) 한 개를 끝까지 읽어 디코딩한다.
+// TCP 스트림에서 MLLP 프레임(0x0B ... 0x1C 0x0D) 한 개를 읽고 정상/EOF/오류 프레임을 구분해 반환한다.
 #[req("REQ-MLLP-003")]
-export fn recv_message(stream: &mut TcpStream) -> str {
+export fn recv_frame(stream: &mut TcpStream) -> FrameRead {
     let frame_buf = bytes::new(4100);
     let chunk = bytes::new(1);
     var complete = false;
-    var guard: i32 = 0;
-    while guard < 4100 {
+    var oversized = false;
+    var prev_b: i32 = -1;
+    var total_read: i32 = 0;
+    while total_read < 16384 {
         bytes::clear(chunk);
         let got = tcp::read(stream, chunk, 1, io_timeout_ms());
         if got <= 0 {
             break;
         }
         let b = bytes::get(chunk, 0);
-        bytes::push(frame_buf, b);
-        let n = bytes::len(frame_buf);
-        if n >= 4 && bytes::get(frame_buf, n - 2) == 28 && bytes::get(frame_buf, n - 1) == 13 {
-            complete = true;
-            break;
+        total_read += 1;
+        if oversized {
+            // 초과 프레임 종료(0x1C 0x0D)까지 수신 버퍼를 비워 TCP RST 없이 BAD_FRAME 응답을 돌려준다.
+            if prev_b == 28 && b == 13 {
+                break;
+            }
+            prev_b = b;
+        } else {
+            let n = bytes::len(frame_buf);
+            if n >= 4100 {
+                oversized = true;
+                prev_b = b;
+            } else {
+                bytes::push(frame_buf, b);
+                let new_n = bytes::len(frame_buf);
+                if new_n >= 4 && bytes::get(frame_buf, new_n - 2) == 28 && bytes::get(frame_buf, new_n - 1) == 13 {
+                    complete = true;
+                    break;
+                }
+            }
         }
-        guard += 1;
     }
     bytes::drop(chunk);
-    if !complete {
+    let received_any = bytes::len(frame_buf) > 0;
+    if oversized || !complete {
         bytes::drop(frame_buf);
-        return "";
+        if !received_any && !oversized {
+            return FrameRead { status: "EOF", payload: "" };
+        }
+        return FrameRead { status: "BAD_FRAME", payload: "" };
     }
     let decoded = frame::decode(frame_buf);
     bytes::drop(frame_buf);
-    decoded
+    if decoded == "" {
+        return FrameRead { status: "BAD_FRAME", payload: "" };
+    }
+    FrameRead { status: "OK", payload: decoded }
+}
+
+// TCP 스트림에서 MLLP 프레임(0x0B ... 0x1C 0x0D) 한 개를 끝까지 읽어 디코딩한다.
+#[req("REQ-MLLP-003")]
+export fn recv_message(stream: &mut TcpStream) -> str {
+    let rd = recv_frame(stream);
+    if rd.status == "OK" {
+        return rd.payload;
+    }
+    ""
 }
 
 #[test]

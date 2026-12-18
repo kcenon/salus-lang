@@ -4,18 +4,23 @@
 
 This directory contains runnable single-file exercises, multi-module `.salproj` domain projects, architecture archetypes, Tier-0 deterministic TUI apps, DICOM/FHIR acceptance examples, and target-product design illustrations. See the [System Architecture Guide](../docs/architecture.md) for how each tier exercises the language core, safety types, and runtime C ABI.
 
-Build and verify the prototype from the repository root:
+Build, execute, and verify all examples from the repository root:
 
 ```sh
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-engine parity check
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
+python3 -IB tests/prototype/test_examples_e2e.py                             # Build, execute & verify all 78 runnable examples
+make -C compiler/prototype test                                              # Full compiler, example & E2E verification target
+python3 -IB tools/verify.py --full                                           # Full repository verification (includes examples & examples-e2e)
 ```
+
+`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (Debug & `--release`), executes, and verifies outputs across all **78 runnable examples** (`57` `run` + `21` loopback MLLP/DICOM/hospital gateway, real `.dcm` de-identification CLI, `salus.db` StgCmt journal CLI, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
 
 | Tier | Verification Command | What It Demonstrates |
 |---|---|---|
 | **1. Single-file exercises** | `salus test --engines=both <file.sal>` | Syntax, contracts, RAII drop ordering, async channels, CPU jobs, traceability |
-| **2. Medical `.salproj` projects (10)** | `salus verify <dir/proj.salproj>` | Multi-module UCUM units, `Lps`/`Ras` frames, `Phi<T>`, coding validators, `task::supervise` |
+| **2. Medical `.salproj` projects (11)** | `salus verify <dir/proj.salproj>` | Multi-module UCUM units, `Lps`/`Ras` frames, `Phi<T>`, coding validators, `task::supervise`, `stdlib/salus/` |
 | **3. Architecture archetypes (6)** | `salus verify` / `emit-llvm --no-salus-runtime` | Embedded kernel, pure library, replayable CLI, MLLP bridge, atomic vault, batch workers |
 | **4. Tier-0 TUI apps (3)** | `salus verify <tui.salproj>` | Deterministic framebuffer UI (`ADR-011`) decoupled from raw terminal drivers |
 | **5. DICOM & v1.1/v1.2 suites** | `salus verify` / `tests/dicom/` | Loopback DIMSE C-ECHO/C-STORE/Q-R plus MWL, StgCmt, MPPS, FHIR IG/R5 & 3D volume |
@@ -39,7 +44,7 @@ Run any file with `compiler/prototype/build/salus run <file>` or compare AST, MI
 
 ## 2. Medical Domain Projects (`.salproj`)
 
-All ten multi-module domain projects verify across AST, MIR, and native via `compiler/prototype/build/salus verify <project.salproj>`:
+All eleven multi-module domain projects verify across AST, MIR, and native via `compiler/prototype/build/salus verify <project.salproj>`:
 
 | Project | Highlights |
 |---|---|
@@ -53,6 +58,7 @@ All ten multi-module domain projects verify across AST, MIR, and native via `com
 | [infusion_pump/](infusion_pump/README.md) | Composite UCUM units (`mg/kg`, `mg/mL`, `mL/h`), DERS guardrails, RAII valve clamps |
 | [dicom_deid/](dicom_deid/README.md) | PS3.15 `Phi` de-identification, UID/SOP/Transfer Syntax allow-lists, Part 10 preamble checks |
 | [pacs_router/](pacs_router/README.md) | AE Title validation, `Phi`-isolated MWL matching, `task::supervise` C-STORE retry & fanout |
+| [hospital_gateway/](hospital_gateway/README.md) | `stdlib/salus/` (`hl7`, `fhir`, `json`, `workflow`) + live TLS 1.3 mTLS, SQLite WAL & hash-chained audit |
 
 ## 3. Architecture Archetypes
 

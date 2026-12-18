@@ -1,5 +1,5 @@
 // 이산 시간(discrete-time) 순수 스칼라 PID 온도 제어 1스텝 모듈이다.
-// 힙 할당 없이 상태 스칼라를 직접 입출력해 베어메탈/무런타임 환경에 바로 링크할 수 있다.
+// 힙 할당 없이 상태 스칼라를 직접 입출력하는 다중 모듈 PID 시뮬레이션용 순수 스칼라 모듈이다.
 module pid.step;
 
 import pid.gains;
@@ -37,7 +37,9 @@ export fn compute_duty(
     setpoint_c: f64,
     measured_c: f64,
     dt_s: f64,
-) -> f64 {
+) -> f64
+post(r: r >= 0.0 && r <= 100.0)
+{
     if dt_s <= 0.0 {
         return 0.0;
     }

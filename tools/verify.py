@@ -37,7 +37,7 @@ DIAGNOSTICS_SUITE = "tests/prototype/test_diagnostics_catalog.py"
 FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
 # 네이티브 프로그램을 링크하거나 Clang으로 헤더·런타임을 검사하는 단계다. 복수 도구와 독립 회귀는 아래에 둔다.
 CLANG_STAGES = (
-    "lint", "cli", "diagnostics", "cli-contract", "examples", "frontend-unit", "guide-examples", "compiler-examples",
+    "lint", "cli", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit", "guide-examples", "compiler-examples",
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
@@ -190,7 +190,8 @@ STAGE_INPUTS = {
     "cli-contract": (PROCESSOR, _PROTO_TESTS),
     # examples/ 아래 모든 파일의 목록을 대조하고, README.md의 링크, docs/usage.md의 문구와 줄·바이트 수치, 위해 시험
     # 픽스처(tests/run·tests/ui의 p0-*.sal)를 읽는다.
-    "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
+    "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
+    "examples-e2e": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "runtime/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
     "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
@@ -293,13 +294,13 @@ STAGE_INPUTS = {
                           "tests/prototype/test_qualification_kit.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
-    "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "tests/dicom/test_stgcmt_acceptance.py"),
-    "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "tests/prototype/test_fhir_ig_acceptance.py"),
+    "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
+    "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "tests/prototype/test_fhir_ig_acceptance.py"),
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
     "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/", "tests/g2/test_target_approval_contract.py"),
     "dicom-mpps-acceptance": (PROCESSOR, "examples/dicom_mpps/", "tests/dicom/test_mpps_acceptance.py"),
     "fhirpath-subset-acceptance": (PROCESSOR, "examples/fhirpath_subset/", "tests/prototype/test_fhirpath_acceptance.py"),
-    "fhir-r5-compat-acceptance": (PROCESSOR, "examples/fhir_r5_compat/", "tests/prototype/test_fhir_r5_acceptance.py"),
+    "fhir-r5-compat-acceptance": (PROCESSOR, "examples/fhir_r5_compat/", "stdlib/", "tests/prototype/test_fhir_r5_acceptance.py"),
     "process-env-time-io": (PROCESSOR, "tests/prototype/test_process_env_time_io.py"),
     "filesystem-io": (PROCESSOR, "tests/prototype/test_filesystem_io.py"),
     "ergonomics-text-dx": (PROCESSOR, "tests/prototype/test_ergonomics_text_dx.py"),
@@ -1008,6 +1009,7 @@ def full_stages(binary):
                       ("diagnostics", DIAGNOSTICS_SUITE),
                       ("cli-contract", "tests/prototype/test_cli_contract.py"),
                       ("examples", "tests/prototype/test_examples.py"),
+                      ("examples-e2e", "tests/prototype/test_examples_e2e.py"),
                       ("frontend-unit", FRONTEND_UNIT_SUITE)):
         yield sid, "unittest", py + [path, str(binary)], None
     yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py", "--syntax"], None
