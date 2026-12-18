@@ -14,17 +14,38 @@ fn main() {
     let restored = format::unpack_report(envelope);
     io::println(f"packed={ok} bytes={total_bytes} verified={restored == report}");
 
-    // 마지막 체크섬 바이트를 의도적으로 1 증가시켜 변조 탐지를 시연한다.
+    // 1) 마지막 체크섬 바이트 변조 탐지
     let tampered = bytes::new(512);
     for idx in 0..total_bytes - 1 {
         bytes::push(tampered, bytes::get(envelope, idx));
     }
-    let bad_sum = checksum::mod_u8(bytes::get(envelope, total_bytes - 1) + 1);
-    bytes::push(tampered, bad_sum);
-    let tamper_out = format::unpack_report(tampered);
-    let tamper_rejected = tamper_out == "";
-    io::println(f"tamper-rejected={tamper_rejected}");
+    bytes::push(tampered, checksum::mod_u8(bytes::get(envelope, total_bytes - 1) + 1));
+    let tamper_rejected = format::unpack_report(tampered) == "";
 
+    // 2) 본문 두 바이트 위치 교환 및 상쇄(+1/-1) 변조 탐지 (8비트 가산 체크섬으로는 불가능)
+    let swapped = bytes::new(512);
+    let canceled = bytes::new(512);
+    let b7 = bytes::get(envelope, 7);
+    let b8 = bytes::get(envelope, 8);
+    for idx in 0..total_bytes {
+        if idx == 7 {
+            bytes::push(swapped, b8);
+            bytes::push(canceled, checksum::mod_u8(b7 + 1));
+        } else if idx == 8 {
+            bytes::push(swapped, b7);
+            bytes::push(canceled, checksum::mod_u8(b8 + 255));
+        } else {
+            let v = bytes::get(envelope, idx);
+            bytes::push(swapped, v);
+            bytes::push(canceled, v);
+        }
+    }
+    let swap_rejected = format::unpack_report(swapped) == "";
+    let cancel_rejected = format::unpack_report(canceled) == "";
+    io::println(f"tamper-rejected={tamper_rejected} swap-rejected={swap_rejected} cancel-rejected={cancel_rejected}");
+
+    bytes::drop(canceled);
+    bytes::drop(swapped);
     bytes::drop(tampered);
     bytes::drop(envelope);
 }
@@ -32,16 +53,24 @@ fn main() {
 #[test]
 #[verifies("REQ-VLT-001")]
 fn packs_and_unpacks_valid_slvr_report() {
+    // IEEE 802.3 CRC-32 표준 테스트 벡터("123456789" -> 0xCBF43926)
+    let vec_raw = bytes::from_text("123456789", 9);
+    let vec_crc = checksum::crc32(vec_raw, 9);
+    bytes::drop(vec_raw);
+    assert(vec_crc == 0xCBF43926);
+
     let payload = "REPORT|LAB-99|HGB=13.8";
     let buf = bytes::new(256);
     let packed = format::pack_report(payload, buf);
     let n = bytes::len(buf);
     let magic0 = bytes::get(buf, 0);
+    let ver = bytes::get(buf, 4);
     let restored = format::unpack_report(buf);
     bytes::drop(buf);
     assert(packed);
     assert(magic0 == 83);
-    assert(n == text::byte_len(payload) + 8);
+    assert(ver == 2);
+    assert(n == text::byte_len(payload) + 11);
     assert(restored == payload);
 }
 
@@ -61,19 +90,58 @@ fn rejects_corrupted_checksum_and_wrong_magic() {
     bytes::push(bad, checksum::mod_u8(bytes::get(buf, n - 1) + 1));
     let out_bad_sum = format::unpack_report(bad);
 
+    let swapped = bytes::new(256);
+    let canceled = bytes::new(256);
+    let legacy = bytes::new(256);
+    for idx in 0..n {
+        let v = bytes::get(buf, idx);
+        if idx == 7 {
+            bytes::push(swapped, bytes::get(buf, 8));
+            bytes::push(canceled, checksum::mod_u8(v + 1));
+        } else if idx == 8 {
+            bytes::push(swapped, bytes::get(buf, 7));
+            bytes::push(canceled, checksum::mod_u8(v + 255));
+        } else {
+            bytes::push(swapped, v);
+            bytes::push(canceled, v);
+        }
+        if idx == 4 {
+            bytes::push(legacy, 1);
+        } else {
+            bytes::push(legacy, v);
+        }
+    }
+    let out_swap = format::unpack_report(swapped);
+    let out_cancel = format::unpack_report(canceled);
+    let out_legacy = format::unpack_report(legacy);
+
+    let truncated = bytes::new(16);
+    for idx in 0..10 {
+        bytes::push(truncated, bytes::get(buf, idx));
+    }
+    let out_trunc = format::unpack_report(truncated);
+
     let bad_magic = bytes::new(16);
     bytes::push(bad_magic, 0);
-    for _ in 0..10 {
+    for _ in 0..14 {
         bytes::push(bad_magic, 1);
     }
     let out_bad_magic = format::unpack_report(bad_magic);
 
     bytes::drop(bad_magic);
+    bytes::drop(truncated);
+    bytes::drop(legacy);
+    bytes::drop(canceled);
+    bytes::drop(swapped);
     bytes::drop(bad);
     bytes::drop(buf);
 
     assert(packed);
     assert(out_bad_sum == "");
+    assert(out_swap == "");
+    assert(out_cancel == "");
+    assert(out_legacy == "");
+    assert(out_trunc == "");
     assert(out_bad_magic == "");
 }
 

@@ -22,7 +22,7 @@ export fn publish_report(path: str, payload: str) -> i32 {
     if text::byte_len(path) == 0 {
         return -1;
     }
-    let buf = bytes::new(4104);
+    let buf = bytes::new(4107);
     if !format::pack_report(payload, buf) {
         bytes::drop(buf);
         return -1;
@@ -39,7 +39,7 @@ export fn load_and_verify(path: str) -> str {
     if text::byte_len(path) == 0 {
         return "";
     }
-    let buf = bytes::new(4104);
+    let buf = bytes::new(4107);
     let size = file::read(path, buf);
     if size <= 0 {
         bytes::drop(buf);

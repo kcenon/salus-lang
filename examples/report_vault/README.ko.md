@@ -8,14 +8,14 @@
 ## 프로젝트 형태
 
 - **형태**: 파일시스템 아티팩트 발행/검증 파이프라인 (`main.sal` + `publish_cli.sal` + `verify_cli.sal`)
-- **바이너리 포맷 (`SLVR`)**: 4바이트 매직(`"SLVR"`) + 1바이트 버전(`1`) + 2바이트 빅엔디안(big-endian) 길이 + 본문 + 1바이트 가산 체크섬
+- **바이너리 포맷 (`SLVR` v2)**: 4바이트 매직(`"SLVR"`) + 1바이트 버전(`2`) + 2바이트 빅엔디안(big-endian) 길이 + 본문 + 4바이트 빅엔디안(big-endian) IEEE CRC-32
 
 ## 구성 파일
 
 - `report_vault.salproj` — 프로젝트 정의 및 요구사항 연결
 - `report_vault.requirements.txt` — 요구사항 목록 (`REQ-VLT-001`~`003`)
-- `vault/checksum.sal` — 8비트 가산 체크섬 계산
-- `vault/format.sal` — SLVR 봉투(envelope) 인코더/디코더 및 1바이트 변조 탐지
+- `vault/checksum.sal` — IEEE 802.3 CRC-32 무결성 계산
+- `vault/format.sal` — SLVR v2 봉투(envelope) 인코더/디코더 및 비트·교환·상쇄·잘림 변조 탐지
 - `vault/storage.sal` — `file::publish_new` 덮어쓰기 방지(non-overwriting) 원자적 발행 및 `file::read` 검증 로더
 - `main.sal` — 인메모리 직렬화·변조 탐지 데모와 3개 단위 테스트
 - `publish_cli.sal` — 실제 디스크에 SLVR 파일을 신규 발행하는 CLI

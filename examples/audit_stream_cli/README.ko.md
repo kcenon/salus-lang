@@ -36,7 +36,7 @@ compiler/prototype/build/salus replay /tmp/audit.salrec --source examples/audit_
 
 # 3. 단독 네이티브 CLI 바이너리 빌드
 compiler/prototype/build/salus build -o /tmp/audit_stream_cli examples/audit_stream_cli/audit_stream_cli.salproj
-/tmp/audit_stream_cli --input /tmp/audit_in.txt
+/tmp/audit_stream_cli < /tmp/audit_in.txt
 
 # 4. 전체 프로젝트 검증
 compiler/prototype/build/salus verify examples/audit_stream_cli/audit_stream_cli.salproj
