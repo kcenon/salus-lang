@@ -32,6 +32,7 @@ jobs:
   build-and-test:
     name: Build & Smoke Test (${{ matrix.platform }} / ${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +171,7 @@ jobs:
     needs: build-and-test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

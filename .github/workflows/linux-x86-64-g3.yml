@@ -3,9 +3,33 @@ name: Linux x86-64 G3 A01 Equivalence & 250ms ACK Latency (#12, #21, #56)
 on:
   push:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/m2-equivalence/**"
+      - "tests/m2/**"
+      - "tests/prototype/test_hl7_fhir_g3.py"
+      - "tests/prototype/test_g3_defensive_fuzz.py"
+      - "tools/med_hl7_fhir.py"
+      - "tools/med_core.py"
+      - "tools/net_audit_policy.py"
+      - ".github/workflows/linux-x86-64-g3.yml"
   pull_request:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/m2-equivalence/**"
+      - "tests/m2/**"
+      - "tests/prototype/test_hl7_fhir_g3.py"
+      - "tests/prototype/test_g3_defensive_fuzz.py"
+      - "tools/med_hl7_fhir.py"
+      - "tools/med_core.py"
+      - "tools/net_audit_policy.py"
+      - ".github/workflows/linux-x86-64-g3.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +37,7 @@ permissions:
 jobs:
   build-a01:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     outputs:
       bundle: ${{ steps.bundle.outputs.name }}
       digest: ${{ steps.bundle.outputs.digest }}
@@ -82,6 +107,7 @@ jobs:
   linux-x86-64-g3-a01:
     needs: build-a01
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
