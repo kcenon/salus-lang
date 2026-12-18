@@ -103,7 +103,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 "    c = Counter { count: 2 };\n"
                 "    io::println(r.count);\n"
                 "}\n",
-                "E_BORROW",
+                ":6:5: [E_BORROW]",
             ),
             (
                 "second_mut_borrow_while_mut_borrowed",
@@ -115,7 +115,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 "    let m2 = &mut c;\n"
                 "    io::println(m1.count + m2.count);\n"
                 "}\n",
-                "E_BORROW",
+                ":6:19: [E_BORROW]",
             ),
             (
                 "shared_borrow_while_mut_borrowed",
@@ -127,7 +127,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 "    let r1 = &c;\n"
                 "    io::println(m1.count + r1.count);\n"
                 "}\n",
-                "E_BORROW",
+                ":6:15: [E_BORROW]",
             ),
             (
                 "overlapping_same_field_call",
@@ -139,7 +139,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 "    var p = PairBox { left: CellBox { value: 1 }, right: CellBox { value: 2 } };\n"
                 "    transfer(&mut p.left, &mut p.left);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "overlapping_parent_and_child_field_call",
@@ -151,7 +151,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 "    var p = PairBox { left: CellBox { value: 1 }, right: CellBox { value: 2 } };\n"
                 "    bad(&p, &mut p.left);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
         ]
         with tempfile.TemporaryDirectory() as td:
@@ -159,7 +159,7 @@ class LocalAndDisjointBorrowsTests(unittest.TestCase):
                 with self.subTest(case=name):
                     src = self.write_case(Path(td), f"{name}.sal", code)
                     res = self.run_salus("check", str(src))
-                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertEqual(res.returncode, 1, f"{name} should fail: {res.stderr}")
                     self.assertIn(expected, res.stderr)
 
 

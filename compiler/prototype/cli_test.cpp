@@ -126,16 +126,18 @@ struct ExpectedError {
 struct FileDirectives {
     std::vector<ExpectedError> expect_errors;
     std::optional<std::string> expect_stdout;
+    std::optional<std::vector<std::string>> expect_audit;
     std::optional<std::string> expect_panic;
     std::optional<EngineSelection> engines;
     int first_directive_line = 0;
 
     bool is_ui() const { return !expect_errors.empty(); }
-    bool is_run() const { return expect_stdout.has_value() || expect_panic.has_value(); }
+    bool is_run() const { return expect_stdout.has_value() || expect_audit.has_value() || expect_panic.has_value(); }
 };
 
 struct RunExpectation {
     std::optional<std::string> expect_stdout;
+    std::optional<std::vector<std::string>> expect_audit;
     std::optional<std::string> expect_panic;
 };
 
@@ -285,6 +287,16 @@ FileDirectives parse_directives(std::string_view source) {
                 *d.expect_stdout += payload;
                 *d.expect_stdout += '\n';
                 if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-audit:")) {
+                if (scan.has_code) {
+                    throw std::runtime_error("expect-audit directive on line " + std::to_string(line_no) +
+                                             " must be on its own comment line");
+                }
+                std::string payload(start.substr(13));
+                if (!payload.empty() && payload.front() == ' ') payload.erase(payload.begin());
+                if (!d.expect_audit) d.expect_audit.emplace();
+                d.expect_audit->push_back(std::move(payload));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
             } else if (start.starts_with("expect-panic:")) {
                 if (scan.has_code) {
                     throw std::runtime_error("expect-panic directive on line " + std::to_string(line_no) +
@@ -328,8 +340,8 @@ FileDirectives parse_directives(std::string_view source) {
                         d.expect_errors.push_back({line_no, scan.has_code, code, std::move(substr)});
                         if (d.first_directive_line == 0) d.first_directive_line = line_no;
                         saw_expect_error = true;
-                    } else if (seg.starts_with("expect-stdout:") || seg.starts_with("expect-panic:") ||
-                               seg.starts_with("engines:")) {
+                    } else if (seg.starts_with("expect-stdout:") || seg.starts_with("expect-audit:") ||
+                               seg.starts_with("expect-panic:") || seg.starts_with("engines:")) {
                         throw std::runtime_error("directive must start its own comment line (line " +
                                                  std::to_string(line_no) + ")");
                     }
@@ -344,7 +356,7 @@ FileDirectives parse_directives(std::string_view source) {
     }
 
     if (d.is_ui() && d.is_run()) {
-        throw std::runtime_error("cannot combine expect-error with expect-stdout/expect-panic directives");
+        throw std::runtime_error("cannot combine expect-error with expect-stdout/expect-audit/expect-panic directives");
     }
     if (d.is_ui() && d.engines.has_value()) {
         throw std::runtime_error("engines directive cannot be combined with expect-error");
@@ -406,32 +418,56 @@ mir::NativeTestOutput interpret(const detail::Analysis& analysis, const mir::Mod
 // 런타임의 종료 레코드만이 네이티브 패닉을 식별할 수 있다. 프로그램 출력과
 // 감사 바이트는 내부적으로 비교되며 테스트 보고서에 복사되지 않는다.
 // 오류 줄은 연결한 소스 중 하나의 경로로 시작한다. 경로가 다른 경로의 접미사일 수 있으므로 줄 맨 앞에서만 맞춘다.
-Diagnostic native_panic(const std::string& err, const std::vector<modules::File>& files, Position fallback) {
-    Diagnostic d{fallback, "E_RUNTIME", "native test panicked"};
+// 실제 `: [E_RUNTIME] ` 진단 줄이 없으면 패닉으로 간주하지 않는다(비정상 exit(1) 위장 방지).
+std::optional<Diagnostic> native_panic(const std::string& err, const std::vector<modules::File>& files) {
     std::size_t best = err.npos, length = 0;
-    std::uint32_t file = 0;
+    Position best_pos{};
     for (std::uint32_t i = 0; i < files.size(); ++i) {
         const std::string prefix = files[i].path + ':';
         for (auto at = err.rfind(prefix); at != err.npos; at = at ? err.rfind(prefix, at - 1) : err.npos) {
             if (at != 0 && err[at - 1] != '\n') continue;
+            const char* start = err.data() + at + prefix.size();
+            const char* end = err.data() + err.size();
+            int row{}, col{};
+            auto [p, rc] = std::from_chars(start, end, row);
+            if (rc != std::errc{} || row < 1 || p == end || *p != ':') continue;
+            auto [q, cc] = std::from_chars(p + 1, end, col);
+            if (cc != std::errc{} || col <= 0 || !std::string_view(q, end - q).starts_with(": [E_RUNTIME] ")) continue;
             if (best == err.npos || at > best || (at == best && prefix.size() > length)) {
                 best = at;
                 length = prefix.size();
-                file = i;
+                best_pos = {row, col, i};
             }
             break;
         }
     }
-    if (best == err.npos) return d;
-    const char* start = err.data() + best + length;
-    const char* end = err.data() + err.size();
-    int row{}, col{};
-    auto [p, rc] = std::from_chars(start, end, row);
-    if (rc != std::errc{} || row < 1 || p == end || *p != ':') return d;
-    auto [q, cc] = std::from_chars(p + 1, end, col);
-    if (cc == std::errc{} && col > 0 && std::string_view(q, end - q).starts_with(": [E_RUNTIME] "))
-        d.pos = {row, col, file};
-    return d;
+    if (best == err.npos) return std::nullopt;
+    return Diagnostic{best_pos, "E_RUNTIME", "native test panicked"};
+}
+
+std::vector<std::string> extract_audits(std::string_view err) {
+    std::vector<std::string> audits;
+    std::size_t pos = 0;
+    while (pos < err.size()) {
+        const auto nl = err.find('\n', pos);
+        const std::size_t end = nl == std::string_view::npos ? err.size() : nl;
+        std::string_view line = err.substr(pos, end - pos);
+        if (line.starts_with("audit:")) {
+            audits.emplace_back(line.substr(6));
+        }
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    return audits;
+}
+
+std::string join_audit_lines(const std::vector<std::string>& items) {
+    std::string out;
+    for (const auto& item : items) {
+        out += item;
+        out += '\n';
+    }
+    return out;
 }
 
 // 프로세스 종료 상태와 두 출력 스트림을 각각 대조한다. 단언의 성공 여부만 보면 감사 기록이나 반환값의 차이가 가려진다.
@@ -473,11 +509,29 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
         auto native = mir::run_native_test(*module, test.file, driver, input, opts);
         if (has_prev && !test.failure) test.failure = compare(observed, native, test.pos, prev_name + " and native");
         if (native.status == 1 && !panic && !native.err.ends_with("result Result<void>:err\n")) {
-            panic = native_panic(native.err, files, test.pos);
+            panic = native_panic(native.err, files);
+            if (!panic && !test.failure) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "native test exited with status 1 without [E_RUNTIME] diagnostic"};
+            }
+        } else if (native.status != 0 && native.status != 1 && !test.failure) {
+            test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                      "native test exited abnormally with status " + std::to_string(native.status)};
         }
         observed = std::move(native);
     }
     if (!test.failure) {
+        auto check_audit = [&]() {
+            if (!test.failure && expect && expect->expect_audit.has_value()) {
+                const auto actual_audits = extract_audits(observed.err);
+                if (actual_audits != *expect->expect_audit) {
+                    test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                              "audit mismatch: expected " +
+                                                  json_quoted(join_audit_lines(*expect->expect_audit)) + ", got " +
+                                                  json_quoted(join_audit_lines(actual_audits))};
+                }
+            }
+        };
         if (expect && expect->expect_panic.has_value()) {
             if (!panic) {
                 test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "expected runtime panic, but program exited normally"};
@@ -489,6 +543,7 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
                                           "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
                                               ", got " + json_quoted(observed.out)};
             }
+            check_audit();
         } else {
             if (panic) test.failure = std::move(panic);
             else if (analysis.main->result.name == "i32") {
@@ -515,6 +570,7 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
                                           "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
                                               ", got " + json_quoted(observed.out)};
             }
+            check_audit();
         }
     }
     test.status = test.failure ? "failed" : "passed";
@@ -620,7 +676,7 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
                 module = mir::lower(program, analysis);
                 if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
             }
-            const RunExpectation expect{directives.expect_stdout, directives.expect_panic};
+            const RunExpectation expect{directives.expect_stdout, directives.expect_audit, directives.expect_panic};
             const auto t0 = std::chrono::steady_clock::now();
             exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files, &expect);
             const auto t1 = std::chrono::steady_clock::now();
@@ -662,7 +718,8 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
         report.cases.push_back(std::move(test));
     }
     if (directives.engines.has_value() && !has_file0_test) {
-        throw std::runtime_error("engines directive requires expect-stdout, expect-panic, or #[test] functions");
+        throw std::runtime_error(
+            "engines directive requires expect-stdout, expect-audit, expect-panic, or #[test] functions");
     }
 }
 

@@ -215,6 +215,38 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
                 json.loads(res_wrong_panic.stdout)["cases"][0]["failure"]["message"],
             )
 
+            audit_mismatch = tmp_path / "audit_mismatch.sal"
+            audit_mismatch.write_text(
+                "// engines: both\n// expect-audit: first\n// expect-audit: second\n"
+                "module t;\nstruct G { label: str; ~G() { trace::audit(self.label); } }\n"
+                'fn main() { let a = G { label: "first" }; let b = G { label: "second" }; }\n',
+                encoding="utf-8",
+            )
+            res_audit_bad = self.run_salus("test", "--json", "--engines=both", str(audit_mismatch))
+            self.assertEqual(res_audit_bad.returncode, 1, res_audit_bad.stdout + res_audit_bad.stderr)
+            audit_report = json.loads(res_audit_bad.stdout)
+            self.assertEqual(audit_report["cases"][0]["failure"]["code"], "E_TEST_RESULT")
+            self.assertIn("audit mismatch", audit_report["cases"][0]["failure"]["message"])
+
+            audit_panic = tmp_path / "audit_with_panic.sal"
+            audit_panic.write_text(
+                "// engines: both\n// expect-panic: assertion failed\n// expect-audit: unwound\n"
+                "module t;\nstruct G { ~G() { trace::audit(\"unwound\"); } }\n"
+                "fn main() { let _g = G {}; assert(false); }\n",
+                encoding="utf-8",
+            )
+            res_audit_panic = self.run_salus("test", "--json", "--engines=both", str(audit_panic))
+            self.assertEqual(res_audit_panic.returncode, 0, res_audit_panic.stdout + res_audit_panic.stderr)
+
+            audit_only = tmp_path / "audit_only.sal"
+            audit_only.write_text(
+                "// engines: both\n// expect-audit: ping\n"
+                'module t;\nfn main() { trace::audit("ping"); }\n',
+                encoding="utf-8",
+            )
+            res_audit_only = self.run_salus("test", "--json", "--engines=both", str(audit_only))
+            self.assertEqual(res_audit_only.returncode, 0, res_audit_only.stdout + res_audit_only.stderr)
+
             sub_dir = tmp_path / "engine_filter"
             sub_dir.mkdir()
             (sub_dir / "ast_only.sal").write_text(
@@ -244,6 +276,37 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             self.assertEqual([c["name"] for c in native_report["cases"]], ["all_engines"])
             self.assertEqual(native_report["cases"][0]["status"], "passed")
 
+            cxx_bin = os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
+            if cxx_bin:
+                fake_cxx = tmp_path / "fake_exit1_cxx"
+                fake_cxx.write_text(
+                    "#!/bin/sh\n"
+                    'out=""\nprev=""\n'
+                    'for arg in "$@"; do\n'
+                    '  if [ "$prev" = "-o" ]; then out="$arg"; fi\n'
+                    '  prev="$arg"\n'
+                    'done\n'
+                    f'if echo "$out" | grep -q "/program$"; then\n'
+                    "  cat > \"$out\" <<'SH'\n#!/bin/sh\nexit 1\nSH\n"
+                    '  chmod 755 "$out"\n  exit 0\n'
+                    "fi\n"
+                    f'exec "{cxx_bin}" "$@"\n',
+                    encoding="utf-8",
+                )
+                fake_cxx.chmod(0o755)
+                abn_sal = tmp_path / "abnormal_exit.sal"
+                abn_sal.write_text(
+                    "// engines: native\n// expect-panic:\nmodule t;\nfn main() {}\n",
+                    encoding="utf-8",
+                )
+                env_fake = dict(os.environ)
+                env_fake["SALUS_CLANGXX"] = str(fake_cxx)
+                res_abn = self.run_salus("test", "--json", "--engines=native", str(abn_sal), env=env_fake)
+                self.assertEqual(res_abn.returncode, 1, res_abn.stdout + res_abn.stderr)
+                abn_case = json.loads(res_abn.stdout)["cases"][0]
+                self.assertEqual(abn_case["failure"]["code"], "E_TEST_RESULT")
+                self.assertIn("without [E_RUNTIME] diagnostic", abn_case["failure"]["message"])
+
     def test_malformed_and_conflicting_directives(self) -> None:
         bad_cases = (
             ("bad_code", "module t;\nfn main() { let x = 1; } // expect-error: BAD_CODE\n"),
@@ -253,10 +316,15 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
                 "// expect-stdout: hi\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
             ),
             (
+                "conflict_ui_audit",
+                "// expect-audit: x\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
+            ),
+            (
                 "conflict_ui_engines",
                 "// engines: ast\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
             ),
             ("inline_stdout", 'module t;\nfn main() { io::println("x"); } // expect-stdout: x\n'),
+            ("inline_audit", 'module t;\nfn main() { trace::audit("x"); } // expect-audit: x\n'),
         )
         with tempfile.TemporaryDirectory() as tmp:
             for name, src_text in bad_cases:
