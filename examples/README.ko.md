@@ -10,17 +10,17 @@
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-엔진 실행 결과 일치 검증
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
-python3 -IB tests/prototype/test_examples_e2e.py                             # 실행 가능 예제 73종 빌드·실행·결과 검증
-make -C compiler/prototype test                                              # 처리계·예제·E2E 통합 검증 타깃
+python3 -IB tests/prototype/test_examples_e2e.py                             # 실행 가능 예제 76종 빌드·실행·결과 검증
+make -C compiler/prototype test                                              # 컴파일러·예제·E2E 통합 검증 타깃
 python3 -IB tools/verify.py --full                                           # 저장소 전체 검증(examples 및 examples-e2e 포함)
 ```
 
-`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 73종 전부**(`run` `56`종 + 루프백 MLLP/DICOM·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `17`종)를 디버그 및 `--release` 모드로 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
+`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 76종 전부**(`run` `57`종 + 루프백 MLLP/DICOM/병원 게이트웨이·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `19`종)를 디버그 및 `--release` 모드로 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
 
 | 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
 |---|---|---|
 | **1. 단일 파일 실습** | `salus test --engines=both <파일.sal>` | 기본 문법, 계약, RAII 해제 순서, 비동기 채널, CPU job, 추적성 |
-| **2. 의료 `.salproj` 프로젝트 (10종)** | `salus verify <프로젝트.salproj>` | 다중 모듈 UCUM 단위, `Lps`/`Ras` 좌표, `Phi<T>`, 코드 검증, `task::supervise` |
+| **2. 의료 `.salproj` 프로젝트 (11종)** | `salus verify <프로젝트.salproj>` | 다중 모듈 UCUM 단위, `Lps`/`Ras` 좌표, `Phi<T>`, 코드 검증, `task::supervise`, `stdlib/salus/` |
 | **3. 아키텍처 패턴 예제 (6종)** | `salus verify` / `emit-llvm --no-salus-runtime` | 런타임 없는 임베디드, 순수 라이브러리, 리플레이 CLI, MLLP 브리지, 원자적 파일 보관소, 배치 엔진 |
 | **4. Tier-0 TUI 앱 (3종)** | `salus verify <tui.salproj>` | 터미널 드라이버와 분리된 결정론적 프레임버퍼 UI (`ADR-011`) |
 | **5. DICOM 및 v1.1/v1.2 스위트** | `salus verify` / `tests/dicom/` | 루프백 DIMSE C-ECHO/C-STORE/Q-R과 MWL·StgCmt·MPPS·FHIR IG/R5·3D 볼륨 |
@@ -44,7 +44,7 @@ python3 -IB tools/verify.py --full                                           # �
 
 ## 2. 의료 도메인 프로젝트 (`.salproj`)
 
-10종의 다중 모듈 도메인 프로젝트 모두 `compiler/prototype/build/salus verify <프로젝트.salproj>`로 AST·MIR·네이티브 3개 실행 엔진에서 검증합니다.
+11종의 다중 모듈 도메인 프로젝트 모두 `compiler/prototype/build/salus verify <프로젝트.salproj>`로 AST·MIR·LLVM 네이티브 3개 실행 엔진에서 검증합니다.
 
 | 프로젝트 | 주요 내용 |
 |---|---|
@@ -58,6 +58,7 @@ python3 -IB tools/verify.py --full                                           # �
 | [infusion_pump/](infusion_pump/README.ko.md) | 복합 UCUM 단위(`mg/kg`, `mg/mL`, `mL/h`), DERS 가드레일, RAII 밸브 클램프 |
 | [dicom_deid/](dicom_deid/README.ko.md) | PS3.15 `Phi` 비식별화, UID/SOP/전송구문 화이트리스트, Part 10 프리앰블 검사 |
 | [pacs_router/](pacs_router/README.ko.md) | AE Title 검증, `Phi` 격리 MWL 매칭, `task::supervise` C-STORE 재시도 및 팬아웃 |
+| [hospital_gateway/](hospital_gateway/README.ko.md) | `stdlib/salus/` (`hl7`, `fhir`, `json`, `workflow`) + 라이브 TLS 1.3 mTLS·SQLite WAL·해시 체인 감사 |
 
 ## 3. 아키텍처 패턴 예제
 

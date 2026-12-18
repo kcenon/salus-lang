@@ -289,12 +289,21 @@ INVENTORY = {
     "fhir_r5_compat/main.sal": "run",
     "fhir_r5_compat/r5/negotiate.sal": "library",
     "fhir_r5_compat/r5/version_diff.sal": "library",
+    "hospital_gateway/README.md": "docs",
+    "hospital_gateway/hospital_gateway.salproj": "project",
+    "hospital_gateway/hospital_gateway.requirements.txt": "requirements",
+    "hospital_gateway/main.sal": "run",
+    "hospital_gateway/gateway_server.sal": "network",
+    "hospital_gateway/gateway_client.sal": "network",
+    "hospital_gateway/gw/ingest.sal": "library",
+    "hospital_gateway/gw/policy.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
                    "examples/dicom/find_scu.sal", "examples/dicom/get_scu.sal", "examples/dicom/move_scu.sal",
                    "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
                    "examples/dicom/store_scu.sal",
+                   "examples/hospital_gateway/gateway_server.sal", "examples/hospital_gateway/gateway_client.sal",
                    "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
                    "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal",
                    "examples/med_ops_tui/tui_app.sal", "examples/icu_dashboard_tui/tui_app.sal",
@@ -811,6 +820,11 @@ RUNS = (
             "CASE unknown_version_r4b: type=Patient ver=4.3.0->4.0.1 impact=VERSION_REJECTED diag=ERR_FHIR_VERSION_UNSUPPORTED status=REJECT\n"
             "CASE modext_rejected_r5: type=Patient ver=5.0.0->5.0.0 impact=BLOCKED_MODEXT diag=ERR_MODEXT_REJECTED status=REJECT\n",
          "")),
+    Run("hospital-gateway", "stdlib/salus/(hl7,fhir,json,workflow) 기반 HL7->FHIR 비식별 변환과 전이 정책 요약을 세 엔진에서 대조한다",
+        "examples/hospital_gateway/README.md", "examples/hospital_gateway/main.sal",
+        (0, "fhir=Patient/pat-MSG-GW-001(male) audit_res=Patient/pat-MSG-GW-001 phi_mrn=true\n"
+            "idem=3:HIS|7:ADT^A01|10:MSG-GW-001 start=true finish=true reopen=false backoff_ms=1000\n",
+            "audit:gw.ingest ctrl=MSG-GW-001 type=ADT^A01 fhir_id=pat-MSG-GW-001\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -922,6 +936,7 @@ VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
 DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
 FHIRPATH_SUBSET = "examples/fhirpath_subset/fhirpath_subset.salproj"
 FHIR_R5_COMPAT = "examples/fhir_r5_compat/fhir_r5_compat.salproj"
+HOSPITAL_GATEWAY = "examples/hospital_gateway/hospital_gateway.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -988,6 +1003,12 @@ LIBRARIES = (
     Library("vital-types", "생체신호 범위 타입·의료 코드 모듈은 단독 check에서 진입점 없음이다",
             "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/types.sal", VITAL,
             (1, "", NO_MAIN.format("examples/vital_monitor/vitals/types.sal"))),
+    Library("gw-ingest", "hospital_gateway HL7 인제스트·FHIR 변환 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hospital_gateway/README.md", "examples/hospital_gateway/gw/ingest.sal", HOSPITAL_GATEWAY,
+            (1, "", NO_MAIN.format("examples/hospital_gateway/gw/ingest.sal"))),
+    Library("gw-policy", "hospital_gateway 전달 상태 전이·백오프 정책 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hospital_gateway/README.md", "examples/hospital_gateway/gw/policy.sal", HOSPITAL_GATEWAY,
+            (1, "", NO_MAIN.format("examples/hospital_gateway/gw/policy.sal"))),
     Library("vital-news2", "NEWS2 점수 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
             "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/news2.sal", VITAL,
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/vital_monitor/vitals/news2.sal", "vitals.types",
@@ -2513,6 +2534,44 @@ PROJECT_COMMANDS = (
                 "passed test_r4_invariants_preserved_without_silent_coercion ($ROOT/examples/fhir_r5_compat/main.sal:172)\n"
                 "passed test_modifier_extension_fail_closed ($ROOT/examples/fhir_r5_compat/main.sal:199)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-hospital-gateway", "hospital_gateway.salproj의 경로를 JSON으로 푼다",
+            "examples/hospital_gateway/hospital_gateway.salproj", ("project", HOSPITAL_GATEWAY),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/hospital_gateway/main.sal",'
+                '"checks":"$JSON_ROOT/examples/hospital_gateway/",'
+                '"requirements":"$JSON_ROOT/examples/hospital_gateway/hospital_gateway.requirements.txt"}\n', "")),
+    Command("verify-hospital-gateway", "hospital_gateway 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/hospital_gateway/README.md", ("verify", HOSPITAL_GATEWAY),
+            (0, "RC-GW-PHI-ISOLATION [risk_control, hazard=HAZ-GW-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "RC-GW-RETRY-BOUND [risk_control, hazard=HAZ-GW-RETRY-STORM]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "RC-GW-STATE-LOCK [risk_control, hazard=HAZ-GW-ILLEGAL-TRANSITION]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "REQ-GW-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:109:11 audit_resource_id\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "REQ-GW-INGEST [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:115:11 summarize_fhir_json\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:60:4 rejects_malformed_and_unsupported_hl7_messages\n"
+                "REQ-GW-PHI [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/ingest.sal:46:11 ingest_hl7_to_fhir\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:36:4 ingests_hl7_into_deidentified_fhir_json_without_leaking_phi\n"
+                "REQ-GW-POLICY [requirement]\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:9:11 bounded_retry_ms\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:19:11 can_advance_state\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:36:11 delivery_idempotency_key\n"
+                "  implementation $ROOT/examples/hospital_gateway/gw/policy.sal:45:11 is_terminal_code\n"
+                "  test $ROOT/examples/hospital_gateway/main.sal:76:4 enforces_workflow_transitions_and_bounded_retry_backoff\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed ingests_hl7_into_deidentified_fhir_json_without_leaking_phi ($ROOT/examples/hospital_gateway/main.sal:36)\n"
+                "passed rejects_malformed_and_unsupported_hl7_messages ($ROOT/examples/hospital_gateway/main.sal:60)\n"
+                "passed enforces_workflow_transitions_and_bounded_retry_backoff ($ROOT/examples/hospital_gateway/main.sal:76)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2570,6 +2629,8 @@ CANONICAL = (
     "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
     "fhirpath_subset/main.sal", "fhirpath_subset/fp/diagnostics.sal", "fhirpath_subset/fp/evaluator.sal",
     "fhir_r5_compat/main.sal", "fhir_r5_compat/r5/negotiate.sal", "fhir_r5_compat/r5/version_diff.sal",
+    "hospital_gateway/main.sal", "hospital_gateway/gateway_server.sal", "hospital_gateway/gateway_client.sal",
+    "hospital_gateway/gw/ingest.sal", "hospital_gateway/gw/policy.sal",
 )
 
 
@@ -2828,7 +2889,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 30)
+        self.assertEqual(len(rows), 31)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

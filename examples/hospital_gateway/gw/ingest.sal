@@ -1,0 +1,123 @@
+// HL7 v2 인바운드 메시지 파싱, Phi<str> 격리 및 비식별 FHIR R4 Patient JSON 변환 모듈이다.
+module gw.ingest;
+
+import salus.hl7;
+import salus.fhir;
+import salus.json;
+
+export struct IngestError {
+    export code: str;
+    export detail: str;
+}
+
+export struct IngestResult {
+    export control_id: str;
+    export msg_type: str;
+    export source_app: str;
+    export fhir_id: str;
+    export fhir_json: str;
+    export resource_type: str;
+    export patient_mrn: Phi<str>;
+    export patient_name: Phi<str>;
+    export has_phi_mrn: bool;
+}
+
+fn map_hl7_gender(code: str) -> str {
+    if code == "M" {
+        return "male";
+    }
+    if code == "F" {
+        return "female";
+    }
+    if code == "O" {
+        return "other";
+    }
+    "unknown"
+}
+
+fn is_supported_event(msg_type: str) -> bool {
+    msg_type == "ADT^A01" || msg_type == "ORM^O01" || msg_type == "ORU^R01"
+}
+
+// HL7 v2 원문을 검증·파싱하고 PHI를 Phi<str>로 격리한 뒤 비식별 FHIR R4 JSON을 생성한다.
+#[req("REQ-GW-INGEST")]
+#[req("REQ-GW-PHI")]
+#[risk_control("RC-GW-PHI-ISOLATION", hazard = "HAZ-GW-PHI-LEAK")]
+export fn ingest_hl7_to_fhir(raw_hl7: str) -> Result<IngestResult, IngestError> {
+    let parsed = hl7::parse(raw_hl7);
+    match parsed {
+        Err(e) => return Err(IngestError { code: e.code, detail: e.detail }),
+        Ok(msg) => {
+            let msg_type = msg.message_type();
+            if !is_supported_event(msg_type) {
+                return Err(IngestError {
+                    code: "E_GW_UNSUPPORTED_TYPE",
+                    detail: "unsupported HL7 message type",
+                });
+            }
+            let ctrl_id = msg.control_id();
+            let source_app = msg.field("MSH", 3).unwrap_or("UNKNOWN");
+            let raw_mrn = msg.patient_id().unwrap_or("");
+            let has_phi_mrn = text::byte_len(raw_mrn) > 0;
+            let patient_mrn: Phi<str> = Phi::new(raw_mrn);
+            let patient_name: Phi<str> = Phi::new(msg.component("PID", 5, 1).unwrap_or(""));
+
+            let fhir_id = f"pat-{ctrl_id}";
+            let patient = fhir::FhirPatient {
+                id: fhir_id,
+                family: "",
+                given: "",
+                birth_date: "",
+                gender: map_hl7_gender(msg.field("PID", 8).unwrap_or("")),
+            };
+            let json_res = fhir::build_patient_json(&patient);
+            match json_res {
+                Err(fe) => return Err(IngestError { code: fe.code, detail: fe.detail }),
+                Ok(fhir_json) => {
+                    if !json::is_valid(fhir_json) {
+                        return Err(IngestError {
+                            code: "E_GW_JSON",
+                            detail: "generated FHIR JSON failed validation",
+                        });
+                    }
+                    let rt_res = fhir::parse_resource_type(fhir_json);
+                    match rt_res {
+                        Err(re) => return Err(IngestError { code: re.code, detail: re.detail }),
+                        Ok(resource_type) => {
+                            trace::audit(f"gw.ingest ctrl={ctrl_id} type={msg_type} fhir_id={fhir_id}");
+                            return Ok(IngestResult {
+                                control_id: ctrl_id,
+                                msg_type: msg_type,
+                                source_app: source_app,
+                                fhir_id: fhir_id,
+                                fhir_json: fhir_json,
+                                resource_type: resource_type,
+                                patient_mrn: patient_mrn,
+                                patient_name: patient_name,
+                                has_phi_mrn: has_phi_mrn,
+                            });
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+// 감사 해시 체인 기록 시 '|', CR, LF 및 PHI를 포함하지 않는 리소스 식별자를 생성한다.
+#[req("REQ-GW-AUDIT")]
+export fn audit_resource_id(fhir_id: str) -> str {
+    f"Patient/{fhir_id}"
+}
+
+// FHIR Patient JSON의 비식별 요약 문자열을 추출한다.
+#[req("REQ-GW-INGEST")]
+export fn summarize_fhir_json(fhir_json: str) -> str {
+    if !json::is_valid(fhir_json) {
+        return "INVALID_JSON";
+    }
+    let rt = json::try_get_str(fhir_json, "resourceType").unwrap_or("UNKNOWN");
+    let id = json::try_get_str(fhir_json, "id").unwrap_or("UNKNOWN");
+    let gender = json::try_get_str(fhir_json, "gender").unwrap_or("unknown");
+    f"{rt}/{id}({gender})"
+}

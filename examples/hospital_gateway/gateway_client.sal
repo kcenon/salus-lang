@@ -1,0 +1,62 @@
+// stdlib/salus 통합 병원 게이트웨이 mTLS 1.3 클라이언트다.
+// 인수: <port> <ca> <bad_ca> <client_cert> <client_key> <hl7_payload>
+module hospital_gateway.client;
+
+import salus.http;
+import salus.json;
+import salus.env;
+
+fn main() -> i32 {
+    if env::arg_count() < 6 {
+        io::println("client-err usage");
+        return 2;
+    }
+    let port = text::parse_i32(env::arg(0));
+    let ca = env::arg(1);
+    let bad_ca = env::arg(2);
+    let client_cert = env::arg(3);
+    let client_key = env::arg(4);
+    let hl7_payload = env::arg(5);
+
+    if port < 1 || port > 65535 {
+        io::println("client-err invalid-port");
+        return 3;
+    }
+
+    // 1. 비신뢰 CA는 TLS 1.3 피어 검증에서 fail-closed로 거부되어야 한다.
+    let bad_resp = http::https_request(
+        "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
+        bad_ca, client_cert, client_key, 3000,
+    );
+    if bad_resp >= 0 {
+        let _ = http::response_close(bad_resp);
+        io::println("client-err unexpected-untrusted-accept");
+        return 10;
+    }
+    io::println("tls-rejected");
+
+    // 2. 신뢰 CA 및 클라이언트 인증서를 제시하는 정상 mTLS HTTPS POST /fhir/ingest 요청.
+    let resp = http::https_request(
+        "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
+        ca, client_cert, client_key, 5000,
+    );
+    if resp < 1 {
+        io::println(f"client-err https code={resp}");
+        return 11;
+    }
+    let status = http::response_status(resp);
+    let body = http::response_body(resp);
+    let _ = http::response_close(resp);
+
+    if status != 201 || !json::is_valid(body) {
+        io::println(f"client-err bad-response status={status}");
+        return 12;
+    }
+    let sha = json::try_get_str(body, "sha256").unwrap_or("");
+    if text::byte_len(sha) != 64 {
+        io::println("client-err missing-sha256");
+        return 13;
+    }
+    io::println(f"client-ok status={status} sha256={sha}");
+    0
+}
