@@ -234,6 +234,24 @@ static int test_observability(const char* dir) {
         fclose(lf);
         CHECK(strstr(lbuf, "CompLeak") == NULL);
         CHECK(strstr(lbuf, "900101-1234567") == NULL);
+        CHECK(strstr(lbuf, "[REDACTED_PHI]") != NULL);
+        CHECK(strstr(lbuf, "ssn=[REDACTED_SSN]") != NULL);
+        CHECK(strstr(lbuf, "Bearer [REDACTED_TOKEN]") != NULL);
+    }
+    /* CL-54: signed audit checkpoint creation, tamper/key mismatch, and collision checks. */
+    {
+        char cp_path[512];
+        snprintf(cp_path, sizeof(cp_path), "%s/audit.cp", dir);
+        const char* cp_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const char* bad_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        CHECK(salus_rt_audit_write_checkpoint(audit_path, audit_path, cp_key) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_write_checkpoint(audit_path, cp_path, "short") == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_write_checkpoint(audit_path, cp_path, cp_key) == SALUS_OBS_OK);
+        struct stat cst;
+        CHECK(stat(cp_path, &cst) == 0);
+        CHECK((cst.st_mode & 0777) == 0600);
+        CHECK(salus_rt_audit_verify_with_checkpoint(audit_path, cp_path, cp_key) == SALUS_OBS_OK);
+        CHECK(salus_rt_audit_verify_with_checkpoint(audit_path, cp_path, bad_key) == SALUS_OBS_ERR_TAMPERED);
     }
 
     CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
@@ -461,6 +479,21 @@ static int test_sqlite(const char* dir) {
     CHECK(salus_rt_db_journal_state(h2, "bad-i64-trunc2") == SALUS_JOURNAL_MISSING);
     CHECK(salus_rt_db_journal_pending_count(h2) == 0);
     CHECK(salus_rt_db_journal_done_count(h2) == 1);
+    /* Checked KV distinction & ordered pending scan (ignoring bogus rows). */
+    CHECK(salus_sqlite_put(h2, "empty_kv", "", 201) == SALUS_DB_OK);
+    CHECK(salus_rt_db_kv_fetch(h2, "empty_kv") == SALUS_DB_OK);
+    CHECK(strcmp(salus_rt_db_kv_last_value(h2), "") == 0);
+    CHECK(salus_rt_db_kv_fetch(h2, "never_set") == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_rt_db_kv_fetch(h1, "k1") == SALUS_DB_ERR_INVALID);
+    CHECK(salus_rt_db_begin(h2) == SALUS_DB_OK);
+    CHECK(salus_rt_db_journal_append(h2, "pend-b", "pb", 302) == 1);
+    CHECK(salus_rt_db_journal_append(h2, "pend-a", "pa", 301) == 1);
+    CHECK(salus_rt_db_commit(h2) == SALUS_DB_OK);
+    CHECK(salus_rt_db_journal_snapshot_pending(h2) == 2);
+    CHECK(strcmp(salus_rt_db_journal_snapshot_key(h2, 0), "pend-a") == 0);
+    CHECK(strcmp(salus_rt_db_journal_snapshot_payload(h2, 0), "pa") == 0);
+    CHECK(strcmp(salus_rt_db_journal_snapshot_key(h2, 1), "pend-b") == 0);
+    CHECK(strcmp(salus_rt_db_journal_snapshot_key(h2, 99), "") == 0);
     CHECK(salus_sqlite_close(h2) == 0);
     return 0;
 }
@@ -482,6 +515,14 @@ static int test_tls_http_guards(void) {
     CHECK(salus_rt_http_request("GET", "[::1", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
     CHECK(salus_rt_http_request("GET", "bad:host", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
     CHECK(salus_rt_tls_connect("[127.0.0.1]", 443, "/nonexistent", "", "", 1, 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request_ex("POST", "127.0.0.1", 80, "/", "application/json",
+                                   "Host: override.example", "{}", 0, 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request_ex("POST", "127.0.0.1", 80, "/", "application/octet-stream",
+                                   "Authorization: Bearer x", "0", 1, 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(strcmp(salus_rt_http_response_header(999, "Location"), "") == 0);
+    CHECK(strcmp(salus_rt_http_response_headers(999), "") == 0);
+    CHECK(salus_rt_http_response_body_len(999) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(strcmp(salus_rt_http_response_body_hex(999), "") == 0);
     return 0;
 }
 

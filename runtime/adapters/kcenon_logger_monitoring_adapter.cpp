@@ -9,6 +9,7 @@
  */
 
 #include "../abi/salus_rt_observability.h"
+#include "../abi/salus_rt_sha256.h"
 #include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_LOGGER) && SALUS_USE_KCENON_LOGGER
@@ -45,6 +46,8 @@ constexpr std::size_t kMaxSinks = 64;
 constexpr std::size_t kMaxPathLen = SALUS_OBS_MAX_PATH_LEN;
 constexpr int64_t kMaxHistMs = SALUS_OBS_MAX_HIST_MS;
 constexpr const char* kAuditMagic = "#SALUS_AUDIT_V2";
+constexpr const char* kCheckpointMagic = "#SALUS_AUDIT_CHECKPOINT_V1";
+constexpr const char* kCheckpointDomain = "SALUS_AUDIT_CHECKPOINT_V1";
 
 bool read_audit_line_strict(std::FILE* f, char* buf, std::size_t cap, bool& bad_line, bool& io_err) noexcept {
     bad_line = false;
@@ -60,106 +63,6 @@ bool read_audit_line_strict(std::FILE* f, char* buf, std::size_t cap, bool& bad_
     if (std::ferror(f)) { io_err = true; return false; }
     if (len > 0) { buf[len] = '\0'; return true; }
     return false;
-}
-
-struct ObsSha256Ctx {
-    uint32_t state[8];
-    uint64_t bitlen = 0;
-    uint8_t buf[64]{};
-    std::size_t buflen = 0;
-};
-
-constexpr uint32_t kObsSha256K[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-};
-
-inline uint32_t obs_rotr32(uint32_t x, unsigned int n) noexcept {
-    return (x >> n) | (x << (32u - n));
-}
-
-void obs_sha256_transform(ObsSha256Ctx& ctx, const uint8_t block[64]) noexcept {
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i) {
-        w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
-               (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
-               (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
-               static_cast<uint32_t>(block[i * 4 + 3]);
-    }
-    for (int i = 16; i < 64; ++i) {
-        const uint32_t s0 = obs_rotr32(w[i - 15], 7) ^ obs_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        const uint32_t s1 = obs_rotr32(w[i - 2], 17) ^ obs_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = ctx.state[0], b = ctx.state[1], c = ctx.state[2], d = ctx.state[3];
-    uint32_t e = ctx.state[4], f = ctx.state[5], g = ctx.state[6], h = ctx.state[7];
-    for (int i = 0; i < 64; ++i) {
-        const uint32_t s1 = obs_rotr32(e, 6) ^ obs_rotr32(e, 11) ^ obs_rotr32(e, 25);
-        const uint32_t ch = (e & f) ^ ((~e) & g);
-        const uint32_t t1 = h + s1 + ch + kObsSha256K[i] + w[i];
-        const uint32_t s0 = obs_rotr32(a, 2) ^ obs_rotr32(a, 13) ^ obs_rotr32(a, 22);
-        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        const uint32_t t2 = s0 + maj;
-        h = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
-    }
-    ctx.state[0] += a; ctx.state[1] += b; ctx.state[2] += c; ctx.state[3] += d;
-    ctx.state[4] += e; ctx.state[5] += f; ctx.state[6] += g; ctx.state[7] += h;
-}
-
-void obs_sha256_init(ObsSha256Ctx& ctx) noexcept {
-    ctx.state[0] = 0x6a09e667u; ctx.state[1] = 0xbb67ae85u;
-    ctx.state[2] = 0x3c6ef372u; ctx.state[3] = 0xa54ff53au;
-    ctx.state[4] = 0x510e527fu; ctx.state[5] = 0x9b05688cu;
-    ctx.state[6] = 0x1f83d9abu; ctx.state[7] = 0x5be0cd19u;
-    ctx.bitlen = 0;
-    ctx.buflen = 0;
-}
-
-void obs_sha256_update(ObsSha256Ctx& ctx, const uint8_t* data, std::size_t len) noexcept {
-    for (std::size_t i = 0; i < len; ++i) {
-        ctx.buf[ctx.buflen++] = data[i];
-        if (ctx.buflen == 64u) {
-            obs_sha256_transform(ctx, ctx.buf);
-            ctx.bitlen += 512u;
-            ctx.buflen = 0;
-        }
-    }
-}
-
-std::string obs_sha256_final(ObsSha256Ctx& ctx) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    uint8_t digest[32];
-    ctx.bitlen += static_cast<uint64_t>(ctx.buflen) * 8u;
-    ctx.buf[ctx.buflen++] = 0x80u;
-    if (ctx.buflen > 56u) {
-        while (ctx.buflen < 64u) ctx.buf[ctx.buflen++] = 0;
-        obs_sha256_transform(ctx, ctx.buf);
-        ctx.buflen = 0;
-    }
-    while (ctx.buflen < 56u) ctx.buf[ctx.buflen++] = 0;
-    for (int i = 7; i >= 0; --i) {
-        ctx.buf[56 + (7 - i)] = static_cast<uint8_t>((ctx.bitlen >> (i * 8)) & 0xFFu);
-    }
-    obs_sha256_transform(ctx, ctx.buf);
-    for (int i = 0; i < 8; ++i) {
-        digest[i * 4] = static_cast<uint8_t>((ctx.state[i] >> 24) & 0xFFu);
-        digest[i * 4 + 1] = static_cast<uint8_t>((ctx.state[i] >> 16) & 0xFFu);
-        digest[i * 4 + 2] = static_cast<uint8_t>((ctx.state[i] >> 8) & 0xFFu);
-        digest[i * 4 + 3] = static_cast<uint8_t>(ctx.state[i] & 0xFFu);
-    }
-    std::string out(64, '\0');
-    for (int i = 0; i < 32; ++i) {
-        out[i * 2] = kHex[(digest[i] >> 4) & 0x0Fu];
-        out[i * 2 + 1] = kHex[digest[i] & 0x0Fu];
-    }
-    return out;
 }
 
 std::string compute_record_hash(
@@ -180,18 +83,23 @@ std::string compute_record_hash(
     const std::size_t hlen = (n > 0 && static_cast<std::size_t>(n) < sizeof(header))
         ? static_cast<std::size_t>(n)
         : (n > 0 ? sizeof(header) - 1 : 0);
-    ObsSha256Ctx ctx;
-    obs_sha256_init(ctx);
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>(header), hlen);
+    salus_sha256_ctx ctx;
+    salus_sha256_init(&ctx);
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(header), hlen);
     const char* a = actor ? actor : "";
     const char* act = action ? action : "";
     const char* res = resource_id ? resource_id : "";
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>(a), std::strlen(a));
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>("|"), 1);
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>(act), std::strlen(act));
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>("|"), 1);
-    obs_sha256_update(ctx, reinterpret_cast<const uint8_t*>(res), std::strlen(res));
-    return obs_sha256_final(ctx);
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(a), std::strlen(a));
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>("|"), 1u);
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(act), std::strlen(act));
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>("|"), 1u);
+    salus_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(res), std::strlen(res));
+    uint8_t digest[32];
+    salus_sha256_final(&ctx, digest);
+    std::string out(64u, '\0');
+    salus_sha256_to_hex(digest, sizeof(digest), out.data());
+    salus_sha256_wipe(digest, sizeof(digest));
+    return out;
 }
 
 bool file_has_audit_magic(const char* path) noexcept {
@@ -515,6 +423,143 @@ bool dev_ino_used_by_audits_locked(const ObsState& s, dev_t dev, ino_t ino) noex
 }
 #endif
 
+bool parse_hmac_key_hex(const char* hex, std::vector<uint8_t>& out_key) noexcept {
+    out_key.clear();
+    if (!hex) return false;
+    const std::size_t hlen = std::strlen(hex);
+    if (hlen < 32u || hlen > 256u || (hlen % 2u) != 0u) return false;
+    out_key.resize(hlen / 2u);
+    if (!salus_sha256_from_hex(hex, hlen, out_key.data(), out_key.size())) {
+        salus_sha256_wipe(out_key.data(), out_key.size());
+        out_key.clear();
+        return false;
+    }
+    return true;
+}
+
+void compute_checkpoint_mac(
+    const std::vector<uint8_t>& key,
+    int64_t seq,
+    const std::string& head_hash,
+    uint8_t out_mac[32]) noexcept {
+    char msg[128];
+    const int n = std::snprintf(msg, sizeof(msg), "%lld|%s", static_cast<long long>(seq), head_hash.c_str());
+    const std::size_t mlen = (n > 0 && static_cast<std::size_t>(n) < sizeof(msg))
+        ? static_cast<std::size_t>(n)
+        : 0u;
+    salus_hmac_sha256_domain(
+        key.data(),
+        key.size(),
+        reinterpret_cast<const uint8_t*>(kCheckpointDomain),
+        std::strlen(kCheckpointDomain),
+        reinterpret_cast<const uint8_t*>(msg),
+        mlen,
+        out_mac);
+    salus_sha256_wipe(msg, sizeof(msg));
+}
+
+int32_t verify_audit_file_chain(
+    const char* path,
+    int64_t query_seq,
+    bool* out_saw_query,
+    std::string* out_query_hash,
+    int64_t* out_last_seq,
+    std::string* out_last_hash) {
+    if (!path || !*path || std::strlen(path) >= kMaxPathLen) return SALUS_OBS_ERR_INVALID;
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) return SALUS_OBS_ERR_IO;
+#if defined(__unix__) || defined(__APPLE__)
+    const int fd = ::open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return SALUS_OBS_ERR_IO;
+    std::FILE* fp = ::fdopen(fd, "rb");
+    if (!fp) {
+        ::close(fd);
+        return SALUS_OBS_ERR_IO;
+    }
+#else
+    std::FILE* fp = std::fopen(path, "rb");
+    if (!fp) return SALUS_OBS_ERR_IO;
+#endif
+
+    char line[4096];
+    int64_t expected_seq = 1;
+    std::string expected_prev(64, '0');
+    int64_t last_seq = 0;
+    std::string last_hash(64, '0');
+    if (out_saw_query) *out_saw_query = (query_seq == 0);
+    if (out_query_hash) *out_query_hash = std::string(64, '0');
+
+    int64_t line_no = 0;
+    bool bad_line = false;
+    bool io_err = false;
+    while (read_audit_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
+        ++line_no;
+        if (bad_line) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        std::size_t len = std::strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
+            line[--len] = '\0';
+        }
+        if (line_no == 1 && std::strcmp(line, kAuditMagic) == 0) continue;
+        if (len == 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+
+        char* fields[7];
+        int count = 0;
+        char* cur = line;
+        fields[count++] = cur;
+        while (*cur && count < 7) {
+            if (*cur == '|') {
+                *cur = '\0';
+                fields[count++] = cur + 1;
+            }
+            ++cur;
+        }
+        if (count != 7 ||
+            fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
+            std::strlen(fields[2]) > 256 || std::strlen(fields[3]) > 256 || std::strlen(fields[4]) > 1024) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        int64_t lseq = 0;
+        int64_t lts = 0;
+        if (!parse_canon_i64(fields[0], lseq) ||
+            !parse_canon_i64(fields[1], lts) ||
+            !parse_canon_hex256(fields[5]) ||
+            !parse_canon_hex256(fields[6]) ||
+            lseq != expected_seq || expected_prev != fields[5]) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        const std::string recomputed = compute_record_hash(
+            expected_prev, lseq, lts, fields[2], fields[3], fields[4]);
+        if (recomputed != fields[6]) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        last_seq = lseq;
+        last_hash = fields[6];
+        if (query_seq > 0 && lseq == query_seq) {
+            if (out_saw_query) *out_saw_query = true;
+            if (out_query_hash) *out_query_hash = fields[6];
+        }
+        expected_prev = recomputed;
+        ++expected_seq;
+    }
+    if (io_err || std::ferror(fp)) {
+        std::fclose(fp);
+        return SALUS_OBS_ERR_IO;
+    }
+    std::fclose(fp);
+    if (out_last_seq) *out_last_seq = last_seq;
+    if (out_last_hash) *out_last_hash = last_hash;
+    return SALUS_OBS_OK;
+}
+
 } // namespace
 
 extern "C" {
@@ -729,12 +774,144 @@ int32_t salus_rt_audit_append(
 }
 
 int32_t salus_rt_audit_verify_chain(const char* path) {
-    if (!path || !*path || std::strlen(path) >= kMaxPathLen) return SALUS_OBS_ERR_INVALID;
     try {
-        std::error_code ec;
-        if (std::filesystem::is_directory(path, ec)) return SALUS_OBS_ERR_IO;
+        return verify_audit_file_chain(path, -1, nullptr, nullptr, nullptr, nullptr);
+    } catch (...) {
+        return SALUS_OBS_ERR_IO;
+    }
+}
+
+int32_t salus_rt_audit_write_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex) {
+    if (!audit_path || !*audit_path || std::strlen(audit_path) >= kMaxPathLen ||
+        !checkpoint_path || !*checkpoint_path || std::strlen(checkpoint_path) >= kMaxPathLen) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    std::vector<uint8_t> key;
+    if (!parse_hmac_key_hex(hmac_key_hex, key)) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    struct KeyGuard {
+        std::vector<uint8_t>& k;
+        ~KeyGuard() {
+            if (!k.empty()) salus_sha256_wipe(k.data(), k.size());
+        }
+    } key_guard{key};
+
+    try {
+        auto& st = state();
+        std::lock_guard<std::mutex> lock(st.mu);
+        const std::string na = normalize_path_key(audit_path);
+        const std::string ncp = normalize_path_key(checkpoint_path);
+        if (na == ncp ||
+            path_used_by_audits_locked(st, ncp) ||
+            path_used_by_logs_locked(st, ncp) ||
+            file_has_audit_magic(checkpoint_path)) {
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
 #if defined(__unix__) || defined(__APPLE__)
-        const int fd = ::open(path, O_RDONLY | O_NOFOLLOW);
+        struct stat a_st{};
+        const bool has_a_st = (stat(audit_path, &a_st) == 0);
+        struct stat cp_st{};
+        if (stat(checkpoint_path, &cp_st) == 0) {
+            if ((has_a_st && a_st.st_dev == cp_st.st_dev && a_st.st_ino == cp_st.st_ino) ||
+                dev_ino_used_by_audits_locked(st, cp_st.st_dev, cp_st.st_ino) ||
+                dev_ino_used_by_logs_locked(st, cp_st.st_dev, cp_st.st_ino)) {
+                return SALUS_OBS_ERR_CHANNEL_COLLISION;
+            }
+        }
+        struct stat cp_lst{};
+        if (lstat(checkpoint_path, &cp_lst) == 0 &&
+            (S_ISDIR(cp_lst.st_mode) || S_ISLNK(cp_lst.st_mode))) {
+            return SALUS_OBS_ERR_IO;
+        }
+#endif
+
+        int64_t head_seq = 0;
+        std::string head_hash;
+        const int32_t vrc = verify_audit_file_chain(audit_path, -1, nullptr, nullptr, &head_seq, &head_hash);
+        if (vrc != SALUS_OBS_OK) return vrc;
+
+        uint8_t mac[32];
+        compute_checkpoint_mac(key, head_seq, head_hash, mac);
+        char mac_hex[65];
+        salus_sha256_to_hex(mac, sizeof(mac), mac_hex);
+        salus_sha256_wipe(mac, sizeof(mac));
+
+#if defined(__unix__) || defined(__APPLE__)
+        const int fd = ::open(checkpoint_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+        if (fd < 0) return SALUS_OBS_ERR_IO;
+        (void)::fchmod(fd, 0600);
+        struct stat fd_st{};
+        if (fstat(fd, &fd_st) != 0) {
+            ::close(fd);
+            return SALUS_OBS_ERR_IO;
+        }
+        if ((has_a_st && a_st.st_dev == fd_st.st_dev && a_st.st_ino == fd_st.st_ino) ||
+            dev_ino_used_by_audits_locked(st, fd_st.st_dev, fd_st.st_ino) ||
+            dev_ino_used_by_logs_locked(st, fd_st.st_dev, fd_st.st_ino)) {
+            ::close(fd);
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+        std::FILE* fp = ::fdopen(fd, "w");
+        if (!fp) {
+            ::close(fd);
+            return SALUS_OBS_ERR_IO;
+        }
+#else
+        std::FILE* fp = std::fopen(checkpoint_path, "w");
+        if (!fp) return SALUS_OBS_ERR_IO;
+#endif
+        if (std::fprintf(fp, "%s\n%lld|%s|%s\n",
+                         kCheckpointMagic,
+                         static_cast<long long>(head_seq),
+                         head_hash.c_str(),
+                         mac_hex) < 0 ||
+            std::fflush(fp) != 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
+#if defined(__unix__) || defined(__APPLE__)
+        if (fsync(fileno(fp)) != 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
+#endif
+        std::fclose(fp);
+        return SALUS_OBS_OK;
+    } catch (...) {
+        return SALUS_OBS_ERR_IO;
+    }
+}
+
+int32_t salus_rt_audit_verify_with_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex) {
+    if (!audit_path || !*audit_path || std::strlen(audit_path) >= kMaxPathLen ||
+        !checkpoint_path || !*checkpoint_path || std::strlen(checkpoint_path) >= kMaxPathLen) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    std::vector<uint8_t> key;
+    if (!parse_hmac_key_hex(hmac_key_hex, key)) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    struct KeyGuard {
+        std::vector<uint8_t>& k;
+        ~KeyGuard() {
+            if (!k.empty()) salus_sha256_wipe(k.data(), k.size());
+        }
+    } key_guard{key};
+
+    try {
+#if defined(__unix__) || defined(__APPLE__)
+        struct stat cp_lst{};
+        if (lstat(checkpoint_path, &cp_lst) != 0 || S_ISDIR(cp_lst.st_mode) || S_ISLNK(cp_lst.st_mode)) {
+            return SALUS_OBS_ERR_IO;
+        }
+        const int fd = ::open(checkpoint_path, O_RDONLY | O_NOFOLLOW);
         if (fd < 0) return SALUS_OBS_ERR_IO;
         std::FILE* fp = ::fdopen(fd, "rb");
         if (!fp) {
@@ -742,73 +919,72 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             return SALUS_OBS_ERR_IO;
         }
 #else
-        std::FILE* fp = std::fopen(path, "rb");
+        std::FILE* fp = std::fopen(checkpoint_path, "rb");
         if (!fp) return SALUS_OBS_ERR_IO;
 #endif
 
-        char line[4096];
-        int64_t expected_seq = 1;
-        std::string expected_prev(64, '0');
-        int64_t line_no = 0;
+        char line1[256];
+        char line2[512];
+        char extra[64];
         bool bad_line = false;
         bool io_err = false;
-        while (read_audit_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
-            ++line_no;
-            if (bad_line) {
-                std::fclose(fp);
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-            std::size_t len = std::strlen(line);
-            while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
-                line[--len] = '\0';
-            }
-            if (line_no == 1 && std::strcmp(line, kAuditMagic) == 0) continue;
-            if (len == 0) {
-                std::fclose(fp);
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-
-            char* fields[7];
-            int count = 0;
-            char* cur = line;
-            fields[count++] = cur;
-            while (*cur && count < 7) {
-                if (*cur == '|') {
-                    *cur = '\0';
-                    fields[count++] = cur + 1;
-                }
-                ++cur;
-            }
-            if (count != 7 ||
-                fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
-                std::strlen(fields[2]) > 256 || std::strlen(fields[3]) > 256 || std::strlen(fields[4]) > 1024) {
-                std::fclose(fp);
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-            int64_t lseq = 0;
-            int64_t lts = 0;
-            if (!parse_canon_i64(fields[0], lseq) ||
-                !parse_canon_i64(fields[1], lts) ||
-                !parse_canon_hex256(fields[5]) ||
-                !parse_canon_hex256(fields[6]) ||
-                lseq != expected_seq || expected_prev != fields[5]) {
-                std::fclose(fp);
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-            const std::string recomputed = compute_record_hash(
-                expected_prev, lseq, lts, fields[2], fields[3], fields[4]);
-            if (recomputed != fields[6]) {
-                std::fclose(fp);
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-            expected_prev = recomputed;
-            ++expected_seq;
-        }
-        if (io_err || std::ferror(fp)) {
+        if (!read_audit_line_strict(fp, line1, sizeof(line1), bad_line, io_err) || bad_line) {
             std::fclose(fp);
-            return SALUS_OBS_ERR_IO;
+            return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
+        }
+        std::size_t l1 = std::strlen(line1);
+        while (l1 > 0 && (line1[l1 - 1] == '\r' || line1[l1 - 1] == '\n')) line1[--l1] = '\0';
+        if (std::strcmp(line1, kCheckpointMagic) != 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        if (!read_audit_line_strict(fp, line2, sizeof(line2), bad_line, io_err) || bad_line) {
+            std::fclose(fp);
+            return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
+        }
+        if (read_audit_line_strict(fp, extra, sizeof(extra), bad_line, io_err) || io_err || bad_line) {
+            std::fclose(fp);
+            return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
         }
         std::fclose(fp);
+
+        std::size_t l2 = std::strlen(line2);
+        while (l2 > 0 && (line2[l2 - 1] == '\r' || line2[l2 - 1] == '\n')) line2[--l2] = '\0';
+        char* cp_fields[3];
+        int cp_count = 0;
+        char* p = line2;
+        cp_fields[cp_count++] = p;
+        while (*p && cp_count < 3) {
+            if (*p == '|') {
+                *p = '\0';
+                cp_fields[cp_count++] = p + 1;
+            }
+            ++p;
+        }
+        int64_t cp_seq = 0;
+        uint8_t file_mac[32];
+        if (cp_count != 3 ||
+            !parse_canon_i64(cp_fields[0], cp_seq) || cp_seq < 0 ||
+            !parse_canon_hex256(cp_fields[1]) ||
+            !parse_canon_hex256(cp_fields[2]) ||
+            !salus_sha256_from_hex(cp_fields[2], 64u, file_mac, sizeof(file_mac))) {
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        uint8_t expected_mac[32];
+        compute_checkpoint_mac(key, cp_seq, cp_fields[1], expected_mac);
+        const int mac_ok = salus_sha256_ct_eq(file_mac, expected_mac, sizeof(expected_mac));
+        salus_sha256_wipe(file_mac, sizeof(file_mac));
+        salus_sha256_wipe(expected_mac, sizeof(expected_mac));
+        if (!mac_ok) return SALUS_OBS_ERR_TAMPERED;
+
+        bool saw_cp = false;
+        std::string actual_cp_hash;
+        int64_t last_seq = 0;
+        const int32_t vrc = verify_audit_file_chain(audit_path, cp_seq, &saw_cp, &actual_cp_hash, &last_seq, nullptr);
+        if (vrc != SALUS_OBS_OK) return vrc;
+        if (!saw_cp || last_seq < cp_seq || actual_cp_hash != cp_fields[1]) {
+            return SALUS_OBS_ERR_TAMPERED;
+        }
         return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_IO;

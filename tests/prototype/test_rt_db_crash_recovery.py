@@ -114,13 +114,46 @@ export fn main() -> i32 {
     if db::rollback(h) != 0 { return 45; }
     if db::journal_state(h, "msg-rolled-back") != db::journal_missing() { return 46; }
 
+    // CL-xx: get_checked distinguishes empty value "", non-empty value, missing key, and invalid handle.
+    if db::put(h, "k-empty", "", 2003) != 0 { return 52; }
+    if db::put(h, "k-val", "payload-1", 2004) != 0 { return 53; }
+    match db::get_checked(h, "k-empty") {
+        Ok(opt) => match opt {
+            Some(v) => { if v != "" { return 54; } },
+            None => { return 55; },
+        },
+        Err(_) => { return 56; },
+    }
+    match db::get_checked(h, "k-val") {
+        Ok(opt) => match opt {
+            Some(v) => { if v != "payload-1" { return 57; } },
+            None => { return 58; },
+        },
+        Err(_) => { return 59; },
+    }
+    match db::get_checked(h, "k-never-existed") {
+        Ok(opt) => match opt {
+            Some(_) => { return 60; },
+            None => {},
+        },
+        Err(_) => { return 61; },
+    }
+
     if db::close(h) != 0 { return 47; }
     // Generational handle ABA guard: reopening reuses slot with a new generation;
-    // the closed handle `h` must remain invalid.
+    // the closed handle `h` must remain invalid, and get_checked/journal_list_pending return Err.
     let h2: i32 = db::open_wal(db_path);
     if h2 < 1 || h2 == h { return 48; }
     if db::count(h) >= 0 { return 49; }
     if db::close(h) >= 0 { return 50; }
+    match db::get_checked(h, "k-val") {
+        Ok(_) => { return 62; },
+        Err(e) => { if e.code >= 0 { return 63; } },
+    }
+    match db::journal_list_pending(h) {
+        Ok(_) => { return 64; },
+        Err(e) => { if e.code >= 0 { return 65; } },
+    }
     if db::close(h2) != 0 { return 51; }
     io::println("SALUS_TEST_OK");
     return 0;
@@ -188,6 +221,32 @@ export fn main() -> i32 {
         if db::journal_state(h, "msg-p1") != db::journal_done() { return 39; }
         if db::journal_pending_count(h) != 0 { return 40; }
         if db::journal_done_count(h) != 1 { return 41; }
+
+        // Pending scan order (ts ASC, idempotency_key ASC) + empty check after completion.
+        match db::journal_list_pending(h) {
+            Ok(empty_p) => { if empty_p.len() != 0 { return 43; } },
+            Err(_) => { return 44; },
+        }
+        if db::journal_append(h, "k-b", "p-b", 3002) != 1 { return 45; }
+        if db::journal_append(h, "k-t-tie-z", "p-z", 3000) != 1 { return 46; }
+        if db::journal_append(h, "k-t-tie-a", "p-a", 3000) != 1 { return 47; }
+        match db::journal_list_pending(h) {
+            Ok(items) => {
+                if items.len() != 3 { return 48; }
+                if items[0].key != "k-t-tie-a" || items[0].payload != "p-a" { return 49; }
+                if items[1].key != "k-t-tie-z" || items[1].payload != "p-z" { return 50; }
+                if items[2].key != "k-b" || items[2].payload != "p-b" { return 51; }
+            },
+            Err(_) => { return 52; },
+        }
+        match db::journal_list_pending_keys(h) {
+            Ok(keys) => {
+                if keys.len() != 3 || keys[0] != "k-t-tie-a" || keys[1] != "k-t-tie-z" || keys[2] != "k-b" {
+                    return 53;
+                }
+            },
+            Err(_) => { return 54; },
+        }
         if db::close(h) != 0 { return 42; }
         io::println("SALUS_MULTI_BOUNDARY_OK");
         return 0;

@@ -172,7 +172,7 @@ REGRESSION_SUITES = {
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
     "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
-    "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/"),
+    "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/", "review/m1-fhir/corpus/"),
     "sync-collections": ("tests/prototype/test_sync_and_collections.py", PROCESSOR, "stdlib/", "runtime/"),
     "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
     "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),

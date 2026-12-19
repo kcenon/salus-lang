@@ -56,6 +56,47 @@ fn main() -> i32 {
     if text::byte_at(u1, 14) != 52 { return 14; } // '4'
     if u1 == u2 { return 15; }
 
+    // XChaCha20-Poly1305 AEAD string and binary hex round-trips + tamper checks
+    let key_hex: str = crypto::random_bytes_hex(32);
+    let nonce_hex: str = crypto::random_bytes_hex(24);
+    let sealed_res = crypto::aead_seal_hex(key_hex, nonce_hex, "hdr-v1", "PID|9001|KIM");
+    match sealed_res {
+        Ok(sealed) => {
+            match crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", sealed) {
+                Ok(pt) => { if pt != "PID|9001|KIM" { return 16; } },
+                Err(_) => { return 17; },
+            }
+            if crypto::aead_open_str(key_hex, nonce_hex, "wrong-ad", sealed).is_ok() { return 18; }
+            let tampered: str = f"{text::slice(sealed, 0, text::byte_len(sealed) - 2)}ff";
+            if tampered == sealed {
+                let flipped: str = f"{text::slice(sealed, 0, text::byte_len(sealed) - 2)}00";
+                if crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", flipped).is_ok() { return 19; }
+            } else {
+                if crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", tampered).is_ok() { return 19; }
+            }
+        },
+        Err(_) => { return 20; },
+    }
+    match crypto::aead_seal_bytes_hex(key_hex, nonce_hex, "bin", "00ff807f") {
+        Ok(bin_sealed) => {
+            match crypto::aead_open_bytes_hex(key_hex, nonce_hex, "bin", bin_sealed) {
+                Ok(bin_out) => { if bin_out != "00ff807f" { return 21; } },
+                Err(_) => { return 22; },
+            }
+        },
+        Err(_) => { return 23; },
+    }
+    match crypto::aead_seal_hex(key_hex, nonce_hex, "", "") {
+        Ok(empty_sealed) => {
+            match crypto::aead_open_str(key_hex, nonce_hex, "", empty_sealed) {
+                Ok(e_out) => { if e_out != "" { return 24; } },
+                Err(_) => { return 25; },
+            }
+        },
+        Err(_) => { return 26; },
+    }
+    if crypto::aead_seal_hex("short", nonce_hex, "", "x").is_ok() { return 27; }
+
     io::println("ok");
     return 0;
 }
@@ -92,6 +133,11 @@ fn main() -> i32 {
                 "hmac_sha256_hex",
                 "random_bytes_hex",
                 "uuid_v4",
+                "aead_seal_hex",
+                "aead_open_str",
+                "aead_seal_bytes_hex",
+                "aead_open_bytes_hex",
+                "CryptoError",
             ],
         )
         self.assertIn("256-bit", mod["items"][0]["doc"])

@@ -52,6 +52,20 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key);
 int32_t salus_rt_db_journal_pending_count(int32_t handle);
 int32_t salus_rt_db_journal_done_count(int32_t handle);
 
+/* Bounded snapshot cap for pending workflow journal recovery scans. */
+#define SALUS_DB_MAX_PENDING_SNAPSHOT 65536
+
+/* Explicit KV lookup distinguishing present (0, including empty ""), missing (SALUS_DB_ERR_NOT_FOUND),
+ * invalid/closed handle (SALUS_DB_ERR_INVALID), SQL/tx failure (SALUS_DB_ERR_SQL), and non-UTF8/NUL (SALUS_DB_ERR_NUL). */
+int32_t salus_rt_db_kv_fetch(int32_t handle, const char* key);
+const char* salus_rt_db_kv_last_value(int32_t handle);
+
+/* Atomically snapshots all PENDING workflow_journal rows (ordered by ts ASC, idempotency_key ASC)
+ * into handle-local storage and returns the count (>= 0) or negative salus_db_status. */
+int32_t salus_rt_db_journal_snapshot_pending(int32_t handle);
+const char* salus_rt_db_journal_snapshot_key(int32_t handle, int32_t index);
+const char* salus_rt_db_journal_snapshot_payload(int32_t handle, int32_t index);
+
 #ifdef __cplusplus
 }
 #endif

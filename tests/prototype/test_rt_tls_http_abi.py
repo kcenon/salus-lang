@@ -1261,6 +1261,204 @@ export fn main() -> i32 {
         )
         self.assertEqual(res.returncode, 0, f"network adapter syntax check failed:\n{res.stderr}")
 
+    def test_http_custom_headers_binary_payload_and_system_ca(self):
+        cc = find_cc()
+        ssl_flags = find_openssl_flags()
+        if not cc or not ssl_flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+
+        received = {}
+
+        class ExHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                cl = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(cl)
+                received[self.path] = {
+                    "auth": self.headers.get("Authorization", ""),
+                    "accept": self.headers.get("Accept", ""),
+                    "if_match": self.headers.get("If-Match", ""),
+                    "ct": self.headers.get("Content-Type", ""),
+                    "req_body": body,
+                }
+
+                if self.path == "/chunked-bin":
+                    payload = b"\x00\xaa\xbb\x00\x7f"
+                    self.send_response(200, "OK")
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("ETag", '"chunk-1"')
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    chunk = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n0\r\n\r\n"
+                    self.wfile.write(chunk)
+                    return
+
+                resp_bytes = b"\x00\x01\xfe\x00\xff"
+                self.send_response(201, "Created")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Location", "/Observation/1")
+                self.send_header("ETag", '"rev-2"')
+                self.send_header("Retry-After", "5")
+                self.send_header("Content-Length", str(len(resp_bytes)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(resp_bytes)
+
+        client_sal = """
+module http_ex_client;
+import salus.http;
+import salus.tls;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let tls_port: i32 = text::parse_i32(env::arg(1));
+    let ca: str = env::arg(2);
+    let cert: str = env::arg(3);
+    let key: str = env::arg(4);
+
+    // Forbidden header overrides & malformed hex / CRLF injection fail closed (-1).
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "Host: evil.local", "{}", false, 2000) != -1 { return 10; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "Content-Length: 99", "{}", false, 2000) != -1 { return 11; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "Transfer-Encoding: chunked", "{}", false, 2000) != -1 { return 12; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "Content-Type: text/plain", "{}", false, 2000) != -1 { return 13; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "X-Bad: a\\nb", "{}", false, 2000) != -1 { return 14; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/json", "bad name: v", "{}", false, 2000) != -1 { return 15; }
+    if http::request_ex("POST", "127.0.0.1", port, "/bin", "application/octet-stream", "", "abc", true, 2000) != -1 { return 16; }
+
+    let hdrs: str = "Authorization: Bearer tok-99\\r\\nAccept: application/fhir+json\\r\\nIf-Match: W/\\"v1\\"";
+    let rh: i32 = http::request_ex("POST", "127.0.0.1", port, "/bin", "application/octet-stream", hdrs, "00ff01007f80", true, 3000);
+    if rh < 1 { return 17; }
+    if http::response_status(rh) != 201 { return 18; }
+    if http::response_header(rh, "location") != "/Observation/1" { return 19; }
+    if http::response_header(rh, "ETag") != "\\"rev-2\\"" { return 20; }
+    if http::response_header(rh, "Retry-After") != "5" { return 21; }
+    if http::response_header(rh, "X-Missing") != "" { return 22; }
+    if http::response_body_len(rh) != 5 { return 23; }
+    if http::response_body_hex(rh) != "0001fe00ff" { return 24; }
+    if http::response_body(rh) != "" { return 25; }
+    let all_hdrs: str = http::response_headers(rh);
+    if text::index_of(all_hdrs, "Location: /Observation/1") < 0 { return 26; }
+    if http::response_close(rh) != 0 { return 27; }
+
+    let ch: i32 = http::request_ex("POST", "127.0.0.1", port, "/chunked-bin", "application/octet-stream", "", "0011", true, 3000);
+    if ch < 1 { return 28; }
+    if http::response_status(ch) != 200 { return 29; }
+    if http::response_header(ch, "ETag") != "\\"chunk-1\\"" { return 30; }
+    if http::response_body_hex(ch) != "00aabb007f" { return 31; }
+    if http::response_close(ch) != 0 { return 32; }
+
+    // HTTPS mTLS binary + custom response headers
+    let sh: i32 = http::https_request_ex(
+        "POST", "127.0.0.1", tls_port, "/mtls-bin", "application/octet-stream",
+        "Authorization: Bearer m1", "00010200ff", true, ca, cert, key, 3000
+    );
+    if sh < 1 { return 33; }
+    if http::response_status(sh) != 201 { return 34; }
+    if http::response_header(sh, "Location") != "/Binary/7" { return 35; }
+    if http::response_body_hex(sh) != "ff008000aa" { return 36; }
+    if http::response_close(sh) != 0 { return 37; }
+
+    // @system CA sentinel rejects self-signed cert via verification failure (-4), not invalid arg (-1)
+    if tls::connect("127.0.0.1", tls_port, tls::system_ca(), "", "", tls::profile_tls13(), 3000) != -4 { return 38; }
+    if http::https_request_ex(
+        "GET", "127.0.0.1", tls_port, "/", "text/plain", "", "", false, tls::system_ca(), "", "", 3000
+    ) != -4 { return 39; }
+
+    io::println("HTTP_EX_AND_SYSTEM_CA_OK");
+    return 0;
+}
+"""
+        tls_srv_sal = """
+module mtls_ex_srv;
+import salus.tls;
+import salus.http;
+import salus.fs;
+import salus.env;
+
+export fn main() -> i32 {
+    let cert: str = env::arg(0);
+    let key: str = env::arg(1);
+    let ca: str = env::arg(2);
+    let pf: str = env::arg(3);
+    let l: i32 = tls::listen("127.0.0.1", 0, cert, key, ca, tls::profile_tls13());
+    if l < 1 { return 10; }
+    let p: i32 = tls::listener_port(l);
+    let _w: i32 = fs::write_text(pf, f"{p}\\n");
+
+    let c1: i32 = tls::accept(l, 5000);
+    if c1 < 1 { let _c: i32 = tls::close(l); return 11; }
+    let _req: str = tls::read_str(c1, 4096, 5000);
+    let wrc: i32 = http::send_tls_response_ex(
+        c1, 201, "application/octet-stream", "Location: /Binary/7\\r\\nETag: \\"mtls-7\\"", "ff008000aa", true, 3000
+    );
+    let _sc: i32 = tls::close(c1);
+
+    // Next connections: 2 @system CA verification probes failing at handshake
+    let _p1: i32 = tls::accept(l, 3000);
+    let _p2: i32 = tls::accept(l, 3000);
+    let _lc: i32 = tls::close(l);
+    if wrc <= 0 { return 12; }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            cli_src = tmpdir / "http_ex_cli.sal"
+            cli_bin = tmpdir / "http_ex_cli"
+            srv_src = tmpdir / "mtls_ex_srv.sal"
+            srv_bin = tmpdir / "mtls_ex_srv"
+            cli_src.write_text(client_sal, encoding="utf-8")
+            srv_src.write_text(tls_srv_sal, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+            self._build_salus(srv_src, srv_bin, shim_obj, ldflags)
+
+            http_srv = http.server.HTTPServer(("127.0.0.1", 0), ExHandler)
+            http_port = http_srv.server_address[1]
+            http_thr = threading.Thread(target=http_srv.serve_forever, daemon=True)
+            http_thr.start()
+
+            pf = tmpdir / "tls_port.txt"
+            tls_proc = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], str(pf)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 5.0
+                while not pf.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(pf.is_file())
+                tls_port = pf.read_text(encoding="utf-8").strip()
+                res = subprocess.run(
+                    [str(cli_bin), str(http_port), tls_port, certs["ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(res.returncode, 0, f"http_ex client failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("HTTP_EX_AND_SYSTEM_CA_OK", res.stdout)
+                self.assertIn("/bin", received)
+                self.assertEqual(received["/bin"]["auth"], "Bearer tok-99")
+                self.assertEqual(received["/bin"]["accept"], "application/fhir+json")
+                self.assertEqual(received["/bin"]["if_match"], 'W/"v1"')
+                self.assertEqual(received["/bin"]["ct"], "application/octet-stream")
+                self.assertEqual(received["/bin"]["req_body"], b"\x00\xff\x01\x00\x7f\x80")
+                self.assertIn("/chunked-bin", received)
+                self.assertEqual(received["/chunked-bin"]["req_body"], b"\x00\x11")
+            finally:
+                http_srv.shutdown()
+                http_srv.server_close()
+                tls_proc.communicate(timeout=10)
+                self.assertEqual(tls_proc.returncode, 0, f"mtls_ex_srv stderr: {tls_proc.stderr}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

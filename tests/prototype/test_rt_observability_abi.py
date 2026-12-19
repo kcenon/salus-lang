@@ -190,7 +190,15 @@ class TestRtObservabilityAbi(unittest.TestCase):
             self.assertNotIn("HongGilDong", log_text)
             self.assertNotIn("123-45-6789", log_text)
             self.assertNotIn("secret-jwt-xyz", log_text)
-            self.assertEqual(log_text.count("[REDACTED]"), 3)
+            self.assertIn("[REDACTED_PHI]", log_text)
+            self.assertIn("patient ssn=[REDACTED_SSN]", log_text)
+            self.assertIn("header Bearer [REDACTED_TOKEN]", log_text)
+            self.assertEqual(
+                log_text.count("[REDACTED_PHI]")
+                + log_text.count("[REDACTED_SSN]")
+                + log_text.count("[REDACTED_TOKEN]"),
+                3,
+            )
 
             # Tamper 1 byte in audit log and confirm verify_chain detects it (-4).
             audit_orig = audit_file.read_text(encoding="utf-8")
@@ -304,6 +312,126 @@ class TestRtObservabilityAbi(unittest.TestCase):
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(res.returncode, 0, f"logger/monitoring adapter syntax check failed:\n{res.stderr}")
+
+    def test_signed_audit_checkpoints_and_collision_tamper_detection(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        prog = """
+module audit_cp_test;
+import salus.audit;
+import salus.log as opslog;
+import salus.crypto;
+import salus.env;
+
+export fn main() -> i32 {
+    let mode: str = env::arg(0);
+    let audit_path: str = env::arg(1);
+    let cp_path: str = env::arg(2);
+    let log_path: str = env::arg(3);
+    let key_hex: str = env::arg(4);
+
+    if mode == "setup" {
+        let ah: i32 = audit::open(audit_path);
+        if ah < 1 { return 10; }
+        let lh: i32 = opslog::open(log_path);
+        if lh < 1 { return 11; }
+        if audit::append(ah, "gw", "INGEST", "Study/1", 1000) != 0 { return 12; }
+        if audit::append(ah, "gw", "LINK", "Study/2", 1001) != 0 { return 13; }
+        if audit::append(ah, "gw", "STORE", "Study/3", 1002) != 0 { return 14; }
+        if audit::close(ah) != 0 { return 15; }
+
+        if audit::write_checkpoint(audit_path, audit_path, key_hex) != -3 { return 16; }
+        if audit::write_checkpoint(audit_path, log_path, key_hex) != -3 { return 17; }
+        if audit::write_checkpoint(audit_path, cp_path, "short") != -1 { return 18; }
+        if audit::write_checkpoint(audit_path, cp_path, key_hex) != 0 { return 19; }
+        if opslog::close(lh) != 0 { return 20; }
+        if audit::verify_with_checkpoint(audit_path, cp_path, key_hex) != 0 { return 21; }
+
+        let ah2: i32 = audit::open(audit_path);
+        if ah2 < 1 { return 22; }
+        if audit::append(ah2, "gw", "REGISTER", "Study/4", 1003) != 0 { return 23; }
+        if audit::close(ah2) != 0 { return 24; }
+        if audit::verify_with_checkpoint(audit_path, cp_path, key_hex) != 0 { return 25; }
+
+        let bad_key: str = crypto::random_bytes_hex(32);
+        if audit::verify_with_checkpoint(audit_path, cp_path, bad_key) != -4 { return 26; }
+        io::println("CHECKPOINT_SETUP_OK");
+        return 0;
+    }
+
+    if mode == "verify" {
+        let rc: i32 = audit::verify_with_checkpoint(audit_path, cp_path, key_hex);
+        io::println(rc);
+        return 0;
+    }
+    return 99;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "obs_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, f"obs shim compile failed:\n{comp.stderr}")
+
+            src = tmpdir / "cp_test.sal"
+            exe = tmpdir / "cp_test"
+            src.write_text(prog, encoding="utf-8")
+            build = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(exe), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
+
+            audit_file = tmpdir / "audit.log"
+            cp_file = tmpdir / "audit.cp"
+            log_file = tmpdir / "ops.log"
+            key_hex = "0123456789abcdef" * 4
+
+            res = subprocess.run(
+                [str(exe), "setup", str(audit_file), str(cp_file), str(log_file), key_hex],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, f"setup failed rc={res.returncode}: {res.stderr}")
+            self.assertIn("CHECKPOINT_SETUP_OK", res.stdout)
+            if os.name == "posix":
+                self.assertEqual(cp_file.stat().st_mode & 0o777, 0o600, "checkpoint must be 0600")
+
+            cp_orig = cp_file.read_text(encoding="utf-8")
+            self.assertTrue(cp_orig.startswith("#SALUS_AUDIT_CHECKPOINT_V1\n"))
+            audit_orig = audit_file.read_text(encoding="utf-8")
+            audit_lines = audit_orig.splitlines()
+            self.assertEqual(len(audit_lines), 5)
+
+            def verify_rc():
+                r = subprocess.run(
+                    [str(exe), "verify", str(audit_file), str(cp_file), str(log_file), key_hex],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return int(r.stdout.strip())
+
+            # Tail truncation prior to checkpoint seq=3 -> -4.
+            audit_file.write_text("\n".join(audit_lines[:3]) + "\n", encoding="utf-8")
+            self.assertEqual(verify_rc(), -4)
+
+            # History rewrite prior to checkpoint -> -4.
+            rewritten = "\n".join(audit_lines[:3] + [audit_lines[3].replace("Study/3", "Study/X")]) + "\n"
+            audit_file.write_text(rewritten, encoding="utf-8")
+            self.assertEqual(verify_rc(), -4)
+
+            # Restore valid audit log and verify checkpoint tampering (MAC/seq/extra-line) -> -4.
+            audit_file.write_text(audit_orig, encoding="utf-8")
+            self.assertEqual(verify_rc(), 0)
+            cp_lines = cp_orig.splitlines()
+            bad_mac_char = "0" if not cp_lines[1].endswith("0") else "1"
+            cp_file.write_text(cp_lines[0] + "\n" + cp_lines[1][:-1] + bad_mac_char + "\n", encoding="utf-8")
+            self.assertEqual(verify_rc(), -4)
+            cp_file.write_text(cp_orig + "extra\n", encoding="utf-8")
+            self.assertEqual(verify_rc(), -4)
 
 
 if __name__ == "__main__":

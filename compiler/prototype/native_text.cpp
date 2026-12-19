@@ -2,6 +2,7 @@
 #include "i32.hpp"
 #include "task_runtime.hpp"
 #include "scalar_io.hpp"
+#include "../../runtime/abi/salus_rt_sha256.h"
 #include "third_party/monocypher/monocypher.h"
 
 #include <array>
@@ -321,80 +322,6 @@ std::int32_t salus_rt_crypto_ct_eq(const char* a, const char* b) {
 
 namespace {
 
-// Self-contained FIPS 180-4 SHA-256 (zero external dependencies).
-void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32]) {
-    static constexpr std::uint32_t K[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-    };
-    const auto rotr = [](std::uint32_t x, unsigned n) -> std::uint32_t {
-        return (x >> n) | (x << (32u - n));
-    };
-    std::uint32_t h[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-    };
-    const auto compress = [&](const std::uint8_t block[64]) {
-        std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
-                   (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
-                   (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
-                   static_cast<std::uint32_t>(block[i * 4 + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        std::uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            const std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            const std::uint32_t ch = (e & f) ^ ((~e) & g);
-            const std::uint32_t t1 = hh + S1 + ch + K[i] + w[i];
-            const std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-        crypto_wipe(w, sizeof(w));
-    };
-    std::size_t off = 0;
-    while (off + 64 <= len) {
-        compress(data + off);
-        off += 64;
-    }
-    std::uint8_t tail[128] = {};
-    const std::size_t rem = len - off;
-    if (rem > 0) std::memcpy(tail, data + off, rem);
-    tail[rem] = 0x80u;
-    const std::size_t total = rem < 56 ? 64 : 128;
-    const std::uint64_t bits = static_cast<std::uint64_t>(len) * 8u;
-    for (int i = 0; i < 8; ++i) {
-        tail[total - 8 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((bits >> (56 - i * 8)) & 0xFFu);
-    }
-    compress(tail);
-    if (total == 128) compress(tail + 64);
-    for (int i = 0; i < 8; ++i) {
-        out[i * 4]     = static_cast<std::uint8_t>((h[i] >> 24) & 0xFFu);
-        out[i * 4 + 1] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFFu);
-        out[i * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
-        out[i * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFFu);
-    }
-    crypto_wipe(tail, sizeof(tail));
-    crypto_wipe(h, sizeof(h));
-}
-
 void os_random_bytes(std::uint8_t* dst, std::size_t n) {
 #if defined(__APPLE__)
     arc4random_buf(dst, n);
@@ -435,17 +362,12 @@ extern "C" {
 
 const char* salus_rt_crypto_sha256_hex_n(const char* data, std::int64_t len) {
     static thread_local char hex[65];
-    static constexpr char kHex[] = "0123456789abcdef";
     const char* s = data ? data : "";
     const std::size_t n = len > 0 ? static_cast<std::size_t>(len) : 0u;
     std::uint8_t digest[32];
-    sha256_raw(reinterpret_cast<const std::uint8_t*>(s), n, digest);
-    for (std::size_t i = 0; i < 32; ++i) {
-        hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
-        hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
-    }
+    salus_sha256_oneshot(reinterpret_cast<const std::uint8_t*>(s), n, digest);
+    salus_sha256_to_hex(digest, sizeof(digest), hex);
     crypto_wipe(digest, sizeof(digest));
-    hex[64] = '\0';
     return hex;
 }
 
@@ -457,37 +379,15 @@ const char* salus_rt_crypto_sha256_hex(const char* data) {
 const char* salus_rt_crypto_hmac_sha256_hex_n(const char* key, std::int64_t key_len,
                                               const char* data, std::int64_t data_len) {
     static thread_local char hex[65];
-    static constexpr char kHex[] = "0123456789abcdef";
     const char* k = key ? key : "";
     const char* d = data ? data : "";
     const std::size_t klen = key_len > 0 ? static_cast<std::size_t>(key_len) : 0u;
     const std::size_t dlen = data_len > 0 ? static_cast<std::size_t>(data_len) : 0u;
-    std::uint8_t kblock[64] = {};
-    if (klen > 64) {
-        sha256_raw(reinterpret_cast<const std::uint8_t*>(k), klen, kblock);
-    } else if (klen > 0) {
-        std::memcpy(kblock, k, klen);
-    }
-    std::string inner(64 + dlen, '\0');
-    for (std::size_t i = 0; i < 64; ++i) inner[i] = static_cast<char>(kblock[i] ^ 0x36u);
-    if (dlen > 0) std::memcpy(inner.data() + 64, d, dlen);
-    std::uint8_t inner_hash[32];
-    sha256_raw(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size(), inner_hash);
-    std::uint8_t outer[96];
-    for (std::size_t i = 0; i < 64; ++i) outer[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x5cu);
-    std::memcpy(outer + 64, inner_hash, 32);
     std::uint8_t mac[32];
-    sha256_raw(outer, sizeof(outer), mac);
-    crypto_wipe(kblock, sizeof(kblock));
-    crypto_wipe(inner.data(), inner.size());
-    crypto_wipe(inner_hash, sizeof(inner_hash));
-    crypto_wipe(outer, sizeof(outer));
-    for (std::size_t i = 0; i < 32; ++i) {
-        hex[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
-        hex[i * 2 + 1] = kHex[mac[i] & 0x0F];
-    }
+    salus_hmac_sha256(reinterpret_cast<const std::uint8_t*>(k), klen,
+                      reinterpret_cast<const std::uint8_t*>(d), dlen, mac);
+    salus_sha256_to_hex(mac, sizeof(mac), hex);
     crypto_wipe(mac, sizeof(mac));
-    hex[64] = '\0';
     return hex;
 }
 
@@ -530,6 +430,179 @@ const char* salus_rt_crypto_uuid_v4() {
     crypto_wipe(b, sizeof(b));
     out[36] = '\0';
     return out;
+}
+
+static bool aead_decode_key_nonce(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    std::uint8_t key[32], std::uint8_t nonce[24]) {
+    const std::size_t kl = key_len > 0 ? static_cast<std::size_t>(key_len) : 0u;
+    const std::size_t nl = nonce_len > 0 ? static_cast<std::size_t>(nonce_len) : 0u;
+    return key_hex && nonce_hex &&
+           salus_sha256_from_hex(key_hex, kl, key, 32u) != 0 &&
+           salus_sha256_from_hex(nonce_hex, nl, nonce, 24u) != 0;
+}
+
+static void aead_seal_into(
+    const std::uint8_t key[32], const std::uint8_t nonce[24],
+    const char* ad, std::size_t al,
+    const std::uint8_t* pt, std::size_t plen,
+    std::string& out_hex) {
+    std::string raw(16u + plen, '\0');
+    std::uint8_t dummy = 0u;
+    const std::uint8_t* ad_ptr = (al > 0u && ad) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
+    const std::uint8_t* pt_ptr = (plen > 0u && pt) ? pt : &dummy;
+    std::uint8_t* ct_ptr = plen > 0u ? reinterpret_cast<std::uint8_t*>(raw.data() + 16u) : &dummy;
+    std::uint8_t mac[16]{};
+    crypto_aead_lock(ct_ptr, mac, key, nonce, ad_ptr, al, pt_ptr, plen);
+    std::memcpy(raw.data(), mac, 16u);
+    out_hex.assign((16u + plen) * 2u, '\0');
+    salus_sha256_to_hex(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size(), out_hex.data());
+    crypto_wipe(mac, sizeof(mac));
+}
+
+static const char* aead_open_into(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* sealed_hex, std::int64_t sealed_len,
+    std::string& pt_out) {
+    constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
+    std::uint8_t key[32]{};
+    std::uint8_t nonce[24]{};
+    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
+    const std::size_t sl = sealed_len > 0 ? static_cast<std::size_t>(sealed_len) : 0u;
+    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+        !sealed_hex || sl < 32u || (sl % 2u != 0u) || (sl / 2u) > 16u + kMaxBytes) {
+        crypto_wipe(key, sizeof(key));
+        crypto_wipe(nonce, sizeof(nonce));
+        return "invalid_input";
+    }
+    const std::size_t raw_len = sl / 2u;
+    std::string raw(raw_len, '\0');
+    if (salus_sha256_from_hex(sealed_hex, sl, reinterpret_cast<std::uint8_t*>(raw.data()), raw_len) == 0) {
+        crypto_wipe(key, sizeof(key));
+        crypto_wipe(nonce, sizeof(nonce));
+        return "invalid_input";
+    }
+    const std::size_t plen = raw_len - 16u;
+    pt_out.assign(plen, '\0');
+    std::uint8_t dummy = 0u;
+    const std::uint8_t* ad_ptr = (al > 0u && ad) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
+    const std::uint8_t* ct_ptr = plen > 0u ? reinterpret_cast<const std::uint8_t*>(raw.data() + 16u) : &dummy;
+    std::uint8_t* pt_ptr = plen > 0u ? reinterpret_cast<std::uint8_t*>(pt_out.data()) : &dummy;
+    const int ok = crypto_aead_unlock(
+        pt_ptr, reinterpret_cast<const std::uint8_t*>(raw.data()), key, nonce, ad_ptr, al, ct_ptr, plen);
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(nonce, sizeof(nonce));
+    if (ok != 0) {
+        if (!pt_out.empty()) crypto_wipe(pt_out.data(), pt_out.size());
+        pt_out.clear();
+        return "auth_failed";
+    }
+    return nullptr;
+}
+
+const char* salus_rt_crypto_aead_seal_bytes_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* pt_hex, std::int64_t pt_hex_len) {
+    static thread_local std::string result;
+    constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
+    std::uint8_t key[32]{};
+    std::uint8_t nonce[24]{};
+    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
+    const std::size_t phl = pt_hex_len > 0 ? static_cast<std::size_t>(pt_hex_len) : 0u;
+    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+        (phl > 0u && !pt_hex) || (phl % 2u != 0u) || (phl / 2u) > kMaxBytes) {
+        crypto_wipe(key, sizeof(key));
+        crypto_wipe(nonce, sizeof(nonce));
+        result.clear();
+        return result.c_str();
+    }
+    const std::size_t plen = phl / 2u;
+    std::string pt(plen, '\0');
+    if (plen > 0u && salus_sha256_from_hex(pt_hex, phl, reinterpret_cast<std::uint8_t*>(pt.data()), plen) == 0) {
+        crypto_wipe(key, sizeof(key));
+        crypto_wipe(nonce, sizeof(nonce));
+        crypto_wipe(pt.data(), pt.size());
+        result.clear();
+        return result.c_str();
+    }
+    aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt.data()), plen, result);
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(nonce, sizeof(nonce));
+    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
+    return result.c_str();
+}
+
+const char* salus_rt_crypto_aead_seal_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* pt, std::int64_t pt_len) {
+    static thread_local std::string result;
+    constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
+    std::uint8_t key[32]{};
+    std::uint8_t nonce[24]{};
+    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
+    const std::size_t plen = pt_len > 0 ? static_cast<std::size_t>(pt_len) : 0u;
+    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+        plen > kMaxBytes || (plen > 0u && !pt)) {
+        crypto_wipe(key, sizeof(key));
+        crypto_wipe(nonce, sizeof(nonce));
+        result.clear();
+        return result.c_str();
+    }
+    aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt), plen, result);
+    crypto_wipe(key, sizeof(key));
+    crypto_wipe(nonce, sizeof(nonce));
+    return result.c_str();
+}
+
+const char* salus_rt_crypto_aead_open_bytes_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* sealed_hex, std::int64_t sealed_len) {
+    static thread_local std::string result;
+    std::string pt;
+    if (const char* err = aead_open_into(
+            key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
+        result = std::string("0:") + err;
+        return result.c_str();
+    }
+    result.resize(2u + pt.size() * 2u);
+    result[0] = '1';
+    result[1] = ':';
+    salus_sha256_to_hex(reinterpret_cast<const std::uint8_t*>(pt.data()), pt.size(), result.data() + 2u);
+    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
+    return result.c_str();
+}
+
+const char* salus_rt_crypto_aead_open_str_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* sealed_hex, std::int64_t sealed_len) {
+    static thread_local std::string result;
+    std::string pt;
+    if (const char* err = aead_open_into(
+            key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
+        result = std::string("0:") + err;
+        return result.c_str();
+    }
+    const bool has_nul = (!pt.empty() && std::memchr(pt.data(), '\0', pt.size()) != nullptr);
+    if (has_nul || !salus::valid_utf8(pt)) {
+        if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
+        result = "0:invalid_utf8";
+        return result.c_str();
+    }
+    result = "1:";
+    result.append(pt);
+    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
+    return result.c_str();
 }
 
 } // extern "C"

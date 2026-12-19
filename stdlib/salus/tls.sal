@@ -29,11 +29,24 @@ extern "C" {
 }
 
 #[req("REQ-STD-TLS")]
-export fn profile_tls13() -> i32 { 0 }
+export fn profile_tls13() -> i32 {
+    0
+}
+
 #[req("REQ-STD-TLS")]
-export fn profile_tls12_min() -> i32 { 1 }
+export fn profile_tls12_min() -> i32 {
+    1
+}
+
 #[req("REQ-STD-TLS")]
-export fn err_nul() -> i32 { -10 }
+export fn err_nul() -> i32 {
+    -10
+}
+
+#[req("REQ-STD-TLS")]
+export fn system_ca() -> str {
+    "@system"
+}
 
 #[req("REQ-STD-TLS")]
 export fn backend_name() -> str {
@@ -159,12 +172,16 @@ export struct TlsStream {
     }
 
     #[req("REQ-STD-TLS")]
-    export fn raw_handle(&self) -> i32 { self.handle }
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
 
     #[req("REQ-STD-TLS")]
     export fn write(&mut self, data: str, timeout_ms: i32) -> Result<i32, TlsError> {
         let rc = write_str(self.handle, data, timeout_ms);
-        if rc < 0 { return Err(TlsError { code: rc, op: "write_str" }); }
+        if rc < 0 {
+            return Err(TlsError { code: rc, op: "write_str" });
+        }
         return Ok(rc);
     }
 
@@ -190,15 +207,21 @@ export struct TlsListener {
     }
 
     #[req("REQ-STD-TLS")]
-    export fn raw_handle(&self) -> i32 { self.handle }
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
 
     #[req("REQ-STD-TLS")]
-    export fn port(&self) -> i32 { listener_port(self.handle) }
+    export fn port(&self) -> i32 {
+        listener_port(self.handle)
+    }
 
     #[req("REQ-STD-TLS")]
     export fn accept(&mut self, timeout_ms: i32) -> Result<TlsStream, TlsError> {
         let sh = accept(self.handle, timeout_ms);
-        if sh <= 0 { return Err(TlsError { code: sh, op: "accept" }); }
+        if sh <= 0 {
+            return Err(TlsError { code: sh, op: "accept" });
+        }
         return Ok(TlsStream { handle: sh });
     }
 }
@@ -213,7 +236,9 @@ export fn listen_raii(
     tls_profile: i32
 ) -> Result<TlsListener, TlsError> {
     let h = listen(host, port, cert_pem, key_pem, client_ca_pem, tls_profile);
-    if h <= 0 { return Err(TlsError { code: h, op: "listen" }); }
+    if h <= 0 {
+        return Err(TlsError { code: h, op: "listen" });
+    }
     return Ok(TlsListener { handle: h });
 }
 
@@ -228,6 +253,8 @@ export fn connect_raii(
     timeout_ms: i32
 ) -> Result<TlsStream, TlsError> {
     let h = connect(host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms);
-    if h <= 0 { return Err(TlsError { code: h, op: "connect" }); }
+    if h <= 0 {
+        return Err(TlsError { code: h, op: "connect" });
+    }
     return Ok(TlsStream { handle: h });
 }
