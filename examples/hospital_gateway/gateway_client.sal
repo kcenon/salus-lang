@@ -1,5 +1,5 @@
 // stdlib/salus 통합 병원 게이트웨이 mTLS 1.3 클라이언트다.
-// 인수: <port> <ca> <bad_ca> <client_cert> <client_key> <hl7_payload>
+// 인수: <port> <ca> <bad_ca|-> <client_cert> <client_key> <hl7_payload|@health> [bearer_token]
 module hospital_gateway.client;
 
 import salus.http;
@@ -7,7 +7,8 @@ import salus.json;
 import salus.env;
 
 fn main() -> i32 {
-    if env::arg_count() < 6 {
+    let argc = env::arg_count();
+    if argc < 6 {
         io::println("client-err usage");
         return 2;
     }
@@ -17,35 +18,78 @@ fn main() -> i32 {
     let client_cert = env::arg(3);
     let client_key = env::arg(4);
     let hl7_payload = env::arg(5);
+    let ext_mode = argc >= 7;
+    let bearer_token = if ext_mode {
+        env::arg(6)
+    } else {
+        ""
+    };
 
     if port < 1 || port > 65535 {
         io::println("client-err invalid-port");
         return 3;
     }
 
-    // 1. 비신뢰 CA는 TLS 1.3 피어 검증에서 fail-closed로 거부되어야 한다.
-    let bad_resp = http::https_request(
-        "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
-        bad_ca, client_cert, client_key, 3000,
-    );
-    if bad_resp >= 0 {
-        let _ = http::response_close(bad_resp);
-        io::println("client-err unexpected-untrusted-accept");
-        return 10;
+    // 1. 비신뢰 CA는 TLS 1.3 피어 검증에서 fail-closed로 거부되어야 한다 (`-` 전달 시 생략).
+    if bad_ca != "-" {
+        let bad_resp = http::https_request(
+            "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
+            bad_ca, client_cert, client_key, 3000,
+        );
+        if bad_resp >= 0 {
+            let _ = http::response_close(bad_resp);
+            io::println("client-err unexpected-untrusted-accept");
+            return 10;
+        }
+        io::println("tls-rejected");
     }
-    io::println("tls-rejected");
 
-    // 2. 신뢰 CA 및 클라이언트 인증서를 제시하는 정상 mTLS HTTPS POST /fhir/ingest 요청.
-    let resp = http::https_request(
-        "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
-        ca, client_cert, client_key, 5000,
-    );
+    // 2. 선택적 헬스 프로브 또는 mTLS HTTPS POST /fhir/ingest 요청.
+    if hl7_payload == "@health" {
+        let hresp = http::https_request_ex(
+            "GET", "127.0.0.1", port, "/fhir/health", "application/json",
+            "Accept: application/json\r\n", "", false, ca, client_cert, client_key, 5000,
+        );
+        if hresp < 1 {
+            io::println(f"client-err https code={hresp}");
+            return 11;
+        }
+        let hstatus = http::response_status(hresp);
+        let hbody = http::response_body(hresp);
+        let _ = http::response_close(hresp);
+        if hstatus != 200 || !json::is_valid(hbody) {
+            io::println(f"client-err bad-health status={hstatus}");
+            return 12;
+        }
+        io::println(f"client-health status={hstatus} body={hbody}");
+        return 0;
+    }
+
+    var resp: i32 = -1;
+    if ext_mode {
+        var extra_hdrs = "Accept: application/fhir+json\r\n";
+        if bearer_token != "" && bearer_token != "-" {
+            extra_hdrs = f"{extra_hdrs}Authorization: Bearer {bearer_token}\r\n";
+        }
+        resp = http::https_request_ex(
+            "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", extra_hdrs, hl7_payload, false,
+            ca, client_cert, client_key, 5000,
+        );
+    } else {
+        resp = http::https_request(
+            "POST", "127.0.0.1", port, "/fhir/ingest", "text/plain", hl7_payload,
+            ca, client_cert, client_key, 5000,
+        );
+    }
+
     if resp < 1 {
         io::println(f"client-err https code={resp}");
         return 11;
     }
     let status = http::response_status(resp);
     let body = http::response_body(resp);
+    let loc = http::response_header(resp, "Location");
+    let etag = http::response_header(resp, "ETag");
     let _ = http::response_close(resp);
 
     if status != 201 || !json::is_valid(body) {
@@ -57,6 +101,10 @@ fn main() -> i32 {
         io::println("client-err missing-sha256");
         return 13;
     }
-    io::println(f"client-ok status={status} sha256={sha}");
+    if ext_mode {
+        io::println(f"client-ok status={status} sha256={sha} location={loc} etag={etag}");
+    } else {
+        io::println(f"client-ok status={status} sha256={sha}");
+    }
     0
 }

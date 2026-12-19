@@ -382,6 +382,14 @@ export fn main() -> i32 {
                 },
                 _ => return 19,
             }
+            match d.patient_name_phi() {
+                Ok(Some(_)) => {},
+                _ => return 210,
+            }
+            match d.patient_id_phi() {
+                Ok(Some(_)) => {},
+                _ => return 211,
+            }
         },
         Err(_) => return 20,
     }
@@ -391,6 +399,10 @@ export fn main() -> i32 {
         Ok(db) => {
             if db.get_raw("00100010") != "" { return 21; }
             if dicom::get_tag_str_status(db.raw_handle(), "00100010") != -4 { return 22; }
+            match db.patient_name_phi() {
+                Err(pe) => { if pe.code != -4 { return 212; } },
+                _ => return 213,
+            }
         },
         Err(_) => return 23,
     }

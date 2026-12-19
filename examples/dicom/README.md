@@ -161,6 +161,16 @@ The output is `status 0 completed 2 failed 0 warning 0 released`. The two files 
 - `peer-eof` is an EOF before a new PDU starts; `truncated-pdu` is an EOF mid-frame. Format violations send A-ABORT and print `protocol-error`. If the peer sends A-ABORT, the program prints `peer-abort` and closes. Examples wait 10 seconds for a connection and enforce a 3-second timeout on reads and writes per request after connecting.
 - The protocol is split into Salus modules for [byte boundaries](dicom/wire.sal), [association and context negotiation](dicom/ul.sal), [Command Set and PDVs](dicom/dimse.sal), and [Verification flow](dicom/verification.sal).
 
+## Multi-Association TLS 1.3 PACS Daemon (`pacs_scp.sal` / `pacs_scu.sal`)
+
+Alongside the pure-Salus single-association examples above, [pacs_scp.sal](pacs_scp.sal) and [pacs_scu.sal](pacs_scu.sal) demonstrate native `salus.dicom` FFI integration for multi-association TCP and TLS 1.3 mTLS C-ECHO/C-STORE over large (`> 2 MiB` PixelData), nested `SQ`, Implicit/Explicit VR LE, and Korean-charset DICOM Part 10 datasets:
+
+```sh
+compiler/prototype/build/salus build -o /tmp/pacs_scp examples/dicom/pacs_scp.sal
+compiler/prototype/build/salus build -o /tmp/pacs_scu examples/dicom/pacs_scu.sal
+/tmp/pacs_scp tls SALUS /tmp/received /tmp/scp.port 3 server.pem server.key ca.pem
+```
+
 ## Bidirectional Validation with Independent Peers
 
 Create a separate Python virtual environment to cross-check pynetdicom Verification, CT Image Storage, and Study Root Query/Retrieve SCUs and SCPs against all three Salus engines. The tests verify returned Message IDs and statuses, clean release, split TCP headers and multiple PDVs, context rejection and invalid lengths, file archival, and identical/conflicting retransmissions. pydicom verifies the archived files' UIDs, transfer syntax, image position, and pixel bytes.

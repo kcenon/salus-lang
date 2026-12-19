@@ -787,6 +787,30 @@ export struct DicomDataset {
         get_tag_sha256(self.handle, tag_hex)
     }
 
+    fn tag_phi(&self, tag_hex: str) -> Result<Phi<str>?, DicomError> {
+        let res = self.attr(tag_hex);
+        match res {
+            Err(e) => return Err(e),
+            Ok(AttrValue::Absent) | Ok(AttrValue::Empty) => return Ok(None),
+            Ok(AttrValue::Value(v)) => {
+                let p: Phi<str> = Phi::new(v);
+                return Ok(Some(p));
+            },
+        }
+    }
+
+    /// Returns Patient's Name `(0010,0010)` wrapped in `Phi<str>?` (`None` when absent or empty, `Err` on decode/VR error).
+    #[req("REQ-MED-DICOM")]
+    export fn patient_name_phi(&self) -> Result<Phi<str>?, DicomError> {
+        self.tag_phi(tag_patient_name())
+    }
+
+    /// Returns Patient ID `(0010,0020)` wrapped in `Phi<str>?` (`None` when absent or empty, `Err` on decode/VR error).
+    #[req("REQ-MED-DICOM")]
+    export fn patient_id_phi(&self) -> Result<Phi<str>?, DicomError> {
+        self.tag_phi(tag_patient_id())
+    }
+
     #[req("REQ-MED-DICOM")]
     export fn seq_count(&self, seq_tag_hex: str) -> Result<i32, DicomError> {
         let c = seq_count(self.handle, seq_tag_hex);
