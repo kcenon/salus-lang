@@ -488,10 +488,12 @@ def build_stamp_payload(
     adapters,
     archives_sha256=None,
     link_manifest_sha256="",
+    fuzzer=False,
 ):
     payload = {
         "schema": BUILD_STAMP_SCHEMA,
         "sanitizers": bool(sanitizers),
+        "fuzzer": bool(fuzzer),
         "sources_sha256": current_digest,
         "lockfile_sha256": _file_sha256(DEFAULT_LOCK_PATH),
         "manifest_sha256": _file_sha256(MANIFEST_PATH),
@@ -573,6 +575,7 @@ def build_adapters(
     do_fetch=False,
     cached=False,
     sanitizers=False,
+    fuzzer=False,
     pinned_shas=None,
 ):
     adapters = expand_adapters(adapters)
@@ -620,6 +623,7 @@ def build_adapters(
             stamp_ok = (
                 stamp.get("schema") == BUILD_STAMP_SCHEMA
                 and stamp.get("sanitizers") is bool(sanitizers)
+                and bool(stamp.get("fuzzer", False)) is bool(fuzzer)
                 and stamp.get("sources_sha256") == current_digest
                 and stamp.get("lockfile_sha256") == current_lock_sha
                 and stamp.get("manifest_sha256") == current_manifest_sha
@@ -711,9 +715,17 @@ def build_adapters(
         "-B",
         str(build_dir),
         f"-DSALUS_KCENON_SRC_DIR={Path(cache_dir).resolve()}",
-        "-DCMAKE_BUILD_TYPE=RelWithDebInfo" if sanitizers else "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo" if (sanitizers or fuzzer) else "-DCMAKE_BUILD_TYPE=Release",
         f"-DSALUS_ENABLE_SANITIZERS={'ON' if sanitizers else 'OFF'}",
+        f"-DSALUS_ENABLE_FUZZER={'ON' if fuzzer else 'OFF'}",
     ]
+    # Ubuntu 24.04 Clang 18 + libstdc++-13 lacks C++23 std::expected needed by pacs_bridge;
+    # keep host g++ for pacs adapter builds while using Clang for libFuzzer coverage elsewhere.
+    if fuzzer and "pacs" not in adapters:
+        clang_c = shutil.which("clang")
+        clang_cxx = shutil.which("clang++")
+        if clang_c and clang_cxx:
+            cmake_cmd.extend([f"-DCMAKE_C_COMPILER={clang_c}", f"-DCMAKE_CXX_COMPILER={clang_cxx}"])
     if shutil.which("ninja"):
         cmake_cmd.extend(["-G", "Ninja"])
     env_openssl = os.environ.get("OPENSSL_ROOT_DIR", "").strip()
@@ -749,6 +761,7 @@ def build_adapters(
         adapters,
         archives_sha256=archives_sha,
         link_manifest_sha256=_file_sha256(link_manifest_path),
+        fuzzer=fuzzer,
     )
     stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
     built_archives, link_args = _collect_link_args(adapters, build_dir)
@@ -761,6 +774,7 @@ def build_adapters(
         "fetched": fetched,
         "cached": False,
         "sanitizers": sanitizers,
+        "fuzzer": fuzzer,
         "archives": built_archives,
         "link_args": link_args,
     }
@@ -782,6 +796,7 @@ def main(argv=None):
     parser.add_argument("--use-lock", default=None, help="Pin fetch to exact commit SHAs from kcenon.lock.json")
     parser.add_argument("--cached", action="store_true", help="Reuse already-built static archives when present")
     parser.add_argument("--sanitizers", action="store_true", help="Build adapters with ASan and UBSan instrumentation")
+    parser.add_argument("--fuzzer", action="store_true", help="Build adapters with libFuzzer coverage instrumentation")
     parser.add_argument("--emit-link-args", action="store_true", help="Print resolved linker flags one per line (with --build)")
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Directory for kcenon repo checkouts")
     parser.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="CMake build directory")
@@ -816,6 +831,7 @@ def main(argv=None):
             do_fetch=args.fetch,
             cached=args.cached,
             sanitizers=args.sanitizers,
+            fuzzer=args.fuzzer,
             pinned_shas=pinned or None,
         )
         if args.emit_link_args:

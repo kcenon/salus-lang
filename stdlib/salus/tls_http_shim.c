@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#if !defined(SALUS_NET_PARSER_ONLY)
 static int64_t monotonic_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
@@ -51,8 +52,19 @@ static int is_method_head(const char* method) {
 
 #define MAX_TLS_SLOTS 64
 #define MAX_RESP_SLOTS 64
+#endif
+
 #define MAX_TIMEOUT_MS SALUS_NET_MAX_TIMEOUT_MS
 #define MAX_IO_BYTES SALUS_NET_MAX_IO_BYTES
+
+static int has_crlf_or_ctl(const char* s, int forbid_space) {
+    if (!s) return 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7F) return 1;
+        if (forbid_space && (*p == ' ' || *p == '\t')) return 1;
+    }
+    return 0;
+}
 
 static int validate_utf8_stream_prefix(
     const unsigned char* s,
@@ -99,6 +111,7 @@ static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
     return validate_utf8_stream_prefix(s, len, &valid_len, &pending_len) && pending_len == 0;
 }
 
+#if !defined(SALUS_NET_PARSER_ONLY)
 static const char* http_reason_phrase(int32_t code) {
     switch (code) {
         case 200: return "OK";
@@ -282,15 +295,6 @@ static int poll_fd_deadline(int fd, short events, int64_t deadline_ms) {
     }
 }
 
-static int has_crlf_or_ctl(const char* s, int forbid_space) {
-    if (!s) return 0;
-    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
-        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7F) return 1;
-        if (forbid_space && (*p == ' ' || *p == '\t')) return 1;
-    }
-    return 0;
-}
-
 static int drive_ssl_handshake_deadline(SSL* ssl, int fd, int is_accept, int64_t deadline_ms) {
     configure_nonblocking_socket(fd);
     for (;;) {
@@ -415,6 +419,7 @@ static int drive_ssl_read_once_deadline(
         return -1;
     }
 }
+#endif /* !SALUS_NET_PARSER_ONLY */
 
 static int parse_host_target(
     const char* raw_host,
@@ -471,6 +476,7 @@ static int parse_host_target(
     return 1;
 }
 
+#if !defined(SALUS_NET_PARSER_ONLY)
 static int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline_ms) {
     if (!host || host[0] == '\0' || port < 1 || port > 65535) {
         return SALUS_NET_ERR_INVALID;
@@ -1096,6 +1102,7 @@ int32_t salus_rt_tls_close(int32_t handle) {
     }
     return SALUS_NET_OK;
 }
+#endif /* !SALUS_NET_PARSER_ONLY */
 
 static int is_tchar_byte(unsigned char c) {
     if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 1;
@@ -1472,6 +1479,7 @@ static char* build_http_request(
     return req;
 }
 
+#if !defined(SALUS_NET_PARSER_ONLY)
 int32_t salus_rt_http_request(
     const char* method,
     const char* host,
@@ -1768,3 +1776,62 @@ int32_t salus_rt_http_send_response(
     free(wire);
     return rc;
 }
+#endif /* !SALUS_NET_PARSER_ONLY */
+
+#if defined(SALUS_ENABLE_NET_FUZZ_HOOKS)
+int32_t salus_rt_net_fuzz_parse_http_response(
+    const char* raw,
+    size_t raw_len,
+    int32_t is_head,
+    int32_t require_explicit_framing,
+    int32_t* out_status) {
+    if (!raw || raw_len > (size_t)MAX_IO_BYTES) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    char* buf = (char*)malloc(raw_len + 1u);
+    if (!buf) return SALUS_NET_ERR_IO;
+    if (raw_len > 0) memcpy(buf, raw, raw_len);
+    buf[raw_len] = '\0';
+    int32_t status = 0;
+    char* body = NULL;
+    int rc = parse_http_response(buf, raw_len, is_head != 0, require_explicit_framing != 0, &status, &body);
+    free(buf);
+    free(body);
+    if (out_status) *out_status = status;
+    return rc;
+}
+
+int32_t salus_rt_net_fuzz_build_http_request(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* body) {
+    if (!method || method[0] == '\0' || !host || host[0] == '\0' ||
+        !path || path[0] == '\0' || port < 1 || port > 65535) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    size_t req_len = 0;
+    char* req = build_http_request(method, host, port, path, content_type, body, &req_len);
+    if (!req) return SALUS_NET_ERR_INVALID;
+    free(req);
+    return SALUS_NET_OK;
+}
+
+int32_t salus_rt_net_fuzz_utf8_stream(
+    const unsigned char* data,
+    size_t len,
+    size_t* out_valid,
+    size_t* out_pending) {
+    if (!data && len > 0) return SALUS_NET_ERR_INVALID;
+    static const unsigned char empty_byte = 0;
+    const unsigned char* ptr = data ? data : &empty_byte;
+    size_t valid = 0;
+    size_t pending = 0;
+    int ok = validate_utf8_stream_prefix(ptr, len, &valid, &pending);
+    if (out_valid) *out_valid = valid;
+    if (out_pending) *out_pending = pending;
+    return ok ? SALUS_NET_OK : SALUS_NET_ERR_HTTP_PARSE;
+}
+#endif /* SALUS_ENABLE_NET_FUZZ_HOOKS */

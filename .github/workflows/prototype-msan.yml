@@ -7,9 +7,13 @@ on:
       - "stdlib/salus/framing_shim.c"
       - "stdlib/salus/pacs_bridge_shim.c"
       - "stdlib/salus/observability_shim.c"
+      - "stdlib/salus/tls_http_shim.c"
       - "runtime/abi/salus_rt_bytes.h"
       - "runtime/abi/salus_rt_pacs.h"
       - "runtime/abi/salus_rt_observability.h"
+      - "runtime/abi/salus_rt_net.h"
+      - "compiler/prototype/third_party/monocypher/monocypher.c"
+      - "compiler/prototype/third_party/monocypher/monocypher.h"
       - "compiler/prototype/CMakeLists.txt"
       - ".github/workflows/prototype-msan.yml"
   schedule:
@@ -24,11 +28,12 @@ permissions:
   contents: read
 
 jobs:
-  # Note: sqlite_shim.c (libsqlite3) and tls_http_shim.c (libssl/libcrypto) link against
-  # uninstrumented system shared libraries on Ubuntu and are covered under ASan/UBSan + TSan
-  # instead of MSan to avoid false-positive uninitialized-read reports from uninstrumented code.
+  # Note: socket/OpenSSL calls in tls_http_shim.c and libsqlite3 in sqlite_shim.c link against
+  # uninstrumented system shared libraries on Ubuntu and are covered under ASan/UBSan + TSan.
+  # Pure-C99 modules (framing, observability, pacs_bridge, tls_http_shim.c in SALUS_NET_PARSER_ONLY
+  # mode, and Monocypher cryptographic primitives) have zero uninstrumented dependencies and run under MSan.
   msan-c99-shims:
-    name: Linux x86-64 MemorySanitizer (C99 Shims)
+    name: Linux x86-64 MemorySanitizer (C99 Shims, HTTP/UTF-8 Parser, Monocypher)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -39,17 +44,105 @@ jobs:
       - name: Install Clang
         run: bash scripts/ci/pin_apt.sh clang
 
-      - name: Build and run C99 framing, PACS/HL7, and observability shims under MemorySanitizer
+      - name: Build and run C99 shims, pure-C99 HTTP/UTF-8 parser, and Monocypher under MemorySanitizer
         run: |
           set -euo pipefail
-          trap 'rm -f /tmp/msan_driver.c /tmp/msan_driver /tmp/msan_out.dcm /tmp/msan_audit.log /tmp/msan_ops.log' EXIT
+          trap 'rm -f /tmp/msan_driver.c /tmp/msan_driver /tmp/monocypher_msan.o /tmp/tls_http_parser_msan.o /tmp/msan_out.dcm /tmp/msan_audit.log /tmp/msan_ops.log' EXIT
           cat > /tmp/msan_driver.c << 'EOF'
           #include "salus_rt_bytes.h"
+          #include "salus_rt_net.h"
           #include "salus_rt_observability.h"
           #include "salus_rt_pacs.h"
+          #include "monocypher.h"
           #include <assert.h>
           #include <stdio.h>
+          #include <stdlib.h>
           #include <string.h>
+
+          int32_t salus_rt_net_fuzz_parse_http_response(
+              const char* raw, size_t raw_len, int32_t is_head,
+              int32_t require_explicit_framing, int32_t* out_status);
+          int32_t salus_rt_net_fuzz_build_http_request(
+              const char* method, const char* host, int32_t port,
+              const char* path, const char* content_type, const char* body);
+          int32_t salus_rt_net_fuzz_utf8_stream(
+              const unsigned char* data, size_t len, size_t* out_valid, size_t* out_pending);
+
+          static void exercise_http_parser_and_utf8(void) {
+              int32_t status = 0;
+              const char* cl_resp = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"id\":42}";
+              assert(salus_rt_net_fuzz_parse_http_response(cl_resp, strlen(cl_resp), 0, 1, &status) == SALUS_NET_OK);
+              assert(status == 201);
+
+              const char* chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n0\r\nX-End: 1\r\n\r\n";
+              assert(salus_rt_net_fuzz_parse_http_response(chunked, strlen(chunked), 0, 1, &status) == SALUS_NET_OK);
+              assert(status == 200);
+
+              const char* interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+              assert(salus_rt_net_fuzz_parse_http_response(interim, strlen(interim), 0, 1, &status) == SALUS_NET_OK);
+              assert(status == 204);
+
+              const char* smuggle = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+              assert(salus_rt_net_fuzz_parse_http_response(smuggle, strlen(smuggle), 0, 1, &status) == SALUS_NET_ERR_HTTP_PARSE);
+
+              const char* bare_lf = "HTTP/1.1 200 OK\nContent-Length: 2\r\n\r\nok";
+              assert(salus_rt_net_fuzz_parse_http_response(bare_lf, strlen(bare_lf), 0, 1, &status) == SALUS_NET_ERR_HTTP_PARSE);
+
+              assert(salus_rt_net_fuzz_build_http_request("POST", "127.0.0.1", 8443, "/fhir/ingest", "application/json", "{}") == SALUS_NET_OK);
+              assert(salus_rt_net_fuzz_build_http_request("GET", "[::1]", 443, "/healthz", "text/plain", "") == SALUS_NET_OK);
+              assert(salus_rt_net_fuzz_build_http_request("GET\r\nEvil: 1", "localhost", 443, "/", "text/plain", "") == SALUS_NET_ERR_INVALID);
+
+              const unsigned char hangul_split[5] = {'o', 'k', 0xED, 0x95, 0x9C};
+              size_t valid_len = 999, pending_len = 999;
+              assert(salus_rt_net_fuzz_utf8_stream(hangul_split, 4, &valid_len, &pending_len) == SALUS_NET_OK);
+              assert(valid_len == 2 && pending_len == 2);
+              assert(salus_rt_net_fuzz_utf8_stream(hangul_split, 5, &valid_len, &pending_len) == SALUS_NET_OK);
+              assert(valid_len == 5 && pending_len == 0);
+              const unsigned char bad_overlong[2] = {0xC0, 0xAF};
+              assert(salus_rt_net_fuzz_utf8_stream(bad_overlong, 2, &valid_len, &pending_len) == SALUS_NET_ERR_HTTP_PARSE);
+          }
+
+          static void exercise_monocypher(void) {
+              uint8_t key[32], nonce[24], mac[16], ad[8], pt[16], ct[16], dec[16];
+              for (size_t i = 0; i < sizeof(key); ++i) key[i] = (uint8_t)(i + 1u);
+              for (size_t i = 0; i < sizeof(nonce); ++i) nonce[i] = (uint8_t)(i * 3u + 5u);
+              for (size_t i = 0; i < sizeof(ad); ++i) ad[i] = (uint8_t)(0xA0u + i);
+              memcpy(pt, "SALUS-MSAN-AEAD!", sizeof(pt));
+
+              crypto_aead_lock(ct, mac, key, nonce, ad, sizeof(ad), pt, sizeof(pt));
+              assert(crypto_aead_unlock(dec, mac, key, nonce, ad, sizeof(ad), ct, sizeof(ct)) == 0);
+              assert(memcmp(dec, pt, sizeof(pt)) == 0);
+              ct[0] ^= 0x01u;
+              assert(crypto_aead_unlock(dec, mac, key, nonce, ad, sizeof(ad), ct, sizeof(ct)) != 0);
+
+              uint8_t digest[64], kdigest[32];
+              crypto_blake2b(digest, sizeof(digest), pt, sizeof(pt));
+              crypto_blake2b_keyed(kdigest, sizeof(kdigest), key, sizeof(key), pt, sizeof(pt));
+
+              uint8_t seed[32], sk[64], pk[32], sig[64];
+              memset(seed, 0x5Au, sizeof(seed));
+              crypto_eddsa_key_pair(sk, pk, seed);
+              crypto_eddsa_sign(sig, sk, pt, sizeof(pt));
+              assert(crypto_eddsa_check(sig, pk, pt, sizeof(pt)) == 0);
+              sig[10] ^= 0x80u;
+              assert(crypto_eddsa_check(sig, pk, pt, sizeof(pt)) != 0);
+
+              uint8_t xpk[32], xss[32];
+              crypto_x25519_public_key(xpk, key);
+              crypto_x25519(xss, nonce, xpk);
+
+              uint8_t a_out[32];
+              uint8_t salt[16] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+              void* work = malloc((size_t)8 * 1024u);
+              assert(work != NULL);
+              crypto_argon2_config cfg = {CRYPTO_ARGON2_ID, 8, 1, 1};
+              crypto_argon2_inputs inp = {pt, salt, (uint32_t)sizeof(pt), (uint32_t)sizeof(salt)};
+              crypto_argon2(a_out, sizeof(a_out), work, cfg, inp, crypto_argon2_no_extras);
+              free(work);
+              crypto_wipe(sk, sizeof(sk));
+              crypto_wipe(xss, sizeof(xss));
+          }
+
           int main(void) {
               int32_t fh = salus_rt_bytes_new(1024);
               assert(fh >= 1);
@@ -106,16 +199,24 @@ jobs:
               remove("/tmp/msan_audit.log");
               remove("/tmp/msan_ops.log");
 
+              exercise_http_parser_and_utf8();
+              exercise_monocypher();
+
               printf("SALUS_MSAN_OK\n");
               return 0;
           }
           EOF
-          MSAN_FLAGS="-std=c99 -O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer -Wall -Wextra -Werror"
-          clang $MSAN_FLAGS -Iruntime/abi \
+          MSAN_BASE="-std=c99 -O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer"
+          MSAN_FLAGS="$MSAN_BASE -Wall -Wextra -Werror"
+          clang $MSAN_BASE -c compiler/prototype/third_party/monocypher/monocypher.c -o /tmp/monocypher_msan.o
+          clang $MSAN_FLAGS -DSALUS_NET_PARSER_ONLY=1 -DSALUS_ENABLE_NET_FUZZ_HOOKS=1 -Iruntime/abi \
+            -c stdlib/salus/tls_http_shim.c -o /tmp/tls_http_parser_msan.o
+          clang $MSAN_FLAGS -Iruntime/abi -Icompiler/prototype/third_party/monocypher \
             /tmp/msan_driver.c \
             stdlib/salus/framing_shim.c \
             stdlib/salus/observability_shim.c \
             stdlib/salus/pacs_bridge_shim.c \
+            /tmp/tls_http_parser_msan.o \
+            /tmp/monocypher_msan.o \
             -lpthread -o /tmp/msan_driver
           MSAN_OPTIONS="halt_on_error=1:print_stats=1" /tmp/msan_driver
-          rm -f /tmp/msan_driver.c /tmp/msan_driver

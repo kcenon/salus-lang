@@ -1,0 +1,3 @@
+module uc;
+fn dose(v: f64[mL], t: f64[h]) -> f64[mL/h] { v / t }
+fn main() { let _ = dose(10.0[mL], 2.0[h]); }

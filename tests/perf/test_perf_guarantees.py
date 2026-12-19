@@ -81,7 +81,10 @@ class BenchmarkEvidenceTests(unittest.TestCase):
     def test_live_report_validates_all_workloads_and_records_the_measured_build(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
             path = Path(tmp) / "benchmark.json"
-            self.assertEqual(bench.main(["--compiler", str(SALUS), "--runs", "1", "--json", str(path)]), 0)
+            self.assertEqual(
+                bench.main(["--compiler", str(SALUS), "--runs", "1", "--enforce-ceilings", "--json", str(path)]),
+                0,
+            )
             report = json.loads(path.read_bytes())
         for name, source in (("compiler", SALUS), ("runtime", RUNTIME_ARCHIVE)):
             self.assertEqual(report["meta"][name + "_sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
@@ -89,14 +92,57 @@ class BenchmarkEvidenceTests(unittest.TestCase):
         for workload in report["engines"].values():
             for engine in ("ast", "mir", "native"):
                 self.assertEqual(len(workload[engine]["samples_ms"]), 1)
+                self.assertGreater(workload[engine]["peak_rss_kib"], 0)
         for workers, run in report["parallel"]["by_workers"].items():
             self.assertEqual(len(run["samples_ms"]), 1)
             self.assertEqual(run["sample_stats"], [run["stats"]])
             self.assertEqual((run["stats"]["workers"], run["stats"]["dispatched"]), (int(workers), 4))
+            self.assertGreater(run["peak_rss_kib"], 0)
+        for cmd_name in ("check", "emit_llvm"):
+            self.assertGreater(report["compiler"][cmd_name]["peak_rss_kib"], 0)
+        self.assertEqual(bench.check_perf_ceilings(report), [])
         baseline = {"engines": {"array_write": {"source_sha256": "different"}}}
         with redirect_stdout(io.StringIO()) as out:
             bench.print_report(report, baseline)
         self.assertIn("omitted (different workload source)", out.getvalue())
+
+    def test_perf_ceilings_reject_latency_rss_and_scaling_regressions(self):
+        base = {
+            "meta": {"cpu_count": 4},
+            "engines": {
+                "unit_loop": {
+                    "native_build_ms": 200.0,
+                    "ast_vs_native_x": 5.0,
+                    "ast": {"median_ms": 50.0, "peak_rss_kib": 16384.0},
+                    "mir": {"median_ms": 15.0, "peak_rss_kib": 16384.0},
+                    "native": {"median_ms": 10.0, "peak_rss_kib": 4096.0},
+                }
+            },
+            "parallel": {
+                "by_workers": {
+                    "1": {"median_ms": 250.0, "peak_rss_kib": 8192.0},
+                    "2": {"median_ms": 140.0, "speedup_vs_1w": 1.79, "peak_rss_kib": 8192.0},
+                }
+            },
+            "compiler": {
+                "check": {"median_ms": 10.0, "peak_rss_kib": 16384.0},
+                "emit_llvm": {"median_ms": 20.0, "peak_rss_kib": 16384.0},
+            },
+        }
+        self.assertEqual(bench.check_perf_ceilings(base), [])
+
+        import copy
+        for mutator, needle in (
+            (lambda r: r["engines"]["unit_loop"]["native"].__setitem__("median_ms", 9999.0), "native.median_ms"),
+            (lambda r: r["engines"]["unit_loop"]["mir"].__setitem__("peak_rss_kib", 999999.0), "mir.peak_rss_kib"),
+            (lambda r: r["engines"]["unit_loop"].__setitem__("ast_vs_native_x", 0.9), "ast_vs_native_x"),
+            (lambda r: r["parallel"]["by_workers"]["2"].__setitem__("speedup_vs_1w", 0.8), "speedup_vs_1w"),
+            (lambda r: r["compiler"]["emit_llvm"].__setitem__("median_ms", 9999.0), "emit_llvm.median_ms"),
+        ):
+            regressed = copy.deepcopy(base)
+            mutator(regressed)
+            violations = bench.check_perf_ceilings(regressed)
+            self.assertTrue(any(needle in v for v in violations), f"missing {needle} in {violations}")
 
     def test_percentile_uses_nearest_rank_and_exposes_measurement_order(self):
         samples = list(range(12, 0, -1))

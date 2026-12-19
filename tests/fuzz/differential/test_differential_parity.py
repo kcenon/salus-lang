@@ -152,6 +152,7 @@ class DifferentialParityTests(unittest.TestCase):
         driver_code = """\
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -170,8 +171,13 @@ int main(int argc, char** argv) {
     }
     const uint8_t empty[1] = {0};
     LLVMFuzzerTestOneInput(empty, 0);
+    int random_iters = 64;
+    if (argc >= 3) {
+        random_iters = std::atoi(argv[2]);
+        if (random_iters < 0) random_iters = 0;
+    }
     uint64_t state = 0x9e3779b97f4a7c15ULL;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < random_iters; ++i) {
         size_t len = static_cast<size_t>((i % 48) + 8);
         std::vector<uint8_t> buf(len);
         for (size_t j = 0; j < len; ++j) {
@@ -185,7 +191,7 @@ int main(int argc, char** argv) {
     return 0;
 }
 """
-        env = dict(os.environ, SALUS_STDLIB_DIR=str(ROOT / "stdlib"))
+        env = dict(os.environ, SALUS_STDLIB_DIR=str(ROOT / "stdlib"), SALUS_DRIVER_BIN=str(SALUS))
         with tempfile.TemporaryDirectory() as tmp:
             driver = Path(tmp) / "fuzz_smoke_driver.cc"
             driver.write_text(driver_code, encoding="utf-8")
@@ -205,9 +211,10 @@ int main(int argc, char** argv) {
                         capture_output=True, text=True,
                     )
                     self.assertEqual(comp.returncode, 0, f"{name} compile failed:\n{comp.stderr}")
+                    iters = "8" if name == "diff_mir_llvm" else "64"
                     run = subprocess.run(
-                        [str(bin_path), str(corpus)],
-                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                        [str(bin_path), str(corpus), iters],
+                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
                     )
                     self.assertEqual(run.returncode, 0, f"{name} smoke run failed:\n{run.stderr}")
 

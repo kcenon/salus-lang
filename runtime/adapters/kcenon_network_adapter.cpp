@@ -18,6 +18,10 @@
 #include <kcenon/network/http/http_types.h>
 #include <kcenon/network/result.h>
 #include <kcenon/network/transport_security.h>
+#if defined(SALUS_ENABLE_NET_FUZZ_HOOKS)
+#include "http/http1_parser.h"
+#include <span>
+#endif
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -31,6 +35,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -1108,6 +1113,76 @@ int32_t salus_rt_http_send_response(
         return SALUS_NET_ERR_IO;
     }
 }
+
+#if defined(SALUS_ENABLE_NET_FUZZ_HOOKS)
+int32_t salus_rt_kcenon_net_fuzz_http1(const uint8_t* data, size_t size) {
+    if (!data && size > 0) return SALUS_NET_ERR_INVALID;
+    static const uint8_t empty_byte = 0;
+    const uint8_t* ptr = data ? data : &empty_byte;
+
+    try {
+        // 1. Direct fuzzing of kcenon::network::http_internal::http1_response_parser
+        //    (status line, header folding/CL/TE conflict, chunked transfer encoding, trailers).
+        for (int mode = 0; mode < 2; ++mode) {
+            kcenon::network::http_internal::http1_response_parser resp_parser{};
+            resp_parser.set_expect_no_body(mode == 1);
+            const auto res = resp_parser.feed(std::span<const std::uint8_t>(ptr, size));
+            if (res.is_ok() && resp_parser.is_complete()) {
+                const auto& r = resp_parser.response();
+                (void)r.status_code;
+                (void)r.headers.size();
+                kcenon::network::http_internal::http_response ser{};
+                ser.status_code = (r.status_code >= 100 && r.status_code <= 599) ? r.status_code : 200;
+                ser.reason = r.reason.empty() ? "OK" : r.reason;
+                ser.body = r.body;
+                (void)kcenon::network::http_internal::serialize_http1_response(ser);
+            }
+        }
+
+        // Incremental 1..13-byte chunk feeding over structured chunked envelope to exercise state machine.
+        std::string chunked_probe = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        chunked_probe.append(reinterpret_cast<const char*>(ptr), size);
+        kcenon::network::http_internal::http1_response_parser inc_parser{};
+        const size_t step = (size > 0 && (ptr[0] % 7u) != 0u) ? ((ptr[0] % 7u) + 1u) : 5u;
+        for (size_t off = 0; off < chunked_probe.size(); off += step) {
+            const size_t n = std::min(step, chunked_probe.size() - off);
+            const auto span_chunk = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(chunked_probe.data() + off), n);
+            const auto r = inc_parser.feed(span_chunk);
+            if (r.is_err() || r.value()) break;
+        }
+
+        // 2. Request parser, request serializer, and RFC 9218 HTTP Priority parser.
+        kcenon::network::http_internal::http1_request_parser req_parser{};
+        const auto req_res = req_parser.feed(std::span<const std::uint8_t>(ptr, size));
+        if (req_res.is_ok() && req_parser.is_complete()) {
+            kcenon::network::http_internal::http_request ser_req = req_parser.request();
+            (void)kcenon::network::http_internal::serialize_http1_request(ser_req);
+        }
+        const std::string_view sv(reinterpret_cast<const char*>(ptr), size);
+        (void)kcenon::network::http::parse_http_priority(sv);
+
+        // 3. Adapter host target parser, CRLF validator, and UTF-8 scalar stream validator.
+        std::size_t valid_len = 0;
+        std::size_t pending_len = 0;
+        (void)validate_utf8_stream_prefix(ptr, size, valid_len, pending_len);
+        (void)is_valid_utf8_no_nul(ptr, size);
+
+        std::string host_cand(reinterpret_cast<const char*>(ptr), std::min<size_t>(size, 600u));
+        for (char& c : host_cand) {
+            if (c == '\0') c = 'A';
+        }
+        (void)has_crlf_or_ctl(host_cand.c_str(), false);
+        (void)has_crlf_or_ctl(host_cand.c_str(), true);
+        if (const auto parsed = parse_host_target(host_cand.c_str())) {
+            (void)format_http_host_header(*parsed, 8443);
+        }
+    } catch (...) {
+        return SALUS_NET_ERR_IO;
+    }
+    return SALUS_NET_OK;
+}
+#endif /* SALUS_ENABLE_NET_FUZZ_HOOKS */
 
 } // extern "C"
 

@@ -1,0 +1,2 @@
+module p;
+fn main() { let x: Phi<str> = Phi("A"); io::println(x); }
