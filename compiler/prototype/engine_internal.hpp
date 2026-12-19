@@ -55,6 +55,7 @@ const Type& leaf_type(const Type& type);
 bool is_live_handle(Kind kind);
 std::optional<Kind> live_handle_type(std::string_view name);
 bool is_owned(const Type& type);
+Type raw_ptr_type(Type pointee, bool is_mut);
 Type phi_type(Type inner);
 Type phi_inner(const Type& phi);
 Type void_type();

@@ -554,6 +554,25 @@ private:
         (void)start;
     }
 
+    static bool should_emit_derive_clone_call(const std::string& type_name) {
+        if (type_name == "i32" || type_name == "i64" || type_name == "u8" || type_name == "u16" ||
+            type_name == "u32" || type_name == "u64" || type_name == "f32" || type_name == "f64" ||
+            type_name == "bool" || type_name == "str" || type_name == "&str" || type_name == "void" ||
+            type_name == "usize" || type_name == "Duration" || type_name == "PatientId" ||
+            type_name == "RoundingMode" || type_name == "task::Priority" ||
+            type_name == "LoincCode" || type_name == "SnomedCode" || type_name == "AtomicI32" ||
+            is_live_handle_name(type_name)) {
+            return false;
+        }
+        static constexpr std::string_view kNonClonePrefixes[] = {
+            "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<", "Phi<",
+            "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "Future<"};
+        for (const auto prefix : kNonClonePrefixes) {
+            if (type_name.starts_with(prefix)) return false;
+        }
+        return true;
+    }
+
     // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
     static void expand_struct_derives(const Structure& structure, std::vector<Function>& associated) {
         constexpr std::size_t kMaxDeriveFields = 256;
@@ -566,17 +585,33 @@ private:
             clone_fn.associated_type = structure.name;
             clone_fn.pos = derive.pos;
             clone_fn.exported = structure.exported;
+            const auto tps = structure.all_type_parameters();
+            std::string target_spelling = structure.name;
+            if (!tps.empty()) {
+                clone_fn.type_parameter = tps[0];
+                for (std::size_t i = 1; i < tps.size(); ++i) {
+                    clone_fn.extra_type_parameters.push_back(tps[i]);
+                    clone_fn.extra_type_bounds.push_back(std::nullopt);
+                }
+                clone_fn.uses_receiver_type_parameter = true;
+                target_spelling += "<";
+                for (std::size_t i = 0; i < tps.size(); ++i) {
+                    if (i) target_spelling += ", ";
+                    target_spelling += tps[i].name;
+                }
+                target_spelling += ">";
+            }
             Parameter self_param;
             self_param.pos = derive.pos;
             self_param.name = "self";
-            self_param.type = TypeRef{derive.pos, "&" + structure.name};
+            self_param.type = TypeRef{derive.pos, "&" + target_spelling};
             clone_fn.params.push_back(std::move(self_param));
-            clone_fn.result = TypeRef{derive.pos, structure.name};
+            clone_fn.result = TypeRef{derive.pos, target_spelling};
 
             Expr construct;
             construct.kind = Expr::Kind::Construct;
             construct.pos = derive.pos;
-            construct.text = structure.name;
+            construct.text = target_spelling;
             for (const Parameter& field : structure.fields) {
                 construct.fields.push_back(FieldName{field.pos, field.name});
                 Expr self_ref;
@@ -590,7 +625,7 @@ private:
                 access.text = field.name;
                 access.args.push_back(std::move(self_ref));
 
-                if (field.type.name == "String") {
+                if (should_emit_derive_clone_call(field.type.name)) {
                     Expr cloned;
                     cloned.kind = Expr::Kind::Method;
                     cloned.pos = field.pos;
@@ -710,20 +745,27 @@ private:
         }
         if (!is_word("for")) unexpected("'for' after the concept name in impl");
         advance();
+        decl.type_parameters = impl_type_params;
         decl.target_pos = cur_.pos;
-        decl.target_type = expect_name("a target type name");
+        decl.target_type = expect_type_path("a target type name");
+        std::string receiver_spelling = decl.target_type;
         if (is_punct("<")) {
             advance();
-            (void)expect_name("a target type parameter");
+            decl.target_type_args.push_back(parse_type());
             while (is_punct(",")) {
                 advance();
                 if (is_punct(">") || is_punct(">>")) break;
-                (void)expect_name("a target type parameter");
+                decl.target_type_args.push_back(parse_type());
             }
             expect_close_angle("to close target type arguments in impl");
+            receiver_spelling += "<";
+            for (std::size_t idx = 0; idx < decl.target_type_args.size(); ++idx) {
+                if (idx) receiver_spelling += ", ";
+                receiver_spelling += decl.target_type_args[idx].name;
+            }
+            receiver_spelling += ">";
         }
         expect_punct("{", "to open the impl body");
-        const std::size_t methods_start = methods.size();
         while (!is_punct("}") && cur_.kind != Tok::End) {
             if (is_word("type")) {
                 advance();
@@ -737,6 +779,7 @@ private:
             const Position method_start = cur_.pos;
             Function fn;
             fn.associated_type = decl.target_type;
+            fn.associated_receiver_type = receiver_spelling;
             if (!impl_type_params.empty()) {
                 fn.type_parameter = impl_type_params[0];
                 for (std::size_t i = 1; i < impl_type_params.size(); ++i) {
@@ -755,37 +798,6 @@ private:
         }
         const Position end = cur_.pos;
         expect_punct("}", "to close the impl body");
-        if (!decl.associated_types.empty()) {
-            const auto rewrite_self_assoc = [&](std::string& type_name) {
-                for (int round = 0; round < 16; ++round) {
-                    bool changed = false;
-                    for (const auto& [assoc, target] : decl.associated_types) {
-                        const std::string needle = "Self::" + assoc.name;
-                        if (target.name.find(needle) != std::string::npos) continue;
-                        std::size_t pos = 0;
-                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
-                            const bool left_ok = pos == 0 ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
-                            const std::size_t after = pos + needle.size();
-                            const bool right_ok = after == type_name.size() ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
-                            if (left_ok && right_ok) {
-                                type_name.replace(pos, needle.size(), target.name);
-                                pos += target.name.size();
-                                changed = true;
-                            } else {
-                                pos += needle.size();
-                            }
-                        }
-                    }
-                    if (!changed) break;
-                }
-            };
-            for (std::size_t i = methods_start; i < methods.size(); ++i) {
-                for (auto& p : methods[i].params) rewrite_self_assoc(p.type.name);
-                rewrite_self_assoc(methods[i].result.name);
-            }
-        }
         extent(decl.pos, start, end);
         return decl;
     }
@@ -1213,7 +1225,8 @@ private:
         advance(); // type
         Structure declaration;
         declaration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
@@ -1234,7 +1247,8 @@ private:
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
@@ -1374,7 +1388,8 @@ private:
         advance();  // 'enum'
         Structure enumeration;
         enumeration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -1515,7 +1530,11 @@ private:
         if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
-        if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
+        if (!function.associated_type.empty()) {
+            function.name = (function.associated_receiver_type.empty() ? function.associated_type
+                                                                     : function.associated_receiver_type) +
+                "::" + function.name;
+        }
         if (is_punct("<") && !function.is_async) {
             if (function.uses_receiver_type_parameter)
                 syntax_error(cur_.pos, "a generic struct method cannot declare an additional type parameter");
@@ -1584,8 +1603,10 @@ private:
                     if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
                     name_at(param.pos);
                     param.name = "self";
-                    param.type = {param.pos, prefix + function.associated_type};
-                    if (function.uses_receiver_type_parameter) {
+                    param.type = {param.pos, prefix + (function.associated_receiver_type.empty()
+                                                            ? function.associated_type
+                                                            : function.associated_receiver_type)};
+                    if (function.uses_receiver_type_parameter && function.associated_receiver_type.empty()) {
                         param.type.name += "<";
                         const auto tps = function.all_type_parameters();
                         for (std::size_t idx = 0; idx < tps.size(); ++idx) {
@@ -2262,7 +2283,7 @@ private:
             advance();
             type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
                                    "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");

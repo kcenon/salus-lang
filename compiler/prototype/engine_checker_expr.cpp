@@ -78,43 +78,51 @@ std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected,
         record(e, value);
         return *value.unsigned_literal;
     }
-    if ((expected.kind == Kind::UInt32 || expected.kind == Kind::UInt64) &&
-        e.kind == Expr::Kind::Unary && e.text == "~") {
-        const auto operand = check_const_unsigned(e.args[0], expected, module_constant, locals);
-        const std::uint64_t result = expected.kind == Kind::UInt32
-            ? static_cast<std::uint64_t>(static_cast<std::uint32_t>(~operand))
-            : ~operand;
-        ExprInfo info;
-        info.type = expected;
-        info.unsigned_literal = result;
-        record(e, std::move(info));
-        return result;
-    }
-    if ((expected.kind == Kind::UInt32 || expected.kind == Kind::UInt64) &&
-        e.kind == Expr::Kind::Binary &&
-        (e.text == "/" || e.text == "%" || is_bitwise_op(e.text))) {
-        const auto lhs = check_const_unsigned(e.args[0], expected, module_constant, locals);
-        const auto rhs = check_const_unsigned(e.args[1], expected, module_constant, locals);
-        std::uint64_t result = 0;
-        try {
-            if (expected.kind == Kind::UInt32) {
-                const auto l32 = static_cast<std::uint32_t>(lhs);
-                const auto r32 = static_cast<std::uint32_t>(rhs);
-                result = is_bitwise_op(e.text) ? eval_u32_bit(e.text, l32, r32, e.pos)
-                                               : eval_u32(e.text.front(), l32, r32, e.pos);
-            } else {
-                result = is_bitwise_op(e.text) ? eval_u64_bit(e.text, lhs, rhs, e.pos)
-                                               : eval_u64(e.text.front(), lhs, rhs, e.pos);
-            }
-        } catch (const Diagnostic& d) {
-            if (d.code != "E_RUNTIME") throw;
-            fail(d.pos, "E_TYPE", d.message + " in const initializer");
+    if (expected.kind == Kind::UInt8 || expected.kind == Kind::UInt16 ||
+        expected.kind == Kind::UInt32 || expected.kind == Kind::UInt64) {
+        if (e.kind == Expr::Kind::Unary && e.text == "~") {
+            const auto operand = check_const_unsigned(e.args[0], expected, module_constant, locals);
+            std::uint64_t result = 0;
+            if (expected.kind == Kind::UInt8) result = static_cast<std::uint8_t>(~operand);
+            else if (expected.kind == Kind::UInt16) result = static_cast<std::uint16_t>(~operand);
+            else if (expected.kind == Kind::UInt32) result = static_cast<std::uint32_t>(~operand);
+            else result = ~operand;
+            ExprInfo info;
+            info.type = expected;
+            info.unsigned_literal = result;
+            record(e, std::move(info));
+            return result;
         }
-        ExprInfo info;
-        info.type = expected;
-        info.unsigned_literal = result;
-        record(e, std::move(info));
-        return result;
+        const bool div_mod = (e.text == "/" || e.text == "%") &&
+                             (expected.kind == Kind::UInt32 || expected.kind == Kind::UInt64);
+        if (e.kind == Expr::Kind::Binary && (div_mod || is_bitwise_op(e.text))) {
+            const auto lhs = check_const_unsigned(e.args[0], expected, module_constant, locals);
+            const auto rhs = check_const_unsigned(e.args[1], expected, module_constant, locals);
+            std::uint64_t result = 0;
+            try {
+                if (expected.kind == Kind::UInt8) {
+                    result = eval_u8_bit(e.text, static_cast<std::uint8_t>(lhs), static_cast<std::uint8_t>(rhs), e.pos);
+                } else if (expected.kind == Kind::UInt16) {
+                    result = eval_u16_bit(e.text, static_cast<std::uint16_t>(lhs), static_cast<std::uint16_t>(rhs), e.pos);
+                } else if (expected.kind == Kind::UInt32) {
+                    const auto l32 = static_cast<std::uint32_t>(lhs);
+                    const auto r32 = static_cast<std::uint32_t>(rhs);
+                    result = is_bitwise_op(e.text) ? eval_u32_bit(e.text, l32, r32, e.pos)
+                                                   : eval_u32(e.text.front(), l32, r32, e.pos);
+                } else {
+                    result = is_bitwise_op(e.text) ? eval_u64_bit(e.text, lhs, rhs, e.pos)
+                                                   : eval_u64(e.text.front(), lhs, rhs, e.pos);
+                }
+            } catch (const Diagnostic& d) {
+                if (d.code != "E_RUNTIME") throw;
+                fail(d.pos, "E_TYPE", d.message + " in const initializer");
+            }
+            ExprInfo info;
+            info.type = expected;
+            info.unsigned_literal = result;
+            record(e, std::move(info));
+            return result;
+        }
     }
     if (e.kind != Expr::Kind::Binary || (e.text != "+" && e.text != "-" && e.text != "*"))
         fail(e.pos, "E_TYPE", "const initializer requires a compile-time unsigned integer expression");
@@ -1441,8 +1449,8 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, cons
         if (t.quantity) {
             fail(e.pos, "E_UNIT", "bitwise `~` requires a bare integer operand without units, got " + type_text(t));
         }
-        if (t.kind != Kind::Int32 && t.kind != Kind::Int64 && t.kind != Kind::UInt32 && t.kind != Kind::UInt64) {
-            fail(e.pos, "E_TYPE", "unary `~` requires an i32, i64, u32, or u64 operand but got " + type_text(t));
+        if (t.kind != Kind::Int32 && t.kind != Kind::Int64 && !is_unsigned_integer(t.kind)) {
+            fail(e.pos, "E_TYPE", "unary `~` requires an integer operand (i32, i64, u8, u16, u32, or u64) but got " + type_text(t));
         }
         return record(e, t);
     }
@@ -1556,11 +1564,10 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const bool comparison = is_comparison(op);
     const bool bitwise = is_bitwise_op(op);
     const bool equality = op == "==" || op == "!=";
-    // `%`와 비트 연산은 정수(i32/i64/u32/u64)에만 정의한다.
+    // `%`는 i32/i64/u32/u64, 비트 연산은 i32/i64/u8/u16/u32/u64에 정의한다.
     const bool integer_context =
         (want_i32 || ((op == "%" || bitwise) &&
-                      (!expect || (expect->kind != Kind::Int64 && expect->kind != Kind::UInt32 &&
-                                   expect->kind != Kind::UInt64)))) &&
+                      (!expect || !(expect->kind == Kind::Int64 || is_unsigned_integer(expect->kind))))) &&
         !comparison;
     const auto eq_context = [&](const Expr& operand) {
         return std::max(option_literal_context(operand, scope), result_literal_context(operand, scope));
@@ -1570,7 +1577,8 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (right_first) right = check_expr(rhs, scope);
     const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
                                               expect->kind == Kind::Int64 || expect->kind == Kind::UInt32 ||
-                                              expect->kind == Kind::UInt64) ? expect : nullptr;
+                                              expect->kind == Kind::UInt64 ||
+                                              (bitwise && is_unsigned_integer(expect->kind))) ? expect : nullptr;
     Type expected_carrier;
     const auto strip_borrow = [&](const Type& value) -> const Type& {
         expected_carrier = value;
@@ -1582,8 +1590,9 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
         : check_expr(lhs, scope, integer_context, quantity_context);
     if (!right_first)
         right = is_i32_quantity(left) || left.kind == Kind::Float32 || left.kind == Kind::Int64 ||
-                left.kind == Kind::UInt32 || left.kind == Kind::UInt64 || (comparison &&
-                (is_unsigned_integer(left.kind) || (equality && (is_option(left) || is_checked_result(left)))))
+                left.kind == Kind::UInt32 || left.kind == Kind::UInt64 ||
+                ((comparison || bitwise) && is_unsigned_integer(left.kind)) ||
+                (equality && (is_option(left) || is_checked_result(left)))
             ? check_expected(rhs, scope, strip_borrow(left))
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
     if (right.kind == Kind::Float32 && left.kind == Kind::Number &&
@@ -1593,7 +1602,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
         left = check_expected(lhs, scope, right);
     if ((right.kind == Kind::Int64 || right.kind == Kind::UInt32 || right.kind == Kind::UInt64 ||
-         (comparison && is_unsigned_integer(right.kind))) &&
+         ((comparison || bitwise) && is_unsigned_integer(right.kind))) &&
         left.kind == Kind::Number)
         left = check_expected(lhs, scope, right);
     if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 && !right.quantity &&
@@ -1637,11 +1646,11 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
             fail(e.pos, "E_UNIT", "bitwise operator `" + op + "` requires bare integer operands without units");
         }
         const bool valid_type = (left.kind == Kind::Int32 || left.kind == Kind::Int64 ||
-                                 left.kind == Kind::UInt32 || left.kind == Kind::UInt64) &&
+                                 is_unsigned_integer(left.kind)) &&
                                 left.kind == right.kind;
         if (!valid_type) {
             fail(e.pos, "E_TYPE",
-                 "bitwise operator `" + op + "` needs two matching i32, i64, u32, or u64 operands, got " +
+                 "bitwise operator `" + op + "` needs two matching integer operands (i32, i64, u8, u16, u32, or u64), got " +
                      type_text(left) + " and " + type_text(right));
         }
         return record(e, left);
@@ -1965,6 +1974,15 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
         fail(e.pos, "E_TYPE",
              "a cast cannot create protected data from " + type_text(source) +
                  "; construct it with `Phi::new(...)`");
+    }
+    if (source.kind == Kind::RawPtr || target.kind == Kind::RawPtr) {
+        if (source.kind == Kind::RawPtr && target.kind == Kind::RawPtr &&
+            source.element && target.element && same_type(*source.element, *target.element) &&
+            (source.mutable_ptr == target.mutable_ptr || (source.mutable_ptr && !target.mutable_ptr))) {
+            return record(e, std::move(info));
+        }
+        fail(e.pos, "E_TYPE",
+             "cannot cast " + type_text(source) + " to " + type_text(target));
     }
     if (source.kind == Kind::RangeValue || target.kind == Kind::RangeValue) {
         require_assignable(target, source, e.pos, "range type cast");

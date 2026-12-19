@@ -35,6 +35,8 @@ std::int64_t eval_i64(char op, std::int64_t left, std::int64_t right, Position p
 std::uint32_t eval_u32(char op, std::uint32_t left, std::uint32_t right, Position pos);
 std::uint64_t eval_u64(char op, std::uint64_t left, std::uint64_t right, Position pos);
 bool is_bitwise_op(std::string_view op);
+std::uint8_t eval_u8_bit(std::string_view op, std::uint8_t left, std::uint8_t right, Position pos);
+std::uint16_t eval_u16_bit(std::string_view op, std::uint16_t left, std::uint16_t right, Position pos);
 std::int32_t eval_i32_bit(std::string_view op, std::int32_t left, std::int32_t right, Position pos);
 std::int64_t eval_i64_bit(std::string_view op, std::int64_t left, std::int64_t right, Position pos);
 std::uint32_t eval_u32_bit(std::string_view op, std::uint32_t left, std::uint32_t right, Position pos);

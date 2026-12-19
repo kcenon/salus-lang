@@ -49,6 +49,7 @@ public:
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
         case Kind::UInt64: return Type::U64;
+        case Kind::RawPtr:
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {
@@ -985,6 +986,105 @@ private:
         fn_.code[append(Op::Jump, e.pos)].target = head;
         fn_.code[test].otherwise = fn_.code.size();
         return out_vec;
+    }
+
+    static bool is_owned_detail(const detail::Type& type) {
+        const detail::Type* cur = &type;
+        while (cur->kind == detail::Kind::Array && cur->element) cur = cur->element.get();
+        if (cur->kind == detail::Kind::Phi && cur->element) return is_owned_detail(*cur->element);
+        return cur->owned_text || cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
+               cur->kind == detail::Kind::Closure || cur->kind == detail::Kind::Bytes ||
+               cur->kind == detail::Kind::TcpListener || cur->kind == detail::Kind::TcpStream ||
+               cur->kind == detail::Kind::Terminal || cur->kind == detail::Kind::StrMap;
+    }
+
+    Index emit_clone_value(Index src_slot, const detail::Type& type, Position pos) {
+        if (!is_owned_detail(type) || (type.kind == detail::Kind::Text && type.owned_text)) {
+            const Index out = slot(types_.lower(type, pos));
+            copy(out, src_slot, pos);
+            return out;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->arc) {
+            const Index out = slot(types_.lower(type, pos));
+            append(Op::ArcClone, pos, out, {src_slot});
+            return out;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->vector_element) {
+            const Type vec_type = types_.lower(type, pos);
+            const Index out_vec = slot(vec_type);
+            append(Op::MakeStruct, pos, out_vec, {});
+            const auto& elem_type = *type.structure->vector_element;
+            const Type elem_mir = types_.lower(elem_type, pos);
+            const Index index = slot(Type::I32);
+            const Index one = slot(Type::I32);
+            const Index end = slot(Type::I32);
+            fn_.code[append(Op::Integer, pos, index)].integer = 0;
+            fn_.code[append(Op::Integer, pos, one)].integer = 1;
+            append(Op::VecLen, pos, end, {src_slot});
+
+            const Index head = fn_.code.size();
+            const Index more = slot(Type::Bool);
+            fn_.code[append(Op::Binary, pos, more, {index, end})].text = "<";
+            const Index test = append(Op::Branch, pos, none, {more});
+            fn_.code[test].target = fn_.code.size();
+            const Index iter_mark = active_.size();
+            const Index item = slot(elem_mir, true);
+            append(Op::VecElement, pos, item, {src_slot, index});
+            const Index cloned_item = emit_clone_value(item, elem_type, pos);
+            append(Op::VecPush, pos, none, {out_vec, cloned_item});
+            close(iter_mark, pos);
+
+            fn_.code[append(Op::Binary, pos, index, {index, one})].text = "+";
+            fn_.code[append(Op::Jump, pos)].target = head;
+            fn_.code[test].otherwise = fn_.code.size();
+            return out_vec;
+        }
+        if (detail::is_option(type)) {
+            const Type opt_type = types_.lower(type, pos);
+            const Index result = slot(opt_type);
+            const Index tag = pattern_tag(type, src_slot, pos);
+            const Index some = integer(Type::I32, 0, pos);
+            const Index test = compare_branch(tag, some, pos, "==");
+
+            fn_.code[test].target = fn_.code.size();
+            const Index some_mark = active_.size();
+            const detail::Type& payload_type = type.structure->variants.front().fields.front();
+            const Index payload = slot(types_.lower(payload_type, pos), true);
+            auto& ext = fn_.code[append(Op::Field, pos, payload, {src_slot})];
+            ext.target = 1;
+            ext.integer = 0;
+            const Index cloned_payload = emit_clone_value(payload, payload_type, pos);
+            const Index wrapped = make_variant(opt_type, 0, {cloned_payload}, pos);
+            copy(result, wrapped, pos);
+            close(some_mark, pos);
+            const Index skip = append(Op::Jump, pos);
+
+            fn_.code[test].otherwise = fn_.code.size();
+            const Index none_mark = active_.size();
+            const Index none_val = make_variant(opt_type, 1, {}, pos);
+            copy(result, none_val, pos);
+            close(none_mark, pos);
+
+            fn_.code[skip].target = fn_.code.size();
+            live_ = true;
+            return result;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure) {
+            if (const auto it = analysis_.element_clone_methods.find(type.structure);
+                it != analysis_.element_clone_methods.end()) {
+                const Index out = slot(types_.lower(type, pos));
+                auto& call = fn_.code[append(Op::Call, pos, out, {src_slot})];
+                call.target = ids_.at(it->second);
+                return out;
+            }
+        }
+        unsupported(pos, "cloning this value");
+    }
+
+    Index cloned_receiver(const Expr& e, Scope& scope) {
+        const Index receiver = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        return emit_clone_value(receiver, analysis_.exprs.at(&e.args.front()).type, e.pos);
     }
 
     Index vector_filter(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
@@ -2437,6 +2537,8 @@ private:
         if (meta.method == detail::Method::ResultMapErr) return result_map_err(e, scope, meta);
         if (meta.method == detail::Method::VecMap) return vector_map(e, scope, meta);
         if (meta.method == detail::Method::VecFilter) return vector_filter(e, scope, meta);
+        if (meta.method == detail::Method::VecClone || meta.method == detail::Method::OptionClone)
+            return cloned_receiver(e, scope);
         if (meta.method == detail::Method::VecIsEmpty) return vector_is_empty(e, scope);
         if (meta.method == detail::Method::VecPop) return vector_pop(e, scope, meta);
         if (meta.method == detail::Method::VecClear) return vector_clear(e, scope);
@@ -2515,6 +2617,8 @@ private:
         args.resize(hidden + e.args.size() + meta.default_arguments.size());
         const bool projection = e.kind == K::Field || e.kind == K::Index;
         const bool borrowed_method = e.kind == K::Method &&
+            !(meta.method == detail::Method::PhiReveal &&
+              is_owned_detail(analysis_.exprs.at(&e.args.front()).type)) &&
             (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
             if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
@@ -2620,6 +2724,8 @@ private:
             case detail::Method::ResultMapErr:
             case detail::Method::VecMap:
             case detail::Method::VecFilter:
+            case detail::Method::VecClone:
+            case detail::Method::OptionClone:
             case detail::Method::VecIsEmpty:
             case detail::Method::VecPop:
             case detail::Method::VecClear:

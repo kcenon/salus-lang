@@ -122,6 +122,109 @@ int32_t codec_version(void);
                     self.assertIn(":1:1: [E_SYNTAX]", r.stderr)
                     self.assertIn(needle, r.stderr)
 
+    def test_distinct_typed_raw_pointers_and_cast_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            ok_sal = td / "ptr_ok.sal"
+            ok_sal.write_text(
+                "module ptr_ok;\n"
+                "extern \"C\" {\n"
+                "    fn mk_u8() -> *mut u8;\n"
+                "    fn use_u8(p: *const u8);\n"
+                "}\n"
+                "fn main() {\n"
+                "    if false {\n"
+                "        let m: *mut u8 = #[safety(\"test\")] unsafe { mk_u8() };\n"
+                "        let c: *const u8 = m as *const u8;\n"
+                "        #[safety(\"test\")] unsafe { use_u8(c); }\n"
+                "        if c == c { io::println(\"eq\"); }\n"
+                "    }\n"
+                "    io::println(\"ok\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_salus("check", str(ok_sal)).returncode, 0)
+
+            bad_cases = [
+                (
+                    "mismatch_pointee_arg",
+                    "module m;\n"
+                    "extern \"C\" { fn mk_u8() -> *const u8; fn use_i32(p: *const i32); }\n"
+                    "fn bad() {\n"
+                    "    let p = #[safety(\"t\")] unsafe { mk_u8() };\n"
+                    "    #[safety(\"t\")] unsafe { use_i32(p); }\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "cast_const_to_mut",
+                    "module m;\n"
+                    "extern \"C\" { fn mk_u8() -> *const u8; }\n"
+                    "fn bad() {\n"
+                    "    let p = #[safety(\"t\")] unsafe { mk_u8() };\n"
+                    "    let _m = p as *mut u8;\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "cast_u8_to_i32_ptr",
+                    "module m;\n"
+                    "extern \"C\" { fn mk_u8() -> *const u8; }\n"
+                    "fn bad() {\n"
+                    "    let p = #[safety(\"t\")] unsafe { mk_u8() };\n"
+                    "    let _q = p as *const i32;\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "cast_ptr_to_i64",
+                    "module m;\n"
+                    "extern \"C\" { fn mk_u8() -> *const u8; }\n"
+                    "fn bad() {\n"
+                    "    let p = #[safety(\"t\")] unsafe { mk_u8() };\n"
+                    "    let _n = p as i64;\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "cast_i64_to_ptr",
+                    "module m;\n"
+                    "fn bad() {\n"
+                    "    let x: i64 = 0;\n"
+                    "    let _p = x as *const u8;\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+            ]
+            for name, code, tag in bad_cases:
+                with self.subTest(case=name):
+                    p = td / f"{name}.sal"
+                    p.write_text(code, encoding="utf-8")
+                    r = run_salus("check", str(p))
+                    self.assertEqual(r.returncode, 1, f"{name}: {r.stderr}")
+                    self.assertIn(tag, r.stderr)
+
+            (td / "priv_mod.sal").write_text(
+                "module priv_mod;\n"
+                "struct Hidden { x: i32; }\n"
+                "export fn leak_ptr(p: *const Hidden) {}\n",
+                encoding="utf-8",
+            )
+            caller = td / "caller.sal"
+            caller.write_text(
+                "module caller;\nimport priv_mod;\n"
+                "extern \"C\" { fn dummy_i32() -> *const i32; }\n"
+                "fn bad() {\n"
+                "    if false {\n"
+                "        priv_mod::leak_ptr((#[safety(\"t\")] unsafe { dummy_i32() }) as *const i32);\n"
+                "    }\n"
+                "}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_priv = run_salus("check", str(caller))
+            self.assertEqual(r_priv.returncode, 1, r_priv.stderr)
+            self.assertIn("[E_MODULE_PRIVATE]", r_priv.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

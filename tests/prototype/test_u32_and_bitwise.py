@@ -260,6 +260,61 @@ fn main() -> i32 {
                     self.assertEqual(chk.returncode, 1)
                     self.assertIn(code, chk.stderr)
 
+    def test_u8_u16_bitwise_const_traps_and_u64_reserved_three_engines(self) -> None:
+        src = """\
+module u8_u16_bit_ops;
+
+const MASK8: u8 = (0x0F | 0x30) & 0x35;
+const INV8: u8 = ~0x0F;
+const SHIFT16: u16 = ((1 << 12) | 0x00F0) ^ 0x0FF0;
+const INV16: u16 = ~0x00FF;
+
+fn main() -> i32 {
+    let a: u8 = 0xAA;
+    let b: u8 = 0x55;
+    let x8: u8 = (a | b) & 0xF0;
+    let y8: u8 = (x8 ^ 0x30) >> 2;
+    let z8: u8 = (y8 << 1) & 0xFF;
+    let n8: u8 = ~0x0F;
+
+    let p16: u16 = 0x1234;
+    let q16: u16 = (p16 >> 4) | 0xA000;
+    let r16: u16 = (q16 ^ 0x00FF) & 0xFF00;
+    let s16: u16 = r16 << 1;
+    let n16: u16 = ~0xFF00;
+
+    io::println(f"{MASK8}:{INV8}:{SHIFT16}:{INV16}:{z8}:{n8}:{s16}:{n16}");
+    return 0;
+}
+"""
+        ast, mir, nat = self._run_all_engines(src)
+        expected = "53:240:7936:65280:96:240:16896:255\n"
+        for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+            self.assertEqual(res.returncode, 0, f"{label} failed: {res.stderr}")
+            self.assertEqual(res.stdout, expected, f"{label} stdout mismatch: {res.stdout!r}")
+
+        trap_cases = [
+            ("u8_shl_oob", "let x: u8 = 1; let s: u8 = 8; let y: u8 = x << s;", "u8 shift count out of range [0, 7]"),
+            ("u8_shr_oob", "let x: u8 = 1; let s: u8 = 8; let y: u8 = x >> s;", "u8 shift count out of range [0, 7]"),
+            ("u16_shl_oob", "let x: u16 = 1; let s: u16 = 16; let y: u16 = x << s;", "u16 shift count out of range [0, 15]"),
+            ("u16_shr_oob", "let x: u16 = 1; let s: u16 = 16; let y: u16 = x >> s;", "u16 shift count out of range [0, 15]"),
+        ]
+        for name, body, msg in trap_cases:
+            with self.subTest(case=name):
+                tsrc = f"module t;\nfn main() -> i32 {{\n    {body}\n    return 0;\n}}\n"
+                ast, mir, nat = self._run_all_engines(tsrc)
+                for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+                    self.assertNotEqual(res.returncode, 0, f"{label} did not trap for {name}")
+                    self.assertIn(msg, res.stderr, f"{label} stderr: {res.stderr}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for decl in ("struct u64 { v: i32; }", "enum u64 { A }", "type u64 = i32 in 0..10;"):
+                p = Path(tmp) / "bad_u64.sal"
+                p.write_text(f"module m;\n{decl}\nfn main() {{}}\n", encoding="utf-8")
+                chk = subprocess.run([str(SALUS), "check", str(p)], capture_output=True, text=True)
+                self.assertEqual(chk.returncode, 1, decl)
+                self.assertIn("[E_SYNTAX]", chk.stderr, decl)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

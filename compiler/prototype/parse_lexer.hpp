@@ -71,7 +71,7 @@ bool is_reserved(std::string_view word) {
 bool is_unsupported_primitive(std::string_view word) {
     static constexpr std::string_view kNames[] = {
         "i8", "i16", "i128", "isize",
-        "u64", "u128", "usize", "char",
+        "u128", "usize", "char",
     };
     for (std::string_view n : kNames) {
         if (n == word) return true;

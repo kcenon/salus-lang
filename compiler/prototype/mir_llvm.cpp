@@ -1277,7 +1277,9 @@ private:
             const std::string result = temp();
             line(result + " = xor i1 " + value + ", true");
             store(ins.dst, type, result);
-        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 || type == Type::U32 || type == Type::U64)) {
+        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 ||
+                                         type == Type::U8 || type == Type::U16 ||
+                                         type == Type::U32 || type == Type::U64)) {
             const std::string result = temp();
             line(result + " = xor " + llvm_type(type) + " " + value + ", -1");
             store(ins.dst, type, result);
@@ -1466,7 +1468,7 @@ private:
     }
 
     void bitwise_op(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
-        if (type != Type::I32 && type != Type::I64 && type != Type::U32 && type != Type::U64) {
+        if (type != Type::I32 && type != Type::I64 && !is_unsigned_integer(type)) {
             invalid("bitwise operator on unsupported operand type");
         }
         const std::string ty = llvm_type(type);
@@ -1476,9 +1478,13 @@ private:
             result = temp();
             line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
         } else {
-            const std::string limit = (type == Type::I64 || type == Type::U64) ? "64" : "32";
+            const std::string limit = (type == Type::I64 || type == Type::U64) ? "64"
+                                    : type == Type::U8 ? "8"
+                                    : type == Type::U16 ? "16" : "32";
             const std::string msg = type == Type::I32 ? "i32 shift count out of range [0, 31]"
                                   : type == Type::I64 ? "i64 shift count out of range [0, 63]"
+                                  : type == Type::U8  ? "u8 shift count out of range [0, 7]"
+                                  : type == Type::U16 ? "u16 shift count out of range [0, 15]"
                                   : type == Type::U32 ? "u32 shift count out of range [0, 31]"
                                                       : "u64 shift count out of range [0, 63]";
             const std::string ok = temp();

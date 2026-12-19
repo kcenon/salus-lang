@@ -1074,6 +1074,10 @@ private:
                     v.integer = ~v.integer;
                 } else if (meta.type.kind == Kind::Int64) {
                     v.i64 = ~v.i64;
+                } else if (meta.type.kind == Kind::UInt8) {
+                    v.u8 = static_cast<std::uint8_t>(~v.u8);
+                } else if (meta.type.kind == Kind::UInt16) {
+                    v.u16 = static_cast<std::uint16_t>(~v.u16);
                 } else if (meta.type.kind == Kind::UInt32) {
                     v.u32 = ~v.u32;
                 } else {
@@ -1739,12 +1743,84 @@ private:
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
+    coop::Routine<Value> clone_runtime_value(Value src, Type type, Position pos) {
+        if (!is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
+            co_return src;
+        }
+        if (is_arc(type)) {
+            std::vector<Value> empty;
+            Value clone = own(type.structure, std::move(empty));
+            clone.object->children = src.object->children;
+            clone.object->arc = src.object->arc;
+            clone.object->arc->retain();
+            co_return clone;
+        }
+        if (type.kind == Kind::Struct && type.structure && type.structure->vector_element) {
+            src.object->retain_gap.finish(src.object->slots);
+            const std::size_t count = src.object->slots.size();
+            std::vector<Value> cloned_slots;
+            cloned_slots.reserve(count);
+            const Type elem_type = *type.structure->vector_element;
+            for (std::size_t i = 0; i < count; ++i) {
+                Value elem = src.object->slots[i];
+                Value cloned_elem = co_await clone_runtime_value(std::move(elem), elem_type, pos);
+                cloned_slots.push_back(std::move(cloned_elem));
+            }
+            co_return own(type.structure, std::move(cloned_slots));
+        }
+        if (is_option(type)) {
+            const auto tag = src.object->slots.front().integer;
+            if (tag != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                std::vector<Value> slots;
+                slots.push_back(none_tag);
+                co_return own(type.structure, std::move(slots));
+            }
+            Value some_tag;
+            some_tag.integer = 0;
+            const Type payload_type = type.structure->variants.front().fields.front();
+            Value payload = src.object->slots.at(1);
+            Value cloned_payload = co_await clone_runtime_value(std::move(payload), payload_type, pos);
+            std::vector<Value> slots;
+            slots.push_back(some_tag);
+            slots.push_back(std::move(cloned_payload));
+            co_return own(type.structure, std::move(slots));
+        }
+        const Function* clone_fn = nullptr;
+        if (type.kind == Kind::Struct && type.structure) {
+            const auto it = analysis_.element_clone_methods.find(type.structure);
+            if (it != analysis_.element_clone_methods.end()) {
+                clone_fn = it->second;
+            }
+        }
+        if (clone_fn) {
+            std::vector<Value> args;
+            args.push_back(std::move(src));
+            Value cloned = co_await call(*clone_fn, std::move(args), pos);
+            co_return cloned;
+        }
+        fail(pos, "E_RUNTIME", "cannot clone value at runtime");
+    }
+
     coop::Routine<Value> eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
         if (meta.method == Method::Spawn || meta.method == Method::SpawnJob) {
             // 여기서 자식 호출을 평가하기 전에 가로챈다.
             co_return co_await eval_spawn(e, env);
         }
-        Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
+        const bool consume_phi = (meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
+            is_owned(info(e.args[0]).type);
+        Value receiver;
+        if (consume_phi) {
+            receiver = co_await eval(e.args[0], env);
+        } else {
+            receiver = co_await borrow(e.args[0], env);
+        }
+        if (meta.method == Method::VecClone || meta.method == Method::OptionClone) {
+            const Type recv_type = info(e.args[0]).type;
+            Value cloned = co_await clone_runtime_value(std::move(receiver), recv_type, e.pos);
+            co_return cloned;
+        }
         if (meta.method == Method::ArcClone) {
             Value clone = own(meta.type.structure, {});
             clone.object->children = receiver.object->children;
@@ -2093,9 +2169,9 @@ private:
         case Method::OptionUnwrapOr: case Method::OptionAndThen:
         case Method::ResultMap: case Method::ResultMapOr: case Method::ResultIsOk: case Method::ResultIsErr:
         case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
-        case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
+        case Method::VecMap: case Method::VecFilter: case Method::VecClone: case Method::VecIsEmpty:
         case Method::VecPop: case Method::VecClear: case Method::VecFold:
-        case Method::VecAny: case Method::VecAll:
+        case Method::VecAny: case Method::VecAll: case Method::OptionClone:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         case Method::CheckedConvert:
@@ -2158,46 +2234,7 @@ private:
             v.boolean = compare_scalar(op, operand, left, right);
             co_return v;
         }
-        if (result == Kind::Int32) {
-            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, e.pos)
-                                          : eval_i32(op.front(), left.integer, right.integer, e.pos);
-            co_return v;
-        }
-        if (result == Kind::Int64) {
-            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, e.pos)
-                                      : eval_i64(op.front(), left.i64, right.i64, e.pos);
-            co_return v;
-        }
-        if (result == Kind::UInt32) {
-            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, e.pos)
-                                      : eval_u32(op.front(), left.u32, right.u32, e.pos);
-            co_return v;
-        }
-        if (result == Kind::UInt64) {
-            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, e.pos)
-                                      : eval_u64(op.front(), left.u64, right.u64, e.pos);
-            co_return v;
-        }
-        if (result == Kind::Float32) {
-            if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
-            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
-                                "the result of `" + op + "`");
-            co_return v;
-        }
-        if (op == "+") {
-            v.number = left.number + right.number;
-        } else if (op == "-") {
-            v.number = left.number - right.number;
-        } else if (op == "*") {
-            v.number = left.number * right.number;
-        } else {
-            if (right.number == 0.0) {
-                fail(e.pos, "E_RUNTIME", "division by zero");
-            }
-            v.number = left.number / right.number;
-        }
-        v.number = finite(v.number, e.pos, "the result of `" + op + "`");
-        co_return v;
+        co_return apply_binary_scalar(e.pos, op, result, left, right);
     }
 
     Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
@@ -2210,6 +2247,14 @@ private:
         if (result == Kind::Int64) {
             v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
                                       : eval_i64(op.front(), left.i64, right.i64, pos);
+            return v;
+        }
+        if (result == Kind::UInt8) {
+            v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
+            return v;
+        }
+        if (result == Kind::UInt16) {
+            v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
             return v;
         }
         if (result == Kind::UInt32) {
@@ -2242,7 +2287,7 @@ private:
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
         if (kind == Kind::Int32 || kind == Kind::JobPriority || kind == Kind::RoundingMode)
             return compare_numbers(op, left.integer, right.integer);
-        if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
+        if (kind == Kind::Int64 || kind == Kind::RawPtr) return compare_numbers(op, left.i64, right.i64);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
         if (kind == Kind::Float32) return compare_numbers(op, left.number32, right.number32);
@@ -2318,12 +2363,14 @@ private:
             case Method::ResultMapErr:
             case Method::VecMap:
             case Method::VecFilter:
+            case Method::VecClone:
             case Method::VecIsEmpty:
             case Method::VecPop:
             case Method::VecClear:
             case Method::VecFold:
             case Method::VecAny:
             case Method::VecAll:
+            case Method::OptionClone:
                 return false;
             default:
                 break;
@@ -2669,41 +2716,7 @@ private:
             v.boolean = compare_scalar(op, operand, left, right);
             return v;
         }
-        if (result == Kind::Int32) {
-            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, e.pos)
-                                          : eval_i32(op.front(), left.integer, right.integer, e.pos);
-            return v;
-        }
-        if (result == Kind::Int64) {
-            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, e.pos)
-                                      : eval_i64(op.front(), left.i64, right.i64, e.pos);
-            return v;
-        }
-        if (result == Kind::UInt32) {
-            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, e.pos)
-                                      : eval_u32(op.front(), left.u32, right.u32, e.pos);
-            return v;
-        }
-        if (result == Kind::UInt64) {
-            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, e.pos)
-                                      : eval_u64(op.front(), left.u64, right.u64, e.pos);
-            return v;
-        }
-        if (result == Kind::Float32) {
-            if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
-            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
-                                "the result of `" + std::string(op) + "`");
-            return v;
-        }
-        if (op == "+") v.number = left.number + right.number;
-        else if (op == "-") v.number = left.number - right.number;
-        else if (op == "*") v.number = left.number * right.number;
-        else {
-            if (right.number == 0.0) fail(e.pos, "E_RUNTIME", "division by zero");
-            v.number = left.number / right.number;
-        }
-        v.number = finite(v.number, e.pos, "the result of `" + std::string(op) + "`");
-        return v;
+        return apply_binary_scalar(e.pos, op, result, left, right);
     }
 
     Value eval_bounded_range_from_str(const ExprInfo& meta, std::string_view input_text) {
@@ -2895,6 +2908,8 @@ private:
             else if (e.text == "~") {
                 if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
                 else if (meta.type.kind == Kind::Int64) v.i64 = ~v.i64;
+                else if (meta.type.kind == Kind::UInt8) v.u8 = static_cast<std::uint8_t>(~v.u8);
+                else if (meta.type.kind == Kind::UInt16) v.u16 = static_cast<std::uint16_t>(~v.u16);
                 else if (meta.type.kind == Kind::UInt32) v.u32 = ~v.u32;
                 else v.u64 = ~v.u64;
             } else if (e.text == "-") {
