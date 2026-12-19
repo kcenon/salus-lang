@@ -1616,7 +1616,10 @@ function navigationSetup(t, extra = {}) {
 }
 
 async function waitForClient(clients) {
-  for (let i = 0; i < 50 && clients.length === 0; ++i) await new Promise(r => setImmediate(r));
+  const deadline = Date.now() + 2000;
+  while (clients.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
   assert.ok(clients.length > 0, "expected language client");
   return clients[0];
 }
