@@ -34,7 +34,8 @@ struct ContainerFrameSlot {
     std::shared_ptr<kcenon::container::value_container> container;
     std::size_t cap = 0;
     std::size_t len = 0;
-    std::string decoded;
+    std::string popped;
+    bool has_popped = false;
 };
 
 struct ContainerRegistry {
@@ -104,6 +105,27 @@ int validate_pdu_bytes(const std::vector<uint8_t>& data, uint32_t* out_plen) noe
     if (data.size() != static_cast<std::size_t>(ulen) + 6) return SALUS_BYTES_ERR_TRUNCATED;
     if (out_plen) *out_plen = ulen;
     return static_cast<int>(ptype);
+}
+
+int validate_mllp_bytes(const std::vector<uint8_t>& data) noexcept {
+    if (data.size() < 3) return SALUS_BYTES_ERR_TRUNCATED;
+    if (data[0] != 0x0B) return SALUS_BYTES_ERR_BAD_MAGIC;
+    if (data[data.size() - 2] != 0x1C || data[data.size() - 1] != 0x0D) {
+        return SALUS_BYTES_ERR_TRUNCATED;
+    }
+    for (std::size_t i = 1; i + 2 < data.size(); ++i) {
+        if (data[i] == 0x0B || data[i] == 0x1C) {
+            return SALUS_BYTES_ERR_BAD_MAGIC;
+        }
+    }
+    return SALUS_BYTES_OK;
+}
+
+int hex_nibble_val(unsigned char c) noexcept {
+    if (c >= '0' && c <= '9') return static_cast<int>(c - '0');
+    if (c >= 'a' && c <= 'f') return static_cast<int>(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return static_cast<int>(c - 'A' + 10);
+    return -1;
 }
 
 } // namespace
@@ -182,14 +204,10 @@ int32_t salus_rt_bytes_mllp_validate(int32_t handle) {
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
         std::vector<uint8_t> data;
-        if (!read_bytes_locked(*slot, data) || data.size() < 3) {
+        if (!read_bytes_locked(*slot, data)) {
             return SALUS_BYTES_ERR_TRUNCATED;
         }
-        if (data[0] != 0x0B) return SALUS_BYTES_ERR_BAD_MAGIC;
-        if (data[data.size() - 2] != 0x1C || data[data.size() - 1] != 0x0D) {
-            return SALUS_BYTES_ERR_TRUNCATED;
-        }
-        return SALUS_BYTES_OK;
+        return validate_mllp_bytes(data);
     } catch (...) {
         return SALUS_BYTES_ERR_INVALID;
     }
@@ -201,8 +219,7 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
         std::vector<uint8_t> data;
-        if (!read_bytes_locked(*slot, data) || data.size() < 3) return "";
-        if (data[0] != 0x0B || data[data.size() - 2] != 0x1C || data[data.size() - 1] != 0x0D) {
+        if (!read_bytes_locked(*slot, data) || validate_mllp_bytes(data) != SALUS_BYTES_OK) {
             return "";
         }
         if (!is_valid_utf8_no_nul(data.data() + 1, data.size() - 3)) {
@@ -211,6 +228,123 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         static thread_local std::string tls_mllp;
         tls_mllp.assign(reinterpret_cast<const char*>(data.data() + 1), data.size() - 3);
         return tls_mllp.c_str();
+    } catch (...) {
+        return "";
+    }
+}
+
+int32_t salus_rt_bytes_clear(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_BYTES_ERR_NOT_FOUND;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        std::vector<uint8_t> empty;
+        slot->container->set(kFrameKey, empty);
+        slot->len = 0;
+        slot->popped.clear();
+        slot->has_popped = false;
+        return SALUS_BYTES_OK;
+    } catch (...) {
+        return SALUS_BYTES_ERR_INVALID;
+    }
+}
+
+int32_t salus_rt_bytes_append_hex(int32_t handle, const char* hex_chunk) {
+    if (!hex_chunk) return SALUS_BYTES_ERR_INVALID;
+    const std::size_t hlen = std::strlen(hex_chunk);
+    if ((hlen % 2u) != 0u) return SALUS_BYTES_ERR_INVALID;
+    for (std::size_t i = 0; i < hlen; ++i) {
+        if (hex_nibble_val(static_cast<unsigned char>(hex_chunk[i])) < 0) {
+            return SALUS_BYTES_ERR_INVALID;
+        }
+    }
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_BYTES_ERR_NOT_FOUND;
+    const std::size_t nbytes = hlen / 2u;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        if (nbytes > slot->cap - slot->len) return SALUS_BYTES_ERR_TOO_LARGE;
+        std::vector<uint8_t> data;
+        if (!read_bytes_locked(*slot, data)) return SALUS_BYTES_ERR_INVALID;
+        data.reserve(data.size() + nbytes);
+        for (std::size_t i = 0; i < nbytes; ++i) {
+            const int hi = hex_nibble_val(static_cast<unsigned char>(hex_chunk[i * 2u]));
+            const int lo = hex_nibble_val(static_cast<unsigned char>(hex_chunk[i * 2u + 1u]));
+            data.push_back(static_cast<uint8_t>((hi << 4) | lo));
+        }
+        slot->container->set(kFrameKey, data);
+        slot->len = data.size();
+        return static_cast<int32_t>(slot->len);
+    } catch (...) {
+        return SALUS_BYTES_ERR_INVALID;
+    }
+}
+
+int32_t salus_rt_bytes_append_str(int32_t handle, const char* chunk) {
+    if (!chunk) return SALUS_BYTES_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_BYTES_ERR_NOT_FOUND;
+    const std::size_t nbytes = std::strlen(chunk);
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        if (nbytes > slot->cap - slot->len) return SALUS_BYTES_ERR_TOO_LARGE;
+        std::vector<uint8_t> data;
+        if (!read_bytes_locked(*slot, data)) return SALUS_BYTES_ERR_INVALID;
+        if (nbytes > 0) {
+            const auto* raw = reinterpret_cast<const uint8_t*>(chunk);
+            data.insert(data.end(), raw, raw + nbytes);
+            slot->container->set(kFrameKey, data);
+            slot->len = data.size();
+        }
+        return static_cast<int32_t>(slot->len);
+    } catch (...) {
+        return SALUS_BYTES_ERR_INVALID;
+    }
+}
+
+int32_t salus_rt_bytes_mllp_pop_status(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot) return SALUS_BYTES_ERR_NOT_FOUND;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        slot->popped.clear();
+        slot->has_popped = false;
+        if (slot->len == 0) return SALUS_BYTES_ERR_TRUNCATED;
+        std::vector<uint8_t> data;
+        if (!read_bytes_locked(*slot, data) || data.empty()) return SALUS_BYTES_ERR_TRUNCATED;
+        if (data[0] != 0x0B) return SALUS_BYTES_ERR_BAD_MAGIC;
+        for (std::size_t i = 1; i < data.size(); ++i) {
+            if (data[i] == 0x0B) return SALUS_BYTES_ERR_BAD_MAGIC;
+            if (data[i] == 0x1C) {
+                if (i + 1 >= data.size()) return SALUS_BYTES_ERR_TRUNCATED;
+                if (data[i + 1] != 0x0D) return SALUS_BYTES_ERR_BAD_MAGIC;
+                const std::size_t plen = i - 1;
+                if (!is_valid_utf8_no_nul(data.data() + 1, plen)) {
+                    return SALUS_BYTES_ERR_INVALID;
+                }
+                slot->popped.assign(reinterpret_cast<const char*>(data.data() + 1), plen);
+                slot->has_popped = true;
+                data.erase(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(i + 2));
+                slot->container->set(kFrameKey, data);
+                slot->len = data.size();
+                return static_cast<int32_t>(plen);
+            }
+        }
+        return SALUS_BYTES_ERR_TRUNCATED;
+    } catch (...) {
+        return SALUS_BYTES_ERR_INVALID;
+    }
+}
+
+const char* salus_rt_bytes_mllp_pop_payload(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot) return "";
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        if (!slot->has_popped) return "";
+        static thread_local std::string tls_pop;
+        tls_pop = slot->popped;
+        return tls_pop.c_str();
     } catch (...) {
         return "";
     }

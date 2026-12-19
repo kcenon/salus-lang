@@ -97,13 +97,30 @@ class C99VsKcenonParityTests(unittest.TestCase):
         elif not SALUS.is_file():
             self.skipTest(f"salus binary not built at {SALUS}")
 
-    def _build_and_run_standalone(self, sal_path: Path, out_bin: Path) -> subprocess.CompletedProcess[str]:
+    def _pacs_helpers(self):
+        spec = importlib.util.spec_from_file_location(
+            "salus_pacs_test_helpers",
+            str(ROOT / "tests/prototype/test_rt_pacs_bridge_abi.py"),
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _build_and_run_standalone(self, sal_path: Path, out_bin: Path, args: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+        helpers = self._pacs_helpers()
+        ssl_flags = helpers.find_openssl_flags()
+        if ssl_flags:
+            cflags, ldflags = ssl_flags
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
         with tempfile.TemporaryDirectory() as obj_dir:
             objs = []
             for shim in ("framing_shim.c", "pacs_bridge_shim.c"):
                 obj = Path(obj_dir) / (shim + ".o")
+                extra_c = cflags if shim == "pacs_bridge_shim.c" else []
                 subprocess.run(
-                    ["cc", "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), "-c",
+                    ["cc", "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), *extra_c, "-c",
                      str(ROOT / "stdlib/salus" / shim), "-o", str(obj)],
                     check=True,
                 )
@@ -111,11 +128,13 @@ class C99VsKcenonParityTests(unittest.TestCase):
             cmd = [str(SALUS), "build", "-o", str(out_bin)]
             for o in objs:
                 cmd.extend(["--link-arg", o])
+            for lf in ldflags:
+                cmd.extend(["--link-arg", lf])
             cmd.extend(["--link-arg", "-lpthread", str(sal_path)])
             subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return subprocess.run([str(out_bin)], capture_output=True, text=True, check=True)
+            return subprocess.run([str(out_bin), *(args or [])], capture_output=True, text=True, check=True)
 
-    def _build_and_run_kcenon(self, sal_path: Path, out_bin: Path) -> subprocess.CompletedProcess[str]:
+    def _build_and_run_kcenon(self, sal_path: Path, out_bin: Path, args: list[str] | None = None) -> subprocess.CompletedProcess[str]:
         deps = subprocess.run(
             [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
              "--build", "--cached", "--adapter", "pool,container,pacs", "--emit-link-args"],
@@ -127,7 +146,7 @@ class C99VsKcenonParityTests(unittest.TestCase):
             cmd.extend(["--link-arg", f])
         cmd.append(str(sal_path))
         subprocess.run(cmd, check=True, capture_output=True, text=True)
-        return subprocess.run([str(out_bin)], capture_output=True, text=True, check=True)
+        return subprocess.run([str(out_bin), *(args or [])], capture_output=True, text=True, check=True)
 
     def test_standalone_c99_vs_kcenon_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,6 +736,310 @@ export fn main() -> i32 {
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_wave5a_pacs_streaming_corpus_and_mtls_parity(self) -> None:
+        import hashlib
+        helpers = self._pacs_helpers()
+        ssl_flags = helpers.find_openssl_flags()
+
+        prog = r'''
+module wave5a.pacs.parity;
+import salus.framing;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let corpus_dir: str = env::arg(0);
+    let run_dir: str = env::arg(1);
+    let expected_sha: str = env::arg(2);
+    let euckr_hex: str = env::arg(3);
+    let ca_pem: str = env::arg(4);
+    let bad_ca_pem: str = env::arg(5);
+    let srv_cert: str = env::arg(6);
+    let srv_key: str = env::arg(7);
+    let cli_cert: str = env::arg(8);
+    let cli_key: str = env::arg(9);
+
+    // 1. Streaming MLLP parity
+    let fh: i32 = framing::new_buf(256);
+    let _c1: i32 = framing::append_hex(fh, "0b");
+    let _c2: i32 = framing::append_str(fh, "MSH|1");
+    let _c3: i32 = framing::append_hex(fh, "1c");
+    io::println(framing::mllp_pop_status(fh));
+    let _c4: i32 = framing::append_hex(fh, "0d0b");
+    let _c5: i32 = framing::append_str(fh, "PID|2");
+    io::println(framing::mllp_pop_status(fh));
+    io::println(framing::mllp_pop_payload(fh));
+    let _c6: i32 = framing::append_hex(fh, "1c0d");
+    io::println(framing::mllp_pop_status(fh));
+    io::println(framing::mllp_pop_payload(fh));
+    io::println(framing::len(fh));
+    let _c7: i32 = framing::append_hex(fh, "0b410b421c0d");
+    io::println(framing::mllp_pop_status(fh));
+    let _fr: i32 = framing::free_buf(fh);
+
+    // 2. Real corpus fixtures (UTF-8 + ISO 2022 IR 149, Explicit + Implicit VR LE)
+    let h_u_exp: i32 = dicom::read_part10(f"{corpus_dir}/ct-utf8-explicit.dcm");
+    let h_u_imp: i32 = dicom::read_part10(f"{corpus_dir}/ct-utf8-implicit.dcm");
+    let h_i_exp: i32 = dicom::read_part10(f"{corpus_dir}/ct-iso2022-explicit.dcm");
+    let h_i_imp: i32 = dicom::read_part10(f"{corpus_dir}/ct-iso2022-implicit.dcm");
+    io::println(dicom::get_tag(h_u_exp, "00100010"));
+    io::println(dicom::get_tag(h_u_imp, "00100010"));
+    io::println(dicom::get_tag(h_i_exp, "00100010"));
+    io::println(dicom::get_tag(h_i_imp, "00100010"));
+    io::println(dicom::tag_state(h_i_imp, "00100010"));
+    let _fu1: i32 = dicom::free_dataset(h_u_exp);
+    let _fu2: i32 = dicom::free_dataset(h_u_imp);
+    let _fi1: i32 = dicom::free_dataset(h_i_exp);
+    let _fi2: i32 = dicom::free_dataset(h_i_imp);
+
+    // 3. CL-56 Empty/Absent, numeric/binary, SQ PS3.15, Implicit VR round-trip, >2 MiB PixelData SHA-256
+    let ds: i32 = dicom::new_dataset();
+    let _s1: i32 = dicom::set_tag(ds, "00081030", "LO", "");
+    io::println(dicom::tag_state(ds, "00081030"));
+    io::println(dicom::tag_state(ds, "00089999"));
+    let _su: i32 = dicom::set_tag_u16(ds, "00280010", 512);
+    io::println(dicom::get_tag_str_status(ds, "00280010"));
+    io::println(dicom::get_tag_vr(ds, "00280010"));
+    io::println(dicom::get_tag_len(ds, "00280010"));
+    let _s32: i32 = dicom::set_tag_i32(ds, "00200013", -11);
+    let _sat: i32 = dicom::set_tag_at(ds, "00280009", "00200013");
+    io::println(dicom::get_tag_i64(ds, "00200013"));
+    io::println(dicom::get_tag_at(ds, "00280009"));
+    let _q1: i32 = dicom::seq_add_item(ds, "00081115");
+    let _qs1: i32 = dicom::seq_set_tag(ds, "00081115", 0, "00081150", "UI", "1.2.840.10008.5.1.4.1.1.2");
+    let _qs2: i32 = dicom::seq_set_tag(ds, "00081115", 0, "00100010", "PN", "LEAK^PHI");
+    let _q2: i32 = dicom::seq_add_item(ds, "00400275");
+    let _qs3: i32 = dicom::seq_set_tag(ds, "00400275", 0, "00400007", "LO", "PHI-REQ");
+    let _spx: i32 = dicom::set_tag_bytes_from_file(ds, "7FE00010", "OW", f"{run_dir}/px.raw");
+    io::println(dicom::get_tag_sha256(ds, "7FE00010") == expected_sha);
+    let _sn: i32 = dicom::set_tag(ds, "00100010", "PN", "Choi^Yuna");
+    let _sb: i32 = dicom::set_tag(ds, "00280301", "CS", "NO");
+    io::println(dicom::deidentify_ps315(ds));
+    io::println(dicom::seq_count(ds, "00081115"));
+    io::println(dicom::seq_get_tag(ds, "00081115", 0, "00100010") == "");
+    io::println(dicom::seq_count(ds, "00400275"));
+    io::println(dicom::get_tag_u16(ds, "00280010"));
+    io::println(dicom::get_tag_sha256(ds, "7FE00010") == expected_sha);
+
+    let imp_p: str = f"{run_dir}/imp.dcm";
+    io::println(dicom::write_part10_ts(ds, imp_p, dicom::ts_implicit_vr_le()));
+    let imp_ds: i32 = dicom::read_part10(imp_p);
+    io::println(dicom::get_tag_u16(imp_ds, "00280010"));
+    io::println(dicom::get_tag_sha256(imp_ds, "7FE00010") == expected_sha);
+    let _fi3: i32 = dicom::free_dataset(imp_ds);
+
+    // 4. Raw hex EUC-KR ORM -> MWL
+    let dk: i32 = dicom::new_dataset();
+    io::println(dicom::bridge_hl7_orm_hex_to_mwl(euckr_hex, dk));
+    io::println(dicom::get_tag(dk, "00080005"));
+    io::println(dicom::get_tag(dk, "00100010"));
+    let _fdk: i32 = dicom::free_dataset(dk);
+
+    // 5. Live TLS 1.3 mTLS C-ECHO & C-STORE
+    if text::byte_len(ca_pem) > 0 {
+        let srv: i32 = dicom::store_scp_start_tls("PARITY_SCP", 0, f"{run_dir}/store", srv_cert, srv_key, ca_pem);
+        let p: i32 = dicom::scp_port(srv);
+        io::println(srv > 0 && p > 0);
+        io::println(dicom::c_echo_tls("127.0.0.1", p, "PAR_SCU", "PARITY_SCP", bad_ca_pem, cli_cert, cli_key, 5000) < 0);
+        io::println(dicom::c_echo_tls("127.0.0.1", p, "PAR_SCU", "PARITY_SCP", ca_pem, cli_cert, cli_key, 5000));
+        io::println(dicom::c_store_tls("127.0.0.1", p, "PAR_SCU", "PARITY_SCP", ds, ca_pem, cli_cert, cli_key, 10000));
+        io::println(dicom::scp_received_count(srv));
+        io::println(dicom::scp_stop(srv));
+    }
+    let _fds: i32 = dicom::free_dataset(ds);
+    io::println("WAVE5A_PARITY_OK");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sal_path = td / "w5a_parity.sal"
+            sal_path.write_text(prog, encoding="utf-8")
+            px_bytes = bytes(((i * 17 + 5) & 0xFF) for i in range(2100000))
+            px_file = td / "px.raw"
+            px_file.write_bytes(px_bytes)
+            px_sha = hashlib.sha256(px_bytes).hexdigest()
+            euckr_hex = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|MK1|P|2.5||||||EUC-KR\r"
+                b"PID|1||P-KR-1||" + "홍길동".encode("euc-kr") + b"^Hong\r"
+                b"OBR|1||ACC-KR|CHEST||||||||||||||||||||CT\r"
+            ).hex()
+            certs = helpers.generate_mtls_certs(td) if ssl_flags else None
+
+            outs = []
+            runners = [("c99", self._build_and_run_standalone)]
+            if os.environ.get("SALUS_TEST_KCENON_LIVE") == "1":
+                runners.append(("kcenon", self._build_and_run_kcenon))
+
+            for label, fn in runners:
+                rdir = td / f"run_{label}"
+                (rdir / "store").mkdir(parents=True)
+                import shutil
+                shutil.copy2(px_file, rdir / "px.raw")
+                args = [
+                    str(ROOT / "review/m1-dicom/corpus"),
+                    str(rdir),
+                    px_sha,
+                    euckr_hex,
+                    certs["ca"] if certs else "",
+                    certs["bad_ca"] if certs else "",
+                    certs["server_cert"] if certs else "",
+                    certs["server_key"] if certs else "",
+                    certs["client_cert"] if certs else "",
+                    certs["client_key"] if certs else "",
+                ]
+                res = fn(sal_path, td / f"bin_{label}", args)
+                self.assertIn("WAVE5A_PARITY_OK", res.stdout)
+                outs.append(res.stdout)
+                if certs:
+                    self.assertEqual(len(list((rdir / "store").glob("*.dcm"))), 1)
+            if len(outs) == 2:
+                self.assertEqual(outs[0], outs[1])
+
+    def test_pacs_dimse_cross_backend_interop(self) -> None:
+        if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
+            self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
+        helpers = self._pacs_helpers()
+        if not helpers.find_openssl_flags():
+            self.skipTest("OpenSSL 3 development headers not found")
+
+        scp_sal = r'''
+module xinterop.scp;
+import salus.dicom;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    let store_dir: str = env::arg(0);
+    let cert: str = env::arg(1);
+    let key: str = env::arg(2);
+    let ca: str = env::arg(3);
+    let ready_file: str = env::arg(4);
+    let stop_file: str = env::arg(5);
+    let srv: i32 = dicom::store_scp_start_tls("X_SCP", 0, store_dir, cert, key, ca);
+    if srv < 1 { return 10; }
+    let port: i32 = dicom::scp_port(srv);
+    let _w: i32 = fs::write_text(ready_file, f"{port}");
+    while !fs::exists(stop_file) {
+        let _u: i32 = 0;
+        let _rc: i32 = dicom::scp_received_count(srv);
+    }
+    let rx: i32 = dicom::scp_received_count(srv);
+    let _st: i32 = dicom::scp_stop(srv);
+    if rx != 1 { return 11; }
+    io::println("SCP_OK");
+    return 0;
+}
+'''
+        scu_sal = r'''
+module xinterop.scu;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let ca: str = env::arg(1);
+    let bad_ca: str = env::arg(2);
+    let cert: str = env::arg(3);
+    let key: str = env::arg(4);
+    if dicom::c_echo_tls("127.0.0.1", port, "X_SCU", "X_SCP", bad_ca, cert, key, 5000) >= 0 {
+        return 20;
+    }
+    if dicom::c_echo_tls("127.0.0.1", port, "X_SCU", "X_SCP", ca, cert, key, 5000) != 0 {
+        return 21;
+    }
+    let ds: i32 = dicom::new_dataset();
+    let _s0: i32 = dicom::set_tag(ds, "00080016", "UI", "1.2.840.10008.5.1.4.1.1.2");
+    let _s1: i32 = dicom::set_tag(ds, "00080018", "UI", "1.2.840.10008.99.777.1");
+    let _s2: i32 = dicom::set_tag(ds, "00100010", "PN", "\u{D64D}\u{AE38}\u{B3D9}^XInterop");
+    let _su: i32 = dicom::set_tag_u16(ds, "00280010", 256);
+    let _q0: i32 = dicom::seq_add_item(ds, "00081115");
+    let _qs: i32 = dicom::seq_set_tag(ds, "00081115", 0, "00081150", "UI", "1.2.840.10008.5.1.4.1.1.2");
+    if dicom::c_store_tls("127.0.0.1", port, "X_SCU", "X_SCP", ds, ca, cert, key, 10000) != 0 {
+        let _f: i32 = dicom::free_dataset(ds);
+        return 22;
+    }
+    let _f: i32 = dicom::free_dataset(ds);
+    io::println("SCU_OK");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            certs = helpers.generate_mtls_certs(td)
+            assert certs is not None
+            scp_src = td / "scp.sal"
+            scu_src = td / "scu.sal"
+            scp_src.write_text(scp_sal, encoding="utf-8")
+            scu_src.write_text(scu_sal, encoding="utf-8")
+
+            ssl_cflags, ssl_ldflags = helpers.find_openssl_flags()
+            shim_obj = td / "pacs_bridge_shim.o"
+            subprocess.run(
+                ["cc", "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), *ssl_cflags,
+                 "-c", str(ROOT / "stdlib/salus/pacs_bridge_shim.c"), "-o", str(shim_obj)],
+                check=True,
+            )
+
+            bins = {}
+            for kind, sal in (("scp", scp_src), ("scu", scu_src)):
+                # Compile standalone C99 + kcenon binaries via helper build command
+                deps = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                     "--build", "--cached", "--adapter", "pool,container,pacs", "--emit-link-args"],
+                    capture_output=True, text=True, check=True,
+                )
+                kc_bin = td / f"{kind}_kcenon"
+                kc_cmd = [str(SALUS), "build", "-o", str(kc_bin)]
+                for f in [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]:
+                    kc_cmd.extend(["--link-arg", f])
+                kc_cmd.append(str(sal))
+                subprocess.run(kc_cmd, check=True, capture_output=True, text=True)
+                bins[(kind, "kcenon")] = kc_bin
+
+                c99_bin = td / f"{kind}_c99"
+                c99_cmd = [str(SALUS), "build", "-o", str(c99_bin), "--link-arg", str(shim_obj)]
+                for lf in ssl_ldflags:
+                    c99_cmd.extend(["--link-arg", lf])
+                c99_cmd.extend(["--link-arg", "-lpthread", str(sal)])
+                subprocess.run(c99_cmd, check=True, capture_output=True, text=True)
+                bins[(kind, "c99")] = c99_bin
+
+            for idx, (scp_be, scu_be) in enumerate((("c99", "kcenon"), ("kcenon", "c99"))):
+                case_dir = td / f"case_{idx}"
+                sdir = case_dir / "store"
+                sdir.mkdir(parents=True)
+                ready = case_dir / "port.txt"
+                stop = case_dir / "stop.flag"
+                proc = subprocess.Popen(
+                    [str(bins[("scp", scp_be)]), str(sdir), certs["server_cert"], certs["server_key"],
+                     certs["ca"], str(ready), str(stop)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    deadline = time.time() + 10.0
+                    while not ready.exists() or not ready.read_text(encoding="utf-8").strip():
+                        if time.time() > deadline:
+                            self.fail(f"{scp_be} SCP failed to write port")
+                        time.sleep(0.05)
+                    port_str = ready.read_text(encoding="utf-8").strip()
+                    scu_res = subprocess.run(
+                        [str(bins[("scu", scu_be)]), port_str, certs["ca"], certs["bad_ca"],
+                         certs["client_cert"], certs["client_key"]],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(scu_res.returncode, 0, f"{scu_be} SCU -> {scp_be} SCP failed: {scu_res.stderr}")
+                    self.assertIn("SCU_OK", scu_res.stdout)
+                finally:
+                    stop.write_text("stop", encoding="utf-8")
+                    out_s, err_s = proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode, 0, f"{scp_be} SCP failed: {err_s}")
+                self.assertIn("SCP_OK", out_s)
+                stored = sdir / "1.2.840.10008.99.777.1.dcm"
+                self.assertTrue(stored.is_file(), f"missing stored file in {sdir}")
+                raw = stored.read_bytes()
+                self.assertIn(b"XInterop", raw)
 
 
 if __name__ == "__main__":

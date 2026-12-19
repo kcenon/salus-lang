@@ -209,9 +209,16 @@ if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
     set(KCENON_NETWORK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(KCENON_NETWORK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(KCENON_NETWORK_STRICT_DEPS OFF CACHE BOOL "" FORCE)
-    if(SALUS_USE_KCENON_NETWORK)
-        set(KCENON_NETWORK_ENABLE_TLS ON CACHE BOOL "" FORCE)
-        if(NOT OPENSSL_ROOT_DIR AND DEFINED ENV{OPENSSL_ROOT_DIR} AND NOT "$ENV{OPENSSL_ROOT_DIR}" STREQUAL "")
+    if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
+        if(SALUS_USE_KCENON_NETWORK)
+            set(KCENON_NETWORK_ENABLE_TLS ON CACHE BOOL "" FORCE)
+        else()
+            set(KCENON_NETWORK_ENABLE_TLS OFF CACHE BOOL "" FORCE)
+        endif()
+        if(NOT OPENSSL_ROOT_DIR
+           AND DEFINED ENV{OPENSSL_ROOT_DIR}
+           AND NOT "$ENV{OPENSSL_ROOT_DIR}" STREQUAL ""
+           AND EXISTS "$ENV{OPENSSL_ROOT_DIR}")
             set(OPENSSL_ROOT_DIR "$ENV{OPENSSL_ROOT_DIR}" CACHE PATH "" FORCE)
         endif()
         if(APPLE AND NOT OPENSSL_ROOT_DIR)
@@ -227,7 +234,11 @@ if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
            AND NOT EXISTS "${OPENSSL_ROOT_DIR}/lib/libssl.dylib")
             set(OPENSSL_USE_STATIC_LIBS ON)
         endif()
-        find_package(OpenSSL 3.5 REQUIRED)
+        if(SALUS_USE_KCENON_NETWORK)
+            find_package(OpenSSL 3.5 REQUIRED)
+        else()
+            find_package(OpenSSL 3.0 REQUIRED)
+        endif()
     else()
         set(KCENON_NETWORK_ENABLE_TLS OFF CACHE BOOL "" FORCE)
     endif()
@@ -291,8 +302,9 @@ if(SALUS_USE_KCENON_PACS)
         "${_PACS_DIR}/src/services/verification_scp.cpp"
         "${_PACS_DIR}/src/integration/thread_pool_adapter.cpp"
     )
+    target_compile_definitions(salus_pacs_dimse PUBLIC PACS_WITH_TLS=1)
     target_include_directories(salus_pacs_dimse PUBLIC "${_PACS_DIR}/include")
-    target_link_libraries(salus_pacs_dimse PUBLIC pacs_core pacs_encoding thread_system)
+    target_link_libraries(salus_pacs_dimse PUBLIC pacs_core pacs_encoding thread_system OpenSSL::SSL OpenSSL::Crypto)
 
     add_library(salus_pacs_bridge_hl7 STATIC
         "${_BRIDGE_DIR}/src/protocol/hl7/hl7_types.cpp"
@@ -314,13 +326,15 @@ if(SALUS_USE_KCENON_PACS)
         "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_pacs_bridge_adapter.cpp"
     )
     target_compile_features(salus_rt_kcenon_pacs PRIVATE cxx_std_23)
-    target_compile_definitions(salus_rt_kcenon_pacs PRIVATE SALUS_USE_KCENON_PACS=1)
+    target_compile_definitions(salus_rt_kcenon_pacs PRIVATE SALUS_USE_KCENON_PACS=1 PACS_WITH_TLS=1)
     target_include_directories(salus_rt_kcenon_pacs PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_pacs PUBLIC
         pacs_core
         pacs_encoding
         salus_pacs_dimse
         salus_pacs_bridge_hl7
+        OpenSSL::SSL
+        OpenSSL::Crypto
     )
     salus_apply_adapter_sanitizers(salus_rt_kcenon_pacs)
 endif()

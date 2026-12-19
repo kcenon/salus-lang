@@ -670,7 +670,7 @@ const KcenonAdapterSpec* find_kcenon_adapter_spec(std::string_view name) {
             {{"libsalus_pacs_dimse.a", "libsalus_pacs_bridge_hl7.a", "libpacs_encoding.a",
               "libpacs_core.a", "libcontainer_system.a", "libthread_system.a", nullptr, nullptr}},
             6,
-            false, false, false, false, true,
+            false, false, true, false, true,
         },
     }};
     for (const auto& spec : specs) {
@@ -1149,7 +1149,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         maybe_add_shim("observability", "observability_shim", "obs_shim", "libsalus_rt_kcenon_observability", "observability_shim.o", false, false);
         maybe_add_shim("database", "sqlite_shim", nullptr, "libsalus_rt_kcenon_db", "sqlite_shim.o", true, false);
         maybe_add_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net", "tls_http_shim.o", false, true);
-        maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, false);
+        maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, true);
     }
     link(mod_input, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
 #if defined(__APPLE__)

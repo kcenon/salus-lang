@@ -211,11 +211,12 @@ jobs:
           clang $MSAN_BASE -c compiler/prototype/third_party/monocypher/monocypher.c -o /tmp/monocypher_msan.o
           clang $MSAN_FLAGS -DSALUS_NET_PARSER_ONLY=1 -DSALUS_ENABLE_NET_FUZZ_HOOKS=1 -Iruntime/abi \
             -c stdlib/salus/tls_http_shim.c -o /tmp/tls_http_parser_msan.o
+          clang $MSAN_FLAGS -DSALUS_PACS_NO_TLS=1 -Iruntime/abi -c stdlib/salus/pacs_bridge_shim.c -o /tmp/pacs_bridge_msan.o
           clang $MSAN_FLAGS -Iruntime/abi -Icompiler/prototype/third_party/monocypher \
             /tmp/msan_driver.c \
             stdlib/salus/framing_shim.c \
             stdlib/salus/observability_shim.c \
-            stdlib/salus/pacs_bridge_shim.c \
+            /tmp/pacs_bridge_msan.o \
             /tmp/tls_http_parser_msan.o \
             /tmp/monocypher_msan.o \
             -lpthread -o /tmp/msan_driver

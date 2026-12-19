@@ -92,6 +92,7 @@ ADAPTER_SPECS = {
             "libthread_system.a",
         ],
         "icu_link": True,
+        "openssl_link": True,
         "override_weak": False,
     },
 }
