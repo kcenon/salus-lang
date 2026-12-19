@@ -1,4 +1,4 @@
-"""3-engine verification for #20: scoped async Arc/move join & drop ordering vs rejected escaping borrows."""
+"""3-engine verification for #20: parent Arc drop ordering after scoped async join vs rejected escaping borrows."""
 from __future__ import annotations
 
 import subprocess
@@ -52,7 +52,8 @@ async fn main() -> i32 {
             r_ast = run_salus("run", str(f))
             r_mir = run_salus("run", "--engine", "mir", str(f))
             bin_path = td / "app"
-            self.assertEqual(run_salus("build", "-o", str(bin_path), str(f)).returncode, 0)
+            r_bld = run_salus("build", "-o", str(bin_path), str(f))
+            self.assertEqual(r_bld.returncode, 0, r_bld.stderr)
             r_nat = subprocess.run([str(bin_path)], text=True, capture_output=True, check=False)
 
             for label, r in (("ast", r_ast), ("mir", r_mir), ("native", r_nat)):
@@ -60,12 +61,8 @@ async fn main() -> i32 {
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual(r.stdout.strip(), "port=104")
                     lines = r.stderr.strip().splitlines()
-                    # Child finishes before after-scope, and Config drops after scope ends
-                    self.assertIn("audit:worker-done", lines)
-                    self.assertIn("audit:after-scope", lines)
-                    self.assertIn("audit:drop-config", lines)
-                    self.assertLess(lines.index("audit:worker-done"), lines.index("audit:after-scope"))
-                    self.assertLess(lines.index("audit:after-scope"), lines.index("audit:drop-config"))
+                    # Child finishes before after-scope, and parent Arc<Config> drops once after scope ends
+                    self.assertEqual(lines, ["audit:worker-done", "audit:after-scope", "audit:drop-config"])
 
     def test_escaping_local_borrow_in_spawn_is_rejected(self) -> None:
         src = """module clinic.escape_borrow;
@@ -78,7 +75,7 @@ async fn read_port(cfg: &Config) {
     io::println(f"{cfg.port}");
 }
 
-fn main() {
+async fn main() {
     let cfg = Config { port: 104 };
     task::scope(async |s| {
         s.spawn(read_port(&cfg));
@@ -86,11 +83,75 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory() as td_str:
-            f = Path(td_str) / "main.sal"
+            td = Path(td_str)
+            f = td / "main.sal"
             f.write_text(src, encoding="utf-8")
             r = run_salus("check", str(f))
-            self.assertEqual(r.returncode, 1)
-            self.assertTrue("[E_TYPE]" in r.stderr or "[E_MOVE]" in r.stderr, r.stderr)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("[E_BORROW]", r.stderr)
+            self.assertIn("child task cannot capture", r.stderr)
+            for engine in ("ast", "mir"):
+                r_eng = run_salus("run", "--engine", engine, str(f))
+                self.assertEqual(r_eng.returncode, 1, f"{engine}: {r_eng.stderr}")
+                self.assertIn("[E_BORROW]", r_eng.stderr)
+                self.assertIn("child task cannot capture", r_eng.stderr)
+            out_bin = td / "escape_bin"
+            r_bld = run_salus("build", "-o", str(out_bin), str(f))
+            self.assertEqual(r_bld.returncode, 1, r_bld.stderr)
+            self.assertIn("[E_BORROW]", r_bld.stderr)
+            self.assertIn("child task cannot capture", r_bld.stderr)
+            self.assertFalse(out_bin.exists())
+
+    def test_arc_sync_and_send_diamond_struct_check(self) -> None:
+        bad_src = """module clinic.arc_cell;
+struct Leaf { val: Cell<i32>; }
+struct Pair { a: Leaf; b: Leaf; }
+fn read_pair(p: Arc<Pair>) -> i32 { 1 }
+async fn main() {
+    let x = Arc::<Pair>::new(Pair { a: Leaf { val: Cell::new(1) }, b: Leaf { val: Cell::new(2) } });
+    task::scope(async |s| {
+        s.spawn_parallel(read_pair(x));
+    }).await;
+}
+"""
+        bad_direct_wrap = """module clinic.arc_wrap_cell;
+struct Wrap { c: Cell<i32>; }
+fn read_wrap(w: Arc<Wrap>) -> i32 { 1 }
+async fn main() {
+    let x = Arc::<Wrap>::new(Wrap { c: Cell::new(7) });
+    task::scope(async |s| {
+        s.spawn_parallel(read_wrap(x));
+    }).await;
+}
+"""
+        ok_src = """module clinic.arc_dag;
+struct Leaf { val: i32; }
+struct Pair { a: Leaf; b: Leaf; }
+fn read_pair(p: Arc<Pair>) -> i32 { 9 }
+async fn main() {
+    let x = Arc::<Pair>::new(Pair { a: Leaf { val: 4 }, b: Leaf { val: 5 } });
+    task::scope(async |s| {
+        s.spawn_parallel(read_pair(x));
+    }).await;
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            for label, src in (("pair_cell", bad_src), ("wrap_cell", bad_direct_wrap)):
+                with self.subTest(bad=label):
+                    f_bad = td / f"{label}.sal"
+                    f_bad.write_text(src, encoding="utf-8")
+                    r_bad = run_salus("check", str(f_bad))
+                    self.assertEqual(r_bad.returncode, 1, r_bad.stderr)
+                    self.assertIn("[E_TYPE]", r_bad.stderr)
+
+            f_ok = td / "ok.sal"
+            f_ok.write_text(ok_src, encoding="utf-8")
+            r_ok = run_salus("check", str(f_ok))
+            # Arc<Pair> without Cell passes is_sync_type and is_send_type (only rejected for move-only E_MOVE)
+            self.assertEqual(r_ok.returncode, 1, r_ok.stderr)
+            self.assertIn("[E_MOVE]", r_ok.stderr)
+            self.assertNotIn("[E_TYPE]", r_ok.stderr)
 
 
 if __name__ == "__main__":

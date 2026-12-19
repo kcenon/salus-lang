@@ -57,6 +57,7 @@ NETWORK_E2E_TARGETS = (
 )
 
 READY_PORT_RE = re.compile(r"^ready (\d+)$")
+RELEASE_DIAG_PATH_RE = re.compile(r"(?m)^[^\n:]+[/\\]([^/\\\n:]+\.sal)(:\d+:\d+: \[E_RUNTIME\] )")
 MLLP_VALID_ORM = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|MSG1001"
 SYNTHETIC_CT_UID = "2.25.251823734814795433188356063467571808540"
 
@@ -295,12 +296,14 @@ class ExamplesEndToEnd(unittest.TestCase):
             with self.subTest(case.id, target=case.target, flags=case.flags):
                 exe = self._exe(case.target, flags=case.flags, release=True)
                 rc, out_tpl, err_tpl = case.expect
-                want = (rc, expand(out_tpl), expand(err_tpl))
+                want = (rc, expand(out_tpl), RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(err_tpl)))
                 got = self._run_exe(exe, args=case.native_args, stdin=case.stdin)
                 self.assertEqual(got, want)
+                self.assertNotIn(str(ROOT), got[2])
                 if case.merged is not None:
                     merged_got = self._run_exe(exe, args=case.native_args, stdin=case.stdin, merge=True)
-                    self.assertEqual(merged_got, (want[0], expand(case.merged), ""))
+                    want_merged = RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(case.merged))
+                    self.assertEqual(merged_got, (want[0], want_merged, ""))
 
         repl = subprocess.run(
             [str(BINARY), "repl", "--engine", "native", "examples/clinical_math_lib/demo.sal"],
@@ -490,6 +493,22 @@ class ExamplesEndToEnd(unittest.TestCase):
             srv_res = self._finish_server(srv_proc)
             self.assertEqual(reply, "MSA|AE|UNKNOWN|BAD_FRAME")
             self.assertEqual(srv_res, (0, "served MSA|AE|UNKNOWN|BAD_FRAME\n", ""))
+
+        with self.subTest("boundary-4098B-and-empty-3byte-frame"):
+            boundary_4098 = b"\x0bMSH|^~\\&|" + (b"B" * (4098 - 9)) + b"\x1c\x0d"
+            for label, payload in (("exact-4098B", boundary_4098), ("empty-3B", b"\x0b\x1c\x0d")):
+                with self.subTest(case=label):
+                    srv_proc, port = self._start_ready_server(srv_exe)
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+                            sock.sendall(payload)
+                            reply = self._read_mllp_frame(sock)
+                    except Exception:
+                        self._abort_proc(srv_proc)
+                        raise
+                    srv_res = self._finish_server(srv_proc)
+                    self.assertEqual(reply, "MSA|AE|UNKNOWN|BAD_FRAME")
+                    self.assertEqual(srv_res, (0, "served MSA|AE|UNKNOWN|BAD_FRAME\n", ""))
 
     def test_report_vault_cli_e2e(self):
         vault_dir = self.dir / "vault"
@@ -980,8 +999,8 @@ class ExamplesEndToEnd(unittest.TestCase):
                 digest = cli_match.group(1)
 
                 self.assertEqual(srv_res[0], 0, srv_res)
-                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id=pat-MSG-GW-E2E-1 sha256={digest}\n", srv_res[1])
-                self.assertIn("audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id=pat-MSG-GW-E2E-1\n", srv_res[2])
+                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id=pat-9cc23f60e76a sha256={digest}\n", srv_res[1])
+                self.assertIn("audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id=pat-9cc23f60e76a\n", srv_res[2])
 
                 audit_bytes = audit_path.read_bytes()
                 db_bytes = db_path.read_bytes()
@@ -1000,6 +1019,39 @@ class ExamplesEndToEnd(unittest.TestCase):
                 self.assertEqual(rec_ok[0], 0, rec_ok)
                 self.assertEqual(
                     rec_ok[1],
+                    f"recover state=done done=1 pending=0 sha256={digest} chain=ok chain_rc=0\n",
+                )
+
+                # Replay with identical idempotency key must refuse overwriting committed journal/KV
+                port_file2 = work / "port2.txt"
+                srv_proc2 = subprocess.Popen(
+                    [
+                        str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                        str(db_path), str(audit_path), str(port_file2),
+                    ],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=self.env,
+                )
+                try:
+                    port2 = self._wait_port_file(port_file2, srv_proc2)
+                    dup_res = self._run_exe(
+                        cli_exe,
+                        args=(
+                            str(port2), certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"],
+                            hl7_payload,
+                        ),
+                    )
+                except Exception:
+                    self._abort_proc(srv_proc2)
+                    raise
+                srv_res2 = self._finish_server(srv_proc2)
+                self.assertEqual(dup_res[0], 0, dup_res)
+                self.assertIn("tls-rejected\nclient-err bad-response status=409\n", dup_res[1])
+                self.assertEqual(srv_res2[0], 0, srv_res2)
+                self.assertIn("server-err duplicate-idempotency-key\n", srv_res2[1])
+                rec_after_dup = self._run_exe(srv_exe, args=("recover", str(db_path), str(audit_path), idem_key))
+                self.assertEqual(
+                    rec_after_dup[1],
                     f"recover state=done done=1 pending=0 sha256={digest} chain=ok chain_rc=0\n",
                 )
 
@@ -1072,6 +1124,9 @@ class ExamplesEndToEnd(unittest.TestCase):
                         "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.950.1 committed=3 failed=0\n",
                     ),
                 )
+
+                c_dup = self._run_exe(cli, args=("commit", str(db_path), "2.25.950.1", "0", "0", "0"))
+                self.assertEqual(c_dup, (0, "stgcmt-err duplicate-tx\n", ""))
 
                 c_hold = self._run_exe(cli, args=("commit", str(db_path), "2.25.950.2", "1", "0", "1"))
                 self.assertEqual(c_hold, (0, "committed tx=2.25.950.2 event_type=2 committed=2 failed=1\n", ""))

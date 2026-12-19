@@ -73,7 +73,12 @@ post(r: !r.allow_delete_all || (r.failed_count == 0 && r.event_type_id == 1))
     }
 
     let elapsed = reply_tick - journal.created_tick;
-    if elapsed > journal.max_delay_ticks && !journal.restarted_before_reply {
+    let expiry_cap = if journal.restarted_before_reply {
+        journal.max_delay_ticks * 4
+    } else {
+        journal.max_delay_ticks
+    };
+    if elapsed > expiry_cap {
         trace::audit(
             f"stgcmt.recovery phase=EXPIRED_RETRY_NEEDED tx={journal.transaction_uid} elapsed={elapsed}",
         );
@@ -88,7 +93,11 @@ post(r: !r.allow_delete_all || (r.failed_count == 0 && r.event_type_id == 1))
     }
 
     let tx_matches = journal.transaction_uid == report.transaction_uid;
-    let all_committed = tx_matches && report.event_type_id == 1 && report.failed_count == 0;
+    let statuses_ok = report.inst1_status == "COMMITTED" &&
+    report.inst2_status == "COMMITTED" &&
+    report.inst3_status == "COMMITTED";
+    let all_committed = tx_matches && report.event_type_id == 1 && report.failed_count == 0 &&
+    report.committed_count == 3 && statuses_ok;
 
     if journal.restarted_before_reply {
         trace::audit(

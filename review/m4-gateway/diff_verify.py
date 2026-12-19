@@ -118,16 +118,18 @@ def run_product_scenario(scenario: m4_reference.M4Scenario) -> m4_reference.M4Ou
 
         if sid == "M4-S05":
             ctrl = quarantine_cli.QuarantineController()
-            ctrl.quarantine("study-5", "MRN-5")
+            ingest = ctrl.issue_session("ingest-svc", "ingest")
+            ops = ctrl.issue_session("op1", "radiology_ops")
+            ctrl.quarantine("study-5", "MRN-5", session=ingest)
             ctrl.audit_outage = True
             blocked = False
             try:
-                ctrl.release("study-5", "MRN-5B", "op1", "radiology_ops")
+                ctrl.release("study-5", "MRN-5B", 1, ops)
             except RuntimeError as exc:
                 blocked = "E_AUDIT_OUTAGE" in str(exc) and ctrl.studies["study-5"].state == "QUARANTINED"
             ctrl.audit_outage = False
             ctrl.recover_audit_hold()
-            st = ctrl.release("study-5", "MRN-5B", "op1", "radiology_ops")
+            st = ctrl.release("study-5", "MRN-5B", 1, ops)
             return m4_reference.M4Outcome(
                 sid,
                 scenario.transition_id,
@@ -141,7 +143,8 @@ def run_product_scenario(scenario: m4_reference.M4Scenario) -> m4_reference.M4Ou
 
         if sid == "M4-S06":
             ctrl = quarantine_cli.QuarantineController()
-            ctrl.quarantine("study-6", "MRN-OLD")
+            ingest = ctrl.issue_session("ingest-svc", "ingest")
+            ctrl.quarantine("study-6", "MRN-OLD", session=ingest)
             rematched = ctrl.auto_rematch_on_order_or_merge("MRN-OLD", "MRN-SURV", "ORD-600")
             st = ctrl.studies["study-6"]
             return m4_reference.M4Outcome(
@@ -156,17 +159,21 @@ def run_product_scenario(scenario: m4_reference.M4Scenario) -> m4_reference.M4Ou
 
         if sid == "M4-S07":
             ctrl = quarantine_cli.QuarantineController()
-            ctrl.quarantine("study-7", "MRN-7")
+            ingest = ctrl.issue_session("ingest-svc", "ingest")
+            admin = ctrl.issue_session("op2", "admin")
+            forged_guest = quarantine_cli.QuarantineSession("attacker", "guest", token="")
+            study_uid = "1.2.840.10008.7"
+            ctrl.quarantine(study_uid, "MRN-7", session=ingest)
             forged = False
             try:
-                ctrl.release("study-7", "MRN-7B", "attacker", "guest")
+                ctrl.release(study_uid, "MRN-7B", 1, forged_guest)
             except PermissionError as exc:
                 forged = "E_OPS_FORGED" in str(exc)
-            copy_path = ctrl.export_for_review("study-7", tmp_dir / "exports", "op2", "admin")
+            copy_path = ctrl.export_for_review(study_uid, tmp_dir / "exports", admin)
             assert copy_path.is_file()
-            wiped = ctrl.wipe_review_copies("study-7", "op2", "admin")
+            wiped = ctrl.wipe_review_copies(study_uid, admin)
             assert wiped == 1 and not copy_path.exists()
-            st = ctrl.release("study-7", "MRN-7B", "op2", "admin")
+            st = ctrl.release(study_uid, "MRN-7B", 1, admin)
             return m4_reference.M4Outcome(
                 sid,
                 scenario.transition_id,

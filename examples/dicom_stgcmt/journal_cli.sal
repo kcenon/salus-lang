@@ -35,6 +35,7 @@ fn run_commit() -> i32 {
     let rep = protocol::build_event_report(tx_uid, &i1, &i2, &i3);
     let payload = f"{rep.event_type_id}|{rep.committed_count}|{rep.failed_count}|{rep.inst1_status}|{rep.inst2_status}|{rep.inst3_status}";
 
+    let now_ms = time::now_unix_ms();
     match db::open_wal_raii(db_path) {
         Err(de) => {
             io::println(f"stgcmt-err db op={de.op} code={de.code}");
@@ -42,15 +43,28 @@ fn run_commit() -> i32 {
         },
         Ok(h) => {
             var dbh = h;
-            match dbh.journal_append(tx_uid, payload, 100) {
+            let raw_h = dbh.raw_handle();
+            if db::begin(raw_h) != 0 {
+                io::println("stgcmt-err db-begin");
+                return 10;
+            }
+            match dbh.journal_append(tx_uid, payload, now_ms) {
                 Err(je) => {
+                    let _ = db::rollback(raw_h);
                     io::println(f"stgcmt-err journal op={je.op} code={je.code}");
                     return 11;
                 },
-                Ok(_) => {},
+                Ok(inserted) => {
+                    if inserted == 0 {
+                        let _ = db::rollback(raw_h);
+                        io::println("stgcmt-err duplicate-tx");
+                        return 14;
+                    }
+                },
             }
-            match dbh.put(tx_uid, payload, 100) {
+            match dbh.put(tx_uid, payload, now_ms) {
                 Err(pe) => {
+                    let _ = db::rollback(raw_h);
                     io::println(f"stgcmt-err put op={pe.op} code={pe.code}");
                     return 12;
                 },
@@ -59,11 +73,17 @@ fn run_commit() -> i32 {
             if rep.failed_count == 0 {
                 match dbh.journal_mark_done(tx_uid) {
                     Err(me) => {
+                        let _ = db::rollback(raw_h);
                         io::println(f"stgcmt-err mark-done op={me.op} code={me.code}");
                         return 13;
                     },
                     Ok(_) => {},
                 }
+            }
+            if db::commit(raw_h) != 0 {
+                let _ = db::rollback(raw_h);
+                io::println("stgcmt-err db-commit");
+                return 15;
             }
             io::println(
                 f"committed tx={tx_uid} event_type={rep.event_type_id} committed={rep.committed_count} failed={rep.failed_count}",
@@ -91,9 +111,17 @@ fn run_recover() -> i32 {
                 io::println(f"recover tx={tx_uid} gate=HOLD reason=MISSING");
                 return 0;
             }
+            if text::field_count(saved, "|") != 6 {
+                io::println(f"recover tx={tx_uid} gate=HOLD reason=CORRUPT_RECORD");
+                return 0;
+            }
             let ev_id = text::parse_i32(text::field(saved, "|", 0));
             let c_cnt = text::parse_i32(text::field(saved, "|", 1));
             let f_cnt = text::parse_i32(text::field(saved, "|", 2));
+            if c_cnt < 0 || f_cnt < 0 || c_cnt + f_cnt != 3 {
+                io::println(f"recover tx={tx_uid} gate=HOLD reason=CORRUPT_COUNTS");
+                return 0;
+            }
             let s1 = text::field(saved, "|", 3);
             let s2 = text::field(saved, "|", 4);
             let s3 = text::field(saved, "|", 5);

@@ -20,6 +20,13 @@ export fn encode(payload: str, output: &mut Bytes) -> bool {
         return false;
     }
     let raw = bytes::from_text(payload, size);
+    for chk in 0..size {
+        let ch = bytes::get(raw, chk);
+        if ch == START_BLOCK || ch == END_BLOCK {
+            bytes::drop(raw);
+            return false;
+        }
+    }
     bytes::clear(output);
     bytes::push(output, START_BLOCK);
     for idx in 0..size {
@@ -88,6 +95,10 @@ fn encodes_and_decodes_mllp_and_rejects_smuggled_delimiters() {
     bytes::push(bad, 10); // 0x0D 대신 0x0A
     let bad_decoded = decode(bad);
     assert(bad_decoded == "");
+    let sm1 = encode("BAD\u{000B}FRAME", buf);
+    let sm2 = encode("BAD\u{001C}FRAME", buf);
+    assert(!sm1);
+    assert(!sm2);
     bytes::drop(bad);
     bytes::drop(buf);
 }

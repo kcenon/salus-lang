@@ -113,6 +113,16 @@ class BuildStampSchemaTests(unittest.TestCase):
             san_lines = manifest_path.read_text(encoding="utf-8").splitlines()
             self.assertIn("-fsanitize=address,undefined", san_lines)
 
+    def test_use_lock_forwards_pinned_shas_to_build_adapters(self) -> None:
+        manifest = kcenon_deps.load_manifest(kcenon_deps.MANIFEST_PATH)
+        lock_doc = kcenon_deps.load_lockfile(kcenon_deps.DEFAULT_LOCK_PATH)
+        expected_pins = {k: v["commit_sha"] for k, v in lock_doc["repositories"].items()}
+        with mock.patch.object(kcenon_deps, "load_manifest", return_value=manifest), \
+             mock.patch.object(kcenon_deps, "build_adapters", return_value={"link_args": []}) as mock_build:
+            rc = kcenon_deps.main(["--use-lock", str(kcenon_deps.DEFAULT_LOCK_PATH), "--build", "--adapter", "pool"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_build.call_args.kwargs["pinned_shas"], expected_pins)
+
 
 if __name__ == "__main__":
     unittest.main()

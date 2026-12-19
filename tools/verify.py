@@ -26,6 +26,7 @@ REVIEW_RECORD = f"review/prototype-pilot/technical-review-{REVIEWED_COMMIT[:7]}.
 PROTO_REL = "compiler/prototype"
 PROTO = ROOT / PROTO_REL
 PROBE_TIMEOUT = 12
+NATIVE_BUILD_TIMEOUT = 60
 BUILD_TIMEOUT = 1200
 SUITE_TIMEOUT = 1800
 LOG_TAIL = 4000
@@ -41,7 +42,7 @@ CLANG_STAGES = (
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
-    "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "qualification-kit",
+    "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "qualification-kit", "g4-review-dossier",
     "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance",
     "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance",
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
@@ -140,7 +141,7 @@ REGRESSION_SUITES = {
     "c99-vs-kcenon-parity": ("tests/backends/test_c99_vs_kcenon_parity.py",
         PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_tls_http_abi.py"),
     "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
-        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/differential/"),
+        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/"),
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
     "boundary-guardrails": (
         "tests/prototype/test_boundary_guardrails.py",
@@ -229,6 +230,7 @@ STAGE_INPUTS = {
     "g2-engines": _ENGINES,
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
     "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
+    "claims-evidence": ("tests/claims/", "spec/claims.md", "spec/claims.ko.md", Broad(".github/workflows/")),
     "perf-guarantees": (PROCESSOR, "tests/perf/", "tools/bench.py", "tests/bench/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
@@ -239,7 +241,11 @@ STAGE_INPUTS = {
     "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
     "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
-    "cli-sbom-provenance": (PROCESSOR, "tests/prototype/test_cli_sbom_provenance.py"),
+    "cli-sbom-provenance": (
+        PROCESSOR,
+        "tests/prototype/test_cli_sbom_provenance.py",
+        "runtime/adapters/kcenon.lock.json",
+    ),
     "cli-seal-diagnostics": (
         PROCESSOR,
         "docs/prereg/g4-decision-package.md",
@@ -285,13 +291,30 @@ STAGE_INPUTS = {
     "m4-gateway-differential": ("review/m4-gateway/", "tools/gateway_journal.py", "tools/quarantine_cli.py", "tests/prototype/test_m4_gateway_differential.py"),
     "g3b-dicom-defensive-fuzz": ("tools/med_dicom.py", "tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_dicom_defensive_fuzz.py"),
     "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
-    "m5-evidence": ("tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
-    "cvd-drill": ("SECURITY.md", "docs/prereg/g4-decision-package.md", "tools/cvd_drill.py",
-                  "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
+    "m5-evidence": ("tools/salus_evidence.py", "usability/reconciliation-cli-handoff.json",
+                    "tests/prototype/test_m5_and_evidence.py"),
+    "cvd-drill": ("SECURITY.md", "spec/soup-inventory.md", "docs/prereg/g4-decision-package.md",
+                  "tools/cvd_drill.py", "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
                   "tests/prototype/test_cvd_drill.py"),
-    "qualification-kit": (PROCESSOR, "docs/safety-manual.md", "SECURITY.md", "tools/qualification_kit.py",
-                          "tools/salus_evidence.py",
+    "qualification-kit": (PROCESSOR, "docs/safety-manual.md", "SECURITY.md",
+                          "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "usability/reconciliation-cli-handoff.json",
+                          "tools/qualification_kit.py", "tools/salus_evidence.py",
                           "tests/prototype/test_qualification_kit.py"),
+    "g4-review-dossier": (PROCESSOR, "SECURITY.md", "docs/safety-manual.md",
+                          "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "usability/reconciliation-cli-handoff.json",
+                          "review/g4-llm-proxy/",
+                          "docs/prereg/g4-decision-package.md",
+                          "docs/prereg/g4-security-medical-review.md",
+                          "docs/prereg/g4-security-medical-review.ko.md",
+                          "tools/g4_review_dossier.py",
+                          "tools/qualification_kit.py", "tools/salus_evidence.py",
+                          "tools/cvd_drill.py", "tools/sealed_diag_drill.py",
+                          "tools/g3b_reconcile_walkthrough.py", "tools/quarantine_cli.py",
+                          "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
+                          "examples/hospital_gateway/",
+                          "tests/prototype/test_g4_review_dossier.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
@@ -324,7 +347,7 @@ STAGE_INPUTS = {
     "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
     **REGRESSION_SUITES,
-    "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
+    "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
     # review/g1-ownership의 후보를 읽고 compiler/prototype의 Git 상태를 기록한다.
@@ -363,7 +386,7 @@ STAGE_INPUTS = {
     "verify-tests": (PROCESSOR, "tests/verify/", *_VERIFY_IMPORT, "tools/lint.py", "spec/grammar.ebnf", "tests/ui/",
                      "tests/run/", _EXAMPLES, "tests/prototype/cases/", "review/g2-coverage/sources/",
                      "review/prototype-pilot/technical-review-3ed62fa.json", Broad("tests/"), Broad("review/"),
-                     Broad("editors/vscode/"), Broad("tools/"), Broad("stdlib/")),
+                     Broad("editors/vscode/"), Broad("tools/"), Broad("stdlib/"), Broad(".github/workflows/")),
 }
 # 수정할 때마다 돌리는 빠른 검증(--fast)의 단계다. 기본 검수(빌드와 검수 사례)에 더해 린트와, 2026-11-30 같은 기계의
 # 실측에서 한 단계가 약 20초 안에 끝난 처리계·문서·도구 시험을 넣었다(합계 약 1분 반. docs/prereg/toolchain-quality.md의
@@ -371,12 +394,61 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+               "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
-               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
+               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
                "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
-SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
+CI_PROFILES = {
+    "safety-pr": (
+        "frontend-golden", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit",
+        "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
+        "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
+        "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog",
+        "m2", "g2-audit", "g2-prototype", "claims", "claims-evidence",
+        "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
+        "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen",
+        "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
+        "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening",
+        "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+        "release-security", "native-runtime",
+        "net-audit-plaintext", "med-core", "m2-a08-a40", "dicom-gateway",
+        "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
+        "g4-review-dossier", "p4-pacs",
+        "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
+        "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
+        "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
+        "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
+        "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+        "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
+        "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports",
+        "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+        "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
+        "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
+        "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
+        "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
+        "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
+        "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
+        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules",
+        "three-engine-fuzz", "validate-ref", "g1-comparison", "suite-registry",
+        "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
+    ),
+    "safety-pr-sanitizers": (
+        "native-runtime",
+        "native-lifecycle-asan",
+        "g2-parity",
+        "claims-harness",
+        "sanitizer-build",
+        "sanitizer-diagnostics",
+        "sanitizer-frontend",
+        "sanitizer-engines",
+    ),
+}
+SKIP_REASONS = {
+    "changed": "바뀐 경로가 이 단계의 입력에 없다",
+    "fast": "빠른 검증(--fast)에 넣지 않은 단계다",
+    "ci-profile": "CI 프로필(--ci-profile)에 넣지 않은 단계다",
+}
 
 
 def entry_pattern(entry):
@@ -409,6 +481,10 @@ def selection_table_problems(stage_ids, root=None):
     problems = [f"단계 대응표에 없는 단계: {sid}" for sid in stage_ids if sid not in STAGE_INPUTS]
     problems += [f"단계 대응표에 없는 단계 이름: {sid}" for sid in STAGE_INPUTS if sid not in stage_ids]
     problems += [f"빠른 검증에 없는 단계 이름: {sid}" for sid in FAST_STAGES if sid not in stage_ids]
+    for profile, sids in CI_PROFILES.items():
+        problems += [f"CI 프로필 {profile}에 없는 단계 이름: {sid}" for sid in sids if sid not in stage_ids]
+        if len(sids) != len(set(sids)):
+            problems.append(f"CI 프로필 {profile}에 중복된 단계가 있다")
     for sid, entries in STAGE_INPUTS.items():
         if entries == ALWAYS:
             continue
@@ -630,6 +706,13 @@ CASES = (
                      ("task=2 job-start priority=High", "task=1 job-start priority=Low", "task=0 collect child=1",
                       "task=0 collect child=2", "task=0 timer op=deadline tick=5", "task=3 timer op=sleep tick=1",
                       "task=4 timer op=sleep tick=4", "clock tick=1", "clock tick=4"))),
+    Case("hl7-required-fields-ack", "tests/run/p0-hl7-required-fields-ack.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("order-version-effects", "tests/run/p0-order-version-effects.sal",
+         check=(0, "", None), run=(0, "", None)),
+    Case("hl7-lenient-profile", "tests/run/p0-hl7-lenient-profile.sal", merge=True,
+         check=(0, "", None), run=(0, "", None),
+         effects=("audit:hl7.lenient.warn deviation=missing_msh12",)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -677,9 +760,11 @@ class Infra(Exception):
     """인프라 문제: 도구/픽스처 없음, 실행 실패, 시간 초과."""
 
 
-def execute(argv, timeout, merge=False, env=None):
+def execute(argv, timeout, merge=False, env=None, stdin_bytes=None):
     try:
-        p = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(argv, cwd=ROOT,
+                           stdin=subprocess.DEVNULL if stdin_bytes is None else None,
+                           input=stdin_bytes, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT if merge else subprocess.PIPE,
                            timeout=timeout, env=env)
     except FileNotFoundError:
@@ -768,7 +853,8 @@ def verify(label, rc, exp_rc, streams, path):
 
 
 # 예제 하나의 검사·실행·결합 스트림을 고정 기대값과 각각 대조한다. 한 스트림만 확인하면 출력과 감사의 순서 회귀를 놓칠 수 있다.
-def evaluate(case, binary, tmp):
+# multi_engine=True(--hazard 모드)에서는 MIR 실행기와 네이티브 빌드/실행기까지 3엔진으로 동일하게 대조한다.
+def evaluate(case, binary, tmp, multi_engine=False):
     obs, probs, status = [], [], "passed"
     try:
         src = ROOT / case.src
@@ -798,12 +884,12 @@ def evaluate(case, binary, tmp):
             exp_rc, exp_out, diag = getattr(case, phase)
             probs += verify(phase, rc, exp_rc,
                             [("stdout", out, exp_out, None), ("stderr", err, audit if phase == "run" else "", diag)], arg)
+        exp_rc, pre, diag = case.run
+        if case.effects:
+            pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
         if case.merge:
             rc, out, _ = execute([str(binary), "run", *run_options, arg], PROBE_TIMEOUT, merge=True)
             obs.append({"phase": "combined", "returncode": rc, "stdout": out, "stderr": ""})
-            exp_rc, pre, diag = case.run
-            if case.effects:
-                pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
             probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
         if case.trace:
             flags = ["--trace-tasks"]
@@ -821,6 +907,42 @@ def evaluate(case, binary, tmp):
                 observed = [line for line in lines if line.startswith("result ")]
                 if observed != ["result " + case.trace.result]:
                     probs.append(f"main 반환값 기대 {case.trace.result}, 실제 {observed}")
+        if multi_engine:
+            _, run_out, _ = case.run
+            rc, out, err = execute([str(binary), "run", "--engine", "mir", *run_options, arg], PROBE_TIMEOUT)
+            obs.append({"phase": "mir", "returncode": rc, "stdout": out, "stderr": err})
+            probs += verify("mir", rc, exp_rc, [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+            if case.merge:
+                mrc, mout, _ = execute([str(binary), "run", "--engine", "mir", *run_options, arg], PROBE_TIMEOUT, merge=True)
+                obs.append({"phase": "mir-combined", "returncode": mrc, "stdout": mout, "stderr": ""})
+                probs += verify("mir-combined", mrc, exp_rc, [("stdout+stderr", mout, pre, diag)], arg)
+            if not case.schedule:
+                out_bin = tmp / f"{case.id}.native"
+                if case.check[0] != 0:
+                    rc, out, err = execute([str(binary), "build", "-o", str(out_bin), arg], NATIVE_BUILD_TIMEOUT)
+                    obs.append({"phase": "native", "returncode": rc, "stdout": out, "stderr": err})
+                    probs += verify("native", rc, exp_rc,
+                                    [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+                    if out_bin.exists():
+                        probs.append("native: 거부 사례에서 실행 파일이 생성됨")
+                else:
+                    if not tool_present("clang++"):
+                        raise Infra(CLANG_GUIDANCE)
+                    brc, bout, berr = execute([str(binary), "build", "-o", str(out_bin), arg], NATIVE_BUILD_TIMEOUT)
+                    if brc != 0 or not out_bin.is_file():
+                        obs.append({"phase": "native-build", "returncode": brc, "stdout": bout, "stderr": berr})
+                        probs.append(f"native-build: 종료 코드 기대 0, 실제 {brc}\n{block(berr or bout)}")
+                    else:
+                        rc, out, err = execute([str(out_bin)], PROBE_TIMEOUT, stdin_bytes=case.input_bytes)
+                        obs.append({"phase": "native", "returncode": rc, "stdout": out, "stderr": err})
+                        probs += verify("native", rc, exp_rc,
+                                        [("stdout", out, run_out, None), ("stderr", err, audit, diag)], arg)
+                        if case.merge:
+                            mrc, mout, _ = execute([str(out_bin)], PROBE_TIMEOUT, merge=True,
+                                                   stdin_bytes=case.input_bytes)
+                            obs.append({"phase": "native-combined", "returncode": mrc, "stdout": mout, "stderr": ""})
+                            probs += verify("native-combined", mrc, exp_rc,
+                                            [("stdout+stderr", mout, pre, diag)], arg)
     except (Infra, OSError, UnicodeError) as exc:
         status = "error"
         probs.append(str(exc))
@@ -871,7 +993,7 @@ def missing_tool_declarations(values, runs_stages):
     도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓰지 못하게 하려는 것이다."""
     declared, problems = {}, []
     if values and not runs_stages:
-        problems.append("--allow-missing-tool은 단계를 도는 --full·--fast·--changed와 함께만 쓴다(기본 검수에는 뺄 단계가 없다)")
+        problems.append("--allow-missing-tool은 단계를 도는 --full·--fast·--changed·--ci-profile와 함께만 쓴다(기본 검수에는 뺄 단계가 없다)")
     for value in values:
         tool, sep, reason = value.partition("=")
         tool, reason = tool.strip(), reason.strip()
@@ -994,7 +1116,9 @@ def run_stage(sid, kind, argv, binary=None):
 
 
 def make(build_dir, *extra):
-    return ["make", "-C", PROTO_REL, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
+    jobs = os.environ.get("SALUS_MAKE_JOBS", "").strip()
+    jflag = [f"-j{jobs}"] if jobs.isascii() and jobs.isdigit() and int(jobs) > 0 else []
+    return ["make", "-C", PROTO_REL, *jflag, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
 
 
 # 실행 순서대로 단계와 필요한 도구를 제공한다. 호출자는 앞 단계의 실패를 보존하고, 뒤 시험의 미실행을 통과와 구별한다.
@@ -1036,6 +1160,7 @@ def full_stages(binary):
         yield sid, "unittest", py + [path], None
     # 주장 시험은 이 단계의 빌드를 인자로 받는다. 하네스는 그 시험이 어긋난 기대값과 처리계 동작을 잡는지 본다.
     yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
+    yield "claims-evidence", "unittest", py + ["tests/claims/test_claims_evidence.py"], None
     # 결정론적 성능 보장(CL-17 IR 제로 비용, -O0/-O2 안전성, 선형 스케일링, 유계 메모리)을 이 단계의 빌드로 검증한다.
     yield "perf-guarantees", "unittest", py + ["tests/perf/test_perf_guarantees.py", str(binary)], None
     yield "p1b-acceptance", "unittest", py + ["tests/prototype/test_p1b_acceptance.py", str(binary)], None
@@ -1078,6 +1203,7 @@ def full_stages(binary):
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
     yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
     yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], binary
+    yield "g4-review-dossier", "unittest", py + ["tests/prototype/test_g4_review_dossier.py"], binary
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     yield "dicom-mwl-acceptance", "unittest", py + ["tests/dicom/test_mwl_acceptance.py", str(binary)], None
     yield "dicom-stgcmt-acceptance", "unittest", py + ["tests/dicom/test_stgcmt_acceptance.py", str(binary)], None
@@ -1153,6 +1279,112 @@ def full_stages(binary):
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 
+def resolve_ci_profile(name, binary=None):
+    """CI_PROFILES[name]과 선행 단계를 full_stages() 순서대로 해석해 단계·시험 목록을 돌려준다."""
+    if name not in CI_PROFILES:
+        raise ValueError(f"알 수 없는 CI 프로필: {name}")
+    chosen = set(CI_PROFILES[name])
+    chosen |= {prior for sid in chosen for prior in STAGE_PREREQUISITES.get(sid, ())}
+    target = Path(binary) if binary is not None else Path("salus")
+    resolved = []
+    with tempfile.TemporaryDirectory(prefix="salus-profile-") as scratch:
+        prev_proto = globals()["PROTO"]
+        globals()["PROTO"] = Path(scratch)
+        try:
+            with closing(full_stages(target)) as stages:
+                for sid, kind, argv, _ in stages:
+                    if sid not in chosen:
+                        continue
+                    suite = next(
+                        (arg for arg in argv if isinstance(arg, str) and arg.endswith(".py")),
+                        None,
+                    ) if isinstance(argv, list) else None
+                    resolved.append({"id": sid, "kind": kind, "suite": suite})
+        finally:
+            globals()["PROTO"] = prev_proto
+    return resolved
+
+
+def _makefile_test_suites(root):
+    makefile = root / "compiler/prototype/Makefile"
+    if not makefile.is_file():
+        return set()
+    lines = makefile.read_text(encoding="utf-8").splitlines()
+    in_test = False
+    found = set()
+    for line in lines:
+        if re.match(r"^test\s*:", line):
+            in_test = True
+            continue
+        if in_test:
+            if line.startswith("\t"):
+                for match in re.finditer(r"([A-Za-z0-9_./-]*(?:tests|review)/[A-Za-z0-9_./-]+test_[A-Za-z0-9_]+\.py)", line):
+                    norm = os.path.normpath(os.path.join("compiler/prototype", match.group(1))).replace("\\", "/")
+                    if norm.startswith(("tests/", "review/")):
+                        found.add(norm)
+            elif line.strip() and not line.lstrip().startswith("#"):
+                break
+    return found
+
+
+def workflow_covered_suites(root=ROOT):
+    """각 GitHub Actions 워크플로가 실제로 실행하는 tests/**/test_*.py 및 review/**/test_*.py 집합을 돌려준다."""
+    wf_dir = Path(root) / ".github/workflows"
+    covered = {}
+    if not wf_dir.is_dir():
+        return covered
+    direct_re = re.compile(r"(?:^|[^A-Za-z0-9_./-])((?:tests|review)/[A-Za-z0-9_./-]*test_[A-Za-z0-9_]+\.py)\b")
+    discover_re = re.compile(r"\bunittest\s+discover\b([^\n]+)")
+    profile_re = re.compile(r"--ci-profile\s+[\"']?([A-Za-z0-9_-]+)[\"']?")
+    make_test_re = re.compile(r"\bmake\b[^\n]*-C\s+compiler/prototype[^\n]*\btest\b")
+    makefile_suites = None
+    for path in sorted(wf_dir.glob("*.yml")):
+        raw = path.read_text(encoding="utf-8")
+        # Trigger path filters (e.g. `paths:\n - "tests/..."`) do not execute suites; strip them before scanning.
+        non_filter_lines = []
+        in_paths_indent = None
+        for line in raw.splitlines():
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if in_paths_indent is not None:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if indent > in_paths_indent and stripped.startswith("-"):
+                    continue
+                in_paths_indent = None
+            if re.match(r"^\s*paths\s*:\s*$", line):
+                in_paths_indent = indent
+                continue
+            non_filter_lines.append(line)
+        joined = re.sub(r"\\\r?\n\s*", " ", "\n".join(non_filter_lines))
+        suites = {m.group(1) for m in direct_re.finditer(joined)}
+        for m in discover_re.finditer(joined):
+            tail = m.group(1)
+            s_m = re.search(r"(?:^|\s)-s\s+[\"']?([^\s\"']+)[\"']?", tail)
+            if not s_m:
+                continue
+            p_m = re.search(r"(?:^|\s)-p\s+[\"']?([^\s\"']+)[\"']?", tail)
+            pattern = p_m.group(1) if p_m else "test*.py"
+            base = Path(root) / s_m.group(1)
+            if base.is_dir():
+                for candidate in base.rglob(pattern):
+                    if candidate.is_file() and candidate.name.startswith("test_") and candidate.suffix == ".py" \
+                            and "__pycache__" not in candidate.parts:
+                        suites.add(candidate.relative_to(root).as_posix())
+        for m in profile_re.finditer(joined):
+            prof = m.group(1)
+            if prof in CI_PROFILES:
+                for item in resolve_ci_profile(prof):
+                    if item["suite"] and item["suite"].startswith(("tests/", "review/")):
+                        suites.add(item["suite"])
+        if make_test_re.search(joined):
+            if makefile_suites is None:
+                makefile_suites = _makefile_test_suites(Path(root))
+            suites |= makefile_suites
+        covered[path.name] = suites
+    return covered
+
+
 LABEL = {"passed": "통과", "failed": "실패", "error": "오류",
          "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행",
          "unavailable": "빠짐", "incomplete": "통과(빠진 단계 있음)",
@@ -1205,7 +1437,8 @@ def summarize_hazards(rep):
 
 
 def print_console(rep, expected_cases):
-    mode = {"full": "전체", "quick": "기본", "hazard": "위해 통제", "fast": "빠른", "changed": "변경 기반"}[rep["mode"]]
+    mode = {"full": "전체", "quick": "기본", "hazard": "위해 통제", "fast": "빠른",
+            "changed": "변경 기반", "ci-profile": "CI 프로필"}[rep["mode"]]
     print(f"Salus 시제품 {mode} 검증")
     if rep["git_head"]:
         print(f"기준 커밋  {rep['git_head']}")
@@ -1303,6 +1536,10 @@ def main(argv=None):
     tier.add_argument("--changed", action="store_true",
                       help="사례 통과 후 바뀐 경로(--base...HEAD, 커밋하지 않은 변경, 새 파일)가 입력에 걸리는 회귀 단계만 "
                            "실행한다. 검증 도구·빌드 정의나 대응표에 없는 경로가 바뀌면 전체를 돈다")
+    tier.add_argument("--ci-profile", choices=tuple(CI_PROFILES), metavar="NAME",
+                      help="CI 검증 프로필(" + ", ".join(CI_PROFILES) + ")의 단계만 실행한다")
+    ap.add_argument("--list-profile", choices=tuple(CI_PROFILES), metavar="NAME",
+                    help="CI 프로필의 단계와 시험 목록을 JSON으로 출력하고 종료")
     ap.add_argument("--base", metavar="REF", help="--changed의 비교 기준(기본: origin/develop, 없으면 develop)")
     ap.add_argument("--hazard", metavar="ID", help="P0 위해 통제 하나와 연결된 사례 확인. --full과 함께 쓰면 전체 회귀 후 해당 통제를 표시")
     ap.add_argument("--json", action="store_true", help="표준 출력에 JSON 보고서 하나만 출력")
@@ -1310,8 +1547,14 @@ def main(argv=None):
                     help="--full에서 이 기계에 없는 도구(" + ", ".join(KNOWN_TOOLS) + ")가 필요한 단계를 사유와 함께 "
                          "빼고(빠짐) 나머지를 돈다. 여러 번 쓸 수 있다. 사유가 없거나 도구가 실제로 있으면 거부한다")
     args = ap.parse_args(argv)
-    if args.hazard is not None and (args.fast or args.changed):
-        ap.error("--hazard는 --fast·--changed와 함께 쓰지 않는다(--full --hazard ID는 된다)")
+    if args.list_profile:
+        if args.full or args.fast or args.changed or args.ci_profile or args.hazard is not None or args.base is not None:
+            ap.error("--list-profile은 다른 실행 모드 옵션과 함께 쓰지 않는다")
+        sys.stdout.write(json.dumps({"profile": args.list_profile, "stages": resolve_ci_profile(args.list_profile)},
+                                    ensure_ascii=False) + "\n")
+        return 0
+    if args.hazard is not None and (args.fast or args.changed or args.ci_profile):
+        ap.error("--hazard는 --fast·--changed·--ci-profile과 함께 쓰지 않는다(--full --hazard ID는 된다)")
     if args.base is not None and not args.changed:
         ap.error("--base는 --changed와 함께만 쓴다")
     def progress(message):
@@ -1319,13 +1562,16 @@ def main(argv=None):
             print(message, file=sys.stderr, flush=True)
 
     mode = "hazard" if args.hazard is not None else "quick"
-    mode = next((name for name in ("full", "fast", "changed") if getattr(args, name)), mode)
+    if args.ci_profile:
+        mode = "ci-profile"
+    else:
+        mode = next((name for name in ("full", "fast", "changed") if getattr(args, name)), mode)
     rep = {"mode": mode, "status": "passed",
            "git_head": git_head(), "date": date.today().isoformat(), "human_review": "pending",
            "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": [],
            "hazards": [], "selected_hazard": args.hazard, "declared_missing_tools": [], "unavailable_stages": []}
 
-    runs_stages = mode in ("full", "fast", "changed")
+    runs_stages = mode in ("full", "fast", "changed", "ci-profile")
     declared, problems = missing_tool_declarations(args.allow_missing_tool, runs_stages)
     rep["declared_missing_tools"] = [{"tool": tool, "reason": reason} for tool, reason in declared.items()]
     cases, skip = (), frozenset()
@@ -1349,6 +1595,12 @@ def main(argv=None):
             if not paths:
                 rep["selection"]["warning"] = (f"{base}와 비교해 바뀐 경로가 없다. 늘 도는 단계만 돈다. "
                                                "비교 기준(--base)이 맞는지 확인한다")
+    elif mode == "ci-profile":
+        chosen = set(CI_PROFILES[args.ci_profile])
+        chosen |= {prior for sid in chosen for prior in STAGE_PREREQUISITES.get(sid, ())}
+        skip = skipped_for(chosen)
+        rep["selection"] = {"kind": "ci-profile", "profile": args.ci_profile,
+                            "stages": [sid for sid in STAGE_INPUTS if sid in chosen]}
     if runs_stages and not rep["stages"] and "editor-modules" not in skip and "node" not in declared:
         try:
             if not tool_present("node"):
@@ -1372,7 +1624,8 @@ def main(argv=None):
         try:
             cases_started = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="salus-verify-") as tmp:
-                rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in cases]
+                multi_engine = rep["mode"] == "hazard"
+                rep["cases"] = [evaluate(c, binary, Path(tmp), multi_engine=multi_engine) for c in cases]
             rep["cases_seconds"] = round(time.monotonic() - cases_started, 1)
             if runs_stages and all(c["status"] == "passed" for c in rep["cases"]):
                 with closing(full_stages(binary)) as stages:

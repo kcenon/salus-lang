@@ -55,6 +55,8 @@ fn main() {
 
             r_deny = run_salus("lint", "--deny-warnings", str(f))
             self.assertEqual(r_deny.returncode, 1)
+            self.assertIn("[W_MED_PLAINTEXT_NO_REASON]", r_deny.stdout)
+            self.assertIn("[W_MED_UNSAFE_BLOCK]", r_deny.stdout)
             self.assertIn("[W_MED_FLOAT_EQ]", r_deny.stdout)
             self.assertIn("[W_MED_PHI_REVEAL_TO_OUTPUT]", r_deny.stdout)
 
@@ -102,13 +104,13 @@ fn main() {
 fn main() {
     #[allow(plaintext, risk = "RC-021", phi = "no-phi", reason = "Isolated VLAN")]
     let port: i32 = 2576;
-    io::println(f"{port}");
+    io::println(port);
 }
 """
         src_unsafe = """module clinic.class_c_unsafe;
 fn main() {
     let x: i32 = #[safety("checked")] unsafe { 7 };
-    io::println(f"{x}");
+    io::println(x);
 }
 """
         with tempfile.TemporaryDirectory() as td:
@@ -138,8 +140,132 @@ fn main() {
             out_bin = Path(td) / "blocked_app"
             r_build_c = run_salus("build", "--safety-class", "C", "-o", str(out_bin), str(f3))
             self.assertEqual(r_build_c.returncode, 1)
+            self.assertIn("[E_TYPE]", r_build_c.stderr)
             self.assertIn("Class C", r_build_c.stderr)
             self.assertFalse(out_bin.exists())
+
+    def test_version_emit_llvm_destructor_compound_float_and_plaintext_gates(self) -> None:
+        r_ver = run_salus("--version")
+        self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
+        self.assertRegex(r_ver.stdout.strip(), r"^salus \d+\.\d+\.\d+$")
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            # emit-llvm honors --safety-class B
+            f_no_req = p / "emit_b.sal"
+            f_no_req.write_text("module m;\nexport fn api(x: i32) -> i32 { x }\nfn main() {}\n", encoding="utf-8")
+            r_emit = run_salus("emit-llvm", "--safety-class", "B", str(f_no_req))
+            self.assertEqual(r_emit.returncode, 1)
+            self.assertIn("[E_PROFILE]", r_emit.stderr)
+
+            # Destructor (~T) cannot smuggle .unwrap(), unsafe{}, or #[allow(plaintext)]
+            f_dtor_a = p / "dtor_unwrap_a.sal"
+            f_dtor_a.write_text(
+                "#![safety_class(A)]\nmodule m;\n"
+                "struct Boxed { v: i32; fn unwrap(&self) -> i32 { self.v } }\n"
+                "struct G { b: Boxed; ~G() { let _ = self.b.unwrap(); } }\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor_a = run_salus("check", str(f_dtor_a))
+            self.assertEqual(r_dtor_a.returncode, 0, r_dtor_a.stderr)
+
+            f_dtor = p / "dtor.sal"
+            f_dtor.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "struct Boxed { v: i32; fn unwrap(&self) -> i32 { self.v } }\n"
+                "struct G { b: Boxed; ~G() { let _ = self.b.unwrap(); } }\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor = run_salus("check", str(f_dtor))
+            self.assertEqual(r_dtor.returncode, 1)
+            self.assertIn("[E_PROFILE]", r_dtor.stderr)
+            self.assertIn(".unwrap()", r_dtor.stderr)
+            self.assertIn("Class B", r_dtor.stderr)
+
+            f_dtor_unsafe = p / "dtor_unsafe_c.sal"
+            f_dtor_unsafe.write_text(
+                "#![safety_class(C)]\nmodule m;\n"
+                "struct G { v: i32; ~G() { let _u = #[safety(\"ok\")] unsafe { self.v }; } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor_unsafe = run_salus("check", str(f_dtor_unsafe))
+            self.assertEqual(r_dtor_unsafe.returncode, 1)
+            self.assertIn("[E_TYPE]", r_dtor_unsafe.stderr)
+            self.assertIn("Class C", r_dtor_unsafe.stderr)
+
+            f_dtor_pt_no_reason = p / "dtor_pt_no_reason_b.sal"
+            f_dtor_pt_no_reason.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "struct G { v: i32; ~G() { #[allow(plaintext, risk = \"RC-1\", phi = \"no-phi\")] let _p = 1; } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor_pt = run_salus("check", str(f_dtor_pt_no_reason))
+            self.assertEqual(r_dtor_pt.returncode, 1)
+            self.assertIn("[E_TYPE]", r_dtor_pt.stderr)
+            self.assertIn("Class B", r_dtor_pt.stderr)
+
+            f_dtor_raw_pt = p / "dtor_raw_pt_b.sal"
+            f_dtor_raw_pt.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "struct G { v: i32; ~G() { let l = tcp::listen_loopback_plaintext(0); tcp::close_listener(l); } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_dtor_raw = run_salus("check", str(f_dtor_raw_pt))
+            self.assertEqual(r_dtor_raw.returncode, 1)
+            self.assertIn("[E_PHI]", r_dtor_raw.stderr)
+            self.assertIn("CL-49", r_dtor_raw.stderr)
+
+            # Destructor unsafe block appears in salus audit --json
+            f_dtor_audit = p / "dtor_audit.sal"
+            f_dtor_audit.write_text(
+                "module m;\nstruct G {\n    v: i32;\n"
+                "    ~G() { let _u = #[safety(\"dtor audit\")] unsafe { self.v }; }\n"
+                "}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_audit = run_salus("audit", "--json", str(f_dtor_audit))
+            self.assertEqual(r_audit.returncode, 0, r_audit.stderr)
+            unsafe_blocks = json.loads(r_audit.stdout)["unsafe_blocks"]
+            self.assertEqual(len(unsafe_blocks), 1)
+            self.assertIn("~G", unsafe_blocks[0]["function"])
+
+            # Compound bare float Option<f64> rejected in exported Class C function
+            f_cfloat = p / "cfloat.sal"
+            f_cfloat.write_text(
+                "#![safety_class(C)]\nmodule m;\n#[req(\"R1\")]\n"
+                "export fn f(x: Option<f64>) -> i32 { 0 }\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_cf = run_salus("check", str(f_cfloat))
+            self.assertEqual(r_cf.returncode, 1)
+            self.assertIn("[E_PROFILE]", r_cf.stderr)
+            self.assertIn("bare", r_cf.stderr)
+            self.assertIn("Class C", r_cf.stderr)
+
+            # Raw plaintext primitive rejected in Class B without #[allow(plaintext)]
+            f_pt = p / "pt_b.sal"
+            f_pt.write_text(
+                "#![safety_class(B)]\nmodule m;\n"
+                "fn main() { let l = tcp::listen_loopback_plaintext(0); tcp::close_listener(l); }\n",
+                encoding="utf-8",
+            )
+            r_pt = run_salus("check", str(f_pt))
+            self.assertEqual(r_pt.returncode, 1)
+            self.assertIn("E_PHI", r_pt.stderr)
+
+            # Nested block reveal inside output call must trigger W_MED_PHI_REVEAL_TO_OUTPUT
+            f_nested_rev = p / "nested_rev.sal"
+            f_nested_rev.write_text(
+                "module m;\nfn main() { let p = Phi::new(\"SYN\"); io::println({ let s = p.reveal(\"ok\"); s }); }\n",
+                encoding="utf-8",
+            )
+            r_nr = run_salus("lint", "--json", str(f_nested_rev))
+            self.assertEqual(r_nr.returncode, 0, r_nr.stderr)
+            codes = [w["code"] for w in json.loads(r_nr.stdout)["warnings"]]
+            self.assertIn("W_MED_PHI_REVEAL_TO_OUTPUT", codes)
 
 
 if __name__ == "__main__":

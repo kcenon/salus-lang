@@ -80,6 +80,8 @@ bool valid_doc_module_name(std::string_view name) {
     return true;
 }
 
+constexpr std::string_view kSalusVersion = "0.1.6";
+
 constexpr std::string_view usage_text =
     "usage: salus <command> [options] [target]\n"
     "\n"
@@ -94,7 +96,7 @@ constexpr std::string_view usage_text =
     "  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]\n"
     "  salus doc [--json | --markdown] FILE|DIR\n"
     "  salus lsp\n"
-    "  salus -h | --help\n"
+    "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
     "  salus verify FILE.salproj\n"
@@ -385,6 +387,7 @@ int new_project(int argc, char** argv) {
                 << "    if ds < 1 { return 1; }\n"
                 << "    let hl7: str = \"MSH|^~\\\\&|HIS|HOSP|PACS|HOSP|20261211||ORM^O01|MSG1|P|2.5\\rPID|1||P100||Kim^Minho||19850101|M\\rOBR|1|ORD1|ACC100|CT^Chest||||||||||||||||||||CT\";\n"
                 << "    if dicom::bridge_hl7_orm_to_mwl(hl7, ds) != 0 { return 2; }\n"
+                << "    if dicom::set_tag(ds, \"00280301\", \"CS\", \"NO\") != 0 { return 6; }\n"
                 << "    if dicom::deidentify_ps315(ds) != 0 { return 3; }\n"
                 << "    if dicom::free_dataset(ds) != 0 { return 4; }\n"
                 << "    io::println(pool::backend_name());\n"
@@ -458,8 +461,9 @@ struct Command {
     std::optional<char> safety_class;
 };
 
-void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls) {
-    salus::cli_sub::enforce_safety_class(program, cli_cls);
+void enforce_safety_class(const salus::Program& program, const salus::detail::Analysis* analysis,
+                          const salus::detail::Callers* callers, std::optional<char> cli_cls) {
+    salus::cli_sub::enforce_safety_class(program, analysis, callers, cli_cls);
 }
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -665,12 +669,19 @@ int compile(const std::string& path, const std::string& source, const Command& c
         };
         if (command.explore) {
             if (command.action == Action::RunAst) {
-                const auto analysis = salus::detail::analyze(program);
+                salus::detail::Callers callers;
+                const auto analysis = salus::detail::analyze(program, true, &callers);
+                enforce_safety_class(program, &analysis, &callers, command.safety_class);
                 if (analysis.live_io)
                     throw salus::Diagnostic{analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in schedule exploration"};
                 return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                     return salus::detail::execute_checked(analysis, sink, sink, opts);
                 });
+            }
+            {
+                salus::detail::Callers callers;
+                const auto analysis = salus::detail::analyze(program, true, &callers);
+                enforce_safety_class(program, &analysis, &callers, command.safety_class);
             }
             const auto module = lower(false);
             return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
@@ -687,25 +698,44 @@ int compile(const std::string& path, const std::string& source, const Command& c
                     std::ranges::none_of(program.functions, [](const salus::Function& fn) {
                         return fn.is_test && fn.pos.file == 0;
                     });
-                if (command.max_errors == 1 && !command.doc_omissions) salus::check(program, require_main);
-                else salus::detail::collect_diagnostics(program, require_main, command.max_errors,
-                                                        diagnostics, command.doc_omissions);
-                if (diagnostics.empty()) enforce_safety_class(program, command.safety_class);
+                salus::detail::Callers callers;
+                std::optional<salus::detail::Analysis> checked_analysis;
+                if (command.max_errors == 1 && !command.doc_omissions) {
+                    checked_analysis = salus::detail::analyze(program, require_main, &callers);
+                } else {
+                    salus::detail::collect_diagnostics(program, require_main, command.max_errors,
+                                                       diagnostics, command.doc_omissions);
+                    if (diagnostics.empty() && !command.doc_omissions) {
+                        checked_analysis = salus::detail::analyze(program, require_main, &callers);
+                    }
+                }
+                if (diagnostics.empty()) {
+                    enforce_safety_class(program, checked_analysis ? &*checked_analysis : nullptr,
+                                         checked_analysis ? &callers : nullptr, command.safety_class);
+                }
             }
             for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
-        case Action::RunAst:
-            enforce_safety_class(program, command.safety_class);
-            outcome = salus::detail::execute_checked(salus::detail::analyze(program), std::cout, std::cerr, options);
+        case Action::RunAst: {
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            outcome = salus::detail::execute_checked(analysis, std::cout, std::cerr, options);
             break;
-        case Action::RunMir:
-            enforce_safety_class(program, command.safety_class);
+        }
+        case Action::RunMir: {
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
             outcome = salus::mir::run(lower(false), std::cout, std::cerr,
                                       command.hits ? &std::cerr : nullptr, options);
             break;
+        }
         case Action::RunNative: {
-            enforce_safety_class(program, command.safety_class);
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
             const auto module = lower(false);
             try {
                 return salus::mir::run_native_exec(module, path, driver, command.hits, options,
@@ -715,12 +745,19 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 return exit_usage;
             }
         }
-        case Action::Debug:
+        case Action::Debug: {
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
             // 로더가 읽고 검사한 파일 묶음 그대로 디버깅한다. 시작 소스만 다시 파싱하지 않는다.
             salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
                               command.hits ? &std::cerr : nullptr, options, &outcome);
             break;
+        }
         case Action::EmitLlvm: {
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -733,7 +770,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::Build: {
-            enforce_safety_class(program, command.safety_class);
+            salus::detail::Callers callers;
+            const auto analysis = salus::detail::analyze(program, true, &callers);
+            enforce_safety_class(program, &analysis, &callers, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -1259,8 +1298,9 @@ int audit_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::check(program, !library);
-        enforce_safety_class(program, safety_class);
+        salus::detail::Callers callers;
+        const auto analysis = salus::detail::analyze(program, !library, &callers);
+        enforce_safety_class(program, &analysis, &callers, safety_class);
 
         struct AllowEntry {
             std::string file;
@@ -1285,29 +1325,19 @@ int audit_command(int argc, char** argv) {
             return pos.file < files.size() ? files[pos.file].path : target;
         };
 
-        std::function<void(const salus::Expr&, const std::string&)> walk_expr;
-        std::function<void(const std::vector<salus::Statement>&, const std::string&)> walk_stmts;
-
-        walk_expr = [&](const salus::Expr& e, const std::string& fn_name) {
+        salus::cli_sub::AstWalkCallbacks cb;
+        cb.on_stmt = [&](const salus::Statement& st, const std::string& fn_name) {
+            if (st.plaintext_allow) {
+                const auto& a = *st.plaintext_allow;
+                allows.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name, a.risk, a.phi, a.reason});
+            }
+        };
+        cb.on_expr = [&](const salus::Expr& e, const std::string& fn_name, bool, bool) {
             if (e.is_unsafe) {
                 unsafes.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name, e.safety_rationale});
             }
-            for (const auto& arg : e.args) walk_expr(arg, fn_name);
-            walk_stmts(e.body, fn_name);
         };
-
-        walk_stmts = [&](const std::vector<salus::Statement>& stmts, const std::string& fn_name) {
-            for (const auto& st : stmts) {
-                if (st.plaintext_allow) {
-                    const auto& a = *st.plaintext_allow;
-                    allows.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name, a.risk, a.phi, a.reason});
-                }
-                for (const auto& v : st.values) walk_expr(v, fn_name);
-                if (st.function) walk_stmts(st.function->body, fn_name + "::" + st.function->name);
-            }
-        };
-
-        for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+        salus::cli_sub::walk_program_ast(program, cb);
 
         if (as_json) {
             std::cout << "{\"plaintext_allows\":[";
@@ -1407,18 +1437,9 @@ int lint_command(int argc, char** argv) {
         auto file_of = [&](const salus::Position& pos) -> std::string {
             return pos.file < files.size() ? files[pos.file].path : target;
         };
-        auto contains_reveal = [](const salus::Expr& expr, auto& self) -> bool {
-            if (expr.kind == salus::Expr::Kind::Method && expr.text == "reveal") return true;
-            for (const auto& arg : expr.args) {
-                if (self(arg, self)) return true;
-            }
-            return false;
-        };
 
-        std::function<void(const salus::Expr&, const std::string&)> walk_expr;
-        std::function<void(const std::vector<salus::Statement>&, const std::string&)> walk_stmts;
-
-        walk_expr = [&](const salus::Expr& e, const std::string& fn_name) {
+        salus::cli_sub::AstWalkCallbacks lint_cb;
+        lint_cb.on_expr = [&](const salus::Expr& e, const std::string& fn_name, bool, bool) {
             if (e.is_unsafe) {
                 findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
                                     "W_MED_UNSAFE_BLOCK",
@@ -1444,7 +1465,7 @@ int lint_command(int argc, char** argv) {
             }
             if (e.kind == salus::Expr::Kind::Call && (e.text == "io::println" || e.text == "log::info")) {
                 for (const auto& arg : e.args) {
-                    if (contains_reveal(arg, contains_reveal)) {
+                    if (salus::cli_sub::expr_contains_method(arg, "reveal")) {
                         findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
                                             "W_MED_PHI_REVEAL_TO_OUTPUT",
                                             "revealed PHI passed directly to console or operational log output",
@@ -1453,27 +1474,19 @@ int lint_command(int argc, char** argv) {
                     }
                 }
             }
-            for (const auto& arg : e.args) walk_expr(arg, fn_name);
-            walk_stmts(e.body, fn_name);
         };
-
-        walk_stmts = [&](const std::vector<salus::Statement>& stmts, const std::string& fn_name) {
-            for (const auto& st : stmts) {
-                if (st.plaintext_allow) {
-                    const auto& a = *st.plaintext_allow;
-                    if (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos) {
-                        findings.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name,
-                                            "W_MED_PLAINTEXT_NO_REASON",
-                                            "#[allow(plaintext)] is missing a non-empty reason = \"...\" explanation",
-                                            "add reason = \"...\" documenting network isolation and device constraint"});
-                    }
+        lint_cb.on_stmt = [&](const salus::Statement& st, const std::string& fn_name) {
+            if (st.plaintext_allow) {
+                const auto& a = *st.plaintext_allow;
+                if (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    findings.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name,
+                                        "W_MED_PLAINTEXT_NO_REASON",
+                                        "#[allow(plaintext)] is missing a non-empty reason = \"...\" explanation",
+                                        "add reason = \"...\" documenting network isolation and device constraint"});
                 }
-                for (const auto& v : st.values) walk_expr(v, fn_name);
-                if (st.function) walk_stmts(st.function->body, fn_name + "::" + st.function->name);
             }
         };
-
-        for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+        salus::cli_sub::walk_program_ast(program, lint_cb);
 
         if (as_json) {
             std::cout << "{\"warnings\":[";
@@ -1551,6 +1564,10 @@ int main(int argc, char** argv) try {
         const std::string_view arg = argv[1];
         if (arg == "-h" || arg == "--help") {
             std::cout << usage_text;
+            return exit_ok;
+        }
+        if (arg == "-v" || arg == "--version") {
+            std::cout << "salus " << kSalusVersion << '\n';
             return exit_ok;
         }
     }
@@ -1730,7 +1747,7 @@ int main(int argc, char** argv) try {
                 settings.backend.kcenon_prefix = std::string(dir);
             } else if ((arg == "--kcenon-ref" || arg.starts_with("--kcenon-ref=") || arg == "--kcenon-release") && command == "build") {
                 return usage_error("--kcenon-ref/--kcenon-release are no longer accepted by salus build; pre-build adapters with tools/kcenon_deps.py or CMake and pass --kcenon-prefix DIR (or SALUS_KCENON_PREFIX)");
-            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
+            } else if (arg == "--safety-class" && (command == "build" || command == "run" || command == "emit-llvm") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
                     return usage_error("--safety-class expects A, B or C");

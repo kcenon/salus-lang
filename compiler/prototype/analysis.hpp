@@ -228,6 +228,7 @@ struct ExprInfo {
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
+    std::vector<bool> exclusive_structure_args;
     std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
     std::vector<std::pair<std::size_t, const Function*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 기본식이다.
     std::vector<std::size_t> excluded_text_sources{}; // 검사한 호출 결과의 대여 출처에서 제외한 인자 슬롯이다.
@@ -296,6 +297,7 @@ struct ClosureInfo {
     std::optional<SyntheticStructure> future;
     Type future_result;
     CaptureAccess access = CaptureAccess::Read;
+    bool is_phi_map = false;
 };
 
 struct GenericEnumKey {
@@ -429,10 +431,11 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
-    FunctionSet output, input, tasks, live_io, cell_writes, ffi;
+    FunctionSet output, input, tasks, live_io, cell_writes, ffi, phi_reveals, debug_hooks, unsafe_blocks;
     Callers callees;
     FunctionSet predicate_targets;
 };
+bool is_protected_type(const Type& type);
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr,
                  const MarkerIdentities* markers = nullptr);
 // 이미 승인한 모듈 선언과 간접 호출의 효과를 기준으로 동기 식을 검사한다.

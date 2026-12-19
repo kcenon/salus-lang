@@ -25,7 +25,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **표준 라이브러리 (23종)** | 3계층 `stdlib/salus/`: 순수 3-엔진 코어(8종), 합성 임상 프로토콜(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
 | **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
 | **툴체인·IDE·패키징** | `salus build --release` 보안 강화(hardening), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`0.39.0`) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
-| **이중 런타임 백엔드** | 외부 의존성 없는 독립 C99 shim(`libsalus_rt.a`) 대 선택형 `kcenon` C++20 어댑터(8개 생태계 저장소) — 6종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
+| **이중 런타임 백엔드** | 외부 의존성 없는 독립 C99 shim(`libsalus_rt.a`) 대 선택형 `kcenon` C++20 어댑터(9개 생태계 저장소) — 6종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 | **임상 프로젝트와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 10종, 아키텍처 패턴 예제(archetype) 6종, Tier-0 결정론적 TUI 앱 3종(ADR-011), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
 
 ## 지금 동작하는 기능
@@ -88,7 +88,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **독립 C99 백엔드 + 컴파일러 프로토타입** | **5.0 / 5.0** | 3-엔진 동작 일치(AST/MIR/LLVM), CMake 프리셋, 12종 libFuzzer 하네스 + 야간 퍼징, TSan/MSan/ASan/UBSan CI, M1/M2/HU 독립 교차 검증 오라클 3종, LLVM 커버리지·품질 게이트, 이상 항목 `ANO-001`~`ANO-012` 전체 종결을 완료했습니다(**잔여 결함 0건**). |
 | **`kcenon` C++20 live-link(실제 링크) 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 live-link CI(ASan/UBSan + TSan + 장시간 안정성 테스트(soak test)), 6종 C ABI 어댑터 야간 퍼징, 핸들 테이블 100만 회 동시 ABA 스트레스, C99 교차 동작 일치(parity), 빌드 스탬프 및 이중 해시 락파일 검증을 완료했습니다(**잔여 결함 0건**). |
 | **프로토타입 범위 종합 품질** | **4.9 / 5.0** | 인프라·런타임 CI(이중 빌드 바이트 단위 동일 재현성, ECDSA P-256 릴리스 서명, CycloneDX 1.5 SBOM, 40-hex 액션 핀, Python 없는 코어 경계) 5.0/5.0과 언어 코어(4.9)·표준 라이브러리(4.9)를 종합한 수치입니다(**0C/0H/0M/0L**). |
-| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도의 임상·규제 축입니다. 공식 단계는 트랙 L **P3**(`G0`~`G2` 통과, `G3`~`G4` 대기)이며, 인증된 제품용 `med.*` 라이브러리, 공식 P5 도구 적격성 평가, 외부 RA·침투 테스트가 아직 완료되지 않았습니다. **임상 및 실제 환자 데이터에는 사용할 수 없습니다.** |
+| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도의 임상·규제 축입니다. 공식 단계는 트랙 L **P3**(`G0`~`G2` 통과, `G3`~`G4` 대기)이며, 인증된 제품용 `med.*` 라이브러리, 공식 P5 도구 적격성 평가, 독립 외부 인력에 의한 RA·침투 테스트·임상 승인이 아직 완료되지 않았습니다(**결정 #23**에 따라 개인 프로젝트 LLM-대리 마일스톤 완료 `personal_milestone_ready: true`와 임상·규제 준비 `clinical_regulatory_ready: false`를 분리합니다). **임상 및 실제 환자 데이터에는 사용할 수 없습니다.** |
 
 ## Salus를 시험해 볼 때 권장 사항
 

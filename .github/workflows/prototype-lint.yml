@@ -18,7 +18,7 @@ jobs:
   lint-and-format:
     name: C/C++ & Python Lint / Typecheck / Action Pins
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,12 +53,11 @@ jobs:
           cmake --build compiler/prototype/build-cmake -j"$(nproc)"
           test -f compiler/prototype/build-cmake/compile_commands.json
 
-      - name: Run clang-tidy on compiler/prototype/native_rt_pool.cpp and runtime/abi
+      - name: Run clang-tidy in parallel across compiler/prototype/*.cpp
         run: |
-          clang-tidy -p compiler/prototype/build-cmake \
-            compiler/prototype/native_rt_pool.cpp \
-            compiler/prototype/i32.cpp \
-            compiler/prototype/units.cpp
+          find compiler/prototype -maxdepth 1 -name '*.cpp' -print0 \
+            | sort -z \
+            | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p compiler/prototype/build-cmake --quiet
 
       - name: Verify clang-format configuration syntax
         run: clang-format --dump-config >/dev/null

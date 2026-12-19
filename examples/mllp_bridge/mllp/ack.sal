@@ -2,6 +2,7 @@
 module mllp.ack;
 
 import salus.hl7;
+import salus.strings;
 
 struct AckPhiContext {
     mrn: Phi<str>;
@@ -14,7 +15,6 @@ fn seal_pid_phi(raw_mrn: str, raw_family: str) -> AckPhiContext {
     AckPhiContext { mrn: m, name: n }
 }
 
-// 기존 9필드 약식 MSH(MSH-8 보안 필드 생략)와 표준 10+필드 HL7 v2 메시지를 모두 salus.hl7::parse 로 연결한다.
 fn normalize_msh_for_hl7(raw: str) -> str {
     let first_seg = text::field(raw, "\r", 0);
     if text::field_count(first_seg, "|") != 9 || text::field(first_seg, "|", 0) != "MSH" {
@@ -43,7 +43,8 @@ fn normalize_msh_for_hl7(raw: str) -> str {
 #[req("REQ-MLLP-002")]
 #[risk_control("RC-MLLP-ACK-VERIFY", hazard = "HAZ-MLLP-SILENT-DROP")]
 export fn build_ack(hl7_message: str) -> str {
-    let first_seg = text::field(hl7_message, "\r", 0);
+    let canon = strings::replace(strings::replace(hl7_message, "\r\n", "\r"), "\n", "\r");
+    let first_seg = text::field(canon, "\r", 0);
     if text::field_count(first_seg, "|") < 9 {
         trace::audit("mllp.ack code=AE reason=MALFORMED_MSH");
         return "MSA|AE|UNKNOWN|MALFORMED_MSH";
@@ -53,7 +54,7 @@ export fn build_ack(hl7_message: str) -> str {
         return "MSA|AE|UNKNOWN|MISSING_MSH";
     }
 
-    let normalized = normalize_msh_for_hl7(hl7_message);
+    let normalized = normalize_msh_for_hl7(canon);
     match hl7::parse(normalized) {
         Err(e) => {
             if e.code == "E_HL7_NO_CTRL" {

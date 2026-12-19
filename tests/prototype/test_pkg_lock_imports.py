@@ -518,6 +518,38 @@ class PkgLockImportTests(unittest.TestCase):
                 self.assertNotEqual(r_ver_case.returncode, 0, f"{label} tampered submodule bypassed tree_digest")
                 self.assertIn("tree digest mismatch", r_ver_case.stderr)
 
+    def test_pkg_install_verifies_signature_before_clone_and_blocks_ext(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "app.salproj"
+            proj.write_text('entry "main.sal";\n', encoding="utf-8")
+            (root / "main.sal").write_text("module app;\nfn main() {}\n", encoding="utf-8")
+            lock = root / "salus.lock"
+            marker = root / "pwned.txt"
+            # Forged signature with ext:: command — must fail signature check BEFORE any git invocation
+            lock.write_text(
+                '[package]\n'
+                'name = "evil"\n'
+                'path = ".salus-build/pkgs/evil/evil.sal"\n'
+                f'digest = "{"a" * 64}"\n'
+                'signature = "' + ("0" * 64) + '"\n'
+                f'git_url = "ext::touch {marker}"\n'
+                f'git_rev = "{"b" * 40}"\n',
+                encoding="utf-8",
+            )
+            res = subprocess.run([str(SALUS), "pkg", "install", str(proj)], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(marker.exists(), "ext:: git clone must never execute on unverified lockfile")
+
+            # Quote / newline injection rejected by pkg lock
+            dep = root / "dep.sal"
+            dep.write_text("module dep;\n", encoding="utf-8")
+            inj = subprocess.run(
+                [str(SALUS), "pkg", "lock", "-o", str(lock), 'dep=dep.sal:ok"\n[package]\n'],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(inj.returncode, 0)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

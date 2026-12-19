@@ -36,7 +36,7 @@ export fn validate_fhir_id(id: str) -> bool {
     while i < n {
         let b = text::byte_at(id, i);
         let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
-                 (b >= 48 && b <= 57) || b == 45 || b == 46;
+        (b >= 48 && b <= 57) || b == 45 || b == 46;
         if !ok {
             return false;
         }
@@ -51,7 +51,11 @@ fn is_leap_year(y: i32) -> bool {
 
 fn days_in_month(y: i32, m: i32) -> i32 {
     if m == 2 {
-        return if is_leap_year(y) { 29 } else { 28 };
+        return if is_leap_year(y) {
+            29
+        } else {
+            28
+        };
     }
     if m == 4 || m == 6 || m == 9 || m == 11 {
         return 30;
@@ -145,7 +149,11 @@ export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
         if !strings::is_empty(p.given) {
             let giv_q = json::quote(p.given);
             let giv_part = f"\"given\":[{giv_q}]";
-            name_inner = if strings::is_empty(name_inner) { giv_part } else { f"{name_inner},{giv_part}" };
+            name_inner = if strings::is_empty(name_inner) {
+                giv_part
+            } else {
+                f"{name_inner},{giv_part}"
+            };
         }
         out = f"{out},\"name\":[{{{name_inner}}}]";
     }
@@ -195,7 +203,9 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
         f"\"value\":{o.value_num}"
     } else {
         let unit_kv = json::kv_str("unit", o.unit);
-        f"\"value\":{o.value_num},{unit_kv}"
+        let sys_kv = json::kv_str("system", "http://unitsofmeasure.org");
+        let ucode_kv = json::kv_str("code", o.unit);
+        f"\"value\":{o.value_num},{unit_kv},{sys_kv},{ucode_kv}"
     };
     return Ok(f"{out},\"valueQuantity\":{{{vq_inner}}}}}");
 }
@@ -216,12 +226,134 @@ export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str,
         if !strings::starts_with(res, "{") || !strings::ends_with(res, "}") {
             return Err(FhirError { code: "E_FHIR_ENTRY", detail: "Bundle entry must be a valid JSON object" });
         }
-        let _ = parse_resource_type(res)?;
-        parts.push(f"{{\"resource\":{res}}}");
+        let rtype = parse_resource_type(res)?;
+        if bundle_type == "transaction" || bundle_type == "batch" {
+            let req_m = json::kv_str("method", "POST");
+            let req_u = json::kv_str("url", rtype);
+            parts.push(f"{{\"resource\":{res},\"request\":{{{req_m},{req_u}}}}}");
+        } else {
+            parts.push(f"{{\"resource\":{res}}}");
+        }
         i += 1;
     }
     let body = strings::join(&parts, ",");
     return Ok(f"{{{rt},{bt},\"entry\":[{body}]}}");
+}
+
+fn json_hex_val(b: i32) -> i32 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    return -1;
+}
+
+fn contains_modifier_extension_key(doc: str) -> bool {
+    let target = "modifierExtension";
+    let tlen = text::byte_len(target);
+    let n = text::byte_len(doc);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(doc, i) != 34 {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        var k: i32 = 0;
+        var matched: bool = true;
+        var done: bool = false;
+        while i < n && !done {
+            let b = text::byte_at(doc, i);
+            if b == 34 {
+                done = true;
+                i += 1;
+                break;
+            }
+            var logical_b: i32 = b;
+            if b == 92 {
+                if i + 1 >= n {
+                    return true;
+                }
+                let esc = text::byte_at(doc, i + 1);
+                if esc == 117 {
+                    if i + 5 >= n {
+                        return true;
+                    }
+                    let d0 = json_hex_val(text::byte_at(doc, i + 2));
+                    let d1 = json_hex_val(text::byte_at(doc, i + 3));
+                    let d2 = json_hex_val(text::byte_at(doc, i + 4));
+                    let d3 = json_hex_val(text::byte_at(doc, i + 5));
+                    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 {
+                        return true;
+                    }
+                    if d0 == 0 && d1 == 0 {
+                        logical_b = d2 * 16 + d3;
+                    } else {
+                        matched = false;
+                    }
+                    i += 6;
+                } else {
+                    if esc == 110 {
+                        logical_b = 10;
+                    }
+                    else if esc == 114 {
+                        logical_b = 13;
+                    }
+                    else if esc == 116 {
+                        logical_b = 9;
+                    }
+                    else if esc == 98 {
+                        logical_b = 8;
+                    }
+                    else if esc == 102 {
+                        logical_b = 12;
+                    }
+                    else {
+                        logical_b = esc;
+                    }
+                    i += 2;
+                }
+            } else {
+                i += 1;
+            }
+            if matched {
+                if k < tlen && logical_b == text::byte_at(target, k) {
+                    k += 1;
+                } else {
+                    matched = false;
+                }
+            }
+        }
+        if !done {
+            return true;
+        }
+        var j: i32 = i;
+        while j < n {
+            let wb = text::byte_at(doc, j);
+            if wb == 32 || wb == 9 || wb == 10 || wb == 13 {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if matched && k == tlen && j < n && text::byte_at(doc, j) == 58 {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Fail-closed check for any `modifierExtension` member anywhere in a FHIR JSON document (CL-22).
+export fn has_modifier_extension(doc: str) -> bool {
+    if !json::is_valid(doc) {
+        return true;
+    }
+    return contains_modifier_extension_key(doc);
 }
 
 /// Extracts `resourceType` from a FHIR JSON document.
@@ -239,8 +371,14 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
 }
 
 /// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
-/// Preserves absent `gender` as `""` rather than fabricating `"unknown"`.
+/// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
 export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
     let rt = parse_resource_type(doc)?;
     if rt != "Patient" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Patient" });
@@ -253,8 +391,19 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     if !strings::is_empty(gender) && !validate_gender(gender) {
         return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid Patient.gender" });
     }
-    let family = json::try_get_str(doc, "name.0.family").unwrap_or("");
-    let given = json::try_get_str(doc, "name.0.given.0").unwrap_or("");
+    var name_idx: i32 = 0;
+    let name_count = json::array_len(doc, "name");
+    var probe: i32 = 0;
+    while probe < name_count && probe < 8 {
+        let u = json::try_get_str(doc, f"name.{probe}.use").unwrap_or("");
+        if u == "official" {
+            name_idx = probe;
+            break;
+        }
+        probe += 1;
+    }
+    let family = json::try_get_str(doc, f"name.{name_idx}.family").unwrap_or("");
+    let given = json::try_get_str(doc, f"name.{name_idx}.given.0").unwrap_or("");
     let birth_date = json::try_get_str(doc, "birthDate").unwrap_or("");
     if !validate_fhir_date(birth_date) {
         return Err(FhirError { code: "E_FHIR_DATE", detail: "invalid Patient.birthDate" });
@@ -268,8 +417,14 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     });
 }
 
-/// Parses and validates `status` from a FHIR R4 Observation JSON document.
+/// Parses and validates `status` from a FHIR R4 Observation JSON document (CL-22).
 export fn parse_observation_status(doc: str) -> Result<str, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
     let rt = parse_resource_type(doc)?;
     if rt != "Observation" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Observation" });

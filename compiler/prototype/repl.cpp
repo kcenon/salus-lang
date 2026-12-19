@@ -255,7 +255,9 @@ struct ActiveNativeCell {
 };
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
-    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io, &effects.cell_writes, &effects.ffi})
+    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io,
+                                  &effects.cell_writes, &effects.ffi, &effects.phi_reveals,
+                                  &effects.debug_hooks, &effects.unsafe_blocks})
         for (const auto* fn : *functions)
             if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
     return false;
@@ -591,7 +593,10 @@ struct NativeSession {
         if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
-            if (result_type == mir::Type::I32) {
+            if (result_type.kind != mir::Type::Array && result_type.kind != mir::Type::Struct &&
+                detail::is_protected_type(result_detail)) {
+                output << "<masked>\n";
+            } else if (result_type == mir::Type::I32) {
                 output << result.scalar;
                 if (!result_detail.unit.symbols.empty()) output << ' ' << unit_text(result_detail.unit);
                 output << '\n';
@@ -676,7 +681,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     std::map<std::uint32_t, std::map<std::string, std::string, std::less<>>> breakpoints;
     std::vector<modules::File> files;
     std::string source_path = path;
-    constexpr const char* changed_graph = "module graph changed; use :load at the prompt";
+    static constexpr const char changed_graph[] = "module graph changed; use :load at the prompt";
     auto build = [&](const std::string& request, const NativeSession* previous) -> std::shared_ptr<const NativeSession> {
         files.clear();
         const bool project_file = project::is_manifest(request);

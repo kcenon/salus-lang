@@ -71,6 +71,13 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
     if (const auto* range = bounded_range_owner(path, e.pos))
         return check_bounded_range_constructor(e, path, scope, *range);
     if (const auto ext_it = extern_functions_.find(path); ext_it != extern_functions_.end()) {
+        if (in_phi_map_) {
+            fail(e.pos, "E_PHI",
+                 "Phi.map closure must be pure and cannot call extern \"C\" function `" + path + "` [CL-72]");
+        }
+        if (in_contract_) {
+            fail(e.pos, "E_TYPE", "a contract predicate cannot call extern \"C\" function `" + path + "`");
+        }
         if (unsafe_depth_ == 0) {
             fail(e.pos, "E_TYPE",
                  "extern \"C\" function `" + path + "` can only be called inside a #[safety(\"...\")] unsafe block");
@@ -176,6 +183,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
 
     if (path == "dev::breakpoint_if" || path == "dev::trace") {
         require_arity(e, path, 1, e.args.size());
+        if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `" + path + "` [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + path + "`");
         const std::string& current_mod =
             (current_function_ && current_function_->pos.file != 0 && current_function_->pos.file < program_.modules.size())
@@ -201,6 +209,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             require_assignable(simple_type(Kind::Text), t, e.args[0].pos, "message of `dev::trace`");
             info.builtin = Builtin::DevTrace;
         }
+        if (current_function_) debug_hook_effects_.insert(current_function_);
         info.type = void_type();
         return record(e, std::move(info));
     }
@@ -697,6 +706,8 @@ void Checker::bind_arguments(const Expr& e, const Function& fn, const std::strin
 
 Type Checker::check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope,
                          const ClosureInfo* closure, const Type* checked_receiver) {
+    if (!in_cell_ && fn.is_test && (!current_function_ || !current_function_->is_test))
+        fail(e.pos, "E_PROFILE", "cannot call #[test] function `" + fn.name + "` from non-test code");
     const bool constant_call = checking_constant_value_ || (current_function_ && current_function_->is_constexpr);
     if (constant_call && !fn.is_constexpr)
         fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
@@ -753,6 +764,10 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
             expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                            : check_expected(e.args[i], scope, expected);
+        if (expected.exclusive_structure && !(i == 0 && checked_receiver)) {
+            info.exclusive_structure_args.resize(e.args.size());
+            info.exclusive_structure_args[i] = true;
+        }
         if (expected.shared_structure && !(i == 0 && checked_receiver)) {
             const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
@@ -1527,8 +1542,10 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
 
     if (receiver.kind == Kind::Phi && name == "reveal") {
         if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `.reveal()` [CL-72]");
+        if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `.reveal()`");
         require_arity(e, ".reveal", 1, args.size());
         require_assignable(simple_type(Kind::Text), args[0], e.args[1].pos, "audit reason for `.reveal()`");
+        if (current_function_) phi_reveal_effects_.insert(current_function_);
         info.method = Method::PhiReveal;
         info.type = phi_inner(receiver);
         return record(e, std::move(info));
@@ -1950,7 +1967,8 @@ bool Checker::is_sync_type(const Type& t, std::unordered_set<const StructInfo*>&
         if (t.structure->arc) {
             if (t.structure->fields.empty()) return true;
             const Type& payload = t.structure->fields.front();
-            return is_send_type(payload, seen) && is_sync_type(payload, seen);
+            std::unordered_set<const StructInfo*> send_seen;
+            return is_send_type(payload, send_seen) && is_sync_type(payload, seen);
         }
         if (t.structure->vector_element) return is_sync_type(*t.structure->vector_element, seen);
         for (const auto& field : t.structure->fields)

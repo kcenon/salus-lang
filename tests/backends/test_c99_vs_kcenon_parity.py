@@ -31,6 +31,7 @@ extern "C" {
 
     fn salus_rt_dicom_new() -> i32;
     fn salus_rt_bridge_hl7_orm_to_mwl(hl7: str, dst: i32) -> i32;
+    fn salus_rt_dicom_set_tag(h: i32, tag: str, vr: str, val: str) -> i32;
     fn salus_rt_dicom_get_tag(h: i32, tag: str) -> str;
     fn salus_rt_dicom_deidentify_ps315(h: i32) -> i32;
     fn salus_rt_dicom_free(h: i32) -> i32;
@@ -72,6 +73,8 @@ fn main() {
     let bad_pn: str = "MSH|^~\\&|HIS|HOSP|RIS|PACS|20261213||ORM^O01|M2|P|2.5\rPID|1||P200||DOE=X^JOHN\rOBR|1||ACC-200|CT";
     io::println(salus_rt_bridge_hl7_orm_to_mwl(bad_pn, ds) < 0);
 
+    io::println(salus_rt_dicom_deidentify_ps315(ds) < 0);
+    io::println(salus_rt_dicom_set_tag(ds, "00280301", "CS", "NO"));
     io::println(salus_rt_dicom_deidentify_ps315(ds));
     io::println(salus_rt_dicom_free(ds));
 

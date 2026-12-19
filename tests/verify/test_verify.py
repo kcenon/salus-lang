@@ -80,7 +80,7 @@ class VerificationCLI(unittest.TestCase):
             dest = self.project / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)
-        for directory in ("tests/ui", "tests/run"):
+        for directory in ("tests/ui", "tests/run", "stdlib"):
             shutil.copytree(ROOT / directory, self.project / directory)
         # These fixtures stop before the editor stages and have no installed npm packages.
         (self.caller / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -89,15 +89,20 @@ class VerificationCLI(unittest.TestCase):
         self.binary = self.compiler / "build/salus"
         self.binary.parent.mkdir(parents=True)
         self.binary.symlink_to(REAL_BINARY)
+        rt_archive = REAL_BINARY.parent / "libsalus_rt.a"
+        if rt_archive.is_file():
+            (self.binary.parent / "libsalus_rt.a").symlink_to(rt_archive)
         (self.compiler / "Makefile").write_text("all:\n\t@:\n", encoding="utf-8")
 
     def report(self, *args, code=0, env=None, status=None):
-        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. 도구 탐지 시험은 환경을 직접 준다.
+        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. --hazard(3엔진)와 도구 탐지 시험만 실제 Clang/환경을 쓴다.
         if env is None:
-            env = dict(os.environ, SALUS_CLANGXX=sys.executable,
-                       PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
+            env = dict(os.environ, PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
+            if "--hazard" not in args:
+                env["SALUS_CLANGXX"] = sys.executable
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
-                             cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+                             cwd=self.caller, capture_output=True, text=True, env=env,
+                             timeout=60 if "--hazard" in args else 30)
         report = json.loads(run.stdout)
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.returncode, code, (run.stdout, run.stderr))
@@ -135,7 +140,7 @@ class VerificationCLI(unittest.TestCase):
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
-                    "local-modules", "literal-range", "div-zero", "overflow-add",
+                    "local-modules", "hl7-required-fields-ack", "order-version-effects", "hl7-lenient-profile", "literal-range", "div-zero", "overflow-add",
                     "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -153,12 +158,20 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-11"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-12"]["cases"], ["integer-unit-loss"])
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-17"]["cases"], ["hl7-required-fields-ack"])
+        self.assertEqual(rows["HZ-P0-17"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-19"]["cases"], ["order-version-effects"])
+        self.assertEqual(rows["HZ-P0-19"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-20"]["cases"], ["hl7-lenient-profile"])
+        self.assertEqual(rows["HZ-P0-20"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
         fixtures = {path for row in rows.values() for path in row["fixtures"]}
         self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
         self.assertEqual(result["hazard_syntax"]["passed"], len(fixtures))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
+            phases = {o["phase"] for o in case["observations"]}
+            self.assertTrue(phases.isdisjoint({"mir", "mir-combined", "native", "native-combined"}), phases)
         timeout = {obs["phase"]: obs for obs in cases["timeout-cancel"]["observations"]}
         self.assertEqual(timeout["combined"]["stdout"], "audit:drop-child\ntimeout\n")
         self.assertEqual(timeout["task-trace"]["schedule"], "deadline-first")
@@ -254,10 +267,33 @@ class VerificationCLI(unittest.TestCase):
         cases = {case["id"]: case for case in rep["cases"]}
         self.assertEqual(set(cases), {"drop-normal", "unwind-assert", "panic-cleanup"})
         self.assertEqual(len(rep["cases"]), len(cases))
-        combined = next(obs for obs in cases["panic-cleanup"]["observations"] if obs["phase"] == "combined")
-        self.assertEqual(combined["stdout"].splitlines(), [
-            "begin", "audit:worker", "audit:caller", "tests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed"])
-        self.assertEqual((combined["returncode"], row["fixtures"]), (1, ["tests/run/p0-panic-cleanup.sal"]))
+        phases = {obs["phase"] for obs in cases["panic-cleanup"]["observations"]}
+        self.assertLessEqual({"check", "run", "combined", "mir", "mir-combined", "native", "native-combined"}, phases)
+        expected_lines = [
+            "begin", "audit:worker", "audit:caller", "tests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed"]
+        for phase_name in ("combined", "mir-combined", "native-combined"):
+            combined = next(obs for obs in cases["panic-cleanup"]["observations"] if obs["phase"] == phase_name)
+            self.assertEqual(combined["stdout"].splitlines(), expected_lines)
+            self.assertEqual(combined["returncode"], 1)
+        self.assertEqual(row["fixtures"], ["tests/run/p0-panic-cleanup.sal"])
+
+    def test_hazard_mode_runs_all_three_engines_including_static_rejections(self):
+        rep_unit = self.report("--hazard", "HZ-P0-01")
+        self.assertEqual(rep_unit["hazards"][0]["status"], "passed")
+        for case in rep_unit["cases"]:
+            self.assertLessEqual({"check", "run", "mir", "native"}, {o["phase"] for o in case["observations"]})
+        for hid, cid in (("HZ-P0-17", "hl7-required-fields-ack"),
+                         ("HZ-P0-19", "order-version-effects"),
+                         ("HZ-P0-20", "hl7-lenient-profile")):
+            rep = self.report("--hazard", hid)
+            row, = rep["hazards"]
+            self.assertEqual((row["id"], row["status"]), (hid, "passed"))
+            case, = rep["cases"]
+            self.assertEqual((case["id"], case["status"]), (cid, "passed"))
+            phases = {o["phase"] for o in case["observations"]}
+            self.assertLessEqual({"check", "run", "mir", "native"}, phases)
+            if cid == "hl7-lenient-profile":
+                self.assertIn("native-combined", phases)
 
     def test_design_only_hazard_and_failed_build_never_claim_an_observation(self):
         (self.compiler / "Makefile").write_text("all:\n\t@false\n", encoding="utf-8")
@@ -506,7 +542,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/m1/test_track_m_reproducibility.py", "tests/m1/test_seed_catalog.py",
                      "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
                      "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py",
-                     "tests/claims/test_claims.py", "tests/perf/test_perf_guarantees.py",
+                     "tests/claims/test_claims.py", "tests/claims/test_claims_evidence.py", "tests/perf/test_perf_guarantees.py",
                      "tests/prototype/test_p1b_acceptance.py", "tests/prototype/test_supervisor_and_dev.py",
                      "tests/prototype/test_compiler_audit_and_allow.py", "tests/prototype/test_phi_generic.py",
                      "tests/prototype/test_cli_lint_and_safety_class.py", "tests/prototype/test_cli_pkg_lock.py",
@@ -527,6 +563,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_g3b_dicom_defensive_fuzz.py",
                      "tests/prototype/test_sbom_sealed_integrity.py", "tests/prototype/test_m5_and_evidence.py",
                      "tests/prototype/test_cvd_drill.py", "tests/prototype/test_qualification_kit.py",
+                     "tests/prototype/test_g4_review_dossier.py",
                      "tests/prototype/test_p4_pacs.py", "tests/dicom/test_mwl_acceptance.py", "tests/dicom/test_stgcmt_acceptance.py", "tests/prototype/test_fhir_ig_acceptance.py", "tests/prototype/test_volume_3d_acceptance.py", "tests/g2/test_target_approval_contract.py", "tests/dicom/test_mpps_acceptance.py", "tests/prototype/test_fhirpath_acceptance.py", "tests/prototype/test_fhir_r5_acceptance.py", "tests/prototype/test_process_env_time_io.py", "tests/prototype/test_filesystem_io.py", "tests/prototype/test_ergonomics_text_dx.py", "tests/prototype/test_map_and_json.py", "tests/prototype/test_native_extern_c.py", "tests/prototype/test_general_net_and_stdlib.py", "tests/prototype/test_sqlite_and_gateway_live.py", "tests/prototype/test_rt_pool_abi.py", "tests/prototype/test_rt_tls_http_abi.py", "tests/prototype/test_rt_framing_abi.py", "tests/prototype/test_rt_db_crash_recovery.py", "tests/prototype/test_rt_observability_abi.py", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_build_autolink.py", "tests/prototype/test_i64_arithmetic.py", "tests/prototype/test_pkg_lock_imports.py", "tests/prototype/test_cli_lsp.py", "tests/prototype/test_u32_and_bitwise.py", "tests/prototype/test_stdlib_codec_datetime_worker.py", "tests/prototype/test_stdlib_crypto_and_doc.py", "tests/prototype/test_stdlib_path_cli.py",
                      "tests/backends/test_c99_vs_kcenon_parity.py",
                      "tests/fuzz/differential/test_differential_parity.py",
@@ -596,7 +633,7 @@ class VerificationCLI(unittest.TestCase):
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog",
-            "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "perf-guarantees",
+            "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
@@ -605,7 +642,7 @@ class VerificationCLI(unittest.TestCase):
             "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -684,7 +721,7 @@ class VerificationCLI(unittest.TestCase):
                              code=0, env=env, status="incomplete")
         stages = {s["id"]: s for s in report["stages"]}
         native = set(load_verify().REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}
-        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "perf-guarantees",
+        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "g4-review-dossier", "perf-guarantees",
                              "frontend-unit", "sanitizer-build", "sanitizer-frontend", "sanitizer-engines"}:
             self.assertEqual(stages[sid]["status"], "unavailable", sid)
         self.assertEqual(stages["native-lifecycle-asan"]["requires"], ["native-runtime"])
@@ -757,7 +794,7 @@ class VerificationCLI(unittest.TestCase):
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog",
-            "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "perf-guarantees",
+            "m2", "g2-audit", "g2-prototype", "g2-engines", "g2-parity", "claims", "claims-evidence", "perf-guarantees",
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
@@ -766,7 +803,7 @@ class VerificationCLI(unittest.TestCase):
             "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -875,6 +912,49 @@ class VerificationCLI(unittest.TestCase):
         missing = self.report("--changed", "--base", "no-such-branch", code=2, env=env)
         self.assertEqual(([s["id"] for s in missing["stages"]], missing["cases"]), (["changed-paths"], []))
 
+    def test_ci_profile_runs_only_selected_stages_and_matches_workflow(self):
+        env = self.staged_environment()
+        verify = load_verify()
+        for profile in ("safety-pr", "safety-pr-sanitizers"):
+            with self.subTest(profile=profile):
+                result = self.report("--ci-profile", profile, code=0, env=env, status="selective")
+                self.assertEqual(result["mode"], "ci-profile")
+                self.assertEqual(result["selection"]["kind"], "ci-profile")
+                self.assertEqual(result["selection"]["profile"], profile)
+                chosen = set(verify.CI_PROFILES[profile])
+                chosen |= {prior for sid in chosen for prior in verify.STAGE_PREREQUISITES.get(sid, ())}
+                ran = [s["id"] for s in result["stages"] if s["status"] != "skipped"]
+                self.assertEqual(ran, ["build", *[sid for sid in verify.STAGE_INPUTS if sid in chosen]])
+                self.assertTrue(all(s["status"] == "passed" for s in result["stages"] if s["id"] in ran))
+                skipped = [s for s in result["stages"] if s["status"] == "skipped"]
+                self.assertEqual([s["id"] for s in skipped],
+                                 [sid for sid in verify.STAGE_INPUTS if sid not in chosen])
+                self.assertEqual(result["skipped_stages"],
+                                 [{"id": s["id"], "reason": s["reason"]} for s in skipped])
+                self.assertEqual(result["unavailable_stages"], [])
+                self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
+
+        listed = subprocess.run([sys.executable, "-IB", str(self.script), "--list-profile", "safety-pr"],
+                                cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        payload = json.loads(listed.stdout)
+        self.assertEqual(payload["profile"], "safety-pr")
+        self.assertEqual([s["id"] for s in payload["stages"]],
+                         [sid for sid in verify.STAGE_INPUTS if sid in verify.CI_PROFILES["safety-pr"]])
+        self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
+
+        reg_yml = (ROOT / ".github/workflows/prototype-regression.yml").read_text(encoding="utf-8")
+        self.assertIn("--ci-profile safety-pr", reg_yml)
+        self.assertIn("--ci-profile safety-pr-sanitizers", reg_yml)
+        self.assertNotIn("for suite in", reg_yml)
+        covered = verify.workflow_covered_suites(ROOT)
+        for profile in ("safety-pr", "safety-pr-sanitizers"):
+            for entry in verify.resolve_ci_profile(profile):
+                if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                    self.assertIn(entry["suite"], covered["prototype-regression.yml"], f"{profile}:{entry['id']}")
+        self.assertIn("tests/acceptance/test_acceptance.py", covered["prototype-quality.yml"])
+        self.assertEqual(list((ROOT / "compiler/prototype").glob("build-verify-*")), [])
+
 
 def load_verify():
     spec = importlib.util.spec_from_file_location("salus_verify_for_test", ROOT / "tools/verify.py")
@@ -915,7 +995,7 @@ class StageExecution(unittest.TestCase):
             binary = Path(tmp) / "another build" / "salus"
             binary.parent.mkdir()
             binary.symlink_to(sys.executable)
-            target = (set(self.verify.REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
+            target = (set(self.verify.REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}) | {"qualification-kit", "g4-review-dossier"}
             with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
                     self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
                 for stage in self.verify.full_stages(binary):
@@ -1195,6 +1275,15 @@ class ChangeSelection(unittest.TestCase):
         self.assertEqual(problems, ["단계 대응표에 없는 단계: new-stage", "단계 대응표에 없는 단계 이름: renamed",
                                     "빠른 검증에 없는 단계 이름: typo", "cli: 없는 경로 examples/gone/",
                                     "frontend-golden: 입력이 비어 어떤 변경에도 실행되지 않는다"])
+
+    def test_ci_profiles_validation_catches_typos_and_duplicates(self):
+        self.verify.CI_PROFILES = {
+            **self.verify.CI_PROFILES,
+            "broken": ("cli", "cli", "no-such-stage"),
+        }
+        problems = self.verify.selection_table_problems(self.stages, ROOT)
+        self.assertIn("CI 프로필 broken에 없는 단계 이름: no-such-stage", problems)
+        self.assertIn("CI 프로필 broken에 중복된 단계가 있다", problems)
 
 
 class StageInputsCoverReads(unittest.TestCase):

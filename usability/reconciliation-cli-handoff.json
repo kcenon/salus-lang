@@ -1,0 +1,60 @@
+{
+  "schema": "salus-usability-handoff-v1",
+  "formative_usability": "not measured",
+  "representative_user_participants": 0,
+  "walkthrough_id": "G3B-WALKTHROUGH-2026-001",
+  "walkthrough_scope": "python-controller-model",
+  "walkthrough_tool": "tools/quarantine_cli.py",
+  "use_specification_ref": "docs/prereg/g3b-med-ops-formative.md",
+  "safety_manual": "docs/safety-manual.md",
+  "residual_use_risks": [
+    {
+      "id": "UR-01",
+      "task": "assign",
+      "hazard": "Wrong-patient or wrong-order linkage under similar MRN / patient name (homonym) conditions",
+      "control_status": "Technical distractor test passed on Python controller; interactive human confirmation screen not evaluated",
+      "manufacturer_mitigation": "Enforce dual-identifier confirmation UI (PatientName + MRN + DOB + AccessionNumber) and test with target operators under IEC 62366"
+    },
+    {
+      "id": "UR-02",
+      "task": "release",
+      "hazard": "Confusion between orderless quarantine release, discard retraction, and audit-outage hold state",
+      "control_status": "Audit-outage hold (CL-28) enforced in Python controller; operator comprehension of held state unmeasured",
+      "manufacturer_mitigation": "Present explicit modal distinction between HELD (no external commit), RELEASED (orderless link), and DISCARD with non-ambiguous labels"
+    },
+    {
+      "id": "UR-03",
+      "task": "correct",
+      "hazard": "Prematurely closing or retrying UNCERTAIN study correction after lost downstream response",
+      "control_status": "Optimistic locking (E_STALE_REVISION) and UNCERTAIN external_verified gate enforced in Python controller",
+      "manufacturer_mitigation": "Display immutable PACS digest, open correction flag, and required out-of-band verification workflow before operator retry"
+    },
+    {
+      "id": "UR-04",
+      "task": "batch",
+      "hazard": "Over-broad selection or unintended multi-study linkage during batch release or auto-rematch",
+      "control_status": "Server batch cap, expanded wildcard ban, and CL-30 single-study auto-rematch exclusion enforced in controller",
+      "manufacturer_mitigation": "Show per-study summary list requiring explicit individual item confirmation prior to executing batch actions"
+    },
+    {
+      "id": "UR-05",
+      "task": "export_for_review",
+      "hazard": "PHI exposure via terminal scrollback, clipboard, screen sharing, or orphaned temporary review copies",
+      "control_status": "DICOM UID validation, 0o600 review export containment, and copy wipe enforced in controller",
+      "manufacturer_mitigation": "Integrate OS workstation screen-lock, session idle timeout, scrollback suppression, and automated copy TTL reaper"
+    },
+    {
+      "id": "UR-06",
+      "task": "all",
+      "hazard": "Unvalidated operator display interpretation and ergonomics (0 representative users observed)",
+      "control_status": "Formative usability explicitly not measured (Decision #19); interactive TUI/CLI workflow not exercised with clinicians",
+      "manufacturer_mitigation": "Conduct IEC 62366 formative and summative human-factors evaluations (>= 15 participants per user group per FDA guidance) prior to deployment"
+    }
+  ],
+  "manufacturer_duties": [
+    "Establish complete IEC 62366-1 usability engineering file covering use specification, UI prototypes, formative evaluation, and summative validation",
+    "Validate operator authentication, session idle-lock, and role-based authorization on the deployed workstation environment",
+    "Implement interactive dual-identifier display and unambiguous wording for orderless release, stale-revision retry, and audit-outage hold",
+    "Train radiology operations staff on quarantine reconciliation SOPs, UNCERTAIN outcome verification, and PHI review-copy wiping"
+  ]
+}

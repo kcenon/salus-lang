@@ -44,6 +44,10 @@ fn mosteller_bsa_and_ibw_match_clinical_reference() {
     assert(bsa_val > 1.999[m2] && bsa_val < 2.001[m2]);
     let ibw_m = bsa::devine_ibw(177.8[cm], 0); // 5ft + 10in -> 50 + 23 = 73.0 kg
     assert(ibw_m > 72.9[kg] && ibw_m < 73.1[kg]);
+    let s_lo = bsa::approx_sqrt(1.0e-6);
+    assert(s_lo > 0.000999 && s_lo < 0.001001);
+    let s_hi = bsa::approx_sqrt(1.0e6);
+    assert(s_hi > 999.999 && s_hi < 1000.001);
 }
 
 #[test]

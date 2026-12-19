@@ -26,7 +26,8 @@ inline std::optional<std::string> read_file(const std::string& path) {
     return open_binary(in, path) ? read_bytes(in) : std::nullopt;
 }
 
-inline bool write_file_atomic(const std::string& path, std::string_view content, bool follow_symlink = true) {
+inline bool write_file_atomic(const std::string& path, std::string_view content, bool follow_symlink = true,
+                              std::optional<int> explicit_mode = std::nullopt) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path target(path);
@@ -36,11 +37,28 @@ inline bool write_file_atomic(const std::string& path, std::string_view content,
         const fs::path canon = fs::canonical(target, ec);
         if (!ec && !canon.empty()) target = canon;
     }
+    if (!follow_symlink) {
+        const fs::path abs_target = fs::absolute(target, ec);
+        if (!ec && abs_target.has_parent_path()) {
+            fs::path cur;
+            for (const auto& part : abs_target.parent_path()) {
+                cur /= part;
+                if (part.empty() || part == "/") continue;
+                std::error_code sec;
+                if (fs::is_symlink(cur, sec)) {
+                    // Reject symlinked non-system directory components inside user workspaces.
+                    std::string s = cur.string();
+                    if (s != "/var" && s != "/tmp" && s != "/etc") return false;
+                }
+            }
+        }
+    }
 #ifndef _WIN32
     mode_t mode = 0644;
     bool has_existing = false;
     struct stat st{};
-    if (::stat(target.c_str(), &st) == 0) {
+    if (!follow_symlink ? (::lstat(target.c_str(), &st) == 0) : (::stat(target.c_str(), &st) == 0)) {
+        if (!follow_symlink && S_ISLNK(st.st_mode)) return false;
         mode = st.st_mode & 0777;
         has_existing = true;
     }
@@ -60,6 +78,7 @@ inline bool write_file_atomic(const std::string& path, std::string_view content,
         off += static_cast<std::size_t>(n);
     }
     const mode_t target_mode = [&]() -> mode_t {
+        if (explicit_mode) return static_cast<mode_t>(*explicit_mode & 0777);
         if (has_existing) return mode;
         const mode_t cur_umask = ::umask(0);
         ::umask(cur_umask);

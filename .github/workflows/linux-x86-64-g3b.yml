@@ -3,13 +3,75 @@ name: Linux x86-64 G3b CT HU Oracle & Gateway Suite (#25, #58-#64)
 on:
   push:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/m1-hu/**"
+      - "review/m1-seeds.tsv"
+      - "review/m1-hl7/**"
+      - "review/m1-fhir/**"
+      - "review/m1-dicom/**"
+      - "review/m1-units/**"
+      - "review/m2-equivalence/**"
+      - "review/m4-gateway/**"
+      - "tests/m1/**"
+      - "tests/m2/test_equivalence.py"
+      - "tests/prototype/test_g3b_*.py"
+      - "tests/prototype/test_m4_gateway_differential.py"
+      - "docs/prereg/g1-decision-package.md"
+      - "docs/prereg/m1-readiness.md"
+      - "docs/prereg/m3-mvp-hazards.md"
+      - "docs/prereg/g3b-decision-package.md"
+      - "docs/prereg/g3b-med-ops-formative.md"
+      - "docs/safety-manual.md"
+      - "spec/gateway-transitions.md"
+      - "tools/gateway_journal.py"
+      - "tools/quarantine_cli.py"
+      - "tools/med_dicom.py"
+      - "tools/g3b_reconcile_walkthrough.py"
+      - "tools/salus_evidence.py"
+      - ".github/workflows/linux-x86-64-g3b.yml"
   pull_request:
     branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "review/m1-hu/**"
+      - "review/m1-seeds.tsv"
+      - "review/m1-hl7/**"
+      - "review/m1-fhir/**"
+      - "review/m1-dicom/**"
+      - "review/m1-units/**"
+      - "review/m2-equivalence/**"
+      - "review/m4-gateway/**"
+      - "tests/m1/**"
+      - "tests/m2/test_equivalence.py"
+      - "tests/prototype/test_g3b_*.py"
+      - "tests/prototype/test_m4_gateway_differential.py"
+      - "docs/prereg/g1-decision-package.md"
+      - "docs/prereg/m1-readiness.md"
+      - "docs/prereg/m3-mvp-hazards.md"
+      - "docs/prereg/g3b-decision-package.md"
+      - "docs/prereg/g3b-med-ops-formative.md"
+      - "docs/safety-manual.md"
+      - "spec/gateway-transitions.md"
+      - "tools/gateway_journal.py"
+      - "tools/quarantine_cli.py"
+      - "tools/med_dicom.py"
+      - "tools/g3b_reconcile_walkthrough.py"
+      - "tools/salus_evidence.py"
+      - ".github/workflows/linux-x86-64-g3b.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   linux-x86-64-g3b:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

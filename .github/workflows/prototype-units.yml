@@ -19,6 +19,7 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       compiler: ${{ steps.filter.outputs.compiler }}
     steps:
@@ -44,6 +45,7 @@ jobs:
 
   conversions:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +108,7 @@ jobs:
 
   dcmtk-interop:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       SALUS_DOCKER_TOOLCHAIN: salus-test-toolchain:trixie
       SALUS_DCMTK_IMAGE: salus-dcmtk-validation:3ff7593
@@ -133,6 +136,7 @@ jobs:
   native-repl-sanitizers:
     name: native-repl-sanitizers (linux-x86-64)
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       SALUS_CLANGXX: clang++
     steps:
@@ -159,6 +163,7 @@ jobs:
     needs: [changes]
     if: github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true'
     runs-on: macos-latest
+    timeout-minutes: 25
     env:
       SALUS_CLANGXX: /usr/bin/clang++
     steps:

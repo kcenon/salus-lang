@@ -198,7 +198,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      (info.method == Method::ResultMapOr &&
                       is_owned(result_success_type(*analysis_.exprs.at(&expr.args.front()).type.structure))) ||
                      info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
-                     info.method == Method::ResultMapErr, info.forwards_mutable_borrow};
+                     info.method == Method::ResultMapErr, info.forwards_mutable_borrow,
+                     &info.exclusive_structure_args};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -1431,10 +1432,41 @@ void Checker::collect_signatures() {
             fail(impl_decl.pos, "E_TYPE",
                  "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
     }
+    auto contains_range_value = [](auto& self, const Type& t, std::unordered_set<const StructInfo*>& seen) -> bool {
+        if (t.kind == Kind::RangeValue) return true;
+        if (t.kind == Kind::Array) return t.element && self(self, *t.element, seen);
+        if (t.kind != Kind::Struct || !t.structure) return false;
+        if (!seen.insert(t.structure).second) return false;
+        if (t.structure->vector_element && self(self, *t.structure->vector_element, seen)) return true;
+        for (const Type& f : t.structure->fields)
+            if (self(self, f, seen)) return true;
+        for (const Type& a : t.structure->all_type_arguments())
+            if (self(self, a, seen)) return true;
+        for (const VariantInfo& v : t.structure->variants)
+            for (const Type& f : v.fields)
+                if (self(self, f, seen)) return true;
+        return false;
+    };
+    const auto check_ffi_type = [&](Position pos, const Type& t) {
+        if (is_protected(t)) {
+            fail(pos, "E_PHI",
+                 "extern \"C\" signature cannot use protected type `" + type_text(t) + "`");
+        }
+        std::unordered_set<const StructInfo*> seen;
+        if (contains_range_value(contains_range_value, t, seen)) {
+            fail(pos, "E_TYPE",
+                 "extern \"C\" signature cannot use range-constrained type `" + type_text(t) + "`");
+        }
+    };
     for (const ExternFunction& ext : program_.extern_functions) {
         Signature sig;
-        for (const Parameter& p : ext.params) sig.params.push_back(resolve_type(p.type));
+        for (const Parameter& p : ext.params) {
+            Type pt = resolve_type(p.type);
+            check_ffi_type(p.type.pos, pt);
+            sig.params.push_back(std::move(pt));
+        }
         sig.result = resolve_type(ext.result);
+        check_ffi_type(ext.result.pos, sig.result);
         if (!extern_functions_.emplace(ext.name, sig).second)
             fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
         analysis_.extern_functions.emplace(ext.name, std::move(sig));
@@ -2141,6 +2173,18 @@ void Checker::check_effects(const Effects* loaded_effects) {
         }
         if (effects.ffi.contains(callee)) {
             fail(pos, "E_TYPE", who + "call extern \"C\" FFI");
+        }
+        if (effects.phi_reveals.contains(callee)) {
+            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
+                 who + "reveal PHI [CL-72]");
+        }
+        if (effects.debug_hooks.contains(callee)) {
+            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
+                 who + "invoke dev instrumentation");
+        }
+        if (effects.unsafe_blocks.contains(callee)) {
+            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
+                 who + "execute an unsafe block");
         }
         if (unknown_effects.contains(callee))
             fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
@@ -3247,6 +3291,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     {
         FunctionBodyContext boundary(*this, fn, true);
         if (phi_map_input && phi_pure) {
+            closure.is_phi_map = true;
             in_phi_map_ = true;
             in_contract_ = true;
             predicate_outer_ = &outer;

@@ -12,10 +12,20 @@
 #include "units.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#include <windows.h>
+#include <bcrypt.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -33,6 +43,288 @@ bool uses_host_backend(const std::string& input) {
     if (!salus::project::is_manifest(input)) return true;
     const auto manifest = salus::project::load(input);
     return manifest.runtime_backend.value_or("standalone") == "standalone";
+}
+
+std::filesystem::path locate_compiler_binary(const char* driver) {
+    std::error_code ec;
+    if (driver && *driver) {
+        const auto p = std::filesystem::weakly_canonical(std::filesystem::path(driver), ec);
+        if (!ec && std::filesystem::is_regular_file(p, ec)) return p;
+    }
+    return {};
+}
+
+std::optional<std::filesystem::path> locate_proto_root(const std::filesystem::path& compiler_bin) {
+    if (compiler_bin.empty()) return std::nullopt;
+    std::error_code ec;
+    std::filesystem::path cur = compiler_bin.parent_path();
+    for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
+        if (std::filesystem::is_regular_file(cur / "third_party" / "monocypher" / "monocypher.c", ec)) return cur;
+        if (std::filesystem::is_regular_file(cur / "compiler" / "prototype" / "third_party" / "monocypher" / "monocypher.c", ec))
+            return cur / "compiler" / "prototype";
+        const auto parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return std::nullopt;
+}
+
+std::string digest_files_concat(const std::vector<std::filesystem::path>& paths, std::string_view fallback_tag) {
+    std::string acc;
+    bool any = false;
+    for (const auto& p : paths) {
+        if (const auto bytes = salus::cli::read_file(p.string())) {
+            acc.append(p.filename().string());
+            acc.push_back('\0');
+            acc.append(*bytes);
+            acc.push_back('\0');
+            any = true;
+        }
+    }
+    return salus::replay::source_digest(any ? std::string_view(acc) : fallback_tag);
+}
+
+std::string bytes_to_hex(const std::uint8_t* data, std::size_t n) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(n * 2, '\0');
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i * 2] = kHex[(data[i] >> 4) & 0x0Fu];
+        out[i * 2 + 1] = kHex[data[i] & 0x0Fu];
+    }
+    return out;
+}
+
+bool csprng_fill(std::uint8_t* dst, std::size_t len) {
+#ifdef _WIN32
+    return BCryptGenRandom(nullptr, dst, static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#else
+    const int fd = ::open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return false;
+    std::size_t off = 0;
+    while (off < len) {
+        const ssize_t r = ::read(fd, dst + off, len - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            return false;
+        }
+        if (r == 0) {
+            ::close(fd);
+            return false;
+        }
+        off += static_cast<std::size_t>(r);
+    }
+    ::close(fd);
+    return true;
+#endif
+}
+
+void derive_seal_key(const std::string& key_text, const std::uint8_t salt[16], std::uint8_t key32[32]) {
+    constexpr std::uint32_t kBlocks = 1024;
+    std::vector<std::uint8_t> work(static_cast<std::size_t>(kBlocks) * 1024u);
+    crypto_argon2_config cfg{CRYPTO_ARGON2_I, kBlocks, 3u, 1u};
+    crypto_argon2_inputs in{
+        reinterpret_cast<const std::uint8_t*>(key_text.data()),
+        salt,
+        static_cast<std::uint32_t>(key_text.size()),
+        16u,
+    };
+    crypto_argon2(key32, 32u, work.data(), cfg, in, crypto_argon2_no_extras);
+    crypto_wipe(work.data(), work.size());
+}
+
+bool ci_starts_with(std::string_view text, std::string_view lit) {
+    if (text.size() < lit.size()) return false;
+    for (std::size_t i = 0; i < lit.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(text[i])) !=
+            std::tolower(static_cast<unsigned char>(lit[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool contains_ci_substr(std::string_view haystack, std::string_view needle) {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        if (ci_starts_with(haystack.substr(i), needle)) return true;
+    }
+    return false;
+}
+
+bool detect_unmasked_phi(std::string_view text, std::string& marker_out) {
+    const std::size_t n = text.size();
+    auto is_d = [](char c) { return c >= '0' && c <= '9'; };
+    auto is_al = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string_view rem = text.substr(i);
+        for (std::string_view pat : {"phi:", "rrn:", "ssn:", "pid-5|", "patientname=", "patient_name=", "mrn=", "dob=", "bearer ", "basic "}) {
+            if (ci_starts_with(rem, pat)) {
+                marker_out = std::string(pat);
+                return true;
+            }
+        }
+        if ((i == 0 || text[i - 1] == '\r' || text[i - 1] == '\n') &&
+            (ci_starts_with(rem, "pid|") || ci_starts_with(rem, "nk1|"))) {
+            marker_out = std::string(rem.substr(0, 4));
+            return true;
+        }
+        if (i + 11 <= n && (i == 0 || !is_d(text[i - 1])) && (i + 11 == n || !is_d(text[i + 11])) &&
+            is_d(text[i]) && is_d(text[i + 1]) && is_d(text[i + 2]) && text[i + 3] == '-' &&
+            is_d(text[i + 4]) && is_d(text[i + 5]) && text[i + 6] == '-' &&
+            is_d(text[i + 7]) && is_d(text[i + 8]) && is_d(text[i + 9]) && is_d(text[i + 10])) {
+            marker_out = "SSN";
+            return true;
+        }
+        if (i + 14 <= n && (i == 0 || !is_d(text[i - 1])) && (i + 14 == n || !is_d(text[i + 14])) &&
+            text[i + 6] == '-' && is_d(text[i]) && is_d(text[i + 1]) && is_d(text[i + 2]) &&
+            is_d(text[i + 3]) && is_d(text[i + 4]) && is_d(text[i + 5]) && is_d(text[i + 7]) &&
+            is_d(text[i + 8]) && is_d(text[i + 9]) && is_d(text[i + 10]) && is_d(text[i + 11]) &&
+            is_d(text[i + 12]) && is_d(text[i + 13])) {
+            marker_out = "RRN";
+            return true;
+        }
+        if (i + 13 <= n && (i == 0 || !is_al(text[i - 1])) && (i + 13 == n || !is_al(text[i + 13]))) {
+            bool all_d = true;
+            for (std::size_t k = 0; k < 13; ++k) {
+                if (!is_d(text[i + k])) { all_d = false; break; }
+            }
+            if (all_d) {
+                const int mm = (text[i + 2] - '0') * 10 + (text[i + 3] - '0');
+                const int dd = (text[i + 4] - '0') * 10 + (text[i + 5] - '0');
+                const char g = text[i + 6];
+                if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 && g >= '1' && g <= '4') {
+                    marker_out = "RRN-13";
+                    return true;
+                }
+            }
+        }
+    }
+    if ((contains_ci_substr(text, "\"resourcetype\"") && contains_ci_substr(text, "\"patient\"")) ||
+        contains_ci_substr(text, "\"birthdate\"")) {
+        marker_out = "FHIR-Patient";
+        return true;
+    }
+    return false;
+}
+
+std::string compute_mir_digest(const salus::mir::Module& mod) {
+    std::string acc = "salus.mir.v2\n";
+    auto put_u64 = [&](std::uint64_t v) { acc += std::to_string(v) + ";"; };
+    auto put_i64 = [&](std::int64_t v) { acc += std::to_string(v) + ";"; };
+    auto put_str = [&](std::string_view s) {
+        acc += std::to_string(s.size()) + ":" + std::string(s) + ";";
+    };
+    auto put_pos = [&](const salus::Position& p) {
+        put_u64(p.file);
+        put_i64(p.line);
+        put_i64(p.column);
+    };
+    auto put_type = [&](const salus::mir::Type& t) {
+        put_i64(static_cast<int>(t.kind));
+        put_u64(t.shape);
+    };
+    put_u64(mod.entry);
+    put_u64(mod.live_io ? 1 : 0);
+    put_u64(mod.tasks ? 1 : 0);
+    put_u64(mod.result_main ? 1 : 0);
+    acc += "|arr:" + std::to_string(mod.arrays.size()) + "\n";
+    for (const auto& a : mod.arrays) {
+        put_type(a.element);
+        put_i64(a.length);
+    }
+    acc += "|str:" + std::to_string(mod.structures.size()) + "\n";
+    for (const auto& s : mod.structures) {
+        put_u64(s.fields.size());
+        for (const auto& f : s.fields) put_type(f);
+        put_u64(s.destructor);
+        put_u64(s.variants.size());
+        for (const auto& v : s.variants) {
+            put_u64(v.size());
+            for (const auto& f : v) put_type(f);
+        }
+        put_u64(s.vector_element ? 1 : 0);
+        if (s.vector_element) put_type(*s.vector_element);
+    }
+    acc += "|ps:" + std::to_string(mod.point_spaces.size()) + "\n";
+    for (const auto& ps : mod.point_spaces) put_str(ps);
+    acc += "|inf:" + std::to_string(mod.inferred_results.size()) + "\n";
+    for (const auto& [k, v] : mod.inferred_results) {
+        put_u64(k.first);
+        put_str(k.second);
+        put_str(v);
+    }
+    acc += "|eff:" + std::to_string(mod.effectful_functions.size()) + "\n";
+    for (const auto& [file_id, fn_name] : mod.effectful_functions) {
+        put_u64(file_id);
+        put_str(fn_name);
+    }
+    acc += "|ext:" + std::to_string(mod.externs.size()) + "\n";
+    for (const auto& ext : mod.externs) {
+        put_str(ext.name);
+        put_u64(ext.params.size());
+        for (const auto& p : ext.params) put_type(p);
+        put_type(ext.result);
+    }
+    acc += "|fns:" + std::to_string(mod.functions.size()) + "\n";
+    for (const auto& mfn : mod.functions) {
+        acc += "fn:";
+        put_str(mfn.name);
+        put_pos(mfn.pos);
+        put_type(mfn.result);
+        put_u64(mfn.parameters);
+        put_u64(mfn.slots.size());
+        for (const auto& s : mfn.slots) put_type(s);
+        put_u64(mfn.owners.size());
+        for (const auto o : mfn.owners) put_u64(o);
+        put_u64(mfn.protected_result);
+        put_u64(mfn.block_local ? 1 : 0);
+        put_u64(mfn.method_specialization ? 1 : 0);
+        put_u64(mfn.phi_map_body ? 1 : 0);
+        put_u64(mfn.code.size());
+        acc += "\n";
+        for (const auto& ins : mfn.code) {
+            put_i64(static_cast<int>(ins.op));
+            put_pos(ins.pos);
+            put_u64(ins.dst);
+            put_u64(ins.args.size());
+            for (const auto a : ins.args) put_u64(a);
+            put_str(ins.text);
+            put_i64(ins.integer);
+            put_u64(ins.i64_scale);
+            put_u64(ins.unit_ratio_num);
+            put_u64(ins.unit_ratio_den);
+            put_u64(std::bit_cast<std::uint32_t>(ins.number32));
+            put_u64(std::bit_cast<std::uint64_t>(ins.number));
+            put_u64(std::bit_cast<std::uint64_t>(ins.offset));
+            put_u64(ins.target);
+            put_u64(ins.otherwise);
+            put_u64(ins.secondary_target);
+            put_u64(ins.format_units.size());
+            for (const auto& fu : ins.format_units) put_str(fu);
+            put_u64(ins.predicate_call ? 1 : 0);
+            put_u64(ins.local_closure_call ? 1 : 0);
+            put_u64(ins.direct_repl_call ? 1 : 0);
+            acc.push_back('|');
+        }
+        acc.push_back('\n');
+    }
+    return salus::replay::source_digest(acc);
+}
+
+std::optional<std::string> read_secret_key_file(const std::string& path) {
+    auto content = salus::cli::read_file(path);
+    if (!content) return std::nullopt;
+    while (!content->empty() && (content->back() == '\n' || content->back() == '\r')) {
+        content->pop_back();
+    }
+    return content;
+}
+
+void scrub_argv_secret(char* arg) {
+    if (!arg) return;
+    volatile char* p = arg;
+    while (*p) *p++ = '\0';
 }
 } // namespace
 
@@ -93,30 +385,114 @@ int sbom_command(int argc, char** argv) {
             kcenon_soup = salus::project::read_kcenon_lock(*kl);
         }
 
+        const auto compiler_bin = locate_compiler_binary(argv[0]);
+        const auto proto_root = locate_proto_root(compiler_bin);
+        const auto emit_soup_props = [](std::string_view cls, std::string_view status, std::string_view eol) {
+            std::cout << ",\"properties\":[{\"name\":\"salus:component_class\",\"value\":" << json_escape(cls)
+                      << "},{\"name\":\"salus:support_status\",\"value\":" << json_escape(status)
+                      << "},{\"name\":\"salus:eol_date\",\"value\":" << json_escape(eol) << "}]";
+        };
+
         std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"components\":[";
         bool first = true;
+        bool uses_sqlite = false;
+        bool uses_openssl = false;
+        bool uses_icu = false;
         for (const auto& f : files) {
             if (!first) std::cout << ',';
             first = false;
+            std::string norm_p = f.path;
+            std::replace(norm_p.begin(), norm_p.end(), '\\', '/');
+            if (norm_p.ends_with("/salus/db.sal") || norm_p == "salus/db.sal") uses_sqlite = true;
+            if (norm_p.ends_with("/salus/http.sal") || norm_p == "salus/http.sal" ||
+                norm_p.ends_with("/salus/tls.sal") || norm_p == "salus/tls.sal") uses_openssl = true;
+            if (norm_p.ends_with("/salus/dicom.sal") || norm_p == "salus/dicom.sal") uses_icu = true;
             std::cout << "{\"type\":\"library\",\"name\":" << json_escape(std::filesystem::path(f.path).filename().string())
                       << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":"
                       << json_escape(salus::replay::source_digest(f.text)) << "}]}";
         }
+        {
+            const std::string mono_sha = proto_root
+                ? digest_files_concat({*proto_root / "third_party" / "monocypher" / "monocypher.c",
+                                       *proto_root / "third_party" / "monocypher" / "monocypher.h"},
+                                      "salus-bundled-monocypher-4.0.3")
+                : salus::replay::source_digest("salus-bundled-monocypher-4.0.3");
+            const std::string pico_sha = proto_root
+                ? digest_files_concat({*proto_root / "third_party" / "picosha2.h"},
+                                      "salus-bundled-picosha2-1.0.1")
+                : salus::replay::source_digest("salus-bundled-picosha2-1.0.1");
+            std::string rt_sha = salus::replay::source_digest("salus-runtime-libsalus_rt-0.1.6");
+            if (!compiler_bin.empty()) {
+                const auto rt_path = compiler_bin.parent_path() / "libsalus_rt.a";
+                std::error_code rec;
+                if (std::filesystem::is_regular_file(rt_path, rec)) {
+                    rt_sha = digest_files_concat({rt_path}, "salus-runtime-libsalus_rt-0.1.6");
+                }
+            }
+            auto emit_licenses = [](std::string_view lic) {
+                const bool is_expr = lic.find(" WITH ") != std::string_view::npos
+                    || lic.find(" OR ") != std::string_view::npos
+                    || lic.find(" AND ") != std::string_view::npos;
+                if (is_expr) {
+                    std::cout << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
+                } else {
+                    std::cout << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
+                }
+            };
+            struct BuiltinSoup { const char* name; const char* ver; const char* purl; const char* lic; const std::string* sha; const char* cls; const char* eol; };
+            const std::array<BuiltinSoup, 3> builtins{{
+                {"monocypher", "4.0.3", "pkg:generic/monocypher@4.0.3", "BSD-2-Clause", &mono_sha, "soup", "2028-12-31"},
+                {"picosha2", "1.0.1", "pkg:generic/picosha2@1.0.1", "MIT", &pico_sha, "soup", "2028-12-31"},
+                {"libsalus_rt", "0.1.6", "pkg:generic/libsalus_rt@0.1.6", "Apache-2.0 WITH LLVM-exception", &rt_sha, "runtime", "2029-12-31"},
+            }};
+            for (const auto& b : builtins) {
+                std::cout << ",{\"type\":\"library\",\"name\":" << json_escape(b.name)
+                          << ",\"version\":" << json_escape(b.ver)
+                          << ",\"purl\":" << json_escape(b.purl)
+                          << ",\"scope\":\"required\"";
+                emit_licenses(b.lic);
+                std::cout << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(*b.sha) << "}]";
+                emit_soup_props(b.cls, "supported", b.eol);
+                std::cout << '}';
+            }
+        }
+        if (uses_sqlite || !kcenon_soup.empty()) {
+            std::cout << ",{\"type\":\"library\",\"name\":\"sqlite3\",\"version\":\"system\",\"scope\":\"optional\""
+                      << ",\"licenses\":[{\"license\":{\"id\":\"blessing\"}}]";
+            emit_soup_props("soup", "supported", "2030-12-31");
+            std::cout << '}';
+        }
+        if (uses_openssl || !kcenon_soup.empty()) {
+            std::cout << ",{\"type\":\"library\",\"name\":\"openssl\",\"version\":\"3.x\",\"scope\":\"optional\""
+                      << ",\"licenses\":[{\"license\":{\"id\":\"Apache-2.0\"}}]";
+            emit_soup_props("soup", "supported", "2029-09-07");
+            std::cout << '}';
+        }
+        if (uses_icu && !kcenon_soup.empty()) {
+            std::cout << ",{\"type\":\"library\",\"name\":\"icu4c\",\"version\":\"system\",\"scope\":\"optional\""
+                      << ",\"licenses\":[{\"license\":{\"id\":\"Unicode-3.0\"}}]";
+            emit_soup_props("soup", "supported", "2028-12-31");
+            std::cout << '}';
+        }
         for (const auto& p : locked) {
-            if (!first) std::cout << ',';
-            first = false;
-            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(p.name)
-                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":"
-                      << json_escape(p.digest) << "}]}";
+            std::cout << ",{\"type\":\"library\",\"name\":" << json_escape(p.name)
+                      << ",\"scope\":\"required\",\"licenses\":[{\"license\":{\"id\":\"NOASSERTION\"}}]"
+                      << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(p.digest) << "}]";
+            emit_soup_props("soup", "supported", "2028-12-31");
+            std::cout << '}';
         }
         for (const auto& k : kcenon_soup) {
-            if (!first) std::cout << ',';
-            first = false;
-            std::cout << "{\"type\":\"library\",\"name\":" << json_escape("kcenon/" + k.name)
+            std::cout << ",{\"type\":\"library\",\"name\":" << json_escape("kcenon/" + k.name)
                       << ",\"version\":" << json_escape(k.commit_sha)
                       << ",\"purl\":" << json_escape("pkg:github/kcenon/" + k.name + "@" + k.commit_sha)
-                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"SHA-1\",\"content\":"
-                      << json_escape(k.commit_sha) << "}]}";
+                      << ",\"scope\":\"required\",\"licenses\":[{\"expression\":\"Apache-2.0 WITH LLVM-exception\"}]"
+                      << ",\"hashes\":[";
+            if (!k.tree_sha256.empty()) {
+                std::cout << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(k.tree_sha256) << "},";
+            }
+            std::cout << "{\"alg\":\"SHA-1\",\"content\":" << json_escape(k.commit_sha) << "}]";
+            emit_soup_props("soup", "supported", "2028-12-31");
+            std::cout << '}';
         }
         std::cout << "]}\n";
         return exit_ok;
@@ -172,9 +548,11 @@ int provenance_command(int argc, char** argv) {
 
         // 다른 백엔드의 출처도 읽을 수 있지만 재빌드 성공으로 표시하지 않는다.
         std::string comparison = "unsupported-backend";
+        std::optional<std::string> mir_digest;
         if (kcenon_lock_arg.empty() && uses_host_backend(raw_arg)) {
             salus::check(program, true);
             const auto module = salus::cli::lower_linked(program, files, false);
+            mir_digest = compute_mir_digest(module);
             try {
                 comparison = salus::mir::matches_host_release(module, target, argv[0], *bin_bytes)
                                  ? "match" : "mismatch";
@@ -189,6 +567,9 @@ int provenance_command(int argc, char** argv) {
                   << ",\"entry\":" << json_escape(target)
                   << ",\"source_digest\":" << json_escape(src_digest)
                   << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null");
+        if (mir_digest) {
+            std::cout << ",\"mir_digest\":" << json_escape(*mir_digest);
+        }
         if (kcenon_lock_digest) {
             std::cout << ",\"kcenon_lock_digest\":" << json_escape(*kcenon_lock_digest);
         }
@@ -221,15 +602,26 @@ int verify_binary_command(int argc, char** argv) {
     const auto bin_bytes = salus::cli::read_file(bin_path);
     if (!bin_bytes) return usage_error("cannot read binary '" + bin_path + "'");
 
-    // 들여쓴 증거 파일도 읽되, 중복 키나 중첩된 다른 객체의 해시는 받지 않는다.
+    // Validate strict duplicate-free provenance schema, release profile, and rebuild match.
     std::string expected;
-    try {
-        auto field = salus::live_io::call(salus::live_io::Op::JsonGetStr, {}, {}, *prov_text, "binary_digest");
-        if (!field.text || !salus::replay::is_digest(*field.text))
-            return usage_error("malformed binary_digest in provenance");
-        expected = std::move(*field.text);
-    } catch (const salus::live_io::Error&) {
+    const auto schema = salus::live_io::json_get_string(*prov_text, "schema");
+    const auto profile = salus::live_io::json_get_string(*prov_text, "profile");
+    const auto reproducible = salus::live_io::json_get_bool(*prov_text, "reproducible");
+    const auto comparison = salus::live_io::json_get_string(*prov_text, "host_release_comparison");
+    const auto digest = salus::live_io::json_get_string(*prov_text, "binary_digest");
+    if (!digest || !salus::replay::is_digest(*digest))
         return usage_error("expected a valid provenance object with one top-level binary_digest string");
+    expected = *digest;
+    if (!schema || *schema != "salus.provenance.v1")
+        return usage_error("provenance missing schema 'salus.provenance.v1'");
+    if (!profile || *profile != "release" || !reproducible || !*reproducible ||
+        !comparison || *comparison != "match") {
+        if (policy == "degraded") {
+            std::cout << "{\"status\":\"degraded\",\"policy\":\"degraded\",\"reason\":\"provenance does not confirm a reproducible release build\"}\n";
+            return exit_usage;
+        }
+        std::cerr << bin_path << ":1:1: [E_PROJECT] provenance check failed (fail-closed): requires profile=release, reproducible=true, host_release_comparison=match\n";
+        return exit_diagnosed;
     }
     const std::string actual = salus::replay::source_digest(*bin_bytes);
 
@@ -250,58 +642,112 @@ int verify_binary_command(int argc, char** argv) {
 }
 
 int seal_command(int argc, char** argv) {
-    std::string consent, key_text, out_path;
+    std::string consent, key_text, key_file, out_path;
     std::string channel = "diag";
     int retention_days = 30;
+    std::int64_t now_unix = static_cast<std::int64_t>(std::time(nullptr));
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
         if (flag == "--consent" && i + 2 < argc) { consent = argv[i + 1]; i += 2; }
-        else if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
-        else if (flag == "--channel" && i + 2 < argc) { channel = argv[i + 1]; i += 2; }
+        else if (flag == "--key" && i + 2 < argc) {
+            key_text = argv[i + 1];
+            scrub_argv_secret(argv[i + 1]);
+            i += 2;
+        } else if (flag == "--key-file" && i + 2 < argc) {
+            key_file = argv[i + 1];
+            i += 2;
+        } else if (flag == "--channel" && i + 2 < argc) { channel = argv[i + 1]; i += 2; }
         else if (flag == "--retention" && i + 2 < argc) {
             const std::string_view num = argv[i + 1];
             const auto [end, ec] = std::from_chars(num.data(), num.data() + num.size(), retention_days);
-            if (ec != std::errc{} || end != num.data() + num.size() || retention_days <= 0)
-                return usage_error("--retention expects a positive number of days");
+            if (ec != std::errc{} || end != num.data() + num.size())
+                return usage_error("--retention expects an integer number of days");
+            if (retention_days <= 0 || retention_days > 90) {
+                std::cerr << "salus: [E_SEALED_TTL] --retention must be within 1..=90 days\n";
+                return exit_diagnosed;
+            }
+            i += 2;
+        } else if (flag == "--now-unix" && i + 2 < argc) {
+            const std::string_view num = argv[i + 1];
+            const auto [end, ec] = std::from_chars(num.data(), num.data() + num.size(), now_unix);
+            if (ec != std::errc{} || end != num.data() + num.size() || now_unix < 0)
+                return usage_error("--now-unix expects a non-negative Unix timestamp");
             i += 2;
         } else if (flag == "-o" && out_path.empty() && i + 2 < argc) { out_path = argv[i + 1]; i += 2; }
         else break;
     }
-    if (i != argc - 1 || out_path.empty() || key_text.empty())
-        return usage_error("expected seal --consent ID [--retention DAYS] [--channel diag|ops|audit|security] --key KEY -o BUNDLE INPUT");
+    if (key_text.empty() && !key_file.empty()) {
+        const auto loaded = read_secret_key_file(key_file);
+        if (!loaded || loaded->empty()) return usage_error("cannot read key file '" + key_file + "'");
+        key_text = *loaded;
+    }
+    if (key_text.empty()) {
+        if (const char* env_key = std::getenv("SALUS_SEAL_KEY"); env_key && *env_key) {
+            key_text = env_key;
+        }
+    }
+    if (i != argc - 1 || out_path.empty() || key_text.empty()) {
+        if (!key_text.empty()) crypto_wipe(key_text.data(), key_text.size());
+        return usage_error("expected seal --consent ID [--retention 1..90] [--channel diag|ops|audit|security] (--key-file FILE | --key KEY | SALUS_SEAL_KEY) -o BUNDLE INPUT");
+    }
     if (consent.find_first_not_of(" \t\r\n") == std::string::npos) {
+        crypto_wipe(key_text.data(), key_text.size());
         std::cerr << "salus: [E_PROJECT] sealed diagnostics require a non-empty --consent ID\n";
         return exit_diagnosed;
     }
-    if (channel != "diag" && channel != "ops" && channel != "audit" && channel != "security")
+    if (channel != "diag" && channel != "ops" && channel != "audit" && channel != "security") {
+        crypto_wipe(key_text.data(), key_text.size());
         return usage_error("--channel expects diag, ops, audit or security");
+    }
 
     const std::string in_path = argv[i];
-    const auto plain = salus::cli::read_file(in_path);
-    if (!plain) return usage_error("cannot read input '" + in_path + "'");
+    auto plain = salus::cli::read_file(in_path);
+    if (!plain) {
+        crypto_wipe(key_text.data(), key_text.size());
+        return usage_error("cannot read input '" + in_path + "'");
+    }
 
     if (channel == "diag" || channel == "ops") {
-        for (std::string_view marker : {"PHI:", "RRN:", "PID-5|", "PatientName="}) {
-            if (plain->find(marker) != std::string::npos) {
-                std::cerr << in_path << ":1:1: [E_PHI] unmasked PHI marker '" << marker
-                          << "' is forbidden in '" << channel << "' channel\n";
-                return exit_diagnosed;
-            }
+        std::string marker;
+        if (detect_unmasked_phi(*plain, marker)) {
+            crypto_wipe(plain->data(), plain->size());
+            crypto_wipe(key_text.data(), key_text.size());
+            std::cerr << in_path << ":1:1: [E_PHI] unmasked PHI marker '" << marker
+                      << "' is forbidden in '" << channel << "' channel\n";
+            return exit_diagnosed;
         }
     }
 
-    const std::string input_digest = salus::replay::source_digest(*plain);
-    const std::string header = "{\"consent\":" + json_escape(consent) +
-                               ",\"retention_days\":" + std::to_string(retention_days) +
-                               ",\"channel\":" + json_escape(channel) +
-                               ",\"input_digest\":" + json_escape(input_digest) + "}";
+    std::uint8_t salt[16]{};
+    std::uint8_t nonce[24]{};
+    if (!csprng_fill(salt, sizeof(salt)) || !csprng_fill(nonce, sizeof(nonce))) {
+        crypto_wipe(plain->data(), plain->size());
+        crypto_wipe(key_text.data(), key_text.size());
+        return usage_error("CSPRNG failure while sealing diagnostic bundle");
+    }
 
     std::uint8_t key32[32]{};
-    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
-    std::uint8_t nonce[24]{};
-    const std::string nonce_seed = consent + ":" + channel + ":" + input_digest;
-    crypto_blake2b(nonce, sizeof(nonce), reinterpret_cast<const std::uint8_t*>(nonce_seed.data()), nonce_seed.size());
+    derive_seal_key(key_text, salt, key32);
+    crypto_wipe(key_text.data(), key_text.size());
+
+    std::uint8_t tag_key[32]{};
+    static constexpr char kTagDomain[] = "salus-seal-tag-v2";
+    crypto_blake2b_keyed(tag_key, sizeof(tag_key), key32, sizeof(key32),
+                         reinterpret_cast<const std::uint8_t*>(kTagDomain), sizeof(kTagDomain) - 1);
+    std::uint8_t seal_tag_raw[32]{};
+    crypto_blake2b_keyed(seal_tag_raw, sizeof(seal_tag_raw), tag_key, sizeof(tag_key),
+                         reinterpret_cast<const std::uint8_t*>(plain->data()), plain->size());
+    const std::string seal_tag = bytes_to_hex(seal_tag_raw, sizeof(seal_tag_raw));
+    crypto_wipe(tag_key, sizeof(tag_key));
+
+    const std::int64_t expires_unix = now_unix + static_cast<std::int64_t>(retention_days) * 86400LL;
+    const std::string header = "{\"schema\":\"salus.sealed_diag.v2\",\"consent\":" + json_escape(consent) +
+                               ",\"retention_days\":" + std::to_string(retention_days) +
+                               ",\"channel\":" + json_escape(channel) +
+                               ",\"created_unix\":" + std::to_string(now_unix) +
+                               ",\"expires_unix\":" + std::to_string(expires_unix) +
+                               ",\"seal_tag\":" + json_escape(seal_tag) + "}";
 
     std::uint8_t mac[16]{};
     std::string cipher(plain->size(), '\0');
@@ -309,43 +755,73 @@ int seal_command(int argc, char** argv) {
                      reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
                      reinterpret_cast<const std::uint8_t*>(plain->data()), plain->size());
     crypto_wipe(key32, sizeof(key32));
+    crypto_wipe(plain->data(), plain->size());
 
-    std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
-    if (!out) return usage_error("cannot write sealed bundle '" + out_path + "'");
-    out.write("SALDIAG1", 8);
     const std::uint32_t hlen = static_cast<std::uint32_t>(header.size());
-    const unsigned char len_bytes[4] = {
-        static_cast<unsigned char>(hlen & 0xffU),
-        static_cast<unsigned char>((hlen >> 8) & 0xffU),
-        static_cast<unsigned char>((hlen >> 16) & 0xffU),
-        static_cast<unsigned char>((hlen >> 24) & 0xffU),
-    };
-    out.write(reinterpret_cast<const char*>(len_bytes), 4);
-    out.write(header.data(), static_cast<std::streamsize>(header.size()));
-    out.write(reinterpret_cast<const char*>(nonce), 24);
-    out.write(reinterpret_cast<const char*>(mac), 16);
-    out.write(cipher.data(), static_cast<std::streamsize>(cipher.size()));
-    if (!out) return usage_error("failed writing sealed bundle");
+    std::string bundle;
+    bundle.reserve(8 + 4 + 16 + 24 + header.size() + 16 + cipher.size());
+    bundle.append("SALDIAG2", 8);
+    bundle.push_back(static_cast<char>(hlen & 0xffU));
+    bundle.push_back(static_cast<char>((hlen >> 8) & 0xffU));
+    bundle.push_back(static_cast<char>((hlen >> 16) & 0xffU));
+    bundle.push_back(static_cast<char>((hlen >> 24) & 0xffU));
+    bundle.append(reinterpret_cast<const char*>(salt), 16);
+    bundle.append(reinterpret_cast<const char*>(nonce), 24);
+    bundle.append(header);
+    bundle.append(reinterpret_cast<const char*>(mac), 16);
+    bundle.append(cipher);
+    if (!salus::cli::write_file_atomic(out_path, bundle, false, 0600)) {
+        return usage_error("cannot write sealed bundle '" + out_path + "' cleanly with 0600 permissions");
+    }
     std::cout << header << '\n';
     return exit_ok;
 }
 
 int unseal_command(int argc, char** argv) {
-    std::string key_text;
+    std::string key_text, key_file;
     bool meta_only = false;
+    std::int64_t now_unix = static_cast<std::int64_t>(std::time(nullptr));
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
-        if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
-        else if (flag == "--meta-only" && !meta_only) { meta_only = true; ++i; }
+        if (flag == "--key" && i + 2 < argc) {
+            key_text = argv[i + 1];
+            scrub_argv_secret(argv[i + 1]);
+            i += 2;
+        } else if (flag == "--key-file" && i + 2 < argc) {
+            key_file = argv[i + 1];
+            i += 2;
+        } else if (flag == "--now-unix" && i + 2 < argc) {
+            const std::string_view num = argv[i + 1];
+            const auto [end, ec] = std::from_chars(num.data(), num.data() + num.size(), now_unix);
+            if (ec != std::errc{} || end != num.data() + num.size() || now_unix < 0)
+                return usage_error("--now-unix expects a non-negative Unix timestamp");
+            i += 2;
+        } else if (flag == "--meta-only" && !meta_only) { meta_only = true; ++i; }
         else break;
     }
-    if (i != argc - 1 || key_text.empty())
-        return usage_error("expected unseal --key KEY [--meta-only] BUNDLE");
+    if (key_text.empty() && !key_file.empty()) {
+        const auto loaded = read_secret_key_file(key_file);
+        if (!loaded || loaded->empty()) return usage_error("cannot read key file '" + key_file + "'");
+        key_text = *loaded;
+    }
+    if (key_text.empty()) {
+        if (const char* env_key = std::getenv("SALUS_SEAL_KEY"); env_key && *env_key) {
+            key_text = env_key;
+        }
+    }
+    if (i != argc - 1 || key_text.empty()) {
+        if (!key_text.empty()) crypto_wipe(key_text.data(), key_text.size());
+        return usage_error("expected unseal (--key-file FILE | --key KEY | SALUS_SEAL_KEY) [--meta-only] [--now-unix SECS] BUNDLE");
+    }
     const std::string path = argv[i];
     const auto raw = salus::cli::read_file(path);
-    if (!raw) return usage_error("cannot read sealed bundle '" + path + "'");
-    if (raw->size() < 8 + 4 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG1") {
+    if (!raw) {
+        crypto_wipe(key_text.data(), key_text.size());
+        return usage_error("cannot read sealed bundle '" + path + "'");
+    }
+    if (raw->size() < 8 + 4 + 16 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG2") {
+        crypto_wipe(key_text.data(), key_text.size());
         std::cerr << path << ":1:1: [E_PROJECT] invalid sealed diagnostic bundle header\n";
         return exit_diagnosed;
     }
@@ -354,29 +830,49 @@ int unseal_command(int argc, char** argv) {
                                (static_cast<std::uint32_t>(bytes[9]) << 8) |
                                (static_cast<std::uint32_t>(bytes[10]) << 16) |
                                (static_cast<std::uint32_t>(bytes[11]) << 24);
-    if (raw->size() < 12ULL + hlen + 24ULL + 16ULL) {
+    if (raw->size() < 12ULL + 16ULL + 24ULL + hlen + 16ULL) {
+        crypto_wipe(key_text.data(), key_text.size());
         std::cerr << path << ":1:1: [E_PROJECT] truncated sealed diagnostic bundle\n";
         return exit_diagnosed;
     }
-    const std::string_view header(raw->data() + 12, hlen);
-    const std::uint8_t* nonce = reinterpret_cast<const std::uint8_t*>(raw->data() + 12 + hlen);
-    const std::uint8_t* mac = nonce + 24;
+    const std::uint8_t* salt = reinterpret_cast<const std::uint8_t*>(raw->data() + 12);
+    const std::uint8_t* nonce = salt + 16;
+    const std::string_view header(raw->data() + 12 + 16 + 24, hlen);
+    const std::uint8_t* mac = reinterpret_cast<const std::uint8_t*>(header.data() + hlen);
     const std::uint8_t* cipher = mac + 16;
-    const std::size_t cipher_len = raw->size() - (12 + hlen + 24 + 16);
+    const std::size_t cipher_len = raw->size() - (12 + 16 + 24 + hlen + 16);
 
     std::uint8_t key32[32]{};
-    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
+    derive_seal_key(key_text, salt, key32);
+    crypto_wipe(key_text.data(), key_text.size());
+
     std::string plain(cipher_len, '\0');
     const int rc = crypto_aead_unlock(reinterpret_cast<std::uint8_t*>(plain.data()), mac, key32, nonce,
                                       reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
                                       cipher, cipher_len);
     crypto_wipe(key32, sizeof(key32));
     if (rc != 0) {
+        crypto_wipe(plain.data(), plain.size());
         std::cerr << path << ":1:1: [E_PROJECT] sealed diagnostic authentication failed (wrong key or tampered bundle)\n";
         return exit_diagnosed;
     }
+
+    const auto expires_unix = salus::live_io::json_get_int(header, "expires_unix");
+    const auto retention = salus::live_io::json_get_int(header, "retention_days");
+    if (!expires_unix || !retention || *retention <= 0 || *retention > 90) {
+        crypto_wipe(plain.data(), plain.size());
+        std::cerr << path << ":1:1: [E_SEALED_TTL] malformed or out-of-policy retention metadata\n";
+        return exit_diagnosed;
+    }
+    if (now_unix > *expires_unix) {
+        crypto_wipe(plain.data(), plain.size());
+        std::cerr << path << ":1:1: [E_SEALED_EXPIRED] sealed diagnostic retention window expired; bundle must be purged\n";
+        return exit_diagnosed;
+    }
+
     if (meta_only) std::cout << header << '\n';
     else std::cout << plain;
+    crypto_wipe(plain.data(), plain.size());
     return exit_ok;
 }
 
@@ -400,30 +896,69 @@ int coverage_matrix_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::check(program, !library);
+        const auto analysis = salus::detail::analyze(program, !library);
+        auto mod = salus::mir::lower(program, analysis);
+        if (files.size() > 1) {
+            for (const auto& f : files) mod.sources.push_back(f.path);
+        }
 
-        std::unordered_map<std::string, std::size_t> mir_branches;
+        std::optional<std::string> mir_digest;
         if (!library) {
-            const auto mod = salus::cli::lower_linked(program, files, false);
-            for (const auto& mfn : mod.functions) {
-                std::size_t branches = 0;
-                for (const auto& ins : mfn.code) {
-                    if (ins.op == salus::mir::Op::Branch) ++branches;
+            mir_digest = compute_mir_digest(mod);
+        }
+
+        auto mir_index_of = [&](const salus::Function& fn) -> salus::mir::Index {
+            for (salus::mir::Index mi = 0; mi < mod.functions.size(); ++mi) {
+                const auto& mfn = mod.functions[mi];
+                if (!mfn.block_local && !mfn.method_specialization && mfn.name == fn.name &&
+                    mfn.pos.file == fn.pos.file && mfn.pos.line == fn.pos.line && mfn.pos.column == fn.pos.column) {
+                    return mi;
                 }
-                mir_branches[mfn.name] = branches;
             }
+            return salus::mir::none;
+        };
+
+        std::vector<std::size_t> fn_branches(program.functions.size(), 0);
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const salus::mir::Index mi = mir_index_of(program.functions[fi]);
+            if (mi == salus::mir::none) continue;
+            std::size_t branches = 0;
+            for (const auto& ins : mod.functions[mi].code) {
+                if (ins.op == salus::mir::Op::Branch) ++branches;
+            }
+            fn_branches[fi] = branches;
         }
 
         std::set<std::string> verified_ids;
-        for (const auto& fn : program.functions) {
-            for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+        const salus::mir::Index orig_entry = mod.entry;
+        const bool orig_result_main = mod.result_main;
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const auto& fn = program.functions[fi];
+            if (!fn.is_test || fn.trace.verifies.empty()) continue;
+            const salus::mir::Index mi = mir_index_of(fn);
+            if (mi == salus::mir::none) continue;
+            mod.entry = mi;
+            mod.result_main = (mod.functions[mi].result.kind == salus::mir::Type::Struct);
+            try {
+                std::ostringstream test_out, test_err;
+                salus::RunOptions test_opts;
+                const salus::EntryOutcome outcome = salus::mir::run(mod, test_out, test_err, nullptr, test_opts);
+                const bool passed = (outcome.kind == salus::EntryKind::Unit) || (outcome.value == 0);
+                if (passed) {
+                    for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+                }
+            } catch (const salus::Diagnostic&) {
+            } catch (const std::exception&) {
+            }
         }
+        mod.entry = orig_entry;
+        mod.result_main = orig_result_main;
 
         std::size_t total_decisions = 0;
         std::cout << "{\"schema\":\"salus.coverage_matrix.v1\",\"functions\":[";
         for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
             const auto& fn = program.functions[fi];
-            const std::size_t decisions = mir_branches.contains(fn.name) ? mir_branches[fn.name] : 0;
+            const std::size_t decisions = fn_branches[fi];
             total_decisions += decisions;
             if (fi) std::cout << ',';
             std::cout << "{\"name\":" << json_escape(fn.name)
@@ -453,7 +988,9 @@ int coverage_matrix_command(int argc, char** argv) {
             std::cout << "]}";
         }
         std::cout << "],\"total_decision_points\":" << total_decisions
-                  << ",\"verified_count\":" << verified_ids.size() << "}\n";
+                  << ",\"verified_count\":" << verified_ids.size();
+        if (mir_digest) std::cout << ",\"mir_digest\":" << json_escape(*mir_digest);
+        std::cout << "}\n";
         return exit_ok;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
@@ -493,8 +1030,9 @@ int evidence_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::check(program, true);
-        enforce_safety_class(program, safety_class);
+        salus::detail::Callers callers;
+        const auto analysis = salus::detail::analyze(program, true, &callers);
+        enforce_safety_class(program, &analysis, &callers, safety_class);
 
         const auto mod = salus::cli::lower_linked(program, files, false);
         if (!uses_host_backend(argv[i]))
@@ -512,28 +1050,23 @@ int evidence_command(int argc, char** argv) {
             }
         }
         std::size_t allow_count = 0, unsafe_count = 0;
-        std::function<void(const salus::Expr&)> count_expr;
-        std::function<void(const std::vector<salus::Statement>&)> count_stmts;
-        count_expr = [&](const salus::Expr& e) {
+        AstWalkCallbacks ev_cb;
+        ev_cb.on_stmt = [&](const salus::Statement& st, const std::string&) {
+            if (st.plaintext_allow) ++allow_count;
+        };
+        ev_cb.on_expr = [&](const salus::Expr& e, const std::string&, bool, bool) {
             if (e.is_unsafe) ++unsafe_count;
-            for (const auto& a : e.args) count_expr(a);
-            count_stmts(e.body);
         };
-        count_stmts = [&](const std::vector<salus::Statement>& stmts) {
-            for (const auto& st : stmts) {
-                if (st.plaintext_allow) ++allow_count;
-                for (const auto& v : st.values) count_expr(v);
-                if (st.function) count_stmts(st.function->body);
-            }
-        };
-        for (const auto& fn : program.functions) count_stmts(fn.body);
+        walk_program_ast(program, ev_cb);
 
         const std::string src_digest = salus::modules::digest(files);
+        const std::string mir_digest = compute_mir_digest(mod);
         const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
         const std::string core = "{\"schema\":\"salus.evidence.v1\",\"release_only\":true"
                                  ",\"safety_class\":" + json_escape(std::string(1, safety_class)) +
                                  ",\"entry\":" + json_escape(target) +
                                  ",\"source_digest\":" + json_escape(src_digest) +
+                                 ",\"mir_digest\":" + json_escape(mir_digest) +
                                  ",\"binary_digest\":" + json_escape(bin_digest) +
                                  ",\"binary_size\":" + std::to_string(bin_bytes->size()) +
                                  ",\"mir_decision_points\":" + std::to_string(total_decisions) +

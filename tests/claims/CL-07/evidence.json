@@ -4,6 +4,8 @@
   "status": "evidenced",
   "scope": "prototype-verified",
   "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml",
     "prototype-tsan.yml",
     "kcenon-tsan.yml"
   ],
@@ -11,6 +13,6 @@
     "tests/claims/CL-07",
     "tests/stress/cpu_job_pool_stress.cpp"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

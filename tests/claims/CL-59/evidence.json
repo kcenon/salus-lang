@@ -4,12 +4,14 @@
   "status": "evidenced",
   "scope": "prototype-verified",
   "ci_workflows": [
-    "reproducible-build.yml",
-    "release-multiplatform.yml"
+    "prototype-regression.yml",
+    "reproducible-build.yml"
   ],
   "verification_tests": [
-    "tools/salus_sbom_provenance.py"
+    "tests/prototype/test_cli_sbom_provenance.py",
+    "tests/prototype/test_cli_evidence_coverage.py",
+    "tests/prototype/test_sbom_sealed_integrity.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

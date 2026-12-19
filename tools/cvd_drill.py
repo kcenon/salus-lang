@@ -17,6 +17,9 @@ import net_audit_policy  # noqa: E402
 import salus_sbom_provenance as sp  # noqa: E402
 
 MAX_ACK_HOURS = 48.0
+MAX_SOUP_TRIAGE_HOURS = 72.0
+SOUP_REVIEW_CADENCE_DAYS = 90
+SOUP_INVENTORY_PATH = HERE.parent / "spec" / "soup-inventory.md"
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,62 @@ def validate_intake_sla(report: DefectReport) -> float:
     if hours < 0 or hours > MAX_ACK_HOURS:
         raise ValueError(f"E_CVD_SLA: acknowledgement latency {hours:.2f}h outside 0..{MAX_ACK_HOURS}h")
     return round(hours, 2)
+
+
+def validate_soup_triage_sla(reported_utc: str, triaged_utc: str) -> float:
+    t_rep = datetime.fromisoformat(reported_utc.replace("Z", "+00:00"))
+    t_tri = datetime.fromisoformat(triaged_utc.replace("Z", "+00:00"))
+    hours = (t_tri - t_rep).total_seconds() / 3600.0
+    if hours < 0 or hours > MAX_SOUP_TRIAGE_HOURS:
+        raise ValueError(f"E_SOUP_TRIAGE_SLA: triage latency {hours:.2f}h outside 0..{MAX_SOUP_TRIAGE_HOURS}h")
+    return round(hours, 2)
+
+
+def _run_linked_runtime_soup_drill() -> dict:
+    inv_text = SOUP_INVENTORY_PATH.read_text(encoding="utf-8")
+    if "Monocypher" not in inv_text or "4.0.3" not in inv_text or "OpenSSL" not in inv_text:
+        raise ValueError("E_SOUP_INVENTORY: runtime SOUP entries missing from spec/soup-inventory.md")
+    triage_hours = validate_soup_triage_sla("2026-12-10T09:00:00Z", "2026-12-11T12:00:00Z")
+    mono_report = DefectReport(
+        defect_id="CVD-SOUP-DRILL-2026-002",
+        component="monocypher",
+        vulnerable_versions=("4.0.2",),
+        fixed_version="4.0.3",
+        severity="high",
+        reported_utc="2026-12-10T09:00:00Z",
+        acknowledged_utc="2026-12-10T18:00:00Z",
+        summary="Simulated AEAD key-wipe defect in linked vendored Monocypher 4.0.2",
+    )
+    ack_h = validate_intake_sla(mono_report)
+    sboms = {
+        "0.1.5": sp.generate_sbom(
+            "salus-gateway",
+            "0.1.5",
+            [
+                sp.SoupComponent("monocypher", "4.0.2", "BSD-2-Clause OR CC0-1.0", "supported", "2029-12-31", "c" * 64),
+                sp.SoupComponent("openssl", "3.5.5", "Apache-2.0", "supported", "2030-04-08", "d" * 64),
+            ],
+        ),
+        "0.1.6": sp.generate_sbom(
+            "salus-gateway",
+            "0.1.6",
+            [
+                sp.SoupComponent("monocypher", "4.0.3", "BSD-2-Clause OR CC0-1.0", "supported", "2029-12-31", "e" * 64),
+                sp.SoupComponent("openssl", "3.5.5", "Apache-2.0", "supported", "2030-04-08", "d" * 64),
+            ],
+        ),
+    }
+    aff, unaff = identify_affected_releases(sboms, mono_report)
+    return {
+        "defect_id": mono_report.defect_id,
+        "linked_component": "monocypher",
+        "baseline_version": "4.0.3",
+        "ack_hours": ack_h,
+        "soup_triage_hours": triage_hours,
+        "review_cadence_days": SOUP_REVIEW_CADENCE_DAYS,
+        "affected_releases": aff,
+        "unaffected_releases": unaff,
+    }
 
 
 def identify_affected_releases(sboms_by_release: dict[str, dict], report: DefectReport) -> tuple[list[str], list[str]]:
@@ -123,6 +182,7 @@ def run_simulated_drill() -> dict:
         "integrity_tampered": integrity_tampered,
         "audit_chain_valid": bus.security.verify_integrity(),
         "audit_events": len(bus.security.records),
+        "runtime_soup_drill": _run_linked_runtime_soup_drill(),
         "public_policy": "SECURITY.md",
         "internal_record": "docs/prereg/g4-decision-package.md",
         "completed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

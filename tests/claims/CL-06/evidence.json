@@ -4,12 +4,15 @@
   "status": "evidenced",
   "scope": "prototype-verified",
   "ci_workflows": [
-    "prototype-regression.yml",
-    "release-multiplatform.yml"
+    "prototype-units.yml",
+    "prototype-regression.yml"
   ],
   "verification_tests": [
-    "tests/prototype/test_i64_arithmetic.py"
+    "tests/claims/CL-06",
+    "tests/prototype/test_release_security.py",
+    "tests/prototype/test_i64_arithmetic.py",
+    "tests/prototype/test_u32_and_bitwise.py"
   ],
-  "verified_at": "2026-12-13",
+  "verified_at": "2026-12-18",
   "approved_by": "kcenon"
 }

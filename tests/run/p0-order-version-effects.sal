@@ -1,0 +1,77 @@
+module p0.order_effects;
+
+import salus.workflow;
+
+fn transition_status(from_state: workflow::DeliveryState, to_state: workflow::DeliveryState) -> str {
+    match workflow::transition(from_state, to_state) {
+        Ok(next) => match next {
+            workflow::DeliveryState::Pending => "OK:Pending",
+            workflow::DeliveryState::InFlight => "OK:InFlight",
+            workflow::DeliveryState::Delivered => "OK:Delivered",
+            workflow::DeliveryState::Uncertain => "OK:Uncertain",
+            workflow::DeliveryState::Failed => "OK:Failed",
+            workflow::DeliveryState::Quarantined => "OK:Quarantined",
+        },
+        Err(e) => f"ERR:{e.reason}",
+    }
+}
+
+fn initiate(dep_order_ver: i32, cur_order_ver: i32, dep_patient_ver: i32, cur_patient_ver: i32) -> str {
+    if dep_order_ver != cur_order_ver || dep_patient_ver != cur_patient_ver {
+        return "ERR:STALE_VERSION";
+    }
+    transition_status(workflow::DeliveryState::Pending, workflow::DeliveryState::InFlight)
+}
+
+fn record_outcome(outcome: str) -> str {
+    let target = if outcome == "ack_ok" {
+        workflow::DeliveryState::Delivered
+    } else if outcome == "pre_send_error" {
+        workflow::DeliveryState::Failed
+    } else if outcome == "post_send_lost_response" {
+        workflow::DeliveryState::Uncertain
+    } else {
+        return "ERR:UNKNOWN_OUTCOME";
+    };
+    transition_status(workflow::DeliveryState::InFlight, target)
+}
+
+fn reconcile_conflict(state: workflow::DeliveryState, same_patient: bool, a40_confirmed: bool) -> str {
+    match state {
+        workflow::DeliveryState::Delivered => {
+            if same_patient || a40_confirmed {
+                "CORRECTION_AUTO"
+            } else {
+                "CORRECTION_MANUAL_HOLD"
+            }
+        },
+        workflow::DeliveryState::Uncertain => {
+            if same_patient || a40_confirmed {
+                "CORRECTION_AUTO"
+            } else {
+                "CORRECTION_MANUAL_HOLD"
+            }
+        },
+        workflow::DeliveryState::Failed => "REISSUE_ALLOWED",
+        _ => "WAIT",
+    }
+}
+
+fn main() {
+    assert(initiate(3, 3, 2, 2) == "OK:InFlight");
+    assert(initiate(2, 3, 2, 2) == "ERR:STALE_VERSION");
+    assert(initiate(3, 3, 1, 2) == "ERR:STALE_VERSION");
+
+    assert(record_outcome("ack_ok") == "OK:Delivered");
+    assert(record_outcome("pre_send_error") == "OK:Failed");
+    assert(record_outcome("post_send_lost_response") == "OK:Uncertain");
+
+    // Uncertain external effect cannot revert silently to Pending without reconciliation.
+    assert(transition_status(workflow::DeliveryState::Uncertain, workflow::DeliveryState::Pending) == "ERR:disallowed gateway delivery state transition");
+
+    assert(reconcile_conflict(workflow::DeliveryState::Delivered, true, false) == "CORRECTION_AUTO");
+    assert(reconcile_conflict(workflow::DeliveryState::Uncertain, false, true) == "CORRECTION_AUTO");
+    assert(reconcile_conflict(workflow::DeliveryState::Uncertain, false, false) == "CORRECTION_MANUAL_HOLD");
+    assert(reconcile_conflict(workflow::DeliveryState::Delivered, false, false) == "CORRECTION_MANUAL_HOLD");
+    assert(reconcile_conflict(workflow::DeliveryState::Failed, false, false) == "REISSUE_ALLOWED");
+}

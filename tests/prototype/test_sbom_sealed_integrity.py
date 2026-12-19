@@ -29,9 +29,20 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             self.assertEqual(ssp.check_deployment_integrity(a, prov["sha256"]), "HALT_AND_QUARANTINE")
 
     def test_sbom_includes_soup_support_and_eol(self):
-        comp = ssp.SoupComponent("rustls", "0.23.12", "Apache-2.0", "supported", "2028-12-31", "a" * 64)
-        sbom = ssp.generate_sbom("salus-gateway", "1.0.0", [comp])
+        comp_simple = ssp.SoupComponent("rustls", "0.23.12", "Apache-2.0", "supported", "2028-12-31", "a" * 64)
+        comp_expr = ssp.SoupComponent(
+            "kcenon/common_system",
+            "main",
+            "Apache-2.0 WITH LLVM-exception",
+            "supported",
+            "2028-12-31",
+            "b" * 64,
+        )
+        sbom = ssp.generate_sbom("salus-gateway", "1.0.0", [comp_simple, comp_expr])
         self.assertEqual(sbom["bomFormat"], "CycloneDX")
+        self.assertEqual(sbom["specVersion"], "1.5")
+        self.assertEqual(sbom["components"][0]["licenses"], [{"license": {"id": "Apache-2.0"}}])
+        self.assertEqual(sbom["components"][1]["licenses"], [{"expression": "Apache-2.0 WITH LLVM-exception"}])
         props = {p["name"]: p["value"] for p in sbom["components"][0]["properties"]}
         self.assertEqual(props["salus:support_status"], "supported")
         self.assertEqual(props["salus:eol_date"], "2028-12-31")
@@ -42,11 +53,19 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             ssp.create_sealed_diagnostic(b"trace-data", user_consent=False, key=key, retention_days=14, created_day=100)
 
         env = ssp.create_sealed_diagnostic(b"trace-data", user_consent=True, key=key, retention_days=14, created_day=100)
+        env2 = ssp.create_sealed_diagnostic(b"trace-data", user_consent=True, key=key, retention_days=14, created_day=100)
+        self.assertNotEqual(env["nonce_hex"], env2["nonce_hex"])
+        self.assertNotEqual(env["ciphertext_hex"], env2["ciphertext_hex"])
         self.assertEqual(ssp.open_sealed_diagnostic(env, key, current_day=110), b"trace-data")
 
         # Expired retention rejected
         with self.assertRaises(PermissionError):
             ssp.open_sealed_diagnostic(env, key, current_day=115)
+
+        # Tampered expires_day rejected as MAC failure BEFORE expiry check
+        tampered_ttl = dict(env, expires_day=999999)
+        with self.assertRaises(ValueError):
+            ssp.open_sealed_diagnostic(tampered_ttl, key, current_day=110)
 
         # Tampered ciphertext rejected
         bad_env = dict(env, ciphertext_hex="00" * 10)

@@ -135,8 +135,27 @@ def _run(cmd, cwd=None, check=True):
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
 
 
+def _validate_git_url(url: str) -> None:
+    if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url):
+        raise RuntimeError(f"invalid kcenon repository URL (https:// required): {url!r}")
+
+
+def _validate_git_ref(ref: str) -> None:
+    if not isinstance(ref, str) or not ref or ref.startswith("-") or any(c.isspace() for c in ref):
+        raise RuntimeError(f"invalid git ref or commit SHA: {ref!r}")
+
+
+def _is_worktree_dirty(repo_dir: Path) -> bool:
+    if not (repo_dir / ".git").exists():
+        return False
+    res = _run(["git", "-C", str(repo_dir), "status", "--porcelain"], check=False)
+    return res.returncode != 0 or bool(res.stdout.strip())
+
+
 def _remote_has_ref(repo_url, ref):
-    res = _run(["git", "ls-remote", "--heads", "--tags", repo_url, ref], check=False)
+    _validate_git_url(repo_url)
+    _validate_git_ref(ref)
+    res = _run(["git", "ls-remote", "--heads", "--tags", "--", repo_url, ref], check=False)
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
@@ -144,40 +163,50 @@ def fetch_repository(name, info, cache_dir, pinned_sha=None):
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / name
+    repo_url = info["repo"]
     ref = info["effective_ref"]
     fallback = info.get("fallback_ref", "main")
+    _validate_git_url(repo_url)
+    _validate_git_ref(ref)
+    if fallback:
+        _validate_git_ref(fallback)
+    if pinned_sha is not None:
+        _validate_git_ref(pinned_sha)
 
     if not dest.exists():
         chosen_ref = ref
-        if not _remote_has_ref(info["repo"], ref) and fallback and fallback != ref:
+        if not _remote_has_ref(repo_url, ref) and fallback and fallback != ref:
             chosen_ref = fallback
         res = _run(
-            ["git", "clone", "--depth", "1", "--branch", chosen_ref, info["repo"], str(dest)],
+            ["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never",
+             "clone", "--depth", "1", "--branch", chosen_ref, "--", repo_url, str(dest)],
             check=False,
         )
         if res.returncode != 0:
             raise RuntimeError(f"git clone failed for {name} ({chosen_ref}): {res.stderr.strip()}")
     else:
         chosen_ref = ref
-        chk = _run(["git", "-C", str(dest), "rev-parse", "--verify", f"refs/heads/{ref}"], check=False)
+        chk = _run(["git", "-C", str(dest), "rev-parse", "--verify", "--", f"refs/heads/{ref}"], check=False)
         if chk.returncode != 0:
-            fetch_res = _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", ref], check=False)
+            fetch_res = _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", "--", ref], check=False)
             if fetch_res.returncode != 0 and fallback and fallback != ref:
                 chosen_ref = fallback
-                _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", chosen_ref], check=True)
+                _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", "--", chosen_ref], check=True)
             _run(["git", "-C", str(dest), "checkout", "-B", chosen_ref, "FETCH_HEAD"], check=True)
         else:
-            _run(["git", "-C", str(dest), "checkout", chosen_ref], check=True)
+            _run(["git", "-C", str(dest), "checkout", chosen_ref, "--"], check=True)
 
     if pinned_sha:
-        co = _run(["git", "-C", str(dest), "checkout", "--force", pinned_sha], check=False)
+        co = _run(["git", "-C", str(dest), "checkout", "--force", pinned_sha, "--"], check=False)
         if co.returncode != 0:
-            _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", pinned_sha], check=True)
+            _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", "--", pinned_sha], check=True)
             _run(["git", "-C", str(dest), "checkout", "--force", "FETCH_HEAD"], check=True)
 
     sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True).stdout.strip()
     if pinned_sha and sha != pinned_sha:
         raise RuntimeError(f"pinned commit mismatch for {name}: expected {pinned_sha}, got {sha}")
+    if _is_worktree_dirty(dest):
+        raise RuntimeError(f"dirty working tree in {dest}")
     return {
         "name": name,
         "path": str(dest),
@@ -240,6 +269,9 @@ def verify_lockfile(lock_path, cache_dir):
         actual = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
         if actual != expected:
             mismatches.append(f"{name}: expected commit {expected}, got {actual}")
+            continue
+        if _is_worktree_dirty(dest):
+            mismatches.append(f"{name}: dirty working tree in {dest}")
             continue
         expected_tree = entry.get("tree_sha", "")
         expected_tree_sha256 = entry.get("tree_sha256", "")
@@ -406,8 +438,26 @@ def _collect_upstream_shas(cache_dir, needed_repos):
     return shas
 
 
-def build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters):
-    return {
+def _collect_built_archive_digests(adapters, build_dir):
+    digests = {}
+    for adapter_name in adapters:
+        spec = ADAPTER_SPECS[adapter_name]
+        for rel in (spec["adapter_archive"], *spec["dep_archives"]):
+            p = _try_find_archive(build_dir, rel)
+            if p is not None:
+                digests[str(p.relative_to(build_dir).as_posix())] = _file_sha256(p)
+    return dict(sorted(digests.items()))
+
+
+def build_stamp_payload(
+    sanitizers,
+    current_digest,
+    upstream_shas,
+    adapters,
+    archives_sha256=None,
+    link_manifest_sha256="",
+):
+    payload = {
         "schema": BUILD_STAMP_SCHEMA,
         "sanitizers": bool(sanitizers),
         "sources_sha256": current_digest,
@@ -429,6 +479,11 @@ def build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters):
         },
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if archives_sha256 is not None:
+        payload["archives_sha256"] = dict(sorted(archives_sha256.items()))
+    if link_manifest_sha256:
+        payload["link_manifest_sha256"] = link_manifest_sha256
+    return payload
 
 
 def write_link_manifest(build_dir, sanitizers=False):
@@ -475,7 +530,16 @@ def _cleanup_failed_build(build_dir, stamp_path, adapters):
             archive.unlink(missing_ok=True)
 
 
-def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False, sanitizers=False):
+def build_adapters(
+    adapters,
+    cache_dir,
+    build_dir,
+    resolved_repos,
+    do_fetch=False,
+    cached=False,
+    sanitizers=False,
+    pinned_shas=None,
+):
     adapters = expand_adapters(adapters)
     needed_repos = []
     for adapter_name in adapters:
@@ -497,12 +561,26 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
             stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
             stamp_upstream = stamp.get("upstream_sha", {})
             upstream_match = isinstance(stamp_upstream, dict) and all(
-                stamp_upstream.get(r) == current_upstream.get(r) and bool(current_upstream.get(r))
+                stamp_upstream.get(r) == current_upstream.get(r)
+                and bool(current_upstream.get(r))
+                and (not pinned_shas or not pinned_shas.get(r) or current_upstream.get(r) == pinned_shas.get(r))
+                and not _is_worktree_dirty(Path(cache_dir) / r)
                 for r in needed_repos
             )
             stamp_platform = stamp.get("platform", {})
             openssl_match = isinstance(stamp_platform, dict) and (
                 stamp_platform.get("openssl_root_dir", "") == os.environ.get("OPENSSL_ROOT_DIR", "").strip()
+            )
+            current_archives = _collect_built_archive_digests(adapters, build_dir)
+            stamp_archives = stamp.get("archives_sha256")
+            archives_match = isinstance(stamp_archives, dict) and all(
+                stamp_archives.get(rel) == digest and bool(digest)
+                for rel, digest in current_archives.items()
+            )
+            link_manifest_file = build_dir / LINK_MANIFEST_NAME
+            link_manifest_match = (
+                link_manifest_file.is_file()
+                and stamp.get("link_manifest_sha256") == _file_sha256(link_manifest_file)
             )
             stamp_ok = (
                 stamp.get("schema") == BUILD_STAMP_SCHEMA
@@ -512,6 +590,8 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 and stamp.get("manifest_sha256") == current_manifest_sha
                 and upstream_match
                 and openssl_match
+                and archives_match
+                and link_manifest_match
             )
         except Exception:
             stamp_ok = False
@@ -526,8 +606,6 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                     all_present = False
                     break
         if all_present:
-            if not (build_dir / LINK_MANIFEST_NAME).is_file():
-                write_link_manifest(build_dir, sanitizers=sanitizers)
             built_archives, link_args = _collect_link_args(adapters, build_dir)
             if sanitizers:
                 link_args.append("-fsanitize=address,undefined")
@@ -545,15 +623,22 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     fetched = {}
     if do_fetch:
         for repo_name in needed_repos:
-            fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir)
+            pin = pinned_shas.get(repo_name) if pinned_shas else None
+            fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir, pinned_sha=pin)
     else:
         for repo_name in needed_repos:
             dest = Path(cache_dir) / repo_name
+            pin = pinned_shas.get(repo_name) if pinned_shas else None
             if not dest.exists():
-                fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir)
+                fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir, pinned_sha=pin)
             else:
+                if _is_worktree_dirty(dest):
+                    raise RuntimeError(f"dirty working tree in {dest}")
                 sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
-                fetched[repo_name] = {"name": repo_name, "path": str(dest), "commit_sha": sha}
+                if pin and sha != pin:
+                    fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir, pinned_sha=pin)
+                else:
+                    fetched[repo_name] = {"name": repo_name, "path": str(dest), "commit_sha": sha}
 
     build_dir.mkdir(parents=True, exist_ok=True)
     cmake_cmd = [
@@ -592,9 +677,17 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         raise
 
     upstream_shas = {name: info.get("commit_sha", "") for name, info in fetched.items()}
-    stamp_doc = build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters)
+    link_manifest_path = write_link_manifest(build_dir, sanitizers=sanitizers)
+    archives_sha = _collect_built_archive_digests(adapters, build_dir)
+    stamp_doc = build_stamp_payload(
+        sanitizers,
+        current_digest,
+        upstream_shas,
+        adapters,
+        archives_sha256=archives_sha,
+        link_manifest_sha256=_file_sha256(link_manifest_path),
+    )
     stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
-    write_link_manifest(build_dir, sanitizers=sanitizers)
     built_archives, link_args = _collect_link_args(adapters, build_dir)
     if sanitizers:
         link_args.append("-fsanitize=address,undefined")
@@ -660,6 +753,7 @@ def main(argv=None):
             do_fetch=args.fetch,
             cached=args.cached,
             sanitizers=args.sanitizers,
+            pinned_shas=pinned or None,
         )
         if args.emit_link_args:
             for flag in result["link_args"]:

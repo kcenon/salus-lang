@@ -27,10 +27,12 @@ WALKTHROUGH_ID = "G3B-WALKTHROUGH-2026-001"
 
 def _verify_assign_task() -> dict[str, Any]:
     ctrl = qc.QuarantineController()
-    ctrl.quarantine("STUDY-A", "MRN-PEND-A")
-    ctrl.quarantine("STUDY-A-DIST", "P12").order_id = "O12"
+    ingest = ctrl.issue_session("ingest-svc", "ingest")
+    ops = ctrl.issue_session("op1", "radiology_ops")
+    ctrl.quarantine("STUDY-A", "MRN-PEND-A", session=ingest)
+    ctrl.quarantine("STUDY-A-DIST", "P12", session=ingest).order_id = "O12"
 
-    assigned = ctrl.assign("STUDY-A", "P11", "O11", expected_version=1, actor="op1", role="radiology_ops")
+    assigned = ctrl.assign("STUDY-A", "P11", "O11", expected_version=1, session=ops)
     assert assigned.state == "LINKED" and assigned.mrn == "P11" and assigned.order_id == "O11"
     assert assigned.fhir_target_mrn == "P11" and assigned.pacs_archived is True
     assert assigned.decision_version == 2
@@ -41,7 +43,7 @@ def _verify_assign_task() -> dict[str, Any]:
     audit_before = len(ctrl.audit_log)
     stale_blocked = False
     try:
-        ctrl.assign("STUDY-A", "P12", "O12", expected_version=1, actor="op1", role="radiology_ops")
+        ctrl.assign("STUDY-A", "P12", "O12", expected_version=1, session=ops)
     except ValueError as exc:
         stale_blocked = "E_STALE_REVISION" in str(exc)
     assert stale_blocked
@@ -53,13 +55,15 @@ def _verify_assign_task() -> dict[str, Any]:
 
 def _verify_release_task() -> dict[str, Any]:
     ctrl = qc.QuarantineController()
-    ctrl.quarantine("STUDY-B", "MRN-PEND-B")
+    ingest = ctrl.issue_session("ingest-svc", "ingest")
+    ops = ctrl.issue_session("op1", "radiology_ops")
+    ctrl.quarantine("STUDY-B", "MRN-PEND-B", session=ingest)
 
     # Blocked branch: audit outage holds release and leaves zero external writes (break-glass disabled).
     ctrl.audit_outage = True
     outage_blocked = False
     try:
-        ctrl.release("STUDY-B", "P20", actor="op1", role="radiology_ops")
+        ctrl.release("STUDY-B", "P20", 1, ops)
     except RuntimeError as exc:
         outage_blocked = "E_AUDIT_OUTAGE" in str(exc)
     assert outage_blocked
@@ -71,9 +75,11 @@ def _verify_release_task() -> dict[str, Any]:
     ctrl.audit_outage = False
     recovered = ctrl.recover_audit_hold()
     assert recovered == 1
+    assert ctrl.audit_log[-1]["action"] == "ACTION_HELD_AUDIT_OUTAGE"
+    assert ctrl.audit_log[-1]["committed"] is False
     audits_before = len(ctrl.audit_log)
 
-    released = ctrl.release("STUDY-B", "P20", actor="op1", role="radiology_ops")
+    released = ctrl.release("STUDY-B", "P20", 1, ops)
     assert released.state == "RELEASED" and released.mrn == "P20" and released.order_id is None
     assert len(ctrl.audit_log) == audits_before + 1
     assert ctrl.audit_log[-1]["action"] == "QUARANTINE_RELEASE"
@@ -82,7 +88,9 @@ def _verify_release_task() -> dict[str, Any]:
 
 def _verify_correct_task() -> dict[str, Any]:
     ctrl = qc.QuarantineController()
-    st = ctrl.quarantine("STUDY-C", "P30")
+    ingest = ctrl.issue_session("ingest-svc", "ingest")
+    ops = ctrl.issue_session("op1", "radiology_ops")
+    st = ctrl.quarantine("STUDY-C", "P30", session=ingest)
     st.state = "LINKED"
     st.order_id = "O30"
     st.instance_uids = ["1.2.840.10008.30.1", "1.2.840.10008.30.2"]
@@ -94,7 +102,7 @@ def _verify_correct_task() -> dict[str, Any]:
     audits_before = len(ctrl.audit_log)
     stale_blocked = False
     try:
-        ctrl.correct_study("STUDY-C", "P31", expected_version=99, actor="op1", role="radiology_ops")
+        ctrl.correct_study("STUDY-C", "P31", expected_version=99, session=ops)
     except ValueError as exc:
         stale_blocked = "E_STALE_REVISION" in str(exc)
     assert stale_blocked
@@ -103,7 +111,7 @@ def _verify_correct_task() -> dict[str, Any]:
 
     # Lost external response: state becomes UNCERTAIN and task stays open without changing target.
     uncertain = ctrl.correct_study(
-        "STUDY-C", "P31", expected_version=1, actor="op1", role="radiology_ops", lost_response=True
+        "STUDY-C", "P31", expected_version=1, session=ops, lost_response=True
     )
     assert uncertain.outcome_status == "UNCERTAIN"
     assert uncertain.correction_task_open is True
@@ -112,8 +120,10 @@ def _verify_correct_task() -> dict[str, Any]:
     assert uncertain.pacs_content_digest == "sha256:study-c-frozen"
     assert ctrl.audit_log[-1]["action"] == "STUDY_CORRECT_UNCERTAIN"
 
-    # Valid completion: updates FHIR target to P31, keeps PACS bytes intact, records handoff, closes task.
-    corrected = ctrl.correct_study("STUDY-C", "P31", expected_version=1, actor="op1", role="radiology_ops")
+    # Valid completion after external verification: updates FHIR target to P31, keeps PACS bytes intact.
+    corrected = ctrl.correct_study(
+        "STUDY-C", "P31", expected_version=1, session=ops, external_verified=True
+    )
     assert corrected.fhir_target_mrn == "P31" and corrected.mrn == "P31"
     assert corrected.pacs_content_digest == "sha256:study-c-frozen"
     assert len(corrected.handoff_records) == 1
@@ -132,14 +142,21 @@ def _verify_correct_task() -> dict[str, Any]:
 
 def _verify_batch_task() -> dict[str, Any]:
     ctrl = qc.QuarantineController()
+    ingest = ctrl.issue_session("ingest-svc", "ingest")
+    ops = ctrl.issue_session("op1", "radiology_ops")
     for uid, mrn in (("BATCH-1", "MRN-B1"), ("BATCH-2", "MRN-B2"), ("BATCH-3", "MRN-B3")):
-        ctrl.quarantine(uid, mrn)
+        ctrl.quarantine(uid, mrn, session=ingest)
 
     audits_before = len(ctrl.audit_log)
     cap_blocked = False
     try:
         ctrl.batch_action(
-            ["BATCH-1", "BATCH-2", "BATCH-3"], "release", "P40", actor="op1", role="radiology_ops", max_batch_size=2
+            ["BATCH-1", "BATCH-2", "BATCH-3"],
+            "release",
+            "P40",
+            ops,
+            expected_versions={"BATCH-1": 1, "BATCH-2": 1, "BATCH-3": 1},
+            max_batch_size=2,
         )
     except ValueError as exc:
         cap_blocked = "E_BATCH_CAP_EXCEEDED" in str(exc)
@@ -149,7 +166,9 @@ def _verify_batch_task() -> dict[str, Any]:
 
     wildcard_blocked = False
     try:
-        ctrl.batch_action(["*"], "release", "P40", actor="op1", role="radiology_ops", max_batch_size=2)
+        ctrl.batch_action(
+            ["*"], "release", "P40", ops, expected_versions={"*": 1}, max_batch_size=2
+        )
     except ValueError as exc:
         wildcard_blocked = "E_WILDCARD_FORBIDDEN" in str(exc)
     assert wildcard_blocked
@@ -157,7 +176,12 @@ def _verify_batch_task() -> dict[str, Any]:
     assert len(ctrl.audit_log) == audits_before
 
     released = ctrl.batch_action(
-        ["BATCH-1", "BATCH-2"], "release", "P40", actor="op1", role="radiology_ops", max_batch_size=2
+        ["BATCH-1", "BATCH-2"],
+        "release",
+        "P40",
+        ops,
+        expected_versions={"BATCH-1": 1, "BATCH-2": 1},
+        max_batch_size=2,
     )
     assert [st.study_uid for st in released] == ["BATCH-1", "BATCH-2"]
     assert ctrl.studies["BATCH-1"].state == "RELEASED" and ctrl.studies["BATCH-2"].state == "RELEASED"

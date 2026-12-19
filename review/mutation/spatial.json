@@ -1,0 +1,508 @@
+{
+ "schema": 1,
+ "tool": "tools/mutate.py",
+ "file": "spatial.cpp",
+ "source_sha256": "51ba1a5deede4b67bcc2bf4be84ac39d0c42ff1d3a182edd06d853190e8725cb",
+ "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+ "mutants": [
+  {
+   "id": "spatial.cpp:32:18:eq-ne",
+   "line": 32,
+   "column": 18,
+   "operator": "eq-ne",
+   "original": "if (exponent == 0) return {fraction, 0};",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:41:9:stmt-del",
+   "line": 41,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "assert(i < sum.size());",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 53.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 14.6
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 30.1
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:41:18:lt-le",
+   "line": 41,
+   "column": 18,
+   "operator": "lt-le",
+   "original": "assert(i < sum.size());",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 53.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.7
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 14.6
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 30.1
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:42:9:stmt-del",
+   "line": 42,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "carry += sum[i];",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.7
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:43:9:stmt-del",
+   "line": 43,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "sum[i] = static_cast<std::uint32_t>(carry);",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.1
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:44:9:stmt-del",
+   "line": 44,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "carry >>= 32;",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.1
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:49:5:stmt-del",
+   "line": 49,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_word(sum, static_cast<std::uint32_t>(value), offset);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 50.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.2
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 13.1
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 30.0
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:50:5:stmt-del",
+   "line": 50,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_word(sum, static_cast<std::uint32_t>(value >> 32), offset + 32);",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.6,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.2
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:57:5:stmt-del",
+   "line": 57,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_shifted(sum, low * low, offset);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 44.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.8
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.0
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 30.3
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:58:5:stmt-del",
+   "line": 58,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_shifted(sum, 2 * low * high, offset + 32);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 47.0,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 6.9
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.4
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 32.3
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:59:5:stmt-del",
+   "line": 59,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_shifted(sum, high * high, offset + 64);",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.4,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:70:5:stmt-del",
+   "line": 70,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "add_square(midpoint_square, 2 * mantissa + 1, 2 * shift);",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.3,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:71:47:gt-ge",
+   "line": 71,
+   "column": 47,
+   "operator": "gt-ge",
+   "original": "for (std::size_t i = four_sum.size(); i-- > 0;) {",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 50.2,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.8
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 34.6
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:72:25:ne-eq",
+   "line": 72,
+   "column": 25,
+   "operator": "ne-eq",
+   "original": "if (four_sum[i] != midpoint_square[i]) return four_sum[i] < midpoint_square[i];",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 7.7,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 7.3
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "spatial.cpp:72:67:lt-le",
+   "line": 72,
+   "column": 67,
+   "operator": "lt-le",
+   "original": "if (four_sum[i] != midpoint_square[i]) return four_sum[i] < midpoint_square[i];",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 50.8,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.3
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 7.6
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 35.5
+    }
+   ]
+  },
+  {
+   "id": "spatial.cpp:74:28:eq-ne",
+   "line": 74,
+   "column": 28,
+   "operator": "eq-ne",
+   "original": "return (candidate & 1) == 0; // 정확히 중간이다: 짝수 이웃을 선택한다.",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 53.5,
+   "judged": "2026-12-19",
+   "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "passed",
+     "seconds": 7.5
+    },
+    {
+     "suite": "claims",
+     "status": "passed",
+     "seconds": 8.5
+    },
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 37.1
+    }
+   ]
+  }
+ ],
+ "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+ "tests_dirty": [],
+ "plan": [
+  {
+   "suite": "unit",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "claims",
+   "selection": null,
+   "include": [],
+   "exclude": []
+  },
+  {
+   "suite": "cli",
+   "selection": [
+    "Point3",
+    "E_SPACE",
+    "Affine"
+   ],
+   "include": [
+    "PrototypeCLI.test_array_elements_keep_units_frames_and_phi_protection",
+    "PrototypeCLI.test_block_coordinate_markers_keep_nominal_repl_bindings_across_reload",
+    "PrototypeCLI.test_block_coordinate_markers_reject_distinct_definitions_and_out_of_scope_names",
+    "PrototypeCLI.test_block_coordinate_markers_retain_repl_values_and_reject_function_escape",
+    "PrototypeCLI.test_block_coordinate_markers_shadow_lexically_across_engines",
+    "PrototypeCLI.test_coordinate_transform_both_directions",
+    "PrototypeCLI.test_custom_result_repl_same_position_local_types_stay_distinct",
+    "PrototypeCLI.test_declared_coordinates_do_not_use_builtin_frames_or_expose_private_markers",
+    "PrototypeCLI.test_documentation_struct_omissions_are_empty_nominal_types",
+    "PrototypeCLI.test_frame_errors_at_boundaries_and_wrong_transform_direction",
+    "PrototypeCLI.test_grammar_list_terminators_and_bounded_expression",
+    "PrototypeCLI.test_impact_links_standard_coordinate_imports_of_historical_blobs_only",
+    "PrototypeCLI.test_inferred_result_repl_keeps_payload_identity_and_checks_reload",
+    "PrototypeCLI.test_local_functions_use_lexical_static_names_in_every_engine",
+    "PrototypeCLI.test_nominal_coordinate_markers_keep_identity_through_imports_and_engines",
+    "PrototypeCLI.test_published_invalid_examples",
+    "PrototypeCLI.test_repl_native_arrays_match_ast_cells_and_protected_elements",
+    "PrototypeCLI.test_repl_native_nested_arrays_survive_reload_and_unwind",
+    "PrototypeCLI.test_repl_native_spatial_bindings_and_frames_survive_linked_hot_reload",
+    "PrototypeCLI.test_repl_native_spatial_values_match_ast_and_compiled_programs",
+    "PrototypeCLI.test_standard_coordinate_imports_rebuild_debug_revisions_and_stay_single_source",
+    "PrototypeCLI.test_standard_coordinate_imports_resolve_canonical_frames_across_engines_and_repl",
+    "PrototypeCLI.test_standard_coordinate_imports_survive_unreadable_local_imports_in_partial_sessions"
+   ],
+   "exclude": []
+  }
+ ],
+ "workers": 4,
+ "baseline": [
+  {
+   "suite": "unit",
+   "seconds": 6.7,
+   "tests_run": 3
+  },
+  {
+   "suite": "claims",
+   "seconds": 15.3,
+   "tests_run": 4
+  },
+  {
+   "suite": "cli",
+   "seconds": 37.2,
+   "tests_run": 23
+  }
+ ],
+ "timeouts": {
+  "unit": 80.1,
+  "claims": 105.9,
+  "cli": 171.60000000000002
+ },
+ "updated": "2026-12-19",
+ "elapsed_last_run_seconds": 128.9
+}

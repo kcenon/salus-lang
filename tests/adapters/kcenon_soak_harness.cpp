@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
                    "MSH|^~\\&|HIS|HOSP|RIS|PACS|20261213||ORM^O01|M1|P|2.5\r"
                    "PID|1||P1||DOE^JOHN^Q^JR^DR\rOBR|1||ACC-1|CT",
                    ds) == SALUS_PACS_OK);
+        assert(salus_rt_dicom_set_tag(ds, "00280301", "CS", "NO") == SALUS_PACS_OK);
         assert(salus_rt_dicom_write_part10(ds, dcm_path.c_str()) == SALUS_PACS_OK);
         int32_t ds2 = salus_rt_dicom_read_part10(dcm_path.c_str());
         assert(ds2 >= 1);

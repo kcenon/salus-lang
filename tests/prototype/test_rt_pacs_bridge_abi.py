@@ -42,6 +42,7 @@ export fn main() -> i32 {
     if dicom::backend_name() != "standalone-dicom" { return 10; }
     let dcm_path: str = env::arg(0);
     let bad_path: str = env::arg(1);
+    let dup_path: str = env::arg(2);
 
     // 1. Bridge HL7 ORM^O01 -> DICOM MWL dataset (with Korean UTF-8 name + ISO_IR 192).
     let ds: i32 = dicom::new_dataset();
@@ -82,9 +83,11 @@ export fn main() -> i32 {
     if dicom::set_tag(ds2, "50002500", "LO", "CURVE-LABEL") != 0 { return 63; }
     if dicom::set_tag(ds2, "00200052", "UI", "1.2.840.10008.99.52") != 0 { return 54; }
     if dicom::set_tag(ds2, "60000022", "LO", "OVERLAY-DESC") != 0 { return 55; }
+    if dicom::set_tag(ds2, "00280301", "CS", "NO") != 0 { return 23; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
-    if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
+    let anon_pat: str = dicom::get_tag(ds2, "00100020");
+    if anon_pat == "" || anon_pat == "PAT-KR-01" || anon_pat == "홍길동^Hong" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
     if dicom::get_tag(ds2, "001021B0") != "" { return 64; }
     if dicom::get_tag(ds2, "00380010") != "" { return 65; }
@@ -99,12 +102,32 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
-    // 3e. M-2 Burned-In Annotation (0028,0301 == "YES") must fail closed on de-identification.
+    // 3e. M-2 / CL-57 Burned-In Annotation: YES, YES\r, PARTIAL, UNKNOWN, and absent 0028,0301 must fail closed;
+    //     spoofed VR on metadata tags (UT in 0008,0060) and duplicate Part 10 tags must be rejected;
+    //     bad ORC codes (ca, ER) and non-zero MSH / multi-PID ORM->MWL must fail closed.
     let ds_burn: i32 = dicom::new_dataset();
     if ds_burn < 1 { return 69; }
+    if dicom::deidentify_ps315(ds_burn) == 0 { return 71; }
     if dicom::set_tag(ds_burn, "00280301", "CS", "YES") != 0 { return 70; }
     if dicom::deidentify_ps315(ds_burn) == 0 { return 71; }
+    if dicom::set_tag(ds_burn, "00280301", "CS", "YES\\r") != 0 { return 70; }
+    if dicom::deidentify_ps315(ds_burn) == 0 { return 71; }
+    if dicom::set_tag(ds_burn, "00280301", "CS", "PARTIAL") != 0 { return 70; }
+    if dicom::deidentify_ps315(ds_burn) == 0 { return 71; }
+    if dicom::set_tag(ds_burn, "00280301", "CS", "NO") != 0 { return 70; }
+    if dicom::set_tag(ds_burn, "00080060", "UT", "CT\\nINJECTED-PHI") != 0 { return 81; }
+    if dicom::deidentify_ps315(ds_burn) != 0 { return 82; }
+    if dicom::get_tag(ds_burn, "00080060") != "" { return 83; }
     if dicom::free_dataset(ds_burn) != 0 { return 72; }
+
+    let ds_multi_pat: i32 = dicom::new_dataset();
+    let ds_multi_pat2: i32 = dicom::new_dataset();
+    if ds_multi_pat < 1 || ds_multi_pat2 < 1 { return 84; }
+    if dicom::set_tag(ds_multi_pat, "00280301", "CS", "NO") != 0 || dicom::set_tag(ds_multi_pat, "00100020", "LO", "MRN-ALPHA") != 0 { return 85; }
+    if dicom::set_tag(ds_multi_pat2, "00280301", "CS", "NO") != 0 || dicom::set_tag(ds_multi_pat2, "00100020", "LO", "MRN-BETA") != 0 { return 86; }
+    if dicom::deidentify_ps315(ds_multi_pat) != 0 || dicom::deidentify_ps315(ds_multi_pat2) != 0 { return 87; }
+    if dicom::get_tag(ds_multi_pat, "00100020") == dicom::get_tag(ds_multi_pat2, "00100020") { return 88; }
+    if dicom::free_dataset(ds_multi_pat) != 0 || dicom::free_dataset(ds_multi_pat2) != 0 { return 89; }
 
     // 3d. HL7 multi-ORC cancel guard, SC+ORC-5 cancel, empty MSH-9, VM injection, unknown MSH-18, and EUC-KR charset.
     let ds4: i32 = dicom::new_dataset();
@@ -113,6 +136,12 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(multi_orc_cancel, ds4) == 0 { return 51; }
     let sc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|SC|O1|||CA\\rOBR|1||ACC-2|CT";
     if dicom::bridge_hl7_orm_to_mwl(sc_cancel, ds4) == 0 { return 58; }
+    let lc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|ca|O1\\rOBR|1||ACC-2|CT";
+    if dicom::bridge_hl7_orm_to_mwl(lc_cancel, ds4) == 0 { return 90; }
+    let er_status: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|SC|O1|||ER\\rOBR|1||ACC-2|CT";
+    if dicom::bridge_hl7_orm_to_mwl(er_status, ds4) == 0 { return 91; }
+    let multi_pid: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rPID|2||P2||Lee^B\\rOBR|1||ACC-2|CT";
+    if dicom::bridge_hl7_orm_to_mwl(multi_pid, ds4) == 0 { return 92; }
     let empty_msh9: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211|||M3|P|2.5\\rPID|1||P1||Kim^A\\rOBR|1||ACC-3|CT";
     if dicom::bridge_hl7_orm_to_mwl(empty_msh9, ds4) == 0 { return 52; }
     let vm_inject: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M3|P|2.5\\rPID|1||P1\\\\E\\\\INJ||Kim^A\\rOBR|1||ACC-3|CT";
@@ -154,9 +183,10 @@ export fn main() -> i32 {
     if dicom::set_tag(ds3, "00100020", "LO", "STALE") != -6 { return 40; }
     if dicom::free_dataset(ds_reused) != 0 { return 41; }
 
-    // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
+    // 4. Non-DICOM file and duplicate Part 10 tag file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
     let _w: i32 = fs::write_text(bad_path, "not a dicom file");
     if dicom::read_part10(bad_path) != -3 { return 28; }
+    if dicom::read_part10(dup_path) != -3 { return 93; }
 
     io::println("SALUS_TEST_OK");
     return 0;
@@ -189,7 +219,17 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
 
             dcm_file = tmpdir / "study.dcm"
             bad_file = tmpdir / "not_dicom.bin"
-            run = subprocess.run([str(out), str(dcm_file), str(bad_file)], capture_output=True, text=True, timeout=15)
+            dup_file = tmpdir / "dup_burned.dcm"
+            ts_uid = b"1.2.840.10008.1.2.1\x00"
+            dup_bytes = (
+                b"\x00" * 128
+                + b"DICM"
+                + b"\x02\x00\x10\x00UI" + len(ts_uid).to_bytes(2, "little") + ts_uid
+                + b"\x28\x00\x01\x03CS\x04\x00YES "
+                + b"\x28\x00\x01\x03CS\x02\x00NO"
+            )
+            dup_file.write_bytes(dup_bytes)
+            run = subprocess.run([str(out), str(dcm_file), str(bad_file), str(dup_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"pacs run failed rc={run.returncode}: {run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"pacs assertions failed:\n{run.stdout}\n{run.stderr}")
 

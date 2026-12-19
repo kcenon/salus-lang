@@ -25,7 +25,7 @@ int run_native_exec(const Module&, const std::string&, const std::string&, bool,
                     const BuildBackendOptions&) {
     throw std::runtime_error("native run requires the POSIX Salus linker driver");
 }
-NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
+NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&, bool) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
 NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
@@ -837,28 +837,65 @@ std::map<std::string, std::vector<std::string>> read_kcenon_link_manifest(const 
     return sections;
 }
 
-fs::path resolve_manifest_path(const fs::path& base, std::string_view raw) {
+fs::path resolve_manifest_path(const fs::path& prefix, std::string_view raw) {
     if (raw.empty()) throw std::runtime_error("empty archive path in kcenon link manifest");
-    fs::path p(raw);
-    if (p.is_relative()) {
-        for (const auto& part : p) {
-            if (part == "..") {
-                throw std::runtime_error(
-                    "relative parent segment '..' is not allowed in kcenon link manifest: " + std::string(raw));
-            }
+    for (char c : raw) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == '\0') {
+            throw std::runtime_error("control character in kcenon link manifest path");
         }
-        p = base / p;
+    }
+    fs::path p(raw);
+    if (p.is_absolute()) {
+        throw std::runtime_error(
+            "absolute archive path is not allowed in kcenon link manifest: " + std::string(raw));
+    }
+    for (const auto& part : p) {
+        if (part == "..") {
+            throw std::runtime_error(
+                "relative parent segment '..' is not allowed in kcenon link manifest: " + std::string(raw));
+        }
     }
     std::error_code ec;
-    if (!fs::is_regular_file(p, ec) || ec) {
-        throw std::runtime_error("missing pre-built kcenon archive listed in manifest: " + p.string());
+    const fs::path canon_prefix = fs::canonical(prefix, ec);
+    if (ec || canon_prefix.empty()) {
+        throw std::runtime_error("cannot resolve kcenon prefix directory: " + prefix.string());
     }
-    return p;
+    fs::path cur = canon_prefix;
+    for (const auto& part : p) {
+        if (part.empty() || part == ".") continue;
+        cur /= part;
+        if (fs::is_symlink(cur, ec) || ec) {
+            throw std::runtime_error("symlink component rejected in kcenon link manifest: " + cur.string());
+        }
+    }
+    const fs::path canon_target = fs::canonical(cur, ec);
+    if (ec || canon_target.empty()) {
+        throw std::runtime_error("missing pre-built kcenon archive listed in manifest: " + cur.string());
+    }
+    const fs::path rel = canon_target.lexically_relative(canon_prefix);
+    if (rel.empty() || rel == "." || *rel.begin() == ".." || rel.is_absolute()) {
+        throw std::runtime_error(
+            "archive path escapes kcenon prefix in manifest: " + std::string(raw));
+    }
+    if (!fs::is_regular_file(canon_target, ec) || ec) {
+        throw std::runtime_error("missing pre-built kcenon archive listed in manifest: " + canon_target.string());
+    }
+    return canon_target;
+}
+
+bool is_allowed_manifest_link_flag(std::string_view flag, bool release) {
+    if (flag == "-lsqlite3" || flag == "-lssl" || flag == "-lcrypto" || flag == "-ldl" ||
+        flag == "-licuuc" || flag == "-licudata") {
+        return true;
+    }
+    if (!release && flag == "-fsanitize=address,undefined") return true;
+    return false;
 }
 
 std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
                                                    const std::vector<std::string>& raw_adapters,
-                                                   std::string_view target_triple) {
+                                                   std::string_view target_triple,
+                                                   bool release) {
     std::error_code ec;
     if (!fs::is_directory(prefix, ec) || ec) {
         throw std::runtime_error(
@@ -881,8 +918,22 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
                     const fs::path p = resolve_manifest_path(prefix, std::string_view(entry).substr(9));
                     append_archive_link_flags(flags, p, false, target_triple);
                 } else if (entry.starts_with("-L")) {
-                    if (seen_L.insert(entry).second) flags.push_back(entry);
+                    const std::string_view raw_dir = std::string_view(entry).substr(2);
+                    if (raw_dir.empty() || raw_dir.find("..") != std::string_view::npos) {
+                        throw std::runtime_error("invalid -L directory in kcenon link manifest: " + entry);
+                    }
+                    std::error_code lec;
+                    const fs::path canon_dir = fs::canonical(fs::path(raw_dir), lec);
+                    if (lec || !fs::is_directory(canon_dir, lec) || lec) {
+                        throw std::runtime_error("missing -L directory in kcenon link manifest: " + entry);
+                    }
+                    const std::string clean_L = "-L" + canon_dir.string();
+                    if (seen_L.insert(clean_L).second) flags.push_back(clean_L);
                 } else if (entry.starts_with('-')) {
+                    if (!is_allowed_manifest_link_flag(entry, release)) {
+                        throw std::runtime_error(
+                            "disallowed linker flag '" + entry + "' in kcenon link manifest");
+                    }
                     flags.push_back(entry);
                 } else {
                     const fs::path p = resolve_manifest_path(prefix, entry);
@@ -985,7 +1036,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     const fs::path ll = tmp.path / "program.ll", bin = tmp.path / "program";
     std::ostringstream ir_buf;
     emit_llvm(module, source, ir_buf, release ? false : hits, options, sanitize_native,
-              release ? nullptr : recording, target_triple);
+              release ? nullptr : recording, target_triple, release);
     const std::string ir_text = ir_buf.str();
     const fs::path obj_cache_dir = resolve_obj_cache_dir(cache_dir_override);
     const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
@@ -1036,7 +1087,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
         std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
         if (adapters.empty()) adapters.emplace_back("pool");
-        const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple);
+        const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
     } else if (stdlib_root && !detected_domains.empty()) {
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
@@ -1102,9 +1153,17 @@ void build_native(const Module& module, const std::string& source, const std::st
         for (std::string& w : strip_words) sargv.push_back(w.data());
         sargv.push_back(nullptr);
         pid_t spid = 0;
-        if (posix_spawnp(&spid, "strip", nullptr, nullptr, sargv.data(), environ) == 0) {
-            int sstatus = 0;
-            (void)waitpid(spid, &sstatus, 0);
+        const int spawn_rc = posix_spawnp(&spid, "strip", nullptr, nullptr, sargv.data(), environ);
+        if (spawn_rc != 0) {
+            throw std::runtime_error("strip -x failed to launch for release binary");
+        }
+        int sstatus = 0;
+        pid_t waited = -1;
+        do {
+            waited = waitpid(spid, &sstatus, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != spid || !WIFEXITED(sstatus) || WEXITSTATUS(sstatus) != 0) {
+            throw std::runtime_error("strip -x failed for release binary");
         }
     }
 #endif
@@ -1180,10 +1239,10 @@ int run_native_exec(const Module& module, const std::string& source, const std::
 }
 
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
-                                 const std::string& input, const RunOptions& options) {
+                                 const std::string& input, const RunOptions& options, bool release) {
     BuildDirectory tmp(fs::temp_directory_path());
     const fs::path program = tmp.path / "program";
-    build_native(module, source, program.string(), driver, false, options, false);
+    build_native(module, source, program.string(), driver, false, options, false, nullptr, release);
     const auto in = anonymous_file(tmp.path / "in");
     const auto out = anonymous_file(tmp.path / "out");
     const auto err = anonymous_file(tmp.path / "err");

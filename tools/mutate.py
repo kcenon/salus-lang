@@ -61,6 +61,7 @@ BUILD_TIMEOUT = 900
 TIMEOUT_FACTOR = 3
 TIMEOUT_SLACK = 60
 SAMPLE_NOTE = ("진단용 --suites 실행의 결과다. 판정한 변이만 담고, 판정 묶음이 등록한 것과 달라 기준선 점수에 넣지 않는다")
+SCOPED_NOTE = ("범위 제한(--diff·--lines·--shard) 실행의 결과다. 전체 기준선 점수에 넣지 않는다")
 FAILED_TESTS_KEPT = 20               # 판정 기록에 남기는 실패 시험 ID의 상한(넘으면 failed_tests_total로 전체 수를 남긴다)
 
 
@@ -86,10 +87,22 @@ def tests_mentioning(path, needles):
 # 선택 방법이 None이면 묶음 전체, ("mentions", [...])면 본문에 그 문자열이 든 시험만 돌린다.
 # 근거는 docs/prereg/toolchain-quality.md의 "판정 묶음 대응"에 적었다.
 PLANS = {
-    "ownership.cpp": [("unit", None), ("claims", None),
-                      ("cli", ("mentions", ["E_MOVE", "E_BORROW"]))],
-    "units.cpp": [("unit", None), ("claims", None), ("m1-units", None),
+    "spatial.cpp": [("unit", None), ("claims", None),
+                    ("cli", ("mentions", ["Point3", "E_SPACE", "Affine"]))],
+    "i32.cpp": [("unit", None), ("integer-unit-convert", None), ("i64-arithmetic", None),
+                ("u32-bitwise", None), ("claims", None)],
+    "units.cpp": [("unit", None), ("semantic-units", None), ("units-display", None),
+                  ("integer-unit-convert", None), ("claims", None), ("m1-units", None),
                   ("cli", ("mentions", ["E_UNIT", "[Cel]", "[degF]", "[mg]", "[mL]", "[kg]", "[mm]"]))],
+    "ownership.cpp": [("unit", None), ("scoped-async-borrow", None), ("local-disjoint-borrows", None),
+                      ("mut-borrow-params", None), ("nll-cross-feature", None), ("ref-returns", None),
+                      ("claims", None), ("cli", ("mentions", ["E_MOVE", "E_BORROW"]))],
+    "cli_pkg.cpp": [("cli-pkg-lock", None), ("cli-extern-bindgen", None), ("cli-lint-safety-class", None),
+                    ("pkg-lock-imports", None), ("safety-class-phi-map", None), ("opus55-soundness", None)],
+    "engine_checker_calls.cpp": [("unit", None), ("safety-class-phi-map", None), ("nll-cross-feature", None),
+                                 ("mut-borrow-params", None), ("claims", None), ("cli-contract", None)],
+    "mir_lower.cpp": [("unit", None), ("claims", None), ("g2-parity", None)],
+    "mir_llvm.cpp": [("unit", None), ("release-security", None), ("claims", None), ("g2-parity", None)],
 }
 
 
@@ -125,6 +138,65 @@ def parse_exclusion(text):
 
 class Infra(Exception):
     """도구·환경 문제(종료 코드 2)."""
+
+
+def parse_line_range(text):
+    """`N` 또는 `START:END`를 1-기반 닫힌 구간 (start, end)로 읽는다."""
+    m = re.fullmatch(r"(\d+)(?::(\d+))?", text.strip())
+    if not m:
+        raise Infra(f"--lines 형식은 N 또는 START:END 이다: {text!r}")
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) is not None else start
+    if start < 1 or start > end:
+        raise Infra(f"--lines 범위가 잘못됐다(1 <= START <= END): {text!r}")
+    return start, end
+
+
+def parse_shard(text):
+    """`K/N`을 (k, n)으로 읽는다(1 <= K <= N)."""
+    m = re.fullmatch(r"(\d+)/(\d+)", text.strip())
+    if not m:
+        raise Infra(f"--shard 형식은 K/N 이다: {text!r}")
+    k, n = int(m.group(1)), int(m.group(2))
+    if k < 1 or k > n:
+        raise Infra(f"--shard 범위가 잘못됐다(1 <= K <= N): {text!r}")
+    return k, n
+
+
+def changed_lines_from_diff(diff_text):
+    """`git diff -U0` 출력의 새 파일 쪽 헝크(count > 0)에서 (start, end) 닫힌 구간 목록을 뽑는다."""
+    ranges = []
+    for line in diff_text.splitlines():
+        m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+        if not m:
+            continue
+        start = int(m.group(1))
+        count = int(m.group(2)) if m.group(2) is not None else 1
+        if count == 0:
+            continue
+        ranges.append((start, start + count - 1))
+    return sorted(ranges)
+
+
+def diff_line_ranges(root, ref, file):
+    done = git(root, "diff", "-U0", "--no-color", ref, "--", f"{PROTO_REL}/{file}")
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout).strip()
+        raise Infra(f"git diff {ref} -- {PROTO_REL}/{file} 실패: {detail}")
+    return changed_lines_from_diff(done.stdout)
+
+
+def filter_sites(sites, *, diff_ranges=None, line_ranges=None, shard=None):
+    """diff_ranges, line_ranges, shard 순으로 변이 자리를 좁힌다. shard는 결정적 라운드 로빈이다."""
+    selected = list(sites)
+    if diff_ranges is not None:
+        selected = [s for s in selected if any(lo <= s["line"] <= hi for lo, hi in diff_ranges)]
+    if line_ranges:
+        selected = [s for s in selected if any(lo <= s["line"] <= hi for lo, hi in line_ranges)]
+    if shard is not None:
+        k, n = shard
+        selected = [s for idx, s in enumerate(selected) if idx % n == (k - 1)]
+    return selected
 
 
 # ---------------------------------------------------------------- 자리 찾기
@@ -640,6 +712,10 @@ def main(argv=None):
                     help="알려진 환경 제한으로 판정 묶음에서 뺄 시험. 결과 파일의 plan에 사유와 함께 남는다")
     ap.add_argument("--suites", type=lambda text: [x for x in text.split(",") if x],
                     help="등록한 판정 묶음 대신 이 묶음 전체로 판정한다(진단용, --results 필수)")
+    ap.add_argument("--diff", metavar="REF", help="git diff REF 이후 바뀐 줄의 변이만 고른다(실행 시 --results 필수)")
+    ap.add_argument("--lines", action="append", default=[], metavar="START:END",
+                    help="이 행 범위(1-기반 N 또는 START:END)의 변이만 고른다(여러 번 가능, 실행 시 --results 필수)")
+    ap.add_argument("--shard", metavar="K/N", help="고른 변이 가운데 N등분의 K번째 조각만 판정한다(실행 시 --results 필수)")
     args = ap.parse_args(argv)
     try:
         return run(args)
@@ -656,11 +732,18 @@ def run(args):
     text = source_path.read_text(encoding="utf-8")
     source_hash = sha256(text.encode("utf-8"))
     sites = find_sites(text, file)
+    line_ranges = [parse_line_range(item) for item in args.lines]
+    shard = parse_shard(args.shard) if args.shard is not None else None
+    diff_ranges = diff_line_ranges(ROOT, args.diff, file) if args.diff is not None else None
+    scoped = bool(args.diff is not None or line_ranges or shard is not None)
+    selected_sites = filter_sites(sites, diff_ranges=diff_ranges, line_ranges=line_ranges, shard=shard)
     if args.list:
-        for site in sites:
+        for site in selected_sites:
             print(f"{site['id']}  {site['original']}")
-        print(f"{len(sites)}건", file=sys.stderr)
+        print(f"{len(selected_sites)}건", file=sys.stderr)
         return 0
+    if scoped and not args.summary and not args.results:
+        raise Infra("--diff·--lines·--shard 실행은 별도의 --results를 함께 주어야 한다(기준선 파일을 덮어쓰지 않는다)")
     if args.suites:
         # 등록한 판정 묶음보다 넓은 묶음으로 생존 변이를 다시 보는 진단용이다. 기준선 결과와 섞이지 않게 결과 파일을 따로 받는다.
         unknown_suites = [name for name in args.suites if name not in suite_runner.SUITES]
@@ -686,9 +769,28 @@ def run(args):
             raise Infra(f"결과 파일이 없다: {results_path}")
         sys.stdout.write(render(existing, equivalents, stale))
         return 0
-    unknown = [mutant_id for mutant_id in args.only if mutant_id not in {s["id"] for s in sites}]
+    unknown = [mutant_id for mutant_id in args.only if mutant_id not in {s["id"] for s in selected_sites}]
     if unknown:
         raise Infra(f"없는 변이 ID: {', '.join(unknown)} (--list로 확인한다)")
+    scope_meta = {}
+    if args.diff is not None:
+        scope_meta["diff"] = args.diff
+    if line_ranges:
+        scope_meta["lines"] = [f"{lo}:{hi}" for lo, hi in line_ranges]
+    if shard is not None:
+        scope_meta["shard"] = f"{shard[0]}/{shard[1]}"
+    if scoped and not selected_sites:
+        head = (git(ROOT, "rev-parse", "HEAD").stdout or "").strip() or None
+        tests_dirty = sorted({line[3:] for line in git(ROOT, "status", "--porcelain", "--", "tests").stdout.splitlines()})
+        if existing is None:
+            existing = {"schema": SCHEMA, "tool": "tools/mutate.py", "file": file, "source_sha256": source_hash,
+                        "operators": OPERATOR_SET, "mutants": [], "plan": []}
+        existing.update(commit=head, tests_dirty=tests_dirty, updated=date.today().isoformat(),
+                        sample={"sites_total": len(sites), "scope": scope_meta, "note": SCOPED_NOTE})
+        save(results_path, existing)
+        progress("고른 변이 0건(작업 공간 빌드·묶음 실행을 건너뛴다)")
+        sys.stdout.write(render(existing, equivalents, stale))
+        return 0
     for tool in ("make", "git"):
         if not shutil.which(tool):
             raise Infra(f"{tool}을(를) 찾지 못했다")
@@ -718,25 +820,29 @@ def run(args):
 
     head = (git(ROOT, "rev-parse", "HEAD").stdout or "").strip() or None
     tests_dirty = sorted({line[3:] for line in git(ROOT, "status", "--porcelain", "--", "tests").stdout.splitlines()})
+    sample_run = bool(args.suites or scoped)
     if existing is None:
-        # 진단용 --suites 실행은 표본만 판정하므로 판정한 변이만 담는다(미판정 자리를 표본에 섞지 않는다).
+        # 진단용 --suites 및 범위 제한(--diff·--lines·--shard) 실행은 판정한 변이만 담는다(미판정 자리를 표본에 섞지 않는다).
         existing = {"schema": SCHEMA, "tool": "tools/mutate.py", "file": file, "source_sha256": source_hash,
                     "operators": OPERATOR_SET,
-                    "mutants": [] if args.suites else [dict(site_record(s), status=None) for s in sites]}
-        if args.suites:
-            existing["sample"] = {"sites_total": len(sites), "note": SAMPLE_NOTE}
+                    "mutants": [] if sample_run else [dict(site_record(s), status=None) for s in sites]}
+        if sample_run:
+            sample_obj = {"sites_total": len(sites), "note": SAMPLE_NOTE if args.suites else SCOPED_NOTE}
+            if scoped:
+                sample_obj["scope"] = scope_meta
+            existing["sample"] = sample_obj
     existing.update(commit=head, tests_dirty=tests_dirty, plan=plan, workers=workers, baseline=[
         {"suite": r["suite"], "seconds": r["seconds"], "tests_run": r["tests_run"]} for r in baseline],
         timeouts=timeouts, updated=date.today().isoformat())
     by_id = {item["id"]: item for item in existing["mutants"]}
-    site_by_id = {s["id"]: s for s in sites}
+    site_by_id = {s["id"]: s for s in selected_sites}
     order = {s["id"]: index for index, s in enumerate(sites)}
     if args.only:
         queue = list(args.only)
     elif args.rerun:
-        queue = [s["id"] for s in sites if by_id.get(s["id"], {}).get("status") == args.rerun]
+        queue = [s["id"] for s in selected_sites if by_id.get(s["id"], {}).get("status") == args.rerun]
     else:
-        queue = [s["id"] for s in sites if by_id.get(s["id"], {}).get("status") is None]
+        queue = [s["id"] for s in selected_sites if by_id.get(s["id"], {}).get("status") is None]
     if args.limit is not None:
         queue = queue[:args.limit]
     progress(f"판정할 변이 {len(queue)}건, 작업자 {workers}명")
@@ -777,8 +883,9 @@ def run(args):
                  f"({seconds}s)")
 
     failures = []
+    done_events = [threading.Event() for _ in workspaces]
 
-    def worker(workspace):
+    def worker(workspace, done):
         try:
             while not stop.is_set():
                 with lock:
@@ -794,22 +901,34 @@ def run(args):
             failures.append(exc)
             stop.set()
             suite_runner.kill_all()
+        finally:
+            done.set()
 
-    threads = [threading.Thread(target=worker, args=(w,), daemon=True) for w in workspaces]
+    threads = [threading.Thread(target=worker, args=(w, done), daemon=True)
+               for w, done in zip(workspaces, done_events)]
+    started = []
     interrupted = None
     previous_handler = signal.signal(signal.SIGTERM, terminate) \
         if threading.current_thread() is threading.main_thread() else None
     try:
-        for thread in threads:
+        for thread, done in zip(threads, done_events):
             thread.start()
-        for thread in threads:
-            while thread.is_alive():
-                thread.join(timeout=0.5)
+            started.append((thread, done))
+        # Wait on Event rather than Thread.join() while interruptible: on CPython 3.12.3
+        # (bpo-45274 / gh-116893) interrupting join() can mark a live worker stopped early.
+        for _, done in started:
+            while not done.is_set():
+                done.wait(timeout=0.5)
+        for thread, _ in started:
+            thread.join()
     except (KeyboardInterrupt, Terminated) as exc:
         interrupted = 143 if isinstance(exc, Terminated) else 130
         stop.set()
         suite_runner.kill_all()
-        for thread in threads:
+        for _, done in started:
+            while not done.is_set():
+                done.wait(timeout=0.5)
+        for thread, _ in started:
             thread.join()
     finally:
         if previous_handler is not None:

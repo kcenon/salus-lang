@@ -621,6 +621,57 @@ class QualityGate(unittest.TestCase):
         self.assertTrue(problems(state="not_measured"))
         self.assertTrue(problems(state="stale"))
 
+    def test_gate_enforces_explicit_coverage_floor_and_rejects_stale_or_failed_reports(self):
+        cov_path = self.root / "coverage.json"
+        cov_path.write_text(json.dumps(coverage_report(HEAD, ["unit"], covered=60)), encoding="utf-8")
+
+        code, out, err = self.run_cli(
+            "--gate", "--coverage-json", cov_path, "--min-line-coverage", "58", "--min-branch-coverage", "48",
+            "--format", "json", "--json", self.output,
+        )
+        self.assertEqual(code, 0, err)
+        parsed = json.loads(out)
+        cov_metric = next(m for m in parsed["metrics"] if m["id"] == "coverage_gate")
+        self.assertEqual(cov_metric["state"], "measured")
+        self.assertEqual(cov_metric["value"]["lines"]["percent"], 60.0)
+        self.assertEqual(cov_metric["value"]["branches"]["percent"], 50.0)
+
+        for flag, threshold in (("--min-line-coverage", "61"), ("--min-branch-coverage", "51")):
+            with self.subTest(flag=flag, threshold=threshold):
+                code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, flag, threshold)
+                self.assertEqual(code, 1)
+                self.assertIn("QUALITY GATE FAILED", err)
+
+        # Without --gate, explicit below-threshold floors do not fail collection.
+        code, _, err = self.run_cli("--coverage-json", cov_path, "--min-line-coverage", "99")
+        self.assertEqual(code, 0, err)
+
+        # Stale and failed coverage reports fail --gate.
+        cov_path.write_text(json.dumps(coverage_report(OLD, ["unit"], covered=90)), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--min-line-coverage", "58")
+        self.assertEqual(code, 1)
+        self.assertIn("coverage_gate: stale", err)
+
+        cov_path.write_text(json.dumps(coverage_report(HEAD, ["unit"], covered=90, status="failed")), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path, "--min-line-coverage", "58")
+        self.assertEqual(code, 1)
+        self.assertIn("coverage_gate: not_measured", err)
+
+        # Zero covered lines fail --gate even when no percentage threshold is supplied.
+        cov_path.write_text(json.dumps(coverage_report(HEAD, ["unit"], covered=0)), encoding="utf-8")
+        code, _, err = self.run_cli("--gate", "--coverage-json", cov_path)
+        self.assertEqual(code, 1)
+        self.assertIn("invalid or zero covered lines", err)
+
+        # Invalid option combinations and overlapping paths exit with code 2.
+        cov_path.write_text(json.dumps(coverage_report(HEAD, ["unit"], covered=60)), encoding="utf-8")
+        self.assertEqual(self.run_cli("--gate", "--min-line-coverage", "58")[0], 2)
+        self.assertEqual(self.run_cli("--gate", "--min-branch-coverage", "48")[0], 2)
+        for bad in ("-1", "101", "nan", "inf"):
+            self.assertEqual(self.run_cli("--gate", "--coverage-json", cov_path, "--min-line-coverage", bad)[0], 2)
+            self.assertEqual(self.run_cli("--gate", "--coverage-json", cov_path, "--min-branch-coverage", bad)[0], 2)
+        self.assertEqual(self.run_cli("--coverage-json", cov_path, "--json", cov_path)[0], 2)
+
 
 class EndToEnd(unittest.TestCase):
     def test_output_has_no_machine_specific_paths_and_unmeasured_stays_unmeasured(self):

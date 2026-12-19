@@ -78,6 +78,7 @@ void stress_c99_framing_and_pacs() {
                 int32_t ds = salus_rt_dicom_new();
                 assert(ds >= 1);
                 assert(salus_rt_bridge_hl7_orm_to_mwl(orm.c_str(), ds) == SALUS_PACS_OK);
+                assert(salus_rt_dicom_set_tag(ds, "00280301", "CS", "NO") == SALUS_PACS_OK);
                 assert(salus_rt_dicom_deidentify_ps315(ds) == SALUS_PACS_OK);
                 assert(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
             }

@@ -67,7 +67,7 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 "    c = Counter { count: 2 };\n"
                 "    io::println(r.count);\n"
                 "}\n",
-                "E_BORROW",
+                (":6:5: [E_BORROW]", "cannot move or change 'c' while it is borrowed"),
             ),
             (
                 "nll_mut_still_live",
@@ -79,29 +79,32 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 "    io::println(c.count);\n"
                 "    mr.count = 3;\n"
                 "}\n",
-                "E_BORROW",
+                (":6:19: [E_BORROW]", "cannot access 'c.count' while it is mutably borrowed"),
             ),
             (
                 "nll_alias_extends_borrow",
                 "module m;\n"
                 "struct Counter { count: i32; }\n"
+                "fn id(x: &Counter) -> &Counter { x }\n"
                 "fn main() {\n"
                 "    var c = Counter { count: 1 };\n"
                 "    let r = &c;\n"
-                "    let r2 = r;\n"
+                "    let r2 = id(r);\n"
                 "    c = Counter { count: 9 };\n"
                 "    io::println(r2.count);\n"
                 "}\n",
-                "E_BORROW",
+                (":8:5: [E_BORROW]", "cannot move or change 'c' while it is borrowed"),
             ),
         ]
         with tempfile.TemporaryDirectory() as td:
-            for name, code, expected in cases:
+            for name, code, (loc_code, msg_sub) in cases:
                 with self.subTest(case=name):
                     src = self.write_case(Path(td), f"{name}.sal", code)
                     res = self.run_salus("check", str(src))
-                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
-                    self.assertIn(expected, res.stderr)
+                    self.assertEqual(res.returncode, 1, f"{name} should fail: {res.stderr}")
+                    self.assertIn(loc_code, res.stderr)
+                    self.assertIn(msg_sub, res.stderr)
+                    self.assertNotIn("a shared structure parameter can only", res.stderr)
 
     def test_loop_borrows_positive_and_negative(self):
         with tempfile.TemporaryDirectory() as td:
@@ -143,8 +146,9 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 "}\n",
             )
             res = self.run_salus("check", str(bad_src))
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn("E_BORROW", res.stderr)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn(":8:9: [E_BORROW]", res.stderr)
+            self.assertIn("cannot move or change 'acc' while it is borrowed", res.stderr)
 
     def test_associated_type_cycle_rejected(self):
         with tempfile.TemporaryDirectory() as td:
@@ -154,18 +158,17 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 "module demo.assoc_cycle;\n"
                 "concept Loop {\n"
                 "    type Item;\n"
-                "    fn get(&self) -> Self::Item;\n"
                 "}\n"
                 "struct S { v: i32; }\n"
                 "impl Loop for S {\n"
                 "    type Item = Self::Item;\n"
-                "    fn get(&self) -> Self::Item { self.v }\n"
                 "}\n"
                 "fn main() {}\n",
             )
             res = self.run_salus("check", str(src))
-            self.assertNotEqual(res.returncode, 0)
-            self.assertTrue("E_TYPE" in res.stderr or "E_NAME" in res.stderr, res.stderr)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("[E_TYPE]", res.stderr)
+            self.assertIn("cyclic associated type", res.stderr)
 
     def test_cross_feature_integration_three_engines(self):
         with tempfile.TemporaryDirectory() as td:

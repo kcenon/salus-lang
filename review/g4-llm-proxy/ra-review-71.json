@@ -1,0 +1,116 @@
+{
+  "schema": "salus-g4-llm-proxy-review-v1",
+  "decision_ref": "Decision #23",
+  "issue": "#71",
+  "gate_criteria": ["G4-1"],
+  "review_type": "llm-proxy-ra-audit",
+  "baseline_commit": "7c5444a",
+  "remediation_prs": [
+    {"pr": "#466", "merge_commit": "fcebd6c"},
+    {"pr": "#467", "merge_commit": "2bdd999"},
+    {"pr": "PR-C", "branch": "feat/p5-decision-23-llm-proxy-gates"}
+  ],
+  "independent_human_reviewers": 0,
+  "clinical_clearance": false,
+  "personal_milestone_ready": true,
+  "status": "verified",
+  "blocking_findings": 0,
+  "findings": [
+    {
+      "id": "RA-F01",
+      "severity": "Critical",
+      "checklist_items": ["RA-02", "RA-03"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 (fcebd6c): compiler/prototype/cli_sbom.cpp CycloneDX 1.5 scope/licenses/support_status/eol_date and embedded Monocypher/PicoSHA2 SOUP + tree_sha256",
+      "verification_ref": "tests/prototype/test_cli_sbom_provenance.py, tests/prototype/test_qualification_kit.py"
+    },
+    {
+      "id": "RA-F02",
+      "severity": "High",
+      "checklist_items": ["RA-02"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: spec/soup-inventory.{md,ko.md} add ICU4C, simdutf, logger_system libcrypto linkage, kcenon BSD-3-Clause licenses, Known Anomalies column, and pacs_bridge C++23 note",
+      "verification_ref": "tools/doccheck/check.py --syntax, tools/doccheck/terminology.py"
+    },
+    {
+      "id": "RA-F03",
+      "severity": "High",
+      "checklist_items": ["RA-02"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: SECURITY.{md,ko.md} add 90-day SOUP review cadence and 72-hour upstream SOUP advisory triage SLA; tools/cvd_drill.py adds validate_soup_triage_sla",
+      "verification_ref": "tests/prototype/test_cvd_drill.py"
+    },
+    {
+      "id": "RA-F04",
+      "severity": "High",
+      "checklist_items": ["RA-04"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: added usability/reconciliation-cli-handoff.json (UR-01..UR-06), schema checks in tools/salus_evidence.py, and Python controller clarification in safety-manual & G3b prereg docs",
+      "verification_ref": "tests/prototype/test_m5_and_evidence.py, tests/prototype/test_qualification_kit.py, tests/prototype/test_g3b_reconcile_and_hu.py"
+    },
+    {
+      "id": "RA-F05",
+      "severity": "High",
+      "checklist_items": ["RA-03"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 + PR-C: tools/qualification_kit.py checks --version, git_dirty, kit/tool/handoff SHA-256, Class B negative controls, salus_evidence debug refusal, and tampered verify-binary refusal; salus_evidence.py hashes all files",
+      "verification_ref": "tests/prototype/test_qualification_kit.py, tests/prototype/test_m5_and_evidence.py"
+    },
+    {
+      "id": "RA-F06",
+      "severity": "High",
+      "checklist_items": ["RA-01", "RA-03"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 (fcebd6c): compiler/prototype/cli_sbom.cpp SALDIAG2 AEAD with --retention 1..=90, Argon2, created/expires_unix TTL enforcement, and direct CLI verification in tools/sealed_diag_drill.py",
+      "verification_ref": "tests/prototype/test_cli_seal_diagnostics.py"
+    },
+    {
+      "id": "RA-F07",
+      "severity": "Medium",
+      "checklist_items": ["RA-01"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 + PR-C: docs/safety-manual.{md,ko.md} expand TCB (clang++, stdlib/*.sal, *_shim.c, adapters), list all 4 enforced Class B checks (incl. ~T()), mark CL-13 Design only, and add IEC 62304 5.3.5 non-segregation warning",
+      "verification_ref": "tests/prototype/test_cli_lint_and_safety_class.py, tests/prototype/test_qualification_kit.py"
+    },
+    {
+      "id": "RA-F08",
+      "severity": "Medium",
+      "checklist_items": ["RA-01"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: fixed docs/safety-manual.ko.md:60 hash path to spec/soup-inventory.md, fixed status.{md,ko.md} 8->9 ecosystem repos, and corrected MED-01 (CL-03) and MED-02 (CL-04, CL-10) in g4-security-medical-review.{md,ko.md}",
+      "verification_ref": "tests/prototype/test_g4_review_dossier.py, tests/doc/test_doccheck.py"
+    },
+    {
+      "id": "RA-F09",
+      "severity": "Medium",
+      "checklist_items": ["RA-02"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: finalized ANO-007..ANO-012 severities in docs/anomalies.{md,ko.md}, labeled lines 260-318 superseded 2026-12-06/07 snapshot, and aligned 2026-12-13 closure / 2026-12-15 P1a exit dates with spec/soup-inventory.{md,ko.md}",
+      "verification_ref": "tools/doccheck/check.py --syntax, tools/doccheck/terminology.py"
+    },
+    {
+      "id": "RA-F10",
+      "severity": "Medium",
+      "checklist_items": ["RA-02"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 (fcebd6c) + PR-C: tools/kcenon_deps.py forwards --use-lock into build_adapters(), compiler/prototype/project.cpp validates kcenon.lock.json strictly, and spec/soup-inventory.{md,ko.md} document tree_sha256 = SHA-256(git_tree_sha1)",
+      "verification_ref": "tests/prototype/test_build_stamp_schema.py, tests/prototype/test_g4_review_dossier.py"
+    },
+    {
+      "id": "RA-F11",
+      "severity": "Medium",
+      "checklist_items": ["RA-03"],
+      "disposition": "remediated",
+      "remediation_ref": "PR #466 (fcebd6c) + PR-C: mir_digest emitted in coverage-matrix/provenance/evidence and cross-checked in tools/qualification_kit.py; docs/safety-manual.{md,ko.md} distinguish cli/manifest.json vs evidence/evidence-manifest.json",
+      "verification_ref": "tests/prototype/test_cli_evidence_coverage.py, tests/prototype/test_qualification_kit.py"
+    },
+    {
+      "id": "RA-F12",
+      "severity": "Low",
+      "checklist_items": ["RA-01", "RA-02"],
+      "disposition": "remediated",
+      "remediation_ref": "PR-C: added Monocypher 4.0.3 and Repository Licensing Notice to editors/vscode/THIRD-PARTY-NOTICES.txt; tools/cvd_drill.py exercises linked Monocypher 4.0.3 + OpenSSL SOUP against spec/soup-inventory.md",
+      "verification_ref": "tests/prototype/test_cvd_drill.py"
+    }
+  ]
+}

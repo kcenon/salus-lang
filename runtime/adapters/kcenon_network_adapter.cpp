@@ -321,6 +321,12 @@ void configure_nonblocking_socket(int fd) noexcept {
 }
 
 int32_t apply_min_tls_version(SSL_CTX* ctx, int32_t tls_profile) noexcept {
+    if (const char* keylog = std::getenv("SSLKEYLOGFILE"); keylog && *keylog) {
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
+    if (tls_profile != SALUS_TLS_PROFILE_TLS13 && tls_profile != SALUS_TLS_PROFILE_TLS12_MIN) {
+        return SALUS_NET_ERR_INVALID;
+    }
     const long min_ver = (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN)
         ? TLS1_2_VERSION
         : TLS1_3_VERSION;
@@ -508,8 +514,12 @@ int32_t salus_rt_tls_listen(
 
         SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
         if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
-        if (apply_min_tls_version(ctx, tls_profile) != SALUS_NET_OK ||
-            SSL_CTX_use_certificate_chain_file(ctx, cert_pem) != 1 ||
+        const int32_t prof_rc = apply_min_tls_version(ctx, tls_profile);
+        if (prof_rc != SALUS_NET_OK) {
+            SSL_CTX_free(ctx);
+            return prof_rc;
+        }
+        if (SSL_CTX_use_certificate_chain_file(ctx, cert_pem) != 1 ||
             SSL_CTX_use_PrivateKey_file(ctx, key_pem, SSL_FILETYPE_PEM) != 1 ||
             SSL_CTX_check_private_key(ctx) != 1) {
             SSL_CTX_free(ctx);
@@ -652,6 +662,11 @@ int32_t salus_rt_tls_connect(
         timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
+    const bool has_cert = (client_cert_pem && *client_cert_pem);
+    const bool has_key = (client_key_pem && *client_key_pem);
+    if (has_cert != has_key) {
+        return SALUS_NET_ERR_INVALID;
+    }
     try {
         const auto parsed = parse_host_target(host);
         if (!parsed) return SALUS_NET_ERR_INVALID;
@@ -660,9 +675,10 @@ int32_t salus_rt_tls_connect(
 
         SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
         if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
-        if (apply_min_tls_version(ctx, tls_profile) != SALUS_NET_OK) {
+        const int32_t prof_rc = apply_min_tls_version(ctx, tls_profile);
+        if (prof_rc != SALUS_NET_OK) {
             SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_TLS_HANDSHAKE;
+            return prof_rc;
         }
         if (ca_pem && *ca_pem) {
             if (SSL_CTX_load_verify_locations(ctx, ca_pem, nullptr) != 1) {
@@ -673,7 +689,7 @@ int32_t salus_rt_tls_connect(
             (void)SSL_CTX_set_default_verify_paths(ctx);
         }
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
-        if (client_cert_pem && *client_cert_pem && client_key_pem && *client_key_pem) {
+        if (has_cert && has_key) {
             if (SSL_CTX_use_certificate_chain_file(ctx, client_cert_pem) != 1 ||
                 SSL_CTX_use_PrivateKey_file(ctx, client_key_pem, SSL_FILETYPE_PEM) != 1 ||
                 SSL_CTX_check_private_key(ctx) != 1) {
@@ -740,12 +756,28 @@ int32_t salus_rt_tls_connect(
             return SALUS_NET_ERR_TLS_HANDSHAKE;
         }
         X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+        if (!param) {
+            SSL_free(ssl);
+            ::close(fd);
+            SSL_CTX_free(ctx);
+            return SALUS_NET_ERR_TLS_VERIFY;
+        }
         if (parsed->is_ip) {
             /* RFC 6066 section 3 forbids literal IPv4/IPv6 addresses in TLS SNI HostName. */
-            (void)X509_VERIFY_PARAM_set1_ip_asc(param, parsed->ip_only.c_str());
+            if (X509_VERIFY_PARAM_set1_ip_asc(param, parsed->ip_only.c_str()) != 1) {
+                SSL_free(ssl);
+                ::close(fd);
+                SSL_CTX_free(ctx);
+                return SALUS_NET_ERR_TLS_VERIFY;
+            }
         } else {
-            (void)SSL_set_tlsext_host_name(ssl, parsed->bare_host.c_str());
-            (void)X509_VERIFY_PARAM_set1_host(param, parsed->bare_host.c_str(), 0);
+            if (SSL_set_tlsext_host_name(ssl, parsed->bare_host.c_str()) != 1 ||
+                X509_VERIFY_PARAM_set1_host(param, parsed->bare_host.c_str(), 0) != 1) {
+                SSL_free(ssl);
+                ::close(fd);
+                SSL_CTX_free(ctx);
+                return SALUS_NET_ERR_TLS_VERIFY;
+            }
         }
         SSL_set_fd(ssl, fd);
         const int32_t hs_rc = drive_ssl_handshake_deadline(ssl, fd, false, deadline);

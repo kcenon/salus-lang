@@ -20,12 +20,8 @@ export struct SliceStack3 {
 #[risk_control("RC-VOL-GANTRY-TILT", hazard = "HAZ-VOL-TILT-DISTORTION")]
 #[risk_control("RC-VOL-SPACING", hazard = "HAZ-VOL-MISSING-SLICE")]
 export fn validate_stack(s: &SliceStack3) -> str {
-    let abs_tilt = if s.gantry_tilt_deg < 0.0 {
-        -s.gantry_tilt_deg
-    } else {
-        s.gantry_tilt_deg
-    };
-    if abs_tilt > 0.5 {
+    let tilt_ok = s.gantry_tilt_deg >= -0.5 && s.gantry_tilt_deg <= 0.5;
+    if !tilt_ok {
         trace::audit(f"vol.geometry status=ERR_GANTRY_TILT_UNSUPPORTED tilt={s.gantry_tilt_deg}");
         return "ERR_GANTRY_TILT_UNSUPPORTED";
     }
@@ -69,7 +65,9 @@ export fn lesion_volume_ml(
     dx_mm: f64,
     dy_mm: f64,
     dz_mm: f64,
-) -> f64[mL] {
+) -> f64[mL]
+pre(voxel_count >= 0.0 && dx_mm > 0.0 && dy_mm > 0.0 && dz_mm > 0.0)
+{
     let mm3 = voxel_count * dx_mm * dy_mm * dz_mm;
     (mm3 / 1000.0) * 1.0[mL]
 }
@@ -115,6 +113,37 @@ fn test_stack_validation_detects_tilt_and_spacing_hazards() {
     };
     let r_reversed = validate_stack(&reversed);
     assert(r_reversed == "ERR_NON_MONOTONIC_IPP");
+
+    let nan_tilt = SliceStack3 {
+        z0: 100.0[mm],
+        z1: 102.5[mm],
+        z2: 105.0[mm],
+        gantry_tilt_deg: f64::NAN,
+    };
+    let r_nan = validate_stack(&nan_tilt);
+    assert(r_nan == "ERR_GANTRY_TILT_UNSUPPORTED");
+
+    let sheared = IopIppStack3 {
+        x0: 0.0[mm], y0: 0.0[mm], z0: 100.0[mm],
+        x1: 2.0[mm], y1: 0.0[mm], z1: 102.5[mm],
+        x2: 4.0[mm], y2: 0.0[mm], z2: 105.0[mm],
+        rx: 1.0, ry: 0.0, rz: 0.0,
+        cx: 0.0, cy: 1.0, cz: 0.0,
+        gantry_tilt_deg: 0.0,
+    };
+    let r_sheared = validate_iop_ipp_stack(&sheared);
+    assert(r_sheared == "ERR_OBLIQUE_SHEAR");
+
+    let desc_axial = IopIppStack3 {
+        x0: 0.0[mm], y0: 0.0[mm], z0: 105.0[mm],
+        x1: 0.0[mm], y1: 0.0[mm], z1: 102.5[mm],
+        x2: 0.0[mm], y2: 0.0[mm], z2: 100.0[mm],
+        rx: 1.0, ry: 0.0, rz: 0.0,
+        cx: 0.0, cy: 1.0, cz: 0.0,
+        gantry_tilt_deg: 0.0,
+    };
+    let r_desc = validate_iop_ipp_stack(&desc_axial);
+    assert(r_desc == "OK");
 }
 
 #[test]
@@ -141,4 +170,75 @@ fn test_3d_distance_within_0_1_mm_and_explicit_lps_to_ras() {
 fn test_lesion_volume_calculation() {
     let vol = lesion_volume_ml(2500.0, 0.5, 0.5, 2.0);
     assert(vol == 1.25[mL]);
+}
+
+/// Full 3D IOP/IPP stack validating unit orthogonality, slice-normal monotonicity (supports
+/// ascending or descending axial/sagittal/coronal stacks), and zero lateral shear.
+export struct IopIppStack3 {
+    export x0: f64[mm];
+    export y0: f64[mm];
+    export z0: f64[mm];
+    export x1: f64[mm];
+    export y1: f64[mm];
+    export z1: f64[mm];
+    export x2: f64[mm];
+    export y2: f64[mm];
+    export z2: f64[mm];
+    export rx: f64;
+    export ry: f64;
+    export rz: f64;
+    export cx: f64;
+    export cy: f64;
+    export cz: f64;
+    export gantry_tilt_deg: f64;
+}
+
+fn abs_f64(v: f64) -> f64 {
+    if v < 0.0 {
+        -v
+    } else {
+        v
+    }
+}
+
+#[req("REQ-VOL-IPP-ORDER")]
+export fn validate_iop_ipp_stack(s: &IopIppStack3) -> str {
+    if !(s.gantry_tilt_deg >= -0.5 && s.gantry_tilt_deg <= 0.5) {
+        return "ERR_GANTRY_TILT_UNSUPPORTED";
+    }
+    let rn = s.rx * s.rx + s.ry * s.ry + s.rz * s.rz;
+    let cn = s.cx * s.cx + s.cy * s.cy + s.cz * s.cz;
+    let dot_rc = s.rx * s.cx + s.ry * s.cy + s.rz * s.cz;
+    if !(rn >= 0.99 && rn <= 1.01 && cn >= 0.99 && cn <= 1.01 && abs_f64(dot_rc) <= 0.01) {
+        return "ERR_INVALID_IOP";
+    }
+    let nx = s.ry * s.cz - s.rz * s.cy;
+    let ny = s.rz * s.cx - s.rx * s.cz;
+    let nz = s.rx * s.cy - s.ry * s.cx;
+    let dx1 = (s.x1 - s.x0) / 1.0[mm];
+    let dy1 = (s.y1 - s.y0) / 1.0[mm];
+    let dz1 = (s.z1 - s.z0) / 1.0[mm];
+    let dx2 = (s.x2 - s.x1) / 1.0[mm];
+    let dy2 = (s.y2 - s.y1) / 1.0[mm];
+    let dz2 = (s.z2 - s.z1) / 1.0[mm];
+    let p1 = dx1 * nx + dy1 * ny + dz1 * nz;
+    let p2 = dx2 * nx + dy2 * ny + dz2 * nz;
+    if !(p1 * p2 > 0.0 && abs_f64(p1) > 0.01 && abs_f64(p2) > 0.01) {
+        return "ERR_NON_MONOTONIC_IPP";
+    }
+    if abs_f64(abs_f64(p2) - abs_f64(p1)) > 0.05 {
+        return "ERR_NON_UNIFORM_SPACING";
+    }
+    let lat1_x = dx1 - p1 * nx;
+    let lat1_y = dy1 - p1 * ny;
+    let lat1_z = dz1 - p1 * nz;
+    let lat2_x = dx2 - p2 * nx;
+    let lat2_y = dy2 - p2 * ny;
+    let lat2_z = dz2 - p2 * nz;
+    let sh1 = lat1_x * lat1_x + lat1_y * lat1_y + lat1_z * lat1_z;
+    let sh2 = lat2_x * lat2_x + lat2_y * lat2_y + lat2_z * lat2_z;
+    if !(sh1 <= 0.0025 && sh2 <= 0.0025) {
+        return "ERR_OBLIQUE_SHEAR";
+    }
+    "OK"
 }

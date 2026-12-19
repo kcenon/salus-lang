@@ -581,8 +581,8 @@ def _control_record(feature, registry):
 # ---------------------------------------------------------------- 단계 정의
 
 STEPS = []
-ENGINES = {"AST": "ast", "MIR": "mir", "네이티브": "native"}
-ENGINE_LABEL = {"check": "검사", "ast": "AST", "mir": "MIR", "native": "네이티브"}
+ENGINES = {"AST": "ast", "MIR": "mir", "네이티브": "native", "릴리스": "release"}
+ENGINE_LABEL = {"check": "검사", "ast": "AST", "mir": "MIR", "native": "네이티브", "release": "릴리스"}
 DIAGNOSTIC_RE = re.compile(r"^(?P<path>[^\n:]+):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] (?P<message>.*)$")
 AUDIT_PREFIX = "audit:"
 
@@ -650,10 +650,13 @@ class Context:
         compiler = os.environ.get("SALUS_CLANGXX") or "clang++"
         if not shutil.which(compiler):
             raise Infra("네이티브 실행기에는 clang++가 필요하다. SALUS_CLANGXX로 경로를 지정할 수 있다")
-        build = self.call([salus, "build", "-o", "main.out", "main.sal"])
+        release = engine == "release"
+        out_name = "main.release.out" if release else "main.out"
+        build_args = [salus, "build", *(["--release"] if release else []), "-o", out_name, "main.sal"]
+        build = self.call(build_args)
         if build["returncode"] != 0:
             return {**build, "phase": "build"}
-        return {**self.call([str(self.workdir / "main.out")], self.stdin), "phase": "executable",
+        return {**self.call([str(self.workdir / out_name)], self.stdin), "phase": "executable",
                 **({"build_output": build["stdout"] + build["stderr"]} if build["stdout"] or build["stderr"] else {})}
 
     def results(self):
@@ -690,7 +693,7 @@ def given_source(context, docstring):
 
 @step(r"표준 입력이 다음과 같다", "docstring")
 def given_stdin(context, docstring):
-    """실행기의 표준 입력이다(AST·MIR은 `--input`, 네이티브는 실행 파일의 표준 입력). 끝에 줄바꿈 하나를 붙인다."""
+    """실행기의 표준 입력이다(AST·MIR은 `--input`, 네이티브·릴리스는 실행 파일의 표준 입력). 끝에 줄바꿈 하나를 붙인다."""
     context.stdin = (docstring + "\n").encode("utf-8")
     (context.workdir / "input.txt").write_bytes(context.stdin)
 
@@ -702,10 +705,10 @@ def when_check(context):
     context.history.extend(context.last)
 
 
-@step(r"(AST|MIR|네이티브) 실행기로 실행하면")
+@step(r"(AST|MIR|네이티브|릴리스) 실행기로 실행하면")
 def when_run(context, engine):
-    """`salus run --engine ast|mir main.sal`, 또는 `salus build -o main.out main.sal` 뒤 `./main.out`. 빌드가
-    거부하면 그 빌드의 결과가 네이티브의 결과다."""
+    """`salus run --engine ast|mir main.sal`, 또는 `salus build [--release] -o ... main.sal` 뒤 실행. 빌드가
+    거부하면 그 빌드의 결과가 해당 실행기의 결과다."""
     key = ENGINES[engine]
     context.last = [(key, context.execute(key))]
     context.history.extend(context.last)
@@ -715,6 +718,13 @@ def when_run(context, engine):
 def when_run_all(context):
     """AST·MIR·네이티브로 차례로 실행한다. 뒤의 그러면 단계는 세 결과 각각에 적용한다."""
     context.last = [(key, context.execute(key)) for key in ("ast", "mir", "native")]
+    context.history.extend(context.last)
+
+
+@step(r"네 실행기로 실행하면")
+def when_run_all_four(context):
+    """AST·MIR·네이티브·릴리스로 차례로 실행한다. 뒤의 그러면 단계는 네 결과 각각에 적용한다."""
+    context.last = [(key, context.execute(key)) for key in ("ast", "mir", "native", "release")]
     context.history.extend(context.last)
 
 
@@ -808,17 +818,27 @@ def then_never_printed(context, needle):
         raise StepFailed(f"{needle!r}가 나타난 실행: {', '.join(leaked)}")
 
 
-@step(r"세 실행기의 결과가 같다")
-def then_engines_agree(context):
-    """가장 최근 단계가 세 실행기 실행이었고 종료 코드, 표준 출력, 표준 오류가 모두 같은지 본다."""
+def _check_engines_agree(context, expected_engines, mismatch_msg):
     runs = context.results()
-    if [engine for engine, _ in runs] != ["ast", "mir", "native"]:
-        raise StepFailed("가장 최근 단계가 세 실행기 실행이 아니다")
+    if [engine for engine, _ in runs] != expected_engines:
+        raise StepFailed(mismatch_msg)
     base = runs[0][1]
     problems = [f"{ENGINE_LABEL[engine]}의 {key}가 AST와 다르다: {show(result[key])} 대 {show(base[key])}"
                 for engine, result in runs[1:] for key in ("returncode", "stdout", "stderr") if result[key] != base[key]]
     if problems:
         raise StepFailed("\n".join(problems))
+
+
+@step(r"세 실행기의 결과가 같다")
+def then_engines_agree(context):
+    """가장 최근 단계가 세 실행기 실행이었고 종료 코드, 표준 출력, 표준 오류가 모두 같은지 본다."""
+    _check_engines_agree(context, ["ast", "mir", "native"], "가장 최근 단계가 세 실행기 실행이 아니다")
+
+
+@step(r"네 실행기의 결과가 같다")
+def then_four_engines_agree(context):
+    """가장 최근 단계가 네 실행기 실행이었고 종료 코드, 표준 출력, 표준 오류가 모두 같은지 본다."""
+    _check_engines_agree(context, ["ast", "mir", "native", "release"], "가장 최근 단계가 네 실행기 실행이 아니다")
 
 
 def check_step_kinds(pickles):

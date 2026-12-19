@@ -1,0 +1,7 @@
+module cl06_reject_i32_literal_overflow;
+// claim: CL-06
+// rule: 부호 있는 32비트 정수 리터럴 범위를 벗어난 값은 정적 타입 오류(E_TYPE)로 거부되어야 한다. 범위 밖 리터럴을 조용히 감싸거나 잘라내는 결함을 가려낸다
+
+fn main() {
+    let x: i32 = 2147483648; // reject: E_TYPE
+}

@@ -115,7 +115,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "    let c = Counter { count: 1 };\n"
                 "    inc(&mut c);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "double_mut_alias",
@@ -128,7 +128,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "    var c = Counter { count: 1 };\n"
                 "    swap_add(&mut c, &mut c);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "shared_and_mut_alias",
@@ -141,7 +141,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "    var c = Counter { count: 1 };\n"
                 "    copy_into(&c, &mut c);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "mut_and_shared_alias",
@@ -154,7 +154,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "    var c = Counter { count: 1 };\n"
                 "    copy_into(&mut c, &c);\n"
                 "}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "shared_param_cannot_reborrow_mut",
@@ -163,7 +163,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "fn inc(c: &mut Counter) { c.count = c.count + 1; }\n"
                 "fn bad(c: &Counter) { inc(&mut c); }\n"
                 "fn main() {}\n",
-                "E_BORROW",
+                "[E_BORROW]",
             ),
             (
                 "async_mut_param_rejected",
@@ -171,7 +171,39 @@ class MutBorrowParamsTests(unittest.TestCase):
                 "struct Counter { count: i32; }\n"
                 "async fn inc(c: &mut Counter) { c.count = c.count + 1; }\n"
                 "fn main() {}\n",
-                "E_BORROW",
+                "[E_BORROW]",
+            ),
+            (
+                "local_borrow_across_await_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "async fn tick() -> i32 { 1 }\n"
+                "async fn bad() {\n"
+                "    var c = Counter { count: 1 };\n"
+                "    let r = &mut c;\n"
+                "    let _ = tick().await;\n"
+                "    r.count = 2;\n"
+                "}\n"
+                "fn main() {}\n",
+                "[E_BORROW]",
+            ),
+            (
+                "mut_arg_concurrent_field_read_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn bump(c: &mut Counter, delta: i32) { c.count = c.count + delta; }\n"
+                "fn main() { var c = Counter { count: 1 }; bump(&mut c, c.count); }\n",
+                "[E_BORROW]",
+            ),
+            (
+                "mut_arg_across_await_rejected",
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn bump(c: &mut Counter, delta: i32) { c.count = c.count + delta; }\n"
+                "async fn tick() -> i32 { 1 }\n"
+                "async fn bad() { var c = Counter { count: 1 }; bump(&mut c, tick().await); }\n"
+                "fn main() {}\n",
+                "[E_BORROW]",
             ),
         ]
         with tempfile.TemporaryDirectory() as td:
@@ -179,7 +211,7 @@ class MutBorrowParamsTests(unittest.TestCase):
                 with self.subTest(case=name):
                     src = self.write_case(Path(td), f"{name}.sal", code)
                     res = self.run_salus("check", str(src))
-                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertEqual(res.returncode, 1, f"{name} should fail: {res.stderr}")
                     self.assertIn(expected, res.stderr)
 
 

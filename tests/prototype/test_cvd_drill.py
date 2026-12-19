@@ -21,6 +21,10 @@ class CvdSupportDrillTests(unittest.TestCase):
         for needle in (
             "Minimum 3 years",
             "48 hours",
+            "90 days",
+            "72 hours",
+            "SOUP_REVIEW_CADENCE_DAYS = 90",
+            "MAX_SOUP_TRIAGE_HOURS = 72",
             "Private Vulnerability Reporting",
             "sbom.cdx.json",
             "SHA256SUMS",
@@ -41,6 +45,17 @@ class CvdSupportDrillTests(unittest.TestCase):
         self.assertEqual(result["integrity_tampered"], "HALT_AND_QUARANTINE")
         self.assertTrue(result["audit_chain_valid"])
         self.assertEqual(result["audit_events"], 4)
+        runtime_drill = result["runtime_soup_drill"]
+        self.assertEqual(runtime_drill["linked_component"], "monocypher")
+        self.assertEqual(runtime_drill["baseline_version"], "4.0.3")
+        self.assertLessEqual(runtime_drill["soup_triage_hours"], 72.0)
+        self.assertEqual(runtime_drill["review_cadence_days"], 90)
+        self.assertEqual(runtime_drill["affected_releases"], ["0.1.5"])
+        self.assertEqual(runtime_drill["unaffected_releases"], ["0.1.6"])
+
+    def test_soup_triage_sla_rejects_late_triage(self) -> None:
+        with self.assertRaisesRegex(ValueError, "E_SOUP_TRIAGE_SLA"):
+            cvd_drill.validate_soup_triage_sla("2026-12-10T00:00:00Z", "2026-12-14T00:01:00Z")
 
     def test_intake_sla_rejects_late_acknowledgement(self) -> None:
         late = cvd_drill.DefectReport(

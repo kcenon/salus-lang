@@ -125,6 +125,7 @@
 #include "parse_lexer.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -360,7 +361,7 @@ private:
         if (cur_.kind != Tok::String) unexpected("a quoted trace ID");
         if (!valid_trace_id(cur_.text))
             syntax_error(cur_.pos, "trace IDs must start with an ASCII letter or digit and contain only letters, digits, '-', '_' or '.'");
-        std::string id = std::move(cur_.text);
+        std::string id = cur_.text;
         advance();
         return id;
     }
@@ -1812,9 +1813,10 @@ private:
         if (cur_.kind != Tok::Number || cur_.text.find('.') != std::string::npos)
             unexpected("a positive integer iteration bound in #[bounded(N)]");
         std::int64_t bound = 0;
-        try {
-            bound = std::stoll(cur_.text);
-        } catch (...) {
+        const char* begin = cur_.text.data();
+        const char* end = begin + cur_.text.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, bound);
+        if (ec != std::errc{} || ptr != end) {
             syntax_error(cur_.pos, "invalid integer bound in #[bounded(N)]");
         }
         if (bound <= 0) syntax_error(cur_.pos, "#[bounded(N)] requires a positive integer bound (> 0)");
@@ -1840,6 +1842,10 @@ private:
                 syntax_error(cur_.pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
             }
             Expr loop_expr = parse_expression();
+            if (loop_expr.kind != Expr::Kind::While && loop_expr.kind != Expr::Kind::WhileLet &&
+                loop_expr.kind != Expr::Kind::Loop) {
+                syntax_error(attr_pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
+            }
             loop_expr.loop_bound = bound;
             stmt.kind = Statement::Kind::Expression;
             stmt.pos = attr_pos;
@@ -2815,7 +2821,7 @@ private:
         constexpr const char* string_range = "range patterns require i32 literals";
         if (cur_.kind == Tok::String) {
             Pattern pattern{.kind = Pattern::Kind::String, .pos = pos, .fields = {}};
-            pattern.literal = std::move(cur_.text);
+            pattern.literal = cur_.text;
             advance();
             if (is_range_op()) syntax_error(cur_.pos, string_range);
             return pattern;

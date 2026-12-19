@@ -623,6 +623,9 @@ export fn main() -> i32 {
     if dicom::set_tag(loaded, "0020000D", "UI", "1.2.840.10008.99.8801") != 0 {
         return 27;
     }
+    if dicom::set_tag(loaded, "00280301", "CS", "NO") != 0 {
+        return 27;
+    }
     if dicom::deidentify_ps315(loaded) != 0 {
         return 20;
     }

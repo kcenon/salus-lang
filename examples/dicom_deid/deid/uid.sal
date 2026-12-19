@@ -26,7 +26,32 @@ export fn is_valid_uid(uid: str) -> bool {
     if n < 1 || n > 64 {
         return false;
     }
-    text::contains_only(uid, "0123456789.")
+    var comp_len: i32 = 0;
+    var leading_zero = false;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(uid, i);
+        if b == 46 {
+            if comp_len == 0 {
+                return false;
+            }
+            comp_len = 0;
+            leading_zero = false;
+        } else {
+            if b < 48 || b > 57 {
+                return false;
+            }
+            if comp_len > 0 && leading_zero {
+                return false;
+            }
+            if comp_len == 0 && b == 48 {
+                leading_zero = true;
+            }
+            comp_len += 1;
+        }
+        i += 1;
+    }
+    comp_len > 0
 }
 
 // SOP Class UID를 내부 분류 열거형으로 판정한다.

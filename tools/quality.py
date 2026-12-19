@@ -21,6 +21,7 @@ import argparse
 from datetime import date
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -292,31 +293,35 @@ def require(data, keys, rel):
         raise QualityError(f"{rel}: 필드가 없다: {', '.join(missing)}")
 
 
+def validate_coverage_report(data, rel):
+    require(data, ("schema", "tool", "commit", "date", "status", "suites_run", "totals", "files"), rel)
+    if data["tool"] != "tools/coverage.py" or data["schema"] != 1:
+        raise QualityError(f"{rel}: tools/coverage.py의 schema 1 보고서가 아니다")
+    if not isinstance(data["suites_run"], list) or not isinstance(data["files"], list):
+        raise QualityError(f"{rel}: suites_run·files가 목록이 아니다")
+    suites = data.get("suites", [])
+    if not isinstance(suites, list) or not all(isinstance(s, dict) and isinstance(s.get("suite"), str) for s in suites):
+        raise QualityError(f"{rel}: suites가 suite 이름을 가진 항목의 목록이 아니다")
+    if data["status"] == "passed":
+        if not isinstance(data["totals"], dict):
+            raise QualityError(f"{rel}: totals가 사전이 아니다")
+        parts = [(f"totals.{key}", data["totals"].get(key)) for key in ("lines", "branches")]
+        for index, entry in enumerate(data["files"]):
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+                raise QualityError(f"{rel}: files[{index}]에 file이 없다")
+            parts += [(f"files[{index}]({entry['file']}).{key}", entry.get(key)) for key in ("lines", "branches")]
+        for where, part in parts:
+            if not isinstance(part, dict) or type(part.get("count")) is not int \
+                    or type(part.get("covered")) is not int:
+                raise QualityError(f"{rel}: {where}의 count·covered가 정수가 아니다(필드가 없거나 형식이 다르다)")
+    return data
+
+
 def coverage_reports(root):
     reports = []
     for path in sorted(Path(root).glob(COVERAGE_GLOB)):
         rel = path.relative_to(root).as_posix()
-        data = read_json(path, rel)
-        require(data, ("schema", "tool", "commit", "date", "status", "suites_run", "totals", "files"), rel)
-        if data["tool"] != "tools/coverage.py" or data["schema"] != 1:
-            raise QualityError(f"{rel}: tools/coverage.py의 schema 1 보고서가 아니다")
-        if not isinstance(data["suites_run"], list) or not isinstance(data["files"], list):
-            raise QualityError(f"{rel}: suites_run·files가 목록이 아니다")
-        suites = data.get("suites", [])
-        if not isinstance(suites, list) or not all(isinstance(s, dict) and isinstance(s.get("suite"), str) for s in suites):
-            raise QualityError(f"{rel}: suites가 suite 이름을 가진 항목의 목록이 아니다")
-        if data["status"] == "passed":
-            if not isinstance(data["totals"], dict):
-                raise QualityError(f"{rel}: totals가 사전이 아니다")
-            parts = [(f"totals.{key}", data["totals"].get(key)) for key in ("lines", "branches")]
-            for index, entry in enumerate(data["files"]):
-                if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
-                    raise QualityError(f"{rel}: files[{index}]에 file이 없다")
-                parts += [(f"files[{index}]({entry['file']}).{key}", entry.get(key)) for key in ("lines", "branches")]
-            for where, part in parts:
-                if not isinstance(part, dict) or not isinstance(part.get("count"), int) \
-                        or not isinstance(part.get("covered"), int):
-                    raise QualityError(f"{rel}: {where}의 count·covered가 정수가 아니다(필드가 없거나 형식이 다르다)")
+        data = validate_coverage_report(read_json(path, rel), rel)
         reports.append((rel, data))
     return reports
 
@@ -338,6 +343,21 @@ def ratio(part):
             "percent": suite_runner.percent_value(part["covered"], part["count"])}
 
 
+def coverage_metric_from_data(mid, title, rel, data, git, head):
+    source = {"kind": "file", "path": rel, "commit": data["commit"], "date": data["date"],
+              **({"dirty": data["dirty"]} if data.get("dirty") else {})}
+    if data["status"] != "passed":
+        return not_measured(mid, title, f"보고서의 상태가 {data['status']}다(묶음이 실패하면 수치를 내지 않는다)",
+                            source)
+    state, detail = source_state(data["commit"], head, git)
+    files = [{"file": f["file"], "lines": ratio(f["lines"]), "branches": ratio(f["branches"])} for f in data["files"]]
+    value = {"suites": data["suites_run"], "lines": ratio(data["totals"]["lines"]),
+             "branches": ratio(data["totals"]["branches"]), "files": files,
+             "not_measured_files": len(data.get("not_measured") or []),
+             "excluded_tests": len(data.get("excluded_tests") or [])}
+    return metric(mid, title, state, value, {**source, **detail})
+
+
 def coverage_metrics(root, git, head):
     reports = coverage_reports(root)
     variants = {"default": [r for r in reports if "cli" not in r[1]["suites_run"]],
@@ -351,19 +371,7 @@ def coverage_metrics(root, git, head):
             out.append(not_measured(mid, titles[variant], f"{COVERAGE_GLOB}에 이 묶음 집합의 보고서가 없다"))
             continue
         rel, data = chosen
-        source = {"kind": "file", "path": rel, "commit": data["commit"], "date": data["date"],
-                  **({"dirty": data["dirty"]} if data.get("dirty") else {})}
-        if data["status"] != "passed":
-            out.append(not_measured(mid, titles[variant], f"보고서의 상태가 {data['status']}다(묶음이 실패하면 수치를 내지 않는다)",
-                                    source))
-            continue
-        state, detail = source_state(data["commit"], head, git)
-        files = [{"file": f["file"], "lines": ratio(f["lines"]), "branches": ratio(f["branches"])} for f in data["files"]]
-        value = {"suites": data["suites_run"], "lines": ratio(data["totals"]["lines"]),
-                 "branches": ratio(data["totals"]["branches"]), "files": files,
-                 "not_measured_files": len(data.get("not_measured") or []),
-                 "excluded_tests": len(data.get("excluded_tests") or [])}
-        out.append(metric(mid, titles[variant], state, value, {**source, **detail}))
+        out.append(coverage_metric_from_data(mid, titles[variant], rel, data, git, head))
     return out, reports
 
 
@@ -763,10 +771,19 @@ def collect(args, git=None, today=None):
         if args.no_commands and args.gate and not args.save_baseline:
             expected_stages = [sid for sid, _ in plan]
     metrics.extend(verify_metrics(report, rel, git, head, expected_stages, expected_cases, kinds))
+    coverage_data, coverage_rel = None, None
+    if getattr(args, "coverage_json", None):
+        cov_path = Path(args.coverage_json)
+        coverage_rel = cov_path.name if cov_path.is_absolute() or ".." in cov_path.parts else cov_path.as_posix()
+        coverage_data = validate_coverage_report(read_json(cov_path, coverage_rel), coverage_rel)
     coverage, reports = coverage_metrics(ROOT, git, head)
     metrics.append(skip_reason_metric(reports, git, head))
     metrics.append(engine_mismatch_from_coverage(reports, git, head))
     metrics.extend(coverage)
+    if coverage_data is not None:
+        metrics.append(coverage_metric_from_data(
+            "coverage_gate", "줄·분기 커버리지(이번 실행)", coverage_rel, coverage_data, git, head
+        ))
     metrics.extend(mutation_metrics(ROOT, git, head, mutate))
     metrics.append(anomaly_metric(parse_anomalies(read_document(ROOT, ANOMALIES)), git, today, head, git.dirty(ANOMALIES)))
     metrics.append(claims_metric(parse_claims(read_document(ROOT, CLAIMS)), today, head, git.dirty(CLAIMS)))
@@ -1011,7 +1028,8 @@ def baseline_problems(result):
     return problems
 
 
-def gate_problems(result, *, commands, verify_requested):
+def gate_problems(result, *, commands, verify_requested,
+                  coverage_requested=False, min_line_coverage=None, min_branch_coverage=None):
     """이번에 시킨 검사만 판정한다. 과거 측정치에 임계값을 적용하지 않는다."""
     problems = []
     metrics = {m["id"]: m for m in result["metrics"]}
@@ -1055,6 +1073,21 @@ def gate_problems(result, *, commands, verify_requested):
             sanitizer = metrics["sanitizer"]["value"]
             if sanitizer and any(sanitizer["findings"].values()):
                 problems.append("sanitizer: 지적 있음")
+
+    if coverage_requested:
+        cov = current("coverage_gate")
+        if cov is not None:
+            lines = cov["lines"]
+            branches = cov["branches"]
+            if lines["count"] <= 0 or not (0 < lines["covered"] <= lines["count"]):
+                problems.append("coverage_gate: invalid or zero covered lines")
+            else:
+                if min_line_coverage is not None and (lines["percent"] is None or lines["percent"] < min_line_coverage):
+                    problems.append(f"coverage_gate: line coverage {lines['percent']}% < {min_line_coverage}%")
+                if min_branch_coverage is not None and (
+                    branches["count"] <= 0 or branches["percent"] is None or branches["percent"] < min_branch_coverage
+                ):
+                    problems.append(f"coverage_gate: branch coverage {branches['percent']}% < {min_branch_coverage}%")
     return problems
 
 
@@ -1072,6 +1105,11 @@ def main(argv=None):
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--verify-json", metavar="파일", help="python3 -IB tools/verify.py --full --json의 결과 파일")
     group.add_argument("--run-verify", action="store_true", help="verify.py --full --json을 지금 실행한다(오래 걸린다)")
+    ap.add_argument("--coverage-json", metavar="파일", help="이번 실행의 tools/coverage.py --json 결과 파일")
+    ap.add_argument("--min-line-coverage", type=float, metavar="PCT",
+                    help="--gate에서 --coverage-json의 최소 줄 커버리지(%)를 검사한다")
+    ap.add_argument("--min-branch-coverage", type=float, metavar="PCT",
+                    help="--gate에서 --coverage-json의 최소 분기 커버리지(%)를 검사한다")
     ap.add_argument("--compare", metavar="이전.json", help="이전 결과와 비교해 오른 값·내린 값·상태 변화를 보여 준다")
     ap.add_argument("--no-commands", action="store_true",
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
@@ -1087,8 +1125,14 @@ def main(argv=None):
                          "빠진 단계가 있으면 부분 기준선으로 표 머리와 JSON에 남긴다")
     args = ap.parse_args(argv)
     outputs = [Path(p) for p in (None if args.json == "-" else args.json, args.markdown) if p]
-    inputs = [Path(p) for p in (args.verify_json, args.compare) if p]
+    inputs = [Path(p) for p in (args.verify_json, args.coverage_json, args.compare) if p]
     try:
+        if (args.min_line_coverage is not None or args.min_branch_coverage is not None) and not args.coverage_json:
+            raise QualityError("--min-line-coverage·--min-branch-coverage는 --coverage-json과 함께 써야 한다")
+        for flag, val in (("--min-line-coverage", args.min_line_coverage),
+                          ("--min-branch-coverage", args.min_branch_coverage)):
+            if val is not None and (not math.isfinite(val) or val < 0.0 or val > 100.0):
+                raise QualityError(f"{flag}: 0에서 100 사이의 숫자여야 한다")
         check_output_paths(inputs, outputs)
         result = collect(args, today=args.date)
         if args.save_baseline:
@@ -1106,8 +1150,14 @@ def main(argv=None):
     markdown = render(result, comparison)
     failing = []
     if args.gate:
-        failing = gate_problems(result, commands=not args.no_commands,
-                                verify_requested=args.run_verify or args.verify_json is not None)
+        failing = gate_problems(
+            result,
+            commands=not args.no_commands,
+            verify_requested=args.run_verify or args.verify_json is not None,
+            coverage_requested=args.coverage_json is not None,
+            min_line_coverage=args.min_line_coverage,
+            min_branch_coverage=args.min_branch_coverage,
+        )
     if args.save_baseline and not failing:
         problems = baseline_problems(result)
         problems += [f"{target.relative_to(ROOT).as_posix()}가 이미 있다(기준선 기록은 덮어쓰지 않는다)"

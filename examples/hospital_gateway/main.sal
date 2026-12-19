@@ -41,16 +41,21 @@ fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
         Ok(rec) => {
             assert(rec.has_phi_mrn);
             assert(rec.resource_type == "Patient");
-            assert(rec.fhir_id == "pat-MSG-T01");
+            assert(rec.fhir_id == "pat-2448cf1585dc");
             assert(!text::contains(rec.fhir_json, "MRN-7788"));
             assert(!text::contains(rec.fhir_json, "KIM"));
             assert(!text::contains(rec.fhir_json, "MINSU"));
             assert(!text::contains(rec.fhir_json, "19900102"));
             let summary = ingest::summarize_fhir_json(rec.fhir_json);
-            assert(summary == "Patient/pat-MSG-T01(female)");
+            assert(summary == "Patient/pat-2448cf1585dc(female)");
             let aid = ingest::audit_resource_id(rec.fhir_id);
-            assert(aid == "Patient/pat-MSG-T01");
+            assert(aid == "Patient/pat-2448cf1585dc");
             assert(!text::contains(aid, "|"));
+            let hl7_2 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090500||ORM^O01|MSG-T09|P|2.5.1\rPID|1||MRN-7788||KIM^MINSU||19900102|F";
+            match ingest::ingest_hl7_to_fhir(hl7_2) {
+                Err(_) => assert(false),
+                Ok(rec2) => assert(rec2.fhir_id == rec.fhir_id),
+            }
         },
     }
 }
@@ -66,6 +71,11 @@ fn rejects_malformed_and_unsupported_hl7_messages() {
     match ingest::ingest_hl7_to_fhir(unsupported) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_UNSUPPORTED_TYPE"),
+    }
+    let no_mrn = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T03|P|2.5.1\rPID|1||||KIM^MINSU";
+    match ingest::ingest_hl7_to_fhir(no_mrn) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == "E_GW_MISSING_MRN"),
     }
 }
 

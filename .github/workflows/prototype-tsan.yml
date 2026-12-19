@@ -6,6 +6,12 @@ on:
     paths:
       - "compiler/prototype/**"
       - "stdlib/salus/*_shim.c"
+      - "runtime/abi/**"
+      - "examples/channel.sal"
+      - "examples/timeout.sal"
+      - "examples/cpu_jobs.sal"
+      - "examples/windowed_jobs.sal"
+      - "examples/atomic.sal"
       - "tests/stress/**"
       - "tests/adapters/test_gen_slot_table.cpp"
       - ".github/workflows/prototype-tsan.yml"
@@ -24,14 +30,14 @@ jobs:
   tsan-stress:
     name: Linux x86-64 ThreadSanitizer Stress
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Clang and build tools
-        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build
+      - name: Install Clang, build tools, and runtime ABI dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build libssl-dev libsqlite3-dev
 
       - name: Build Salus compiler and runtime with ThreadSanitizer
         run: |
@@ -40,7 +46,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSALUS_ENABLE_TSAN=ON
           cmake --build compiler/prototype/build-cmake-tsan -j"$(nproc)"
 
-      - name: Build and run TSan stress harnesses
+      - name: Build and run TSan stress harnesses (pool + framing + pacs + GenSlotTable)
         run: |
           set -euo pipefail
           TSAN_FLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
@@ -57,3 +63,153 @@ jobs:
             tests/adapters/test_gen_slot_table.cpp \
             -lpthread -o /tmp/test_gen_slot_table_tsan
           TSAN_OPTIONS="halt_on_error=1" /tmp/test_gen_slot_table_tsan
+
+      - name: Run concurrent C99 observability and sqlite shim TSan stress
+        run: |
+          set -euo pipefail
+          TSAN_TMP="$(mktemp -d)"
+          trap 'rm -rf "$TSAN_TMP" /tmp/obs_sqlite_tsan.c /tmp/obs_sqlite_tsan' EXIT
+          cat > /tmp/obs_sqlite_tsan.c <<'EOF'
+          #include "salus_rt_db.h"
+          #include "salus_rt_observability.h"
+          #include <assert.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <string.h>
+
+          extern int32_t salus_sqlite_open_wal(const char* path);
+          extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
+          extern const char* salus_sqlite_get(int32_t handle, const char* key);
+          extern int32_t salus_sqlite_close(int32_t handle);
+
+          typedef struct {
+              int tid;
+              int32_t audit_h;
+              int32_t log_h;
+              int32_t db_h;
+          } WorkerCtx;
+
+          static void* worker_fn(void* raw) {
+              WorkerCtx* ctx = (WorkerCtx*)raw;
+              for (int i = 0; i < 40; ++i) {
+                  char actor[64], res[64], key[64], val[64], idem[64];
+                  snprintf(actor, sizeof(actor), "gw-%d", ctx->tid);
+                  snprintf(res, sizeof(res), "Patient/%d-%d", ctx->tid, i);
+                  assert(salus_rt_audit_append(ctx->audit_h, actor, "READ", res, 1000 + i) == SALUS_OBS_OK);
+                  assert(salus_rt_log_write(ctx->log_h, SALUS_LOG_INFO, actor, "status=ok") == SALUS_OBS_OK);
+                  assert(salus_rt_log_write(ctx->log_h, SALUS_LOG_INFO, actor, "PHI:SecretName") == SALUS_OBS_OK);
+                  assert(salus_rt_metric_counter_inc("tsan_req", 1) == SALUS_OBS_OK);
+                  assert(salus_rt_metric_hist_observe_ms("tsan_lat", 5 + (i % 10)) == SALUS_OBS_OK);
+
+                  snprintf(key, sizeof(key), "k-%d-%d", ctx->tid, i);
+                  snprintf(val, sizeof(val), "v-%d-%d", ctx->tid, i);
+                  snprintf(idem, sizeof(idem), "idem-%d-%d", ctx->tid, i);
+                  assert(salus_sqlite_put(ctx->db_h, key, val, 1000 + i) == SALUS_DB_OK);
+                  assert(strcmp(salus_sqlite_get(ctx->db_h, key), val) == 0);
+                  assert(salus_rt_db_journal_append(ctx->db_h, idem, val, 1000 + i) == 1);
+                  assert(salus_rt_db_journal_mark_done(ctx->db_h, idem) == SALUS_DB_OK);
+              }
+              return NULL;
+          }
+
+          int main(int argc, char** argv) {
+              assert(argc > 1);
+              char audit_path[512], log_path[512], db_path[512];
+              snprintf(audit_path, sizeof(audit_path), "%s/audit.log", argv[1]);
+              snprintf(log_path, sizeof(log_path), "%s/ops.log", argv[1]);
+              snprintf(db_path, sizeof(db_path), "%s/journal.db", argv[1]);
+
+              int32_t ah = salus_rt_audit_open(audit_path);
+              int32_t lh = salus_rt_log_open(log_path);
+              int32_t dh = salus_sqlite_open_wal(db_path);
+              assert(ah > 0 && lh > 0 && dh > 0);
+
+              pthread_t threads[4];
+              WorkerCtx ctx[4];
+              for (int t = 0; t < 4; ++t) {
+                  ctx[t].tid = t;
+                  ctx[t].audit_h = ah;
+                  ctx[t].log_h = lh;
+                  ctx[t].db_h = dh;
+                  assert(pthread_create(&threads[t], NULL, worker_fn, &ctx[t]) == 0);
+              }
+              for (int t = 0; t < 4; ++t) {
+                  assert(pthread_join(threads[t], NULL) == 0);
+              }
+
+              assert(salus_rt_log_redaction_count(lh) == 160);
+              assert(salus_rt_metric_counter_get("tsan_req") == 160);
+              assert(salus_rt_metric_hist_count("tsan_lat") == 160);
+              assert(salus_rt_audit_close(ah) == SALUS_OBS_OK);
+              assert(salus_rt_log_close(lh) == SALUS_OBS_OK);
+              assert(salus_sqlite_close(dh) == SALUS_DB_OK);
+              assert(salus_rt_audit_verify_chain(audit_path) == SALUS_OBS_OK);
+              printf("SALUS_TSAN_C99_SHIMS_OK\n");
+              return 0;
+          }
+          EOF
+          TSAN_FLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
+          clang -std=c99 $TSAN_FLAGS -Iruntime/abi \
+            /tmp/obs_sqlite_tsan.c \
+            stdlib/salus/observability_shim.c \
+            stdlib/salus/sqlite_shim.c \
+            -lsqlite3 -lpthread -o /tmp/obs_sqlite_tsan
+          TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/obs_sqlite_tsan "$TSAN_TMP"
+
+      - name: Exercise TSan compiler (MIR) and TSan native runtime on concurrent .sal workloads
+        run: |
+          set -euo pipefail
+          TSAN_SALUS="compiler/prototype/build-cmake-tsan/salus"
+          TSAN_RT="compiler/prototype/build-cmake-tsan/libsalus_rt.a"
+          TSAN_WORK="$(mktemp -d)"
+          trap 'rm -rf "$TSAN_WORK"' EXIT
+          export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
+
+          "$TSAN_SALUS" run --engine mir examples/channel.sal
+          "$TSAN_SALUS" run --engine mir examples/timeout.sal
+          "$TSAN_SALUS" run --engine mir examples/cpu_jobs.sal
+          printf 'urgent|alpha\nbatch|beta\nnormal|gamma\nurgent|delta\n' \
+            | "$TSAN_SALUS" run --engine mir examples/windowed_jobs.sal
+          "$TSAN_SALUS" run --engine mir --schedule store-first examples/atomic.sal
+          "$TSAN_SALUS" run --engine mir --schedule load-first examples/atomic.sal
+          explore_rc=0
+          "$TSAN_SALUS" run --engine mir --explore-schedules --max-schedules 32 examples/atomic.sal > /dev/null || explore_rc=$?
+          test "$explore_rc" -eq 0 -o "$explore_rc" -eq 3
+
+          cat > "$TSAN_WORK/tsan_parallel_jobs.sal" <<'EOF'
+          module tsan.parallel_jobs;
+
+          fn work(seed: i32) -> i32 {
+              var i: i32 = 0;
+              var acc: i32 = seed;
+              while i < 2000 {
+                  acc = (acc + (i % 7)) % 1000003;
+                  i += 1;
+              }
+              acc
+          }
+
+          async fn main() {
+              task::scope(async |s| {
+                  s.spawn_parallel(work(1));
+                  s.spawn_parallel(work(2));
+                  s.spawn_parallel(work(3));
+                  s.spawn_parallel(work(4));
+                  let a = s.join_next().await;
+                  let b = s.join_next().await;
+                  let c = s.join_next().await;
+                  let d = s.join_next().await;
+                  io::println(f"{a + b + c + d}");
+              }).await;
+          }
+          EOF
+
+          "$TSAN_SALUS" run --engine mir "$TSAN_WORK/tsan_parallel_jobs.sal"
+
+          for src_case in "$TSAN_WORK/tsan_parallel_jobs.sal" "examples/cpu_jobs.sal"; do
+            base="$(basename "$src_case" .sal)"
+            "$TSAN_SALUS" emit-llvm "$src_case" > "$TSAN_WORK/$base.ll"
+            clang++ -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Wno-override-module \
+              "$TSAN_WORK/$base.ll" "$TSAN_RT" -lpthread -ldl -o "$TSAN_WORK/$base.bin"
+            "$TSAN_WORK/$base.bin" --job-workers 4
+          done
