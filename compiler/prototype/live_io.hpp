@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -94,6 +95,11 @@ constexpr bool may_block(Op op) {
            op == Op::FsListDir || op == Op::TermWrite || op == Op::TermReadEvent || op == Op::IoEprintln;
 }
 
+constexpr bool is_async_socket_op(Op op) {
+    return op == Op::Accept || op == Op::Connect || op == Op::TryConnect ||
+           op == Op::ConnectAddr || op == Op::TryConnectAddr || op == Op::Read || op == Op::Write;
+}
+
 enum class Kind { Bytes, Listener, Stream, Terminal, StrMap };
 
 struct Resource {
@@ -118,6 +124,21 @@ using Scalars = std::array<std::int32_t, 4>;
 using Resources = std::array<Resource*, 4>;
 Result call(Op op, const Scalars& scalars, const Resources& resources,
             std::string_view bytes, std::string_view extra = {});
+
+struct AsyncOp {
+    struct PollStep {
+        bool done = false;
+        Result result{};
+        int wait_fd = -1;
+        bool wait_write = false;
+        std::chrono::steady_clock::time_point deadline{};
+    };
+    virtual ~AsyncOp() = default;
+    virtual PollStep advance(std::int32_t io_status) = 0;
+};
+
+std::unique_ptr<AsyncOp> start_async(Op op, const Scalars& scalars, const Resources& resources,
+                                     std::string_view bytes, std::string_view extra = {});
 
 // Strict JSON object inspection helpers reusing Parser (rejects duplicate keys and trailing tokens).
 std::optional<bool> json_get_bool(std::string_view text, std::string_view path);

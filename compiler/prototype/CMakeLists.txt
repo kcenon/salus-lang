@@ -64,6 +64,7 @@ set(SALUS_COMPILER_LIB_SOURCES
   units.cpp
   i32.cpp
   scalar_io.cpp
+  io_reactor.cpp
   live_io.cpp
   spatial.cpp
   ownership.cpp
@@ -141,6 +142,7 @@ set(SALUS_RT_SOURCES
   native_text.cpp
   native_record.cpp
   native_rt_pool.cpp
+  native_rt_exec.cpp
   recording.cpp
   recording_file.cpp
   replay_fingerprint.cpp
@@ -150,6 +152,7 @@ set(SALUS_RT_SOURCES
   cpu_job_pool.cpp
   task_runtime.cpp
   scalar_io.cpp
+  io_reactor.cpp
   live_io.cpp
   spatial.cpp
   third_party/monocypher/monocypher.c

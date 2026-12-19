@@ -48,7 +48,7 @@ CLANG_STAGES = (
     "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance",
     "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance",
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
-    "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+    "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
     "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
     "stdlib-path-cli", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
@@ -344,6 +344,7 @@ STAGE_INPUTS = {
     "general-net-and-stdlib": (PROCESSOR, "stdlib/", "tests/prototype/test_general_net_and_stdlib.py"),
     "sqlite-and-gateway-live": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_sqlite_and_gateway_live.py"),
     "rt-pool-abi": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_pool_abi.py"),
+    "rt-exec-abi": (PROCESSOR, "runtime/", "tests/prototype/test_rt_exec_abi.py"),
     "rt-tls-http-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_tls_http_abi.py"),
     "rt-framing-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_framing_abi.py"),
     "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py"),
@@ -409,7 +410,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
-               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 CI_PROFILES = {
     "safety-pr": (
@@ -430,7 +431,7 @@ CI_PROFILES = {
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
-        "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+        "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports",
         "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
@@ -1252,6 +1253,7 @@ def full_stages(binary):
     yield "general-net-and-stdlib", "unittest", py + ["tests/prototype/test_general_net_and_stdlib.py", str(binary)], None
     yield "sqlite-and-gateway-live", "unittest", py + ["tests/prototype/test_sqlite_and_gateway_live.py", str(binary)], None
     yield "rt-pool-abi", "unittest", py + ["tests/prototype/test_rt_pool_abi.py", str(binary)], None
+    yield "rt-exec-abi", "unittest", py + ["tests/prototype/test_rt_exec_abi.py", str(binary)], None
     yield "rt-tls-http-abi", "unittest", py + ["tests/prototype/test_rt_tls_http_abi.py", str(binary)], None
     yield "rt-framing-abi", "unittest", py + ["tests/prototype/test_rt_framing_abi.py", str(binary)], None
     yield "rt-db-crash-recovery", "unittest", py + ["tests/prototype/test_rt_db_crash_recovery.py", str(binary)], None

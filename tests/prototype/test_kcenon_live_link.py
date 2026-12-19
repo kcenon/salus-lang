@@ -1289,6 +1289,183 @@ int main() {
             if os.name == "posix":
                 self.assertEqual(dcm_file.stat().st_mode & 0o777, 0o600)
 
+    def test_kcenon_thread_exec_live_10k_tasks_and_local_set(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
+            self.skipTest("kcenon pool static library not built (run tools/kcenon_deps.py --fetch --build --adapter pool)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+        import shutil
+        cxx = None
+        for cand in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++"):
+            if cand and shutil.which(cand):
+                cxx = shutil.which(cand)
+                break
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("pool"),
+            capture_output=True, text=True, check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        rt_lib = BINARY.parent / ("libsalus_rt_sanitized.a" if SANITIZERS_ENABLED else "libsalus_rt.a")
+        cpp_harness = r"""
+#include "salus_rt_exec.h"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+
+struct SendTask {
+    std::atomic<int>* completed;
+    std::mutex* tid_mu;
+    std::unordered_set<std::thread::id>* tids;
+    int step = 0;
+};
+
+static int32_t send_poll(void* raw, salus_rt_poll_context* cx) {
+    auto* t = static_cast<SendTask*>(raw);
+    if (t->step == 0) {
+        t->step = 1;
+        salus_rt_waker_wake(cx->waker);
+        return SALUS_RT_POLL_PENDING;
+    }
+    {
+        std::lock_guard<std::mutex> lock(*t->tid_mu);
+        t->tids->insert(std::this_thread::get_id());
+    }
+    t->completed->fetch_add(1, std::memory_order_relaxed);
+    return SALUS_RT_POLL_READY;
+}
+static void send_drop(void* raw) { delete static_cast<SendTask*>(raw); }
+
+struct LocalTask {
+    std::thread::id caller_tid;
+    std::atomic<int>* completed;
+    std::atomic<int>* wrong_tid;
+    int step = 0;
+};
+
+static int32_t local_poll(void* raw, salus_rt_poll_context* cx) {
+    auto* t = static_cast<LocalTask*>(raw);
+    if (std::this_thread::get_id() != t->caller_tid) {
+        t->wrong_tid->fetch_add(1, std::memory_order_relaxed);
+    }
+    if (t->step == 0) {
+        t->step = 1;
+        salus_rt_waker_wake(cx->waker);
+        return SALUS_RT_POLL_PENDING;
+    }
+    t->completed->fetch_add(1, std::memory_order_relaxed);
+    return SALUS_RT_POLL_READY;
+}
+static void local_drop(void* raw) { delete static_cast<LocalTask*>(raw); }
+
+int main() {
+    if (std::strcmp(salus_rt_exec_backend_name(), "kcenon::thread") != 0) return 1;
+    const int32_t h = salus_rt_exec_create(4);
+    if (h < 1 || salus_rt_exec_worker_count(h) != 4) return 2;
+
+    constexpr int kSend = 10000;
+    constexpr int kLocal = 400;
+    std::atomic<int> send_done{0};
+    std::mutex tid_mu;
+    std::unordered_set<std::thread::id> worker_tids;
+    for (int i = 0; i < kSend; ++i) {
+        auto* task = new SendTask{&send_done, &tid_mu, &worker_tids};
+        if (salus_rt_exec_spawn_send(h, send_poll, send_drop, task, nullptr) != SALUS_RT_EXEC_OK) {
+            send_drop(task);
+            return 3;
+        }
+    }
+    std::atomic<int> local_done{0};
+    std::atomic<int> wrong_tid{0};
+    const std::thread::id caller = std::this_thread::get_id();
+    for (int i = 0; i < kLocal; ++i) {
+        auto* task = new LocalTask{caller, &local_done, &wrong_tid};
+        if (salus_rt_exec_spawn_local(h, local_poll, local_drop, task, nullptr) != SALUS_RT_EXEC_OK) {
+            local_drop(task);
+            return 4;
+        }
+    }
+
+    uint64_t total_completed = 0;
+    if (salus_rt_exec_run_until_idle(h, &total_completed) != SALUS_RT_EXEC_OK) return 5;
+    if (send_done.load() != kSend) return 6;
+    if (local_done.load() != kLocal || wrong_tid.load() != 0) return 7;
+    if (total_completed != static_cast<uint64_t>(kSend + kLocal)) return 8;
+    if (worker_tids.empty() || worker_tids.size() > 4) return 9;
+    if (salus_rt_exec_live_tasks(h) != 0) return 10;
+    if (salus_rt_exec_destroy(h) != SALUS_RT_EXEC_OK) return 11;
+    if (salus_rt_exec_destroy(h) != SALUS_RT_EXEC_ERR_NOT_FOUND) return 12;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_exec_abi_") as tmp:
+            harness_cpp = Path(tmp) / "exec_harness.cpp"
+            harness_bin = Path(tmp) / "exec_harness"
+            harness_cpp.write_text(cpp_harness, encoding="utf-8")
+            cmd = [cxx, "-std=c++20", "-pthread", "-O2", f"-I{ROOT / 'runtime/abi'}", str(harness_cpp)]
+            if SANITIZERS_ENABLED:
+                cmd.extend(["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"])
+            cmd.extend(link_args)
+            cmd.extend([str(rt_lib), "-o", str(harness_bin)])
+            comp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f"kcenon exec ABI compile failed:\n{comp.stderr}")
+            run = subprocess.run([str(harness_bin)], capture_output=True, text=True, timeout=30, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon exec ABI harness failed rc={run.returncode}:\n{run.stderr}")
+
+    def test_kcenon_native_salus_async_10k_build(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
+            self.skipTest("kcenon pool static library not built (run tools/kcenon_deps.py --fetch --build --adapter pool)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+        src_text = (
+            "module kcenon_async_10k;\n"
+            "import salus.pool;\n"
+            "async fn leaf(ch: Channel<i32>) { ch.send(1).await; }\n"
+            "async fn chunk(n: i32, out: Channel<i32>) {\n"
+            "    task::scope(async |s| {\n"
+            "        var i: i32 = 0;\n"
+            "        while i < n { s.spawn(leaf(out)); i += 1; }\n"
+            "    }).await;\n"
+            "}\n"
+            "async fn consumer(ch: Channel<i32>, total: i32) {\n"
+            "    var sum: i32 = 0;\n"
+            "    var i: i32 = 0;\n"
+            "    while i < total { sum += ch.recv().await; i += 1; }\n"
+            "    io::println(sum);\n"
+            "}\n"
+            "async fn main() {\n"
+            '    io::println(pool::backend_name());\n'
+            "    let ch = channel::bounded(64);\n"
+            "    task::scope(async |s| {\n"
+            "        s.spawn(consumer(ch, 10000));\n"
+            "        var g: i32 = 0;\n"
+            "        while g < 100 { s.spawn(chunk(100, ch)); g += 1; }\n"
+            "    }).await;\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_async_10k_") as tmp:
+            sal_src = Path(tmp) / "async_10k.sal"
+            sal_bin = Path(tmp) / "async_10k_bin"
+            sal_src.write_text(src_text, encoding="utf-8")
+            b_cmd = [
+                str(BINARY), "build", "--backend", "kcenon",
+                "--kcenon-prefix", str(KCENON_BUILD_DIR),
+                "--kcenon-adapter", "pool",
+            ]
+            if SANITIZERS_ENABLED:
+                b_cmd.extend(["--link-arg", "-fsanitize=address,undefined"])
+            b_cmd.extend(["-o", str(sal_bin), str(sal_src)])
+            built = subprocess.run(b_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            run = subprocess.run([str(sal_bin)], capture_output=True, text=True, timeout=30, env=_run_env())
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "kcenon::thread\n10000\n", ""))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

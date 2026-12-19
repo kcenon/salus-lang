@@ -60,6 +60,7 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "live_io.hpp"
 #include "mir_llvm_support.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
@@ -139,6 +140,7 @@ struct Context {
     ConstantPool& pool;
     RuntimeUse& runtime;
     const std::vector<bool>& ahead_kernels;
+    const std::vector<bool>& suspendable;
     const UnboxedInfo& unboxed;
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
@@ -209,6 +211,103 @@ std::vector<bool> ahead_kernels(const Module& module, std::vector<Index> job_tar
             if (ins.op == Op::Call) job_targets.push_back(ins.target);
     }
     return eligible;
+}
+
+bool is_coro_suspending_op(const Instruction& ins) {
+    switch (ins.op) {
+    case Op::Send:
+    case Op::Receive:
+    case Op::ScopeJoin:
+    case Op::ScopeClose:
+    case Op::Spawn:
+    case Op::SpawnJob:
+    case Op::NextJob:
+    case Op::SleepUntil:
+    case Op::AtomicLoad:
+    case Op::AtomicStore:
+    case Op::Supervise:
+        return true;
+    case Op::LiveIo:
+        return live_io::is_async_socket_op(static_cast<live_io::Op>(ins.integer));
+    default:
+        return false;
+    }
+}
+
+void analyze_coroutines(const Module& module, bool repl,
+                        std::vector<bool>& suspendable,
+                        std::vector<bool>& needs_sync) {
+    const std::size_t count = module.functions.size();
+    if (!module.tasks || repl) {
+        suspendable.assign(count, false);
+        needs_sync.assign(count, true);
+        return;
+    }
+    std::vector<bool> is_destructor(count, false);
+    for (Index i = 0; i < count; ++i) {
+        if (module.functions[i].name.starts_with('~')) is_destructor[i] = true;
+    }
+    for (const auto& s : module.structures) {
+        if (s.destructor != none && s.destructor < count) is_destructor[s.destructor] = true;
+    }
+
+    suspendable.assign(count, false);
+    std::vector<std::vector<Index>> callers(count);
+    std::vector<Index> work;
+    auto mark_suspendable = [&](Index fn_idx) {
+        if (fn_idx < count && !is_destructor[fn_idx] && !suspendable[fn_idx]) {
+            suspendable[fn_idx] = true;
+            work.push_back(fn_idx);
+        }
+    };
+    if (module.entry < count) mark_suspendable(module.entry);
+    for (Index i = 0; i < count; ++i) {
+        const Function& fn = module.functions[i];
+        if (fn.is_async) mark_suspendable(i);
+        for (const Instruction& ins : fn.code) {
+            if (ins.op == Op::Call && ins.target < count) {
+                callers[ins.target].push_back(i);
+            }
+            if ((ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) && ins.target < count) {
+                mark_suspendable(ins.target);
+            }
+            if (is_coro_suspending_op(ins)) {
+                mark_suspendable(i);
+            }
+        }
+    }
+    while (!work.empty()) {
+        const Index cur = work.back();
+        work.pop_back();
+        for (Index caller : callers[cur]) {
+            mark_suspendable(caller);
+        }
+    }
+
+    needs_sync.assign(count, false);
+    std::vector<Index> sync_work;
+    auto mark_sync = [&](Index fn_idx) {
+        if (fn_idx < count && !needs_sync[fn_idx]) {
+            needs_sync[fn_idx] = true;
+            sync_work.push_back(fn_idx);
+        }
+    };
+    for (Index i = 0; i < count; ++i) {
+        if (is_destructor[i] || !suspendable[i]) mark_sync(i);
+        for (const Instruction& ins : module.functions[i].code) {
+            if (ins.op == Op::SpawnJob && ins.target < count) mark_sync(ins.target);
+            if (ins.op == Op::Supervise && ins.secondary_target < count) mark_sync(ins.secondary_target);
+        }
+    }
+    while (!sync_work.empty()) {
+        const Index cur = sync_work.back();
+        sync_work.pop_back();
+        for (const Instruction& ins : module.functions[cur].code) {
+            if (ins.op == Op::Call && ins.target < count) {
+                mark_sync(ins.target);
+            }
+        }
+    }
 }
 
 const ArrayShape& shape_of(const Module& module, Type type) {
@@ -591,10 +690,32 @@ std::string repl_value_type(Type type) {
 
 class FunctionEmitter {
 public:
-    FunctionEmitter(const Context& context, Index index, std::ostream& out)
-        : ctx_(context), fn_(context.module.functions[index]), index_(index), out_(out) {}
+    FunctionEmitter(const Context& context, Index index, std::ostream& out, std::ostream* frame_types_out = nullptr)
+        : ctx_(context), fn_(context.module.functions[index]), index_(index), out_(out),
+          frame_types_out_(frame_types_out) {}
 
     void emit() {
+        emit_impl(false);
+    }
+
+    void emit_coroutine() {
+        emit_impl(true);
+    }
+
+    void emit_impl(bool as_coroutine) {
+        next_temp_ = 0;
+        next_label_ = 0;
+        open_ = false;
+        has_counted_slots_ = false;
+        format_slot_ = false;
+        exit_used_ = false;
+        cleanup_ = false;
+        lpad_used_ = false;
+        coroutine_ = as_coroutine;
+        has_child_calls_ = false;
+        has_supervise_ = false;
+        subprogram_id_ = 0;
+        current_dbg_loc_ = 0;
         owner_slot_.assign(fn_.slots.size(), false);
         for (const Index owner : fn_.owners) {
             if (owner < owner_slot_.size()) owner_slot_[owner] = true;
@@ -617,15 +738,68 @@ public:
         for (Type type : fn_.slots) {
             if (is_counted(type)) has_counted_slots_ = true;
         }
-        for (const Instruction& ins : fn_.code) {
+        suspend_id_.assign(fn_.code.size(), 0);
+        Index next_suspend_id = 1;
+        for (Index pc = 0; pc < fn_.code.size(); ++pc) {
+            const Instruction& ins = fn_.code[pc];
             if (ins.op == Op::Format) format_slot_ = true;
+            if (coroutine_) {
+                const bool is_coro_call = ins.op == Op::Call && !ctx_.repl &&
+                    ins.target < ctx_.suspendable.size() && ctx_.suspendable[ins.target];
+                if (is_coro_call) has_child_calls_ = true;
+                if (ins.op == Op::Supervise) has_supervise_ = true;
+                if (is_coro_call || is_coro_suspending_op(ins)) {
+                    suspend_id_[pc] = next_suspend_id++;
+                }
+            }
         }
         if (format_slot_) has_counted_slots_ = true;
-        cleanup_ = ctx_.owning && (has_counted_slots_ || has_boxed_owners);
+        cleanup_ = ctx_.owning && (has_counted_slots_ || has_boxed_owners ||
+                                   (coroutine_ && (has_child_calls_ || has_supervise_)));
         if (cleanup_) {
             ctx_.runtime.personality = true;
         }
 
+        if (coroutine_) {
+            emit_coro_frame_and_ctor();
+        } else {
+            emit_sync_prologue();
+        }
+
+        find_leaders();
+        for (Index pc = 0; pc < fn_.code.size(); ++pc) {
+            if (leader_[pc] || !open_) {
+                if (open_) {
+                    line("br label %" + pc_label(pc));
+                }
+                out_ << pc_label(pc) << ":\n";
+                open_ = true;
+            }
+            if (ctx_.dwarf && fn_.code[pc].pos.line > 0) {
+                current_dbg_loc_ = ctx_.dwarf->location(
+                    subprogram_id_, ctx_.source_of(fn_.code[pc].pos), fn_.code[pc].pos.line, fn_.code[pc].pos.column);
+            }
+            if (!coroutine_ && job_poll_[pc]) {
+                ctx_.runtime.job_poll = true;
+                throwing_call("void", "@salus_job_poll", "");
+            }
+            current_pc_ = pc;
+            instruction(fn_.code[pc]);
+            current_dbg_loc_ = 0;
+        }
+        if (open_) {
+            line("unreachable");
+        }
+        if (exit_used_) {
+            emit_exit();
+        }
+        if (lpad_used_) {
+            emit_landing_pad();
+        }
+        out_ << "}\n\n";
+    }
+
+    void emit_sync_prologue() {
         if (ctx_.dwarf) {
             subprogram_id_ = ctx_.dwarf->subprogram(
                 fn_.name, function_symbol(index_).substr(1), ctx_.source_of(fn_.pos), fn_.pos.line);
@@ -684,37 +858,91 @@ public:
             line("store " + slot_llvm_type(p) + ' ' + param + ", ptr " + slot_name(p));
         }
         open_ = true;
+    }
 
-        find_leaders();
-        for (Index pc = 0; pc < fn_.code.size(); ++pc) {
-            if (leader_[pc] || !open_) {
-                if (open_) {
-                    line("br label %" + pc_label(pc));
+    void emit_coro_frame_and_ctor() {
+        ctx_.runtime.coro_core = true;
+        slot_field_.assign(fn_.slots.size(), none);
+        const std::string fty = coro_frame_type(index_);
+        const std::string res_ty = fn_.result == Type::Unit ? "i8" : ret_llvm_type(fn_);
+        std::ostream& types_out = frame_types_out_ ? *frame_types_out_ : out_;
+        types_out << fty << " = type { i32, i32, ptr, ptr, ptr, " << res_ty;
+        Index field_idx = 6;
+        for (Index s = 0; s < fn_.slots.size(); ++s) {
+            if (fn_.slots[s] == Type::Unit) continue;
+            slot_field_[s] = field_idx++;
+            types_out << ", " << slot_llvm_type(s);
+        }
+        types_out << " }\n";
+        if (!frame_types_out_) out_ << '\n';
+
+        out_ << "define internal ptr " << coro_new_symbol(index_) << "(i32 %depth";
+        for (Index p = 0; p < fn_.parameters; ++p) {
+            if (fn_.slots[p] == Type::Unit) invalid("unit parameter");
+            out_ << ", " << slot_llvm_type(p) << " %p" << p;
+        }
+        out_ << ')' << ctx_.attributes << " {\nentry:\n";
+        out_ << "  %sz.ptr = getelementptr " << fty << ", ptr null, i32 1\n"
+             << "  %sz = ptrtoint ptr %sz.ptr to i64\n"
+             << "  %frame = call ptr @salus_coro_alloc(i64 %sz)\n"
+             << "  %dp = getelementptr inbounds " << fty << ", ptr %frame, i32 0, i32 1\n"
+             << "  store i32 %depth, ptr %dp\n";
+        for (Index p = 0; p < fn_.parameters; ++p) {
+            const std::string param = "%p" + std::to_string(p);
+            if (is_counted(fn_.slots[p])) {
+                if (is_counted_text(fn_.slots[p])) {
+                    ctx_.runtime.text_retain = true;
+                    out_ << "  call void @salus_text_retain(ptr " << param << ")\n";
+                } else {
+                    ctx_.runtime.array_retain = true;
+                    out_ << "  call void @salus_array_retain(ptr " << param << ")\n";
                 }
-                out_ << pc_label(pc) << ":\n";
-                open_ = true;
             }
-            if (ctx_.dwarf && fn_.code[pc].pos.line > 0) {
-                current_dbg_loc_ = ctx_.dwarf->location(
-                    subprogram_id_, ctx_.source_of(fn_.code[pc].pos), fn_.code[pc].pos.line, fn_.code[pc].pos.column);
+            out_ << "  %pp" << p << " = getelementptr inbounds " << fty << ", ptr %frame, i32 0, i32 "
+                 << slot_field_[p] << '\n'
+                 << "  store " << slot_llvm_type(p) << ' ' << param << ", ptr %pp" << p << '\n';
+        }
+        out_ << "  ret ptr %frame\n}\n\n";
+
+        if (ctx_.dwarf) {
+            subprogram_id_ = ctx_.dwarf->subprogram(
+                fn_.name, coro_poll_symbol(index_).substr(1), ctx_.source_of(fn_.pos), fn_.pos.line);
+        }
+        out_ << "define internal i32 " << coro_poll_symbol(index_) << "(ptr %frame, ptr %cx)" << ctx_.attributes;
+        if (cleanup_) {
+            out_ << " personality ptr " << kPersonality;
+        }
+        if (ctx_.dwarf) {
+            out_ << " !dbg !" << subprogram_id_;
+        }
+        out_ << " {\nentry:\n";
+        line("%state_ptr = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 0");
+        line("%depth_ptr = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 1");
+        line("%depth = load i32, ptr %depth_ptr");
+        line("%child_ptr = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 2");
+        line("%child_free_ptr = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 3");
+        line(std::string(kFormatSlot) + " = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 4");
+        line("%retval = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 5");
+        if (has_supervise_) {
+            line("%sup_out = alloca i32");
+        }
+        for (Index s = 0; s < fn_.slots.size(); ++s) {
+            if (fn_.slots[s] == Type::Unit) continue;
+            line(slot_name(s) + " = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 " +
+                 std::to_string(slot_field_[s]));
+        }
+        line("%state = load i32, ptr %state_ptr");
+        std::string sw = "switch i32 %state, label %coro.bad [ i32 0, label %pc0";
+        for (Index pc = 0; pc < fn_.code.size(); ++pc) {
+            if (suspend_id_[pc] != 0) {
+                sw += " i32 " + std::to_string(suspend_id_[pc]) + ", label %resume." + std::to_string(suspend_id_[pc]);
             }
-            if (job_poll_[pc]) {
-                ctx_.runtime.job_poll = true;
-                throwing_call("void", "@salus_job_poll", "");
-            }
-            instruction(fn_.code[pc]);
-            current_dbg_loc_ = 0;
         }
-        if (open_) {
-            line("unreachable");
-        }
-        if (exit_used_) {
-            emit_exit();
-        }
-        if (lpad_used_) {
-            emit_landing_pad();
-        }
-        out_ << "}\n\n";
+        sw += " ]";
+        line(sw);
+        start_block("coro.bad");
+        line("unreachable");
+        open_ = false;
     }
 
 private:
@@ -722,6 +950,7 @@ private:
     const Function& fn_;
     Index index_;
     std::ostream& out_;
+    std::ostream* frame_types_out_ = nullptr;
     unsigned next_temp_ = 0;
     unsigned next_label_ = 0;
     bool open_ = false;
@@ -730,6 +959,12 @@ private:
     bool exit_used_ = false;
     bool cleanup_ = false;   // 예외를 던지는 호출은 %lpad로 되감기는 invoke다.
     bool lpad_used_ = false;
+    bool coroutine_ = false;
+    bool has_child_calls_ = false;
+    bool has_supervise_ = false;
+    Index current_pc_ = 0;
+    std::vector<Index> suspend_id_;
+    std::vector<Index> slot_field_;
     std::vector<bool> owner_slot_;
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
@@ -1439,40 +1674,70 @@ private:
             task_call(ins, "@salus_channel_new", Type::Channel, {Type::I32});
             return;
         case Op::Send:
-            ctx_.runtime.channel_send = true;
-            task_call(ins, "@salus_channel_send", Type::Unit, {Type::Channel, Type::I32});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_send", ctx_.runtime.coro_req_send, Type::Unit,
+                              {Type::Channel, Type::I32});
+            } else {
+                ctx_.runtime.channel_send = true;
+                task_call(ins, "@salus_channel_send", Type::Unit, {Type::Channel, Type::I32});
+            }
             return;
         case Op::Receive:
-            ctx_.runtime.channel_receive = true;
-            task_call(ins, "@salus_channel_receive", Type::I32, {Type::Channel});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_recv", ctx_.runtime.coro_req_recv, Type::I32,
+                              {Type::Channel});
+            } else {
+                ctx_.runtime.channel_receive = true;
+                task_call(ins, "@salus_channel_receive", Type::I32, {Type::Channel});
+            }
             return;
         case Op::ScopeOpen:
             ctx_.runtime.scope_open = true;
             task_call(ins, "@salus_scope_open", Type::TaskScope, {});
             return;
         case Op::ScopeJoin:
-            ctx_.runtime.scope_join = true;
-            task_call(ins, "@salus_scope_join", Type::Unit, {Type::TaskScope});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_join", ctx_.runtime.coro_req_join, Type::Unit,
+                              {Type::TaskScope});
+            } else {
+                ctx_.runtime.scope_join = true;
+                task_call(ins, "@salus_scope_join", Type::Unit, {Type::TaskScope});
+            }
             return;
         case Op::NextJob:
-            ctx_.runtime.job_next = true;
-            task_call(ins, "@salus_job_next", Type::I32, {Type::TaskScope});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_next_job", ctx_.runtime.coro_req_next_job, Type::I32,
+                              {Type::TaskScope});
+            } else {
+                ctx_.runtime.job_next = true;
+                task_call(ins, "@salus_job_next", Type::I32, {Type::TaskScope});
+            }
             return;
         case Op::TimedOpen:
             ctx_.runtime.timed_open = true;
             task_call(ins, "@salus_timed_open", Type::TaskScope, {Type::I32});
             return;
         case Op::ScopeClose:
-            ctx_.runtime.scope_close = true;
-            task_call(ins, "@salus_scope_close", Type::Bool, {Type::TaskScope});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_close", ctx_.runtime.coro_req_close, Type::Bool,
+                              {Type::TaskScope});
+            } else {
+                ctx_.runtime.scope_close = true;
+                task_call(ins, "@salus_scope_close", Type::Bool, {Type::TaskScope});
+            }
             return;
         case Op::ClockNow:
             ctx_.runtime.clock_now = true;
             task_call(ins, "@salus_clock_now", Type::I32, {});
             return;
         case Op::SleepUntil:
-            ctx_.runtime.sleep_until = true;
-            task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_sleep", ctx_.runtime.coro_req_sleep, Type::Unit,
+                              {Type::I32});
+            } else {
+                ctx_.runtime.sleep_until = true;
+                task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
+            }
             return;
         case Op::CellAddress:
             store(ins.dst, Type::CellRef, ins.target == none ? slot_name(ins.args.at(0)) :
@@ -1496,12 +1761,21 @@ private:
             task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
             return;
         case Op::AtomicLoad:
-            ctx_.runtime.atomic_load = true;
-            task_call(ins, "@salus_atomic_load", Type::I32, {Type::Atomic});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_load", ctx_.runtime.coro_req_load, Type::I32, {Type::Atomic});
+            } else {
+                ctx_.runtime.atomic_load = true;
+                task_call(ins, "@salus_atomic_load", Type::I32, {Type::Atomic});
+            }
             return;
         case Op::AtomicStore:
-            ctx_.runtime.atomic_store = true;
-            task_call(ins, "@salus_atomic_store", Type::Unit, {Type::Atomic, Type::I32});
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_store", ctx_.runtime.coro_req_store, Type::Unit,
+                              {Type::Atomic, Type::I32});
+            } else {
+                ctx_.runtime.atomic_store = true;
+                task_call(ins, "@salus_atomic_store", Type::Unit, {Type::Atomic, Type::I32});
+            }
             return;
         case Op::JumpExpired:
         case Op::JumpCancelled:
@@ -2742,6 +3016,51 @@ private:
         }
     }
 
+    std::string coro_position(Position pos) const {
+        return "i32 " + std::to_string(ctx_.file_of(pos)) + ", " + position_args(pos);
+    }
+
+    std::string coro_suspend_req(const std::string& result_type, std::string_view req_symbol,
+                                 const std::string& req_args) {
+        const Index sid = suspend_id_.at(current_pc_);
+        if (sid == 0) invalid("missing coroutine suspend id");
+        line("call void " + std::string(req_symbol) + "(" + req_args + ")");
+        line("store i32 " + std::to_string(sid) + ", ptr %state_ptr");
+        line("ret i32 1");
+        start_block("resume." + std::to_string(sid));
+        ctx_.runtime.coro_core = true;
+        const std::string raw = throwing_call("i32", "@salus_coro_take_reply", "ptr %cx");
+        if (result_type == "void") return "";
+        if (result_type == "i1") {
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + raw + ", 0");
+            return b;
+        }
+        return raw;
+    }
+
+    void coro_task_req(const Instruction& ins, const char* req_symbol, bool& used, Type result,
+                       std::initializer_list<Type> parameters) {
+        if (!ctx_.module.tasks || ins.args.size() != parameters.size()) invalid("invalid task operation");
+        std::string args = "ptr %cx, ";
+        Index index = 0;
+        for (Type type : parameters) {
+            const Index slot = arg(ins, index++);
+            if (slot_type(slot) != type) invalid("task argument type mismatch");
+            args += llvm_type(type) + ' ' + load(slot) + ", ";
+        }
+        args += coro_position(ins.pos);
+        used = true;
+        if (result == Type::Bool) {
+            const std::string flag = coro_suspend_req("i1", req_symbol, args);
+            if (ins.dst != none) store(ins.dst, Type::Bool, flag);
+            return;
+        }
+        if (result == Type::Unit && ins.dst != none) invalid("unit task operation with destination slot");
+        const std::string value = coro_suspend_req(result == Type::Unit ? "void" : llvm_type(result), req_symbol, args);
+        if (result != Type::Unit) store(ins.dst, result, value);
+    }
+
     // ---- 협력 태스크: 채널, 스코프와 spawn -------------------
 
     void task_call(const Instruction& ins, const char* callee, Type result,
@@ -2802,6 +3121,14 @@ private:
         if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
         if (ins.dst != none || !ins.args.empty()) invalid("cancel return takes no operands");
         release_counted_slots();
+        if (coroutine_) {
+            if (fn_.result != Type::Unit) {
+                line("store " + ret_llvm_type(fn_) + " zeroinitializer, ptr %retval");
+            }
+            line("ret i32 0");
+            open_ = false;
+            return;
+        }
         if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -2850,6 +3177,26 @@ private:
                 line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
             }
         }
+        if (coroutine_) {
+            if (job) {
+                if (slot_type(ins.args.back()) != Type::I32) invalid("expected a job priority");
+                ctx_.runtime.coro_req_spawn_job = true;
+                const std::string ahead = ctx_.ahead_kernels[ins.target] ? "1" : "0";
+                const std::string prio = load(ins.args.back());
+                const std::string operands = "ptr %cx, i32 " + scope_value + ", ptr " +
+                    coro_task_symbol(ins.target) + ", ptr " + coro_poll_symbol(ins.target) + ", ptr " +
+                    task_symbol(ins.target) + ", ptr " + box + ", i32 " + ahead + ", i32 " + prio + ", " +
+                    coro_position(ins.pos);
+                coro_suspend_req("void", "@salus_coro_req_spawn_job", operands);
+            } else {
+                ctx_.runtime.coro_req_spawn = true;
+                const std::string operands = "ptr %cx, i32 " + scope_value + ", ptr " +
+                    coro_task_symbol(ins.target) + ", ptr " + coro_poll_symbol(ins.target) + ", ptr " + box + ", " +
+                    coro_position(ins.pos);
+                coro_suspend_req("void", "@salus_coro_req_spawn", operands);
+            }
+            return;
+        }
         const char* symbol = "@salus_task_spawn";
         std::string operands = "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box +
                                ", " + ctx_.task_position(ins.pos);
@@ -2897,8 +3244,46 @@ private:
                 line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
             }
         }
-        ctx_.runtime.task_supervise = true;
         const std::string notify_sym = "@salus_notify_" + std::to_string(ins.secondary_target);
+        if (coroutine_) {
+            const Index sid = suspend_id_.at(current_pc_);
+            if (sid == 0) invalid("missing supervise suspend id");
+            ctx_.runtime.coro_supervise = true;
+            const std::string operands = "i32 " + max_r + ", i32 " + win_t + ", ptr " +
+                coro_task_symbol(ins.target) + ", ptr " + coro_poll_symbol(ins.target) + ", ptr " + box + ", ptr " +
+                notify_sym + ", " + coro_position(ins.pos);
+            const std::string sup = throwing_call("ptr", "@salus_coro_supervise_new", operands);
+            line("store ptr " + sup + ", ptr %child_ptr");
+            line("store ptr @salus_coro_supervise_free, ptr %child_free_ptr");
+            const std::string loop_lbl = "sup.loop." + std::to_string(sid);
+            const std::string pend_lbl = "sup.pend." + std::to_string(sid);
+            const std::string done_lbl = "sup.done." + std::to_string(sid);
+            line("br label %" + loop_lbl);
+            start_block(loop_lbl);
+            const std::string cur_sup = temp();
+            line(cur_sup + " = load ptr, ptr %child_ptr");
+            const std::string st = throwing_call("i32", "@salus_coro_supervise_poll",
+                                                 "ptr " + cur_sup + ", ptr %cx, ptr %sup_out");
+            const std::string is_pend = temp();
+            line(is_pend + " = icmp ne i32 " + st + ", 0");
+            line("br i1 " + is_pend + ", label %" + pend_lbl + ", label %" + done_lbl);
+            start_block(pend_lbl);
+            line("store i32 " + std::to_string(sid) + ", ptr %state_ptr");
+            line("ret i32 1");
+            start_block("resume." + std::to_string(sid));
+            line("br label %" + loop_lbl);
+            start_block(done_lbl);
+            const std::string raw = temp();
+            line(raw + " = load i32, ptr %sup_out");
+            line("store ptr null, ptr %child_ptr");
+            line("store ptr null, ptr %child_free_ptr");
+            line("call void @salus_coro_supervise_free(ptr " + cur_sup + ")");
+            const std::string ok = temp();
+            line(ok + " = icmp ne i32 " + raw + ", 0");
+            store(ins.dst, Type::Bool, ok);
+            return;
+        }
+        ctx_.runtime.task_supervise = true;
         const std::string operands = "i32 " + max_r + ", i32 " + win_t + ", ptr " + task_symbol(ins.target) +
                                      ", ptr " + box + ", ptr " + notify_sym + ", i32 " +
                                      std::to_string(ins.pos.file) + ", i32 " + std::to_string(ins.pos.line) +
@@ -2959,6 +3344,66 @@ private:
         }
         if (repl_dispatch) {
             repl_call(ins, callee, values, depth);
+            return;
+        }
+        if (coroutine_ && ins.target < ctx_.suspendable.size() && ctx_.suspendable[ins.target]) {
+            const Index sid = suspend_id_.at(current_pc_);
+            if (sid == 0) invalid("missing call suspend id");
+            std::string ctor_args = "i32 " + depth;
+            for (std::size_t k = 0; k < values.size(); ++k)
+                ctor_args += ", " + param_llvm_type(callee, k) + ' ' + values[k];
+            const std::string cf = temp();
+            line(cf + " = call ptr " + coro_new_symbol(ins.target) + '(' + ctor_args + ')');
+            line("store ptr " + cf + ", ptr %child_ptr");
+            line("store ptr @salus_coro_free, ptr %child_free_ptr");
+            const std::string poll_lbl = "call.poll." + std::to_string(sid);
+            const std::string pend_lbl = "call.pend." + std::to_string(sid);
+            const std::string done_lbl = "call.done." + std::to_string(sid);
+            line("br label %" + poll_lbl);
+            start_block(poll_lbl);
+            const std::string cur = temp();
+            line(cur + " = load ptr, ptr %child_ptr");
+            const std::string st = throwing_call("i32", coro_poll_symbol(ins.target), "ptr " + cur + ", ptr %cx");
+            const std::string is_pend = temp();
+            line(is_pend + " = icmp ne i32 " + st + ", 0");
+            line("br i1 " + is_pend + ", label %" + pend_lbl + ", label %" + done_lbl);
+            start_block(pend_lbl);
+            line("store i32 " + std::to_string(sid) + ", ptr %state_ptr");
+            line("ret i32 1");
+            start_block("resume." + std::to_string(sid));
+            line("br label %" + poll_lbl);
+            start_block(done_lbl);
+            std::string result;
+            std::string unboxed_loaded;
+            if (callee.result != Type::Unit) {
+                const std::string res_ptr = temp();
+                result = temp();
+                line(res_ptr + " = getelementptr inbounds " + coro_frame_type(ins.target) + ", ptr " + cur +
+                     ", i32 0, i32 5");
+                line(result + " = load " + ret_llvm_type(callee) + ", ptr " + res_ptr);
+                if (ctx_.unboxed.is_unboxed(callee.result) && ins.dst != none &&
+                    !is_unboxed_borrowed_slot(ins.dst) && callee.result_borrowed) {
+                    unboxed_loaded = temp();
+                    line(unboxed_loaded + " = load " + val_llvm_type(callee.result) + ", ptr " + result);
+                }
+            }
+            line("store ptr null, ptr %child_ptr");
+            line("store ptr null, ptr %child_free_ptr");
+            line("call void @salus_coro_free(ptr " + cur + ")");
+            if (callee.result == Type::Unit) return;
+            if (ctx_.unboxed.is_unboxed(callee.result)) {
+                if (ins.dst == none) return;
+                if (is_unboxed_borrowed_slot(ins.dst)) {
+                    store_borrowed_ptr(ins.dst, result);
+                } else if (callee.result_borrowed) {
+                    store_unboxed_owned(ins.dst, callee.result, unboxed_loaded);
+                } else {
+                    store_unboxed_owned(ins.dst, callee.result, result);
+                }
+                return;
+            }
+            if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
+            else assign(ins.dst, callee.result, result, true);
             return;
         }
         std::string list = "i32 " + depth;
@@ -3196,7 +3641,6 @@ private:
     }
 
     void live_call(const Instruction& ins) {
-        ctx_.runtime.live_call = true;
         std::array<std::string, 4> scalars{"0", "0", "0", "0"};
         std::array<std::string, 2> resources{"null", "null"};
         std::string text = "null";
@@ -3235,6 +3679,13 @@ private:
         for (const auto& resource : resources) args += ", ptr " + resource;
         args += ", ptr " + text + ", ptr " + extra + ", ptr " + output + ", ptr " +
                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos);
+        if (coroutine_ && suspend_id_.at(current_pc_) != 0) {
+            ctx_.runtime.coro_live_io = true;
+            const std::string result = coro_suspend_req("i32", "@salus_coro_req_live_io", "ptr %cx, " + args);
+            if (ins.dst != none && !resource_result && !text_result && !i64_result) store(ins.dst, Type::I32, result);
+            return;
+        }
+        ctx_.runtime.live_call = true;
         const std::string result = throwing_call("i32", "@salus_live_call", args);
         if (ins.dst != none && !resource_result && !text_result && !i64_result) store(ins.dst, Type::I32, result);
     }
@@ -3465,13 +3916,15 @@ private:
                 if (is_counted(fn_.result)) retain(value, fn_.result); // 프레임 정리 후 호출자에게 이전된다.
                 if (owns_type(fn_.result)) clear(src);       // 호출자에게 이동된다.
             }
-            if (has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
+            if (coroutine_ || has_counted_slots_) line("store " + res_ty + ' ' + value + ", ptr %retval");
         }
         if (exports_repl_bindings()) export_repl_bindings();
         hit("mir.return", ins.pos);
         if (has_counted_slots_) {
             exit_used_ = true;
             line("br label %exit");
+        } else if (coroutine_) {
+            line("ret i32 0");
         } else if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -3501,6 +3954,11 @@ private:
     void emit_exit() {
         start_block("exit");
         release_counted_slots();
+        if (coroutine_) {
+            line("ret i32 0");
+            open_ = false;
+            return;
+        }
         if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -3526,6 +3984,14 @@ private:
     void emit_landing_pad() {
         start_block("lpad");
         line("%lp = landingpad { ptr, i32 } cleanup");
+        if (coroutine_ && (has_child_calls_ || has_supervise_)) {
+            const std::string cp = temp(), cf = temp();
+            line(cp + " = load ptr, ptr %child_ptr");
+            line(cf + " = load ptr, ptr %child_free_ptr");
+            line("store ptr null, ptr %child_ptr");
+            line("store ptr null, ptr %child_free_ptr");
+            line("call void @salus_coro_free_with(ptr " + cp + ", ptr " + cf + ")");
+        }
         for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it) {
             if (*it != fn_.protected_result && !ctx_.unboxed.is_unboxed(fn_.slots[*it])) {
                 unwind_drop(*it);
@@ -3792,10 +4258,77 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     out << "}\n\n";
 }
 
+void emit_coro_task_callback(const Context& ctx, Index function, std::ostream& out) {
+    if (function >= ctx.module.functions.size()) invalid("spawn target out of range");
+    const Function& target = ctx.module.functions[function];
+    if (target.parameters > target.slots.size()) invalid("function has more parameters than slots");
+    out << "define internal ptr " << coro_task_symbol(function) << "(ptr %args)"
+        << ctx.attributes << " {\nentry:\n";
+    std::string list = "i32 1";
+    for (Index p = 0; p < target.parameters; ++p) {
+        const Type type = target.slots[p];
+        if (type == Type::Unit) invalid("unit parameter");
+        if (ctx.module.owns(type)) invalid("move-only spawn parameter");
+        ctx.runtime.args_cell = true;
+        const std::string index = std::to_string(p);
+        out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
+        out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        list += ", " + llvm_type(type) + " %v" + index;
+    }
+    out << "  %frame = call ptr " << coro_new_symbol(function) << '(' << list << ")\n"
+        << "  ret ptr %frame\n}\n\n";
+}
+
 void emit_supervise_notify_callback(const Context& ctx, Index function, std::ostream& out) {
     if (function >= ctx.module.functions.size()) invalid("supervise notify target out of range");
     out << "define internal void @salus_notify_" << function << "(i32 %attempt)" << ctx.attributes << " {\nentry:\n";
     out << "  call void " << function_symbol(function) << "(i32 1, i32 %attempt)\n  ret void\n}\n\n";
+}
+
+std::string emit_coro_entry_helpers(const Context& ctx, std::ostream& out) {
+    const Module& module = ctx.module;
+    RuntimeUse& runtime = ctx.runtime;
+    const Function& entry = module.functions[module.entry];
+    const Type result = entry.result;
+    out << "define internal ptr @salus.entry.coro_new()" << ctx.attributes << " {\nentry:\n"
+        << "  %frame = call ptr " << coro_new_symbol(module.entry) << "(i32 1)\n"
+        << "  ret ptr %frame\n}\n\n";
+
+    out << "define internal i32 @salus.entry.coro_result(ptr %frame)" << ctx.attributes << " {\nentry:\n";
+    if (result == Type::Unit) {
+        out << "  ret i32 0\n}\n\n";
+        return coro_poll_symbol(module.entry);
+    }
+    const std::string res_ty = ctx.unboxed.val_type(result);
+    out << "  %slot = getelementptr inbounds " << coro_frame_type(module.entry) << ", ptr %frame, i32 0, i32 5\n"
+        << "  %result = load " << res_ty << ", ptr %slot\n";
+    if (module.result_main) {
+        if (ctx.unboxed.is_unboxed(result)) {
+            out << "  %main.box = alloca " << res_ty << "\n"
+                << "  store " << res_ty << " %result, ptr %main.box\n"
+                << "  %main.status = load i32, ptr %main.box\n";
+        } else {
+            runtime.owned_cell = true;
+            out << "  %is_null = icmp eq ptr %result, null\n"
+                << "  br i1 %is_null, label %null_res, label %nonnull_res\n"
+                << "null_res:\n  ret i32 0\n"
+                << "nonnull_res:\n"
+                << "  %main.tag = call ptr @salus_owned_cell(ptr %result, i32 0)\n"
+                << "  %main.status = load i32, ptr %main.tag\n";
+        }
+    }
+    if (module.owns(result) && !ctx.unboxed.is_unboxed(result)) {
+        runtime.owned_drop = true;
+        out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
+    } else if (is_array(result) && !ctx.unboxed.is_unboxed(result)) {
+        runtime.array_release = true;
+        out << "  call void @salus_array_release(ptr %result)\n";
+    } else if (ctx.dynamic_text && is_text_like(result)) {
+        runtime.text_release = true;
+        out << "  call void @salus_text_release(ptr %result)\n";
+    }
+    out << "  ret i32 " << (module.result_main ? "%main.status" : result == Type::I32 ? "%result" : "0") << "\n}\n\n";
+    return coro_poll_symbol(module.entry);
 }
 
 // 스케줄러 구동 네이티브 진입점: 매개변수 없는 루트 썽크, 스케줄이 성공한 뒤에만
@@ -3821,9 +4354,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
         }
     }
 
-    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const auto status = emit_entry_call(ctx, out);
-    out << "  ret i32 " << status << "\n}\n\n";
+    const std::string entry_poll = emit_coro_entry_helpers(ctx, out);
+    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n"
+        << "  ret i32 0\n}\n\n";
 
     if (module.result_main) {
         out << "define internal void " << result_hook << "(i32 %status)" << ctx.attributes << " {\nentry:\n";
@@ -3851,7 +4384,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
         const std::string fingerprint = options.choices && options.fingerprint
             ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
         (module.result_main ? runtime.tasks_main_native_result : runtime.tasks_main_native) = true;
+        runtime.coro_core = true;
         out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+        out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
+            << ", ptr @salus.entry.coro_result)\n";
         out << "  %status = call i32 @salus_tasks_main_native" << (module.result_main ? "_result" : "")
             << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
             << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
@@ -3916,6 +4452,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             << "  br i1 %allowed, label %run, label %refused\n"
             << "refused:\n  ret i32 2\nrun:\n";
     }
+    runtime.coro_core = true;
+    out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
+        << ", ptr @salus.entry.coro_result)\n";
     out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
         << source_arg << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
         << trace << ", ptr " << hit_hook << ", ptr " << result_hook << path_arg << ")\n";
@@ -3965,19 +4504,29 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     const UnboxedInfo unboxed = compute_unboxed_info(module, false, dynamic_text);
     const bool owning = module.live_io || unboxed.has_boxed_struct || module.tasks || dynamic_text;
+    const std::set<Index> job_target_set(job_targets.begin(), job_targets.end());
     const auto ahead = ahead_kernels(module, std::move(job_targets));
+    std::vector<bool> suspendable;
+    std::vector<bool> needs_sync;
+    analyze_coroutines(module, false, suspendable, needs_sync);
     const bool self_contained = recording && recording->self_contained;
     // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
     // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     std::optional<DwarfBuilder> dwarf;
     if (!release) dwarf.emplace(source);
-    const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, unboxed,
+    const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, suspendable, unboxed,
                           sanitize_native ? " sanitize_address" : "", false,
                           self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr};
 
+    std::ostringstream frame_types;
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
-        FunctionEmitter(context, index, body).emit();
+        if (!module.tasks || needs_sync[index]) {
+            FunctionEmitter(context, index, body).emit();
+        }
+        if (module.tasks && suspendable[index]) {
+            FunctionEmitter(context, index, body, &frame_types).emit_coroutine();
+        }
     }
     bool has_destructor = false;
     for (const StructShape& shape : module.structures) {
@@ -3986,8 +4535,13 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         has_destructor = true;
     }
     if (hits && has_destructor) emit_drop_hit(context, body);
-    for (Index target : spawn_targets) {
+    for (Index target : job_target_set) {
         emit_task_callback(context, target, body);
+    }
+    if (module.tasks) {
+        for (Index target : spawn_targets) {
+            emit_coro_task_callback(context, target, body);
+        }
     }
     for (Index target : notify_targets) {
         emit_supervise_notify_callback(context, target, body);
@@ -4023,6 +4577,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         ir << ")\n";
     }
     if (!module.externs.empty()) ir << '\n';
+    if (!frame_types.view().empty()) ir << frame_types.view() << '\n';
     ir << body.view();
     if (dwarf) dwarf->emit(ir);
 }
@@ -4094,12 +4649,13 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
+    const std::vector<bool> suspendable(module.functions.size());
     const std::string_view entry = cell ? "cell" :
         module.sources.empty() ? "module" : std::string_view(module.sources.front());
     // 문자열 리터럴만 있는 판에서도 네이티브 문자열의 소유권과 언와인드 경로를 사용한다.
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const UnboxedInfo unboxed = compute_unboxed_info(module, true, true);
-    const Context context{module, entry, false, true, true, pool, runtime, ahead, unboxed,
+    const Context context{module, entry, false, true, true, pool, runtime, ahead, suspendable, unboxed,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
     const auto value_type = [&](Type type) {

@@ -208,6 +208,7 @@ struct Function {
     bool method_specialization = false;
     bool phi_map_body = false;
     bool result_borrowed = false;
+    bool is_async = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
