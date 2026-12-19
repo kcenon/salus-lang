@@ -200,7 +200,7 @@ namespace {
 std::optional<std::string> regular_bytes(int fd, struct stat& st) {
     if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return std::nullopt;
     std::string bytes;
-    char buffer[65536];
+    char buffer[4096];
     for (;;) {
         const auto n = read(fd, buffer, sizeof buffer);
         if (n < 0 && errno == EINTR) continue;

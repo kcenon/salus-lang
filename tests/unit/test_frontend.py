@@ -66,6 +66,7 @@ EXPECTED_STDOUT = (
     "array_write: 5 passed\n"
     "decimal_f32: 4 passed\n"
     "derive_clone: 3 passed\n"
+    "intrusive_arc_and_array_release: 4 passed\n"
     "OK\n"
 )
 

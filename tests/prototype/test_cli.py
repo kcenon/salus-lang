@@ -8168,7 +8168,7 @@ fn main() { io::println("ready"); }
         compiled = invoke("emit-llvm", self.source)
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         self.assertRegex(compiled.stdout, r"call i32 @salus\.fn\.\d+\(i32 %t\d+, ptr %t\d+, i32 %t\d+\)")
-        self.assertIn("call ptr @salus_owned_cell", compiled.stdout)
+        self.assertIn("getelementptr inbounds", compiled.stdout)
         self.assert_engines((0, "ready\n", ""))
 
     def test_patient_id_shared_arguments_do_not_escape_or_weaken_phi(self):

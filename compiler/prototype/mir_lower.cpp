@@ -63,7 +63,11 @@ public:
         case Kind::Terminal:
         case Kind::StrMap: {
             const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
-            if (added) module_.structures.emplace_back();
+            if (added) {
+                StructShape shape;
+                shape.opaque_resource = true;
+                module_.structures.push_back(std::move(shape));
+            }
             return {Type::Struct, it->second};
         }
         case Kind::Bool: return Type::Bool;
@@ -125,6 +129,8 @@ public:
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
+                layout.is_arc = info.arc;
+                layout.repr_c = info.repr_c;
                 if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
@@ -2937,7 +2943,10 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     for (const auto& [name, sig] : analysis.extern_functions) {
         Module::ExternDecl decl;
         decl.name = name;
-        for (const auto& p : sig.params) decl.params.push_back(types.lower(p, Position{}));
+        for (const auto& p : sig.params) {
+            decl.params.push_back(types.lower(p, Position{}));
+            decl.param_borrowed.push_back(p.shared_structure);
+        }
         decl.result = types.lower(sig.result, Position{});
         module.externs.push_back(std::move(decl));
     }
@@ -2968,6 +2977,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
+        fn.result_borrowed = sig.result.shared_structure;
         fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
             return c->is_phi_map && &c->body == &f;
         });
@@ -3007,6 +3017,7 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
         fn.method_specialization = decl->type_parameter.has_value();
+        fn.result_borrowed = signature.result.shared_structure;
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
         // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.

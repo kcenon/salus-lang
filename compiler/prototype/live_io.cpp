@@ -407,7 +407,7 @@ std::int32_t compare_existing(int directory, const std::string& name, const Buff
     if (::fstat(current.get(), &info) < 0) return io_error;
     if (!S_ISREG(info.st_mode) || info.st_size != static_cast<off_t>(expected.data.size())) return file_conflict;
 
-    std::array<std::uint8_t, 8192> chunk{};
+    std::array<std::uint8_t, 4096> chunk{};
     std::size_t checked = 0;
     for (;;) {
         const auto count = ::read(current.get(), chunk.data(), chunk.size());

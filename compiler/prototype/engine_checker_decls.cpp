@@ -1107,6 +1107,7 @@ void Checker::collect_structures() {
         auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
         if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
         entry->second.decl = &decl;
+        entry->second.repr_c = decl.repr_c;
         if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
             entry->second.module = program_.modules[decl.pos.file].name;
         if (program_.standard_geometry == decl.pos.file && (decl.name == "Lps" || decl.name == "Ras")) {
@@ -1120,6 +1121,8 @@ void Checker::collect_structures() {
     for (const Structure& decl : program_.structures) {
         StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
         if (decl.type_parameter) {
+            if (decl.repr_c)
+                fail(decl.repr_pos.value_or(decl.pos), "E_TYPE", "#[repr(C)] does not support generic type parameters");
             static const std::unordered_set<std::string_view> reserved = {
                 "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error"};
             for (const auto& tp : decl.all_type_parameters()) {
@@ -1149,6 +1152,66 @@ void Checker::collect_structures() {
         auto& info = entry.second;
         if (info.decl->type_parameter) continue;
         resolve_layout(info, 0);
+        if (info.repr_c) {
+            if (info.decl->marker)
+                fail(info.decl->repr_pos.value_or(info.decl->pos), "E_TYPE",
+                     "#[repr(C)] requires a concrete struct body, not a marker struct");
+            if (info.fields.empty())
+                fail(info.decl->repr_pos.value_or(info.decl->pos), "E_TYPE",
+                     "#[repr(C)] struct `" + info.decl->name + "` must have at least one field");
+            if (const Function* dtor = info.effective_destructor())
+                fail(dtor->pos, "E_TYPE",
+                     "#[repr(C)] struct `" + info.decl->name + "` cannot declare a destructor");
+            auto check_repr_c_field = [&](auto& self, Position fpos, std::string_view fname, const Type& t,
+                                          std::unordered_set<const StructInfo*>& seen) -> void {
+                if (is_protected(t)) {
+                    fail(fpos, "E_PHI",
+                         "#[repr(C)] field `" + std::string(fname) + "` cannot use protected type `" + type_text(t) + "`");
+                }
+                switch (t.kind) {
+                case Kind::Int32: case Kind::Int64:
+                case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64:
+                case Kind::Number: case Kind::Float32: case Kind::Bool:
+                    return;
+                case Kind::RawPtr:
+                    if (t.element && is_protected(*t.element)) {
+                        fail(fpos, "E_PHI",
+                             "#[repr(C)] pointer field `" + std::string(fname) + "` cannot point to protected type `" + type_text(*t.element) + "`");
+                    }
+                    return;
+                case Kind::Array:
+                    if (t.length <= 0) {
+                        fail(fpos, "E_TYPE",
+                             "#[repr(C)] array field `" + std::string(fname) + "` must have positive length");
+                    }
+                    if (!t.element) {
+                        fail(fpos, "E_TYPE",
+                             "#[repr(C)] array field `" + std::string(fname) + "` has no element type");
+                    }
+                    self(self, fpos, fname, *t.element, seen);
+                    return;
+                case Kind::Struct:
+                    if (!t.structure || !t.structure->repr_c || t.structure->vector_element ||
+                        t.structure->arc || t.structure->tuple || !t.structure->variants.empty()) {
+                        fail(fpos, "E_TYPE",
+                             "#[repr(C)] field `" + std::string(fname) + "` has non-C-ABI type `" + type_text(t) + "`");
+                    }
+                    if (!seen.insert(t.structure).second) return;
+                    for (std::size_t k = 0; k < t.structure->fields.size(); ++k) {
+                        self(self, fpos, t.structure->decl->fields[k].name, t.structure->fields[k], seen);
+                    }
+                    seen.erase(t.structure);
+                    return;
+                default:
+                    fail(fpos, "E_TYPE",
+                         "#[repr(C)] field `" + std::string(fname) + "` has non-C-ABI type `" + type_text(t) + "`");
+                }
+            };
+            std::unordered_set<const StructInfo*> seen{&info};
+            for (std::size_t i = 0; i < info.fields.size(); ++i) {
+                check_repr_c_field(check_repr_c_field, info.decl->fields[i].pos, info.decl->fields[i].name, info.fields[i], seen);
+            }
+        }
         if (info.decl->destructor) {
             analysis_.signatures.emplace(&*info.decl->destructor,
                                          Signature{{struct_type(info)}, void_type()});
@@ -1557,11 +1620,45 @@ void Checker::collect_signatures() {
     for (const ExternFunction& ext : program_.extern_functions) {
         Signature sig;
         for (const Parameter& p : ext.params) {
-            Type pt = resolve_type(p.type);
-            check_ffi_type(p.type.pos, pt);
-            sig.params.push_back(std::move(pt));
+            if (is_shared_structure_parameter(p.type.name)) {
+                const bool exclusive = p.type.name.starts_with("&mut ");
+                TypeRef inner = p.type;
+                inner.name.erase(0, exclusive ? 5 : 1);
+                Type pt = resolve_type(inner);
+                if (pt.kind != Kind::Struct || !pt.structure || !pt.structure->repr_c) {
+                    fail(p.type.pos, "E_TYPE",
+                         "extern \"C\" &" + std::string(exclusive ? "mut " : "") +
+                             " parameter requires a #[repr(C)] struct type, got `" + type_text(pt) + "`");
+                }
+                check_ffi_type(p.type.pos, pt);
+                pt.shared_structure = true;
+                pt.exclusive_structure = exclusive;
+                sig.params.push_back(std::move(pt));
+            } else {
+                Type pt = resolve_type(p.type);
+                if (pt.kind == Kind::Struct) {
+                    const std::string tname = (pt.structure && pt.structure->decl)
+                        ? pt.structure->decl->name : type_text(pt);
+                    fail(p.type.pos, "E_TYPE",
+                         "extern \"C\" requires #[repr(C)] structs to be passed by reference (&" +
+                             tname + " or &mut " + tname + ")");
+                }
+                check_ffi_type(p.type.pos, pt);
+                sig.params.push_back(std::move(pt));
+            }
+        }
+        if (is_shared_structure_parameter(ext.result.name)) {
+            fail(ext.result.pos, "E_TYPE",
+                 "extern \"C\" function cannot return a borrowed reference `" + ext.result.name + "`");
         }
         sig.result = resolve_type(ext.result);
+        if (sig.result.kind == Kind::Struct) {
+            const std::string tname = (sig.result.structure && sig.result.structure->decl)
+                ? sig.result.structure->decl->name : type_text(sig.result);
+            fail(ext.result.pos, "E_TYPE",
+                 "extern \"C\" functions cannot return struct `" + tname +
+                     "` by value; pass &mut " + tname + " instead");
+        }
         check_ffi_type(ext.result.pos, sig.result);
         if (!extern_functions_.emplace(ext.name, sig).second)
             fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");

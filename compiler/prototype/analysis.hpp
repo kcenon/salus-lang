@@ -144,6 +144,7 @@ struct StructInfo : FieldLayout {
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
     bool protected_fields = false;
+    bool repr_c = false;
     std::optional<BoundedRange> bounded_range;
     enum class State { New, Resolving, Ready } state = State::New;
     int depth = 0;

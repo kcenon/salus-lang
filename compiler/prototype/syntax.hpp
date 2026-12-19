@@ -288,6 +288,8 @@ struct Structure {
     std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
     std::vector<FieldName> derives{};
+    bool repr_c = false;
+    std::optional<Position> repr_pos{};
 
     std::vector<FieldName> all_type_parameters() const {
         std::vector<FieldName> out;

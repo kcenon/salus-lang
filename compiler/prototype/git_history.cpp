@@ -65,7 +65,7 @@ std::string query(const fs::path& cwd, const std::vector<std::string>& args, con
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) throw std::runtime_error(failure);
     std::string result;
-    char buffer[16384];
+    char buffer[4096];
     for (off_t offset = 0;;) {
         const auto n = pread(out.fd, buffer, sizeof buffer, offset);
         if (n == 0) return result;

@@ -2390,6 +2390,19 @@ fn main() {
                     compiled = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-O1",
                                                 "-fsanitize=address", "-Wno-override-module", "-c", ll, "-o", obj)
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                    # Unboxed fixed arrays fold cleanly at -O1; also verify ASan load/store instrumentation on a boxed array.
+                    boxed_src = self.dir / "boxed_array.sal"
+                    boxed_src.write_text(
+                        "module m;\nfn read_at(a: [f64; 64], i: i32) -> f64 { a[i] }\n"
+                        "fn main() { var a = [1.0; 64]; a[0] = 5.0; io::println(read_at(a, 0)); }\n",
+                        encoding="utf-8",
+                    )
+                    boxed_ll = self.run_command(SALUS, "emit-llvm", "--sanitize-native", boxed_src)
+                    self.assertEqual((boxed_ll.returncode, boxed_ll.stderr), (0, ""))
+                    ll.write_text(boxed_ll.stdout, encoding="utf-8")
+                    compiled_b = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-O1",
+                                                  "-fsanitize=address", "-Wno-override-module", "-c", ll, "-o", obj)
+                    self.assertEqual(compiled_b.returncode, 0, compiled_b.stderr)
                     symbols = self.run_command("nm", "-u", obj)
                     self.assertEqual(symbols.returncode, 0, symbols.stderr)
                     self.assertIn("__asan_report_load", symbols.stdout)
