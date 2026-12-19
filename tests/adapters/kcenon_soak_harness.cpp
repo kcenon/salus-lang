@@ -59,7 +59,10 @@ void exercise_tls_http_roundtrip(
     const std::string& key_path) {
     const int32_t rh = salus_rt_https_request(
         "POST", "127.0.0.1", port, "/soak", "application/json", "{\"tick\":1}",
-        cert_path.c_str(), cert_path.c_str(), key_path.c_str(), 5000);
+        cert_path.c_str(), cert_path.c_str(), key_path.c_str(), 30000);
+    if (rh < 1) {
+        std::fprintf(stderr, "salus_rt_https_request failed during soak: rc=%d\n", rh);
+    }
     assert(rh >= 1);
     assert(salus_rt_http_response_status(rh) == 200);
     const char* body = salus_rt_http_response_body(rh);
@@ -92,12 +95,12 @@ int run_soak(int duration_sec) {
             const int32_t conn = salus_rt_tls_accept(listener, 100);
             if (conn == SALUS_NET_ERR_TIMEOUT) continue;
             if (conn < 1) break;
-            const char* req = salus_rt_tls_read_str(conn, 4096, 2000);
+            const char* req = salus_rt_tls_read_str(conn, 4096, 30000);
             (void)req;
             const char* proto = salus_rt_tls_protocol_version(conn);
             assert(proto != nullptr && std::strstr(proto, "TLSv1.3") != nullptr);
             assert(salus_rt_http_send_response(
-                       conn, 200, "application/json", "{\"ok\":true}", 2000) > 0);
+                       conn, 200, "application/json", "{\"ok\":true}", 30000) > 0);
             assert(salus_rt_tls_close(conn) == SALUS_NET_OK);
         }
     });

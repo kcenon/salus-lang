@@ -31,7 +31,7 @@ option(SALUS_USE_KCENON_PACS "Build kcenon::pacs + pacs_bridge DICOM/MWL C ABI a
 option(SALUS_ENABLE_SANITIZERS "Build Salus kcenon C ABI adapters with ASan and UBSan" OFF)
 option(SALUS_ENABLE_FUZZER "Build Salus kcenon C ABI adapters and deps with libFuzzer coverage instrumentation" OFF)
 
-if(SALUS_ENABLE_FUZZER)
+if(SALUS_ENABLE_FUZZER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-fsanitize=fuzzer-no-link)
 endif()
 
@@ -43,7 +43,7 @@ function(salus_apply_adapter_sanitizers target_name)
         target_link_options(${target_name} PUBLIC
             -fsanitize=address,undefined)
     endif()
-    if(SALUS_ENABLE_FUZZER)
+    if(SALUS_ENABLE_FUZZER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(${target_name} PRIVATE -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link)
         target_link_options(${target_name} PUBLIC -fsanitize=fuzzer-no-link)
     endif()

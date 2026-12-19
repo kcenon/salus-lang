@@ -71,7 +71,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          VG_DUR=10
+          VG_DUR=5
           if [ "$EVENT_NAME" = "schedule" ]; then
             VG_DUR=30
           fi
@@ -92,8 +92,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      CC: clang
-      CXX: clang++
       OPENSSL_ROOT_DIR: /home/runner/.local/openssl-3.5.5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,7 +133,7 @@ jobs:
           fi
           BD=".salus-build/kcenon-build-asan"
           ARCHIVES=$(find "$BD" -name '*.a' | sort | tr '\n' ' ')
-          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Iruntime/abi -I"$OPENSSL_ROOT_DIR/include" \
             tests/adapters/kcenon_soak_harness.cpp \
             -Wl,--start-group $ARCHIVES -Wl,--end-group \

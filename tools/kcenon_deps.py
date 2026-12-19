@@ -719,7 +719,9 @@ def build_adapters(
         f"-DSALUS_ENABLE_SANITIZERS={'ON' if sanitizers else 'OFF'}",
         f"-DSALUS_ENABLE_FUZZER={'ON' if fuzzer else 'OFF'}",
     ]
-    if fuzzer:
+    # Ubuntu 24.04 Clang 18 + libstdc++-13 lacks C++23 std::expected needed by pacs_bridge;
+    # keep host g++ for pacs adapter builds while using Clang for libFuzzer coverage elsewhere.
+    if fuzzer and "pacs" not in adapters:
         clang_c = shutil.which("clang")
         clang_cxx = shutil.which("clang++")
         if clang_c and clang_cxx:
