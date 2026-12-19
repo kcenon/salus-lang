@@ -1743,25 +1743,28 @@ private:
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
-    coop::Routine<Value> clone_runtime_value(const Value& src, const Type& type, Position pos) {
+    coop::Routine<Value> clone_runtime_value(Value src, Type type, Position pos) {
         if (!is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
             co_return src;
         }
         if (is_arc(type)) {
-            Value clone = own(type.structure, {});
+            std::vector<Value> empty;
+            Value clone = own(type.structure, std::move(empty));
             clone.object->children = src.object->children;
             clone.object->arc = src.object->arc;
             clone.object->arc->retain();
             co_return clone;
         }
         if (type.kind == Kind::Struct && type.structure && type.structure->vector_element) {
-            auto& object = *src.object;
-            object.retain_gap.finish(object.slots);
+            src.object->retain_gap.finish(src.object->slots);
+            const std::size_t count = src.object->slots.size();
             std::vector<Value> cloned_slots;
-            cloned_slots.reserve(object.slots.size());
-            const Type& elem_type = *type.structure->vector_element;
-            for (const Value& elem : object.slots) {
-                cloned_slots.push_back(co_await clone_runtime_value(elem, elem_type, pos));
+            cloned_slots.reserve(count);
+            const Type elem_type = *type.structure->vector_element;
+            for (std::size_t i = 0; i < count; ++i) {
+                Value elem = src.object->slots[i];
+                Value cloned_elem = co_await clone_runtime_value(std::move(elem), elem_type, pos);
+                cloned_slots.push_back(std::move(cloned_elem));
             }
             co_return own(type.structure, std::move(cloned_slots));
         }
@@ -1770,19 +1773,32 @@ private:
             if (tag != 0) {
                 Value none_tag;
                 none_tag.integer = 1;
-                co_return own(type.structure, {none_tag});
+                std::vector<Value> slots;
+                slots.push_back(none_tag);
+                co_return own(type.structure, std::move(slots));
             }
             Value some_tag;
             some_tag.integer = 0;
-            const Type& payload_type = type.structure->variants.front().fields.front();
-            Value cloned_payload = co_await clone_runtime_value(src.object->slots.at(1), payload_type, pos);
-            co_return own(type.structure, {some_tag, std::move(cloned_payload)});
+            const Type payload_type = type.structure->variants.front().fields.front();
+            Value payload = src.object->slots.at(1);
+            Value cloned_payload = co_await clone_runtime_value(std::move(payload), payload_type, pos);
+            std::vector<Value> slots;
+            slots.push_back(some_tag);
+            slots.push_back(std::move(cloned_payload));
+            co_return own(type.structure, std::move(slots));
         }
+        const Function* clone_fn = nullptr;
         if (type.kind == Kind::Struct && type.structure) {
-            if (const auto it = analysis_.element_clone_methods.find(type.structure);
-                it != analysis_.element_clone_methods.end()) {
-                co_return co_await call(*it->second, {src}, pos);
+            const auto it = analysis_.element_clone_methods.find(type.structure);
+            if (it != analysis_.element_clone_methods.end()) {
+                clone_fn = it->second;
             }
+        }
+        if (clone_fn) {
+            std::vector<Value> args;
+            args.push_back(std::move(src));
+            Value cloned = co_await call(*clone_fn, std::move(args), pos);
+            co_return cloned;
         }
         fail(pos, "E_RUNTIME", "cannot clone value at runtime");
     }
@@ -1794,9 +1810,16 @@ private:
         }
         const bool consume_phi = (meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
             is_owned(info(e.args[0]).type);
-        Value receiver = consume_phi ? co_await eval(e.args[0], env) : co_await borrow(e.args[0], env);
+        Value receiver;
+        if (consume_phi) {
+            receiver = co_await eval(e.args[0], env);
+        } else {
+            receiver = co_await borrow(e.args[0], env);
+        }
         if (meta.method == Method::VecClone || meta.method == Method::OptionClone) {
-            co_return co_await clone_runtime_value(receiver, info(e.args[0]).type, e.pos);
+            const Type recv_type = info(e.args[0]).type;
+            Value cloned = co_await clone_runtime_value(std::move(receiver), recv_type, e.pos);
+            co_return cloned;
         }
         if (meta.method == Method::ArcClone) {
             Value clone = own(meta.type.structure, {});

@@ -201,7 +201,7 @@ PARSER_CASES = (
     Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i128)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i128) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, f64[unit], &str, str, "
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, f64[unit], &str, str, "
                  "String, void, bool, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
@@ -1733,19 +1733,21 @@ MIR_CASES = (
          "    io::println(a.len());\n    io::println(z[1]);\n}\n",
          (0, "5\n3\n0.5\n", ""), RUNTIME,
          mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
-    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제·보존을 세 엔진이 실행한다", MIR_BASIS,
+    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·복제·삭제·보존을 세 엔진이 실행한다", MIR_BASIS,
          "module m;\nfn main() { var values = Vec::<i32>::new(); values.push(7); io::println(values.len()); "
+         "let copy = values.clone(); io::println(copy.len()); "
          "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
-         (0, "1\n7\n", ""), RUNTIME,
-         mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
-    Case("OK-mir-option-methods", "Some의 변환과 연결, None의 기본값 선택을 확인한다", MIR_BASIS,
+         (0, "1\n1\n7\n", ""), RUNTIME,
+         mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecClone VecRemove VecRetain"))),
+    Case("OK-mir-option-methods", "Some의 복제·변환과 연결, None의 기본값 선택을 확인한다", MIR_BASIS,
          "module m;\nfn half(x: i32) -> i32? { Some(x / 2) }\n"
          "fn main() { let a: i32? = Some(6); let b: i32? = None; "
          "io::println(a.is_some()); io::println(b.is_none()); "
+         "io::println(a.clone().unwrap_or(-1)); "
          "io::println(a.map(|x| x + 4).and_then(|x| half(x)).unwrap_or(-1)); "
          "io::println(b.unwrap_or(17)); }\n",
-         (0, "true\ntrue\n5\n17\n", ""), RUNTIME,
-         mir=(("meta.method", "OptionMap OptionIsSome OptionIsNone OptionUnwrapOr OptionAndThen"),)),
+         (0, "true\ntrue\n6\n5\n17\n", ""), RUNTIME,
+         mir=(("meta.method", "OptionClone OptionMap OptionIsSome OptionIsNone OptionUnwrapOr OptionAndThen"),)),
     Case("OK-mir-result-methods", "성공값과 오류값을 구별하고 각각 변환한다", MIR_BASIS,
          "module m;\nstruct Fault { code: i32; }\n"
          "fn twice(x: i32) -> Result<i32, Fault> { Ok(x * 2) }\n"
@@ -1845,6 +1847,10 @@ MIR_CASES = (
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { const WORD: u32 = 65536 * 32768; io::println(WORD as f64); }\n",
          (0, "2147483648\n", ""), RUNTIME, mir=(("type.kind", "UInt32"),)),
+    Case("OK-mir-raw-ptr", "형식화된 원시 포인터 매개변수·반환·*mut에서 *const로의 변환을 세 엔진이 낮춘다", MIR_BASIS,
+         "module m;\nfn widen(p: *mut u8) -> *const u8 { p as *const u8 }\n"
+         "fn main() { io::println(1); }\n",
+         (0, "1\n", ""), RUNTIME, mir=(("type.kind", "RawPtr"),)),
     Case("OK-mir-i64-into", "음수 i32의 부호를 넓은 타입에 보존한다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { let signed: i32 = -15; let widened: i64 = signed.into(); io::println(widened); }\n",
