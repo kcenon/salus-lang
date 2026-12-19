@@ -14,7 +14,9 @@ This distribution embeds the following third-party Software of Unknown
 Provenance (SOUP) components (see spec/soup-inventory.md for full provenance):
 
 - Monocypher 4.0.3 (compiler/prototype/third_party/monocypher/)
-  Copyright (c) 2017-2020, Loup Vaillant
+  Copyright (c) 2017-2023, Loup Vaillant
+  Copyright (c) 2017-2019, Michael Savage
+  Copyright (c) 2017-2023, Fabio Scotoni
   License: BSD-2-Clause OR CC0-1.0
 
 - PicoSHA2 1.0.1 (compiler/prototype/third_party/picosha2.h)

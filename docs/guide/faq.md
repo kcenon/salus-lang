@@ -54,7 +54,7 @@ Identifiers attached to guarantee statements. Every "always holds" claim is trac
 
 ### What is the license?
 
-There is no license file in the repository (as of 2026-11-26). Redistribution and derivative-work terms are unspecified, so check with the repository owner before using it for those purposes. Monocypher, bundled with the prototype, follows its own license (`compiler/prototype/third_party/monocypher/LICENCE.md`).
+`salus-lang` and the nine `kcenon` C++20/C++23 ecosystem modules are unified under the **Apache License 2.0 with LLVM Exception** (`Apache-2.0 WITH LLVM-exception`). See [LICENSE](../../LICENSE), [NOTICE](../../NOTICE), and [TRADEMARKS.md](../../TRADEMARKS.md) for full license terms, attribution notices, and trademark guidelines. Bundled third-party SOUP components such as Monocypher (`compiler/prototype/third_party/monocypher/LICENCE.md`) and PicoSHA2 retain their upstream licenses; see [spec/soup-inventory.md](../../spec/soup-inventory.md) for the complete inventory.
 
 ## Installation and Environment
 

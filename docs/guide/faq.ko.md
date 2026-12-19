@@ -54,7 +54,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 라이선스는 무엇인가요?
 
-저장소에 라이선스 파일이 없습니다(2026-11-26 기준). 재배포나 파생 작업의 조건이 정해지지 않은 상태이므로, 해당 용도로 사용하려면 먼저 저장소 소유자에게 확인해야 합니다. 프로토타입에 포함된 Monocypher는 자체 라이선스(`compiler/prototype/third_party/monocypher/LICENCE.md`)를 따릅니다.
+`salus-lang`과 연동되는 `kcenon` C++20/C++23 생태계 9개 모듈은 모두 **Apache License 2.0 with LLVM Exception**(`Apache-2.0 WITH LLVM-exception`)으로 통일되어 있습니다. 전체 약관, 저작권 고지, 상표 정책은 [LICENSE](../../LICENSE), [NOTICE](../../NOTICE), [TRADEMARKS.md](../../TRADEMARKS.md)에서 확인할 수 있습니다. 프로토타입에 포함된 Monocypher(`compiler/prototype/third_party/monocypher/LICENCE.md`)와 PicoSHA2 등 외부 SOUP 구성 요소는 각 원본 라이선스를 따르며, 상세 출처는 [SOUP 목록](../../spec/soup-inventory.ko.md)에 정리되어 있습니다.
 
 ## 설치와 환경
 
