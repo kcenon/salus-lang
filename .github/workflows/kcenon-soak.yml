@@ -4,7 +4,12 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
+      - "runtime/adapters/**"
+      - "runtime/abi/**"
+      - "stdlib/salus/*_shim.c"
       - "tests/adapters/kcenon_soak_harness.cpp"
+      - "tests/adapters/tls_test_cert_helper.hpp"
+      - "tools/kcenon_deps.py"
       - ".github/workflows/kcenon-soak.yml"
   schedule:
     - cron: "0 1 * * 0"
@@ -23,8 +28,8 @@ permissions:
   contents: read
 
 jobs:
-  soak-and-leak-check:
-    name: Linux x86-64 Soak (ASan detect_leaks=1 & Valgrind)
+  standalone-c99-soak:
+    name: Linux x86-64 Standalone C99 Soak (ASan detect_leaks=1 & Valgrind)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -35,7 +40,7 @@ jobs:
       - name: Install Clang, Valgrind, and runtime dependencies
         run: bash scripts/ci/pin_apt.sh clang cmake ninja-build valgrind pkg-config libsqlite3-dev libicu-dev libssl-dev
 
-      - name: Build Salus runtime and standalone soak binary (ASan detect_leaks=1)
+      - name: Build Salus runtime and standalone 5-shim soak binary (ASan detect_leaks=1)
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DUR: ${{ inputs.duration_sec }}
@@ -50,28 +55,92 @@ jobs:
           fi
           make -C compiler/prototype sanitized-runtime -j"$(nproc)"
           ASAN_C="-std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/abi"
-          for shim in framing observability pacs_bridge sqlite; do
+          for shim in framing observability pacs_bridge sqlite tls_http; do
             clang $ASAN_C -c "stdlib/salus/${shim}_shim.c" -o "/tmp/${shim}_soak.o"
           done
           clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/abi \
             tests/adapters/kcenon_soak_harness.cpp \
-            /tmp/framing_soak.o /tmp/observability_soak.o /tmp/pacs_bridge_soak.o /tmp/sqlite_soak.o \
+            /tmp/framing_soak.o /tmp/observability_soak.o /tmp/pacs_bridge_soak.o /tmp/sqlite_soak.o /tmp/tls_http_soak.o \
             compiler/prototype/build/libsalus_rt_sanitized.a \
-            -lcrypto -lsqlite3 -lpthread -o /tmp/soak_asan
+            -lssl -lcrypto -lsqlite3 -lpthread -o /tmp/soak_asan
           ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" \
-            /tmp/soak_asan "$DUR"
+            /tmp/soak_asan "$DUR" --expect-backend=standalone
 
-      - name: Run Valgrind full leak check on soak harness
+      - name: Run Valgrind full leak check on standalone 5-shim soak harness
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          VG_DUR=10
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            VG_DUR=30
+          fi
           make -C compiler/prototype -j"$(nproc)"
-          for shim in framing observability pacs_bridge sqlite; do
+          for shim in framing observability pacs_bridge sqlite tls_http; do
             clang -std=c99 -O1 -g -Iruntime/abi -c "stdlib/salus/${shim}_shim.c" -o "/tmp/${shim}_vg.o"
           done
           clang++ -std=c++20 -O1 -g -Iruntime/abi \
             tests/adapters/kcenon_soak_harness.cpp \
-            /tmp/framing_vg.o /tmp/observability_vg.o /tmp/pacs_bridge_vg.o /tmp/sqlite_vg.o \
+            /tmp/framing_vg.o /tmp/observability_vg.o /tmp/pacs_bridge_vg.o /tmp/sqlite_vg.o /tmp/tls_http_vg.o \
             compiler/prototype/build/libsalus_rt.a \
-            -lcrypto -lsqlite3 -lpthread -o /tmp/soak_vg
+            -lssl -lcrypto -lsqlite3 -lpthread -o /tmp/soak_vg
           valgrind --leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=1 \
-            /tmp/soak_vg 5
+            /tmp/soak_vg "$VG_DUR" --expect-backend=standalone
+
+  kcenon-adapters-soak:
+    name: Linux x86-64 Real kcenon Adapters Soak (ASan detect_leaks=1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CC: clang
+      CXX: clang++
+      OPENSSL_ROOT_DIR: /home/runner/.local/openssl-3.5.5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Clang and kcenon dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Restore cached OpenSSL 3.5.5 LTS prefix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: openssl-3.5.5-linux-x86_64-${{ hashFiles('scripts/ci/install_openssl35.sh') }}
+
+      - name: Install OpenSSL 3.5.5 LTS (for kcenon::network TLS)
+        run: bash scripts/ci/install_openssl35.sh "$OPENSSL_ROOT_DIR"
+
+      - name: Fetch and build all 6 kcenon adapters with ASan/UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter all
+
+      - name: Link and run 6-adapter kcenon soak binary (ASan detect_leaks=1)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DUR: ${{ inputs.duration_sec }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            DUR=1800
+          elif [ -n "$INPUT_DUR" ]; then
+            DUR="$INPUT_DUR"
+          else
+            DUR=10
+          fi
+          BD=".salus-build/kcenon-build-asan"
+          ARCHIVES=$(find "$BD" -name '*.a' | sort | tr '\n' ' ')
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Iruntime/abi -I"$OPENSSL_ROOT_DIR/include" \
+            tests/adapters/kcenon_soak_harness.cpp \
+            -Wl,--start-group $ARCHIVES -Wl,--end-group \
+            -L"$OPENSSL_ROOT_DIR/lib" -Wl,-rpath,"$OPENSSL_ROOT_DIR/lib" \
+            -lssl -lcrypto -lsqlite3 -licuuc -licudata -ldl -lpthread \
+            -o /tmp/kcenon_soak_asan
+          ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" \
+            /tmp/kcenon_soak_asan "$DUR" --expect-backend=kcenon

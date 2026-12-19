@@ -1,0 +1,4 @@
+GET /healthz?verbose=1 HTTP/1.1
+Host: gw.local
+Content-Length: 0
+

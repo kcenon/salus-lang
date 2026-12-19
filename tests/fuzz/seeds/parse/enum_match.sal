@@ -1,0 +1,3 @@
+module em;
+enum St { Ok(i32), Err(str) }
+fn main() -> i32 { match St::Ok(2) { St::Ok(v) => v, St::Err(_) => 0 } }

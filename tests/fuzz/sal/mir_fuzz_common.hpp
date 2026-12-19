@@ -24,7 +24,7 @@ class CachedSalusFuzzer {
 public:
     CachedSalusFuzzer(const char* virtual_name, const std::string& driver_src,
                       std::size_t max_input_bytes = 2048)
-        : max_input_bytes_(max_input_bytes) {
+        : virtual_name_(virtual_name ? virtual_name : ""), max_input_bytes_(max_input_bytes) {
         try {
             std::vector<salus::modules::File> files;
             auto program = salus::modules::load(virtual_name, driver_src, std::nullopt, files);
@@ -62,14 +62,17 @@ public:
         salus::RunOptions opts{};
         try {
             (void)salus::mir::run(mod_, out, audit, nullptr, opts);
-        } catch (const salus::Diagnostic&) {
-            // Language-level panics (E_RUNTIME) are caught cleanly; C++ UB/ASan/crash will abort.
+        } catch (const salus::Diagnostic& d) {
+            std::cerr << "unexpected runtime diagnostic in Salus fuzzer " << virtual_name_
+                      << ": [" << d.code << "] " << d.message << "\n";
+            std::abort();
         }
         return 0;
     }
 
 private:
     salus::mir::Module mod_;
+    std::string virtual_name_;
     std::vector<std::pair<std::size_t, std::size_t>> patch_sites_;
     std::size_t max_input_bytes_;
 };

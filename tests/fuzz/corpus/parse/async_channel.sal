@@ -1,0 +1,3 @@
+module a;
+async fn worker(tx: Sender<i32>) { let _ = tx.send(1).await; }
+fn main() {}

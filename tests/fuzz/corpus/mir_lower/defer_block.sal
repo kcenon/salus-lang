@@ -1,0 +1,2 @@
+module df;
+fn main() -> i32 { var x: i32 = 1; defer { x = 2; } x }

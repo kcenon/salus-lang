@@ -1,0 +1,2 @@
+module ar;
+fn main() -> i32 { let a: [i32; 3] = [4, 5, 6]; a[1] + a[2] }

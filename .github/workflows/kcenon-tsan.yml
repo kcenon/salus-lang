@@ -5,7 +5,9 @@ on:
     branches: [develop, main]
     paths:
       - "runtime/adapters/**"
+      - "runtime/abi/**"
       - "tests/adapters/test_gen_slot_table.cpp"
+      - "tests/stress/kcenon_all_adapters_tsan_stress.cpp"
       - ".github/workflows/kcenon-tsan.yml"
   schedule:
     - cron: "0 6 * * *"
@@ -20,9 +22,11 @@ permissions:
 
 jobs:
   kcenon-tsan-stress:
-    name: Linux x86-64 kcenon & GenSlotTable ThreadSanitizer
+    name: Linux x86-64 kcenon (All 6) & GenSlotTable ThreadSanitizer
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      OPENSSL_ROOT_DIR: /home/runner/.local/openssl-3.5.5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +34,15 @@ jobs:
 
       - name: Install Clang and kcenon dependencies
         run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Restore cached OpenSSL 3.5.5 LTS prefix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.OPENSSL_ROOT_DIR }}
+          key: openssl-3.5.5-linux-x86_64-${{ hashFiles('scripts/ci/install_openssl35.sh') }}
+
+      - name: Install OpenSSL 3.5.5 LTS (for kcenon::network TLS)
+        run: bash scripts/ci/install_openssl35.sh "$OPENSSL_ROOT_DIR"
 
       - name: Run GenSlotTable 1M concurrent ABA stress under TSan and ASan/UBSan
         run: |
@@ -44,34 +57,38 @@ jobs:
             -o /tmp/test_gen_slot_table_asan
           ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" /tmp/test_gen_slot_table_asan
 
-      - name: Fetch and build kcenon adapters under ThreadSanitizer
+      - name: Fetch and build all 6 kcenon adapters under ThreadSanitizer
         run: |
           set -euo pipefail
           python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
           python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           cmake -S runtime/adapters -B .salus-build/kcenon-build-tsan -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
             -DSALUS_KCENON_SRC_DIR="$(pwd)/.salus-build/kcenon" \
             -DSALUS_USE_KCENON_THREAD=ON \
             -DSALUS_USE_KCENON_CONTAINER=ON \
+            -DSALUS_USE_KCENON_LOGGER=ON \
+            -DSALUS_USE_KCENON_DB=ON \
+            -DSALUS_USE_KCENON_NETWORK=ON \
             -DSALUS_USE_KCENON_PACS=ON
           cmake --build .salus-build/kcenon-build-tsan \
-            --target salus_rt_kcenon_pool salus_rt_kcenon_container salus_rt_kcenon_pacs -j"$(nproc)"
+            --target salus_rt_kcenon_pool salus_rt_kcenon_container salus_rt_kcenon_observability salus_rt_kcenon_db salus_rt_kcenon_net salus_rt_kcenon_pacs -j"$(nproc)"
 
-      - name: Run multithreaded kcenon adapter stress under ThreadSanitizer
+      - name: Run multithreaded all-6 kcenon adapter stress under ThreadSanitizer
         run: |
           set -euo pipefail
           BD=".salus-build/kcenon-build-tsan"
-          g++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iruntime/abi \
-            tests/stress/cpu_job_pool_stress.cpp \
-            -Wl,--start-group \
-            "$BD/libsalus_rt_kcenon_pool.a" \
-            "$BD/libsalus_rt_kcenon_container.a" \
-            "$BD/libsalus_rt_kcenon_pacs.a" \
-            $(find "$BD" -name '*.a' ! -name 'libsalus_rt_kcenon_*.a' | sort) \
-            -Wl,--end-group \
-            -licuuc -licudata -lcrypto -lpthread \
+          ARCHIVES=$(find "$BD" -name '*.a' | sort | tr '\n' ' ')
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+            -Iruntime/abi -I"$OPENSSL_ROOT_DIR/include" \
+            tests/stress/kcenon_all_adapters_tsan_stress.cpp \
+            -Wl,--start-group $ARCHIVES -Wl,--end-group \
+            -L"$OPENSSL_ROOT_DIR/lib" -Wl,-rpath,"$OPENSSL_ROOT_DIR/lib" \
+            -lssl -lcrypto -lsqlite3 -licuuc -licudata -ldl -lpthread \
             -o /tmp/kcenon_stress_tsan
           TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/kcenon_stress_tsan
