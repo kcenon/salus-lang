@@ -26,6 +26,23 @@ KCENON_BUILD_DIR = ROOT / (
     else ".salus-build/kcenon-build"
 )
 SANITIZERS_ENABLED = os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+SAN_RUNTIME_LIB = BINARY.parent / "libsalus_rt_sanitized.a"
+
+
+def _use_sanitized_native():
+    return SANITIZERS_ENABLED and SAN_RUNTIME_LIB.is_file()
+
+
+def _rt_lib_path():
+    return SAN_RUNTIME_LIB if _use_sanitized_native() else (BINARY.parent / "libsalus_rt.a")
+
+
+def _salus_build_cmd(*extra_args):
+    cmd = [str(BINARY), "build"]
+    if _use_sanitized_native():
+        cmd.append("--sanitize-native")
+    cmd.extend(extra_args)
+    return cmd
 
 
 def live_link_enabled(archive_name):
@@ -46,7 +63,9 @@ def _deps_build_cmd(adapter_name):
 def _run_env():
     env = os.environ.copy()
     if SANITIZERS_ENABLED:
-        env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
+        # Upstream kcenon static dependencies are built without ASan (`salus_apply_adapter_sanitizers`),
+        # so libc++ std::vector crossing that boundary requires disabling container-overflow checks.
+        env["ASAN_OPTIONS"] = "detect_leaks=0:detect_container_overflow=0:halt_on_error=1"
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
     return env
 
@@ -869,7 +888,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             exe = Path(tmp) / "kcenon_pool_bin"
             src.write_text(SALUS_KCENON_POOL_PROGRAM, encoding="utf-8")
 
-            cmd = [str(BINARY), "build", "-o", str(exe)]
+            cmd = _salus_build_cmd("-o", str(exe))
             for arg in link_args:
                 cmd.extend(["--link-arg", arg])
             cmd.append(str(src))
@@ -900,7 +919,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
         )
         meta = json.loads(build_res.stdout)
         link_args = meta["link_args"]
-        rt_lib = BINARY.parent / "libsalus_rt.a"
+        rt_lib = _rt_lib_path()
         cpp_harness = r"""
 #include "salus_rt_pool.h"
 #include <atomic>
@@ -1048,12 +1067,12 @@ int main() {
                 "}\n",
                 encoding="utf-8",
             )
-            b_cmd = [
-                str(BINARY), "build", "--backend", "kcenon",
+            b_cmd = _salus_build_cmd(
+                "--backend", "kcenon",
                 "--kcenon-prefix", str(KCENON_BUILD_DIR),
                 "--kcenon-adapter", "pool",
-            ]
-            if SANITIZERS_ENABLED:
+            )
+            if SANITIZERS_ENABLED and not _use_sanitized_native():
                 b_cmd.extend(["--link-arg", "-fsanitize=address,undefined"])
             b_cmd.extend(["-o", str(sal_bin), str(sal_src)])
             b_res = subprocess.run(b_cmd, capture_output=True, text=True, timeout=60)
@@ -1085,7 +1104,7 @@ int main() {
             exe = Path(tmp) / "kcenon_container_bin"
             src.write_text(SALUS_KCENON_CONTAINER_PROGRAM, encoding="utf-8")
 
-            cmd = [str(BINARY), "build", "-o", str(exe)]
+            cmd = _salus_build_cmd("-o", str(exe))
             for arg in link_args:
                 cmd.extend(["--link-arg", arg])
             cmd.append(str(src))
@@ -1125,7 +1144,7 @@ int main() {
             audit_dot_alias = f"{tmp}/./audit.log"
             src.write_text(SALUS_KCENON_OBS_PROGRAM, encoding="utf-8")
 
-            cmd = [str(BINARY), "build", "-o", str(exe)]
+            cmd = _salus_build_cmd("-o", str(exe))
             for arg in link_args:
                 cmd.extend(["--link-arg", arg])
             cmd.append(str(src))
@@ -1174,7 +1193,7 @@ int main() {
             db_file = Path(tmp) / "gateway.db"
             src.write_text(SALUS_KCENON_DB_PROGRAM, encoding="utf-8")
 
-            cmd = [str(BINARY), "build", "-o", str(exe)]
+            cmd = _salus_build_cmd("-o", str(exe))
             for arg in link_args:
                 cmd.extend(["--link-arg", arg])
             cmd.append(str(src))
@@ -1236,7 +1255,7 @@ int main() {
                 exe = Path(tmp) / "kcenon_net_bin"
                 src.write_text(SALUS_KCENON_NET_PROGRAM.replace("__PORT__", str(port)), encoding="utf-8")
 
-                cmd = [str(BINARY), "build", "-o", str(exe)]
+                cmd = _salus_build_cmd("-o", str(exe))
                 for arg in link_args:
                     cmd.extend(["--link-arg", arg])
                 cmd.append(str(src))
@@ -1272,7 +1291,7 @@ int main() {
             dcm_file = Path(tmp) / "mwl_study.dcm"
             src.write_text(SALUS_KCENON_PACS_PROGRAM, encoding="utf-8")
 
-            cmd = [str(BINARY), "build", "-o", str(exe)]
+            cmd = _salus_build_cmd("-o", str(exe))
             for arg in link_args:
                 cmd.extend(["--link-arg", arg])
             cmd.append(str(src))
@@ -1309,8 +1328,7 @@ int main() {
         )
         meta = json.loads(build_res.stdout)
         link_args = meta["link_args"]
-        sanitized_rt = BINARY.parent / "libsalus_rt_sanitized.a"
-        rt_lib = sanitized_rt if (SANITIZERS_ENABLED and sanitized_rt.is_file()) else (BINARY.parent / "libsalus_rt.a")
+        rt_lib = _rt_lib_path()
         cpp_harness = r"""
 #include "salus_rt_exec.h"
 
@@ -1454,12 +1472,12 @@ int main() {
             sal_src = Path(tmp) / "async_10k.sal"
             sal_bin = Path(tmp) / "async_10k_bin"
             sal_src.write_text(src_text, encoding="utf-8")
-            b_cmd = [
-                str(BINARY), "build", "--backend", "kcenon",
+            b_cmd = _salus_build_cmd(
+                "--backend", "kcenon",
                 "--kcenon-prefix", str(KCENON_BUILD_DIR),
                 "--kcenon-adapter", "pool",
-            ]
-            if SANITIZERS_ENABLED:
+            )
+            if SANITIZERS_ENABLED and not _use_sanitized_native():
                 b_cmd.extend(["--link-arg", "-fsanitize=address,undefined"])
             b_cmd.extend(["-o", str(sal_bin), str(sal_src)])
             built = subprocess.run(b_cmd, capture_output=True, text=True, timeout=60)
