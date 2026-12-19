@@ -4871,13 +4871,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
                const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
                const std::string& target_triple, bool release) {
-    if (!target_triple.empty()) {
-        for (const char ch : target_triple) {
-            const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
-            if (!ok) throw std::runtime_error("invalid target triple: " + target_triple);
-        }
-    }
+    validate_target_triple(target_triple);
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }

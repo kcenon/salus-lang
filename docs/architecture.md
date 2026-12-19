@@ -62,7 +62,7 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 
 ## 4. Standard Library & Flat C ABI Runtime Bridge
 
-The 23 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so pure computation stays 100% portable across AST, MIR, and LLVM AOT while external systems I/O crosses an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`):
+The 23 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **14 3-engine modules** (10 pure-Salus computation/protocol modules + 4 built-in `LiveIo` modules: `cli`, `env`, `fs`, `net`) run identically across AST, MIR, and LLVM AOT, while **9 native-FFI modules** (`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-14-3-engine-vs-9-native-ffi-modules)):
 
 ![Standard Library Architecture (23 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 

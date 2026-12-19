@@ -83,6 +83,41 @@ class CliCrossTargetTest(unittest.TestCase):
             self.assertIn("cross-target runtime missing", res.stderr)
             self.assertIn(f"TARGET_TRIPLE={foreign}", res.stderr)
 
+    def test_windows_targets_fail_closed_with_adr013_diagnostic(self) -> None:
+        adr = ROOT / "docs/adr/adr-013-posix-v1-platform-policy.md"
+        self.assertTrue(adr.is_file())
+        for cmake_rel in ("compiler/prototype/CMakeLists.txt", "runtime/adapters/CMakeLists.txt"):
+            cmake_text = (ROOT / cmake_rel).read_text(encoding="utf-8")
+            self.assertIn("if(WIN32)", cmake_text, cmake_rel)
+            self.assertIn("FATAL_ERROR", cmake_text, cmake_rel)
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = pathlib.Path(d)
+            src = self._write_sample(tmp)
+            out = tmp / "win_bin"
+            for win_triple in (
+                "x86_64-pc-windows-msvc",
+                "x86_64-w64-mingw32",
+                "aarch64-pc-windows-msvc",
+            ):
+                emit_res = subprocess.run(
+                    [str(SALUS), "emit-llvm", "--target", win_triple, str(src)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(emit_res.returncode, 0)
+                self.assertIn("POSIX-only", emit_res.stderr)
+                self.assertIn("ADR-013", emit_res.stderr)
+
+                build_res = subprocess.run(
+                    [str(SALUS), "build", "--target", win_triple, "-o", str(out), str(src)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(build_res.returncode, 0)
+                self.assertIn("POSIX-only", build_res.stderr)
+                self.assertIn("ADR-013", build_res.stderr)
+
     def test_release_workflow_covers_linux_amd64_arm64_and_macos_arm64(self) -> None:
         self.assertTrue(WORKFLOW.is_file())
         text = WORKFLOW.read_text(encoding="utf-8")

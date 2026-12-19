@@ -6,8 +6,8 @@
 
 ## 1. Target Scope and Safety Classes
 
-- **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer.
-- **Out of Scope**: IEC 62304 Class C / hard real-time / allocation-free embedded targets, wasm32 web viewers, 3D rendering, and GUI frameworks.
+- **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer. Supported prototype/v1 POSIX toolchain targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `aarch64-apple-darwin` ([ADR-013](adr/adr-013-posix-v1-platform-policy.md)).
+- **Out of Scope**: Native Windows hosts and target triples (`*-windows-*`, MSVC, MinGW, Cygwin — explicitly rejected fail-closed per `ADR-013`, deferred to `#89`; use WSL2 or Linux Docker), IEC 62304 Class C / hard real-time / allocation-free embedded targets, wasm32 web viewers, 3D rendering, and GUI frameworks.
 
 ## 2. Trusted Computing Base (TCB) and Profile Enforcement
 

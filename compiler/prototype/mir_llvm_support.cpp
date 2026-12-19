@@ -429,3 +429,47 @@ void DwarfBuilder::emit(std::ostream& out) const {
 }
 
 } // namespace salus::mir::llvm_detail
+
+namespace salus::mir {
+namespace {
+
+bool is_valid_target_triple_chars(std::string_view triple) {
+    if (triple.empty() || triple.find("..") != std::string_view::npos) return false;
+    for (const char ch : triple) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool is_unsupported_windows_target(std::string_view triple) {
+    std::string lower;
+    lower.reserve(triple.size());
+    for (const char ch : triple) {
+        if (ch >= 'A' && ch <= 'Z') lower.push_back(static_cast<char>(ch - 'A' + 'a'));
+        else lower.push_back(ch);
+    }
+    return lower.find("windows") != std::string::npos ||
+           lower.find("mingw") != std::string::npos ||
+           lower.find("msvc") != std::string::npos ||
+           lower.find("win32") != std::string::npos ||
+           lower.find("cygwin") != std::string::npos;
+}
+
+} // namespace
+
+void validate_target_triple(std::string_view target_triple) {
+    if (target_triple.empty()) return;
+    if (!is_valid_target_triple_chars(target_triple)) {
+        throw std::runtime_error("invalid target triple: " + std::string(target_triple));
+    }
+    if (is_unsupported_windows_target(target_triple)) {
+        throw std::runtime_error(
+            "unsupported target triple '" + std::string(target_triple) +
+            "': Windows targets are not supported in Salus v0.x/v1 (POSIX-only targets: "
+            "x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin; see ADR-013)");
+    }
+}
+
+} // namespace salus::mir

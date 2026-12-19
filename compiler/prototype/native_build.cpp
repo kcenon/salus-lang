@@ -9,29 +9,28 @@
 
 #ifdef _WIN32
 
-// 이 프로토타입이 사용하는 POSIX 링커 드라이버를 제공하지 않는 호스트에서도
-// 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
+// POSIX-only v0.x/v1 platform policy (see docs/adr/adr-013-posix-v1-platform-policy.md).
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
                   const NativeRecording*, bool, const std::string&, const std::string&,
                   const std::vector<std::string>&, const BuildBackendOptions&, const std::string&) {
-    throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
+    throw std::runtime_error("native build targets POSIX hosts only (see ADR-013; use WSL2 or Linux Docker)");
 }
 bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view,
                           const BuildBackendOptions&) {
-    throw std::runtime_error("release comparison requires the POSIX Salus linker driver");
+    throw std::runtime_error("release comparison targets POSIX hosts only (see ADR-013)");
 }
 int run_native_exec(const Module&, const std::string&, const std::string&, bool, const RunOptions&,
                     const std::vector<std::string>&, const std::optional<std::string>&,
                     const BuildBackendOptions&) {
-    throw std::runtime_error("native run requires the POSIX Salus linker driver");
+    throw std::runtime_error("native run targets POSIX hosts only (see ADR-013)");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&, bool) {
-    throw std::runtime_error("native tests require the POSIX Salus linker driver");
+    throw std::runtime_error("native tests target POSIX hosts only (see ADR-013)");
 }
 NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
                                      NewObject, DropObject, bool, bool) {
-    throw std::runtime_error("native REPL is supported on macOS and Linux");
+    throw std::runtime_error("native REPL targets POSIX hosts only (macOS arm64 and Linux; see ADR-013)");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
 void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, NativeReplValue*) const {
@@ -275,16 +274,6 @@ public:
     FileActions& operator=(const FileActions&) = delete;
     posix_spawn_file_actions_t actions;
 };
-
-bool is_valid_target_triple(std::string_view triple) {
-    if (triple.empty() || triple.find("..") != std::string_view::npos) return false;
-    for (const char ch : triple) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
-        if (!ok) return false;
-    }
-    return true;
-}
 
 bool target_is_apple(std::string_view target_triple) {
     if (!target_triple.empty()) {
@@ -964,6 +953,11 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
             }
             append_archive_link_flags(flags, *dep_a, false, target_triple);
         }
+        if (adapter_name == "pool" || adapter_name == "observability" || adapter_name == "pacs") {
+            if (const auto simdutf_a = find_archive_in_prefix(prefix, "libsimdutf.a")) {
+                append_archive_link_flags(flags, *simdutf_a, false, target_triple);
+            }
+        }
 
         if (spec->sqlite_link) flags.emplace_back("-lsqlite3");
         if (spec->openssl_link || spec->crypto_link) {
@@ -1005,8 +999,7 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::string& cache_dir_override) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
-    if (!target_triple.empty() && !is_valid_target_triple(target_triple))
-        throw std::runtime_error("invalid target triple: " + target_triple);
+    validate_target_triple(target_triple);
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";

@@ -109,11 +109,17 @@ class NativeExternCTest(unittest.TestCase):
             src = tmp_path / "ffi_demo.sal"
             src.write_text(SALUS_FFI_PROGRAM, encoding="utf-8")
 
-            # MIR VM fails closed cleanly on extern "C" calls
+            # AST and MIR interpreters fail closed with identical diagnostics on extern "C" calls
+            ast = subprocess.run([str(BINARY), "run", "--engine", "ast", str(src)],
+                                 cwd=ROOT, capture_output=True, text=True, check=False)
             mir = subprocess.run([str(BINARY), "run", "--engine", "mir", str(src)],
                                  cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertEqual(ast.returncode, 1)
             self.assertEqual(mir.returncode, 1)
-            self.assertIn("extern \"C\" calls require native compilation", mir.stderr)
+            self.assertEqual(ast.stderr, mir.stderr)
+            self.assertIn("[E_RUNTIME]", mir.stderr)
+            self.assertIn('extern "C" call `salus_test_add_scaled`', mir.stderr)
+            self.assertIn("requires native compilation (salus build)", mir.stderr)
 
             # Native build with --link-arg static archive
             exe = tmp_path / "ffi_native"
@@ -235,6 +241,53 @@ export fn main() {
                 chk = subprocess.run([str(BINARY), "check", str(bad_file)], cwd=ROOT, capture_output=True, text=True)
                 self.assertEqual(chk.returncode, 1, f"case {idx} unexpectedly succeeded: {bad_src}")
                 self.assertIn(err_code, chk.stderr, f"case {idx} wrong diagnostic: {chk.stderr}")
+
+    def test_ast_and_mir_extern_c_capability_boundary_and_arg_parity(self) -> None:
+        prog_src = """module ffi_boundary;
+
+#[repr(C)]
+struct Packet {
+    tag: i32;
+}
+
+struct ScopeGuard {
+    id: i32;
+    ~ScopeGuard() {
+        io::println(f"drop={self.id}");
+    }
+}
+
+extern "C" {
+    fn ext_verify(pkt: &Packet, code: i32) -> i32;
+}
+
+fn eval_code(v: i32) -> i32 {
+    io::println(f"arg={v}");
+    return v;
+}
+
+export fn main() {
+    let g = ScopeGuard { id: 1 };
+    let pkt = Packet { tag: g.id + 40 };
+    #[safety("capability boundary parity probe")]
+    unsafe {
+        let _ = ext_verify(&pkt, eval_code(7));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "ffi_boundary.sal"
+            src.write_text(prog_src, encoding="utf-8")
+            ast = subprocess.run([str(BINARY), "run", "--engine", "ast", str(src)],
+                                 cwd=ROOT, capture_output=True, text=True, check=False)
+            mir = subprocess.run([str(BINARY), "run", "--engine", "mir", str(src)],
+                                 cwd=ROOT, capture_output=True, text=True, check=False)
+            self.assertEqual((ast.returncode, mir.returncode), (1, 1))
+            self.assertEqual(ast.stdout, "arg=7\ndrop=1\n")
+            self.assertEqual(mir.stdout, "arg=7\ndrop=1\n")
+            self.assertEqual(ast.stderr, mir.stderr)
+            self.assertIn('extern "C" call `ext_verify`', mir.stderr)
+            self.assertIn("requires native compilation (salus build)", mir.stderr)
 
 
 if __name__ == "__main__":

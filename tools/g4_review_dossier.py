@@ -111,6 +111,22 @@ def verify_kcenon_lock_offline(lock_path: Path = KCENON_LOCK_PATH) -> dict[str, 
         if not _HEX64_RE.match(str(entry.get("tree_sha256", ""))):
             issues.append(f"{name}: invalid tree_sha256")
 
+    transitive = data.get("transitive_soup")
+    if not isinstance(transitive, dict) or not isinstance(transitive.get("simdutf"), dict):
+        issues.append("missing transitive_soup.simdutf entry")
+        simdutf_entry: dict[str, Any] = {}
+    else:
+        simdutf_entry = transitive["simdutf"]
+        for field in ("version", "ref", "repo", "license"):
+            if not str(simdutf_entry.get(field, "")).strip():
+                issues.append(f"simdutf: missing {field}")
+        if not _HEX40_RE.match(str(simdutf_entry.get("commit_sha", ""))):
+            issues.append("simdutf: invalid commit_sha")
+        if not _HEX40_RE.match(str(simdutf_entry.get("tree_sha", ""))):
+            issues.append("simdutf: invalid tree_sha")
+        if not _HEX64_RE.match(str(simdutf_entry.get("tree_sha256", ""))):
+            issues.append("simdutf: invalid tree_sha256")
+
     return {
         "path": "runtime/adapters/kcenon.lock.json",
         "schema": data.get("schema"),
@@ -118,6 +134,7 @@ def verify_kcenon_lock_offline(lock_path: Path = KCENON_LOCK_PATH) -> dict[str, 
         "release_ref": data.get("release_ref"),
         "repository_count": len(repos),
         "repositories": sorted(repos.keys()),
+        "transitive_soup": sorted(transitive.keys()) if isinstance(transitive, dict) else [],
         "verified": len(issues) == 0,
         "issues": issues,
     }

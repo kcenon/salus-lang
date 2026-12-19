@@ -126,6 +126,9 @@ class BuildStampSchemaTests(unittest.TestCase):
     def test_cmake_disables_fetchcontent_and_lockfile_pins_simdutf(self) -> None:
         cmake_text = (ROOT / "runtime/adapters/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("option(SALUS_ALLOW_FETCHCONTENT", cmake_text)
+        self.assertIn("option(SALUS_ALLOW_SYSTEM_SIMDUTF", cmake_text)
+        self.assertIn("CMAKE_DISABLE_FIND_PACKAGE_simdutf ON", cmake_text)
+        self.assertIn("find_package(simdutf 5.2.5 EXACT CONFIG QUIET)", cmake_text)
         self.assertIn("FETCHCONTENT_FULLY_DISCONNECTED ON", cmake_text)
         self.assertIn("UNIFIED_ALLOW_FETCHCONTENT OFF", cmake_text)
         lock_doc = kcenon_deps.load_lockfile(kcenon_deps.DEFAULT_LOCK_PATH)
@@ -134,6 +137,84 @@ class BuildStampSchemaTests(unittest.TestCase):
         self.assertEqual(len(simdutf["commit_sha"]), 40)
         self.assertEqual(len(simdutf["tree_sha256"]), 64)
         self.assertEqual(simdutf["license"], "Apache-2.0 OR MIT")
+
+    def test_simdutf_archive_digest_lock_sync_recompute_and_dirty_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            build_dir = tmp_path / "build"
+            (build_dir / "lib").mkdir(parents=True)
+            (build_dir / "deps/simdutf/src").mkdir(parents=True)
+            for rel in (
+                "libsalus_rt_kcenon_pool.a",
+                "lib/libthread_system.a",
+                "deps/simdutf/src/libsimdutf.a",
+            ):
+                p = build_dir / rel
+                p.write_bytes(b"!<arch>\n" + rel.encode("ascii"))
+            digests = kcenon_deps._collect_built_archive_digests(["pool"], build_dir)
+            self.assertIn("deps/simdutf/src/libsimdutf.a", digests)
+
+            # verify_lockfile detects manifest URL drift and thread_system simdutf ref mismatch
+            lock_doc = json.loads(kcenon_deps.DEFAULT_LOCK_PATH.read_text(encoding="utf-8"))
+            manifest_doc = json.loads(kcenon_deps.MANIFEST_PATH.read_text(encoding="utf-8"))
+            drifted_manifest = tmp_path / "drifted_manifest.json"
+            manifest_doc["repositories"]["common_system"]["repo"] = "https://example.com/drifted.git"
+            drifted_manifest.write_text(json.dumps(manifest_doc), encoding="utf-8")
+
+            cache_dir = tmp_path / "cache"
+            ts_cmake = cache_dir / "thread_system/cmake/thread_system_dependencies.cmake"
+            ts_cmake.parent.mkdir(parents=True)
+            ts_cmake.write_text('set(THREAD_SYSTEM_SIMDUTF_FETCHCONTENT_TAG "v9.9.9")\n', encoding="utf-8")
+            lock_copy = tmp_path / "kcenon.lock.json"
+            lock_copy.write_text(json.dumps(lock_doc), encoding="utf-8")
+
+            ok, _, mismatches = kcenon_deps.verify_lockfile(lock_copy, cache_dir, manifest_path=drifted_manifest)
+            self.assertFalse(ok)
+            joined = "\n".join(mismatches)
+            self.assertIn("repo URL mismatch", joined)
+            self.assertIn("thread_system_dependencies.cmake", joined)
+
+            # write_lockfile recomputes transitive_soup.simdutf commit/tree SHAs when checkout exists
+            (cache_dir / "simdutf/.git").mkdir(parents=True)
+            (cache_dir / "common_system/.git").mkdir(parents=True)
+            manifest = kcenon_deps.load_manifest(kcenon_deps.MANIFEST_PATH)
+            resolved = kcenon_deps.resolve_repositories(manifest)
+            for name in resolved:
+                (cache_dir / name / ".git").mkdir(parents=True, exist_ok=True)
+            new_sha = "1" * 40
+            new_tree = "2" * 40
+
+            def fake_git_run(cmd, check=False):
+                if cmd[0] == "git" and "rev-parse" in cmd:
+                    if "HEAD^{tree}" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=new_tree + "\n", stderr="")
+                    if "HEAD" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=new_sha + "\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="main\n", stderr="")
+
+            with mock.patch.object(kcenon_deps, "_run", side_effect=fake_git_run):
+                written = kcenon_deps.write_lockfile(lock_copy, manifest, resolved, cache_dir, do_fetch=False)
+            self.assertEqual(written["transitive_soup"]["simdutf"]["commit_sha"], new_sha)
+            self.assertEqual(written["transitive_soup"]["simdutf"]["tree_sha"], new_tree)
+
+            # build_adapters rejects a dirty simdutf checkout
+            (cache_dir / "thread_system/.git").mkdir(parents=True, exist_ok=True)
+            def fake_dirty_run(cmd, check=False):
+                if cmd[0] == "git" and "status" in cmd and str(cache_dir / "simdutf") in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=" M dirty.cpp\n", stderr="")
+                if cmd[0] == "git" and "status" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[0] == "git" and "rev-parse" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=new_sha + "\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(kcenon_deps, "_run", side_effect=fake_dirty_run):
+                with self.assertRaises(RuntimeError) as ctx:
+                    kcenon_deps.build_adapters(
+                        ["pool"], cache_dir, build_dir, resolved, do_fetch=False, cached=False
+                    )
+            self.assertIn("dirty working tree", str(ctx.exception))
+            self.assertIn("simdutf", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(salus_prototype LANGUAGES C CXX)
 
+if(WIN32)
+  message(FATAL_ERROR
+    "Salus v0.x/v1 targets POSIX hosts only (x86_64-unknown-linux-gnu, "
+    "aarch64-unknown-linux-gnu, aarch64-apple-darwin). Windows builds are "
+    "unsupported (see docs/adr/adr-013-posix-v1-platform-policy.md; use WSL2 or Linux Docker).")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
