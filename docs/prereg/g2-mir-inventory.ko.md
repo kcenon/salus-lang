@@ -116,6 +116,25 @@
 | `TextByteAt` | 없음 | — | 확장 `text::byte_at` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 | `TextSlice` | 없음 | — | 확장 `text::slice` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 | `TextReplace` | 없음 | — | 확장 `text::replace` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `CellSwap` | 없음 | — | `Cell<T>`에서 값 교체(`.replace`)와 소유 추출(`.into_inner`)을 수행한다. 등록 세트 밖이며 `test_sync_and_collections.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `VecSwapRemove` | 없음 | — | 검증된 첨자에서 O(1) 맞바꾸기 삭제(`swap_remove`)를 수행한다. 등록 세트 밖이며 `test_sync_and_collections.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `MutexNew` | 없음 | — | 페이로드를 보호하는 `Mutex<T>`를 생성한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `MutexLock` | 없음 | — | `Result<MutexGuard<T>, LockError>`를 반환하는 블로킹 잠금 획득이다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `MutexTryLock` | 없음 | — | 경합이나 오염 시 `WouldBlock`·`Poisoned`를 반환하는 비블로킹 잠금 시도다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `MutexIsPoisoned` | 없음 | — | 잠금을 잡지 않고 뮤텍스의 오염 여부를 조회한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `MutexClearPoison` | 없음 | — | 명시적 복구를 위해 뮤텍스의 오염 상태를 초기화한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `MutexIntoInner` | 없음 | — | 소유한 `Mutex<T>`를 소비해 오염되지 않은 페이로드 `T`를 꺼낸다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockNew` | 없음 | — | 페이로드를 보호하는 `RwLock<T>`를 생성한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockRead` | 없음 | — | `Result<RwLockReadGuard<T>, LockError>`를 반환하는 블로킹 공유 읽기 잠금이다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockTryRead` | 없음 | — | 비블로킹 공유 읽기 잠금 시도다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockWrite` | 없음 | — | `Result<RwLockWriteGuard<T>, LockError>`를 반환하는 블로킹 배타 쓰기 잠금이다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockTryWrite` | 없음 | — | 비블로킹 배타 쓰기 잠금 시도다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockIsPoisoned` | 없음 | — | 읽기-쓰기 락의 오염 여부를 조회한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockClearPoison` | 없음 | — | 명시적 복구를 위해 읽기-쓰기 락의 오염 상태를 초기화한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `RwLockIntoInner` | 없음 | — | 소유한 `RwLock<T>`를 소비해 오염되지 않은 페이로드 `T`를 꺼낸다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `GuardGet` | 없음 | — | `MutexGuard<T>`·`RwLockReadGuard<T>`·`RwLockWriteGuard<T>`를 통해 Copy 페이로드를 복사해 읽는다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `GuardSet` | 없음 | — | 쓰기 가능한 락 가드를 통해 보호된 페이로드를 덮어쓰고 이전 값을 해제한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
+| `GuardReplace` | 없음 | — | 쓰기 가능한 락 가드를 통해 보호된 페이로드를 교체하고 이전 값을 반환한다. 등록 세트 밖이며 `tests/claims/CL-44/`와 `test_sync_and_collections.py`에서 확인한다. |
 
 ## 패닉 종류와 가드 변형
 

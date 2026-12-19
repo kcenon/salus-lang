@@ -11,6 +11,7 @@
 
 namespace salus::native {
 struct Array;
+struct Object;
 struct Text;
 } // namespace salus::native
 
@@ -24,6 +25,21 @@ void* salus_args_new(std::int32_t count);
 void* salus_args_cell(void* box, std::int32_t index);
 void salus_args_keep_array(void* box, std::int32_t index, salus::native::Array* array);
 void salus_args_keep_text(void* box, std::int32_t index, salus::native::Text* text);
+void salus_args_keep_owned(void* box, std::int32_t index, salus::native::Object* object);
+
+void* salus_chan_box_new(std::int32_t kind);
+void* salus_chan_box_cell(void* box);
+void salus_chan_box_take(void* box);
+void salus_channel_send_box(std::int32_t channel, void* box, std::int32_t line, std::int32_t col);
+void salus_channel_send_box_at(std::int32_t channel, void* box, std::int32_t file, std::int32_t line,
+                               std::int32_t col);
+void* salus_channel_recv_box(std::int32_t channel, std::int32_t line, std::int32_t col);
+void* salus_channel_recv_box_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col);
+void salus_coro_req_send_box(void* cx, std::int32_t channel, void* box,
+                             std::int32_t file, std::int32_t line, std::int32_t col);
+void salus_coro_req_recv_box(void* cx, std::int32_t channel,
+                             std::int32_t file, std::int32_t line, std::int32_t col);
+void* salus_coro_take_box(void* cx);
 
 // 다중 파일 모듈의 위치 인식 진입점이다. file은 진입 래퍼가 받은 경로 표의 색인이다.
 void salus_task_spawn_at(std::int32_t scope, salus_task_body child, void* captured, std::int32_t file,

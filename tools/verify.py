@@ -51,7 +51,7 @@ CLANG_STAGES = (
     "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
     "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
-    "stdlib-path-cli", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
+    "stdlib-path-cli", "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
     "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
 )
 CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
@@ -173,6 +173,7 @@ REGRESSION_SUITES = {
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
     "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
     "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/"),
+    "sync-collections": ("tests/prototype/test_sync_and_collections.py", PROCESSOR, "stdlib/", "runtime/"),
     "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
     "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),
 }
@@ -441,7 +442,7 @@ CI_PROFILES = {
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
         "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
-        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules",
+        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "sync-collections",
         "three-engine-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
     ),

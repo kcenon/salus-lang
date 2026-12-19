@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+extern "C" void salus_owned_drop(salus::native::Object* ptr, std::int32_t depth);
 extern "C" [[noreturn]] void salus_raise(const char*, std::int32_t, std::int32_t, const char*);
 
 namespace {
@@ -38,7 +39,26 @@ using salus::coop::CoroTasks;
 using salus::coop::StackTasks;
 using salus::native::Array;
 using salus::native::Object;
+using salus::native::OwnedChild;
 using salus::native::Text;
+
+struct NativeChannelBox {
+    salus::native::Cell cell{};
+    OwnedChild kind = OwnedChild::Scalar;
+    ~NativeChannelBox() {
+        if (kind == OwnedChild::Owned && cell.handle()) {
+            salus_owned_drop(static_cast<Object*>(cell.handle()), 0);
+        } else if (kind == OwnedChild::SharedArray && cell.handle()) {
+            salus_array_release(static_cast<Array*>(cell.handle()));
+        } else if (kind == OwnedChild::SharedText && cell.handle()) {
+            salus_text_release(static_cast<Text*>(cell.handle()));
+        }
+    }
+};
+
+struct ChannelBoxHolder {
+    std::shared_ptr<NativeChannelBox> ptr;
+};
 
 struct CoroEntry {
     salus::coop::CoroEntryNewFn new_fn = nullptr;
@@ -48,7 +68,7 @@ struct CoroEntry {
 
 CoroEntry g_coro_entry{};
 
-enum class Retained { None, SharedArray, SharedText };
+enum class Retained { None, SharedArray, SharedText, Owned };
 
 struct Argument {
     salus::native::Cell value;
@@ -64,6 +84,7 @@ struct Arguments {
         for (const auto& arg : entries) {
             if (arg.retained == Retained::SharedArray) salus_array_release(static_cast<Array*>(arg.value.handle()));
             if (arg.retained == Retained::SharedText) salus_text_release(static_cast<Text*>(arg.value.handle()));
+            if (arg.retained == Retained::Owned) salus_owned_drop(static_cast<Object*>(arg.value.handle()), 0);
         }
     }
     std::size_t capture_bytes() const {
@@ -73,6 +94,8 @@ struct Arguments {
                 bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Array*>(arg.value.handle())));
             if (arg.retained == Retained::SharedText)
                 bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Text*>(arg.value.handle())));
+            if (arg.retained == Retained::Owned)
+                bytes = salus::native::add_capture_bytes(bytes, sizeof(Object));
         }
         return bytes;
     }
@@ -407,6 +430,23 @@ void salus_coro_req_recv(void* cx, std::int32_t channel,
     CoroTasks::req_recv(cx, channel, located(file, line, col));
 }
 
+void salus_coro_req_send_box(void* cx, std::int32_t channel, void* raw_box,
+                             std::int32_t file, std::int32_t line, std::int32_t col) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    CoroTasks::req_send_payload(cx, channel, salus::coop::ChannelPayload{0, std::move(holder->ptr)},
+                                located(file, line, col));
+}
+
+void salus_coro_req_recv_box(void* cx, std::int32_t channel,
+                             std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_recv_payload(cx, channel, located(file, line, col));
+}
+
+void* salus_coro_take_box(void* cx) {
+    auto p = CoroTasks::take_payload(cx);
+    return new ChannelBoxHolder{std::static_pointer_cast<NativeChannelBox>(std::move(p.boxed))};
+}
+
 void salus_coro_req_join(void* cx, std::int32_t scope,
                          std::int32_t file, std::int32_t line, std::int32_t col) {
     CoroTasks::req_join(cx, scope, located(file, line, col));
@@ -567,6 +607,27 @@ void salus_args_keep_text(void* box, std::int32_t index, Text* text) {
     salus_text_retain(text);
 }
 
+void salus_args_keep_owned(void* box, std::int32_t index, Object* object) {
+    auto& arg = box_of(box)->entries.at(index);
+    arg.value.child = object;
+    arg.retained = Retained::Owned;
+}
+
+void* salus_chan_box_new(std::int32_t kind) {
+    auto ptr = std::make_shared<NativeChannelBox>();
+    ptr->kind = static_cast<OwnedChild>(kind);
+    return new ChannelBoxHolder{std::move(ptr)};
+}
+
+void* salus_chan_box_cell(void* raw_box) {
+    return &static_cast<ChannelBoxHolder*>(raw_box)->ptr->cell;
+}
+
+void salus_chan_box_take(void* raw_box) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    if (holder && holder->ptr) holder->ptr->kind = OwnedChild::Scalar;
+}
+
 // `_at` 진입점은 다중 파일 프로그램의 위치를 (파일, 행, 열)로 받는다. 파일 번호는 진입 래퍼
 // salus_tasks_main_sources가 받은 경로 표의 색인이다. 이름에 `_at`이 없는 진입점은 이전에 방출된
 // LLVM 모듈의 ABI이며, 시작 소스(파일 0)의 위치로 같은 구현을 부른다.
@@ -674,6 +735,26 @@ void salus_channel_send_at(std::int32_t channel, std::int32_t value, std::int32_
 
 std::int32_t salus_channel_receive_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col) {
     return StackTasks::receive(channel, located(file, line, col));
+}
+
+void salus_channel_send_box_at(std::int32_t channel, void* raw_box, std::int32_t file, std::int32_t line,
+                               std::int32_t col) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    StackTasks::send_payload(channel, salus::coop::ChannelPayload{0, std::move(holder->ptr)},
+                             located(file, line, col));
+}
+
+void* salus_channel_recv_box_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col) {
+    auto p = StackTasks::receive_payload(channel, located(file, line, col));
+    return new ChannelBoxHolder{std::static_pointer_cast<NativeChannelBox>(std::move(p.boxed))};
+}
+
+void salus_channel_send_box(std::int32_t channel, void* box, std::int32_t line, std::int32_t col) {
+    salus_channel_send_box_at(channel, box, 0, line, col);
+}
+
+void* salus_channel_recv_box(std::int32_t channel, std::int32_t line, std::int32_t col) {
+    return salus_channel_recv_box_at(channel, 0, line, col);
 }
 
 // ---- 단일 파일 ABI: 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 쓰는 행·열 진입점 ----

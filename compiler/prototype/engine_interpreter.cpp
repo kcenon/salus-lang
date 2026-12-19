@@ -9,6 +9,7 @@
 #include "native_text.hpp"
 #include "scalar_io.hpp"
 #include "spatial.hpp"
+#include "sync_storage.hpp"
 #include "vector_retain.hpp"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ struct Value {
     std::uint32_t u32 = 0;
     std::uint64_t u64 = 0;
     std::int64_t i64 = 0;
-    std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
+    std::shared_ptr<Object> cell_box; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
@@ -79,6 +80,94 @@ struct Object {
     std::unique_ptr<live_io::Resource> resource;
     VectorRetainGap retain_gap{};
     std::shared_ptr<ArcStorage<std::shared_ptr<Object>>> arc{};
+    std::unique_ptr<salus::SyncResource> sync_resource;
+};
+
+struct InterpSyncResource : salus::SyncResource {
+    virtual bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept {
+        (void)out_payload;
+        on_drop(is_unwinding);
+        return false;
+    }
+};
+
+struct InterpGuardResource : InterpSyncResource {
+    virtual Value get_payload() const = 0;
+    virtual Value swap_payload(Value&& next) = 0;
+};
+
+struct InterpMutexObjResource final : InterpSyncResource {
+    explicit InterpMutexObjResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return out_payload.object != nullptr;
+        }
+        return false;
+    }
+    std::shared_ptr<salus::MutexState<Value>> state;
+};
+
+struct InterpMutexGuardResource final : InterpGuardResource {
+    explicit InterpMutexGuardResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    ~InterpMutexGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::MutexState<Value>> state;
+    bool released = false;
+};
+
+struct InterpRwLockObjResource final : InterpSyncResource {
+    explicit InterpRwLockObjResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return out_payload.object != nullptr;
+        }
+        return false;
+    }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+};
+
+struct InterpRwLockReadGuardResource final : InterpGuardResource {
+    explicit InterpRwLockReadGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~InterpRwLockReadGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        (void)is_unwinding;
+        if (!released) {
+            released = true;
+            state->unlock_read();
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&&) override { return Value{}; }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
+};
+
+struct InterpRwLockWriteGuardResource final : InterpGuardResource {
+    explicit InterpRwLockWriteGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~InterpRwLockWriteGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock_write(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
 };
 
 // 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
@@ -175,13 +264,16 @@ public:
     };
     using Env = Bindings<Local, true>;
     Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
-                coop::Scheduler& scheduler, bool mask_output = false)
-        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler), mask_output_(mask_output) {}
+                coop::Scheduler& scheduler, bool mask_output = false,
+                std::vector<std::shared_ptr<coop::Channel>>* channels = nullptr)
+        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler), mask_output_(mask_output),
+          channels_(channels) {}
 
     static coop::Routine<int> task(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
                                    coop::Scheduler& scheduler, const Function& fn,
-                                   std::vector<Value> args, Position pos, bool mask_output = false) {
-        Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
+                                   std::vector<Value> args, Position pos, bool mask_output = false,
+                                   std::vector<std::shared_ptr<coop::Channel>>* channels = nullptr) {
+        Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output, channels);
         const Value result = interpreter.is_sync_fn(fn)
             ? interpreter.call_sync(fn, std::move(args), pos)
             : co_await interpreter.call(fn, std::move(args), pos);
@@ -320,6 +412,19 @@ private:
         object.released = true;
         object.owner = 0;
         object.resource.reset();
+        if (object.sync_resource) {
+            Value dead_payload;
+            bool has_dead = false;
+            if (auto* interp = dynamic_cast<InterpSyncResource*>(object.sync_resource.get())) {
+                has_dead = interp->take_on_drop(unwinding_ > 0, dead_payload);
+            } else {
+                object.sync_resource->on_drop(unwinding_ > 0);
+            }
+            object.sync_resource.reset();
+            if (has_dead && dead_payload.object) {
+                release(Owned{dead_payload.object, dead_payload.object->owner});
+            }
+        }
         if (auto arc = std::exchange(object.arc, {}); arc && arc->release())
             release(Owned{arc->box, object.children});
         const Function* destructor = object.structure ? object.structure->effective_destructor() : nullptr;
@@ -1061,7 +1166,7 @@ private:
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
-                reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;
+                reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
                 co_return reference;
             }
             Value v = co_await eval(e.args[0], env);
@@ -1260,8 +1365,11 @@ private:
             Env declared;
             args[slot] = co_await eval(value->default_expression(), declared);
         }
+        for (Value& arg : args) {
+            if (arg.object) claim(*arg.object);
+        }
         auto child = task(analysis_, in_, out_, audit_, scheduler_, *checked.callee, std::move(args), call.pos,
-                          mask_output_);
+                          mask_output_, channels_);
         if (info(e).method == Method::SpawnJob) {
             JobPriority priority = JobPriority::Normal;
             if (e.args.size() == 3) {
@@ -1383,6 +1491,24 @@ private:
             // 상자의 소유자 토큰은 마지막 핸들을 정리할 때까지 공유한다.
             box.object->owner = handle.object->children;
             handle.object->arc = std::move(arc);
+            co_return handle;
+        }
+        case Builtin::MutexNew: {
+            Value payload = co_await eval(e.args.front(), env);
+            if (payload.object) claim(*payload.object);
+            auto state = std::make_shared<salus::MutexState<Value>>();
+            state->payload = std::move(payload);
+            Value handle = own(meta.type.structure, {});
+            handle.object->sync_resource = std::make_unique<InterpMutexObjResource>(std::move(state));
+            co_return handle;
+        }
+        case Builtin::RwLockNew: {
+            Value payload = co_await eval(e.args.front(), env);
+            if (payload.object) claim(*payload.object);
+            auto state = std::make_shared<salus::RwLockState<Value>>();
+            state->payload = std::move(payload);
+            Value handle = own(meta.type.structure, {});
+            handle.object->sync_resource = std::make_unique<InterpRwLockObjResource>(std::move(state));
             co_return handle;
         }
         case Builtin::DurationFromSeconds: {
@@ -1507,7 +1633,20 @@ private:
             const Function* fail_fn = super_info.secondary_callee;
             std::vector<Value> child_args;
             child_args.reserve(child_expr.args.size());
-            for (const Expr& a : child_expr.args) child_args.push_back(co_await eval(a, env));
+            for (const Expr& a : child_expr.args) {
+                Value val = co_await eval(a, env);
+                if (val.object) claim(*val.object);
+                child_args.push_back(std::move(val));
+            }
+            struct ChildArgsGuard {
+                Interpreter& self;
+                std::vector<Value>& args;
+                ~ChildArgsGuard() {
+                    for (Value& a : args) {
+                        if (a.object) self.release(Owned{a.object, a.object->owner});
+                    }
+                }
+            } child_guard{*this, child_args};
 
             std::deque<std::int32_t> failures;
             std::int32_t attempt = 0;
@@ -1523,7 +1662,23 @@ private:
                 };
                 ast_panic_notifier = &current_notifier;
                 try {
-                    (void)co_await call(*child_fn, child_args, child_expr.pos);
+                    std::vector<Value> attempt_args;
+                    attempt_args.reserve(child_args.size());
+                    for (const Value& a : child_args) {
+                        if (a.object && a.object->arc) {
+                            Value copy;
+                            auto obj = std::make_shared<Object>();
+                            obj->structure = a.object->structure;
+                            obj->children = a.object->children;
+                            obj->arc = a.object->arc;
+                            obj->arc->retain();
+                            copy.object = std::move(obj);
+                            attempt_args.push_back(std::move(copy));
+                        } else {
+                            attempt_args.push_back(a);
+                        }
+                    }
+                    (void)co_await call(*child_fn, std::move(attempt_args), child_expr.pos);
                 } catch (const Diagnostic&) {
                     failed = true;
                 }
@@ -1561,6 +1716,7 @@ private:
             if (capacity.integer <= 0) fail(e.pos, "E_RUNTIME", "channel capacity must be positive");
             Value v;
             v.channel = std::make_shared<coop::Channel>(capacity.integer);
+            if (channels_) channels_->push_back(v.channel);
             co_return v;
         }
         case Builtin::SleepUntil: {
@@ -1573,8 +1729,10 @@ private:
             tick.integer = scheduler_.now();
             co_return tick;
         }
-        case Builtin::CellNew:
-            co_return co_await eval(e.args.front(), env);
+        case Builtin::CellNew: {
+            Value initial = co_await eval(e.args.front(), env);
+            co_return own(nullptr, {std::move(initial)});
+        }
         case Builtin::AtomicNew: {
             const Value initial = co_await eval(e.args.front(), env);
             Value v;
@@ -1739,7 +1897,7 @@ private:
             const Type& parameter = signature.params[i];
             if (parameter.kind == Kind::CellRef) {
                 Value reference;
-                reference.cell_ref = &captured.integer;
+                reference.cell_box = captured.object;
                 args[i] = std::move(reference);
             } else {
                 args[i] = consume && !parameter.shared_structure ? take_field(captured) : captured;
@@ -1814,13 +1972,21 @@ private:
             // 여기서 자식 호출을 평가하기 전에 가로챈다.
             co_return co_await eval_spawn(e, env);
         }
-        const bool consume_phi = (meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
-            is_owned(info(e.args[0]).type);
-        Value receiver;
-        if (consume_phi) {
-            receiver = co_await eval(e.args[0], env);
-        } else {
-            receiver = co_await borrow(e.args[0], env);
+        const bool consume_receiver = ((meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
+                                       is_owned(info(e.args[0]).type)) ||
+            meta.method == Method::CellIntoInner || meta.method == Method::MutexIntoInner ||
+            meta.method == Method::RwLockIntoInner;
+        Value receiver = consume_receiver ? co_await eval(e.args[0], env)
+                                          : co_await borrow(e.args[0], env);
+        if (meta.arc_receiver &&
+            (meta.method == Method::MutexLock || meta.method == Method::MutexTryLock ||
+             meta.method == Method::MutexIsPoisoned || meta.method == Method::MutexClearPoison ||
+             meta.method == Method::RwLockRead || meta.method == Method::RwLockTryRead ||
+             meta.method == Method::RwLockWrite || meta.method == Method::RwLockTryWrite ||
+             meta.method == Method::RwLockIsPoisoned || meta.method == Method::RwLockClearPoison)) {
+            while (receiver.object && receiver.object->arc) {
+                receiver = receiver.object->arc->box->slots.front();
+            }
         }
         if (meta.method == Method::VecClone || meta.method == Method::OptionClone) {
             const Type recv_type = info(e.args[0]).type;
@@ -2099,14 +2265,19 @@ private:
             if (entries.back().object) entries.back().object->owner = receiver.object->children;
             co_return Value{};
         }
-        case Method::VecRemove: {
+        case Method::VecRemove:
+        case Method::VecSwapRemove: {
             auto& entries = receiver.object->slots;
             receiver.object->retain_gap.finish(entries);
             const auto index = static_cast<std::size_t>(args.front().integer);
             if (index >= entries.size()) fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
-            const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
-            Value value = std::move(*entry);
-            entries.erase(entry);
+            Value value = std::move(entries[index]);
+            if (meta.method == Method::VecSwapRemove) {
+                if (index + 1 < entries.size()) entries[index] = std::move(entries.back());
+                entries.pop_back();
+            } else {
+                entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+            }
             adopt(value);
             co_return value;
         }
@@ -2128,13 +2299,21 @@ private:
             co_return n;
         }
         case Method::ChannelSend: {
-            const std::int32_t payload = args.at(0).integer;
-            co_await scheduler_.send(receiver.channel, payload, e.pos);
+            Value payload = std::move(args.at(0));
+            if (payload.object) claim(*payload.object);
+            auto boxed = std::make_shared<Value>(std::move(payload));
+            try {
+                co_await scheduler_.send_payload(receiver.channel, {0, boxed}, e.pos);
+            } catch (...) {
+                if (boxed->object) release(Owned{boxed->object, boxed->object->owner});
+                throw;
+            }
             co_return Value{};
         }
         case Method::ChannelRecv: {
-            Value v;
-            v.integer = co_await scheduler_.receive(receiver.channel, e.pos);
+            auto raw = co_await scheduler_.receive_payload(receiver.channel, e.pos);
+            Value v = std::move(*std::static_pointer_cast<Value>(raw.boxed));
+            adopt(v);
             co_return v;
         }
         case Method::NextJob: {
@@ -2143,14 +2322,120 @@ private:
             co_return v;
         }
         case Method::CellGet: {
-            Value result;
-            result.integer = receiver.cell_ref ? *receiver.cell_ref : receiver.integer;
-            co_return result;
+            Object& box = receiver.cell_box ? *receiver.cell_box : *receiver.object;
+            co_return box.slots.at(0);
         }
-        case Method::CellSet:
-            if (receiver.cell_ref) *receiver.cell_ref = args.front().integer;
-            else env.find(e.args.front().text)->value.integer = args.front().integer;
+        case Method::CellSet: {
+            Object& box = receiver.cell_box ? *receiver.cell_box : *receiver.object;
+            if (args.front().object) args.front().object->owner = box.children;
+            Value old = std::exchange(box.slots.at(0), std::move(args.front()));
+            if (old.object) release(Owned{old.object, box.children});
             co_return Value{};
+        }
+        case Method::CellReplace: {
+            Object& box = receiver.cell_box ? *receiver.cell_box : *receiver.object;
+            if (args.front().object) args.front().object->owner = box.children;
+            Value old = std::exchange(box.slots.at(0), std::move(args.front()));
+            adopt(old);
+            co_return old;
+        }
+        case Method::CellIntoInner: {
+            Value inner = std::exchange(receiver.object->slots.at(0), Value{});
+            adopt(inner);
+            co_return inner;
+        }
+        case Method::MutexLock:
+        case Method::MutexTryLock: {
+            auto state = static_cast<InterpMutexObjResource*>(receiver.object->sync_resource.get())->state;
+            const LockStatus st = meta.method == Method::MutexTryLock ? state->try_lock() : state->lock();
+            if (st == LockStatus::Deadlock)
+                fail(e.pos, "E_RUNTIME", "Mutex re-entrant lock deadlock on current thread");
+            if (st == LockStatus::Ok) {
+                Value guard = own(result_success_type(*meta.type.structure).structure, {});
+                guard.object->sync_resource = std::make_unique<InterpMutexGuardResource>(std::move(state));
+                co_return make_variant(meta.type.structure, 0, {std::move(guard)});
+            }
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
+        }
+        case Method::MutexIsPoisoned: {
+            auto& state = static_cast<InterpMutexObjResource*>(receiver.object->sync_resource.get())->state;
+            Value b;
+            b.boolean = state->is_poisoned();
+            co_return b;
+        }
+        case Method::MutexClearPoison: {
+            auto& state = static_cast<InterpMutexObjResource*>(receiver.object->sync_resource.get())->state;
+            state->clear_poison();
+            co_return Value{};
+        }
+        case Method::MutexIntoInner: {
+            auto state = static_cast<InterpMutexObjResource*>(receiver.object->sync_resource.get())->state;
+            Value inner;
+            const LockStatus st = state->take_if_unpoisoned(inner);
+            release(Owned{receiver.object, receiver.object->owner});
+            if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
+            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+        }
+        case Method::RwLockRead:
+        case Method::RwLockTryRead:
+        case Method::RwLockWrite:
+        case Method::RwLockTryWrite: {
+            auto state = static_cast<InterpRwLockObjResource*>(receiver.object->sync_resource.get())->state;
+            LockStatus st = LockStatus::Ok;
+            const bool write = meta.method == Method::RwLockWrite || meta.method == Method::RwLockTryWrite;
+            if (meta.method == Method::RwLockRead) st = state->read();
+            else if (meta.method == Method::RwLockTryRead) st = state->try_read();
+            else if (meta.method == Method::RwLockWrite) st = state->write();
+            else st = state->try_write();
+            if (st == LockStatus::Deadlock)
+                fail(e.pos, "E_RUNTIME", "RwLock re-entrant deadlock while write lock held on current thread");
+            if (st == LockStatus::Ok) {
+                Value guard = own(result_success_type(*meta.type.structure).structure, {});
+                if (write) guard.object->sync_resource = std::make_unique<InterpRwLockWriteGuardResource>(std::move(state));
+                else guard.object->sync_resource = std::make_unique<InterpRwLockReadGuardResource>(std::move(state));
+                co_return make_variant(meta.type.structure, 0, {std::move(guard)});
+            }
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
+        }
+        case Method::RwLockIsPoisoned: {
+            auto& state = static_cast<InterpRwLockObjResource*>(receiver.object->sync_resource.get())->state;
+            Value b;
+            b.boolean = state->is_poisoned();
+            co_return b;
+        }
+        case Method::RwLockClearPoison: {
+            auto& state = static_cast<InterpRwLockObjResource*>(receiver.object->sync_resource.get())->state;
+            state->clear_poison();
+            co_return Value{};
+        }
+        case Method::RwLockIntoInner: {
+            auto state = static_cast<InterpRwLockObjResource*>(receiver.object->sync_resource.get())->state;
+            Value inner;
+            const LockStatus st = state->take_if_unpoisoned(inner);
+            release(Owned{receiver.object, receiver.object->owner});
+            if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
+            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+        }
+        case Method::GuardGet: {
+            auto* guard = static_cast<InterpGuardResource*>(receiver.object->sync_resource.get());
+            co_return guard->get_payload();
+        }
+        case Method::GuardSet: {
+            auto* guard = static_cast<InterpGuardResource*>(receiver.object->sync_resource.get());
+            if (args.front().object) claim(*args.front().object);
+            Value old = guard->swap_payload(std::move(args.front()));
+            if (old.object) release(Owned{old.object, old.object->owner});
+            co_return Value{};
+        }
+        case Method::GuardReplace: {
+            auto* guard = static_cast<InterpGuardResource*>(receiver.object->sync_resource.get());
+            if (args.front().object) claim(*args.front().object);
+            Value old = guard->swap_payload(std::move(args.front()));
+            adopt(old);
+            co_return old;
+        }
         case Method::AtomicLoad: {
             Value v;
             v.integer = co_await scheduler_.load(*receiver.atomic, e.pos);
@@ -2345,12 +2630,36 @@ private:
         if (it != analysis_.exprs.end()) {
             const ExprInfo& meta = it->second;
             if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
+                meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
+                meta.builtin == Builtin::RwLockNew ||
                 (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
+            if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef || meta.type.kind == Kind::Channel)
+                return false;
             switch (meta.method) {
             case Method::Spawn:
             case Method::SpawnJob:
             case Method::ChannelSend:
             case Method::ChannelRecv:
+            case Method::CellGet:
+            case Method::CellSet:
+            case Method::CellReplace:
+            case Method::CellIntoInner:
+            case Method::VecSwapRemove:
+            case Method::MutexLock:
+            case Method::MutexTryLock:
+            case Method::MutexIsPoisoned:
+            case Method::MutexClearPoison:
+            case Method::MutexIntoInner:
+            case Method::RwLockRead:
+            case Method::RwLockTryRead:
+            case Method::RwLockWrite:
+            case Method::RwLockTryWrite:
+            case Method::RwLockIsPoisoned:
+            case Method::RwLockClearPoison:
+            case Method::RwLockIntoInner:
+            case Method::GuardGet:
+            case Method::GuardSet:
+            case Method::GuardReplace:
             case Method::NextJob:
             case Method::AtomicLoad:
             case Method::AtomicStore:
@@ -2906,7 +3215,7 @@ private:
                 if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
-                reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;
+                reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
                 return reference;
             }
             Value v = eval_sync(e.args[0], env);
@@ -3037,6 +3346,21 @@ private:
     int unwinding_ = 0;         // 패닉이 되감기는 동안 0이 아니다.
     int cleanup_calls_ = 0;      // 현재 호출 스택에 있는 소멸자이다.
     std::unordered_map<const Function*, bool> sync_fn_cache_;
+    std::vector<std::shared_ptr<coop::Channel>>* channels_ = nullptr;
+
+public:
+    void drain_channels(std::vector<std::shared_ptr<coop::Channel>>& channels) {
+        for (auto& ch : channels) {
+            while (!ch->buffer.empty()) {
+                auto item = std::move(ch->buffer.front());
+                ch->buffer.pop_front();
+                if (item.boxed) {
+                    auto val = std::static_pointer_cast<Value>(item.boxed);
+                    if (val->object) release(Owned{val->object, val->object->owner});
+                }
+            }
+        }
+    }
 };
 
 } // namespace
@@ -3081,9 +3405,13 @@ EntryOutcome detail::execute_checked(const Analysis& analysis, std::ostream& out
     if (analysis.live_io && (options.tape || options.choices))
         fail(analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay or schedule exploration");
     coop::Scheduler scheduler(options);
+    std::vector<std::shared_ptr<coop::Channel>> channels;
     const Function& main = *analysis.main;
     auto& in = options.input ? *options.input : std::cin;
-    const int result = scheduler.run(Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos), main.pos);
+    const int result = scheduler.run(
+        Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos, false, &channels), main.pos);
+    Interpreter cleanup(analysis, in, out, audit, scheduler, false, &channels);
+    cleanup.drain_channels(channels);
     const auto& type = analysis.signatures.at(&main).result;
     const EntryOutcome outcome{is_main_result(type) ? EntryKind::Checked :
         type.kind == Kind::Int32 ? EntryKind::I32 : EntryKind::Unit, result};

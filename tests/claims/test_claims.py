@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
-PROMOTED = ("CL-03", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-62", "CL-70")
+PROMOTED = ("CL-03", "CL-06", "CL-07", "CL-08", "CL-11", "CL-12", "CL-19", "CL-27", "CL-31", "CL-32", "CL-35", "CL-41", "CL-44", "CL-62", "CL-70")
 # 사례는 통과하지만 올리지 않은 주장을 둔다.
 # CL-08은 여기 있다가 ANO-006을 고친 뒤 올렸다. CL-11·CL-35·CL-70은 시험 단계가 P1a 밖(P2·P3b)까지 걸쳐 여기 있었고,
 # 2026-11-30에 소유자가 관제의 권고대로 진행을 지시해 판정 기준을 바꿔 범위를 적은 "시험함"으로 올렸다.

@@ -96,6 +96,7 @@ struct RuntimeUse {
     bool vector_len = false;
     bool vector_append = false;
     bool vector_erase = false;
+    bool vector_swap_erase = false;
     bool vector_retain = false;
     bool raise = false;
     bool check_call = false;
@@ -109,6 +110,15 @@ struct RuntimeUse {
     bool args_new = false;
     bool args_cell = false;
     bool args_keep_array = false;
+    bool args_keep_owned = false;
+    bool chan_box = false;
+    bool channel_send_box = false;
+    bool channel_recv_box = false;
+    bool coro_req_send_box = false;
+    bool coro_req_recv_box = false;
+    bool sync_mutex = false;
+    bool sync_rwlock = false;
+    bool sync_guard = false;
     bool task_spawn = false;
     bool task_supervise = false;
     bool job_spawn = false;

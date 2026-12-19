@@ -79,6 +79,10 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
             continue;
         }
         std::unique_ptr<Object> object(cur);
+        if (object->sync_resource) {
+            object->sync_resource->on_drop(unwinding());
+            object->sync_resource.reset();
+        }
         if (object->destructor && !salus::coop::is_hard_stopping()) {
             try {
                 if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);

@@ -998,6 +998,7 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
             return selected->decl->variants ? selected : nullptr;
         if (name == "Error" && !imported_module(name, path, pos)) return checked_error_type().structure;
         if (name == "ParseError" && !imported_module(name, path, pos)) return parse_error_type().structure;
+        if (name == "LockError" && !imported_module(name, path, pos)) return lock_error_type().structure;
         return nullptr;
     }
     if (path.find("::", sep + 2) != last) return nullptr;

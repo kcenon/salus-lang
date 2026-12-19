@@ -1942,9 +1942,9 @@ fn main() {
                 "3:52: [E_MOVE] cannot change 'cell' while it is borrowed by this call",
                 diagnostic("fn take(cell: Cell<i32>) -> i32 { cell.get() }\n"
                            "fn main() { let cell = Cell::new(0); cell.set(take(cell)); }"));
-    table.check("owned-cell/wrong-type", "셀의 타입 인자는 i32다",
-                "2:13: [E_TYPE] only Cell<i32> is supported",
-                diagnostic("fn wrong(c: Cell<f64>) {}\nfn main() {}"));
+    table.check("owned-cell/wrong-type", "Cell requires a storable value type",
+                "2:13: [E_TYPE] unsupported cell type `Cell<void>`; Cell requires a storable value type",
+                diagnostic("fn wrong(c: Cell<void>) {}\nfn main() {}"));
     table.check("owned-cell/opaque", "정수와 같은 저장 표현을 쓰더라도 캐스트로 값을 꺼낼 수 없다",
                 "2:43: [E_TYPE] Cell cast expects i32 but receives Cell<i32>",
                 diagnostic("fn main() { let cell = Cell::new(0); cell as i32; }"));

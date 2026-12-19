@@ -69,6 +69,15 @@ struct StructShape {
     bool opaque_resource = false;
     bool is_arc = false;
     bool repr_c = false;
+    enum class SyncKind : std::uint8_t {
+        None,
+        Mutex,
+        MutexGuard,
+        RwLock,
+        RwLockReadGuard,
+        RwLockWriteGuard
+    } sync_kind = SyncKind::None;
+    std::optional<Type> sync_payload{};
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
@@ -88,8 +97,11 @@ enum class Op {
     TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
     IntUnitConvertOk, IntUnitConvertValue,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, CellSwap, WidenUnsigned, WidenSigned, NarrowI32U8,
+    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecSwapRemove, VecRetainKeep, VecRetainReject, VecRetainFinish,
+    MutexNew, MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
+    RwLockNew, RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite, RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
+    GuardGet, GuardSet, GuardReplace
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는

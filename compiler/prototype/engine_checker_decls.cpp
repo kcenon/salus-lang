@@ -162,15 +162,21 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
         if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
     }
     const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove ||
+                               info.method == Method::VecSwapRemove ||
                                info.method == Method::VecRetain || info.method == Method::VecPop ||
                                info.method == Method::VecClear;
+    const bool mutates_cell = (info.method == Method::CellSet || info.method == Method::CellReplace) &&
+        !expr.args.empty() && analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell;
+    const bool mutates_guard_place = (info.method == Method::GuardSet || info.method == Method::GuardReplace) &&
+        !expr.args.empty() &&
+        (expr.args.front().kind == Expr::Kind::Name || expr.args.front().kind == Expr::Kind::Field ||
+         expr.args.front().kind == Expr::Kind::Index);
     return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                      t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                      expr.kind == Expr::Kind::MoveClosure || expr.kind == Expr::Kind::AsyncMove
                          ? &info.closure->captures : nullptr,
                      info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
-                     writes_vector || (info.method == Method::CellSet &&
-                         analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell),
+                     writes_vector || mutates_cell || mutates_guard_place,
                      iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                      info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                      info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
@@ -199,7 +205,9 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                       is_owned(result_success_type(*analysis_.exprs.at(&expr.args.front()).type.structure))) ||
                      info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
                      info.method == Method::ResultMapErr ||
-                     info.method == Method::PhiReveal || info.method == Method::PhiMap,
+                     info.method == Method::PhiReveal || info.method == Method::PhiMap ||
+                     info.method == Method::CellIntoInner || info.method == Method::MutexIntoInner ||
+                     info.method == Method::RwLockIntoInner,
                      info.forwards_mutable_borrow, t.exclusive_structure, &info.exclusive_structure_args};
 }
 
@@ -720,6 +728,7 @@ const StructInfo* Checker::vector_type_of(const Type& element, Position pos) con
         widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
         (element.kind == Kind::Text && !element.text_view);
     const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
+        element.structure->sync_kind == StructInfo::SyncKind::None &&
         !element.structure->vector_element && !element.structure->tuple &&
         !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
         !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
@@ -763,6 +772,108 @@ const StructInfo& Checker::arc_type(const Type& payload, Position pos) const {
     const Type& leaf = leaf_type(payload);
     if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(arc.info, 0);
     return arc.info;
+}
+
+const StructInfo& Checker::mutex_type(const Type& payload, Position pos) const {
+    if (!storable_option_payload(payload) || payload.shared_structure || payload.exclusive_structure)
+        fail(pos, "E_TYPE", "a Mutex payload must be a storable value type");
+    const auto [entry, added] = analysis_.mutexes.try_emplace(generic_enum_key(payload));
+    auto& mutex = entry->second;
+    if (added) {
+        mutex.declaration.pos = pos;
+        mutex.declaration.name = "Mutex<" + payload_spelling(payload) + ">";
+        mutex.declaration.exported = true;
+        mutex.info.decl = &mutex.declaration;
+        mutex.info.sync_kind = StructInfo::SyncKind::Mutex;
+        mutex.info.sync_payload = payload;
+        mutex.info.protected_fields = is_protected(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(mutex.info, 0);
+    return mutex.info;
+}
+
+const StructInfo& Checker::mutex_guard_type(const Type& payload, Position pos) const {
+    if (!is_storable_element(payload))
+        fail(pos, "E_TYPE", "a MutexGuard payload must be a storable value type");
+    const auto [entry, added] = analysis_.mutex_guards.try_emplace(generic_enum_key(payload));
+    auto& guard = entry->second;
+    if (added) {
+        guard.declaration.pos = pos;
+        guard.declaration.name = "MutexGuard<" + payload_spelling(payload) + ">";
+        guard.declaration.exported = true;
+        guard.info.decl = &guard.declaration;
+        guard.info.sync_kind = StructInfo::SyncKind::MutexGuard;
+        guard.info.sync_payload = payload;
+        guard.info.protected_fields = is_protected(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(guard.info, 0);
+    return guard.info;
+}
+
+const StructInfo& Checker::rwlock_type(const Type& payload, Position pos) const {
+    if (!storable_option_payload(payload) || payload.shared_structure || payload.exclusive_structure)
+        fail(pos, "E_TYPE", "an RwLock payload must be a storable value type");
+    const auto [entry, added] = analysis_.rwlocks.try_emplace(generic_enum_key(payload));
+    auto& lock = entry->second;
+    if (added) {
+        lock.declaration.pos = pos;
+        lock.declaration.name = "RwLock<" + payload_spelling(payload) + ">";
+        lock.declaration.exported = true;
+        lock.info.decl = &lock.declaration;
+        lock.info.sync_kind = StructInfo::SyncKind::RwLock;
+        lock.info.sync_payload = payload;
+        lock.info.protected_fields = is_protected(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(lock.info, 0);
+    return lock.info;
+}
+
+const StructInfo& Checker::rwlock_read_guard_type(const Type& payload, Position pos) const {
+    if (!is_storable_element(payload))
+        fail(pos, "E_TYPE", "an RwLockReadGuard payload must be a storable value type");
+    const auto [entry, added] = analysis_.rwlock_read_guards.try_emplace(generic_enum_key(payload));
+    auto& guard = entry->second;
+    if (added) {
+        guard.declaration.pos = pos;
+        guard.declaration.name = "RwLockReadGuard<" + payload_spelling(payload) + ">";
+        guard.declaration.exported = true;
+        guard.info.decl = &guard.declaration;
+        guard.info.sync_kind = StructInfo::SyncKind::RwLockReadGuard;
+        guard.info.sync_payload = payload;
+        guard.info.protected_fields = is_protected(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(guard.info, 0);
+    return guard.info;
+}
+
+const StructInfo& Checker::rwlock_write_guard_type(const Type& payload, Position pos) const {
+    if (!is_storable_element(payload))
+        fail(pos, "E_TYPE", "an RwLockWriteGuard payload must be a storable value type");
+    const auto [entry, added] = analysis_.rwlock_write_guards.try_emplace(generic_enum_key(payload));
+    auto& guard = entry->second;
+    if (added) {
+        guard.declaration.pos = pos;
+        guard.declaration.name = "RwLockWriteGuard<" + payload_spelling(payload) + ">";
+        guard.declaration.exported = true;
+        guard.info.decl = &guard.declaration;
+        guard.info.sync_kind = StructInfo::SyncKind::RwLockWriteGuard;
+        guard.info.sync_payload = payload;
+        guard.info.protected_fields = is_protected(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(guard.info, 0);
+    return guard.info;
+}
+
+Type Checker::cell_reference_type(const TypeRef& ref) const {
+    if (!ref.name.starts_with("&Cell<") || !ref.name.ends_with('>'))
+        fail(ref.pos, "E_TYPE", "unsupported Cell reference `" + ref.name + "`");
+    const Type inner = scoped_type(std::string_view(ref.name).substr(1), ref.pos);
+    return cell_ref_type(cell_element(inner));
 }
 
 static std::vector<std::string_view> split_top_level_type_args(std::string_view text) {
@@ -857,6 +968,16 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
     if (path.starts_with("Arc<") && path.ends_with('>'))
         return &arc_type(scoped_type(std::string_view(path).substr(4, path.size() - 5), pos), pos);
+    if (path.starts_with("Mutex<") && path.ends_with('>'))
+        return &mutex_type(scoped_type(std::string_view(path).substr(6, path.size() - 7), pos), pos);
+    if (path.starts_with("MutexGuard<") && path.ends_with('>'))
+        return &mutex_guard_type(scoped_type(std::string_view(path).substr(11, path.size() - 12), pos), pos);
+    if (path.starts_with("RwLock<") && path.ends_with('>'))
+        return &rwlock_type(scoped_type(std::string_view(path).substr(7, path.size() - 8), pos), pos);
+    if (path.starts_with("RwLockReadGuard<") && path.ends_with('>'))
+        return &rwlock_read_guard_type(scoped_type(std::string_view(path).substr(16, path.size() - 17), pos), pos);
+    if (path.starts_with("RwLockWriteGuard<") && path.ends_with('>'))
+        return &rwlock_write_guard_type(scoped_type(std::string_view(path).substr(17, path.size() - 18), pos), pos);
     if (const auto open = path.find('<'); open != path.npos && path.ends_with('>')) {
         auto base = path.substr(0, open);
         if (base.ends_with("::")) base.resize(base.size() - 2);
@@ -887,10 +1008,13 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         if (const auto* selected = selected_type(path, pos)) return selected;
         if (path == "Error") return checked_error_type().structure;
         if (path == "ParseError") return parse_error_type().structure;
+        if (path == "LockError") return lock_error_type().structure;
         if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
         // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
         static const std::unordered_set<std::string_view> builtin = {
-            "void", "f64", "f32", "i32", "u64", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", "Code", atomic_name};
+            "void", "f64", "f32", "i32", "u64", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel",
+            "Cell", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard", "LockError",
+            "Code", atomic_name};
         if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
             if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                 fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
@@ -1006,6 +1130,16 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
                     resolve_layout(analysis_.tuples.at(tuple_key(child.fields)).info, nesting + 1);
                 } else if (child.arc) {
                     resolve_layout(analysis_.arcs.at(generic_enum_key(child.fields.front())).info, nesting + 1);
+                } else if (child.sync_kind == StructInfo::SyncKind::Mutex) {
+                    resolve_layout(analysis_.mutexes.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
+                } else if (child.sync_kind == StructInfo::SyncKind::MutexGuard) {
+                    resolve_layout(analysis_.mutex_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
+                } else if (child.sync_kind == StructInfo::SyncKind::RwLock) {
+                    resolve_layout(analysis_.rwlocks.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
+                } else if (child.sync_kind == StructInfo::SyncKind::RwLockReadGuard) {
+                    resolve_layout(analysis_.rwlock_read_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
+                } else if (child.sync_kind == StructInfo::SyncKind::RwLockWriteGuard) {
+                    resolve_layout(analysis_.rwlock_write_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
                 } else if (child.vector_element) {
                     resolve_layout(analysis_.vectors.at(generic_enum_key(*child.vector_element)).info, nesting + 1);
                 } else if (is_checked_result(leaf)) {
@@ -1033,6 +1167,7 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
     };
     for (const Type& field : info.fields) include(field);
     if (info.vector_element) include(*info.vector_element);
+    if (info.sync_payload) include(*info.sync_payload);
     for (const VariantInfo& variant : info.variants)
         for (const Type& field : variant.fields) include(field);
     info.state = StructInfo::State::Ready;
@@ -1099,7 +1234,8 @@ void Checker::collect_structures() {
         if (!document_listener) require_user_structure_name(decl.name, decl.pos);
         if (decl.type_parameter) {
             static const std::unordered_set<std::string_view> generic_builtins = {
-                "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"};
+                "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec",
+                "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             if (generic_builtins.contains(decl.name))
                 fail(decl.pos, "E_NAME", "generic struct `" + decl.name + "` conflicts with a built-in type");
         }
@@ -1124,7 +1260,8 @@ void Checker::collect_structures() {
             if (decl.repr_c)
                 fail(decl.repr_pos.value_or(decl.pos), "E_TYPE", "#[repr(C)] does not support generic type parameters");
             static const std::unordered_set<std::string_view> reserved = {
-                "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error"};
+                "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error",
+                "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             for (const auto& tp : decl.all_type_parameters()) {
                 require_user_structure_name(tp.name, tp.pos);
                 if (reserved.contains(tp.name))
@@ -1300,7 +1437,8 @@ void Checker::collect_signatures() {
             static const std::unordered_set<std::string_view> reserved = {
                 "_", "void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str", "String",
                 "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
-                "Vec", "Arc", "Result", "Option", "Error"};
+                "Vec", "Arc", "Result", "Option", "Error",
+                "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             const auto tps = fn.all_type_parameters();
             const auto bounds = fn.all_type_bounds();
             for (const auto& tp : tps) {
@@ -2565,7 +2703,7 @@ Type Checker::check_cell_reference(const Expr& e, const Scope& scope) {
     if (!binding || (binding->kind != Kind::Cell && !binding->captured_cell))
         fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
     check_name(owner, scope);
-    return record(e, simple_type(Kind::CellRef));
+    return record(e, cell_ref_type(cell_element(*binding)));
 }
 
 Type Checker::check_shared_structure_argument(const Expr& e, const Scope& scope) {
@@ -3313,8 +3451,8 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
         (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-         (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter" ||
-          name == "clone")) ||
+         (name == "len" || name == "push" || name == "remove" || name == "swap_remove" ||
+          name == "retain" || name == "map" || name == "filter" || name == "clone")) ||
         (is_option(receiver) &&
          (name == "map" || name == "and_then" || name == "unwrap_or" || name == "is_some" || name == "is_none" ||
           name == "clone")) ||
@@ -3323,7 +3461,21 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
           name == "is_ok" || name == "is_err")) ||
         (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) ||
         (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) ||
-        ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) && (name == "get" || name == "set")) ||
+        ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) &&
+         (name == "get" || name == "set" || name == "replace" ||
+          (receiver.kind == Kind::Cell && name == "into_inner"))) ||
+        (arc_receiver_type(receiver).kind == Kind::Struct &&
+         ((arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::Mutex &&
+           (name == "lock" || name == "try_lock" || name == "is_poisoned" || name == "clear_poison" ||
+            (!is_arc(receiver) && name == "into_inner"))) ||
+          (arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::RwLock &&
+           (name == "read" || name == "try_read" || name == "write" || name == "try_write" ||
+            name == "is_poisoned" || name == "clear_poison" || (!is_arc(receiver) && name == "into_inner"))) ||
+          ((arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::MutexGuard ||
+            arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::RwLockWriteGuard) &&
+           (name == "get" || name == "set" || name == "replace")) ||
+          (arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::RwLockReadGuard &&
+           name == "get"))) ||
         receiver.kind == Kind::CellRef)
         return std::nullopt;
     if (receiver.shared_structure)
@@ -3508,7 +3660,7 @@ void Checker::add_closure_capture(ClosureCaptureContext& context, Signature& sig
              "; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures");
     read_binding(source);
     const bool borrowed_cell = source.kind == Kind::Cell && !future;
-    Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
+    Type param = borrowed_cell ? cell_ref_type(cell_element(source)) : static_cast<const Type&>(source);
     if (!future && is_arc(source)) {
         if (source.shared_structure)
             fail(use.pos, "E_BORROW", "a move closure must own its captured Arc handle");
@@ -3942,8 +4094,10 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     } else if (cell_address(value, scope) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
         if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
             fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
-        if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
         bound = check_cell_reference(value, scope);
+        if (!st.annotation.name.empty()) {
+            require_signature_type(cell_reference_type(st.annotation), bound, st.pos, "Cell reference");
+        }
     } else if (is_shared_structure_parameter(st.annotation.name) ||
                ((is_mut_borrow(value) || cell_address(value)) &&
                 field_root(value.args.front()).kind == Expr::Kind::Name &&

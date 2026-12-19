@@ -41,11 +41,16 @@ private:
     std::atomic<std::int32_t> value_;
 };
 
+struct ChannelPayload {
+    std::int32_t scalar = 0;
+    std::shared_ptr<void> boxed{};
+};
+
 // 유한 FIFO 채널이다. 불변식: 수신자 대기 => 버퍼 비어 있음; 송신자 대기 => 버퍼 가득 참.
 struct Channel {
     explicit Channel(std::int32_t positive_capacity);
     std::int32_t capacity;
-    std::deque<std::int32_t> buffer;
+    std::deque<ChannelPayload> buffer;
     std::deque<Waiter*> senders;   // 소유하지 않는다. 각 Waiter는 파괴될 때 스스로 연결을 끊는다
     std::deque<Waiter*> receivers;
 };
@@ -103,6 +108,8 @@ struct Scheduler {
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
+    Routine<int> send_payload(std::shared_ptr<Channel> channel, ChannelPayload value, Position pos);
+    Routine<ChannelPayload> receive_payload(std::shared_ptr<Channel> channel, Position pos);
     Routine<int> load(AtomicI32& cell, Position pos, bool synchronous = false);
     Routine<int> store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous = false,
                        std::optional<std::int32_t>* previous = nullptr);

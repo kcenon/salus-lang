@@ -116,6 +116,25 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `TextByteAt` | None | — | Extended `text::byte_at` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
 | `TextSlice` | None | — | Extended `text::slice` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
 | `TextReplace` | None | — | Extended `text::replace` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `CellSwap` | None | — | Moves out of `Cell<T>` (`.replace` and `.into_inner`) for Copy and move-only payloads. Outside the registered set; verified in `test_sync_and_collections.py` and `test_diagnostics_catalog.py`. |
+| `VecSwapRemove` | None | — | O(1) swap-remove at validated index on `Vec<T>`. Outside the registered set; verified in `test_sync_and_collections.py` and `test_diagnostics_catalog.py`. |
+| `MutexNew` | None | — | Allocates a `Mutex<T>` protecting its payload. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `MutexLock` | None | — | Blocking lock acquisition returning `Result<MutexGuard<T>, LockError>`. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `MutexTryLock` | None | — | Non-blocking lock attempt returning `WouldBlock` or `Poisoned` on contention/poison. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `MutexIsPoisoned` | None | — | Queries mutex poison flag without acquiring the lock. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `MutexClearPoison` | None | — | Resets mutex poison state for explicit recovery. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `MutexIntoInner` | None | — | Consumes an owned `Mutex<T>` and extracts `T` if unpoisoned. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockNew` | None | — | Allocates an `RwLock<T>` protecting its payload. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockRead` | None | — | Blocking shared reader acquisition returning `Result<RwLockReadGuard<T>, LockError>`. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockTryRead` | None | — | Non-blocking shared reader attempt. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockWrite` | None | — | Blocking exclusive writer acquisition returning `Result<RwLockWriteGuard<T>, LockError>`. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockTryWrite` | None | — | Non-blocking exclusive writer attempt. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockIsPoisoned` | None | — | Queries read-write lock poison flag. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockClearPoison` | None | — | Resets read-write lock poison state for explicit recovery. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `RwLockIntoInner` | None | — | Consumes an owned `RwLock<T>` and extracts `T` if unpoisoned. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `GuardGet` | None | — | Copies a Copy payload out through `MutexGuard<T>`, `RwLockReadGuard<T>`, or `RwLockWriteGuard<T>`. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `GuardSet` | None | — | Overwrites the protected payload through a writable lock guard and drops the prior value. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
+| `GuardReplace` | None | — | Exchanges the protected payload through a writable lock guard and returns the prior value. Outside the registered set; verified in `tests/claims/CL-44/` and `test_sync_and_collections.py`. |
 
 ## Panic Kinds and Guard Variants
 

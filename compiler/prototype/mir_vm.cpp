@@ -12,6 +12,7 @@
 #include "scalar_io.hpp"
 #include "units.hpp"
 #include "spatial.hpp"
+#include "sync_storage.hpp"
 #include "scheduler.hpp"
 #include "trace_hit.hpp"
 
@@ -60,7 +61,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, void*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -78,6 +79,94 @@ struct Object {
     std::unique_ptr<live_io::Resource> resource;
     VectorRetainGap retain_gap{};
     std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
+    std::unique_ptr<salus::SyncResource> sync_resource;
+};
+
+struct VmSyncResource : salus::SyncResource {
+    virtual bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept {
+        (void)out_payload;
+        on_drop(is_unwinding);
+        return false;
+    }
+};
+
+struct VmGuardResource : VmSyncResource {
+    virtual Value get_payload() const = 0;
+    virtual Value swap_payload(Value&& next) = 0;
+};
+
+struct VmMutexObjResource final : VmSyncResource {
+    explicit VmMutexObjResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return std::holds_alternative<ObjectHandle>(out_payload);
+        }
+        return false;
+    }
+    std::shared_ptr<salus::MutexState<Value>> state;
+};
+
+struct VmMutexGuardResource final : VmGuardResource {
+    explicit VmMutexGuardResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    ~VmMutexGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::MutexState<Value>> state;
+    bool released = false;
+};
+
+struct VmRwLockObjResource final : VmSyncResource {
+    explicit VmRwLockObjResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return std::holds_alternative<ObjectHandle>(out_payload);
+        }
+        return false;
+    }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+};
+
+struct VmRwLockReadGuardResource final : VmGuardResource {
+    explicit VmRwLockReadGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~VmRwLockReadGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        (void)is_unwinding;
+        if (!released) {
+            released = true;
+            state->unlock_read();
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&&) override { return Value{}; }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
+};
+
+struct VmRwLockWriteGuardResource final : VmGuardResource {
+    explicit VmRwLockWriteGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~VmRwLockWriteGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock_write(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
 };
 
 struct Frame {
@@ -228,6 +317,20 @@ public:
     }
     void debug_panic(const char* kind, Position pos) { panic(kind, pos); }
     void drop_entry_value(Value v) { drop_value(std::move(v)); }
+    void drain_session_channels() {
+        if (!session_) return;
+        for (auto& entry : session_->channels) {
+            auto& ch = entry.second;
+            while (!ch->buffer.empty()) {
+                auto item = std::move(ch->buffer.front());
+                ch->buffer.pop_front();
+                if (item.boxed) {
+                    auto val = std::static_pointer_cast<Value>(item.boxed);
+                    drop_value(std::move(*val));
+                }
+            }
+        }
+    }
 
 private:
     const Module& module_;
@@ -759,6 +862,8 @@ private:
                 handle->origin = nullptr;
                 handle->released = false;
                 handle->retain_gap = {};
+                handle->arc.reset();
+                handle->sync_resource.reset();
                 object_pool_.push_back(std::move(handle));
             }
         }
@@ -773,6 +878,17 @@ private:
         }
         object->released = true;
         object->resource.reset();
+        if (object->sync_resource) {
+            Value dead_payload;
+            bool has_dead = false;
+            if (auto* vm_res = dynamic_cast<VmSyncResource*>(object->sync_resource.get())) {
+                has_dead = vm_res->take_on_drop(unwinding_ > 0, dead_payload);
+            } else {
+                object->sync_resource->on_drop(unwinding_ > 0);
+            }
+            object->sync_resource.reset();
+            if (has_dead) drop_value(std::move(dead_payload));
+        }
         if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
@@ -1855,7 +1971,8 @@ void Machine::step() {
         drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
         break;
     }
-    case Op::VecRemove: {
+    case Op::VecRemove:
+    case Op::VecSwapRemove: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
         auto& entries = vector.children;
         vector.retain_gap.finish(entries);
@@ -1864,9 +1981,13 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
-        const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
-        Value value = std::move(*entry);
-        entries.erase(entry);
+        Value value = std::move(entries[index]);
+        if (inst.op == Op::VecSwapRemove) {
+            if (index + 1 < entries.size()) entries[index] = std::move(entries.back());
+            entries.pop_back();
+        } else {
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+        }
         store(frame, inst.dst, std::move(value));
         break;
     }
@@ -1938,15 +2059,175 @@ void Machine::step() {
     case Op::CellAddress: {
         auto& source = frame.slots.at(inst.args.front());
         auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
-        store(frame, inst.dst, &std::get<std::int32_t>(cell));
+        store(frame, inst.dst, static_cast<void*>(&cell));
         break;
     }
     case Op::CellRead:
-        store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
+        store(frame, inst.dst, *static_cast<Value*>(as<void*>(arg(frame, inst, 0))));
         break;
-    case Op::CellWrite:
-        *as<std::int32_t*>(arg(frame, inst, 0)) = as<std::int32_t>(arg(frame, inst, 1));
+    case Op::CellWrite: {
+        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value next = transfer(frame, inst.args.at(1));
+        drop_value(std::exchange(*cell, std::move(next)));
         break;
+    }
+    case Op::CellSwap: {
+        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value next = transfer(frame, inst.args.at(1));
+        Value old = std::exchange(*cell, std::move(next));
+        store(frame, inst.dst, std::move(old));
+        break;
+    }
+    case Op::MutexNew: {
+        Value payload = transfer(frame, inst.args.at(0));
+        auto state = std::make_shared<salus::MutexState<Value>>();
+        state->payload = std::move(payload);
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        handle->sync_resource = std::make_unique<VmMutexObjResource>(std::move(state));
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::RwLockNew: {
+        Value payload = transfer(frame, inst.args.at(0));
+        auto state = std::make_shared<salus::RwLockState<Value>>();
+        state->payload = std::move(payload);
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        handle->sync_resource = std::make_unique<VmRwLockObjResource>(std::move(state));
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::MutexIsPoisoned: {
+        const auto& mtx = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmMutexObjResource*>(mtx->sync_resource.get())->state;
+        store(frame, inst.dst, state->is_poisoned());
+        break;
+    }
+    case Op::MutexClearPoison: {
+        const auto& mtx = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmMutexObjResource*>(mtx->sync_resource.get())->state;
+        state->clear_poison();
+        break;
+    }
+    case Op::RwLockIsPoisoned: {
+        const auto& rw = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmRwLockObjResource*>(rw->sync_resource.get())->state;
+        store(frame, inst.dst, state->is_poisoned());
+        break;
+    }
+    case Op::RwLockClearPoison: {
+        const auto& rw = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmRwLockObjResource*>(rw->sync_resource.get())->state;
+        state->clear_poison();
+        break;
+    }
+    case Op::MutexLock:
+    case Op::MutexTryLock:
+    case Op::MutexIntoInner:
+    case Op::RwLockRead:
+    case Op::RwLockTryRead:
+    case Op::RwLockWrite:
+    case Op::RwLockTryWrite:
+    case Op::RwLockIntoInner: {
+        const Type res_type = frame.function->slots.at(inst.dst);
+        const auto& res_shape = frame.image->structures.at(res_type.shape);
+        const Type ok_type = res_shape.variants.at(0).at(1);
+        const Type err_type = res_shape.variants.at(1).at(1);
+        const bool is_into = inst.op == Op::MutexIntoInner || inst.op == Op::RwLockIntoInner;
+        Value consumed_lock;
+        if (is_into) consumed_lock = take(frame, inst.args.at(0));
+        const ObjectHandle& lock_obj =
+            is_into ? as<ObjectHandle>(consumed_lock) : as<ObjectHandle>(arg(frame, inst, 0));
+        salus::LockStatus st = salus::LockStatus::Ok;
+        Value ok_val;
+        if (inst.op == Op::MutexLock || inst.op == Op::MutexTryLock) {
+            auto state = static_cast<VmMutexObjResource*>(lock_obj->sync_resource.get())->state;
+            st = inst.op == Op::MutexTryLock ? state->try_lock() : state->lock();
+            if (st == salus::LockStatus::Deadlock)
+                fail("sync", inst.pos, "Mutex re-entrant lock deadlock on current thread");
+            if (st == salus::LockStatus::Ok) {
+                auto guard = std::make_shared<Object>();
+                guard->origin = frame.image;
+                guard->retained = frame.retained;
+                guard->type = ok_type;
+                guard->created = inst.pos;
+                guard->sync_resource = std::make_unique<VmMutexGuardResource>(std::move(state));
+                ok_val = std::move(guard);
+            }
+        } else if (inst.op == Op::MutexIntoInner) {
+            auto state = static_cast<VmMutexObjResource*>(lock_obj->sync_resource.get())->state;
+            st = state->take_if_unpoisoned(ok_val);
+            drop_value(std::move(consumed_lock));
+        } else if (inst.op == Op::RwLockIntoInner) {
+            auto state = static_cast<VmRwLockObjResource*>(lock_obj->sync_resource.get())->state;
+            st = state->take_if_unpoisoned(ok_val);
+            drop_value(std::move(consumed_lock));
+        } else {
+            auto state = static_cast<VmRwLockObjResource*>(lock_obj->sync_resource.get())->state;
+            const bool write = inst.op == Op::RwLockWrite || inst.op == Op::RwLockTryWrite;
+            if (inst.op == Op::RwLockRead) st = state->read();
+            else if (inst.op == Op::RwLockTryRead) st = state->try_read();
+            else if (inst.op == Op::RwLockWrite) st = state->write();
+            else st = state->try_write();
+            if (st == salus::LockStatus::Deadlock)
+                fail("sync", inst.pos, "RwLock re-entrant deadlock while write lock held on current thread");
+            if (st == salus::LockStatus::Ok) {
+                auto guard = std::make_shared<Object>();
+                guard->origin = frame.image;
+                guard->retained = frame.retained;
+                guard->type = ok_type;
+                guard->created = inst.pos;
+                if (write) guard->sync_resource = std::make_unique<VmRwLockWriteGuardResource>(std::move(state));
+                else guard->sync_resource = std::make_unique<VmRwLockReadGuardResource>(std::move(state));
+                ok_val = std::move(guard);
+            }
+        }
+        auto res_obj = std::make_shared<Object>();
+        res_obj->origin = frame.image;
+        res_obj->retained = frame.retained;
+        res_obj->type = res_type;
+        res_obj->created = inst.pos;
+        if (st == salus::LockStatus::Ok) {
+            res_obj->children = {static_cast<std::int32_t>(0), std::move(ok_val)};
+        } else {
+            auto err_obj = std::make_shared<Object>();
+            err_obj->origin = frame.image;
+            err_obj->retained = frame.retained;
+            err_obj->type = err_type;
+            err_obj->created = inst.pos;
+            err_obj->children = {static_cast<std::int32_t>(st == salus::LockStatus::Poisoned ? 0 : 1)};
+            res_obj->children = {static_cast<std::int32_t>(1), std::move(err_obj)};
+        }
+        store(frame, inst.dst, std::move(res_obj));
+        break;
+    }
+    case Op::GuardGet: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        store(frame, inst.dst, res->get_payload());
+        break;
+    }
+    case Op::GuardSet: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        Value next = transfer(frame, inst.args.at(1));
+        drop_value(res->swap_payload(std::move(next)));
+        break;
+    }
+    case Op::GuardReplace: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        Value next = transfer(frame, inst.args.at(1));
+        store(frame, inst.dst, res->swap_payload(std::move(next)));
+        break;
+    }
     case Op::AtomicNew: {
         if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
         const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
@@ -2001,7 +2282,33 @@ void Machine::step() {
         const Index fail_idx = inst.secondary_target;
         const Index dst = inst.dst;
         std::vector<Value> child_args;
-        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(slot(frame, inst.args[i]));
+        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+        struct SuperviseArgsGuard {
+            Machine& vm;
+            std::vector<Value>& args;
+            ~SuperviseArgsGuard() {
+                for (Value& v : args) vm.drop_value(std::move(v));
+            }
+        } sup_guard{*this, child_args};
+        const auto clone_args = [&]() {
+            std::vector<Value> out;
+            out.reserve(child_args.size());
+            for (const Value& v : child_args) {
+                if (const auto* obj = std::get_if<ObjectHandle>(&v); obj && *obj && (*obj)->arc) {
+                    auto copy = std::make_shared<Object>();
+                    copy->origin = (*obj)->origin;
+                    copy->retained = (*obj)->retained;
+                    copy->type = (*obj)->type;
+                    copy->created = (*obj)->created;
+                    copy->arc = (*obj)->arc;
+                    copy->arc->retain();
+                    out.push_back(std::move(copy));
+                } else {
+                    out.push_back(v);
+                }
+            }
+            return out;
+        };
 
         std::deque<std::int32_t> failures;
         std::int32_t attempt = 0;
@@ -2018,8 +2325,10 @@ void Machine::step() {
                 run_frames(notify_base);
             };
             try {
+                auto attempt_args = clone_args();
                 push_frame(origin, child_idx, none);
-                for (std::size_t i = 0; i < child_args.size(); ++i) frames_.back().slots[i] = child_args[i];
+                for (std::size_t i = 0; i < attempt_args.size(); ++i)
+                    frames_.back().slots[i] = std::move(attempt_args[i]);
                 run_frames(base);
                 succeeded = true;
             } catch (const Diagnostic&) {
@@ -2420,9 +2729,12 @@ coop::Routine<int> run_mir_task(
         if (session->module.result_main) {
             const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
             machine.drop_entry_value(std::move(value));
+            machine.drain_session_channels();
             co_return tag;
         }
-        co_return session->module.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+        const int code = session->module.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+        machine.drain_session_channels();
+        co_return code;
     }
     co_return is_job ? std::get<std::int32_t>(value) : 0;
 }
@@ -2447,10 +2759,12 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
             switch (inst.op) {
             case Op::Send: {
                 const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
-                const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+                Value payload = transfer(frame, inst.args.at(1));
+                auto boxed = std::make_shared<Value>(std::move(payload));
                 try {
-                    co_await session_->scheduler.send(session_->channels.at(channel), value, inst.pos);
+                    co_await session_->scheduler.send_payload(session_->channels.at(channel), {0, boxed}, inst.pos);
                 } catch (const coop::Cancelled& cancel) {
+                    drop_value(std::move(*boxed));
                     cancellation_ = cancel.group;
                 }
                 frames_.back().pc = next;
@@ -2460,9 +2774,9 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                 const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
                 const Index dst = inst.dst;
                 try {
-                    const std::int32_t value = co_await session_->scheduler.receive(
+                    auto raw = co_await session_->scheduler.receive_payload(
                         session_->channels.at(channel), inst.pos);
-                    store(frames_.back(), dst, value);
+                    store(frames_.back(), dst, std::move(*std::static_pointer_cast<Value>(raw.boxed)));
                 } catch (const coop::Cancelled& cancel) {
                     cancellation_ = cancel.group;
                 }
@@ -2644,7 +2958,33 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                 const Index fail_idx = inst.secondary_target;
                 const Index dst = inst.dst;
                 std::vector<Value> child_args;
-                for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(slot(frame, inst.args[i]));
+                for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+                struct SuperviseArgsGuard {
+                    Machine& vm;
+                    std::vector<Value>& args;
+                    ~SuperviseArgsGuard() {
+                        for (Value& v : args) vm.drop_value(std::move(v));
+                    }
+                } sup_guard{*this, child_args};
+                const auto clone_args = [&]() {
+                    std::vector<Value> out;
+                    out.reserve(child_args.size());
+                    for (const Value& v : child_args) {
+                        if (const auto* obj = std::get_if<ObjectHandle>(&v); obj && *obj && (*obj)->arc) {
+                            auto copy = std::make_shared<Object>();
+                            copy->origin = (*obj)->origin;
+                            copy->retained = (*obj)->retained;
+                            copy->type = (*obj)->type;
+                            copy->created = (*obj)->created;
+                            copy->arc = (*obj)->arc;
+                            copy->arc->retain();
+                            out.push_back(std::move(copy));
+                        } else {
+                            out.push_back(v);
+                        }
+                    }
+                    return out;
+                };
 
                 std::deque<std::int32_t> failures;
                 std::int32_t attempt = 0;
@@ -2662,8 +3002,10 @@ coop::Routine<int> Machine::run_frames_async(std::size_t base) {
                         run_frames(notify_base);
                     };
                     try {
+                        auto attempt_args = clone_args();
                         push_frame(origin, child_idx, none);
-                        for (std::size_t i = 0; i < child_args.size(); ++i) frames_.back().slots[i] = child_args[i];
+                        for (std::size_t i = 0; i < attempt_args.size(); ++i)
+                            frames_.back().slots[i] = std::move(attempt_args[i]);
                         co_await run_frames_async(child_base);
                         succeeded = true;
                     } catch (const Diagnostic&) {

@@ -2,6 +2,7 @@
 
 #include "native_cell.hpp"
 #include "live_io.hpp"
+#include "sync_storage.hpp"
 #include "syntax.hpp"
 #include "vector_retain.hpp"
 
@@ -33,6 +34,7 @@ struct Object {
     DropHit hit;
     Position created;
     std::unique_ptr<live_io::Resource> resource{};
+    std::unique_ptr<salus::SyncResource> sync_resource{};
 
     std::unique_ptr<DestructorIdentity> repl_destructor{};
     VectorRetainGap retain_gap{};
@@ -65,6 +67,7 @@ extern "C" salus::native::Object* salus_arc_borrow(salus::native::Object* source
 extern "C" std::int32_t salus_vector_len(salus::native::Object* object);
 extern "C" void* salus_vector_append(salus::native::Object* object, std::int32_t kind);
 extern "C" void salus_vector_erase(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_swap_erase(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_keep(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_reject(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_finish(salus::native::Object* object);

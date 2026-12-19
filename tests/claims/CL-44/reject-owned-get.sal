@@ -1,0 +1,8 @@
+module cl44_reject_owned_get;
+// claim: CL-44
+// rule: Cell<T>::get() is rejected for move-only payloads; callers must use .replace(...) or .into_inner().
+
+fn main() {
+    let c = Cell::new(String::from("phi"));
+    let _ = c.get(); // reject: E_MOVE
+}

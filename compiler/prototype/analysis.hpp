@@ -123,6 +123,15 @@ struct StructInfo : FieldLayout {
     bool optional = false;
     bool tuple = false;
     bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
+    enum class SyncKind : std::uint8_t {
+        None,
+        Mutex,
+        MutexGuard,
+        RwLock,
+        RwLockReadGuard,
+        RwLockWriteGuard
+    } sync_kind = SyncKind::None;
+    std::optional<Type> sync_payload;
     const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
@@ -172,6 +181,7 @@ struct BuiltinEnum {
 // 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
 Type checked_error_type();
 Type parse_error_type();
+Type lock_error_type();
 Type checked_result_type(bool has_byte);
 bool is_checked_result(const Type& type);
 bool is_option(const Type& type);
@@ -199,18 +209,24 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
                      FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew,
-                     BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise, CodeParse };
+                     BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise, CodeParse,
+                     MutexNew, RwLockNew };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
+                    AtomicLoad, AtomicStore, CellGet, CellSet, CellReplace, CellIntoInner,
+                    Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
                     VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll, VecClone, OptionClone,
-                    CheckedConvert, RoundConvert };
+                    CheckedConvert, RoundConvert,
+                    MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
+                    RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite,
+                    RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
+                    GuardGet, GuardSet, GuardReplace };
 
 struct ExprInfo {
     Type type;
@@ -349,6 +365,11 @@ struct Analysis {
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutexes;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> mutex_guards;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> rwlocks;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> rwlock_read_guards;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> rwlock_write_guards;
     std::unordered_map<const Structure*, std::unordered_map<std::vector<GenericEnumKey>, StructInfo, TupleHash>>
         structure_instances;
     std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;

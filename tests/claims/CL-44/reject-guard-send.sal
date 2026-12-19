@@ -1,0 +1,17 @@
+module cl44_reject_guard_send;
+// claim: CL-44
+// rule: Lock guards (MutexGuard<T>) are non-Send and cannot cross parallel task boundaries.
+
+fn job(g: MutexGuard<i32>) -> i32 {
+    g.get()
+}
+
+async fn main() {
+    let init: i32 = 7;
+    let m: Mutex<i32> = Mutex::new(init);
+    if let Ok(g) = m.lock() {
+        task::scope(async |s| {
+            s.spawn_parallel(job(g)); // reject: E_TYPE
+        }).await;
+    }
+}

@@ -1,0 +1,13 @@
+module cl44_reject_non_send_cell;
+// claim: CL-44
+// rule: Arc<Cell<T>> is non-Send because Cell<T> is non-Sync and cannot be shared across spawned tasks.
+
+async fn worker(_shared: Arc<Cell<i32>>) {}
+
+async fn main() {
+    let init: i32 = 1;
+    let shared = Arc::new(Cell::new(init));
+    task::scope(async |s| {
+        s.spawn(worker(shared.clone())); // reject: E_TYPE
+    }).await;
+}
