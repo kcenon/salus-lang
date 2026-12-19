@@ -1088,6 +1088,10 @@ void build_native(const Module& module, const std::string& source, const std::st
     if (backend.backend == "kcenon") {
         const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
         std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
+        if (backend.kcenon_adapters.empty() && module.tasks &&
+            std::find(adapters.begin(), adapters.end(), "pool") == adapters.end()) {
+            adapters.emplace_back("pool");
+        }
         if (adapters.empty()) adapters.emplace_back("pool");
         const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());

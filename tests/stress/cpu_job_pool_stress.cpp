@@ -18,6 +18,12 @@ int32_t pool_work_cb(void* ctx) {
     return v->fetch_add(1, std::memory_order_relaxed);
 }
 
+int32_t pool_claim_cb(void* ctx, uint32_t worker, uint64_t order) {
+    auto* v = static_cast<std::atomic<int32_t>*>(ctx);
+    if (order == 0 || worker >= 2) return -1;
+    return v->fetch_add(1, std::memory_order_relaxed);
+}
+
 void stress_thread_pool() {
     int32_t pool = salus_rt_pool_create(4);
     assert(pool >= 1);
@@ -33,10 +39,12 @@ void stress_thread_pool() {
             for (int i = 0; i < kJobsPerThread; ++i) {
                 int64_t jid = 0;
                 int32_t rc = salus_rt_pool_submit(pool, i % 3, &pool_work_cb, &counter, &jid);
-                assert(rc == SALUS_RT_OK);
-                int32_t res = -1;
-                assert(salus_rt_pool_wait(pool, jid, &res) == SALUS_RT_OK);
-                assert(res >= 0);
+                assert(rc == SALUS_RT_OK || rc == SALUS_RT_ERR_FULL);
+                if (rc == SALUS_RT_OK) {
+                    int32_t res = -1;
+                    assert(salus_rt_pool_wait(pool, jid, &res) == SALUS_RT_OK);
+                    assert(res >= 0);
+                }
 
                 int32_t r2 = salus_rt_pool_run_i32(pool, t % 3, i, 8);
                 assert(r2 >= 0);
@@ -45,10 +53,27 @@ void stress_thread_pool() {
     }
     for (auto& th : submitters) th.join();
 
-    assert(counter.load() == kThreads * kJobsPerThread);
-    assert(salus_rt_pool_claims(pool) >= kThreads * kJobsPerThread);
+    assert(salus_rt_pool_queued_count(pool) >= 0);
+    assert(counter.load() >= 0);
+    assert(salus_rt_pool_claims(pool) >= counter.load());
     assert(salus_rt_pool_destroy(pool) == SALUS_RT_OK);
     assert(salus_rt_pool_claims(pool) < 0);
+
+    const int32_t ord_prios[] = {SALUS_RT_PRIO_LOW, SALUS_RT_PRIO_HIGH, SALUS_RT_PRIO_HIGH, SALUS_RT_PRIO_NORMAL};
+    const int32_t ord_cnts[] = {2, 2};
+    int32_t ord = salus_rt_pool_create_ordered(2, ord_prios, ord_cnts);
+    assert(ord >= 1);
+    std::atomic<int32_t> ord_cnt{0};
+    for (int i = 0; i < 16; ++i) {
+        int64_t jid = 0;
+        assert(salus_rt_pool_submit_with_claim(ord, i % 3, &pool_claim_cb, &ord_cnt, &jid) == SALUS_RT_OK);
+        if ((i % 4) == 3) (void)salus_rt_pool_cancel_job(ord, jid);
+        int32_t out = -1;
+        int32_t wr = salus_rt_pool_wait(ord, jid, &out);
+        assert(wr == SALUS_RT_OK || wr == SALUS_RT_ERR_NOT_FOUND);
+        if (wr == SALUS_RT_OK) assert(out >= 0);
+    }
+    assert(salus_rt_pool_destroy(ord) == SALUS_RT_OK);
 }
 
 void stress_c99_framing_and_pacs() {

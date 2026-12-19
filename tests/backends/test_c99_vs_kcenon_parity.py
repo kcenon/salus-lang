@@ -37,6 +37,7 @@ extern "C" {
     fn salus_rt_dicom_free(h: i32) -> i32;
 
     fn salus_rt_pool_create(workers: i32) -> i32;
+    fn salus_rt_pool_queued_count(h: i32) -> i32;
     fn salus_rt_pool_run_i32(h: i32, prio: i32, payload: i32, iters: i32) -> i32;
     fn salus_rt_pool_destroy(h: i32) -> i32;
 }
@@ -80,6 +81,7 @@ fn main() {
 
     // 3. Thread pool parity
     let ph: i32 = salus_rt_pool_create(2);
+    io::println(salus_rt_pool_queued_count(ph));
     io::println(salus_rt_pool_run_i32(ph, 1, 7, 5) >= 0);
     io::println(salus_rt_pool_destroy(ph));
     io::println("SALUS_BACKEND_PARITY_OK");

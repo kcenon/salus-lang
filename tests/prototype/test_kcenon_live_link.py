@@ -78,6 +78,11 @@ export fn main() -> i32 {
         return 13;
     }
 
+    let q0: i32 = pool::queued_count(h);
+    if q0 != 0 {
+        return 24;
+    }
+
     let c: i64 = pool::claims(h);
     if c < 3 {
         return 14;
@@ -874,6 +879,190 @@ class KcenonLiveLinkTests(unittest.TestCase):
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::thread binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::thread assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+    def test_kcenon_thread_pool_abi_priority_aging_backpressure_and_ordered(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
+            self.skipTest("kcenon pool static library not built (run tools/kcenon_deps.py --fetch --build --adapter pool)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+        import shutil
+        cxx = None
+        for cand in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++"):
+            if cand and shutil.which(cand):
+                cxx = shutil.which(cand)
+                break
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("pool"),
+            capture_output=True, text=True, check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        rt_lib = BINARY.parent / "libsalus_rt.a"
+        cpp_harness = r"""
+#include "salus_rt_pool.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <vector>
+
+struct Gate {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+};
+static int32_t gate_cb(void* raw) {
+    auto* g = static_cast<Gate*>(raw);
+    std::unique_lock<std::mutex> lock(g->mu);
+    g->entered = true;
+    g->cv.notify_all();
+    g->cv.wait(lock, [&] { return g->release; });
+    return 1;
+}
+struct Log {
+    std::mutex mu;
+    std::vector<int32_t> seen;
+};
+struct Item { Log* log; int32_t tag; std::atomic<int>* ran = nullptr; };
+static int32_t rec_cb(void* raw) {
+    auto* it = static_cast<Item*>(raw);
+    if (it->ran) it->ran->fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(it->log->mu);
+    it->log->seen.push_back(it->tag);
+    return it->tag;
+}
+static int32_t throw_cb(void*) { throw std::runtime_error("boom"); }
+static int32_t claim_cb(void* raw, uint32_t w, uint64_t ord) {
+    auto* flag = static_cast<std::atomic<int32_t>*>(raw);
+    if (w != 0 || ord == 0) flag->fetch_add(1, std::memory_order_relaxed);
+    return 77;
+}
+int main() {
+    if (std::strcmp(salus_rt_pool_backend_name(), "kcenon::thread") != 0) return 1;
+    int32_t p = salus_rt_pool_create(1);
+    if (p < 1) return 2;
+    {
+        Gate g; int64_t gj = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, gate_cb, &g, &gj) != SALUS_RT_OK) return 3;
+        { std::unique_lock<std::mutex> l(g.mu); if (!g.cv.wait_for(l, std::chrono::seconds(5), [&]{ return g.entered; })) return 4; }
+        Log log; Item lo{&log, 3}, med{&log, 2}, hi{&log, 1};
+        int64_t jl = 0, jm = 0, jh = 0, jt = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, rec_cb, &lo, &jl) != SALUS_RT_OK) return 5;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, rec_cb, &med, &jm) != SALUS_RT_OK) return 6;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, rec_cb, &hi, &jh) != SALUS_RT_OK) return 7;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, throw_cb, nullptr, &jt) != SALUS_RT_OK) return 8;
+        if (salus_rt_pool_queued_count(p) != 4) return 9;
+        { std::lock_guard<std::mutex> l(g.mu); g.release = true; g.cv.notify_all(); }
+        int32_t out = 0;
+        if (salus_rt_pool_wait(p, gj, &out) != SALUS_RT_OK) return 10;
+        if (salus_rt_pool_wait(p, jh, &out) != SALUS_RT_OK) return 11;
+        if (salus_rt_pool_wait(p, jm, &out) != SALUS_RT_OK) return 12;
+        if (salus_rt_pool_wait(p, jl, &out) != SALUS_RT_OK) return 13;
+        if (salus_rt_pool_wait(p, jt, &out) != SALUS_RT_ERR_PANIC) return 14;
+        if (log.seen.size() != 3 || log.seen[0] != 1 || log.seen[1] != 2 || log.seen[2] != 3) return 15;
+    }
+    // Aging fairness + bounded queue (256) + cancel_job
+    {
+        Gate g; int64_t gj = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, gate_cb, &g, &gj) != SALUS_RT_OK) return 16;
+        { std::unique_lock<std::mutex> l(g.mu); if (!g.cv.wait_for(l, std::chrono::seconds(5), [&]{ return g.entered; })) return 17; }
+        Log log; std::atomic<int> cancelled_ran{0};
+        Item victim{&log, 888, &cancelled_ran}, lo{&log, 999};
+        int64_t j_lo = 0, j_v = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, rec_cb, &lo, &j_lo) != SALUS_RT_OK) return 18;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, rec_cb, &victim, &j_v) != SALUS_RT_OK) return 19;
+        std::vector<Item> hi(254, Item{&log, 1});
+        std::vector<int64_t> hids(254, 0);
+        for (size_t i = 0; i < 254; ++i) {
+            if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, rec_cb, &hi[i], &hids[i]) != SALUS_RT_OK) return 20;
+        }
+        if (salus_rt_pool_queued_count(p) != 256) return 21;
+        int64_t extra = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, rec_cb, &hi[0], &extra) != SALUS_RT_ERR_FULL) return 22;
+        if (salus_rt_pool_cancel_job(p, j_v) != SALUS_RT_OK) return 23;
+        if (salus_rt_pool_queued_count(p) != 255) return 24;
+        { std::lock_guard<std::mutex> l(g.mu); g.release = true; g.cv.notify_all(); }
+        int32_t out = 0;
+        if (salus_rt_pool_wait(p, gj, &out) != SALUS_RT_OK) return 25;
+        if (salus_rt_pool_wait(p, j_lo, &out) != SALUS_RT_OK) return 26;
+        if (salus_rt_pool_wait(p, j_v, &out) != SALUS_RT_ERR_NOT_FOUND) return 27;
+        for (int64_t id : hids) if (salus_rt_pool_wait(p, id, &out) != SALUS_RT_OK) return 28;
+        if (cancelled_ran.load() != 0) return 29;
+        size_t lo_pos = log.seen.size();
+        for (size_t i = 0; i < log.seen.size(); ++i) if (log.seen[i] == 999) { lo_pos = i; break; }
+        if (lo_pos >= 20) return 30;
+    }
+    if (salus_rt_pool_destroy(p) != SALUS_RT_OK) return 31;
+
+    const int32_t ord_prios[] = {SALUS_RT_PRIO_LOW, SALUS_RT_PRIO_HIGH};
+    const int32_t ord_cnts[] = {2};
+    int32_t op = salus_rt_pool_create_ordered(1, ord_prios, ord_cnts);
+    if (op < 1) return 32;
+    int64_t jbad = 0;
+    if (salus_rt_pool_submit(op, SALUS_RT_PRIO_NORMAL, rec_cb, nullptr, &jbad) != SALUS_RT_ERR_INVALID) return 33;
+    std::atomic<int32_t> bad_claim{0};
+    int64_t jc = 0; int32_t out = 0;
+    if (salus_rt_pool_submit_with_claim(op, SALUS_RT_PRIO_LOW, claim_cb, &bad_claim, &jc) != SALUS_RT_OK) return 34;
+    if (salus_rt_pool_wait(op, jc, &out) != SALUS_RT_OK || out != 77 || bad_claim.load() != 0) return 35;
+    if (salus_rt_pool_destroy(op) != SALUS_RT_OK) return 36;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_pool_abi_") as tmp:
+            tmp_path = Path(tmp)
+            harness_cpp = tmp_path / "harness.cpp"
+            harness_bin = tmp_path / "harness"
+            harness_cpp.write_text(cpp_harness, encoding="utf-8")
+            cmd = [cxx, "-std=c++20", "-pthread", "-O2", f"-I{ROOT / 'runtime/abi'}", str(harness_cpp)]
+            if SANITIZERS_ENABLED:
+                cmd.extend(["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"])
+            cmd.extend(link_args)
+            cmd.extend([str(rt_lib), "-o", str(harness_bin)])
+            comp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f"kcenon pool ABI compile failed:\n{comp.stderr}")
+            run = subprocess.run([str(harness_bin)], capture_output=True, text=True, timeout=30, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon pool ABI harness failed rc={run.returncode}:\n{run.stderr}")
+
+            # Also verify CpuJobPool (spawn_parallel) delegates through kcenon::thread_system via --backend kcenon.
+            sal_src = tmp_path / "spawn_par.sal"
+            sal_bin = tmp_path / "spawn_par_bin"
+            sal_src.write_text(
+                "module spawn_par_kcenon;\n"
+                "import salus.pool;\n"
+                "fn work(x: i32) -> i32 { x * 3 + 1 }\n"
+                "async fn main() {\n"
+                '    io::println(pool::backend_name());\n'
+                "    task::scope(async |s| {\n"
+                "        s.spawn_parallel(work(1), task::Priority::Low);\n"
+                "        s.spawn_parallel(work(2), task::Priority::High);\n"
+                "        let a = s.join_next().await;\n"
+                "        let b = s.join_next().await;\n"
+                '        io::println(f"{a} {b}");\n'
+                "    }).await;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            b_cmd = [
+                str(BINARY), "build", "--backend", "kcenon",
+                "--kcenon-prefix", str(KCENON_BUILD_DIR),
+                "--kcenon-adapter", "pool",
+            ]
+            if SANITIZERS_ENABLED:
+                b_cmd.extend(["--link-arg", "-fsanitize=address,undefined"])
+            b_cmd.extend(["-o", str(sal_bin), str(sal_src)])
+            b_res = subprocess.run(b_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(b_res.returncode, 0, b_res.stderr)
+            r_res = subprocess.run([str(sal_bin), "--job-worker-order", "Low,High", "--job-stats"],
+                                   capture_output=True, text=True, timeout=30, env=_run_env())
+            self.assertEqual(r_res.returncode, 0, r_res.stderr)
+            self.assertEqual(r_res.stdout, "kcenon::thread\n4 7\n")
+            self.assertIn("job-pool workers=1 dispatched=2", r_res.stderr)
 
     def test_kcenon_container_framing_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_container.a"):

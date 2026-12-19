@@ -5,8 +5,14 @@
  *     -I<KCENON_THREAD_DIR>/include -Iruntime/abi \
  *     -c runtime/adapters/kcenon_thread_pool.cpp
  *
- * Link alongside libthread_system.a (replacing native_rt_pool.o) when building
- * native production binaries that opt into the kcenon::thread worker pool.
+ * Design note (pinned thread_system @ faf71e7a):
+ * We pair kcenon::thread::thread_pool + kcenon::thread::thread_worker +
+ * kcenon::thread::cancellation_token with a custom bounded SalusPrioritizedQueue
+ * (derived from kcenon::thread::job_queue). We intentionally avoid
+ * typed_thread_worker_t (whose condition wait lacks enqueue notification without a
+ * polling wake_interval) and aging_typed_job_queue_t::enable_priority_aging()
+ * (whose upstream aging loop suffers raw-pointer UAF when unregister_aging_job
+ * is omitted).
  */
 
 #include "../abi/salus_rt_pool.h"
@@ -14,13 +20,23 @@
 
 #if defined(SALUS_USE_KCENON_THREAD) && SALUS_USE_KCENON_THREAD
 
+#include <kcenon/thread/core/callback_job.h>
+#include <kcenon/thread/core/cancellation_token.h>
+#include <kcenon/thread/core/error_handling.h>
+#include <kcenon/thread/core/job_queue.h>
+#include <kcenon/thread/core/thread_worker.h>
+#include <kcenon/thread/impl/typed_pool/job_types.h>
 #include <kcenon/thread/thread_pool.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -29,10 +45,369 @@ namespace {
 
 constexpr std::size_t kMaxPools = 64;
 constexpr int32_t kMaxWorkers = 64;
-constexpr int32_t kMaxInFlight = 4096;
+constexpr std::size_t kMaxQueued = 256;
 constexpr int32_t kMaxWorkIters = 1000000;
 
+struct WorkerBinding {
+    std::uint32_t worker_index = 0;
+    std::vector<kcenon::thread::job_types> order;
+    bool custom_order = false;
+};
+
+thread_local const WorkerBinding* g_worker_binding = nullptr;
+
+bool valid_priority(int32_t priority) noexcept {
+    return priority == SALUS_RT_PRIO_HIGH ||
+           priority == SALUS_RT_PRIO_NORMAL ||
+           priority == SALUS_RT_PRIO_LOW;
+}
+
+kcenon::thread::job_types to_kcenon_job_type(int32_t priority) noexcept {
+    if (priority == SALUS_RT_PRIO_HIGH) return kcenon::thread::job_types::RealTime;
+    if (priority == SALUS_RT_PRIO_LOW) return kcenon::thread::job_types::Background;
+    return kcenon::thread::job_types::Batch;
+}
+
+struct JobState {
+    int64_t job_id = 0;
+    std::promise<int32_t> promise;
+    std::uint32_t worker_index = 0;
+    std::uint64_t claim_order = 0;
+};
+
+class SalusPrioritizedJob final : public kcenon::thread::callback_job {
+public:
+    SalusPrioritizedJob(
+        std::function<kcenon::common::VoidResult(void)> cb,
+        int64_t job_id,
+        kcenon::thread::job_types priority,
+        std::shared_ptr<JobState> state)
+        : callback_job(std::move(cb), "salus_prioritized_job"),
+          job_id_(job_id),
+          priority_(priority),
+          state_(std::move(state)) {}
+
+    int64_t salus_job_id() const noexcept { return job_id_; }
+    kcenon::thread::job_types salus_priority() const noexcept { return priority_; }
+    std::uint64_t enqueue_seq() const noexcept { return enqueue_seq_; }
+    std::uint64_t enqueued_at_dispatch() const noexcept { return enqueued_at_dispatch_; }
+
+    void set_queue_stamps(std::uint64_t seq, std::uint64_t dispatch) noexcept {
+        enqueue_seq_ = seq;
+        enqueued_at_dispatch_ = dispatch;
+    }
+
+    void stamp_claim(std::uint32_t worker, std::uint64_t order) noexcept {
+        if (state_) {
+            state_->worker_index = worker;
+            state_->claim_order = order;
+        }
+    }
+
+private:
+    int64_t job_id_ = 0;
+    kcenon::thread::job_types priority_ = kcenon::thread::job_types::Batch;
+    std::uint64_t enqueue_seq_ = 0;
+    std::uint64_t enqueued_at_dispatch_ = 0;
+    std::shared_ptr<JobState> state_;
+};
+
+class SalusPrioritizedQueue final : public kcenon::thread::job_queue {
+public:
+    SalusPrioritizedQueue(
+        bool custom_order,
+        std::array<bool, 3> eligible,
+        std::atomic<int64_t>& claims_counter)
+        : job_queue(std::optional<std::size_t>(kMaxQueued)),
+          custom_order_(custom_order),
+          eligible_(eligible),
+          claims_counter_(claims_counter) {}
+
+    bool is_grade_eligible(int32_t priority) const noexcept {
+        const auto idx = static_cast<std::size_t>(to_kcenon_job_type(priority));
+        return idx < eligible_.size() && eligible_[idx];
+    }
+
+    auto enqueue(std::unique_ptr<kcenon::thread::job>&& value) -> kcenon::common::VoidResult override {
+        if (stop_.load()) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                "Job queue is stopped",
+                "thread_system"};
+        }
+        auto* raw = dynamic_cast<SalusPrioritizedJob*>(value.get());
+        if (!raw) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::invalid_argument),
+                "expected SalusPrioritizedJob",
+                "thread_system"};
+        }
+        const auto prio = static_cast<std::size_t>(raw->salus_priority());
+        if (prio >= lanes_.size() || !eligible_[prio]) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::invalid_argument),
+                "job priority has no eligible worker",
+                "thread_system"};
+        }
+        {
+            std::scoped_lock<std::mutex> lock(mutex_);
+            if (stop_.load()) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                    "Job queue is stopped",
+                    "thread_system"};
+            }
+            if (queued_count_locked() >= kMaxQueued) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::queue_full),
+                    "Job queue is full",
+                    "thread_system"};
+            }
+            value.release();
+            std::unique_ptr<SalusPrioritizedJob> typed(raw);
+            typed->set_queue_stamps(++next_seq_, dispatches_);
+            lanes_[prio].push_back(std::move(typed));
+        }
+        condition_.notify_all();
+        return kcenon::common::ok();
+    }
+
+    auto enqueue_batch(std::vector<std::unique_ptr<kcenon::thread::job>>&& jobs)
+        -> kcenon::common::VoidResult override {
+        if (stop_.load()) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                "Job queue is stopped",
+                "thread_system"};
+        }
+        std::vector<std::unique_ptr<SalusPrioritizedJob>> checked;
+        checked.reserve(jobs.size());
+        for (const auto& j : jobs) {
+            auto* raw = dynamic_cast<SalusPrioritizedJob*>(j.get());
+            if (!raw) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::invalid_argument),
+                    "expected SalusPrioritizedJob",
+                    "thread_system"};
+            }
+            const auto prio = static_cast<std::size_t>(raw->salus_priority());
+            if (prio >= lanes_.size() || !eligible_[prio]) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::invalid_argument),
+                    "job priority has no eligible worker",
+                    "thread_system"};
+            }
+        }
+        {
+            std::scoped_lock<std::mutex> lock(mutex_);
+            if (stop_.load()) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                    "Job queue is stopped",
+                    "thread_system"};
+            }
+            if (queued_count_locked() + jobs.size() > kMaxQueued) {
+                return kcenon::common::error_info{
+                    static_cast<int>(kcenon::thread::error_code::queue_full),
+                    "Job queue is full",
+                    "thread_system"};
+            }
+            for (auto& j : jobs) {
+                auto* raw = static_cast<SalusPrioritizedJob*>(j.release());
+                std::unique_ptr<SalusPrioritizedJob> typed(raw);
+                typed->set_queue_stamps(++next_seq_, dispatches_);
+                lanes_[static_cast<std::size_t>(typed->salus_priority())].push_back(std::move(typed));
+            }
+        }
+        condition_.notify_all();
+        return kcenon::common::ok();
+    }
+
+    auto dequeue(void) -> kcenon::common::Result<std::unique_ptr<kcenon::thread::job>> override {
+        const WorkerBinding* binding = g_worker_binding;
+        std::unique_lock<std::mutex> lock(mutex_);
+        condition_.wait(lock, [&]() {
+            return stop_.load() || has_eligible_locked(binding);
+        });
+        if (stop_.load()) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                "Job queue is stopped",
+                "thread_system"};
+        }
+        auto popped = pop_for_binding_locked(binding);
+        if (!popped) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_empty),
+                "there are no jobs to dequeue",
+                "thread_system"};
+        }
+        return std::unique_ptr<kcenon::thread::job>(std::move(popped));
+    }
+
+    auto try_dequeue(void) -> kcenon::common::Result<std::unique_ptr<kcenon::thread::job>> override {
+        if (stop_.load()) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                "Job queue is stopped",
+                "thread_system"};
+        }
+        const WorkerBinding* binding = g_worker_binding;
+        std::scoped_lock<std::mutex> lock(mutex_);
+        if (stop_.load()) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_stopped),
+                "Job queue is stopped",
+                "thread_system"};
+        }
+        auto popped = pop_for_binding_locked(binding);
+        if (!popped) {
+            return kcenon::common::error_info{
+                static_cast<int>(kcenon::thread::error_code::queue_empty),
+                "there are no jobs to dequeue",
+                "thread_system"};
+        }
+        return std::unique_ptr<kcenon::thread::job>(std::move(popped));
+    }
+
+    auto clear(void) -> void override {
+        std::vector<std::unique_ptr<SalusPrioritizedJob>> discarded;
+        {
+            std::scoped_lock<std::mutex> lock(mutex_);
+            discarded.reserve(queued_count_locked());
+            for (auto& lane : lanes_) {
+                for (auto& item : lane) discarded.push_back(std::move(item));
+                lane.clear();
+            }
+            condition_.notify_all();
+        }
+        discarded.clear();
+    }
+
+    bool cancel_job(int64_t job_id) {
+        std::unique_ptr<SalusPrioritizedJob> discarded;
+        bool removed = false;
+        {
+            std::scoped_lock<std::mutex> lock(mutex_);
+            for (auto& lane : lanes_) {
+                for (auto it = lane.begin(); it != lane.end(); ++it) {
+                    if ((*it)->salus_job_id() == job_id) {
+                        discarded = std::move(*it);
+                        lane.erase(it);
+                        removed = true;
+                        break;
+                    }
+                }
+                if (removed) break;
+            }
+        }
+        discarded.reset();
+        return removed;
+    }
+
+    int32_t queued_count() const noexcept {
+        std::scoped_lock<std::mutex> lock(mutex_);
+        return static_cast<int32_t>(queued_count_locked());
+    }
+
+private:
+    static constexpr std::array<kcenon::thread::job_types, 3> kDefaultOrder{
+        kcenon::thread::job_types::RealTime,
+        kcenon::thread::job_types::Batch,
+        kcenon::thread::job_types::Background,
+    };
+
+    std::size_t queued_count_locked() const noexcept {
+        return lanes_[0].size() + lanes_[1].size() + lanes_[2].size();
+    }
+
+    bool has_eligible_locked(const WorkerBinding* binding) const noexcept {
+        if (binding && !binding->order.empty()) {
+            for (const auto p : binding->order) {
+                if (!lanes_[static_cast<std::size_t>(p)].empty()) return true;
+            }
+            return false;
+        }
+        return !lanes_[0].empty() || !lanes_[1].empty() || !lanes_[2].empty();
+    }
+
+    std::unique_ptr<SalusPrioritizedJob> pop_for_binding_locked(const WorkerBinding* binding) noexcept {
+        const std::size_t count = (binding && !binding->order.empty()) ? binding->order.size() : kDefaultOrder.size();
+        auto order_at = [&](std::size_t i) -> kcenon::thread::job_types {
+            return (binding && !binding->order.empty()) ? binding->order[i] : kDefaultOrder[i];
+        };
+
+        std::optional<std::size_t> chosen_lane;
+        if (custom_order_) {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto idx = static_cast<std::size_t>(order_at(i));
+                if (!lanes_[idx].empty()) {
+                    chosen_lane = idx;
+                    break;
+                }
+            }
+        } else {
+            int best_eff = 1000;
+            std::uint64_t best_seq = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto idx = static_cast<std::size_t>(order_at(i));
+                if (lanes_[idx].empty()) continue;
+                const auto& front = lanes_[idx].front();
+                const std::uint64_t age =
+                    dispatches_ > front->enqueued_at_dispatch() ? (dispatches_ - front->enqueued_at_dispatch()) : 0;
+                const int boost = static_cast<int>(age / 8);
+                const int eff = std::max(0, static_cast<int>(i) - boost);
+                if (!chosen_lane || eff < best_eff || (eff == best_eff && front->enqueue_seq() < best_seq)) {
+                    chosen_lane = idx;
+                    best_eff = eff;
+                    best_seq = front->enqueue_seq();
+                }
+            }
+        }
+
+        if (!chosen_lane) return nullptr;
+        auto popped = std::move(lanes_[*chosen_lane].front());
+        lanes_[*chosen_lane].pop_front();
+        ++dispatches_;
+        const std::uint64_t order_num = static_cast<std::uint64_t>(
+            claims_counter_.fetch_add(1, std::memory_order_relaxed) + 1);
+        const std::uint32_t w_idx = binding ? binding->worker_index : 0u;
+        popped->stamp_claim(w_idx, order_num);
+        return popped;
+    }
+
+    const bool custom_order_ = false;
+    const std::array<bool, 3> eligible_{true, true, true};
+    std::atomic<int64_t>& claims_counter_;
+    std::array<std::deque<std::unique_ptr<SalusPrioritizedJob>>, 3> lanes_;
+    std::uint64_t next_seq_ = 0;
+    std::uint64_t dispatches_ = 0;
+};
+
+class SalusPriorityWorker final : public kcenon::thread::thread_worker {
+public:
+    SalusPriorityWorker(std::uint32_t index, std::vector<kcenon::thread::job_types> order, bool custom_order)
+        : thread_worker(true), binding_{index, std::move(order), custom_order} {}
+
+protected:
+    auto before_start(void) -> kcenon::common::VoidResult override {
+        g_worker_binding = &binding_;
+        return kcenon::common::ok();
+    }
+
+    auto after_stop(void) -> kcenon::common::VoidResult override {
+        g_worker_binding = nullptr;
+        return kcenon::common::ok();
+    }
+
+private:
+    WorkerBinding binding_;
+};
+
 struct KcenonPoolSlot {
+    std::atomic<int64_t> claims{0};
+    kcenon::thread::cancellation_token cancel_token = kcenon::thread::cancellation_token::create();
+    std::shared_ptr<SalusPrioritizedQueue> queue;
     std::shared_ptr<kcenon::thread::thread_pool> pool;
     std::mutex jobs_mu;
     std::unordered_map<int64_t, std::future<int32_t>> futures;
@@ -40,8 +415,16 @@ struct KcenonPoolSlot {
     std::atomic<bool> closed{false};
     std::atomic<int32_t> active{0};
     std::atomic<int32_t> peak_active{0};
-    std::atomic<int32_t> in_flight{0};
-    std::atomic<int64_t> claims{0};
+};
+
+struct ActiveScope {
+    KcenonPoolSlot& slot;
+    explicit ActiveScope(KcenonPoolSlot& s) noexcept : slot(s) {
+        const int32_t cur = slot.active.fetch_add(1, std::memory_order_relaxed) + 1;
+        int32_t prev = slot.peak_active.load(std::memory_order_relaxed);
+        while (cur > prev && !slot.peak_active.compare_exchange_weak(prev, cur, std::memory_order_relaxed)) {}
+    }
+    ~ActiveScope() { slot.active.fetch_sub(1, std::memory_order_relaxed); }
 };
 
 struct KcenonPoolRegistry {
@@ -60,44 +443,20 @@ std::shared_ptr<KcenonPoolSlot> lookup_slot(int32_t handle) noexcept {
     return reg.table.get_locked(handle);
 }
 
-bool valid_priority(int32_t priority) noexcept {
-    return priority == SALUS_RT_PRIO_HIGH ||
-           priority == SALUS_RT_PRIO_NORMAL ||
-           priority == SALUS_RT_PRIO_LOW;
-}
-
-int32_t compute_mix_i32(int32_t payload, int32_t work_iters) noexcept {
-    std::uint32_t acc = static_cast<std::uint32_t>(payload) ^ 0x811c9dc5u;
-    for (int32_t i = 0; i < work_iters; ++i) {
-        acc ^= static_cast<std::uint32_t>(i) + 0x9e3779b9u;
-        acc *= 0x01000193u;
-        acc ^= (acc >> 13);
-    }
-    return static_cast<int32_t>(acc & 0x7fffffffu);
-}
-
-void record_active_enter(KcenonPoolSlot& slot) noexcept {
-    const int32_t cur = slot.active.fetch_add(1, std::memory_order_relaxed) + 1;
-    int32_t prev = slot.peak_active.load(std::memory_order_relaxed);
-    while (cur > prev && !slot.peak_active.compare_exchange_weak(prev, cur, std::memory_order_relaxed)) {}
-    slot.claims.fetch_add(1, std::memory_order_relaxed);
-}
-
-} // namespace
-
-extern "C" {
-
-const char* salus_rt_pool_backend_name(void) {
-    return "kcenon::thread";
-}
-
-int32_t salus_rt_pool_create(int32_t workers) {
-    if (workers < 1 || workers > kMaxWorkers) return SALUS_RT_ERR_INVALID;
+int32_t create_pool_impl(
+    int32_t workers,
+    std::vector<std::vector<kcenon::thread::job_types>> orders,
+    bool custom_order,
+    std::array<bool, 3> eligible) noexcept {
     try {
         auto slot = std::make_shared<KcenonPoolSlot>();
-        slot->pool = std::make_shared<kcenon::thread::thread_pool>("salus_rt_pool");
+        slot->queue = std::make_shared<SalusPrioritizedQueue>(custom_order, eligible, slot->claims);
+        slot->pool = std::make_shared<kcenon::thread::thread_pool>("salus_rt_pool", slot->queue);
         for (int32_t i = 0; i < workers; ++i) {
-            auto worker = std::make_unique<kcenon::thread::thread_worker>();
+            auto worker = std::make_unique<SalusPriorityWorker>(
+                static_cast<std::uint32_t>(i),
+                std::move(orders[static_cast<std::size_t>(i)]),
+                custom_order);
             auto add_res = slot->pool->enqueue(std::move(worker));
             if (add_res.is_err()) return SALUS_RT_ERR_PANIC;
         }
@@ -112,62 +471,158 @@ int32_t salus_rt_pool_create(int32_t workers) {
     }
 }
 
+template <typename InvokeFn>
+int32_t submit_impl(
+    int32_t handle,
+    int32_t priority,
+    InvokeFn invoke_fn,
+    int64_t* out_job_id) noexcept {
+    if (!out_job_id || !valid_priority(priority)) return SALUS_RT_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot || !slot->pool || !slot->queue) return SALUS_RT_ERR_NOT_FOUND;
+    if (!slot->queue->is_grade_eligible(priority)) return SALUS_RT_ERR_INVALID;
+    if (slot->closed.load(std::memory_order_acquire)) return SALUS_RT_ERR_CLOSED;
+
+    try {
+        auto state = std::make_shared<JobState>();
+        auto fut = state->promise.get_future();
+        int64_t job_id = 0;
+        {
+            std::lock_guard<std::mutex> lock(slot->jobs_mu);
+            if (slot->closed.load(std::memory_order_acquire)) return SALUS_RT_ERR_CLOSED;
+            job_id = slot->next_job_id++;
+            state->job_id = job_id;
+            slot->futures.emplace(job_id, std::move(fut));
+        }
+
+        const auto cancel_tok = slot->cancel_token;
+        auto job = std::make_unique<SalusPrioritizedJob>(
+            [slot, state, cancel_tok, invoke_fn]() -> kcenon::common::VoidResult {
+                ActiveScope active_guard(*slot);
+                if (cancel_tok.is_cancelled()) {
+                    try {
+                        throw std::runtime_error("salus pool job cancelled");
+                    } catch (...) {
+                        state->promise.set_exception(std::current_exception());
+                    }
+                    return kcenon::common::ok();
+                }
+                try {
+                    const int32_t value = invoke_fn(state->worker_index, state->claim_order);
+                    state->promise.set_value(value);
+                } catch (...) {
+                    state->promise.set_exception(std::current_exception());
+                }
+                return kcenon::common::ok();
+            },
+            job_id,
+            to_kcenon_job_type(priority),
+            state);
+
+        auto enqueue_res = slot->pool->enqueue(std::move(job));
+        if (enqueue_res.is_err()) {
+            {
+                std::lock_guard<std::mutex> lock(slot->jobs_mu);
+                slot->futures.erase(job_id);
+            }
+            const int code = enqueue_res.error().code;
+            if (code == static_cast<int>(kcenon::thread::error_code::queue_stopped)) return SALUS_RT_ERR_CLOSED;
+            if (code == static_cast<int>(kcenon::thread::error_code::invalid_argument)) return SALUS_RT_ERR_INVALID;
+            return SALUS_RT_ERR_FULL;
+        }
+        *out_job_id = job_id;
+        return SALUS_RT_OK;
+    } catch (...) {
+        return SALUS_RT_ERR_PANIC;
+    }
+}
+
+int32_t compute_mix_i32(int32_t payload, int32_t work_iters) noexcept {
+    std::uint32_t acc = static_cast<std::uint32_t>(payload) ^ 0x811c9dc5u;
+    for (int32_t i = 0; i < work_iters; ++i) {
+        acc ^= static_cast<std::uint32_t>(i) + 0x9e3779b9u;
+        acc *= 0x01000193u;
+        acc ^= (acc >> 13);
+    }
+    return static_cast<int32_t>(acc & 0x7fffffffu);
+}
+
+} // namespace
+
+extern "C" {
+
+const char* salus_rt_pool_backend_name(void) {
+    return "kcenon::thread";
+}
+
+int32_t salus_rt_pool_create(int32_t workers) {
+    if (workers < 1 || workers > kMaxWorkers) return SALUS_RT_ERR_INVALID;
+    std::vector<std::vector<kcenon::thread::job_types>> orders;
+    orders.reserve(static_cast<std::size_t>(workers));
+    for (int32_t i = 0; i < workers; ++i) {
+        orders.push_back(kcenon::thread::get_all_job_types());
+    }
+    return create_pool_impl(workers, std::move(orders), false, {true, true, true});
+}
+
+int32_t salus_rt_pool_create_ordered(
+    int32_t workers,
+    const int32_t* worker_priorities,
+    const int32_t* worker_counts) {
+    if (workers < 1 || workers > kMaxWorkers || !worker_priorities || !worker_counts) {
+        return SALUS_RT_ERR_INVALID;
+    }
+    try {
+        std::vector<std::vector<kcenon::thread::job_types>> orders;
+        orders.reserve(static_cast<std::size_t>(workers));
+        std::array<bool, 3> eligible{false, false, false};
+        std::size_t offset = 0;
+        for (int32_t w = 0; w < workers; ++w) {
+            const int32_t cnt = worker_counts[w];
+            if (cnt < 1 || cnt > 3) return SALUS_RT_ERR_INVALID;
+            std::vector<kcenon::thread::job_types> list;
+            list.reserve(static_cast<std::size_t>(cnt));
+            unsigned seen = 0;
+            for (int32_t k = 0; k < cnt; ++k) {
+                const int32_t g = worker_priorities[offset++];
+                if (!valid_priority(g)) return SALUS_RT_ERR_INVALID;
+                const unsigned bit = 1u << static_cast<unsigned>(g);
+                if (seen & bit) return SALUS_RT_ERR_INVALID;
+                seen |= bit;
+                const auto kt = to_kcenon_job_type(g);
+                eligible[static_cast<std::size_t>(kt)] = true;
+                list.push_back(kt);
+            }
+            orders.push_back(std::move(list));
+        }
+        return create_pool_impl(workers, std::move(orders), true, eligible);
+    } catch (...) {
+        return SALUS_RT_ERR_PANIC;
+    }
+}
+
 int32_t salus_rt_pool_submit(
     int32_t handle,
     int32_t priority,
     salus_rt_pool_fn fn,
     void* ctx,
     int64_t* out_job_id) {
-    if (!fn || !out_job_id || !valid_priority(priority)) return SALUS_RT_ERR_INVALID;
-    auto slot = lookup_slot(handle);
-    if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
-    if (slot->closed.load(std::memory_order_acquire)) return SALUS_RT_ERR_CLOSED;
+    if (!fn) return SALUS_RT_ERR_INVALID;
+    return submit_impl(handle, priority, [fn, ctx](std::uint32_t, std::uint64_t) -> int32_t {
+        return fn(ctx);
+    }, out_job_id);
+}
 
-    if (slot->in_flight.fetch_add(1, std::memory_order_acq_rel) >= kMaxInFlight) {
-        slot->in_flight.fetch_sub(1, std::memory_order_release);
-        return SALUS_RT_ERR_FULL;
-    }
-
-    try {
-        auto promise = std::make_shared<std::promise<int32_t>>();
-        auto fut = promise->get_future();
-        int64_t job_id = 0;
-        {
-            std::lock_guard<std::mutex> lock(slot->jobs_mu);
-            if (slot->closed.load(std::memory_order_acquire)) {
-                slot->in_flight.fetch_sub(1, std::memory_order_release);
-                return SALUS_RT_ERR_CLOSED;
-            }
-            job_id = slot->next_job_id++;
-            slot->futures.emplace(job_id, std::move(fut));
-        }
-
-        auto job = std::make_unique<kcenon::thread::callback_job>(
-            [slot, promise, fn, ctx]() -> kcenon::common::VoidResult {
-                record_active_enter(*slot);
-                try {
-                    const int32_t value = fn(ctx);
-                    promise->set_value(value);
-                } catch (...) {
-                    promise->set_exception(std::current_exception());
-                }
-                slot->active.fetch_sub(1, std::memory_order_relaxed);
-                slot->in_flight.fetch_sub(1, std::memory_order_release);
-                return kcenon::common::ok();
-            });
-        auto enqueue_res = slot->pool->enqueue(std::move(job));
-        if (enqueue_res.is_err()) {
-            slot->in_flight.fetch_sub(1, std::memory_order_release);
-            std::lock_guard<std::mutex> lock(slot->jobs_mu);
-            slot->futures.erase(job_id);
-            return SALUS_RT_ERR_FULL;
-        }
-        *out_job_id = job_id;
-        return SALUS_RT_OK;
-    } catch (...) {
-        slot->in_flight.fetch_sub(1, std::memory_order_release);
-        return SALUS_RT_ERR_PANIC;
-    }
+int32_t salus_rt_pool_submit_with_claim(
+    int32_t handle,
+    int32_t priority,
+    salus_rt_pool_claim_fn fn,
+    void* ctx,
+    int64_t* out_job_id) {
+    if (!fn) return SALUS_RT_ERR_INVALID;
+    return submit_impl(handle, priority, [fn, ctx](std::uint32_t worker, std::uint64_t order) -> int32_t {
+        return fn(ctx, worker, order);
+    }, out_job_id);
 }
 
 int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) {
@@ -191,6 +646,18 @@ int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) 
     }
 }
 
+int32_t salus_rt_pool_cancel_job(int32_t handle, int64_t job_id) {
+    if (job_id <= 0) return SALUS_RT_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot || !slot->queue) return SALUS_RT_ERR_NOT_FOUND;
+    if (!slot->queue->cancel_job(job_id)) return SALUS_RT_ERR_NOT_FOUND;
+    {
+        std::lock_guard<std::mutex> lock(slot->jobs_mu);
+        slot->futures.erase(job_id);
+    }
+    return SALUS_RT_OK;
+}
+
 int32_t salus_rt_pool_run_i32(
     int32_t handle,
     int32_t priority,
@@ -203,18 +670,22 @@ int32_t salus_rt_pool_run_i32(
         int32_t payload;
         int32_t work_iters;
     };
-    ComputeArgs args{payload, work_iters};
+    auto* args = new (std::nothrow) ComputeArgs{payload, work_iters};
+    if (!args) return SALUS_RT_ERR_PANIC;
     int64_t job_id = 0;
     const int32_t submit_rc = salus_rt_pool_submit(
         handle,
         priority,
         [](void* raw) -> int32_t {
-            const auto* a = static_cast<const ComputeArgs*>(raw);
+            std::unique_ptr<ComputeArgs> a(static_cast<ComputeArgs*>(raw));
             return compute_mix_i32(a->payload, a->work_iters);
         },
-        &args,
+        args,
         &job_id);
-    if (submit_rc != SALUS_RT_OK) return submit_rc;
+    if (submit_rc != SALUS_RT_OK) {
+        delete args;
+        return submit_rc;
+    }
     int32_t result = 0;
     const int32_t wait_rc = salus_rt_pool_wait(handle, job_id, &result);
     if (wait_rc != SALUS_RT_OK) return wait_rc;
@@ -225,6 +696,7 @@ int32_t salus_rt_pool_cancel_pending(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
     slot->closed.store(true, std::memory_order_release);
+    slot->cancel_token.cancel();
     slot->pool->stop(true);
     return SALUS_RT_OK;
 }
@@ -241,6 +713,12 @@ int64_t salus_rt_pool_claims(int32_t handle) {
     return slot->claims.load(std::memory_order_relaxed);
 }
 
+int32_t salus_rt_pool_queued_count(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot || !slot->queue) return SALUS_RT_ERR_NOT_FOUND;
+    return slot->queue->queued_count();
+}
+
 int32_t salus_rt_pool_destroy(int32_t handle) {
     std::shared_ptr<KcenonPoolSlot> removed;
     {
@@ -250,6 +728,7 @@ int32_t salus_rt_pool_destroy(int32_t handle) {
     }
     if (removed && removed->pool) {
         removed->closed.store(true, std::memory_order_release);
+        removed->cancel_token.cancel();
         removed->pool->stop(true);
     }
     return SALUS_RT_OK;
