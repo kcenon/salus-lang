@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.log;
 
 extern "C" {
@@ -12,8 +13,11 @@ extern "C" {
     fn salus_rt_metric_hist_max_ms(name: str) -> i64;
 }
 
+#[req("REQ-STD-LOG")]
 export fn level_info() -> i32 { 0 }
+#[req("REQ-STD-LOG")]
 export fn level_warn() -> i32 { 1 }
+#[req("REQ-STD-LOG")]
 export fn level_error() -> i32 { 2 }
 
 fn log_has_nul(s: str) -> bool {
@@ -28,28 +32,33 @@ fn log_has_nul(s: str) -> bool {
     return false;
 }
 
+#[req("REQ-STD-LOG")]
 export fn open(path: str) -> i32 {
     if log_has_nul(path) { return -7; }
     #[safety("salus_rt_log_open enforces channel separation from active audit sinks")]
     unsafe { salus_rt_log_open(path) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn write(handle: i32, level: i32, component: str, message: str) -> i32 {
     if log_has_nul(component) || log_has_nul(message) { return -7; }
     #[safety("salus_rt_log_write redacts PHI/token patterns before writing JSONL operational log")]
     unsafe { salus_rt_log_write(handle, level, component, message) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn redaction_count(handle: i32) -> i64 {
     #[safety("salus_rt_log_redaction_count reads redaction counter from validated handle")]
     unsafe { salus_rt_log_redaction_count(handle) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_log_close closes operational log sink and releases handle slot")]
     unsafe { salus_rt_log_close(handle) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn counter_inc(name: str, delta: i64) -> i32 {
     if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_counter_inc updates bounded counter table (max 128 entries, name < 128 bytes)")]
@@ -57,30 +66,35 @@ export fn counter_inc(name: str, delta: i64) -> i32 {
 }
 
 /// Checked counter lookup returning `None` if `name` contains an embedded NUL byte.
+#[req("REQ-STD-LOG")]
 export fn try_counter_get(name: str) -> i64? {
     if log_has_nul(name) { return None; }
     return Some(counter_get(name));
 }
 
 /// Legacy counter lookup (prefer `try_counter_get` to distinguish invalid NUL names from negative counters).
+#[req("REQ-STD-LOG")]
 export fn counter_get(name: str) -> i64 {
     if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_counter_get reads named counter value")]
     unsafe { salus_rt_metric_counter_get(name) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn hist_observe_ms(name: str, value_ms: i64) -> i32 {
     if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_observe_ms validates non-negative latency sample")]
     unsafe { salus_rt_metric_hist_observe_ms(name, value_ms) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn hist_count(name: str) -> i64 {
     if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_count reads sample count for named histogram")]
     unsafe { salus_rt_metric_hist_count(name) }
 }
 
+#[req("REQ-STD-LOG")]
 export fn hist_max_ms(name: str) -> i64 {
     if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_max_ms reads max latency for named histogram")]
@@ -112,8 +126,10 @@ export struct OpLog {
         }
     }
 
+    #[req("REQ-STD-LOG")]
     export fn raw_handle(&self) -> i32 { self.handle }
 
+    #[req("REQ-STD-LOG")]
     export fn write(&mut self, level: i32, component: str, message: str) -> Result<i32, LogError> {
         if has_nul(component) || has_nul(message) {
             return Err(LogError { code: -7, op: "write_nul" });
@@ -124,6 +140,7 @@ export struct OpLog {
     }
 }
 
+#[req("REQ-STD-LOG")]
 export fn open_raii(path: str) -> Result<OpLog, LogError> {
     if has_nul(path) { return Err(LogError { code: -7, op: "open_nul" }); }
     let h = open(path);

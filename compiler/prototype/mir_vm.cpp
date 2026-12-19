@@ -2040,11 +2040,16 @@ void Machine::step() {
         store(frame, inst.dst, d);
         break;
     }
-    case Op::Audit:
+    case Op::Audit: {
+        const std::string& reason = as<std::string>(arg(frame, inst, 0));
+        if (inst.text == "phi_reveal" && reason.find_first_not_of(" \t\r\n") == std::string::npos) {
+            fail("panic", inst.pos, "Phi.reveal() requires a non-empty audit reason [CL-10]");
+        }
         out_.flush();
-        audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
+        audit_ << salus::audit_line(reason);
         audit_.flush();
         break;
+    }
     case Op::DevBreakpointIf:
         if (as<bool>(arg(frame, inst, 0))) hit("dev.breakpoint", inst.pos);
         break;

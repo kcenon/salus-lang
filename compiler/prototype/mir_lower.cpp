@@ -2629,7 +2629,7 @@ private:
             case detail::Method::CheckedConvert:
             case detail::Method::RoundConvert: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {
-                append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
+                fn_.code[append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)})].text = "phi_reveal";
                 if (fn_.slots.at(args.front()) == Type::Phi) {
                     const Index out = slot(Type::Text);
                     append(Op::Reveal, e.pos, out, {args.front()});

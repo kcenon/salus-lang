@@ -1,15 +1,19 @@
+#![safety_class(B)]
 module salus.strings;
 
+#[req("REQ-STD-STRINGS")]
 export fn is_empty(s: str) -> bool {
     text::byte_len(s) == 0
 }
 
 /// Returns the byte length of `s`.
+#[req("REQ-STD-STRINGS")]
 export fn len(s: str) -> i32 {
     text::byte_len(s)
 }
 
 /// Returns the number of UTF-8 Unicode scalar values (codepoints) in `s`.
+#[req("REQ-STD-STRINGS")]
 export fn char_len(s: str) -> i32 {
     let n = text::byte_len(s);
     var count: i32 = 0;
@@ -25,6 +29,7 @@ export fn char_len(s: str) -> i32 {
     return count;
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn trim(s: str) -> str {
     text::trim(s)
 }
@@ -33,6 +38,7 @@ fn is_space_byte(b: i32) -> bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn trim_start(s: str) -> str {
     let n = text::byte_len(s);
     var i: i32 = 0;
@@ -42,6 +48,7 @@ export fn trim_start(s: str) -> str {
     return text::slice(s, i, n);
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn trim_end(s: str) -> str {
     var end: i32 = text::byte_len(s);
     while end > 0 && is_space_byte(text::byte_at(s, end - 1)) {
@@ -50,18 +57,22 @@ export fn trim_end(s: str) -> str {
     return text::slice(s, 0, end);
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn contains(haystack: str, needle: str) -> bool {
     text::contains(haystack, needle)
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn starts_with(s: str, prefix: str) -> bool {
     text::starts_with(s, prefix)
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn ends_with(s: str, suffix: str) -> bool {
     text::ends_with(s, suffix)
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn index_of(haystack: str, needle: str) -> i32? {
     let idx = text::index_of(haystack, needle);
     if idx < 0 {
@@ -70,6 +81,7 @@ export fn index_of(haystack: str, needle: str) -> i32? {
     return Some(idx);
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn last_index_of(haystack: str, needle: str) -> i32? {
     let hlen = text::byte_len(haystack);
     let nlen = text::byte_len(needle);
@@ -94,11 +106,13 @@ export fn last_index_of(haystack: str, needle: str) -> i32? {
     return None;
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn replace(s: str, from: str, to: str) -> str {
     text::replace(s, from, to)
 }
 
 /// Splits `s` by `sep` into a `Vec<str>` in O(n) time without suffix copying.
+#[req("REQ-STD-STRINGS")]
 export fn split(s: str, sep: str) -> Vec<str> {
     var out: Vec<str> = Vec::<str>::new();
     let slen = text::byte_len(sep);
@@ -135,6 +149,7 @@ export fn split(s: str, sep: str) -> Vec<str> {
 }
 
 /// Pairwise bottom-up concatenation of `chunks` in O(total_bytes * log(k)) instead of O(n^2).
+#[req("REQ-STD-STRINGS")]
 export fn concat_chunks(chunks: &Vec<str>) -> str {
     let n = chunks.len();
     if n == 0 {
@@ -169,6 +184,7 @@ export fn concat_chunks(chunks: &Vec<str>) -> str {
 }
 
 /// Joins elements of `parts` with `sep` using pairwise concatenation (no O(n^2) string copying).
+#[req("REQ-STD-STRINGS")]
 export fn join(parts: &Vec<str>, sep: str) -> str {
     let n = parts.len();
     if n == 0 {
@@ -190,6 +206,7 @@ export fn join(parts: &Vec<str>, sep: str) -> str {
 }
 
 /// Repeats `s` `count` times in O(log n) concatenations (capped at 65536 repetitions and 262144 output bytes).
+#[req("REQ-STD-STRINGS")]
 export fn repeat(s: str, count: i32) -> str {
     let slen = text::byte_len(s);
     if count <= 0 || slen == 0 {
@@ -213,6 +230,7 @@ export fn repeat(s: str, count: i32) -> str {
 }
 
 /// Left-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, prefix capped at 262144 bytes).
+#[req("REQ-STD-STRINGS")]
 export fn pad_left(s: str, width: i32, pad_char: str) -> str {
     let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
@@ -230,6 +248,7 @@ export fn pad_left(s: str, width: i32, pad_char: str) -> str {
 }
 
 /// Right-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, suffix capped at 262144 bytes).
+#[req("REQ-STD-STRINGS")]
 export fn pad_right(s: str, width: i32, pad_char: str) -> str {
     let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
@@ -255,6 +274,7 @@ fn ascii_char_from_code(b: i32) -> str {
 }
 
 /// Converts ASCII lowercase letters to uppercase while preserving all multi-byte UTF-8 sequences intact.
+#[req("REQ-STD-STRINGS")]
 export fn to_upper(s: str) -> str {
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
@@ -289,6 +309,7 @@ export fn to_upper(s: str) -> str {
 }
 
 /// Converts ASCII uppercase letters to lowercase while preserving all multi-byte UTF-8 sequences intact.
+#[req("REQ-STD-STRINGS")]
 export fn to_lower(s: str) -> str {
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
@@ -322,6 +343,7 @@ export fn to_lower(s: str) -> str {
     return concat_chunks(&chunks);
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn is_ascii_digit(s: str) -> bool {
     let n = text::byte_len(s);
     if n == 0 {
@@ -338,6 +360,7 @@ export fn is_ascii_digit(s: str) -> bool {
     return true;
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn is_ascii_alpha(s: str) -> bool {
     let n = text::byte_len(s);
     if n == 0 {
@@ -356,6 +379,7 @@ export fn is_ascii_alpha(s: str) -> bool {
     return true;
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn parse_i32(s: str) -> i32? {
     let trimmed = text::trim(s);
     if !text::parse_i32_ok(trimmed) {
@@ -364,6 +388,7 @@ export fn parse_i32(s: str) -> i32? {
     return Some(text::parse_i32(trimmed));
 }
 
+#[req("REQ-STD-STRINGS")]
 export fn parse_i64(s: str) -> i64? {
     let trimmed = text::trim(s);
     if !text::parse_i64_ok(trimmed) {

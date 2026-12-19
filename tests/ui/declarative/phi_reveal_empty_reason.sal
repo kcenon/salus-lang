@@ -1,0 +1,11 @@
+module ui.phi_reveal_empty_reason;
+
+fn bad_empty(p: Phi<str>) -> str {
+    p.reveal("") // expect-error: E_PHI
+}
+
+fn bad_blank(p: Phi<str>) -> str {
+    p.reveal(" \t\n") // expect-error: E_PHI
+}
+
+fn main() {}

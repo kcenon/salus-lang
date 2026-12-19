@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.crypto;
 
 extern "C" {
@@ -11,6 +12,7 @@ extern "C" {
 }
 
 /// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn blake2b_hex(data: str) -> str {
     let n: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_blake2b_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
@@ -19,6 +21,7 @@ export fn blake2b_hex(data: str) -> str {
 
 /// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars, binary/NUL-safe).
 /// Keys longer than 64 bytes are pre-hashed with BLAKE2b-512 before keying.
+#[req("REQ-STD-CRYPTO")]
 export fn keyed_blake2b_hex(key: str, data: str) -> str {
     let kl: i64 = text::byte_len(key) as i64;
     let dl: i64 = text::byte_len(data) as i64;
@@ -27,11 +30,13 @@ export fn keyed_blake2b_hex(key: str, data: str) -> str {
 }
 
 /// Backward-compatible alias for `keyed_blake2b_hex` (uses native keyed BLAKE2b, not RFC 2104 HMAC).
+#[req("REQ-STD-CRYPTO")]
 export fn hmac_blake2b_hex(key: str, data: str) -> str {
     keyed_blake2b_hex(key, data)
 }
 
 /// Compares two strings in constant time over their exact byte lengths (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn constant_time_eq(a: str, b: str) -> bool {
     let la: i64 = text::byte_len(a) as i64;
     let lb: i64 = text::byte_len(b) as i64;
@@ -40,6 +45,7 @@ export fn constant_time_eq(a: str, b: str) -> bool {
 }
 
 /// Computes the FIPS 180-4 SHA-256 digest (64 lowercase hex chars) of `data` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn sha256_hex(data: str) -> str {
     let n: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_sha256_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
@@ -47,6 +53,7 @@ export fn sha256_hex(data: str) -> str {
 }
 
 /// Computes RFC 2104 HMAC-SHA256 (64 lowercase hex chars) for `data` under `key` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn hmac_sha256_hex(key: str, data: str) -> str {
     let kl: i64 = text::byte_len(key) as i64;
     let dl: i64 = text::byte_len(data) as i64;
@@ -55,12 +62,14 @@ export fn hmac_sha256_hex(key: str, data: str) -> str {
 }
 
 /// Generates `num_bytes` (clamped to 0..128) from the OS CSPRNG encoded as lowercase hex.
+#[req("REQ-STD-CRYPTO")]
 export fn random_bytes_hex(num_bytes: i32) -> str {
     #[safety("salus_rt_crypto_random_hex reads from OS CSPRNG into a thread-local hex buffer")]
     unsafe { salus_rt_crypto_random_hex(num_bytes) }
 }
 
 /// Generates an RFC 4122 version-4 UUID string using the OS CSPRNG.
+#[req("REQ-STD-CRYPTO")]
 export fn uuid_v4() -> str {
     #[safety("salus_rt_crypto_uuid_v4 formats 16 OS CSPRNG bytes into a thread-local UUID string")]
     unsafe { salus_rt_crypto_uuid_v4() }

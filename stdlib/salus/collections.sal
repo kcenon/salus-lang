@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.collections;
 
 /// Bounded FIFO buffer with explicit capacity for deterministic workloads.
@@ -10,23 +11,28 @@ export struct RingBuffer<T> {
     back: Vec<T>;
     cap: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.front.len() + self.back.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn capacity(&self) -> i32 {
         self.cap
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.front.is_empty() && self.back.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_full(&self) -> bool {
         self.front.len() + self.back.len() >= self.cap
     }
 
     /// Pushes `value` if below capacity (strict O(1)). Returns `false` if full.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn try_push(&mut self, value: T) -> bool {
         if self.front.len() + self.back.len() >= self.cap {
             return false;
@@ -36,6 +42,7 @@ export struct RingBuffer<T> {
     }
 
     /// Removes and returns the oldest element, or `None` if empty (amortized O(1)).
+    #[req("REQ-STD-COLLECTIONS")]
     export fn pop_front(&mut self) -> T? {
         if self.front.is_empty() {
             while !self.back.is_empty() {
@@ -49,6 +56,7 @@ export struct RingBuffer<T> {
     }
 
     /// Pushes `value`, immediately evicting and dropping the oldest element when at capacity (amortized O(1)).
+    #[req("REQ-STD-COLLECTIONS")]
     export fn push_overwrite(&mut self, value: T) {
         if self.cap <= 0 {
             return;
@@ -68,12 +76,14 @@ export struct RingBuffer<T> {
     }
 
     /// Clears all buffered elements.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.front.clear();
         self.back.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn ring_buffer_new<T>(cap: i32) -> RingBuffer<T> {
     let safe_cap: i32 = if cap < 0 { 0 } else { cap };
     RingBuffer::<T> { front: Vec::<T>::new(), back: Vec::<T>::new(), cap: safe_cap }
@@ -86,14 +96,17 @@ export struct StringMap<V> {
     keys: Vec<str>;
     values: Vec<V>;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.keys.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, key: str) -> bool {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -106,6 +119,7 @@ export struct StringMap<V> {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn get(&self, key: str) -> V? {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -119,6 +133,7 @@ export struct StringMap<V> {
     }
 
     /// Inserts or updates `key`. Returns `true` if a new entry was inserted, `false` if updated.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, key: str, value: V) -> bool {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -135,6 +150,7 @@ export struct StringMap<V> {
     }
 
     /// Removes `key` and returns its previous value, or `None` if absent.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, key: str) -> V? {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -148,12 +164,14 @@ export struct StringMap<V> {
         return None;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.keys.clear();
         self.values.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn string_map_new<V>() -> StringMap<V> {
     StringMap::<V> { keys: Vec::<str>::new(), values: Vec::<V>::new() }
 }
@@ -165,14 +183,17 @@ export struct IntMap<V> {
     keys: Vec<i32>;
     values: Vec<V>;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.keys.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, key: i32) -> bool {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -185,6 +206,7 @@ export struct IntMap<V> {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn get(&self, key: i32) -> V? {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -197,6 +219,7 @@ export struct IntMap<V> {
         return None;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, key: i32, value: V) -> bool {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -212,6 +235,7 @@ export struct IntMap<V> {
         return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, key: i32) -> V? {
         var i: i32 = 0;
         let n = self.keys.len();
@@ -225,12 +249,14 @@ export struct IntMap<V> {
         return None;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.keys.clear();
         self.values.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn int_map_new<V>() -> IntMap<V> {
     IntMap::<V> { keys: Vec::<i32>::new(), values: Vec::<V>::new() }
 }
@@ -239,14 +265,17 @@ export fn int_map_new<V>() -> IntMap<V> {
 export struct StrSet {
     items: Vec<str>;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.items.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, value: str) -> bool {
         var i: i32 = 0;
         let n = self.items.len();
@@ -259,6 +288,7 @@ export struct StrSet {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, value: str) -> bool {
         if self.contains(value) {
             return false;
@@ -267,6 +297,7 @@ export struct StrSet {
         return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, value: str) -> bool {
         var i: i32 = 0;
         let n = self.items.len();
@@ -280,11 +311,13 @@ export struct StrSet {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.items.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn str_set_new() -> StrSet {
     StrSet { items: Vec::<str>::new() }
 }
@@ -293,14 +326,17 @@ export fn str_set_new() -> StrSet {
 export struct IntSet {
     items: Vec<i32>;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.items.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, value: i32) -> bool {
         var i: i32 = 0;
         let n = self.items.len();
@@ -313,6 +349,7 @@ export struct IntSet {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, value: i32) -> bool {
         if self.contains(value) {
             return false;
@@ -321,6 +358,7 @@ export struct IntSet {
         return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, value: i32) -> bool {
         var i: i32 = 0;
         let n = self.items.len();
@@ -334,16 +372,19 @@ export struct IntSet {
         return false;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.items.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn int_set_new() -> IntSet {
     IntSet { items: Vec::<i32>::new() }
 }
 
 /// Stable, iterative insertion sort for `Vec<i32>` (no recursion, Class B/C friendly).
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_i32(v: &mut Vec<i32>) {
     let n = v.len();
     var i: i32 = 1;
@@ -360,6 +401,7 @@ export fn sort_i32(v: &mut Vec<i32>) {
 }
 
 /// Stable, iterative insertion sort for `Vec<i64>`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_i64(v: &mut Vec<i64>) {
     let n = v.len();
     var i: i32 = 1;
@@ -388,6 +430,7 @@ fn f64_gt_total(a: f64, b: f64) -> bool {
 
 /// Stable, iterative, NaN-safe insertion sort for `Vec<f64>`.
 /// Uses a deterministic total order that places any NaN elements at the end.
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_f64(v: &mut Vec<f64>) {
     let n = v.len();
     var i: i32 = 1;
@@ -403,6 +446,7 @@ export fn sort_f64(v: &mut Vec<f64>) {
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_i32(v: &Vec<i32>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -415,6 +459,7 @@ export fn is_sorted_i32(v: &Vec<i32>) -> bool {
     return true;
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_i64(v: &Vec<i64>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -428,6 +473,7 @@ export fn is_sorted_i64(v: &Vec<i64>) -> bool {
 }
 
 /// Checks whether `v` is sorted under the same NaN-aware total order as `sort_f64`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_f64(v: &Vec<f64>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -441,6 +487,7 @@ export fn is_sorted_f64(v: &Vec<f64>) -> bool {
 }
 
 /// Binary search on a sorted `Vec<i32>`. Returns the index if found, or `None`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn binary_search_i32(v: &Vec<i32>, target: i32) -> i32? {
     var lo: i32 = 0;
     var hi: i32 = v.len() - 1;
@@ -460,6 +507,7 @@ export fn binary_search_i32(v: &Vec<i32>, target: i32) -> i32? {
 }
 
 /// Binary search on a sorted `Vec<i64>`. Returns the index if found, or `None`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn binary_search_i64(v: &Vec<i64>, target: i64) -> i32? {
     var lo: i32 = 0;
     var hi: i32 = v.len() - 1;

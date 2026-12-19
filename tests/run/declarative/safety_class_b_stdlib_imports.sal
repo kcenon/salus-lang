@@ -1,0 +1,26 @@
+// engines: both
+// expect-stdout: 5|1|ADT^A01|true
+#![safety_class(B)]
+module decl.run.safety_class_b_stdlib_imports;
+
+import salus.math;
+import salus.collections;
+import salus.hl7;
+import salus.fhir;
+
+#[req("REQ-CLASS-B-STDLIB")]
+export fn summarize_gateway_check() -> str {
+    let clamped: i32 = math::clamp_i32(10, 0, 5);
+    var rb = collections::ring_buffer_new::<i32>(4);
+    let _ = rb.try_push(42);
+    let msg_type: str = match hl7::parse("MSH|^~\\&|SEND|FAC|RECV|RFAC|20260101000000||ADT^A01|MSG1|P|2.5\rPID|1||SYN-1") {
+        Ok(msg) => msg.message_type(),
+        Err(_) => "ERR",
+    };
+    let valid_id: bool = fhir::validate_fhir_id("patient-001");
+    f"{clamped}|{rb.len()}|{msg_type}|{valid_id}"
+}
+
+fn main() {
+    io::println(summarize_gateway_check());
+}

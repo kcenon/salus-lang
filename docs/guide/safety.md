@@ -280,7 +280,7 @@ fn main() {
 - `io::println(id)`, `log::info(f"... {id}")`, passing a protected value to ordinary string functions, and matching it against string patterns all produce `E_PHI`.
 - A named identifier can be borrowed as `&id` for a `&PatientId` parameter. For an `async` function, await it directly at the call site as `lookup(&id).await`. When forwarding an already-borrowed parameter to another `&PatientId` parameter, pass `id` directly. Passing a borrowed parameter by value, returning it, or storing it produces `E_BORROW`.
 - The debugger and REPL mask strings and protected values as `<masked>`.
-- `reveal` from the design (an audited disclosure channel) is not yet implemented. Today, only wrapping protected values and blocking their flow are implemented.
+- Calling `.reveal(reason)` unwraps `Phi<T>` after emitting an `audit:<reason>` entry; empty or whitespace-only reasons are rejected at compile time for string literals (`[E_PHI]`) and at runtime across AST, MIR VM, and native (`[E_RUNTIME]`, `[CL-10]`). **Prototype ceiling (`CL-10`)**: at the language level, `.reveal()` writes to the process audit stream rather than binding to a cryptographically tamper-evident external audit store; `Secret<T>` remains `Design only`.
 - This mechanism prevents accidental explicit flows; it is not a security barrier against intentional exfiltration.
 
 ## Ownership and Move

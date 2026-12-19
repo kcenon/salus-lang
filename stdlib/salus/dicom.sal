@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.dicom;
 
 extern "C" {
@@ -15,11 +16,13 @@ extern "C" {
     fn salus_rt_dimse_c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_ms: i32) -> i32;
 }
 
+#[req("REQ-MED-DICOM")]
 export fn backend_name() -> str {
     #[safety("salus_rt_pacs_backend_name returns static immutable C string")]
     unsafe { salus_rt_pacs_backend_name() }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn new_dataset() -> i32 {
     #[safety("salus_rt_dicom_new allocates opaque dataset handle with ISO_IR 192 default")]
     unsafe { salus_rt_dicom_new() }
@@ -37,57 +40,67 @@ fn has_nul(s: str) -> bool {
     return false;
 }
 
+#[req("REQ-MED-DICOM")]
 export fn set_tag(handle: i32, tag_hex: str, vr: str, value: str) -> i32 {
     if has_nul(tag_hex) || has_nul(vr) || has_nul(value) { return -7; }
     #[safety("salus_rt_dicom_set_tag validates 8-char hex tag, 2-char VR, and bounded value")]
     unsafe { salus_rt_dicom_set_tag(handle, tag_hex, vr, value) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn get_tag(handle: i32, tag_hex: str) -> str {
     if has_nul(tag_hex) { return ""; }
     #[safety("salus_rt_dicom_get_tag reads null-terminated value from validated dataset handle")]
     unsafe { salus_rt_dicom_get_tag(handle, tag_hex) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn write_part10(handle: i32, path: str) -> i32 {
     if has_nul(path) { return -7; }
     #[safety("salus_rt_dicom_write_part10 writes 128-byte preamble, DICM magic, and Explicit VR LE tags")]
     unsafe { salus_rt_dicom_write_part10(handle, path) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn read_part10(path: str) -> i32 {
     if has_nul(path) { return -7; }
     #[safety("salus_rt_dicom_read_part10 verifies DICM magic and bounded element lengths")]
     unsafe { salus_rt_dicom_read_part10(path) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn deidentify_ps315(handle: i32) -> i32 {
     #[safety("salus_rt_dicom_deidentify_ps315 scrubs PS3.15 Basic Profile PHI tags")]
     unsafe { salus_rt_dicom_deidentify_ps315(handle) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn free_dataset(handle: i32) -> i32 {
     #[safety("salus_rt_dicom_free clears dataset memory and releases handle slot")]
     unsafe { salus_rt_dicom_free(handle) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32 {
     if has_nul(hl7_orm) { return -7; }
     #[safety("salus_rt_bridge_hl7_orm_to_mwl validates MSH/PID/OBR segments and populates MWL tags")]
     unsafe { salus_rt_bridge_hl7_orm_to_mwl(hl7_orm, dst_dicom_handle) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn echo_scp_start(ae_title: str, port: i32) -> i32 {
     if has_nul(ae_title) { return -7; }
     #[safety("salus_rt_dimse_echo_scp_start validates AE title/port and returns bounded server handle")]
     unsafe { salus_rt_dimse_echo_scp_start(ae_title, port) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn echo_scp_stop(server_handle: i32) -> i32 {
     #[safety("salus_rt_dimse_echo_scp_stop shuts down and releases a validated SCP handle")]
     unsafe { salus_rt_dimse_echo_scp_stop(server_handle) }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_ms: i32) -> i32 {
     if has_nul(host) || has_nul(calling_ae) || has_nul(called_ae) { return -7; }
     #[safety("salus_rt_dimse_c_echo performs bounded-timeout DICOM Verification (C-ECHO) association")]
@@ -96,13 +109,21 @@ export fn c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_
 
 // --- Standard DICOM Tag Hex Constants ---
 
+#[req("REQ-MED-DICOM")]
 export fn tag_patient_name() -> str { "00100010" }
+#[req("REQ-MED-DICOM")]
 export fn tag_patient_id() -> str { "00100020" }
+#[req("REQ-MED-DICOM")]
 export fn tag_study_date() -> str { "00080020" }
+#[req("REQ-MED-DICOM")]
 export fn tag_accession_number() -> str { "00080050" }
+#[req("REQ-MED-DICOM")]
 export fn tag_modality() -> str { "00080060" }
+#[req("REQ-MED-DICOM")]
 export fn tag_study_instance_uid() -> str { "0020000D" }
+#[req("REQ-MED-DICOM")]
 export fn tag_series_instance_uid() -> str { "0020000E" }
+#[req("REQ-MED-DICOM")]
 export fn tag_sop_instance_uid() -> str { "00080018" }
 
 export struct DicomError {
@@ -120,10 +141,12 @@ export struct DicomDataset {
         }
     }
 
+    #[req("REQ-MED-DICOM")]
     export fn raw_handle(&self) -> i32 {
         self.handle
     }
 
+    #[req("REQ-MED-DICOM")]
     export fn set(&mut self, tag_hex: str, vr: str, value: str) -> Result<i32, DicomError> {
         let rc = set_tag(self.handle, tag_hex, vr, value);
         if rc != 0 {
@@ -133,18 +156,21 @@ export struct DicomDataset {
     }
 
     /// Returns the raw string value from `salus_rt_dicom_get_tag` (`""` when absent or empty).
+    #[req("REQ-MED-DICOM")]
     export fn get_raw(&self, tag_hex: str) -> str {
         get_tag(self.handle, tag_hex)
     }
 
     /// Returns true if the tag has a non-empty string value.
     /// Note: the underlying C ABI (`salus_rt_dicom_get_tag`) returns `""` for both absent and empty tags.
+    #[req("REQ-MED-DICOM")]
     export fn has_nonempty_tag(&self, tag_hex: str) -> bool {
         text::byte_len(get_tag(self.handle, tag_hex)) > 0
     }
 
     /// Returns `Some(value)` when the tag has a non-empty value, or `None` when empty/absent
     /// (the underlying C ABI `salus_rt_dicom_get_tag` does not distinguish empty from absent; use `get_raw` for raw access).
+    #[req("REQ-MED-DICOM")]
     export fn get(&self, tag_hex: str) -> str? {
         let val = get_tag(self.handle, tag_hex);
         if text::byte_len(val) == 0 {
@@ -153,6 +179,7 @@ export struct DicomDataset {
         return Some(val);
     }
 
+    #[req("REQ-MED-DICOM")]
     export fn write(&self, path: str) -> Result<i32, DicomError> {
         let rc = write_part10(self.handle, path);
         if rc != 0 {
@@ -161,6 +188,7 @@ export struct DicomDataset {
         return Ok(0);
     }
 
+    #[req("REQ-MED-DICOM")]
     export fn deidentify(&mut self) -> Result<i32, DicomError> {
         let rc = deidentify_ps315(self.handle);
         if rc != 0 {
@@ -170,6 +198,7 @@ export struct DicomDataset {
     }
 }
 
+#[req("REQ-MED-DICOM")]
 export fn open_new() -> Result<DicomDataset, DicomError> {
     let h = new_dataset();
     if h <= 0 {
@@ -178,6 +207,7 @@ export fn open_new() -> Result<DicomDataset, DicomError> {
     return Ok(DicomDataset { handle: h });
 }
 
+#[req("REQ-MED-DICOM")]
 export fn open_part10(path: str) -> Result<DicomDataset, DicomError> {
     let h = read_part10(path);
     if h <= 0 {

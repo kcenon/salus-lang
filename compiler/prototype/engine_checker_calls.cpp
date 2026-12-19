@@ -1545,6 +1545,10 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `.reveal()`");
         require_arity(e, ".reveal", 1, args.size());
         require_assignable(simple_type(Kind::Text), args[0], e.args[1].pos, "audit reason for `.reveal()`");
+        if (e.args.size() > 1 && e.args[1].kind == Expr::Kind::String &&
+            e.args[1].text.find_first_not_of(" \t\r\n") == std::string::npos) {
+            fail(e.args[1].pos, "E_PHI", "Phi.reveal() requires a non-empty audit reason [CL-10]");
+        }
         if (current_function_) phi_reveal_effects_.insert(current_function_);
         info.method = Method::PhiReveal;
         info.type = phi_inner(receiver);

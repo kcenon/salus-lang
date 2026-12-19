@@ -1141,11 +1141,62 @@ private:
                 invalid("Audit operand must be text");
             }
             ctx_.runtime.audit = true;
+            const bool validate_reason = ins.text == "phi_reveal";
+            std::string data;
+            std::string size;
+            if (validate_reason || !ctx_.repl) {
+                const auto parts = text_parts(load(src));
+                data = parts.first;
+                size = parts.second;
+            }
+            if (validate_reason) {
+                const std::string pre = fresh_label();
+                const std::string loop = fresh_label();
+                const std::string body = fresh_label();
+                const std::string step = fresh_label();
+                const std::string pass = fresh_label();
+                const std::string reject = fresh_label();
+                line("br label %" + pre);
+                start_block(pre);
+                line("br label %" + loop);
+                start_block(loop);
+                const std::string idx = temp();
+                const std::string next_idx = temp();
+                line(idx + " = phi i64 [ 0, %" + pre + " ], [ " + next_idx + ", %" + step + " ]");
+                const std::string end = temp();
+                line(end + " = icmp sge i64 " + idx + ", " + size);
+                line("br i1 " + end + ", label %" + reject + ", label %" + body);
+                start_block(body);
+                const std::string ptr = temp();
+                const std::string ch = temp();
+                const std::string is_sp = temp();
+                const std::string is_tab = temp();
+                const std::string is_cr = temp();
+                const std::string is_lf = temp();
+                const std::string ws1 = temp();
+                const std::string ws2 = temp();
+                const std::string is_ws = temp();
+                line(ptr + " = getelementptr inbounds i8, ptr " + data + ", i64 " + idx);
+                line(ch + " = load i8, ptr " + ptr);
+                line(is_sp + " = icmp eq i8 " + ch + ", 32");
+                line(is_tab + " = icmp eq i8 " + ch + ", 9");
+                line(is_cr + " = icmp eq i8 " + ch + ", 13");
+                line(is_lf + " = icmp eq i8 " + ch + ", 10");
+                line(ws1 + " = or i1 " + is_sp + ", " + is_tab);
+                line(ws2 + " = or i1 " + is_cr + ", " + is_lf);
+                line(is_ws + " = or i1 " + ws1 + ", " + ws2);
+                line("br i1 " + is_ws + ", label %" + step + ", label %" + pass);
+                start_block(step);
+                line(next_idx + " = add nuw nsw i64 " + idx + ", 1");
+                line("br label %" + loop);
+                start_block(reject);
+                fail(ins.pos, "Phi.reveal() requires a non-empty audit reason [CL-10]");
+                start_block(pass);
+            }
             if (ctx_.repl) {
                 // 라벨 식은 이미 실행됐다. 네이티브 프롬프트의 감사 출력은 마스킹한다.
                 throwing_call("void", "@salus_write_audit", "");
             } else {
-                const auto [data, size] = text_parts(load(src));
                 line("call void @salus_audit(ptr " + data + ", i64 " + size + ")");
             }
             return;

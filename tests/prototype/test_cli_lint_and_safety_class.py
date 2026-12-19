@@ -267,6 +267,78 @@ fn main() {
             codes = [w["code"] for w in json.loads(r_nr.stdout)["warnings"]]
             self.assertIn("W_MED_PHI_REVEAL_TO_OUTPUT", codes)
 
+    def test_lint_mixed_safety_class_cl13_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            b_mod = p / "helper_b.sal"
+            b_mod.write_text(
+                "#![safety_class(B)]\n"
+                "module helper_b;\n"
+                "#[req(\"REQ-H\")]\n"
+                "export fn dose_ok(x: i32) -> i32 { x }\n",
+                encoding="utf-8",
+            )
+            mixed_local = p / "mixed_local.sal"
+            mixed_local.write_text(
+                "module app.mixed;\n"
+                "import helper_b;\n"
+                "fn main() { io::println(helper_b::dose_ok(7)); }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_salus("check", str(mixed_local)).returncode, 0)
+            r_json = run_salus("lint", "--json", str(mixed_local))
+            self.assertEqual(r_json.returncode, 0, r_json.stderr)
+            mixed_warnings = [w for w in json.loads(r_json.stdout)["warnings"] if w["code"] == "W_MED_MIXED_SAFETY_CLASS"]
+            self.assertEqual(len(mixed_warnings), 1)
+            self.assertIn("[CL-13]", mixed_warnings[0]["message"])
+            self.assertGreater(mixed_warnings[0]["line"], 0)
+            self.assertGreater(mixed_warnings[0]["column"], 0)
+            self.assertTrue(bool(mixed_warnings[0]["fix"]))
+            r_deny = run_salus("lint", "--deny-warnings", str(mixed_local))
+            self.assertEqual(r_deny.returncode, 1)
+            self.assertIn("[W_MED_MIXED_SAFETY_CLASS]", r_deny.stdout)
+
+            mixed_stdlib = p / "mixed_stdlib.sal"
+            mixed_stdlib.write_text(
+                "module app.mixed_std;\n"
+                "import salus.math;\n"
+                "fn main() { io::println(math::clamp_i32(9, 0, 5)); }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_salus("check", str(mixed_stdlib)).returncode, 0)
+            r_std_json = run_salus("lint", "--json", str(mixed_stdlib))
+            self.assertEqual(r_std_json.returncode, 0, r_std_json.stderr)
+            std_codes = [w["code"] for w in json.loads(r_std_json.stdout)["warnings"]]
+            self.assertIn("W_MED_MIXED_SAFETY_CLASS", std_codes)
+            self.assertEqual(run_salus("lint", "--deny-warnings", str(mixed_stdlib)).returncode, 1)
+
+            homo_b_std = p / "homo_b_std.sal"
+            homo_b_std.write_text(
+                "#![safety_class(B)]\n"
+                "module app.homo_b_std;\n"
+                "import salus.math;\n"
+                "fn main() { io::println(math::clamp_i32(9, 0, 5)); }\n",
+                encoding="utf-8",
+            )
+            r_homo_std = run_salus("lint", "--json", str(homo_b_std))
+            self.assertEqual(r_homo_std.returncode, 0, r_homo_std.stderr + r_homo_std.stdout)
+            self.assertNotIn(
+                "W_MED_MIXED_SAFETY_CLASS",
+                [w["code"] for w in json.loads(r_homo_std.stdout)["warnings"]],
+            )
+
+            homo_b_local = p / "homo_b_local.sal"
+            homo_b_local.write_text(
+                "#![safety_class(B)]\n"
+                "module app.homo_b_local;\n"
+                "import helper_b;\n"
+                "fn main() { io::println(helper_b::dose_ok(7)); }\n",
+                encoding="utf-8",
+            )
+            r_homo = run_salus("lint", "--deny-warnings", "--json", str(homo_b_local))
+            self.assertEqual(r_homo.returncode, 0, r_homo.stderr + r_homo.stdout)
+            self.assertEqual(json.loads(r_homo.stdout)["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

@@ -1,0 +1,6 @@
+#![safety_class(B)]
+module ui.safety_class_b_forbids_salus_net;
+
+import salus.net; // expect-error: E_PROFILE
+
+fn main() {}

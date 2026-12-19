@@ -1030,9 +1030,7 @@ int evidence_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::detail::Callers callers;
-        const auto analysis = salus::detail::analyze(program, true, &callers);
-        enforce_safety_class(program, &analysis, &callers, safety_class);
+        const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class);
 
         const auto mod = salus::cli::lower_linked(program, files, false);
         if (!uses_host_backend(argv[i]))
@@ -1281,12 +1279,15 @@ int doc_command(int argc, char** argv) {
     auto extract_doc = [](const std::vector<std::string>& lines, int decl_line) -> std::string {
         if (decl_line <= 1 || static_cast<std::size_t>(decl_line - 1) > lines.size()) return {};
         std::vector<std::string> doc_lines;
+        bool seen_comment = false;
         for (int ln = decl_line - 2; ln >= 0; --ln) {
             const std::string& raw = lines[static_cast<std::size_t>(ln)];
             const auto first = raw.find_first_not_of(" \t\r");
             if (first == std::string::npos) break;
             std::string_view sv(raw.data() + first, raw.size() - first);
+            if (!seen_comment && sv.starts_with("#[")) continue;
             if (!sv.starts_with("//")) break;
+            seen_comment = true;
             sv.remove_prefix(2);
             if (!sv.empty() && sv.front() == '/') sv.remove_prefix(1);
             if (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);

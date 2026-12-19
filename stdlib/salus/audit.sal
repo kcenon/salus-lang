@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.audit;
 
 extern "C" {
@@ -8,6 +9,7 @@ extern "C" {
     fn salus_rt_audit_close(handle: i32) -> i32;
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn backend_name() -> str {
     #[safety("salus_rt_obs_backend_name returns static immutable C string")]
     unsafe { salus_rt_obs_backend_name() }
@@ -23,24 +25,28 @@ fn has_nul(s: str) -> bool {
     return false;
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn open(path: str) -> i32 {
     if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_open validates path and prevents collision with operational logs")]
     unsafe { salus_rt_audit_open(path) }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32 {
     if has_nul(actor) || has_nul(action) || has_nul(resource_id) { return -7; }
     #[safety("salus_rt_audit_append writes fsynced hash-chained audit record")]
     unsafe { salus_rt_audit_append(handle, actor, action, resource_id, ts_ms) }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn verify_chain(path: str) -> i32 {
     if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_verify_chain recomputes rolling hash chain across audit log")]
     unsafe { salus_rt_audit_verify_chain(path) }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_audit_close closes file descriptor and releases audit handle slot")]
     unsafe { salus_rt_audit_close(handle) }
@@ -61,8 +67,10 @@ export struct AuditLog {
         }
     }
 
+    #[req("REQ-STD-AUDIT")]
     export fn raw_handle(&self) -> i32 { self.handle }
 
+    #[req("REQ-STD-AUDIT")]
     export fn append(&mut self, actor: str, action: str, resource_id: str, ts_ms: i64) -> Result<i32, AuditError> {
         let rc = append(self.handle, actor, action, resource_id, ts_ms);
         if rc != 0 { return Err(AuditError { code: rc, op: "append" }); }
@@ -70,6 +78,7 @@ export struct AuditLog {
     }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn open_raii(path: str) -> Result<AuditLog, AuditError> {
     if has_nul(path) { return Err(AuditError { code: -7, op: "open_nul" }); }
     let h = open(path);

@@ -2079,6 +2079,9 @@ private:
             co_return Value{};
         }
         case Method::PhiReveal: {
+            if (args.at(0).text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                fail(e.pos, "E_RUNTIME", "Phi.reveal() requires a non-empty audit reason [CL-10]");
+            }
             audit_ << salus::audit_line(args.at(0).text);
             co_return receiver;
         }

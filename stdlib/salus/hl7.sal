@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.hl7;
 
 import salus.strings;
@@ -7,6 +8,7 @@ export struct Hl7Error {
     export detail: str;
 }
 
+#[req("REQ-MED-HL7")]
 export fn is_valid_ack_code(code: str) -> bool {
     code == "AA" || code == "AE" || code == "AR" || code == "CA" || code == "CE" || code == "CR"
 }
@@ -143,6 +145,7 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
 }
 
 /// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
+#[req("REQ-MED-HL7")]
 export fn escape_text(s: str) -> Result<str, Hl7Error> {
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
@@ -195,6 +198,7 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
 }
 
 /// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`) in a single left-to-right pass.
+#[req("REQ-MED-HL7")]
 export fn unescape_text(s: str) -> str {
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
@@ -272,10 +276,12 @@ export struct Hl7Message {
     subcomp_sep: str;
     segments: Vec<str>;
 
+    #[req("REQ-MED-HL7")]
     export fn segment_count(&self) -> i32 {
         self.segments.len()
     }
 
+    #[req("REQ-MED-HL7")]
     export fn find_all_segments(&self, seg_name: str) -> Vec<str> {
         let prefix = f"{seg_name}{self.field_sep}";
         var out: Vec<str> = Vec::<str>::new();
@@ -291,6 +297,7 @@ export struct Hl7Message {
         return out;
     }
 
+    #[req("REQ-MED-HL7")]
     export fn find_segment(&self, seg_name: str) -> str? {
         let prefix = f"{seg_name}{self.field_sep}";
         var i: i32 = 0;
@@ -307,6 +314,7 @@ export struct Hl7Message {
 
     /// Extracts HL7 field `field_index` (1-based) from the first matching segment.
     /// Correctly accounts for MSH-1 (field separator) and MSH-2 (encoding characters).
+    #[req("REQ-MED-HL7")]
     export fn field(&self, seg_name: str, field_index: i32) -> str? {
         if field_index <= 0 {
             return None;
@@ -333,6 +341,7 @@ export struct Hl7Message {
     }
 
     /// Splits a field by the MSH-2 repetition separator (default `~`).
+    #[req("REQ-MED-HL7")]
     export fn repetitions(&self, seg_name: str, field_index: i32) -> Vec<str> {
         let f_opt = self.field(seg_name, field_index);
         match f_opt {
@@ -342,6 +351,7 @@ export struct Hl7Message {
     }
 
     /// Extracts 1-based component `comp_index` from the first repetition of `seg_name`-`field_index`.
+    #[req("REQ-MED-HL7")]
     export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
         if comp_index <= 0 {
             return None;
@@ -365,6 +375,7 @@ export struct Hl7Message {
     }
 
     /// Extracts 1-based component `comp_index` from 0-based repetition `rep_index` of `seg_name`-`field_index`.
+    #[req("REQ-MED-HL7")]
     export fn component_at(&self, seg_name: str, field_index: i32, rep_index: i32, comp_index: i32) -> str? {
         if rep_index < 0 || comp_index <= 0 {
             return None;
@@ -382,6 +393,7 @@ export struct Hl7Message {
     }
 
     /// Extracts 1-based subcomponent `sub_index` from `seg_name`-`field_index`.`comp_index`.
+    #[req("REQ-MED-HL7")]
     export fn subcomponent(&self, seg_name: str, field_index: i32, comp_index: i32, sub_index: i32) -> str? {
         if sub_index <= 0 {
             return None;
@@ -400,24 +412,29 @@ export struct Hl7Message {
         }
     }
 
+    #[req("REQ-MED-HL7")]
     export fn message_type(&self) -> str {
         self.field("MSH", 9).unwrap_or("")
     }
 
+    #[req("REQ-MED-HL7")]
     export fn control_id(&self) -> str {
         self.field("MSH", 10).unwrap_or("")
     }
 
+    #[req("REQ-MED-HL7")]
     export fn version(&self) -> str {
         self.field("MSH", 12).unwrap_or("")
     }
 
+    #[req("REQ-MED-HL7")]
     export fn patient_id(&self) -> str? {
         self.component("PID", 3, 1)
     }
 }
 
 /// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4 distinct printable MSH-2 chars.
+#[req("REQ-MED-HL7")]
 export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     if strings::len(raw) < 9 {
         return Err(Hl7Error { code: "E_HL7_SHORT", detail: "message shorter than minimum MSH header" });
@@ -464,6 +481,7 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
 
 /// Builds a compliant, injection-safe HL7 v2 ACK response for `msg` with explicit MSH-7 `timestamp`.
 /// Preserves valid HD separators (`^`/`&`) in MSH-3/4/5/6, aligns MSH-7..MSH-12 properly, and escapes `text_msg`.
+#[req("REQ-MED-HL7")]
 export fn build_ack_at(
     msg: &Hl7Message,
     ack_code: str,
@@ -525,6 +543,7 @@ export fn build_ack_at(
 }
 
 /// Builds a compliant HL7 v2 ACK response using the inbound MSH-7 timestamp (or `"20260101000000"` if absent).
+#[req("REQ-MED-HL7")]
 export fn build_ack(
     msg: &Hl7Message,
     ack_code: str,

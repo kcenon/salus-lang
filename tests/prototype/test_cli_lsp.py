@@ -650,6 +650,49 @@ class NativeLspTests(unittest.TestCase):
             self.assertEqual(edits[0]["range"]["start"]["character"], expected_start)
             self.assertEqual(edits[0]["range"]["end"]["character"], expected_end)
 
+    def test_lsp_publishes_safety_class_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            main_path = root / "safety.sal"
+            uri = main_path.as_uri()
+            class_b_missing_req = (
+                "#![safety_class(B)]\n"
+                "module app.lsp_b;\n"
+                "export fn f() -> i32 { 1 }\n"
+                "fn main() {}\n"
+            )
+            class_c_unsafe = (
+                "#![safety_class(C)]\n"
+                "module app.lsp_c;\n"
+                "fn main() { let x = #[safety(\"test\")] unsafe { 1 }; io::println(x); }\n"
+            )
+            class_b_valid_stdlib = (
+                "#![safety_class(B)]\n"
+                "module app.lsp_b_ok;\n"
+                "import salus.math;\n"
+                "fn main() { io::println(math::clamp_i32(9, 0, 5)); }\n"
+            )
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": class_b_missing_req}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": class_c_unsafe}]}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": class_b_valid_stdlib}]}},
+                {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            diag_notifs = [
+                m["params"]["diagnostics"]
+                for m in _read_messages(proc.stdout)
+                if m.get("method") == "textDocument/publishDiagnostics"
+            ]
+            self.assertEqual(len(diag_notifs), 3)
+            self.assertEqual(diag_notifs[0][0]["code"], "E_PROFILE")
+            self.assertIn("[CL-13]", diag_notifs[0][0]["message"])
+            self.assertEqual(diag_notifs[1][0]["code"], "E_TYPE")
+            self.assertEqual(diag_notifs[2], [])
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

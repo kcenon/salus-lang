@@ -15,12 +15,13 @@
 
 - **TCB 경계**: Salus 컴파일러 프론트엔드·타입 검사기·MIR-to-LLVM 백엔드(`compiler/prototype/`), 외부 `clang++`/`clang`(`LLVM 16+`) 드라이버 및 링커, 표준 라이브러리 모듈(`stdlib/salus/*.sal`), 자동 컴파일되는 독립 C99 런타임 shim(`stdlib/salus/*_shim.c`), 선택형 `runtime/adapters/` C++20/C++23 어댑터, 네이티브 런타임 아카이브(`libsalus_rt.a`), `sbom.cdx.json`으로 추적되는 선언된 SOUP 구성 요소.
 - **정적 프로파일 규칙(`#![safety_class(A|B)]`)**:
-  - 상위 등급 모듈(Class B)은 하위 등급 모듈(Class A)을 `import`할 수 없습니다(`[E_PROFILE]`, `CL-13` 참조 — 다만 `CL-13`은 `spec/claims.ko.md`에서 아직 `설계만(Design only)` 상태이며 혼합 등급 링크 경고 린트는 미구현입니다).
+  - 상위 등급 모듈(Class B)은 하위 등급 모듈(Class A)을 `import`할 수 없습니다(`[E_PROFILE]`, `CL-13` 참조 — `stdlib/salus/` 23종 중 22종은 `#![safety_class(B)]`로, `salus.net`은 Class A로 표기되어 있으며 혼합 등급 링크 시 `salus lint`가 `W_MED_MIXED_SAFETY_CLASS`(`[CL-13]`) 경고를 보고합니다. 다만 `CL-13`은 전체 적격성·근거 승인 전까지 `spec/claims.ko.md`에서 `설계만(Design only)` 상태를 유지합니다).
   - **IEC 62304 §5.3.5 비분리(Non-Segregation) 주의**: 정적 모듈 `import` 방향 제한은 컴파일 시점 심볼 경계만 검사하며 런타임 메모리·CPU·결함 분리를 제공하지 않습니다(`docs/07-regulatory.ko.md`). OS·프로세스 경계로 분리하지 않으면 동일 프로세스 장애 도메인을 공유합니다.
   - Class B는 일반 함수, 중첩 함수 및 `~T()` 소멸자 내부에서 `.unwrap()`, `.expect()`, 명시적 `panic(...)` 호출을 금지합니다(`[E_PROFILE]`).
   - 공개(exported) 비테스트 Class B 함수는 `#[req("...")]` 추적을 반드시 선언해야 합니다(`[E_PROFILE]`).
   - Class B의 `#[allow(plaintext, ...)]`는 비어 있지 않은 `reason = "..."` 속성이 필수입니다(`[E_TYPE]`).
 - **`unsafe` 감사**: 모든 `unsafe { ... }` 블록(`~T()` 소멸자 내부 포함)은 `unsafe-audit.json` 감사 대상이며, 비어 있지 않은 `#[safety("...")]` 안전 근거를 반드시 명시해야 합니다(`CL-42`).
+- **보호 PHI 공개(`Phi.reveal(reason)`)**: `Phi.reveal(reason)`은 문자열 리터럴에 대해 컴파일 시점(`[E_PHI]`)에, 동적 문자열에 대해 AST·MIR VM·LLVM 네이티브 3개 실행기 모두에서 런타임(`[E_RUNTIME]`, `[CL-10]`)에 빈 문자열 또는 공백 사유를 거부하고 `audit:` 기록을 남깁니다. **프로토타입 한계(`CL-10`)**: 현재 프로토타입에서 감사 출력은 언어 타입 수준에서 위변조 방지 외부 암호화 저장소에 바인딩되지 않고 프로세스 감사 스트림(`stderr` 또는 런타임 감사 sink)으로 기록됩니다.
 
 ## 3. 알려진 제한 사항 및 잔여 사용적합성 위험
 

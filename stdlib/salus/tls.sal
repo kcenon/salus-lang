@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.tls;
 
 extern "C" {
@@ -27,10 +28,14 @@ extern "C" {
     fn salus_rt_tls_close(handle: i32) -> i32;
 }
 
+#[req("REQ-STD-TLS")]
 export fn profile_tls13() -> i32 { 0 }
+#[req("REQ-STD-TLS")]
 export fn profile_tls12_min() -> i32 { 1 }
+#[req("REQ-STD-TLS")]
 export fn err_nul() -> i32 { -10 }
 
+#[req("REQ-STD-TLS")]
 export fn backend_name() -> str {
     #[safety("salus_rt_net_backend_name returns static immutable C string")]
     unsafe {
@@ -50,6 +55,7 @@ fn has_nul(s: str) -> bool {
     return false;
 }
 
+#[req("REQ-STD-TLS")]
 export fn listen(
     host: str,
     port: i32,
@@ -67,6 +73,7 @@ export fn listen(
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn listener_port(listener_handle: i32) -> i32 {
     #[safety("salus_rt_tls_listener_port validates handle before returning bound port")]
     unsafe {
@@ -74,6 +81,7 @@ export fn listener_port(listener_handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn accept(listener_handle: i32, timeout_ms: i32) -> i32 {
     #[safety("salus_rt_tls_accept enforces CL-09 timeout and completes TLS handshake")]
     unsafe {
@@ -81,6 +89,7 @@ export fn accept(listener_handle: i32, timeout_ms: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn connect(
     host: str,
     port: i32,
@@ -99,6 +108,7 @@ export fn connect(
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32 {
     if has_nul(data) {
         return -10;
@@ -109,6 +119,7 @@ export fn write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str {
     #[safety("salus_rt_tls_read_str enforces bounded read size and CL-09 timeout")]
     unsafe {
@@ -116,6 +127,7 @@ export fn read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn protocol_version(stream_handle: i32) -> str {
     #[safety("salus_rt_tls_protocol_version reads negotiated TLS version from validated handle")]
     unsafe {
@@ -123,6 +135,7 @@ export fn protocol_version(stream_handle: i32) -> str {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_tls_close shuts down TLS session and frees handle slot")]
     unsafe {
@@ -145,18 +158,22 @@ export struct TlsStream {
         }
     }
 
+    #[req("REQ-STD-TLS")]
     export fn raw_handle(&self) -> i32 { self.handle }
 
+    #[req("REQ-STD-TLS")]
     export fn write(&mut self, data: str, timeout_ms: i32) -> Result<i32, TlsError> {
         let rc = write_str(self.handle, data, timeout_ms);
         if rc < 0 { return Err(TlsError { code: rc, op: "write_str" }); }
         return Ok(rc);
     }
 
+    #[req("REQ-STD-TLS")]
     export fn read(&mut self, max_bytes: i32, timeout_ms: i32) -> str {
         read_str(self.handle, max_bytes, timeout_ms)
     }
 
+    #[req("REQ-STD-TLS")]
     export fn protocol(&self) -> str {
         protocol_version(self.handle)
     }
@@ -172,10 +189,13 @@ export struct TlsListener {
         }
     }
 
+    #[req("REQ-STD-TLS")]
     export fn raw_handle(&self) -> i32 { self.handle }
 
+    #[req("REQ-STD-TLS")]
     export fn port(&self) -> i32 { listener_port(self.handle) }
 
+    #[req("REQ-STD-TLS")]
     export fn accept(&mut self, timeout_ms: i32) -> Result<TlsStream, TlsError> {
         let sh = accept(self.handle, timeout_ms);
         if sh <= 0 { return Err(TlsError { code: sh, op: "accept" }); }
@@ -183,6 +203,7 @@ export struct TlsListener {
     }
 }
 
+#[req("REQ-STD-TLS")]
 export fn listen_raii(
     host: str,
     port: i32,
@@ -196,6 +217,7 @@ export fn listen_raii(
     return Ok(TlsListener { handle: h });
 }
 
+#[req("REQ-STD-TLS")]
 export fn connect_raii(
     host: str,
     port: i32,
