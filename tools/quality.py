@@ -1107,9 +1107,9 @@ def main(argv=None):
     group.add_argument("--run-verify", action="store_true", help="verify.py --full --json을 지금 실행한다(오래 걸린다)")
     ap.add_argument("--coverage-json", metavar="파일", help="이번 실행의 tools/coverage.py --json 결과 파일")
     ap.add_argument("--min-line-coverage", type=float, metavar="PCT",
-                    help="--gate에서 --coverage-json의 최소 줄 커버리지(%)를 검사한다")
+                    help="--gate에서 --coverage-json의 최소 줄 커버리지(%%)를 검사한다")
     ap.add_argument("--min-branch-coverage", type=float, metavar="PCT",
-                    help="--gate에서 --coverage-json의 최소 분기 커버리지(%)를 검사한다")
+                    help="--gate에서 --coverage-json의 최소 분기 커버리지(%%)를 검사한다")
     ap.add_argument("--compare", metavar="이전.json", help="이전 결과와 비교해 오른 값·내린 값·상태 변화를 보여 준다")
     ap.add_argument("--no-commands", action="store_true",
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
