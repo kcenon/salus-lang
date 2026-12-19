@@ -1,3 +1,4 @@
+#include "../../runtime/abi/salus_rt_pool.h"
 #include "native_cell.hpp"
 #include "cpu_job_pool.hpp"
 #include "native_error.hpp"
@@ -12,11 +13,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string_view>
 #include <thread>
@@ -118,12 +121,44 @@ salus::coop::TaskHit located_observer(LocatedHit hit, Sources sources) {
     };
 }
 
+extern "C" std::int32_t salus_coop_external_trampoline(
+    void* ctx, std::uint32_t worker, std::uint64_t order) noexcept {
+    return salus::coop::CpuJobPool::external_trampoline(ctx, worker, order);
+}
+
+void configure_pool_backend() noexcept {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* name = salus_rt_pool_backend_name();
+        if (name && std::strcmp(name, "kcenon::thread") == 0) {
+            static const salus::coop::CpuJobPool::ExternalPoolOps ops{
+                +[]() { return salus_rt_pool_backend_name(); },
+                +[](std::int32_t w) { return salus_rt_pool_create(w); },
+                +[](std::int32_t w, const std::int32_t* p, const std::int32_t* c) {
+                    return salus_rt_pool_create_ordered(w, p, c);
+                },
+                +[](std::int32_t h, std::int32_t p, void* ctx, std::int64_t* out_id) {
+                    return salus_rt_pool_submit_with_claim(h, p, &salus_coop_external_trampoline, ctx, out_id);
+                },
+                +[](std::int32_t h, std::int64_t jid) { return salus_rt_pool_cancel_job(h, jid); },
+                +[](std::int32_t h) { return salus_rt_pool_cancel_pending(h); },
+                +[](std::int32_t h) { return salus_rt_pool_peak_active(h); },
+                +[](std::int32_t h) { return salus_rt_pool_claims(h); },
+                +[](std::int32_t h) { return salus_rt_pool_queued_count(h); },
+                +[](std::int32_t h) { return salus_rt_pool_destroy(h); },
+            };
+            salus::coop::CpuJobPool::set_external_backend(&ops);
+        }
+    });
+}
+
 // 세 진입 래퍼(기본, 선택한 스케줄 경로, 재생 지문)의 공통 구현이다. 진단은 그 위치의 파일 경로로 보고한다.
 // recording은 이 판의 생성 모듈이 넣은 빌드 틀이다. 비어 있으면(이전에 방출한 모듈) --record를 모르는 옵션으로 본다.
 int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
               std::int32_t col, std::int32_t order, std::int32_t trace, salus::coop::TaskHit observe,
               void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text,
               std::string_view recording = {}, bool checked = false) {
+    configure_pool_backend();
     const bool hit = static_cast<bool>(observe);
     salus::RunOptions options;
     options.child_first = order == 1;

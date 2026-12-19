@@ -71,14 +71,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         ? -1
         : ((size >= 4 && (data[3] & 0x40u)) ? 1000001 : static_cast<int32_t>(data[2] % 32));
     (void)salus_rt_pool_run_i32(pool, prio, static_cast<int32_t>(data[0]), work_iters);
+    (void)salus_rt_pool_queued_count(pool);
     (void)salus_rt_pool_peak_active(pool);
     (void)salus_rt_pool_claims(pool);
+    if (!job_ids.empty()) (void)salus_rt_pool_cancel_job(pool, job_ids.front());
 
     // Invalid handles and job IDs must fail closed.
     int32_t tmp_out = 0;
     (void)salus_rt_pool_wait(pool, 0, &tmp_out);
     (void)salus_rt_pool_wait(pool, -1, &tmp_out);
     (void)salus_rt_pool_wait(pool, 99999999, &tmp_out);
+    (void)salus_rt_pool_cancel_job(pool, 0);
+    (void)salus_rt_pool_queued_count(static_cast<int32_t>(data[1]) + 1000);
     (void)salus_rt_pool_claims(static_cast<int32_t>(data[1]) + 1000);
 
     // Bounded lifecycle churn avoids ASan ThreadRegistry OOM over millions of iterations.
@@ -88,7 +92,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         while (prev > 0 && !lifecycle_budget.compare_exchange_weak(prev, prev - 1)) {}
         if (prev > 0) {
             const int32_t workers = static_cast<int32_t>((data[1] % 2) + 1);
-            const int32_t tmp_pool = salus_rt_pool_create(workers);
+            const int32_t ord_prios[] = {SALUS_RT_PRIO_LOW, SALUS_RT_PRIO_HIGH, SALUS_RT_PRIO_NORMAL};
+            const int32_t ord_cnts[] = {2, 1};
+            const int32_t tmp_pool = (data[2] & 1u)
+                ? salus_rt_pool_create_ordered(workers, ord_prios, ord_cnts)
+                : salus_rt_pool_create(workers);
             if (tmp_pool >= 1) {
                 int64_t jid = 0;
                 if (salus_rt_pool_submit(tmp_pool, SALUS_RT_PRIO_HIGH, &fuzz_job_cb, &pools.counter, &jid) == SALUS_RT_OK) {
