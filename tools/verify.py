@@ -44,6 +44,7 @@ CLANG_STAGES = (
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
     "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "cvd-drill",
     "qualification-kit", "g4-review-dossier",
+    "dicom-echo", "dicom-store", "dicom-query-retrieve",
     "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance",
     "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance",
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
@@ -77,12 +78,7 @@ STAGE_PREREQUISITES = {
 }
 # tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
 # 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
-DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
-              "CI 정의(prototype-units)와 docs/prereg/dicom-network.md의 명령으로 따로 실행한다.")
 UNSTAGED_SUITES = {
-    "tests/dicom/test_echo.py": DICOM_PEER,
-    "tests/dicom/test_query_retrieve.py": DICOM_PEER,
-    "tests/dicom/test_store.py": DICOM_PEER,
     "review/gateway-model/test_gwmodel.py": ("9.14 게이트웨이 검토 기록에 딸린 모델 도구의 회귀다. 처리계 시험이 아니며 "
                                              "`python3 -I -m unittest discover -s review/gateway-model`로 돌리며, 자기 디렉터리를 `-s`로 지정해야 가져오기가 된다."),
     "review/p1a-semantics/test_model.py": ("§8.5 축소 입력 검토 기록의 모델 시험이다. 자기 디렉터리를 "
@@ -301,15 +297,18 @@ STAGE_INPUTS = {
     "m5-evidence": ("tools/salus_evidence.py", "usability/reconciliation-cli-handoff.json",
                     "tests/prototype/test_m5_and_evidence.py"),
     "cvd-drill": (PROCESSOR, "SECURITY.md", "spec/soup-inventory.md", "docs/prereg/g4-decision-package.md",
+                  "runtime/adapters/kcenon.lock.json", "stdlib/", "runtime/",
                   "tools/cvd_drill.py", "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
                   "tests/prototype/test_cvd_drill.py"),
     "qualification-kit": (PROCESSOR, "docs/safety-manual.md", "SECURITY.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",
                           "tools/qualification_kit.py", "tools/salus_evidence.py",
                           "tests/prototype/test_qualification_kit.py"),
     "g4-review-dossier": (PROCESSOR, "SECURITY.md", "docs/safety-manual.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",
                           "review/g4-llm-proxy/",
                           "docs/prereg/g4-decision-package.md",
@@ -323,6 +322,12 @@ STAGE_INPUTS = {
                           "examples/hospital_gateway/",
                           "tests/prototype/test_g4_review_dossier.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
+    "dicom-echo": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/requirements.txt"),
+    "dicom-store": (PROCESSOR, "examples/dicom/", "review/m1-dicom/", "tests/dicom/test_echo.py",
+                    "tests/dicom/test_store.py", "tests/dicom/requirements.txt"),
+    "dicom-query-retrieve": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/test_store.py",
+                             "tests/dicom/test_query_retrieve.py", "tests/dicom/captures/",
+                             "tests/dicom/requirements.txt"),
     "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
     "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "tests/prototype/test_fhir_ig_acceptance.py"),
@@ -416,12 +421,11 @@ CI_PROFILES = {
         "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
         "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen",
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
-        "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening",
+        "units-display-entry", "scoped-async-borrow",
         "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
         "release-security", "native-runtime",
-        "net-audit-plaintext", "med-core", "m2-a08-a40", "dicom-gateway",
-        "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
-        "g4-review-dossier", "p4-pacs",
+        "qualification-kit",
+        "g4-review-dossier",
         "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
@@ -439,6 +443,23 @@ CI_PROFILES = {
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules",
         "three-engine-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
+    ),
+    "model-sim": (
+        "p3-runtime-hardening",
+        "p3b-p4-e2e-hardening",
+        "net-audit-plaintext",
+        "med-core",
+        "hl7-fhir-g3",
+        "g3-defensive-fuzz",
+        "m2-a08-a40",
+        "dicom-gateway",
+        "g3b-reconcile-hu",
+        "m4-gateway-differential",
+        "g3b-dicom-defensive-fuzz",
+        "sbom-sealed-integrity",
+        "m5-evidence",
+        "cvd-drill",
+        "p4-pacs",
     ),
     "safety-pr-sanitizers": (
         "native-runtime",
@@ -1208,10 +1229,13 @@ def full_stages(binary):
     yield "g3b-dicom-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3b_dicom_defensive_fuzz.py"], None
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
-    yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
+    yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], binary
     yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], binary
     yield "g4-review-dossier", "unittest", py + ["tests/prototype/test_g4_review_dossier.py"], binary
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
+    yield "dicom-echo", "unittest", py + ["tests/dicom/test_echo.py", str(binary)], None
+    yield "dicom-store", "unittest", py + ["tests/dicom/test_store.py", str(binary)], None
+    yield "dicom-query-retrieve", "unittest", py + ["tests/dicom/test_query_retrieve.py", str(binary)], None
     yield "dicom-mwl-acceptance", "unittest", py + ["tests/dicom/test_mwl_acceptance.py", str(binary)], None
     yield "dicom-stgcmt-acceptance", "unittest", py + ["tests/dicom/test_stgcmt_acceptance.py", str(binary)], None
     yield "fhir-ig-acceptance", "unittest", py + ["tests/prototype/test_fhir_ig_acceptance.py", str(binary)], None

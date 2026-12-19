@@ -13,13 +13,23 @@ import threading
 import time
 import unittest
 
-from pynetdicom import AE, evt
-import pynetdicom
-from pynetdicom.sop_class import Verification
-from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
+try:
+    from pynetdicom import AE, evt
+    import pynetdicom
+    from pynetdicom.sop_class import Verification
+    from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
+    HAS_PYNETDICOM = True
+except ImportError:
+    AE = evt = pynetdicom = Verification = None
+    ExplicitVRLittleEndian = ImplicitVRLittleEndian = None
+    HAS_PYNETDICOM = False
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = Path(os.environ.get("SALUS_DICOM_COMPILER", ROOT / "compiler/prototype/build/salus")).resolve()
+SALUS = Path(
+    os.environ.get("SALUS_DICOM_COMPILER")
+    or os.environ.get("SALUS_BIN")
+    or ROOT / "compiler/prototype/build/salus"
+).resolve()
 EXAMPLE = Path("examples/dicom")
 ENGINES = ("ast", "mir", "native")
 APP_CONTEXT = b"1.2.840.10008.3.1.1.1"
@@ -126,6 +136,7 @@ def fields_in(data):
     return fields
 
 
+@unittest.skipUnless(HAS_PYNETDICOM, "pynetdicom and pydicom required (tests/dicom/requirements.txt)")
 class NetworkPrograms(unittest.TestCase):
     apps = ()
     scp = "echo_scp"
@@ -183,6 +194,7 @@ class NetworkPrograms(unittest.TestCase):
         return ae
 
 
+@unittest.skipUnless(HAS_PYNETDICOM, "pynetdicom and pydicom required (tests/dicom/requirements.txt)")
 class EchoInterop(NetworkPrograms):
     apps = ("echo_scp", "echo_scu")
 
@@ -314,7 +326,8 @@ class EchoInterop(NetworkPrograms):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-") and Path(sys.argv[1]).is_file():
         SALUS = Path(sys.argv.pop(1)).resolve()
-    print(f"pynetdicom {pynetdicom.__version__}", flush=True)
+    if HAS_PYNETDICOM:
+        print(f"pynetdicom {pynetdicom.__version__}", flush=True)
     unittest.main(verbosity=2)

@@ -4,19 +4,29 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import threading
+import unittest
 
-from pydicom import dcmread
-from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
-from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
-from pynetdicom import evt
-from pynetdicom.dsutils import encode
-from pynetdicom.sop_class import CTImageStorage
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from pydicom import dcmread
+    from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+    from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
+    from pynetdicom import evt
+    from pynetdicom.dsutils import encode
+    from pynetdicom.sop_class import CTImageStorage
+except ImportError:
+    dcmread = Dataset = FileDataset = FileMetaDataset = None
+    ExplicitVRLittleEndian = ImplicitVRLittleEndian = None
+    evt = encode = CTImageStorage = None
 
 from test_echo import (
     CT_STORAGE,
     ENGINES,
     EXPLICIT,
+    HAS_PYNETDICOM,
     IMPLICIT,
     NetworkPrograms,
     ROOT,
@@ -72,6 +82,7 @@ def store_request(message_id, instance):
                     (0x700, us(0)), (0x800, us(0)), (0x1000, uid + bytes(len(uid) % 2))))
 
 
+@unittest.skipUnless(HAS_PYNETDICOM, "pynetdicom and pydicom required (tests/dicom/requirements.txt)")
 class StoreInterop(NetworkPrograms):
     apps = ("ct_fixture", "store_scp", "store_scu")
     scp = "store_scp"
@@ -360,3 +371,10 @@ class StoreInterop(NetworkPrograms):
                                     peer.sendall(pdu(4, pdv(1, 0, bytes(16000))))
                                 self.assertEqual(receive_pdu(peer), (7, bytes((0, 0, 2, 6))))
                     self.assertEqual(list(directory.iterdir()), [])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-") and Path(sys.argv[1]).is_file():
+        import test_echo
+        test_echo.SALUS = Path(sys.argv.pop(1)).resolve()
+    unittest.main(verbosity=2)

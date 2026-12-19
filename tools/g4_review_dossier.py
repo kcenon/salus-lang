@@ -314,7 +314,7 @@ def build_dossier(compiler: Path = DEFAULT_COMPILER) -> dict[str, Any]:
     """Run all automated G4 prerequisite checks and assemble the external review dossier."""
     resolved_compiler = Path(compiler).resolve()
     tqk_report = qualification_kit.run_qualification_kit(compiler=resolved_compiler)
-    cvd_report = cvd_drill.run_simulated_drill()
+    cvd_report = cvd_drill.run_simulated_drill(salus_path=resolved_compiler)
     sealed_report = sealed_diag_drill.run_field_failure_drill(salus_path=resolved_compiler)
     walkthrough_report = g3b_reconcile_walkthrough.run_walkthrough()
     lock_check = verify_kcenon_lock_offline()

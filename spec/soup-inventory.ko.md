@@ -58,7 +58,7 @@
 
 | 구성 요소 | 기준 버전 | 역할 및 범위 | 위치 |
 |---|---|---|---|
-| **rustls (정책 기준 식별자)** | `0.23` (`rustls-0.23`) | `TlsConfig` 정책 검증 및 모의 CVD 영향 분석 연습(`CVD-DRILL-2026-001`)에 사용하는 선언된 SOUP 기준 식별자 | `tools/net_audit_policy.py`, `tools/cvd_drill.py` |
+| **rustls (정책 기준 식별자)** | `0.23` (`rustls-0.23`) | `TlsConfig` 호스트 정책 모델 검증에 사용하는 선언된 SOUP 기준 식별자 | `tools/net_audit_policy.py` |
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | DICOM 상호운용성 교차 검증을 위한 독립 외부 SCU/SCP 및 데이터셋 검사 피어 | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
 
 ---
