@@ -236,6 +236,7 @@ struct Function {
     bool owned_future_body = false;
     bool annotated_move_closure = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
+    std::string associated_receiver_type{}; // impl 블록의 구체적 또는 매개변수화된 수신자 타입 표기다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
     std::vector<FieldName> extra_type_parameters{};
@@ -416,7 +417,9 @@ struct ConceptDecl {
 struct ImplDecl {
     std::string concept_name;
     Position concept_pos{};
+    std::vector<FieldName> type_parameters{};
     std::string target_type;
+    std::vector<TypeRef> target_type_args{};
     Position target_pos{};
     Position pos{};
     std::vector<std::pair<FieldName, TypeRef>> associated_types;

@@ -305,7 +305,9 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             default:
                 break;
             }
-            if (info.method == Method::VecMap || info.method == Method::VecFilter) return true;
+            if (info.method == Method::VecMap || info.method == Method::VecFilter ||
+                info.method == Method::VecClone)
+                return true;
             if (info.method == Method::Into && info.type.owned_text) return true;
             if (info.method == Method::Clone && !e.args.empty()) {
                 if (const auto rit = analysis->exprs.find(&e.args.front()); rit != analysis->exprs.end()) {
@@ -1144,6 +1146,9 @@ std::string detail::type_identity(const Type& type) {
     }
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";
+    if (type.kind == Kind::RawPtr)
+        return std::string(type.mutable_ptr ? "*mut " : "*const ") +
+            (type.element ? type_identity(*type.element) : std::string("void"));
     if (type.owned_text) return "String";
     return type_text(type);
 }

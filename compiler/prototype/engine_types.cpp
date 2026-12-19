@@ -172,12 +172,45 @@ std::string plural_arguments(std::size_t count) {
 // 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
 bool split_generic(const std::string& spelling, std::string& base,
                    std::vector<std::string>& params, std::string& rest) {
+    if (spelling.empty() || spelling.front() == '(' || spelling.front() == '[' ||
+        spelling.front() == '*' || spelling.front() == '&') {
+        return false;
+    }
     const auto open = spelling.find('<');
     if (open == std::string::npos) {
         return false;
     }
-    const auto close = spelling.find('>', open);
-    if (close == std::string::npos) {
+    for (std::size_t i = 0; i < open; ++i) {
+        if (spelling[i] == '(' || spelling[i] == '[') {
+            return false;
+        }
+    }
+    int angle_depth = 0;
+    int paren_depth = 0;
+    int bracket_depth = 0;
+    std::size_t close = std::string::npos;
+    for (std::size_t i = open; i < spelling.size(); ++i) {
+        const char ch = spelling[i];
+        if (ch == '(') {
+            ++paren_depth;
+        } else if (ch == ')') {
+            if (--paren_depth < 0) return false;
+        } else if (ch == '[') {
+            ++bracket_depth;
+        } else if (ch == ']') {
+            if (--bracket_depth < 0) return false;
+        } else if (paren_depth == 0 && bracket_depth == 0) {
+            if (ch == '<') {
+                ++angle_depth;
+            } else if (ch == '>') {
+                if (--angle_depth == 0) {
+                    close = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (close == std::string::npos || paren_depth != 0 || bracket_depth != 0) {
         return false;
     }
     base = spelling.substr(0, open);
@@ -185,17 +218,30 @@ bool split_generic(const std::string& spelling, std::string& base,
         base.erase(base.size() - 2);
     }
     params.clear();
-    const std::string inside = spelling.substr(open + 1, close - open - 1);
+    const std::string_view inside = std::string_view(spelling).substr(open + 1, close - open - 1);
+    const auto trim_ws = [](std::string_view sv) {
+        while (!sv.empty() && is_space(sv.front())) sv.remove_prefix(1);
+        while (!sv.empty() && is_space(sv.back())) sv.remove_suffix(1);
+        return std::string(sv);
+    };
+    int a_depth = 0;
+    int p_depth = 0;
+    int b_depth = 0;
     std::size_t start = 0;
-    while (true) {
-        const auto comma = inside.find(',', start);
-        params.push_back(inside.substr(start, comma == std::string::npos ? std::string::npos
-                                                                          : comma - start));
-        if (comma == std::string::npos) {
-            break;
+    for (std::size_t i = 0; i < inside.size(); ++i) {
+        const char ch = inside[i];
+        if (ch == '<') ++a_depth;
+        else if (ch == '>' && a_depth > 0) --a_depth;
+        else if (ch == '(') ++p_depth;
+        else if (ch == ')' && p_depth > 0) --p_depth;
+        else if (ch == '[') ++b_depth;
+        else if (ch == ']' && b_depth > 0) --b_depth;
+        else if (ch == ',' && a_depth == 0 && p_depth == 0 && b_depth == 0) {
+            params.push_back(trim_ws(inside.substr(start, i - start)));
+            start = i + 1;
         }
-        start = comma + 1;
     }
+    params.push_back(trim_ws(inside.substr(start)));
     rest = spelling.substr(close + 1);
     return true;
 }
@@ -249,6 +295,14 @@ bool is_owned(const Type& type) {
     if (leaf.kind == Kind::Phi && leaf.element) return is_owned(*leaf.element);
     return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
         is_live_handle(leaf.kind);
+}
+
+Type raw_ptr_type(Type pointee, bool is_mut) {
+    Type t;
+    t.kind = Kind::RawPtr;
+    t.mutable_ptr = is_mut;
+    t.element = std::make_shared<const Type>(std::move(pointee));
+    return t;
 }
 
 Type phi_type(Type inner) {
@@ -343,7 +397,7 @@ bool equatable(const Type& type) {
     if (is_unit_enum(type)) return true;
     return ordered_scalar(type.kind) || type.kind == Kind::Bool ||
         type.kind == Kind::Text || is_terminology_code(type.kind) || type.kind == Kind::JobPriority ||
-        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue;
+        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue || type.kind == Kind::RawPtr;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -391,6 +445,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::Phi:
         return same_type(phi_inner(a), phi_inner(b));
+    case Kind::RawPtr:
+        return a.mutable_ptr == b.mutable_ptr && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:
@@ -440,6 +496,7 @@ Type join_types(Type a, const Type& b) {
 
 bool is_protected(const Type& t) {
     const Type& leaf = leaf_type(t);
+    if (leaf.kind == Kind::RawPtr && leaf.element) return is_protected(*leaf.element);
     if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
     return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
 }
@@ -514,6 +571,9 @@ std::string type_text(const Type& t) {
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
         return "Phi<" + (t.element ? type_text(*t.element) : std::string("str")) + ">";
+    case Kind::RawPtr:
+        return std::string(t.mutable_ptr ? "*mut " : "*const ") +
+            (t.element ? type_text(*t.element) : std::string("void"));
     case Kind::PatientId:
         return t.shared_structure ? "&PatientId" : "PatientId";
     case Kind::Array:
@@ -623,12 +683,13 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
 
     if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
-        const std::size_t prefix = raw.starts_with("*const ") ? 7 : 5;
-        const Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
+        const bool is_mut = raw.starts_with("*mut ");
+        const std::size_t prefix = is_mut ? 5 : 7;
+        Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
         if (is_protected(pointee)) {
             fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
         }
-        return simple_type(Kind::Int64);
+        return raw_ptr_type(std::move(pointee), is_mut);
     }
 
     if (is_shared_cell_reference(raw))

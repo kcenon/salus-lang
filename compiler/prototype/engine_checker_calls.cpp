@@ -1194,7 +1194,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
         (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
          name == "remove" || name == "retain" || name == "map" || name == "filter" ||
-         name == "fold" || name == "any" || name == "all"))
+         name == "fold" || name == "any" || name == "all" || name == "clone"))
         return check_vector_method(e, scope, receiver);
     if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
         return check_channel_method(e, scope);
@@ -1209,9 +1209,12 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     }
     if (selected) {
         const auto& decl = *target_type.structure->decl;
+        const bool is_concept_impl = analysis_.concept_impl_methods.contains(selected);
         if (decl.pos.file != e.pos.file) {
-            if (!decl.exported || !selected->exported)
+            if (!decl.exported || (!selected->exported && !is_concept_impl))
                 fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
+        } else if (selected->pos.file != e.pos.file && !selected->exported && !is_concept_impl) {
+            fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
         }
         const bool fn_callback = is_fn_callback_bound(*selected);
         if (fn_callback && e.method_type_argument)
@@ -1224,8 +1227,20 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
         if (selected->type_parameter && in_cell_)
             fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
+        std::vector<Type> receiver_type_args;
+        if (selected->uses_receiver_type_parameter) {
+            if (const auto impl_it = analysis_.impl_method_decl.find(selected);
+                impl_it != analysis_.impl_method_decl.end()) {
+                if (!match_impl_type_args(*impl_it->second, *target_type.structure, receiver_type_args)) {
+                    fail(e.pos, "E_TYPE",
+                         "method `." + name + "()` does not match receiver `" + type_text(target_type) + "`");
+                }
+            } else {
+                receiver_type_args = target_type.structure->all_type_arguments();
+            }
+        }
         const Function& method = fn_callback ? specialize_callback_method(*selected, e, scope) :
-            selected->uses_receiver_type_parameter ? specialize_method(*selected, target_type.structure->all_type_arguments(), e.pos) :
+            selected->uses_receiver_type_parameter ? specialize_method(*selected, std::move(receiver_type_args), e.pos) :
             e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.extra_method_type_arguments, e.pos) : *selected;
         if (decl.pos.file != e.pos.file)
             require_imported_signature(method, e.pos, "." + name);
@@ -1254,6 +1269,14 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
                 fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
         }
         return invoke(reference);
+    }
+    if (is_option(receiver) && name == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        check_cloneable_type(option_payload(*receiver.structure), e.pos);
+        ExprInfo info;
+        info.method = Method::OptionClone;
+        info.type = struct_type(*receiver.structure);
+        return record(e, std::move(info));
     }
     if (receiver.shared_structure)
         fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
@@ -1578,8 +1601,64 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
 }
 
+void Checker::check_cloneable_type(const Type& t, Position pos) {
+    if (!is_owned(t) || (t.kind == Kind::Text && t.owned_text) || is_arc(t)) return;
+    if (t.kind == Kind::Struct && t.structure) {
+        if (t.structure->vector_element) {
+            check_cloneable_type(*t.structure->vector_element, pos);
+            return;
+        }
+        if (is_option(t)) {
+            check_cloneable_type(option_payload(*t.structure), pos);
+            return;
+        }
+        const Function* clone_fn = receiver_method(t, "clone");
+        if (!clone_fn || !clone_fn->borrowed_receiver() || clone_fn->mutable_receiver() ||
+            clone_fn->params.size() != 1) {
+            fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+        }
+        const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
+        if (t.structure->decl->pos.file != pos.file &&
+            (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl))) {
+            fail(pos, "E_MODULE_PRIVATE",
+                 "method `.clone()` on `" + type_text(t) + "` is private to its defining module");
+        }
+        const Function* chosen = clone_fn;
+        if (clone_fn->type_parameter) {
+            if (!clone_fn->uses_receiver_type_parameter) {
+                fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+            }
+            std::vector<Type> type_args;
+            if (const auto impl_it = analysis_.impl_method_decl.find(clone_fn);
+                impl_it != analysis_.impl_method_decl.end()) {
+                if (!match_impl_type_args(*impl_it->second, *t.structure, type_args)) {
+                    fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+                }
+            } else {
+                type_args = t.structure->all_type_arguments();
+            }
+            chosen = &specialize_method(*clone_fn, std::move(type_args), pos);
+        }
+        const auto sig_it = analysis_.signatures.find(chosen);
+        if (sig_it == analysis_.signatures.end() || !same_type(sig_it->second.result, t)) {
+            fail(pos, "E_MOVE", "`.clone()` on `" + type_text(t) + "` must return `" + type_text(t) + "`");
+        }
+        note_call(*chosen, pos);
+        analysis_.element_clone_methods[t.structure] = chosen;
+        return;
+    }
+    fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+}
+
 Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type& vector) {
     ExprInfo info;
+    if (e.text == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        check_cloneable_type(*vector.structure->vector_element, e.pos);
+        info.method = Method::VecClone;
+        info.type = struct_type(*vector.structure);
+        return record(e, std::move(info));
+    }
     if (e.text == "len") {
         require_arity(e, ".len", 0, e.args.size() - 1);
         info.method = Method::VecLen;

@@ -593,6 +593,13 @@ private:
     void declare_local_structure(const Statement& statement, LocalTypes& scope);
 
     void collect_signatures();
+    static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
+    void check_cloneable_type(const Type& t, Position pos);
+    bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
+                              std::vector<Type>& matched_out) const;
+    std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
+        const ImplDecl& impl_decl, const MethodTypeBinding* target_binding,
+        const StructInfo* self_struct, Position call_pos) const;
 
     // 서명은 호출 이름이 아니라 선언 주소에 연결한다. 블록마다 이름이 같거나 모듈 함수를
     // 가리는 함수도 각 선언 위치에서 해석한 매개변수 타입과 Result 추론 상태를 유지한다.
@@ -1878,6 +1885,8 @@ private:
     mutable const LocalTypes* local_types_ = nullptr;
     const LocalFunctions* local_functions_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
+    std::vector<std::unique_ptr<Structure>> probe_dummy_decls_;
+    std::vector<std::unique_ptr<StructInfo>> probe_dummy_infos_;
     std::unordered_map<const Function*, Inference> inference_;
     std::unordered_map<const Function*, bool> text_bodies_;
     Analysis& analysis_;

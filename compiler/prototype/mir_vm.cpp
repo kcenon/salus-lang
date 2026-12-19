@@ -1156,6 +1156,10 @@ private:
                 return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
             if (const auto* a = std::get_if<std::int64_t>(&left))
                 return eval_i64_bit(op, *a, as<std::int64_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint8_t>(&left))
+                return eval_u8_bit(op, *a, as<std::uint8_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint16_t>(&left))
+                return eval_u16_bit(op, *a, as<std::uint16_t>(right), pos);
             if (const auto* a = std::get_if<std::uint32_t>(&left))
                 return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
             if (const auto* a = std::get_if<std::uint64_t>(&left))
@@ -1164,7 +1168,7 @@ private:
             hit("panic.integer-overflow", pos);
             throw;
         }
-        throw std::logic_error("mir::run: bitwise op requires i32, i64, u32, or u64 operands");
+        throw std::logic_error("mir::run: bitwise op requires i32, i64, u8, u16, u32, or u64 operands");
     }
 
     Value unary(const Instruction& inst, const Value& operand) {
@@ -1174,6 +1178,8 @@ private:
         if (inst.text == "~") {
             if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
             if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
+            if (const auto* u8 = std::get_if<std::uint8_t>(&operand)) return static_cast<std::uint8_t>(~*u8);
+            if (const auto* u16 = std::get_if<std::uint16_t>(&operand)) return static_cast<std::uint16_t>(~*u16);
             if (const auto* u = std::get_if<std::uint32_t>(&operand)) return ~*u;
             if (const auto* u64 = std::get_if<std::uint64_t>(&operand)) return ~*u64;
             throw std::logic_error("mir::run: unary ~ on unsupported operand");

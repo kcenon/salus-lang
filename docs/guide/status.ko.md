@@ -20,7 +20,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | 하위 시스템 | 아키텍처 역량 요약 | 안내 문서 |
 |---|---|---|
 | **컴파일러와 3-엔진 코어** | 외부 C++ 의존성 없는 C++20 단일 프론트엔드 기반 AST·MIR VM·LLVM 네이티브 AOT 3-엔진 동작 일치(parity)(`--engines=both`), `#![safety_class(A\|B\|C)]` 정적 프로파일 규칙(`#[init]`, `#[bounded(N)]`, `#[req]`), `Send`/`Sync` 검사 | [시스템 아키텍처](../architecture.ko.md) · [언어 둘러보기](language.ko.md) |
-| **제네릭·Concept·NLL borrow** | 교차 모듈 다중 파라미터 제네릭, 제네릭 소멸자 `~T()` 및 `impl<T>`, 연관 타입(`Self::Item`)과 정의부 제약을 갖춘 `concept`, 2차 NLL borrow 검사(일반 `&mut T`, 개별 필드 borrow 분할(disjoint field borrow), 고정 배열 `[T; N]` 및 `&mut Vec` 인덱스(index) 접근, 댕글링 차단 참조 반환) | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
+| **제네릭·Concept·NLL borrow** | 교차 모듈 중첩 다중 파라미터 제네릭, 제네릭 소멸자 `~T()`, 구체·제네릭 `impl<T>`(교차 모듈 `impl Concept for mod::Target` 포함), 타입 바인딩 기반 `Self::Assoc`/`T::Assoc` 해석과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(`Vec`/`Arc`/`Option`/중첩/제네릭), CFG NLL borrow 검사(일반/전달 `&mut T`, 개별 필드 borrow 분할(disjoint field borrow), 고정 배열 `[T; N]` 및 `&mut Vec` 인덱스(index) 접근, 댕글링 차단 참조 반환) | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
 | **의료·combinator 타입** | `Quantity` 단위 다형성, 임상 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 로그 기반 `reveal`, `Option`/`Result`/`Vec` 함수형 combinator | [안전 타입](safety.ko.md) |
 | **표준 라이브러리 (23종)** | 3계층 `stdlib/salus/`: 순수 3-엔진 코어(8종), 합성 임상 프로토콜(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
 | **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
@@ -34,11 +34,11 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 
 | 영역 | 구현 범위 |
 |---|---|
-| **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`f32`/`f64`/`bool`/`str`/`String`, `if`/`return` 표현식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
-| **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 다중 파라미터 제네릭 구조체·열거형·함수, 제네릭 구조체 소멸자, 제네릭 `impl<T>`, 연관 타입과 정의부 검사를 갖춘 `concept`, `#[derive(Clone)]`, 배열(`[T; N]` 인덱스 대입 포함), 튜플, `Vec<T>`(`map`/`filter`/`retain`), `Bytes` |
+| **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` 비트 연산·시프트, `if`/`return` 표현식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
+| **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 중첩 다중 파라미터 제네릭 구조체·열거형·함수, 제네릭 소멸자, 구체·제네릭·교차 파일 `impl`, 타입 기반 연관 타입과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(원시 타입·`String`·`Vec`·`Arc`·`Option`·중첩·제네릭) 및 `Vec::clone()`/`Option::clone()`, 배열(`[T; N]` 인덱스 대입 포함), 튜플, `Vec<T>`(`map`/`filter`/`retain`/`clone`), `Bytes` |
 | **패턴** | exhaustive `match`(리터럴, 범위, 문자열, 제네릭·일반 열거형, `\|`, 가드, borrow된 스칼라 역참조), `if let`, `while let`, `let ... else` |
 | **안전 타입** | UCUM 단위 수량(표준 단위 20종, 지수, `mcg` 별칭(alias), `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal 범위 타입(정수·`f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 로그 기반 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
-| **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), NLL 기반 지역 `&T`/`&mut T`, 호출 지점 aliasing 검사를 포함한 일반 `&mut T` 매개변수, 개별 필드 borrow 분할(disjoint field borrow), 댕글링 차단 `&T` 참조 반환, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()`, `pre`/`post`/`assert` 계약 |
+| **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), CFG NLL 기반 지역 `&T`/`&mut T`, 호출 지점 aliasing 검사를 포함한 일반·전달 `&mut T` 매개변수, 개별 필드 borrow 분할(disjoint field borrow), 구별되는 FFI 원시 포인터 타입(`*const T`/`*mut U`), 댕글링 차단 `&T` 참조 반환, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()` + `.clone()`, `pre`/`post`/`assert` 계약 |
 | **동시성** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `AtomicI32`, 태스크 스코프, `Channel<i32>`, 우선순위 CPU job, 가상 시계·타임아웃, `task::supervise`, `Send`/`Sync` 검사 |
 
 ### 도구와 런타임
@@ -53,7 +53,9 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 
 ## 아직 없는 것
 
-- **언어**: 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 borrowed Future, 일반 컴파일 타임 매크로.
+- **언어**:
+  - **v1 이전 계획(명시적 우선순위)**: **P1** `&[T]` 슬라이스(slice)(무복사 바이트·프로토콜 뷰) 및 FFI 너비 `usize`; **P2** 좁은 정수·문자 원시 타입(`i8`, `i16`, `char`) 및 일반 `type` 별칭(alias).
+  - **v1 이후/보류**: `i128`, `u128`, `isize`, 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 borrowed Future, 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 shim과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 프로토타입 런타임 계층입니다.
 - **규제 도구**: 공식 P5 규제 등급 `audit`/`evidence` 패키지 밸리데이션, 컴파일러 툴 적격성 평가, 외부 침투 테스트 및 규제 전문가 검토(프로토타입 `salus new`, `lsp`, `bindgen`, `lint`, `doc`, `sbom`, `provenance`, `verify-binary`, `seal`/`unseal`, `coverage-matrix`, `audit`/`evidence`, ECDSA P-256 릴리스 서명은 구현되어 있습니다).
 - **플랫폼**: 공식 v1 목표는 Linux x86-64이며, macOS arm64는 검증된 개발 환경, Windows는 미검증 상태입니다.
@@ -83,7 +85,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 
 | 평가 항목 | 점수 (5.0 만점) | 실측 근거 및 주요 개선 과제 |
 |---|---:|---|
-| **언어·타입·안전 코어** | **2.8 / 5.0** | `UCUM`·`Lps`/`Ras`·`Phi<T>`·exhaustive `match` 설계와 함께 `#481`에서 `stdlib/salus/` 22/23종 `#![safety_class(B)]` 표기(`salus.net` Class A), `CL-13` 혼합 등급 린트, LSP/REPL 등급 검사 일치, `Phi.reveal` 공백 사유 차단(`CL-10` 한계 명시) 및 `Secret<T>` 문서 정리를 반영했습니다. **남은 과제(`#483`)**: 중첩 제네릭 `>` 분리 파싱, 원시 포인터 `i64` 소거, `#[derive(Clone)]` 제한, CFG NLL 미완성이 남아 있습니다. |
+| **언어·타입·안전 코어** | **2.8 / 5.0** | `UCUM`·`Lps`/`Ras`·`Phi<T>`·exhaustive `match` 설계와 함께 `#481`에서 `stdlib/salus/` 22/23종 `#![safety_class(B)]` 표기(`salus.net` Class A), `CL-13` 혼합 등급 린트, LSP/REPL 등급 검사 일치, `Phi.reveal` 공백 사유 차단(`CL-10` 한계 명시) 및 `Secret<T>` 문서 정리를 반영했습니다. 또한 `#483`에서 중첩 제네릭 파싱(`Phi<Vec<i32>>`), 구별되는 `*const T`/`*mut U` 원시 포인터, 완전한 `#[derive(Clone)]`(`Vec`/`Arc`/`Option`/중첩/제네릭) + `Vec::clone`/`Option::clone`, 구체·교차 파일 `impl` 및 타입 기반 연관 타입 해석, CFG NLL borrow·전달 `&mut`, `u8`/`u16` 비트 연산을 해소했습니다(보류 원시 타입 `&[T]`·`usize`·`i8`·`i16`·`char`·`type` 별칭은 위 우선순위대로 계획). |
 | **네이티브 컴파일러·런타임 아키텍처** | **2.0 / 5.0** | `libsalus_rt.a`는 순수 C99가 아닌 **C++20 `.cpp` 21개** + C99 shim 조합이며, 구조체·열거형·배열을 힙 셀(`24–32B`)로 박싱(boxing)하고 `async`는 태스크마다 OS 스레드를 생성하며 디버그/릴리스 모두 `-O2`를 씁니다. 컴파일러 커버리지는 기본 **`62.88% / 51.87%`**, CLI 포함 **`77.03% / 68.80%`**(75개 파일, [quality-d41e7d1.md](../../review/quality/quality-d41e7d1.md))입니다(`#487`–`#488`). |
 | **표준 라이브러리·의료 도메인 깊이** | **2.2 / 5.0** | 합성 정상 경로 위주의 하위 집합입니다. DICOM shim은 `SQ`·Implicit LE·`>1 MiB`를 거부하고 DIMSE를 스텁 처리하며, HL7/MLLP는 단일 메시지 수준이고 FHIR R5·IG·HTTP 커스텀 헤더·DB `list_pending()`·`pool.sal` 등이 제한적입니다(`#489`). |
 | **테스트·CI·퍼징 무결성** | **2.9 / 5.0** | 순수 Python 시뮬레이션 15개 스위트(`3,598 LOC`)가 `tools/verify.py` `safety-pr`에 섞여 있고(`#485`), 문서 예제 257건 중 **27건 미통과**(차단 18, 진단 불일치 2, 보류 7, `quality-d41e7d1.md:43-45`)이며, 형식적 퍼저(`port=0, timeout=0`, IR 문자열 grep)와 `kcenon` 어댑터 링크 **0건**인 `kcenon-soak.yml` 수정이 필요합니다(`#486`). |

@@ -198,8 +198,9 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      (info.method == Method::ResultMapOr &&
                       is_owned(result_success_type(*analysis_.exprs.at(&expr.args.front()).type.structure))) ||
                      info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
-                     info.method == Method::ResultMapErr, info.forwards_mutable_borrow,
-                     &info.exclusive_structure_args};
+                     info.method == Method::ResultMapErr ||
+                     info.method == Method::PhiReveal || info.method == Method::PhiMap,
+                     info.forwards_mutable_borrow, t.exclusive_structure, &info.exclusive_structure_args};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -526,10 +527,30 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
                 if (diagnostic.code != "E_RUNTIME") throw;
                 fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
             }
-        } else if (info.type.kind == Kind::UInt32 || info.type.kind == Kind::UInt64) {
+        } else if (is_unsigned_integer(info.type.kind)) {
             try {
                 const auto lhs = *left.unsigned_literal;
-                if (info.type.kind == Kind::UInt32) {
+                if (info.type.kind == Kind::UInt8) {
+                    const auto l8 = static_cast<std::uint8_t>(lhs);
+                    if (!unary) {
+                        const auto r8 = static_cast<std::uint8_t>(*eval_right().unsigned_literal);
+                        info.unsigned_literal = eval_u8_bit(e.text, l8, r8, e.pos);
+                    } else if (op == '~') {
+                        info.unsigned_literal = static_cast<std::uint8_t>(~l8);
+                    } else {
+                        info.unsigned_literal = l8;
+                    }
+                } else if (info.type.kind == Kind::UInt16) {
+                    const auto l16 = static_cast<std::uint16_t>(lhs);
+                    if (!unary) {
+                        const auto r16 = static_cast<std::uint16_t>(*eval_right().unsigned_literal);
+                        info.unsigned_literal = eval_u16_bit(e.text, l16, r16, e.pos);
+                    } else if (op == '~') {
+                        info.unsigned_literal = static_cast<std::uint16_t>(~l16);
+                    } else {
+                        info.unsigned_literal = l16;
+                    }
+                } else if (info.type.kind == Kind::UInt32) {
                     const auto l32 = static_cast<std::uint32_t>(lhs);
                     if (!unary) {
                         const auto r32 = static_cast<std::uint32_t>(*eval_right().unsigned_literal);
@@ -869,7 +890,7 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
         // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
         static const std::unordered_set<std::string_view> builtin = {
-            "void", "f64", "f32", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", "Code", atomic_name};
+            "void", "f64", "f32", "i32", "u64", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", "Code", atomic_name};
         if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
             if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                 fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
@@ -904,6 +925,10 @@ std::string Checker::spelled(const StructInfo& info, std::uint32_t file) const {
 
 void Checker::require_visible(const Type& type, Position at, const std::string& what) const {
     const Type& leaf = leaf_type(type);
+    if (leaf.kind == Kind::RawPtr && leaf.element) {
+        require_visible(*leaf.element, at, what);
+        return;
+    }
     if (is_checked_result(leaf)) {
         require_visible(result_success_type(*leaf.structure), at, what);
         require_visible(result_error_type(*leaf.structure), at, what);
@@ -1188,6 +1213,14 @@ void Checker::collect_signatures() {
             fail(concept_decl.pos, "E_NAME", "duplicate concept `" + concept_decl.name + "`");
     }
 
+    std::set<std::pair<std::uint32_t, std::string>> impl_method_keys;
+    for (const ImplDecl& impl_decl : program_.impls) {
+        const std::string rec = impl_receiver_spelling(impl_decl);
+        for (const std::string& mname : impl_decl.method_names) {
+            impl_method_keys.emplace(impl_decl.pos.file, rec + "::" + mname);
+        }
+    }
+
     for (const Function& fn : program_.functions) {
         if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
         // 가져온 모듈도 async fn을 선언하고 태스크 연산을 쓸 수 있다. 이름은 모듈마다 따로 있다(scoped_name).
@@ -1199,10 +1232,10 @@ void Checker::collect_signatures() {
         }
 
         if (!fn.type_parameter) {
-            collect_signature(fn);
+            if (!impl_method_keys.contains({fn.pos.file, fn.name})) collect_signature(fn);
         } else {
             static const std::unordered_set<std::string_view> reserved = {
-                "_", "void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str", "String",
+                "_", "void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str", "String",
                 "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
                 "Vec", "Arc", "Result", "Option", "Error"};
             const auto tps = fn.all_type_parameters();
@@ -1252,6 +1285,18 @@ void Checker::collect_signatures() {
         analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
     }
 
+    auto mentions_tp_token = [](std::string_view text, std::string_view tp) -> bool {
+        for (std::size_t i = 0; i < text.size();) {
+            const bool id = std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_';
+            if (!id) { ++i; continue; }
+            std::size_t end = i + 1;
+            while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) ++end;
+            if (text.substr(i, end - i) == tp) return true;
+            i = end;
+        }
+        return false;
+    };
+
     for (const ImplDecl& impl_decl : program_.impls) {
         const std::string concept_key = resolve_concept_key(impl_decl.pos.file, impl_decl.concept_name, impl_decl.concept_pos);
         const auto concept_it = analysis_.concepts.find(concept_key);
@@ -1260,11 +1305,41 @@ void Checker::collect_signatures() {
         if (concept_it->second->pos.file != impl_decl.pos.file && !concept_it->second->exported)
             fail(impl_decl.concept_pos, "E_MODULE_PRIVATE",
                  "concept `" + impl_decl.concept_name + "` is private to its module; declare it `export concept`");
-        const auto target_it = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
-        if (target_it == analysis_.structures.end())
+        const StructInfo* base_target = nullptr;
+        if (impl_decl.target_type.find("::") != std::string::npos) {
+            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+        } else if (const auto tit = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
+                   tit != analysis_.structures.end()) {
+            base_target = &tit->second;
+        } else {
+            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+        }
+        if (!base_target)
             fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
+        if (base_target->decl->pos.file != impl_decl.pos.file && !base_target->decl->exported) {
+            fail(impl_decl.target_pos, "E_MODULE_PRIVATE",
+                 "struct `" + impl_decl.target_type + "` is private to its module; declare it `export struct`");
+        }
+        if (!base_target->decl->type_parameter && !impl_decl.target_type_args.empty()) {
+            fail(impl_decl.target_pos, "E_TYPE",
+                 "type `" + impl_decl.target_type + "` does not take type arguments");
+        }
+        if (base_target->decl->type_parameter && impl_decl.target_type_args.empty()) {
+            fail(impl_decl.target_pos, "E_TYPE",
+                 "generic type `" + impl_decl.target_type + "` requires type arguments in impl");
+        }
+        for (const FieldName& tp : impl_decl.type_parameters) {
+            const bool constrained = std::ranges::any_of(impl_decl.target_type_args, [&](const TypeRef& ref) {
+                return mentions_tp_token(ref.name, tp.name);
+            });
+            if (!constrained) {
+                fail(tp.pos, "E_TYPE",
+                     "unconstrained impl type parameter `" + tp.name + "` in `impl " +
+                         impl_decl.concept_name + " for " + impl_receiver_spelling(impl_decl) + "`");
+            }
+        }
         const ConceptDecl& concept_decl = *concept_it->second;
-        const StructInfo& target_info = target_it->second;
+        const std::string receiver_name = impl_receiver_spelling(impl_decl);
         std::map<std::string, TypeRef> assoc_map;
         for (const auto& [assoc, target_ref] : impl_decl.associated_types) {
             const bool declared = std::ranges::any_of(
@@ -1277,57 +1352,101 @@ void Checker::collect_signatures() {
             if (!assoc_map.emplace(assoc.name, target_ref).second) {
                 fail(assoc.pos, "E_NAME",
                      "duplicate associated type `" + assoc.name + "` in `impl " + impl_decl.concept_name +
-                         " for " + impl_decl.target_type + "`");
+                         " for " + receiver_name + "`");
             }
         }
         for (const FieldName& req_assoc : concept_decl.associated_types) {
             if (!assoc_map.contains(req_assoc.name)) {
                 fail(impl_decl.pos, "E_TYPE",
-                     "impl `" + impl_decl.concept_name + "` for `" + impl_decl.target_type +
+                     "impl `" + impl_decl.concept_name + "` for `" + receiver_name +
                          "` is missing required associated type `" + req_assoc.name + "`");
             }
         }
-        const auto substitute_self_assoc = [&](TypeRef ref) -> TypeRef {
-            for (int round = 0; round < 16; ++round) {
-                bool changed = false;
-                for (const auto& [aname, target_ref] : assoc_map) {
-                    const std::string needle = "Self::" + aname;
-                    std::size_t pos = 0;
-                    while ((pos = ref.name.find(needle, pos)) != std::string::npos) {
-                        const bool left_ok = pos == 0 ||
-                            (!std::isalnum(static_cast<unsigned char>(ref.name[pos - 1])) && ref.name[pos - 1] != '_');
-                        const std::size_t after = pos + needle.size();
-                        const bool right_ok = after == ref.name.size() ||
-                            (!std::isalnum(static_cast<unsigned char>(ref.name[after])) && ref.name[after] != '_');
-                        if (left_ok && right_ok) {
-                            if (round == 15) {
-                                fail(ref.pos, "E_TYPE",
-                                     "cyclic associated type reference `" + needle + "` in `impl " +
-                                         impl_decl.concept_name + " for " + impl_decl.target_type + "`");
-                            }
-                            ref.name.replace(pos, needle.size(), target_ref.name);
-                            pos += target_ref.name.size();
-                            changed = true;
-                        } else {
-                            pos += needle.size();
-                        }
-                    }
+        const StructInfo* effective_target = base_target;
+        const MethodTypeBinding* impl_binding_ptr = nullptr;
+        MethodTypeBinding generic_probe_binding;
+        if (impl_decl.type_parameters.empty()) {
+            if (!impl_decl.target_type_args.empty()) {
+                std::vector<Type> concrete_args;
+                concrete_args.reserve(impl_decl.target_type_args.size());
+                for (const auto& arg_ref : impl_decl.target_type_args) {
+                    concrete_args.push_back(resolve_type(arg_ref));
                 }
-                if (!changed) break;
+                effective_target = &structure_instance(*base_target, std::move(concrete_args), impl_decl.target_pos);
             }
-            return ref;
-        };
-        for (const auto& [assoc, target_ref] : impl_decl.associated_types) {
-            (void)substitute_self_assoc(target_ref);
+            const auto resolved_assocs =
+                resolve_impl_assoc_types(impl_decl, nullptr, effective_target, impl_decl.pos);
+            MethodTypeBinding binding;
+            binding.parameter = "Self";
+            binding.argument = struct_type(*effective_target);
+            for (const auto& [aname, atype] : resolved_assocs) {
+                binding.extra.emplace_back("Self::" + aname, atype);
+            }
+            analysis_.impl_assoc_bindings.push_back(std::move(binding));
+            impl_binding_ptr = &analysis_.impl_assoc_bindings.back();
+            for (const std::string& mname : impl_decl.method_names) {
+                const auto fit = analysis_.functions.find(scoped_name(impl_decl.pos.file, receiver_name + "::" + mname));
+                if (fit == analysis_.functions.end()) continue;
+                analysis_.method_bindings.emplace(fit->second, impl_binding_ptr);
+                if (!fit->second->type_parameter) {
+                    const StructureFieldContext bind_ctx(*this, *impl_binding_ptr);
+                    collect_signature(*fit->second);
+                }
+            }
+        } else {
+            std::vector<Type> dummy_args;
+            dummy_args.reserve(impl_decl.type_parameters.size());
+            for (const FieldName& tp : impl_decl.type_parameters) {
+                auto decl_ptr = std::make_unique<Structure>();
+                decl_ptr->pos = impl_decl.pos;
+                decl_ptr->name = tp.name;
+                auto info_ptr = std::make_unique<StructInfo>();
+                info_ptr->decl = decl_ptr.get();
+                info_ptr->state = StructInfo::State::Ready;
+                info_ptr->depth = 1;
+                dummy_args.push_back(struct_type(*info_ptr));
+                probe_dummy_decls_.push_back(std::move(decl_ptr));
+                probe_dummy_infos_.push_back(std::move(info_ptr));
+            }
+            generic_probe_binding = make_type_binding(impl_decl.type_parameters, dummy_args);
+            std::vector<Type> dummy_target_args;
+            dummy_target_args.reserve(impl_decl.target_type_args.size());
+            {
+                const StructureFieldContext bind_ctx(*this, generic_probe_binding);
+                for (const auto& arg_ref : impl_decl.target_type_args) {
+                    dummy_target_args.push_back(resolve_type(arg_ref));
+                }
+            }
+            const StructInfo& dummy_self =
+                structure_instance(*base_target, std::move(dummy_target_args), impl_decl.target_pos);
+            const auto resolved_assocs =
+                resolve_impl_assoc_types(impl_decl, &generic_probe_binding, &dummy_self, impl_decl.pos);
+            generic_probe_binding.extra.emplace_back("Self", struct_type(dummy_self));
+            for (const auto& [aname, atype] : resolved_assocs) {
+                generic_probe_binding.extra.emplace_back("Self::" + aname, atype);
+            }
+            impl_binding_ptr = &generic_probe_binding;
         }
+        const StructureFieldContext impl_ctx(*this, *impl_binding_ptr);
+        const auto resolve_sig_type = [&](TypeRef ref) -> Type {
+            if (is_shared_structure_parameter(ref.name)) {
+                const bool exclusive = ref.name.starts_with("&mut ");
+                ref.name.erase(0, exclusive ? 5 : 1);
+                Type t = resolve_type(ref);
+                t.shared_structure = true;
+                t.exclusive_structure = exclusive;
+                return t;
+            }
+            return resolve_type(ref);
+        };
         for (const ConceptMethod& req : concept_decl.methods) {
             const auto fn_it = analysis_.functions.find(
-                scoped_name(impl_decl.pos.file, impl_decl.target_type + "::" + req.name));
+                scoped_name(impl_decl.pos.file, receiver_name + "::" + req.name));
             const bool declared_in_impl = std::ranges::find(impl_decl.method_names, req.name) !=
                 impl_decl.method_names.end();
             if (!declared_in_impl || fn_it == analysis_.functions.end()) {
                 fail(impl_decl.pos, "E_TYPE",
-                     "impl `" + impl_decl.concept_name + "` for `" + impl_decl.target_type +
+                     "impl `" + impl_decl.concept_name + "` for `" + receiver_name +
                          "` is missing required method `" + req.name + "`");
             }
             const Function& impl_fn = *fn_it->second;
@@ -1337,7 +1456,7 @@ void Checker::collect_signatures() {
             if (actual_receiver != req.receiver) {
                 fail(impl_fn.pos, "E_TYPE",
                      "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
-                         impl_decl.target_type + "` expects receiver `" + req.receiver + "` but got `" +
+                         receiver_name + "` expects receiver `" + req.receiver + "` but got `" +
                          actual_receiver + "`");
             }
             if (impl_fn.type_parameter) {
@@ -1345,57 +1464,27 @@ void Checker::collect_signatures() {
                 if (impl_fn.params.size() != expected_params) {
                     fail(impl_fn.pos, "E_TYPE",
                          "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
-                             impl_decl.target_type + "` expects " + std::to_string(req.params.size()) +
+                             receiver_name + "` expects " + std::to_string(req.params.size()) +
                              " parameter(s)");
                 }
-                const auto impl_tps = impl_fn.all_type_parameters();
-                std::vector<std::unique_ptr<Structure>> dummy_decls;
-                std::vector<std::unique_ptr<StructInfo>> dummy_infos;
-                std::vector<Type> dummy_args;
-                dummy_decls.reserve(impl_tps.size());
-                dummy_infos.reserve(impl_tps.size());
-                dummy_args.reserve(impl_tps.size());
-                for (const FieldName& tp : impl_tps) {
-                    auto decl_ptr = std::make_unique<Structure>();
-                    decl_ptr->pos = impl_fn.pos;
-                    decl_ptr->name = tp.name;
-                    auto info_ptr = std::make_unique<StructInfo>();
-                    info_ptr->decl = decl_ptr.get();
-                    dummy_args.push_back(struct_type(*info_ptr));
-                    dummy_decls.push_back(std::move(decl_ptr));
-                    dummy_infos.push_back(std::move(info_ptr));
-                }
-                const MethodTypeBinding binding = make_type_binding(impl_tps, dummy_args);
-                const StructureFieldContext bind_ctx(*this, binding);
-                const auto resolve_sig_type = [&](TypeRef ref) -> Type {
-                    if (is_shared_structure_parameter(ref.name)) {
-                        const bool exclusive = ref.name.starts_with("&mut ");
-                        ref.name.erase(0, exclusive ? 5 : 1);
-                        Type t = resolve_type(ref);
-                        t.shared_structure = true;
-                        t.exclusive_structure = exclusive;
-                        return t;
-                    }
-                    return resolve_type(ref);
-                };
                 const std::size_t offset = req.receiver.empty() ? 0 : 1;
                 for (std::size_t i = 0; i < req.params.size(); ++i) {
-                    const Type expected_param = resolve_sig_type(substitute_self_assoc(req.params[i].type));
+                    const Type expected_param = resolve_sig_type(req.params[i].type);
                     const Type actual_param = resolve_sig_type(impl_fn.params[offset + i].type);
                     if (!same_type(expected_param, actual_param)) {
                         fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
                              "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
-                                 "` in `impl " + impl_decl.concept_name + " for " + impl_decl.target_type +
+                                 "` in `impl " + impl_decl.concept_name + " for " + receiver_name +
                                  "` expects " + type_text(expected_param) + " but got " +
                                  type_text(actual_param));
                     }
                 }
-                const Type expected_result = resolve_sig_type(substitute_self_assoc(req.result));
+                const Type expected_result = resolve_sig_type(req.result);
                 const Type actual_result = resolve_sig_type(impl_fn.result);
                 if (!same_type(expected_result, actual_result)) {
                     fail(impl_fn.result.pos, "E_TYPE",
                          "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
-                             impl_decl.target_type + "` expects return type " + type_text(expected_result) +
+                             receiver_name + "` expects return type " + type_text(expected_result) +
                              " but got " + type_text(actual_result));
                 }
                 continue;
@@ -1405,36 +1494,43 @@ void Checker::collect_signatures() {
             if (impl_sig.params.size() != expected_total) {
                 fail(impl_fn.pos, "E_TYPE",
                      "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
-                         impl_decl.target_type + "` expects " + std::to_string(expected_total) +
+                         receiver_name + "` expects " + std::to_string(expected_total) +
                          " parameter(s) but got " + std::to_string(impl_sig.params.size()));
             }
             const std::size_t offset = req.receiver.empty() ? 0 : 1;
             for (std::size_t i = 0; i < req.params.size(); ++i) {
-                const Type expected_param = resolve_type(substitute_self_assoc(req.params[i].type));
+                const Type expected_param = resolve_type(req.params[i].type);
                 if (!same_type(expected_param, impl_sig.params[offset + i])) {
                     fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
                          "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
-                             "` in `impl " + impl_decl.concept_name + " for " + impl_decl.target_type +
+                             "` in `impl " + impl_decl.concept_name + " for " + receiver_name +
                              "` expects " + type_text(expected_param) + " but got " +
                              type_text(impl_sig.params[offset + i]));
                 }
             }
-            const Type expected_result = resolve_type(substitute_self_assoc(req.result));
+            const Type expected_result = resolve_type(req.result);
             if (!same_type(expected_result, impl_sig.result)) {
                 fail(impl_fn.result.pos, "E_TYPE",
                      "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
-                         impl_decl.target_type + "` expects return type " + type_text(expected_result) +
+                         receiver_name + "` expects return type " + type_text(expected_result) +
                          " but got " + type_text(impl_sig.result));
             }
         }
-        const auto key = std::pair{concept_key, &target_info};
+        for (const std::string& mname : impl_decl.method_names) {
+            const auto fit = analysis_.functions.find(scoped_name(impl_decl.pos.file, receiver_name + "::" + mname));
+            if (fit == analysis_.functions.end()) continue;
+            analysis_.impl_methods[effective_target].push_back(fit->second);
+            analysis_.concept_impl_methods.insert(fit->second);
+            analysis_.impl_method_decl.emplace(fit->second, &impl_decl);
+        }
+        const auto key = std::pair{concept_key, effective_target};
         if (!analysis_.concept_impls.emplace(key, &impl_decl).second)
             fail(impl_decl.pos, "E_TYPE",
-                 "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
+                 "duplicate impl of `" + impl_decl.concept_name + "` for `" + receiver_name + "`");
     }
     auto contains_range_value = [](auto& self, const Type& t, std::unordered_set<const StructInfo*>& seen) -> bool {
         if (t.kind == Kind::RangeValue) return true;
-        if (t.kind == Kind::Array) return t.element && self(self, *t.element, seen);
+        if (t.kind == Kind::Array || t.kind == Kind::RawPtr) return t.element && self(self, *t.element, seen);
         if (t.kind != Kind::Struct || !t.structure) return false;
         if (!seen.insert(t.structure).second) return false;
         if (t.structure->vector_element && self(self, *t.structure->vector_element, seen)) return true;
@@ -2426,9 +2522,218 @@ Type Checker::check_exclusive_structure_argument(const Expr& e, const Scope& sco
     return record(e, type);
 }
 
+std::string Checker::impl_receiver_spelling(const ImplDecl& impl_decl) {
+    if (impl_decl.target_type_args.empty()) return impl_decl.target_type;
+    std::string out = impl_decl.target_type + "<";
+    for (std::size_t i = 0; i < impl_decl.target_type_args.size(); ++i) {
+        if (i) out += ", ";
+        out += impl_decl.target_type_args[i].name;
+    }
+    out += ">";
+    return out;
+}
+
+bool Checker::match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
+                                   std::vector<Type>& matched_out) const {
+    if (impl_decl.target_type_args.empty()) {
+        if (!impl_decl.type_parameters.empty() || target.type_argument) return false;
+        matched_out.clear();
+        return true;
+    }
+    const auto target_args = target.all_type_arguments();
+    if (impl_decl.target_type_args.size() != target_args.size()) return false;
+    std::unordered_set<std::string> tp_set;
+    for (const FieldName& tp : impl_decl.type_parameters) tp_set.insert(tp.name);
+    std::unordered_map<std::string, Type> bound;
+    const auto trim_sv = [](std::string_view s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+        return s;
+    };
+    const auto mentions_tp = [&](std::string_view pat) {
+        for (std::size_t i = 0; i < pat.size();) {
+            const bool id = std::isalnum(static_cast<unsigned char>(pat[i])) || pat[i] == '_';
+            if (!id) { ++i; continue; }
+            std::size_t end = i + 1;
+            while (end < pat.size() && (std::isalnum(static_cast<unsigned char>(pat[end])) || pat[end] == '_')) ++end;
+            if (tp_set.contains(std::string(pat.substr(i, end - i)))) return true;
+            i = end;
+        }
+        return false;
+    };
+    auto unify = [&](auto& self, std::string_view pat, Position pat_pos, const Type& actual) -> bool {
+        pat = trim_sv(pat);
+        const std::string pat_compact = compact(pat);
+        if (tp_set.contains(pat_compact)) {
+            if (const auto it = bound.find(pat_compact); it != bound.end()) {
+                return same_type(it->second, actual);
+            }
+            bound.emplace(pat_compact, actual);
+            return true;
+        }
+        if (!mentions_tp(pat)) {
+            const Type concrete = parse_type(pat, pat_pos, named_type(), nullptr);
+            return same_type(concrete, actual);
+        }
+        if (pat.starts_with("*mut ") || pat.starts_with("*const ")) {
+            const bool is_mut = pat.starts_with("*mut ");
+            if (actual.kind != Kind::RawPtr || actual.mutable_ptr != is_mut || !actual.element) return false;
+            return self(self, pat.substr(is_mut ? 5 : 7), pat_pos, *actual.element);
+        }
+        std::string base;
+        std::string rest;
+        std::vector<std::string> arg_views;
+        if (split_generic(std::string(pat), base, arg_views, rest) && rest.empty()) {
+            base = std::string(trim_sv(base));
+            if (base == "Phi" && arg_views.size() == 1) {
+                if (actual.kind != Kind::Phi || !actual.element) return false;
+                return self(self, arg_views[0], pat_pos, *actual.element);
+            }
+            if (actual.kind != Kind::Struct || !actual.structure || !actual.structure->type_argument) return false;
+            if (base == "Vec") {
+                if (!actual.structure->vector_element || arg_views.size() != 1) return false;
+                return self(self, arg_views[0], pat_pos, *actual.structure->vector_element);
+            }
+            if (base == "Option") {
+                if (!is_option(actual) || arg_views.size() != 1) return false;
+                return self(self, arg_views[0], pat_pos, option_payload(*actual.structure));
+            }
+            if (base == "Arc") {
+                if (!is_arc(actual) || arg_views.size() != 1) return false;
+                return self(self, arg_views[0], pat_pos, actual.structure->fields.front());
+            }
+            if (base == "Result") {
+                if (!is_checked_result(actual) || arg_views.size() != 2) return false;
+                return self(self, arg_views[0], pat_pos, result_success_type(*actual.structure)) &&
+                       self(self, arg_views[1], pat_pos, result_error_type(*actual.structure));
+            }
+            const StructInfo* base_info = nominal(base, pat_pos);
+            if (!base_info || base_info->decl != actual.structure->decl) return false;
+            const auto inner_args = actual.structure->all_type_arguments();
+            if (arg_views.size() != inner_args.size()) return false;
+            for (std::size_t k = 0; k < arg_views.size(); ++k) {
+                if (!self(self, arg_views[k], pat_pos, inner_args[k])) return false;
+            }
+            return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < impl_decl.target_type_args.size(); ++i) {
+        if (!unify(unify, impl_decl.target_type_args[i].name, impl_decl.target_type_args[i].pos, target_args[i]))
+            return false;
+    }
+    matched_out.clear();
+    matched_out.reserve(impl_decl.type_parameters.size());
+    for (const FieldName& tp : impl_decl.type_parameters) {
+        const auto it = bound.find(tp.name);
+        if (it == bound.end()) return false;
+        matched_out.push_back(it->second);
+    }
+    return true;
+}
+
+std::vector<std::pair<std::string, Type>> Checker::resolve_impl_assoc_types(
+    const ImplDecl& impl_decl, const MethodTypeBinding* target_binding,
+    const StructInfo* self_struct, Position call_pos) const {
+    std::vector<std::pair<std::string, Type>> out;
+    if (impl_decl.associated_types.empty()) return out;
+    std::unordered_map<std::string, const TypeRef*> assoc_refs;
+    for (const auto& [assoc, ref] : impl_decl.associated_types) {
+        assoc_refs.emplace(assoc.name, &ref);
+    }
+    auto extract_self_assoc_refs = [](std::string_view type_name) {
+        std::vector<std::string> deps;
+        std::size_t pos = 0;
+        constexpr std::string_view prefix = "Self::";
+        while ((pos = type_name.find(prefix, pos)) != std::string_view::npos) {
+            const bool left_ok = pos == 0 ||
+                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+            pos += prefix.size();
+            if (!left_ok || pos >= type_name.size()) continue;
+            if (!std::isalpha(static_cast<unsigned char>(type_name[pos])) && type_name[pos] != '_') continue;
+            std::size_t end = pos + 1;
+            while (end < type_name.size() &&
+                   (std::isalnum(static_cast<unsigned char>(type_name[end])) || type_name[end] == '_'))
+                ++end;
+            deps.emplace_back(type_name.substr(pos, end - pos));
+            pos = end;
+        }
+        return deps;
+    };
+    MethodTypeBinding working;
+    const Type self_ty = self_struct ? struct_type(*self_struct) : void_type();
+    if (target_binding) {
+        working.parameter = target_binding->parameter;
+        working.argument = target_binding->argument;
+        working.extra = target_binding->extra;
+        if (self_struct) working.extra.emplace_back("Self", self_ty);
+    } else if (self_struct) {
+        working.parameter = "Self";
+        working.argument = self_ty;
+    }
+    enum class Color { White, Gray, Black };
+    std::unordered_map<std::string, Color> color;
+    std::unordered_map<std::string, Type> resolved;
+    const std::string receiver_name = impl_receiver_spelling(impl_decl);
+    auto visit = [&](auto& self, const std::string& aname) -> void {
+        const Color c = color[aname];
+        if (c == Color::Black) return;
+        const TypeRef& ref = *assoc_refs.at(aname);
+        if (c == Color::Gray) {
+            fail(ref.pos.line ? ref.pos : call_pos, "E_TYPE",
+                 "cyclic associated type reference `Self::" + aname + "` in `impl " +
+                     impl_decl.concept_name + " for " + receiver_name + "`");
+        }
+        color[aname] = Color::Gray;
+        for (const std::string& dep : extract_self_assoc_refs(ref.name)) {
+            if (assoc_refs.contains(dep)) self(self, dep);
+        }
+        const StructureFieldContext bind_ctx(*this, working);
+        Type t = resolve_type(ref);
+        resolved.emplace(aname, t);
+        working.extra.emplace_back("Self::" + aname, std::move(t));
+        color[aname] = Color::Black;
+    };
+    out.reserve(impl_decl.associated_types.size());
+    for (const auto& [assoc, ref] : impl_decl.associated_types) {
+        visit(visit, assoc.name);
+        out.emplace_back(assoc.name, resolved.at(assoc.name));
+    }
+    return out;
+}
+
 const Function* Checker::receiver_method(const Type& type, const std::string& name) const {
     if (type.kind != Kind::Struct || is_enum(type)) return nullptr;
     const auto& decl = *type.structure->decl;
+    const auto matches_impl_name = [&](const Function* fn) {
+        if (!fn->has_receiver()) return false;
+        const auto sep = fn->name.rfind("::");
+        return (sep == std::string::npos ? std::string_view(fn->name)
+                                         : std::string_view(fn->name).substr(sep + 2)) == name;
+    };
+    if (const auto impl_it = analysis_.impl_methods.find(type.structure);
+        impl_it != analysis_.impl_methods.end()) {
+        for (const Function* fn : impl_it->second) {
+            if (matches_impl_name(fn)) return fn;
+        }
+    }
+    if (type.structure->type_argument) {
+        const auto owner = analysis_.structures.find(scoped_name(decl.pos.file, decl.name));
+        if (owner != analysis_.structures.end()) {
+            if (const auto impl_it = analysis_.impl_methods.find(&owner->second);
+                impl_it != analysis_.impl_methods.end()) {
+                std::vector<Type> dummy_matched;
+                for (const Function* fn : impl_it->second) {
+                    if (!matches_impl_name(fn)) continue;
+                    const auto decl_it = analysis_.impl_method_decl.find(fn);
+                    if (decl_it == analysis_.impl_method_decl.end() ||
+                        match_impl_type_args(*decl_it->second, *type.structure, dummy_matched)) {
+                        return fn;
+                    }
+                }
+            }
+        }
+    }
     const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
     if (member == analysis_.functions.end() || !member->second->has_receiver()) return nullptr;
     if (member->second->type_parameter) {
@@ -2473,47 +2778,70 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     fn.name += "::<" + suffix + ">";
     fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
-    if (!definition_probe || concept_probe_) {
-        const auto bounds = declaration.all_type_bounds();
-        std::vector<std::pair<std::string, std::string>> assoc_subs;
-        for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
-            if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
-            const auto key = std::pair{resolve_concept_key(declaration.pos.file, bounds[i]->name, bounds[i]->pos), arguments[i].structure};
-            if (const auto it = analysis_.concept_impls.find(key); it != analysis_.concept_impls.end()) {
-                for (const auto& [assoc, target_ref] : it->second->associated_types) {
-                    assoc_subs.emplace_back(tps[i].name + "::" + assoc.name, target_ref.name);
+    if (const auto impl_it = analysis_.impl_method_decl.find(&declaration);
+        impl_it != analysis_.impl_method_decl.end()) {
+        const ImplDecl& impl_decl = *impl_it->second;
+        const StructInfo* base_target = nullptr;
+        if (impl_decl.target_type.find("::") != std::string::npos) {
+            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+        } else if (const auto tit = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
+                   tit != analysis_.structures.end()) {
+            base_target = &tit->second;
+        } else {
+            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+        }
+        if (base_target) {
+            const StructInfo* self_target = base_target;
+            if (!impl_decl.target_type_args.empty()) {
+                std::vector<Type> resolved_target_args;
+                resolved_target_args.reserve(impl_decl.target_type_args.size());
+                const StructureFieldContext bind_ctx(*this, instance.binding);
+                for (const auto& arg_ref : impl_decl.target_type_args) {
+                    resolved_target_args.push_back(resolve_type(arg_ref));
                 }
+                self_target = &structure_instance(*base_target, std::move(resolved_target_args), call);
+            }
+            const auto resolved_assocs =
+                resolve_impl_assoc_types(impl_decl, &instance.binding, self_target, call);
+            instance.binding.extra.emplace_back("Self", struct_type(*self_target));
+            for (const auto& [aname, atype] : resolved_assocs) {
+                instance.binding.extra.emplace_back("Self::" + aname, atype);
             }
         }
-        if (!assoc_subs.empty()) {
-            const auto rewrite_type_name = [&](std::string& type_name) {
-                for (int round = 0; round < 16; ++round) {
-                    bool changed = false;
-                    for (const auto& [needle, repl] : assoc_subs) {
-                        if (repl.find(needle) != std::string::npos) continue;
-                        std::size_t pos = 0;
-                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
-                            const bool left_ok = pos == 0 ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
-                            const std::size_t after = pos + needle.size();
-                            const bool right_ok = after == type_name.size() ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
-                            if (left_ok && right_ok) {
-                                type_name.replace(pos, needle.size(), repl);
-                                pos += repl.size();
-                                changed = true;
-                            } else {
-                                pos += needle.size();
-                            }
+    }
+    if (!definition_probe || concept_probe_) {
+        const auto bounds = declaration.all_type_bounds();
+        for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
+            if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
+            const std::string ckey = resolve_concept_key(declaration.pos.file, bounds[i]->name, bounds[i]->pos);
+            const ImplDecl* matched_impl = nullptr;
+            if (const auto it = analysis_.concept_impls.find(std::pair{ckey, arguments[i].structure});
+                it != analysis_.concept_impls.end()) {
+                matched_impl = it->second;
+            } else if (arguments[i].structure->type_argument) {
+                const auto base_it = analysis_.structures.find(
+                    scoped_name(arguments[i].structure->decl->pos.file, arguments[i].structure->decl->name));
+                if (base_it != analysis_.structures.end()) {
+                    if (const auto bit = analysis_.concept_impls.find(std::pair{ckey, &base_it->second});
+                        bit != analysis_.concept_impls.end()) {
+                        std::vector<Type> dummy_matched;
+                        if (match_impl_type_args(*bit->second, *arguments[i].structure, dummy_matched)) {
+                            matched_impl = bit->second;
                         }
                     }
-                    if (!changed) break;
                 }
-            };
-            for (auto& p : fn.params) rewrite_type_name(p.type.name);
-            rewrite_type_name(fn.result.name);
-            for (auto& st : fn.body) {
-                if (!st.annotation.name.empty()) rewrite_type_name(st.annotation.name);
+            }
+            if (!matched_impl) continue;
+            std::vector<Type> matched_impl_args;
+            std::optional<MethodTypeBinding> impl_ctx_binding;
+            if (!matched_impl->type_parameters.empty()) {
+                if (!match_impl_type_args(*matched_impl, *arguments[i].structure, matched_impl_args)) continue;
+                impl_ctx_binding = make_type_binding(matched_impl->type_parameters, matched_impl_args);
+            }
+            const auto resolved_assocs = resolve_impl_assoc_types(
+                *matched_impl, impl_ctx_binding ? &*impl_ctx_binding : nullptr, arguments[i].structure, call);
+            for (const auto& [aname, atype] : resolved_assocs) {
+                instance.binding.extra.emplace_back(tps[i].name + "::" + aname, atype);
             }
         }
     }
@@ -2888,9 +3216,11 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
         (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-         (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter")) ||
+         (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter" ||
+          name == "clone")) ||
         (is_option(receiver) &&
-         (name == "map" || name == "and_then" || name == "unwrap_or" || name == "is_some" || name == "is_none")) ||
+         (name == "map" || name == "and_then" || name == "unwrap_or" || name == "is_some" || name == "is_none" ||
+          name == "clone")) ||
         (is_checked_result(receiver) &&
          (name == "map" || name == "map_or" || name == "map_err" || name == "and_then" || name == "unwrap_or" ||
           name == "is_ok" || name == "is_err")) ||
@@ -3022,9 +3352,9 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                             (receiver->kind == Kind::Array && e.text == "len") ||
                             (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
                              (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain" ||
-                              e.text == "map" || e.text == "filter")) ||
+                              e.text == "map" || e.text == "filter" || e.text == "clone")) ||
                             (is_option(*receiver) &&
-                             (e.text == "map" || e.text == "is_some" || e.text == "is_none")) ||
+                             (e.text == "map" || e.text == "is_some" || e.text == "is_none" || e.text == "clone")) ||
                             (is_checked_result(*receiver) &&
                              (e.text == "map" ||
                               (e.text == "map_or" &&
@@ -3394,8 +3724,13 @@ void Checker::require_type_bound(const Function& declaration, std::size_t idx, c
     if (!satisfied && target && target->type_argument) {
         const auto base_it =
             analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
-        satisfied = base_it != analysis_.structures.end() &&
-                    analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
+        if (base_it != analysis_.structures.end()) {
+            if (const auto bit = analysis_.concept_impls.find(std::pair{concept_key, &base_it->second});
+                bit != analysis_.concept_impls.end()) {
+                std::vector<Type> dummy_matched;
+                satisfied = match_impl_type_args(*bit->second, *target, dummy_matched);
+            }
+        }
     }
     if (!satisfied)
         fail(pos, "E_TYPE",
