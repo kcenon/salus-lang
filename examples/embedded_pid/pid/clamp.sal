@@ -17,8 +17,8 @@ export fn clamp_range(value: f64, lo: f64, hi: f64) -> f64 {
 // 히터 듀티율을 [0.0, max_duty] 범위로 포화시킨다.
 #[req("REQ-PID-002")]
 export fn clamp_duty(raw_duty: f64, max_duty: f64) -> f64
-pre(max_duty > 0.0)
-post(r: r >= 0.0 && r <= max_duty)
+    pre(max_duty > 0.0)
+    post(r: r >= 0.0 && r <= max_duty)
 {
     clamp_range(raw_duty, 0.0, max_duty)
 }
@@ -26,8 +26,8 @@ post(r: r >= 0.0 && r <= max_duty)
 // 적분 누적이 과도하게 커지는 windup 현상을 막기 위해 [-limit, +limit]으로 제한한다.
 #[req("REQ-PID-002")]
 export fn clamp_integral(integral: f64, limit: f64) -> f64
-pre(limit > 0.0)
-post(r: r >= -limit && r <= limit)
+    pre(limit > 0.0)
+    post(r: r >= -limit && r <= limit)
 {
     clamp_range(integral, -limit, limit)
 }
@@ -36,8 +36,8 @@ post(r: r >= -limit && r <= limit)
 #[req("REQ-PID-003")]
 #[risk_control("RC-PID-OVERTEMP", hazard = "HAZ-PID-THERMAL-BURN")]
 export fn apply_overtemp_cutoff(measured_c: f64, cutoff_c: f64, duty: f64) -> f64
-pre(duty >= 0.0)
-post(r: r >= 0.0)
+    pre(duty >= 0.0)
+    post(r: r >= 0.0)
 {
     if measured_c >= cutoff_c {
         return 0.0;

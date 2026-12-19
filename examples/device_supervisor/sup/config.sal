@@ -25,9 +25,9 @@ export struct SupervisorConfig {
 // 요구사항 REQ-SUP-CONFIG에 연결된다.
 #[req("REQ-SUP-CONFIG")]
 export fn make_config(device_id: i32, max_restarts: i32, window_ticks: i32) -> Arc<SupervisorConfig>
-pre(device_id > 0)
-pre(max_restarts >= 0)
-pre(window_ticks > 0)
+    pre(device_id > 0)
+    pre(max_restarts >= 0)
+    pre(window_ticks > 0)
 {
     Arc::new(SupervisorConfig {
         device_id,

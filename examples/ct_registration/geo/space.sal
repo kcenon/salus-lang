@@ -22,7 +22,7 @@ export fn registration_error_mm(target: Point3<Lps>, measured: Point3<Ras>) -> f
 // 두 점의 정합 오차가 허용 한도(tolerance_mm) 이하인지 판정한다.
 #[req("REQ-GEO-SPACE")]
 export fn within_tolerance(target: Point3<Lps>, measured: Point3<Ras>, tolerance: f64[mm]) -> bool
-pre(tolerance >= 0[mm])
+    pre(tolerance >= 0[mm])
 {
     registration_error_mm(target, measured) <= tolerance
 }

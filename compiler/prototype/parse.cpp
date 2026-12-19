@@ -679,6 +679,7 @@ private:
                             syntax_error(param.pos, "a method receiver must be the first parameter");
                         std::string prefix;
                         if (is_punct("&")) {
+                            mark(formatting::Role::Prefix);
                             advance();
                             prefix = "&";
                             if (is_word("mut")) {
@@ -722,6 +723,7 @@ private:
         decl.pos = start;
         std::vector<FieldName> impl_type_params;
         if (is_punct("<")) {
+            mark(formatting::Role::GenericOpen);
             advance();
             impl_type_params.push_back(FieldName{cur_.pos, expect_name("an impl type parameter")});
             while (is_punct(",")) {
@@ -750,6 +752,7 @@ private:
         decl.target_type = expect_type_path("a target type name");
         std::string receiver_spelling = decl.target_type;
         if (is_punct("<")) {
+            mark(formatting::Role::GenericOpen);
             advance();
             decl.target_type_args.push_back(parse_type());
             while (is_punct(",")) {
@@ -1710,6 +1713,7 @@ private:
         contract.kind = cur_.text == "pre" ? Contract::Kind::Pre : Contract::Kind::Post;
         contract.pos = cur_.pos;
         const bool is_post = contract.kind == Contract::Kind::Post;
+        mark(formatting::Role::Contract);
         advance();
         expect_punct("(", is_post ? "after 'post' to open the postcondition"
                                   : "after 'pre' to open the precondition");
@@ -2114,6 +2118,7 @@ private:
         type.pos = cur_.pos;
 
         if (is_punct("*")) {
+            mark(formatting::Role::Prefix);
             advance();
             std::string qual;
             if (is_word("const")) { qual = "const"; advance(); }
@@ -2147,6 +2152,7 @@ private:
         }
 
         if (is_punct("&")) {
+            mark(formatting::Role::Prefix);
             advance();
             Lexer after_name = lexer_;
             if (is_word("mut")) {
@@ -2463,6 +2469,7 @@ private:
         if (is_shift_assign_op()) {
             const Position pos = cur_.pos;
             std::string op = is_punct("<") ? "<<=" : ">>=";
+            mark(formatting::Role::ShiftFirst);
             advance();
             advance();
             Expr assign = make_node(Expr::Kind::Assign, pos, std::move(op));
@@ -2612,6 +2619,7 @@ private:
         Expr left = parse_bitxor();
         while (is_punct("|")) {
             const Position pos = cur_.pos;
+            mark(formatting::Role::BinaryBit);
             advance();
             Expr right = parse_bitxor();
             left = make_binary("|", pos, std::move(left), std::move(right));
@@ -2634,6 +2642,7 @@ private:
         Expr left = parse_shift();
         while (is_punct("&")) {
             const Position pos = cur_.pos;
+            mark(formatting::Role::BinaryBit);
             advance();
             Expr right = parse_shift();
             left = make_binary("&", pos, std::move(left), std::move(right));
@@ -2646,6 +2655,7 @@ private:
         while (is_shift_op("<") || is_shift_op(">")) {
             std::string op = is_punct("<") ? "<<" : ">>";
             const Position pos = cur_.pos;
+            mark(formatting::Role::ShiftFirst);
             advance();
             advance();
             Expr right = parse_additive();

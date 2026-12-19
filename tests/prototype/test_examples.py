@@ -2751,10 +2751,13 @@ PROJECT_COMMANDS = (
 # ----- 정식 서식 -----------------------------------------------------------------------------------
 # fmt FILE의 출력이 원본과 바이트 단위로 같고 fmt --check가 (0, "", "")인 예제다.
 CANONICAL = (
-    "atomic.sal", "batch_latency.sal", "branches.sal", "channel.sal", "cleanup_panic.sal", "cpu_jobs.sal", "enum.sal",
-    "hello.sal", "logic.sal", "loops.sal", "match.sal", "pattern_bindings.sal", "prototype.sal", "string_patterns.sal",
-    "temperature.sal", "traceability.sal", "windowed_jobs.sal", "modules/app.sal", "modules/dose/order.sal",
-    "modules/dose/pump.sal", "bag_timer/main.sal", "bag_timer/pump/bag.sal", "bag_timer/pump/settings.sal",
+    "arrays.sal", "atomic.sal", "batch_latency.sal", "branches.sal", "channel.sal", "cleanup_panic.sal",
+    "contracts.sal", "cpu_jobs.sal", "enum.sal", "fibonacci.sal",
+    "hello.sal", "logic.sal", "loops.sal", "match.sal", "pattern_bindings.sal", "prototype.sal",
+    "reply_balance.sal", "string_patterns.sal",
+    "temperature.sal", "traceability.sal", "windowed_jobs.sal", "modules/app.sal",
+    "modules/dose/limit.sal", "modules/dose/order.sal", "modules/dose/pump.sal",
+    "modules/dose/rate.sal", "modules/dose/round.sal", "bag_timer/main.sal", "bag_timer/pump/bag.sal", "bag_timer/pump/settings.sal",
     "language/cold_storage.sal", "language/inspection_log.sal", "language/packing_plan.sal",
     "dicom/dicom/dataset.sal", "dicom/dicom/dimse.sal", "dicom/dicom/storage.sal", "dicom/dicom/ul.sal",
     "dicom/dicom/verification.sal", "dicom/dicom/wire.sal", "dicom/ct_fixture.sal",
@@ -2818,35 +2821,6 @@ class Format(NamedTuple):
 # 정식 서식과 다른 예제다. fmt --check는 (1, "", "")이다. 현재 상태를 사실대로 적었다.
 # 예제의 주석·문서가 이 행·열(예: arrays.sal의 4:5)을 인용하므로 예제를 고쳐 맞추지 않는다.
 NOT_CANONICAL = (
-    Format("arrays.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre 두 줄을 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -4,2 +4,2 @@",
-        "-    pre(index >= 0) // 음수 첨자와 배열 길이 이상의 첨자를 각 계약에서 거른다. 첨자 -1은 이 행(4:5), 첨자 2는 다음 행(5:5)의 "
-        "E_RUNTIME(precondition failed in `mass_at`)이다.",
-        "-    pre(index < samples.len()) // len()은 길이를 i32로 돌려준다.",
-        "+pre(index >= 0) // 음수 첨자와 배열 길이 이상의 첨자를 각 계약에서 거른다. 첨자 -1은 이 행(4:5), 첨자 2는 다음 행(5:5)의 "
-        "E_RUNTIME(precondition failed in `mass_at`)이다.",
-        "+pre(index < samples.len()) // len()은 길이를 i32로 돌려준다.",
-    )),
-    Format("contracts.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre·post 두 줄을 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -4,2 +4,2 @@",
-        "-    pre(upper >= lower) // 본문에 들어가기 전에 검사한다. difference(3, 7)을 부르면 4:5에 E_RUNTIME(precondition failed "
-        "in `difference`)이다.",
-        "-    post(result: result >= 0)",
-        "+pre(upper >= lower) // 본문에 들어가기 전에 검사한다. difference(3, 7)을 부르면 4:5에 E_RUNTIME(precondition failed "
-        "in `difference`)이다.",
-        "+post(result: result >= 0)",
-    )),
-    Format("fibonacci.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 두 함수의 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -9 +9 @@",
-        "-    pre(n >= 1 && n <= 46) // 47번째 항부터 i32의 최댓값을 넘는다.",
-        "+pre(n >= 1 && n <= 46) // 47번째 항부터 i32의 최댓값을 넘는다.",
-        "@@ -21 +21 @@",
-        "-    pre(n >= 0 && n <= 46) // fib(47)을 부르면 본문에 들어가기 전에 21:5의 E_RUNTIME(precondition failed in `fib`)으로 끝난다.",
-        "+pre(n >= 0 && n <= 46) // fib(47)을 부르면 본문에 들어가기 전에 21:5의 E_RUNTIME(precondition failed in `fib`)으로 끝난다.",
-    )),
     Format("guards.sal", "한 줄로 쓴 소멸자 본문과 함수 본문을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
            "docs/usage.md#소스-서식-지정하기", (
         "@@ -5 +5,3 @@",
@@ -2879,12 +2853,6 @@ NOT_CANONICAL = (
         "+    increment(cell);",
         "+}",
     )),
-    Format("reply_balance.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -29 +29 @@",
-        "-    pre(count >= 1)",
-        "+pre(count >= 1)",
-    )),
     Format("timeout.sal", "한 줄로 쓴 소멸자 본문과 if 블록을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
            "docs/usage.md#소스-서식-지정하기", (
         "@@ -4 +4,3 @@",
@@ -2897,26 +2865,6 @@ NOT_CANONICAL = (
         "+    if !completed {",
         "+        io::println(\"timeout\");",
         "+    } // 취소 뒤에도 원래 기상 시각까지 진행해 자식의 late 출력이 없는지 확인한다.",
-    )),
-    Format("modules/dose/limit.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -19 +19 @@",
-        "-    pre(rate >= 0)",
-        "+pre(rate >= 0)",
-    )),
-    Format("modules/dose/rate.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -7 +7 @@",
-        "-    pre(volume_ml >= 0 && minutes >= 1) // 시간 0을 넘기면 이 위치(7:5)에서 E_RUNTIME(precondition failed in "
-        "`ml_per_hour`)이다.",
-        "+pre(volume_ml >= 0 && minutes >= 1) // 시간 0을 넘기면 이 위치(7:5)에서 E_RUNTIME(precondition failed in "
-        "`ml_per_hour`)이다.",
-    )),
-    Format("modules/dose/round.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
-           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
-        "@@ -6 +6 @@",
-        "-    pre(numerator >= 0 && denominator >= 1)",
-        "+pre(numerator >= 0 && denominator >= 1)",
     )),
 )
 # 설계 예제 3개는 fmt도 구문 오류로 거부하며 REJECTS의 "fmt --check"가 그 진단을 고정한다.

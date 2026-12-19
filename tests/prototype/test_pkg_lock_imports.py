@@ -54,11 +54,14 @@ class PkgLockImportTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            env = dict(os.environ, SALUS_LOCK_KEY="test-pkg-lock-imports-key")
+
             # 1) Add first package via salus pkg add
             add1 = subprocess.run(
                 [str(SALUS), "pkg", "add", str(proj), "dose_math=../vendor/dose_math.sal"],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(add1.returncode, 0, f"stderr:\n{add1.stderr}")
 
@@ -67,6 +70,7 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "add", str(proj), "unit_conv=../vendor/unit_conv.sal:pure"],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(add2.returncode, 0, f"stderr:\n{add2.stderr}")
 
@@ -75,6 +79,7 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "list", "--json", str(proj)],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(listed.returncode, 0, f"stderr:\n{listed.stderr}")
             pkgs = json.loads(listed.stdout)["packages"]
@@ -87,6 +92,7 @@ class PkgLockImportTests(unittest.TestCase):
                     [str(SALUS), "run", "--engine", engine, str(proj)],
                     capture_output=True,
                     text=True,
+                    env=env,
                 )
                 self.assertEqual(run.returncode, 0, f"{engine} failed:\n{run.stderr}")
                 self.assertIn("SALUS_TEST_OK", run.stdout, f"{engine} assertions failed:\n{run.stdout}")
@@ -96,6 +102,7 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "build", "-o", str(exe), str(proj)],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
             nat = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -112,6 +119,7 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "check", str(proj)],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(tampered.returncode, 1)
             self.assertIn("digest mismatch", tampered.stderr)
@@ -121,9 +129,10 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "update", str(proj), "dose_math"],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(upd.returncode, 0, f"update failed:\n{upd.stderr}")
-            recheck = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            recheck = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True, env=env)
             self.assertEqual(recheck.returncode, 0, f"recheck failed:\n{recheck.stderr}")
 
             # 7) salus pkg remove removes unit_conv from salus.lock
@@ -131,12 +140,14 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "remove", str(proj), "unit_conv"],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(rem.returncode, 0, f"remove failed:\n{rem.stderr}")
             listed2 = subprocess.run(
                 [str(SALUS), "pkg", "list", "--json", str(proj)],
                 capture_output=True,
                 text=True,
+                env=env,
             )
             self.assertEqual(listed2.returncode, 0)
             self.assertEqual([p["name"] for p in json.loads(listed2.stdout)["packages"]], ["dose_math"])
@@ -185,11 +196,13 @@ class PkgLockImportTests(unittest.TestCase):
                 "export fn computed() -> i32 { leaf_pkg::base_val() + 2 }\n",
                 encoding="utf-8",
             )
+            env_lock = dict(os.environ, SALUS_LOCK_KEY="test-transitive-lock-key")
             mid_lock = mid_dir / "salus.lock"
             r_leaf = subprocess.run(
                 [str(SALUS), "pkg", "add", str(mid_lock), "leaf_pkg=../leaf_dir/leaf_pkg.sal"],
                 capture_output=True,
                 text=True,
+                env=env_lock,
             )
             self.assertEqual(r_leaf.returncode, 0, f"leaf lock failed:\n{r_leaf.stderr}")
 
@@ -215,24 +228,36 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "add", str(proj), f"gitlib={git_url}"],
                 capture_output=True,
                 text=True,
+                env=env_lock,
             )
             self.assertEqual(r_git.returncode, 0, f"git pkg add failed:\n{r_git.stderr}")
             r_mid = subprocess.run(
                 [str(SALUS), "pkg", "add", str(proj), "mid_pkg=../mid_dir/mid_pkg.sal"],
                 capture_output=True,
                 text=True,
+                env=env_lock,
             )
             self.assertEqual(r_mid.returncode, 0, f"mid pkg add failed:\n{r_mid.stderr}")
 
             # Verify list --json includes git_url and git_rev
-            listed = subprocess.run([str(SALUS), "pkg", "list", "--json", str(proj)], capture_output=True, text=True)
+            listed = subprocess.run(
+                [str(SALUS), "pkg", "list", "--json", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(listed.returncode, 0, listed.stderr)
             by_name = {p["name"]: p for p in json.loads(listed.stdout)["packages"]}
             self.assertIn("git_rev", by_name["gitlib"])
             rev1 = by_name["gitlib"]["git_rev"]
 
             # Run v1 across MIR (resolves gitlib AND transitive leaf_pkg through mid_pkg/salus.lock)
-            run1 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            run1 = subprocess.run(
+                [str(SALUS), "run", "--engine", "mir", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(run1.returncode, 0, f"v1 run failed:\n{run1.stderr}")
             self.assertEqual(run1.stdout.strip().splitlines(), ["1", "42"])
 
@@ -249,19 +274,39 @@ class PkgLockImportTests(unittest.TestCase):
                 r = subprocess.run(cmd, cwd=git_repo, capture_output=True, text=True, env={**os.environ, **git_env})
                 self.assertEqual(r.returncode, 0, f"{cmd} failed: {r.stderr}")
 
-            upd = subprocess.run([str(SALUS), "pkg", "update", str(proj), "gitlib"], capture_output=True, text=True)
+            upd = subprocess.run(
+                [str(SALUS), "pkg", "update", str(proj), "gitlib"],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(upd.returncode, 0, f"git pkg update failed:\n{upd.stderr}")
 
-            listed2 = subprocess.run([str(SALUS), "pkg", "list", "--json", str(proj)], capture_output=True, text=True)
+            listed2 = subprocess.run(
+                [str(SALUS), "pkg", "list", "--json", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             rev2 = {p["name"]: p for p in json.loads(listed2.stdout)["packages"]}["gitlib"]["git_rev"]
             self.assertNotEqual(rev1, rev2)
 
-            run2 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            run2 = subprocess.run(
+                [str(SALUS), "run", "--engine", "mir", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(run2.returncode, 0, f"v2 run failed:\n{run2.stderr}")
             self.assertEqual(run2.stdout.strip().splitlines(), ["2", "42"])
 
             # Unit N2: salus pkg tree --json shows transitive mid_pkg -> leaf_pkg
-            tree = subprocess.run([str(SALUS), "pkg", "tree", "--json", str(proj)], capture_output=True, text=True)
+            tree = subprocess.run(
+                [str(SALUS), "pkg", "tree", "--json", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(tree.returncode, 0, f"pkg tree failed:\n{tree.stderr}")
             tree_pkgs = {p["name"]: p for p in json.loads(tree.stdout)["packages"]}
             self.assertEqual([d["name"] for d in tree_pkgs["mid_pkg"]["dependencies"]], ["leaf_pkg"])
@@ -282,19 +327,39 @@ class PkgLockImportTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, f"{cmd} failed: {r.stderr}")
 
             shutil.rmtree(app_dir / ".salus-build")
-            missing = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            missing = subprocess.run(
+                [str(SALUS), "check", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertNotEqual(missing.returncode, 0)
 
-            inst = subprocess.run([str(SALUS), "pkg", "install", str(proj)], capture_output=True, text=True)
+            inst = subprocess.run(
+                [str(SALUS), "pkg", "install", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(inst.returncode, 0, f"pkg install failed:\n{inst.stderr}")
             self.assertIn("installed 1 git package(s)", inst.stdout)
 
-            run_restored = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            run_restored = subprocess.run(
+                [str(SALUS), "run", "--engine", "mir", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(run_restored.returncode, 0, f"restored run failed:\n{run_restored.stderr}")
             self.assertEqual(run_restored.stdout.strip().splitlines(), ["2", "42"])
 
             # Unit O5: air-gapped `salus pkg vendor` + `salus pkg install --offline`
-            vend = subprocess.run([str(SALUS), "pkg", "vendor", str(proj)], capture_output=True, text=True)
+            vend = subprocess.run(
+                [str(SALUS), "pkg", "vendor", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(vend.returncode, 0, f"pkg vendor failed:\n{vend.stderr}")
             self.assertIn("vendored", vend.stdout)
             self.assertTrue((app_dir / "vendor" / "gitlib" / "gitlib.sal").is_file())
@@ -304,11 +369,21 @@ class PkgLockImportTests(unittest.TestCase):
             shutil.rmtree(git_repo)
             shutil.rmtree(app_dir / ".salus-build")
 
-            off = subprocess.run([str(SALUS), "pkg", "install", "--offline", str(proj)], capture_output=True, text=True)
+            off = subprocess.run(
+                [str(SALUS), "pkg", "install", "--offline", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(off.returncode, 0, f"offline install failed:\n{off.stderr}")
             self.assertIn("installed 1 vendored package(s)", off.stdout)
 
-            run_offline = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            run_offline = subprocess.run(
+                [str(SALUS), "run", "--engine", "mir", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
+            )
             self.assertEqual(run_offline.returncode, 0, f"offline run failed:\n{run_offline.stderr}")
             self.assertEqual(run_offline.stdout.strip().splitlines(), ["2", "42"])
 
@@ -318,7 +393,10 @@ class PkgLockImportTests(unittest.TestCase):
             )
             shutil.rmtree(app_dir / ".salus-build")
             tampered = subprocess.run(
-                [str(SALUS), "pkg", "install", "--offline", str(proj)], capture_output=True, text=True
+                [str(SALUS), "pkg", "install", "--offline", str(proj)],
+                capture_output=True,
+                text=True,
+                env=env_lock,
             )
             self.assertNotEqual(tampered.returncode, 0)
 
@@ -456,7 +534,7 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertFalse((tmp_path / "vendor" / "dep" / "leak_link.txt").exists(),
                              "symlink must not be copied into vendor/")
 
-            # 5. SALUS_LOCK_STRICT=1 rejects default key
+            # 5. Lockfile signing fails closed without SALUS_LOCK_KEY or --key (and SALUS_LOCK_STRICT=1 blocks file:// git)
             lock2 = tmp_path / "strict.lock"
             lock2.write_text("", encoding="utf-8")
             env_default = {k: v for k, v in os.environ.items() if k not in ("SALUS_LOCK_KEY", "SALUS_LOCK_STRICT")}
@@ -464,14 +542,21 @@ class PkgLockImportTests(unittest.TestCase):
                 [str(SALUS), "pkg", "add", str(lock2), "dep=dep_pkg/dep.sal"],
                 cwd=tmp_path, env=env_default, capture_output=True, text=True,
             )
-            self.assertEqual(r_add2.returncode, 0, r_add2.stderr)
-            env_strict = dict(env_default, SALUS_LOCK_STRICT="1")
-            r_strict = subprocess.run(
-                [str(SALUS), "pkg", "verify", str(lock2)],
-                cwd=tmp_path, env=env_strict, capture_output=True, text=True,
+            self.assertNotEqual(r_add2.returncode, 0, "pkg add must fail closed without SALUS_LOCK_KEY or --key")
+            self.assertIn("SALUS_LOCK_KEY", r_add2.stderr)
+
+            r_add2_keyed = subprocess.run(
+                [str(SALUS), "pkg", "add", str(lock2), "dep=dep_pkg/dep.sal"],
+                cwd=tmp_path, env=env_key, capture_output=True, text=True,
             )
-            self.assertNotEqual(r_strict.returncode, 0, "SALUS_LOCK_STRICT=1 must reject default key")
-            self.assertIn("SALUS_LOCK_STRICT=1", r_strict.stderr)
+            self.assertEqual(r_add2_keyed.returncode, 0, r_add2_keyed.stderr)
+            for extra_env in (env_default, dict(env_default, SALUS_LOCK_STRICT="1")):
+                r_unkeyed = subprocess.run(
+                    [str(SALUS), "pkg", "verify", str(lock2)],
+                    cwd=tmp_path, env=extra_env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(r_unkeyed.returncode, 0, "pkg verify must fail closed without SALUS_LOCK_KEY")
+                self.assertIn("SALUS_LOCK_KEY", r_unkeyed.stderr)
 
             # 6. Multi-file package tree_digest detects submodule tampering without modifying entry file
             #    even when extra whitespace/comments precede the module name.
@@ -537,7 +622,10 @@ class PkgLockImportTests(unittest.TestCase):
                 f'git_rev = "{"b" * 40}"\n',
                 encoding="utf-8",
             )
-            res = subprocess.run([str(SALUS), "pkg", "install", str(proj)], capture_output=True, text=True)
+            res = subprocess.run(
+                [str(SALUS), "pkg", "install", "--key", "test-verify-key", str(proj)],
+                capture_output=True, text=True,
+            )
             self.assertNotEqual(res.returncode, 0)
             self.assertFalse(marker.exists(), "ext:: git clone must never execute on unverified lockfile")
 
@@ -545,7 +633,7 @@ class PkgLockImportTests(unittest.TestCase):
             dep = root / "dep.sal"
             dep.write_text("module dep;\n", encoding="utf-8")
             inj = subprocess.run(
-                [str(SALUS), "pkg", "lock", "-o", str(lock), 'dep=dep.sal:ok"\n[package]\n'],
+                [str(SALUS), "pkg", "lock", "--key", "test-verify-key", "-o", str(lock), 'dep=dep.sal:ok"\n[package]\n'],
                 capture_output=True, text=True,
             )
             self.assertNotEqual(inj.returncode, 0)

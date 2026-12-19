@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SALUS = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 
 
-def run_salus(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False)
+def run_salus(*args: str, lock_key: str | None = "test-lock-signing-key") -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "SALUS_LOCK_KEY"}
+    if lock_key is not None:
+        env["SALUS_LOCK_KEY"] = lock_key
+    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False, env=env)
 
 
 class TestCliPkgLock(unittest.TestCase):
@@ -121,8 +125,27 @@ class TestCliPkgLock(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td_str:
             td = Path(td_str)
             proj, _main, _helper, _lock = self._create_project(td)
-            r = run_salus("check", str(proj))
+            r = run_salus("check", str(proj), lock_key=None)
             self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_missing_signing_key_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj, _main, _helper, lock = self._create_project(td)
+            r_lock = run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal", lock_key=None)
+            self.assertEqual(r_lock.returncode, 1)
+            self.assertIn("[E_PROJECT]", r_lock.stderr)
+            self.assertFalse(lock.exists())
+
+            self.assertEqual(run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal").returncode, 0)
+            for cmd in (
+                ("pkg", "verify", str(proj)),
+                ("pkg", "list", str(proj)),
+                ("check", str(proj)),
+            ):
+                r = run_salus(*cmd, lock_key=None)
+                self.assertEqual(r.returncode, 1, f"{cmd} must fail closed without SALUS_LOCK_KEY or --key")
+                self.assertIn("[E_PROJECT]", r.stderr)
 
 
 if __name__ == "__main__":

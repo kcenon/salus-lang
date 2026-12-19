@@ -13,7 +13,7 @@ export enum QcVerdict {
 // 모든 랜드마크가 한도 이내이면 -1을 반환한다.
 #[req("REQ-GEO-QC")]
 export fn first_exceeding_index(errors: [f64[mm]; 4], limit: f64[mm]) -> i32
-pre(limit >= 0[mm])
+    pre(limit >= 0[mm])
 {
     var i: i32 = 0;
     // loop는 break 뒤의 값을 식의 결과로 돌려줄 수 있다.
@@ -31,7 +31,7 @@ pre(limit >= 0[mm])
 // 4개 랜드마크의 오차를 hard_limit(불합격 기준)과 warn_limit(주의 기준)으로 평가한다.
 #[req("REQ-GEO-QC")]
 export fn evaluate_landmarks(errors: [f64[mm]; 4], warn_limit: f64[mm], hard_limit: f64[mm]) -> QcVerdict
-pre(warn_limit >= 0[mm] && hard_limit >= warn_limit)
+    pre(warn_limit >= 0[mm] && hard_limit >= warn_limit)
 {
     let bad = first_exceeding_index(errors, hard_limit);
     if bad >= 0 {

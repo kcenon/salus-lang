@@ -60,7 +60,7 @@ export fn tagged_batch_id(batch_id: i32, payload: i32) -> i32 {
 #[req("REQ-LAB-DILUTION")]
 #[risk_control("RC-LAB-DILUTION", hazard = "HZ-LAB-WRONG-CONCENTRATION")]
 export fn dilution_mg_per_ml(solute_g: f64[g], solvent_l: f64[L]) -> f64[mg/mL]
-pre(solute_g >= 0[g] && solvent_l > 0[L])
+    pre(solute_g >= 0[g] && solvent_l > 0[L])
 {
     let mass_mg = solute_g as f64[mg];
     let volume_ml = solvent_l as f64[mL];
@@ -70,7 +70,7 @@ pre(solute_g >= 0[g] && solvent_l > 0[L])
 // 마이크로그램(mcg = ug 별칭) 기준 표준 시약을 밀리그램(mg)으로 환산한다.
 #[req("REQ-LAB-DILUTION")]
 export fn microgram_to_milligram(dose: f64[ug]) -> f64[mg]
-pre(dose >= 0[ug])
+    pre(dose >= 0[ug])
 {
     dose as f64[mg]
 }

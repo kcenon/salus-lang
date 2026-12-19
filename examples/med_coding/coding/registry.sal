@@ -35,7 +35,7 @@ export fn audit_bundle(order_id: str, loinc_raw: str, snomed_raw: str, kcd9_raw:
 // 총 위험 가중치로부터 한 줄 감사 요약을 만든다.
 #[req("REQ-COD-AUDIT")]
 export fn build_summary(total_weight: i32) -> str
-pre(total_weight >= 0)
+    pre(total_weight >= 0)
 {
     let tier = protocol::risk_tier(total_weight);
     f"total-risk={total_weight} tier={tier}"

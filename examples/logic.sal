@@ -1,7 +1,7 @@
 module logic; // &&의 단락 평가로 0 나눗셈을 피하고, post 계약으로 반환값의 뜻을 고정한다. 실행 방법은 파일 끝 주석에 있다.
 
 fn enough_per_group(groups: i32) -> bool // 12개를 groups개 그룹으로 나눌 때 그룹당 3개 이상인지 판정한다.
-post(ok: groups > 0 || !ok) // 참을 돌려줬다면 groups가 양수였다는 보장이다. 본문이 0에 대해 참을 내면 이 위치(4:1)에서 E_RUNTIME이다.
+    post(ok: groups > 0 || !ok) // 참을 돌려줬다면 groups가 양수였다는 보장이다. 본문이 0에 대해 참을 내면 이 위치(4:5)에서 E_RUNTIME이다.
 {
     groups > 0 && 12 / groups >= 3 // 왼쪽이 거짓이면 나눗셈을 건너뛰므로 0으로 나누지 않는다. 왼쪽 조건을 지우면 첫 호출이 6:8의 나눗셈에서 E_RUNTIME(i32 division by zero)으로 끝난다.
 }

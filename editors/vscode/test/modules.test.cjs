@@ -1615,17 +1615,45 @@ function navigationSetup(t, extra = {}) {
   return { ...harness, clients: client.clients, stop };
 }
 
+async function waitForClient(clients) {
+  for (let i = 0; i < 50 && clients.length === 0; ++i) await new Promise(r => setImmediate(r));
+  assert.ok(clients.length > 0, "expected language client");
+  return clients[0];
+}
+
 const SELECTOR = [{ scheme: "file", language: "salus" }, { scheme: "untitled", language: "salus" },
   { scheme: "vscode-remote", language: "salus" }];
 
-test("activateNavigation: 언어 서버 클라이언트 구성과 신뢰·설정 변화", async t => {
-  const { clients, log, listeners, state, stop } = navigationSetup(t, { trusted: false, settings: { "salus.compilerPath": "salus-dev" } });
+test("activateNavigation: 기본 native 모드와 legacy 모드 전환, 신뢰 및 설정 변화", async t => {
+  // 1. Default mode is native and tolerates empty textDocuments (document === undefined).
+  {
+    const { clients, listeners, state, stop } = navigationSetup(t, { trusted: false, settings: { "salus.compilerPath": "salus-dev" } });
+    assert.equal(clients.length, 0);
+    state.trusted = true;
+    listeners.onDidGrantWorkspaceTrust.forEach(l => l());
+    const client = await waitForClient(clients);
+    assert.deepEqual({ id: client.id, name: client.name, server: client.server, options: client.options, running: client.running }, {
+      id: "salusNavigation", name: "Salus Language Server (native)", server: { command: "salus-dev", args: ["lsp"] },
+      options: { documentSelector: SELECTOR }, running: true });
+    for (const key of ["editor.tabSize", "salus.compilerPath", "salus.lint.compilerPath"])
+      listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: name => name === key }));
+    listeners.onDidChangeWorkspaceFolders.forEach(l => l());
+    assert.deepEqual(client.notifications, ["salus/configurationChanged", "salus/configurationChanged", "salus/configurationChanged"]);
+    await stop();
+    assert.deepEqual([client.running, client.stops], [false, 1]);
+  }
+
+  // 2. Explicit salus.lsp.mode=legacy keeps the JS language server fallback and salus/resolveCompiler handler.
+  const { clients, log, listeners, state, stop } = navigationSetup(t, {
+    trusted: false,
+    settings: { "salus.compilerPath": "salus-dev", "salus.lsp.mode": "legacy" }
+  });
   assert.equal(clients.length, 0); // 신뢰하기 전에는 언어 서버를 시작하지 않는다.
   assert.deepEqual(log.codeActions.map(a => [a.selector, a.metadata]), [[SELECTOR, { providedCodeActionKinds: ["quickfix"] }]]);
   assert.deepEqual([...log.commands.keys()], ["salus.insertModuleDeclaration"]);
   state.trusted = true;
   listeners.onDidGrantWorkspaceTrust.forEach(l => l());
-  const [client] = clients;
+  const client = await waitForClient(clients);
   assert.deepEqual({ id: client.id, name: client.name, server: client.server, options: client.options, running: client.running,
     requests: [...client.requests.keys()] }, {
     id: "salusNavigation", name: "Salus Language Server", server: { module: "/ext/src/language-server.cjs", transport: 0 },
@@ -1685,12 +1713,13 @@ tableTest("salus.insertModuleDeclaration: 문서와 서버 위치 → 삽입 표
       return true;
     } };
     const { log, clients } = navigationSetup(t, { editor });
-    clients[0].answer = c.at && { line: c.at[0], character: c.at[1] };
+    const client = await waitForClient(clients);
+    client.answer = c.at && { line: c.at[0], character: c.at[1] };
     const result = await log.commands.get("salus.insertModuleDeclaration")(c.uri ?? doc.uri.toString(), c.version ?? 1);
     const selection = editor.selection && [[editor.selection.start.line, editor.selection.start.character],
       [editor.selection.end.line, editor.selection.end.character]];
     assert.deepEqual({ result, inserts, ...(selection ? { selection } : {}) }, c.expect, c.id);
-    if (c.at && c.expect.result) assert.deepEqual(clients[0].asked, ["salus/missingModule", { uri: doc.uri.toString(), version: 1 }], c.id);
+    if (c.at && c.expect.result) assert.deepEqual(client.asked, ["salus/missingModule", { uri: doc.uri.toString(), version: 1 }], c.id);
   });
 });
 
@@ -1705,10 +1734,50 @@ test("모듈 선언 빠른 수정: 진단 → 코드 동작 표", async t => {
     ["other-source", [{ ...syntax, source: "other" }], []],
     ["other-position", [{ ...syntax, range: new Range(0, 3, 0, 4) }], []]]) {
     const { log, clients } = navigationSetup(t);
-    clients[0].answer = { line: 0, character: 0 };
+    const client = await waitForClient(clients);
+    client.answer = { line: 0, character: 0 };
     const actions = await log.codeActions[0].provider.provideCodeActions(doc, at, { diagnostics }, undefined);
     assert.deepEqual(plain(actions), plain(expected), id);
   }
+});
+
+test("resolveCompiler: document가 undefined여도 작업 폴더와 설정을 안전하게 해석한다", async t => {
+  const { ws, ext } = compilerLayout(path.join(scratch(t), "undef-doc"), ["build"]);
+  const { vscode } = fakeVscode({ folders: [{ uri: Uri.file(ws), name: "ws" }] });
+  const { resolveCompiler } = fresh("compiler.cjs", { vscode });
+  assert.equal(await resolveCompiler(undefined, context(ws, ext)), path.join(ws, "compiler/prototype/build/salus"));
+});
+
+test("package.json은 한글 원문 없이 %key% NLS 키만 두고 package.nls*.json으로 완결된다", () => {
+  const extRoot = path.resolve(__dirname, "..");
+  const rawPkg = fs.readFileSync(path.join(extRoot, "package.json"), "utf8");
+  assert.doesNotMatch(rawPkg, /[\uAC00-\uD7A3]/);
+  assert.equal(manifest.contributes.configuration.properties["salus.lsp.mode"].default, "native");
+  for (const nls of ["package.nls.json", "package.nls.ko.json"]) {
+    assert.ok(manifest.files.includes(nls), `manifest.files missing ${nls}`);
+  }
+  const en = JSON.parse(fs.readFileSync(path.join(extRoot, "package.nls.json"), "utf8"));
+  const ko = JSON.parse(fs.readFileSync(path.join(extRoot, "package.nls.ko.json"), "utf8"));
+  const keys = new Set();
+  const walk = v => {
+    if (typeof v === "string") {
+      const m = v.match(/^%([^%]+)%$/);
+      if (m) keys.add(m[1]);
+    } else if (Array.isArray(v)) {
+      v.forEach(walk);
+    } else if (v && typeof v === "object") {
+      Object.values(v).forEach(walk);
+    }
+  };
+  walk(manifest);
+  assert.ok(keys.size >= 50);
+  for (const k of keys) {
+    assert.equal(typeof en[k], "string", `missing English NLS key: ${k}`);
+    assert.ok(en[k].length > 0, `empty English NLS key: ${k}`);
+    assert.equal(typeof ko[k], "string", `missing Korean NLS key: ${k}`);
+    assert.ok(ko[k].length > 0, `empty Korean NLS key: ${k}`);
+  }
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(ko).sort());
 });
 
 // ----- extension.cjs: activate ------------------------------------------------------------------------
@@ -1741,6 +1810,7 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
   assert.deepEqual(log.outputs, ["Salus 변경 영향", "Salus 원문 저장소 정리"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
+  await waitForClient(clients);
   assert.deepEqual(clients.map(c => [c.id, c.running]), [["salusNavigation", true]]);
   await extension.deactivate();
   assert.deepEqual(clients.map(c => [c.running, c.stops]), [[false, 1]]);

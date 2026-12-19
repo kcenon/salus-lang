@@ -82,7 +82,7 @@ std::string package_tree_digest(const std::string& pkg_name, const std::string& 
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest);
 std::string package_entry_signature(std::string_view key, const LockedPackage& pkg);
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path,
-                                           std::string_view signing_key = "salus-default-lock-key",
+                                           std::string_view signing_key = {},
                                            bool verify_digests = true);
 std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path);
 std::vector<LockedTransitiveSoup> read_kcenon_transitive_soup(const std::string& lock_path);

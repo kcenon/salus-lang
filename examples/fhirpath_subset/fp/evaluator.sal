@@ -24,8 +24,8 @@ export struct ObsSnapshot {
 #[req("REQ-FP-02")]
 #[req("RC-FP-THREE-VALUED")]
 export fn fp_or(lhs: str, rhs: str) -> str
-pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
-post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
+    pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
+    post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
 {
     if lhs == "TRUE" || rhs == "TRUE" {
         return "TRUE";
@@ -40,8 +40,8 @@ post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
 #[req("REQ-FP-02")]
 #[req("RC-FP-THREE-VALUED")]
 export fn fp_and(lhs: str, rhs: str) -> str
-pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
-post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
+    pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
+    post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
 {
     if lhs == "FALSE" || rhs == "FALSE" {
         return "FALSE";
@@ -58,8 +58,8 @@ post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
 #[req("REQ-FP-02")]
 #[req("RC-FP-THREE-VALUED")]
 export fn fp_implies(lhs: str, rhs: str) -> str
-pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
-post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
+    pre((lhs == "TRUE" || lhs == "FALSE" || lhs == "EMPTY") && (rhs == "TRUE" || rhs == "FALSE" || rhs == "EMPTY"))
+    post(r: r == "TRUE" || r == "FALSE" || r == "EMPTY")
 {
     if lhs == "FALSE" {
         return "TRUE";
@@ -101,7 +101,7 @@ export fn fp_gt_optional(present: bool, lhs: i64, rhs: i64) -> str {
 #[req("RC-FP-BOUNDED-DEPTH")]
 #[req("RC-FP-TYPE-SAFE")]
 export fn eval_invariant(expr_id: str, op_used: str, depth: i64, obs: &ObsSnapshot) -> EvalOutcome
-post(r: r.value == "TRUE" || r.value == "FALSE" || r.value == "EMPTY" || r.value == "ERROR")
+    post(r: r.value == "TRUE" || r.value == "FALSE" || r.value == "EMPTY" || r.value == "ERROR")
 {
     let dcheck = diag::check_depth(depth);
     if !dcheck.supported {

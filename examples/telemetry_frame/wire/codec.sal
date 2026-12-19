@@ -5,8 +5,8 @@ module wire.codec;
 
 // 양수 나눗셈의 나머지를 계산한다(Salus 정수 나눗셈 기반).
 fn mod_pos(value: i32, divisor: i32) -> i32
-pre(value >= 0 && divisor > 0)
-post(r: r >= 0 && r < divisor)
+    pre(value >= 0 && divisor > 0)
+    post(r: r >= 0 && r < divisor)
 {
     value - (value / divisor) * divisor
 }
@@ -14,7 +14,7 @@ post(r: r >= 0 && r < divisor)
 // 16비트 부호 없는 정수(0..65535)를 빅엔디언 2바이트로 버퍼 끝에 추가한다.
 #[req("REQ-TF-ENCODE")]
 export fn push_u16_be(buf: &mut Bytes, value: i32)
-pre(value >= 0 && value <= 65535)
+    pre(value >= 0 && value <= 65535)
 {
     let high = value / 256;
     let low = mod_pos(value, 256);
@@ -26,8 +26,8 @@ pre(value >= 0 && value <= 65535)
 // 오프셋의 비음수성은 pre 계약으로, 버퍼 상한은 실행 시 경계 단언으로 확인한다.
 #[req("REQ-TF-DECODE")]
 export fn read_u16_be(buf: &mut Bytes, offset: i32) -> i32
-pre(offset >= 0)
-post(r: r >= 0 && r <= 65535)
+    pre(offset >= 0)
+    post(r: r >= 0 && r <= 65535)
 {
     let n = bytes::len(buf);
     assert(offset + 2 <= n);
@@ -40,8 +40,8 @@ post(r: r >= 0 && r <= 65535)
 #[req("REQ-TF-CHECKSUM")]
 #[risk_control("RC-TF-CHECKSUM", hazard = "HAZ-TF-CORRUPT-PACKET")]
 export fn checksum_prefix(buf: &mut Bytes, count: i32) -> i32
-pre(count >= 0)
-post(r: r >= 0 && r <= 255)
+    pre(count >= 0)
+    post(r: r >= 0 && r <= 255)
 {
     let n = bytes::len(buf);
     assert(count <= n);
