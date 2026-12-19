@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.fhir;
 
 import salus.json;
@@ -27,6 +28,7 @@ export struct FhirObservation {
 }
 
 /// Validates FHIR R4 `id` datatype: `[A-Za-z0-9\-\.]{1,64}`.
+#[req("REQ-MED-FHIR")]
 export fn validate_fhir_id(id: str) -> bool {
     let n = text::byte_len(id);
     if n < 1 || n > 64 {
@@ -64,6 +66,7 @@ fn days_in_month(y: i32, m: i32) -> i32 {
 }
 
 /// Validates FHIR R4 `date` (`YYYY`, `YYYY-MM`, `YYYY-MM-DD` with calendar bounds, or empty if omitted).
+#[req("REQ-MED-FHIR")]
 export fn validate_fhir_date(d: str) -> bool {
     let n = text::byte_len(d);
     if n == 0 {
@@ -109,6 +112,7 @@ export fn validate_fhir_date(d: str) -> bool {
 }
 
 /// Validates FHIR R4 Observation.status ValueSet.
+#[req("REQ-MED-FHIR")]
 export fn validate_observation_status(status: str) -> bool {
     status == "registered" || status == "preliminary" || status == "final" ||
     status == "amended" || status == "corrected" || status == "cancelled" ||
@@ -116,17 +120,20 @@ export fn validate_observation_status(status: str) -> bool {
 }
 
 /// Validates FHIR R4 AdministrativeGender ValueSet.
+#[req("REQ-MED-FHIR")]
 export fn validate_gender(gender: str) -> bool {
     gender == "male" || gender == "female" || gender == "other" || gender == "unknown"
 }
 
 /// Validates FHIR R4 Bundle.type ValueSet (common clinical subset).
+#[req("REQ-MED-FHIR")]
 export fn validate_bundle_type(bundle_type: str) -> bool {
     bundle_type == "document" || bundle_type == "message" || bundle_type == "transaction" ||
     bundle_type == "batch" || bundle_type == "searchset" || bundle_type == "collection"
 }
 
 /// Serializes a validated `FhirPatient` to FHIR R4 JSON, omitting empty optional fields.
+#[req("REQ-MED-FHIR")]
 export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
     if !validate_fhir_id(p.id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must match [A-Za-z0-9-.]{1,64}" });
@@ -169,6 +176,7 @@ export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
 }
 
 /// Serializes a validated `FhirObservation` to FHIR R4 JSON.
+#[req("REQ-MED-FHIR")]
 export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> {
     if !validate_fhir_id(o.id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must match [A-Za-z0-9-.]{1,64}" });
@@ -212,6 +220,7 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
 
 /// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.
 /// Validates that every entry is a non-empty JSON object containing a non-empty `resourceType`.
+#[req("REQ-MED-FHIR")]
 export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str, FhirError> {
     if !validate_bundle_type(bundle_type) {
         return Err(FhirError { code: "E_FHIR_BUNDLE", detail: "invalid FHIR Bundle.type" });
@@ -349,6 +358,7 @@ fn contains_modifier_extension_key(doc: str) -> bool {
 }
 
 /// Fail-closed check for any `modifierExtension` member anywhere in a FHIR JSON document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn has_modifier_extension(doc: str) -> bool {
     if !json::is_valid(doc) {
         return true;
@@ -357,6 +367,7 @@ export fn has_modifier_extension(doc: str) -> bool {
 }
 
 /// Extracts `resourceType` from a FHIR JSON document.
+#[req("REQ-MED-FHIR")]
 export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
     let rt = json::try_get_str(doc, "resourceType");
     match rt {
@@ -372,6 +383,7 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
 
 /// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
 /// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     if !json::is_valid(doc) {
         return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
@@ -418,6 +430,7 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
 }
 
 /// Parses and validates `status` from a FHIR R4 Observation JSON document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn parse_observation_status(doc: str) -> Result<str, FhirError> {
     if !json::is_valid(doc) {
         return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });

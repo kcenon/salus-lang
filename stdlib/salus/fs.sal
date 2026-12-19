@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.fs;
 
 import salus.path;
@@ -8,32 +9,38 @@ export struct FsError {
 }
 
 /// Returns true if a file or directory exists at `path`.
+#[req("REQ-STD-FS")]
 export fn exists(path_str: str) -> bool {
     file::exists(path_str) == 1
 }
 
 /// Returns the byte size of the file at `path_str`.
+#[req("REQ-STD-FS")]
 export fn size(path_str: str) -> i64 {
     file::size(path_str)
 }
 
 /// Recursively creates directories for `path_str`.
+#[req("REQ-STD-FS")]
 export fn mkdir_all(path_str: str) -> i32 {
     fs::mkdir_all(path_str)
 }
 
 /// Removes the file at `path_str`.
+#[req("REQ-STD-FS")]
 export fn remove(path_str: str) -> i32 {
     file::remove(path_str)
 }
 
 /// Lists directory entries at `path_str` separated by newlines.
+#[req("REQ-STD-FS")]
 export fn list_dir(path_str: str) -> str {
     fs::list_dir(path_str)
 }
 
 /// Writes UTF-8 `content` to `path_str` atomically with owner-only (`0600`) permissions.
 /// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
+#[req("REQ-STD-FS")]
 export fn write_text(path_str: str, content: str) -> i32 {
     let n = text::byte_len(content);
     if n >= 16777216 {
@@ -47,6 +54,7 @@ export fn write_text(path_str: str, content: str) -> i32 {
 
 /// Reads a file up to `max_bytes` as UTF-8 text, returning an explicit `FsError` if missing,
 /// unreadable, non-UTF-8, or larger than `max_bytes` (or the 16 MiB buffer limit).
+#[req("REQ-STD-FS")]
 export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
     if max_bytes <= 0 {
         return Err(FsError { code: "E_FS_LIMIT", detail: "max_bytes must be positive" });
@@ -97,11 +105,13 @@ export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
 }
 
 /// Legacy convenience wrapper returning `""` on error, non-UTF-8, or size overflow. Prefer `try_read_text`.
+#[req("REQ-STD-FS")]
 export fn read_text(path_str: str, max_bytes: i32) -> str {
     try_read_text(path_str, max_bytes).unwrap_or("")
 }
 
 /// Reads an entire UTF-8 file (up to 4 MiB) returning explicit `FsError` on failure or > 4 MiB.
+#[req("REQ-STD-FS")]
 export fn try_read_text_auto(path_str: str) -> Result<str, FsError> {
     if !exists(path_str) {
         return Err(FsError { code: "E_FS_NOT_FOUND", detail: "file does not exist" });
@@ -134,12 +144,14 @@ export fn try_read_text_auto(path_str: str) -> Result<str, FsError> {
 }
 
 /// Legacy convenience wrapper returning `""` on error or > 4 MiB. Prefer `try_read_text_auto`.
+#[req("REQ-STD-FS")]
 export fn read_text_auto(path_str: str) -> str {
     try_read_text_auto(path_str).unwrap_or("")
 }
 
 /// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating with `0600` if needed).
 /// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
+#[req("REQ-STD-FS")]
 export fn append_text(path_str: str, content: str) -> i32 {
     let n = text::byte_len(content);
     if n >= 16777216 {
@@ -152,16 +164,19 @@ export fn append_text(path_str: str, content: str) -> i32 {
 }
 
 /// Joins a directory path and child segment via `salus.path::join`.
+#[req("REQ-STD-FS")]
 export fn path_join(dir: str, child: str) -> str {
     path::join(dir, child)
 }
 
 /// Returns the final path component via `salus.path::basename`.
+#[req("REQ-STD-FS")]
 export fn basename(path_str: str) -> str {
     path::basename(path_str)
 }
 
 /// Returns the directory portion via `salus.path::dirname`.
+#[req("REQ-STD-FS")]
 export fn dirname(path_str: str) -> str {
     path::dirname(path_str)
 }

@@ -1,3 +1,4 @@
+#![safety_class(A)]
 module salus.net;
 
 export fn listen(host: str, port: i32) -> TcpListener {

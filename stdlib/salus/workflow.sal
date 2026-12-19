@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.workflow;
 
 /// Deterministic delivery lifecycle states for clinical integration gateways.
@@ -16,6 +17,7 @@ export struct TransitionError {
     export reason: str;
 }
 
+#[req("REQ-STD-WORKFLOW")]
 export fn state_code(s: DeliveryState) -> i32 {
     match s {
         DeliveryState::Pending => 0,
@@ -27,6 +29,7 @@ export fn state_code(s: DeliveryState) -> i32 {
     }
 }
 
+#[req("REQ-STD-WORKFLOW")]
 export fn state_name_by_code(code: i32) -> str {
     if code == 0 { return "Pending"; }
     if code == 1 { return "InFlight"; }
@@ -37,6 +40,7 @@ export fn state_name_by_code(code: i32) -> str {
     return "Unknown";
 }
 
+#[req("REQ-STD-WORKFLOW")]
 export fn state_from_code(code: i32) -> DeliveryState? {
     if code == 0 { return Some(DeliveryState::Pending); }
     if code == 1 { return Some(DeliveryState::InFlight); }
@@ -47,16 +51,19 @@ export fn state_from_code(code: i32) -> DeliveryState? {
     return None;
 }
 
+#[req("REQ-STD-WORKFLOW")]
 export fn state_name(s: DeliveryState) -> str {
     state_name_by_code(state_code(s))
 }
 
+#[req("REQ-STD-WORKFLOW")]
 export fn is_terminal(s: DeliveryState) -> bool {
     let c = state_code(s);
     c == 2 || c == 5
 }
 
 /// Validates and applies a gateway state transition according to the clinical delivery table.
+#[req("REQ-STD-WORKFLOW")]
 export fn transition(from: DeliveryState, to: DeliveryState) -> Result<DeliveryState, TransitionError> {
     let fc = state_code(from);
     let tc = state_code(to);
@@ -83,6 +90,7 @@ export fn transition(from: DeliveryState, to: DeliveryState) -> Result<DeliveryS
 }
 
 /// Bounded exponential retry backoff in milliseconds (overflow-safe).
+#[req("REQ-STD-WORKFLOW")]
 export fn retry_backoff_ms(attempt: i32, base_ms: i32, max_ms: i32) -> i32 {
     if base_ms <= 0 || max_ms <= 0 {
         return 0;
@@ -106,6 +114,7 @@ export fn retry_backoff_ms(attempt: i32, base_ms: i32, max_ms: i32) -> i32 {
 
 /// Constructs a canonical, collision-free idempotency key using explicit byte-length prefixes
 /// so embedded delimiters in `source`, `event_type`, or `msg_control_id` can never collide.
+#[req("REQ-STD-WORKFLOW")]
 export fn idempotency_key(source: str, msg_control_id: str, event_type: str) -> str {
     let slen = text::byte_len(source);
     let elen = text::byte_len(event_type);

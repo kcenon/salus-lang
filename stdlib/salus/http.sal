@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.http;
 import salus.strings;
 
@@ -35,6 +36,7 @@ extern "C" {
     ) -> i32;
 }
 
+#[req("REQ-STD-HTTP")]
 export fn err_nul() -> i32 {
     -10
 }
@@ -67,6 +69,7 @@ fn has_ctl_or_ws(s: str, forbid_space: bool) -> bool {
     return false;
 }
 
+#[req("REQ-STD-HTTP")]
 export fn request(
     method: str,
     host: str,
@@ -91,6 +94,7 @@ export fn request(
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn https_request(
     method: str,
     host: str,
@@ -123,6 +127,7 @@ export fn https_request(
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_status(resp_handle: i32) -> i32 {
     #[safety("salus_rt_http_response_status validates handle before returning HTTP status")]
     unsafe {
@@ -130,6 +135,7 @@ export fn response_status(resp_handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_body(resp_handle: i32) -> str {
     #[safety("salus_rt_http_response_body returns null-terminated body owned by handle slot")]
     unsafe {
@@ -137,6 +143,7 @@ export fn response_body(resp_handle: i32) -> str {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_close(resp_handle: i32) -> i32 {
     #[safety("salus_rt_http_response_close frees response buffer and handle slot")]
     unsafe {
@@ -144,6 +151,7 @@ export fn response_close(resp_handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn send_tls_response(
     tls_stream_handle: i32,
     status_code: i32,
@@ -232,6 +240,7 @@ fn valid_request_line(raw_request: str) -> str {
 
 /// Extracts the HTTP method (e.g. `"GET"`, `"POST"`) from a raw HTTP/1.1 request.
 /// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn parse_method(raw_request: str) -> str {
     let line = valid_request_line(raw_request);
     if text::byte_len(line) == 0 {
@@ -246,6 +255,7 @@ export fn parse_method(raw_request: str) -> str {
 
 /// Extracts the request target path (e.g. `"/fhir/Patient/1"`) from a raw HTTP/1.1 request.
 /// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn parse_path(raw_request: str) -> str {
     let line = valid_request_line(raw_request);
     if text::byte_len(line) == 0 {
@@ -343,6 +353,7 @@ fn header_block_valid(lines: &Vec<str>) -> bool {
 /// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
 /// Requires a strict CRLF-delimited header block terminated by `\r\n\r\n` with no bare CR/NUL/CTL/obs-fold;
 /// returns `""` if missing or malformed.
+#[req("REQ-STD-HTTP")]
 export fn parse_header(raw_request: str, header_name: str) -> str {
     if text::byte_len(header_name) == 0 {
         return "";
@@ -372,6 +383,7 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
 
 /// Extracts the body payload after a strict CRLF-delimited `\r\n\r\n` header block.
 /// Returns `""` if the header block is incomplete or contains bare LF/CR/NUL/CTL/obs-fold (consistent with `parse_header`).
+#[req("REQ-STD-HTTP")]
 export fn parse_body(raw_request: str) -> str {
     let n = text::byte_len(raw_request);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
@@ -674,11 +686,13 @@ fn parse_body_framed_impl(raw_request: str, reject_trailing: bool) -> Result<str
 /// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
 /// `Transfer-Encoding: chunked`, while rejecting malformed request lines, invalid tchar header names,
 /// CL+TE, duplicate CL/TE, framing trailers, bare CR/LF, and obs-fold smuggling.
+#[req("REQ-STD-HTTP")]
 export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     parse_body_framed_impl(raw_request, false)
 }
 
 /// Strict variant of `parse_body_framed` that also rejects trailing bytes after the framed message body.
+#[req("REQ-STD-HTTP")]
 export fn parse_body_framed_strict(raw_request: str) -> Result<str, HttpFrameError> {
     parse_body_framed_impl(raw_request, true)
 }
@@ -686,6 +700,7 @@ export fn parse_body_framed_strict(raw_request: str) -> Result<str, HttpFrameErr
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
 /// Returns `""` if `status_code` is outside `100..599`, if a `1xx`/`204`/`304` response has a non-empty body
 /// (RFC 9110 §15), or if `reason`/`content_type` contains NUL, CR, LF, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
     if status_code < 100 || status_code > 599 ||
     has_ctl_or_ws(reason, false) || has_ctl_or_ws(content_type, false) {

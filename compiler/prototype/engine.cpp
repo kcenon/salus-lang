@@ -49,6 +49,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -165,6 +166,470 @@ struct CellMetadata {
 
 } // namespace
 
+namespace {
+
+char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
+    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
+    const int ra = rank(a), rb = rank(b);
+    const int r = ra >= rb ? ra : rb;
+    return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
+}
+
+std::string_view trim_safety_ws(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
+        raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
+        raw.remove_suffix(1);
+    return raw;
+}
+
+std::vector<std::string_view> split_top_level_types(std::string_view body) {
+    std::vector<std::string_view> parts;
+    int depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '<' || c == '(' || c == '[') ++depth;
+        else if ((c == '>' || c == ')' || c == ']') && depth > 0) --depth;
+        else if (c == ',' && depth == 0) {
+            parts.push_back(body.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (start <= body.size()) parts.push_back(body.substr(start));
+    return parts;
+}
+
+bool is_bare_float_type(std::string_view raw) {
+    raw = trim_safety_ws(raw);
+    if (raw.empty()) return false;
+    if (raw.starts_with("&mut ")) return is_bare_float_type(raw.substr(5));
+    if (raw.front() == '&') return is_bare_float_type(raw.substr(1));
+    if (raw.back() == '?') return is_bare_float_type(raw.substr(0, raw.size() - 1));
+    if (raw == "f64" || raw == "f32") return true;
+    // Unit-qualified floats (f64[mg], f32[mL/h]) are explicit physical quantities, not bare floats.
+    if ((raw.starts_with("f64[") || raw.starts_with("f32[")) && raw.back() == ']' &&
+        raw.find(';') == std::string_view::npos) {
+        return false;
+    }
+    if (raw.front() == '[' && raw.back() == ']') {
+        const std::string_view inner = raw.substr(1, raw.size() - 2);
+        const auto semi = inner.find(';');
+        return is_bare_float_type(semi == std::string_view::npos ? inner : inner.substr(0, semi));
+    }
+    if (raw.front() == '(' && raw.back() == ')') {
+        for (const auto part : split_top_level_types(raw.substr(1, raw.size() - 2))) {
+            if (is_bare_float_type(part)) return true;
+        }
+        return false;
+    }
+    const auto lt = raw.find('<');
+    if (lt != std::string_view::npos && raw.back() == '>') {
+        const std::string_view inner = raw.substr(lt + 1, raw.size() - lt - 2);
+        for (const auto part : split_top_level_types(inner)) {
+            if (is_bare_float_type(part)) return true;
+        }
+    }
+    return false;
+}
+
+bool contains_bare_float(const detail::Type& t, std::unordered_set<const detail::StructInfo*>& seen) {
+    if (t.kind == Kind::RangeValue) return false;
+    if ((t.kind == Kind::Number || t.kind == Kind::Float32) && !t.quantity) return true;
+    if (t.element && contains_bare_float(*t.element, seen)) return true;
+    if (t.kind != Kind::Struct || !t.structure) return false;
+    if (!seen.insert(t.structure).second) return false;
+    if (t.structure->vector_element && contains_bare_float(*t.structure->vector_element, seen)) return true;
+    for (const auto& f : t.structure->fields) {
+        if (contains_bare_float(f, seen)) return true;
+    }
+    for (const auto& a : t.structure->all_type_arguments()) {
+        if (contains_bare_float(a, seen)) return true;
+    }
+    for (const auto& v : t.structure->variants) {
+        for (const auto& f : v.fields) {
+            if (contains_bare_float(f, seen)) return true;
+        }
+    }
+    return false;
+}
+
+bool contains_bare_float(const detail::Type& t) {
+    std::unordered_set<const detail::StructInfo*> seen;
+    return contains_bare_float(t, seen);
+}
+
+bool is_dynamic_alloc_call(std::string_view path) {
+    return path == "String::from" ||
+           path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
+           path == "bytes::to_text" || path == "map::new" || path == "map::keys" ||
+           path == "text::replace" || path == "text::trim" || path == "text::slice" ||
+           path == "text::field" || path == "json::get_str" || path == "json::escape" ||
+           path == "json::get_num_str" || path == "io::read_line" ||
+           (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
+           (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
+           path == "Vec::new" || path == "Arc::new";
+}
+
+bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
+    using salus::live_io::Op;
+    if (analysis) {
+        if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
+            const auto& info = it->second;
+            switch (info.builtin) {
+            case Builtin::StringFrom:
+            case Builtin::ReadLine:
+            case Builtin::VecNew:
+            case Builtin::ArcNew:
+            case Builtin::TextField:
+            case Builtin::TextTrim:
+            case Builtin::TextReplace:
+            case Builtin::TextSlice:
+                return true;
+            case Builtin::LiveIo:
+                switch (info.live_op) {
+                case Op::BytesNew:
+                case Op::BytesFromText:
+                case Op::BytesPush:
+                case Op::BytesToText:
+                case Op::MapNew:
+                case Op::MapKeys:
+                case Op::JsonGetStr:
+                case Op::JsonEscape:
+                case Op::JsonGetNumStr:
+                    return true;
+                default:
+                    break;
+                }
+                break;
+            default:
+                break;
+            }
+            if (info.method == Method::VecMap || info.method == Method::VecFilter) return true;
+            if (info.method == Method::Into && info.type.owned_text) return true;
+            if (info.method == Method::Clone && !e.args.empty()) {
+                if (const auto rit = analysis->exprs.find(&e.args.front()); rit != analysis->exprs.end()) {
+                    const auto& rt = rit->second.type;
+                    if (rt.owned_text || (rt.kind == Kind::Struct && rt.structure && rt.structure->vector_element))
+                        return true;
+                }
+            }
+        }
+    }
+    return e.kind == Expr::Kind::Call && is_dynamic_alloc_call(e.text);
+}
+
+bool is_task_concurrency_expr(const Expr& e, const detail::Analysis* analysis) {
+    if (e.kind == Expr::Kind::Await || e.kind == Expr::Kind::AsyncMove || e.closure_async ||
+        e.kind == Expr::Kind::Scope || e.kind == Expr::Kind::Timeout || e.for_await.has_value()) {
+        return true;
+    }
+    if (e.kind == Expr::Kind::Call && e.text.starts_with("task::")) return true;
+    if (analysis) {
+        if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
+            const auto& info = it->second;
+            switch (info.builtin) {
+            case Builtin::ChannelBounded:
+            case Builtin::SleepUntil:
+            case Builtin::ClockNow:
+            case Builtin::AtomicNew:
+            case Builtin::CellNew:
+            case Builtin::TaskSupervise:
+                return true;
+            default:
+                break;
+            }
+            switch (info.method) {
+            case Method::ChannelSend:
+            case Method::ChannelRecv:
+            case Method::Spawn:
+            case Method::SpawnJob:
+            case Method::NextJob:
+            case Method::AtomicLoad:
+            case Method::AtomicStore:
+            case Method::CellGet:
+            case Method::CellSet:
+                return true;
+            default:
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+bool is_plaintext_net_primitive(std::string_view path) {
+    return path == "tcp::listen_loopback_plaintext" || path == "tcp::listen_addr" ||
+           path == "tcp::connect_loopback_plaintext" || path == "tcp::try_connect_loopback_plaintext" ||
+           path == "tcp::connect_addr" || path == "tcp::try_connect_addr" ||
+           path == "http::request" ||
+           path == "net::listen" || path == "net::connect" || path == "net::try_connect";
+}
+
+std::unordered_map<const Function*, const Function*> collect_method_origins(const detail::Analysis* analysis) {
+    std::unordered_map<const Function*, const Function*> method_origins;
+    if (analysis) {
+        for (const auto& inst : analysis->method_instances) {
+            if (inst && inst->origin) method_origins.emplace(&inst->body, inst->origin);
+        }
+    }
+    return method_origins;
+}
+
+std::set<std::string> collect_init_functions(const Program& program) {
+    std::set<std::string> init_fns;
+    for (const auto& fn : program.functions) {
+        if (fn.is_init) {
+            init_fns.insert(fn.name);
+            if (!fn.associated_type.empty()) init_fns.insert(fn.associated_type + "::" + fn.name);
+        }
+    }
+    return init_fns;
+}
+
+void enforce_statement_body_safety_class(
+    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const std::set<std::string>& init_fns,
+    const detail::Analysis* analysis,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    std::vector<std::pair<std::string, Position>>& callees_out);
+
+void enforce_function_safety_class(
+    const Function& fn, char cls,
+    const std::set<std::string>& init_fns,
+    bool in_destructor,
+    const detail::Analysis* analysis,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    std::vector<std::pair<std::string, Position>>& callees_out);
+
+void enforce_expr_and_stmt_safety_class(
+    const std::vector<Statement>* stmts, const Expr* single_expr, const Statement* single_stmt,
+    char cls, bool is_test, bool cur_is_init, bool cur_is_main,
+    const std::set<std::string>& init_fns,
+    const detail::Analysis* analysis,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    std::vector<std::pair<std::string, Position>>& callees_out) {
+    if (cls != 'B' && cls != 'C') return;
+    auto origin_of = [&](const Function* f) -> const Function* {
+        if (!f) return nullptr;
+        const auto it = method_origins.find(f);
+        return it == method_origins.end() ? f : it->second;
+    };
+
+    std::function<void(const Expr&, bool, bool, bool, bool)> walk_expr;
+    std::function<void(const Statement&, bool, bool, bool, bool)> walk_stmt;
+    std::function<void(const std::vector<Statement>&, bool, bool, bool, bool)> walk_stmts;
+
+    walk_expr = [&](const Expr& e, bool has_plaintext_allow, bool in_loop, bool expr_init, bool expr_main) {
+        if (cls == 'C' && e.is_unsafe) {
+            throw Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
+        }
+        if (!is_test) {
+            if (e.kind == Expr::Kind::Call) {
+                if (e.text == "panic") {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                }
+                if (is_plaintext_net_primitive(e.text)) {
+                    if (cls == 'C') {
+                        throw Diagnostic{
+                            e.pos, "E_PHI",
+                            "plaintext network primitive `" + e.text + "` is forbidden in IEC 62304 Class C [CL-49]"};
+                    }
+                    if (!has_plaintext_allow) {
+                        throw Diagnostic{
+                            e.pos, "E_PHI",
+                            "plaintext network primitive `" + e.text +
+                                "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
+                    }
+                }
+            }
+            if (e.kind == Expr::Kind::Method && (e.text == "unwrap" || e.text == "expect")) {
+                throw Diagnostic{
+                    e.pos, "E_PROFILE",
+                    "`." + e.text + "()` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+            }
+            if (cls == 'C') {
+                if (is_task_concurrency_expr(e, analysis)) {
+                    throw Diagnostic{e.pos, "E_PROFILE",
+                                     "`task`/concurrency is forbidden in IEC 62304 Class C [CL-13]"};
+                }
+                if (!expr_init && is_dynamic_alloc_expr(e, analysis)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "dynamic allocation (`" + (e.text.empty() ? std::string("alloc") : e.text) +
+                            "`) is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
+                }
+                if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method) {
+                    const Function* resolved_callee = nullptr;
+                    if (analysis) {
+                        if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
+                            resolved_callee = origin_of(it->second.callee);
+                        }
+                    }
+                    const bool target_is_init =
+                        (resolved_callee && resolved_callee->is_init) ||
+                        (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text));
+                    if (target_is_init) {
+                        const std::string& callee_label = resolved_callee ? resolved_callee->name : e.text;
+                        if (in_loop) {
+                            throw Diagnostic{
+                                e.pos, "E_PROFILE",
+                                "calling #[init] function `" + callee_label +
+                                    "` inside a loop is forbidden in IEC 62304 Class C [CL-13]"};
+                        }
+                        if (!expr_init && !expr_main) {
+                            throw Diagnostic{
+                                e.pos, "E_PROFILE",
+                                "calling #[init] function `" + callee_label +
+                                    "` is only permitted from main or another #[init] function in IEC 62304 Class C [CL-13]"};
+                        }
+                    }
+                    if (!e.text.empty()) callees_out.emplace_back(e.text, e.pos);
+                }
+                if (e.kind == Expr::Kind::Format && !expr_init && !expr_main) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "dynamic string formatting is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
+                }
+                if ((e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet || e.kind == Expr::Kind::Loop) &&
+                    !e.loop_bound) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "unbounded loop is forbidden in IEC 62304 Class C; annotate with #[bounded(N)] [CL-13]"};
+                }
+            }
+        }
+        const bool is_closure = e.kind == Expr::Kind::Closure ||
+                                e.kind == Expr::Kind::MoveClosure ||
+                                e.kind == Expr::Kind::AsyncMove;
+        const bool is_loop = e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
+                             e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop;
+        for (std::size_t ai = 0; ai < e.args.size(); ++ai) {
+            bool arg_in_loop = in_loop;
+            if (e.kind == Expr::Kind::For) arg_in_loop = (ai == 1) ? true : in_loop;
+            else if (is_loop) arg_in_loop = true;
+            else if (is_closure) arg_in_loop = false;
+            walk_expr(e.args[ai], has_plaintext_allow, arg_in_loop,
+                      is_closure ? false : expr_init, is_closure ? false : expr_main);
+        }
+        walk_stmts(e.body, has_plaintext_allow, is_closure ? false : (is_loop ? true : in_loop),
+                   is_closure ? false : expr_init, is_closure ? false : expr_main);
+    };
+
+    walk_stmt = [&](const Statement& st, bool parent_plaintext_allow, bool in_loop, bool st_init, bool st_main) {
+        bool stmt_allow = parent_plaintext_allow;
+        if (st.plaintext_allow) {
+            const auto& a = *st.plaintext_allow;
+            if (cls == 'C') {
+                throw Diagnostic{a.pos, "E_PHI",
+                                 "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
+            }
+            if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
+                throw Diagnostic{
+                    a.pos, "E_TYPE",
+                    "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
+            }
+            stmt_allow = true;
+        }
+        for (const auto& v : st.values) walk_expr(v, stmt_allow, in_loop, st_init, st_main);
+        if (st.function) {
+            std::vector<std::pair<std::string, Position>> local_callees;
+            enforce_function_safety_class(*st.function, cls, init_fns, false, analysis, method_origins, local_callees);
+            for (const auto& lc : local_callees) callees_out.push_back(lc);
+        }
+    };
+
+    walk_stmts = [&](const std::vector<Statement>& list, bool parent_plaintext_allow, bool in_loop,
+                     bool st_init, bool st_main) {
+        for (const auto& st : list) walk_stmt(st, parent_plaintext_allow, in_loop, st_init, st_main);
+    };
+
+    if (single_expr) walk_expr(*single_expr, false, false, false, false);
+    if (single_stmt) walk_stmt(*single_stmt, false, false, cur_is_init, cur_is_main);
+    if (stmts) walk_stmts(*stmts, false, false, cur_is_init, cur_is_main);
+}
+
+void enforce_statement_body_safety_class(
+    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const std::set<std::string>& init_fns,
+    const detail::Analysis* analysis,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    std::vector<std::pair<std::string, Position>>& callees_out) {
+    enforce_expr_and_stmt_safety_class(nullptr, nullptr, &root_stmt, cls, is_test, is_init, is_main,
+                                       init_fns, analysis, method_origins, callees_out);
+}
+
+void enforce_function_safety_class(
+    const Function& fn, char cls,
+    const std::set<std::string>& init_fns,
+    bool in_destructor,
+    const detail::Analysis* analysis,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    std::vector<std::pair<std::string, Position>>& callees_out) {
+    if (cls != 'B' && cls != 'C') return;
+    const bool fn_is_main = analysis ? (&fn == analysis->main) : (fn.name == "main");
+
+    // Class B/C: exported non-test functions must carry #[req("...")] traceability.
+    if (!in_destructor && !fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
+        throw Diagnostic{
+            fn.pos, "E_PROFILE",
+            "IEC 62304 Class " + std::string(1, cls) + " requires #[req(\"...\")] on exported function `" +
+                fn.name + "` [CL-13]"};
+    }
+
+    // Class C: async functions and bare f64/f32 public boundaries are forbidden.
+    if (cls == 'C' && !fn.is_test && !in_destructor) {
+        if (fn.is_async) {
+            throw Diagnostic{fn.pos, "E_PROFILE", "async fn is forbidden in IEC 62304 Class C [CL-13]"};
+        }
+        if (fn.exported) {
+            const detail::Signature* sig = nullptr;
+            if (analysis) {
+                if (const auto sit = analysis->signatures.find(&fn); sit != analysis->signatures.end()) {
+                    sig = &sit->second;
+                }
+            }
+            for (std::size_t i = 0; i < fn.params.size(); ++i) {
+                const auto& p = fn.params[i];
+                const bool bad_analyzed = sig && i < sig->params.size() && contains_bare_float(sig->params[i]);
+                const bool bad_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(p.type.name);
+                if (bad_analyzed || bad_syntax) {
+                    throw Diagnostic{
+                        p.type.pos, "E_PROFILE",
+                        "bare `" + p.type.name +
+                            "` cannot cross an exported Class C boundary; use a range type or quantity [CL-13]"};
+                }
+            }
+            const bool bad_ret_analyzed = sig && contains_bare_float(sig->result);
+            const bool bad_ret_syntax = (!sig || fn.type_parameter.has_value()) && is_bare_float_type(fn.result.name);
+            if (bad_ret_analyzed || bad_ret_syntax) {
+                throw Diagnostic{
+                    fn.result.pos, "E_PROFILE",
+                    "bare `" + fn.result.name +
+                        "` cannot cross an exported Class C boundary; use a range type or quantity [CL-13]"};
+            }
+        }
+    }
+
+    for (const auto& c : fn.contracts) {
+        enforce_expr_and_stmt_safety_class(nullptr, &c.predicate, nullptr, cls, fn.is_test, false, false,
+                                           init_fns, analysis, method_origins, callees_out);
+    }
+    for (const auto& def : fn.defaults) {
+        if (def) {
+            std::vector<std::pair<std::string, Position>> def_callees;
+            enforce_function_safety_class(*def, cls, init_fns, false, analysis, method_origins, def_callees);
+            for (const auto& dc : def_callees) callees_out.push_back(dc);
+        }
+    }
+    enforce_expr_and_stmt_safety_class(&fn.body, nullptr, nullptr, cls, fn.is_test, fn.is_init, fn_is_main,
+                                       init_fns, analysis, method_origins, callees_out);
+}
+
+} // namespace
+
 // 생성 시 모듈을 Library 모드로 검사하고, 콘솔은 비동기 <repl> 함수로 등록한다.
 struct ReplSession::Impl {
     Program module;
@@ -180,7 +645,9 @@ struct ReplSession::Impl {
     Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
           interpreter(analysis, in, out, errors, scheduler, true) {
-        checker.check_module(ModuleCheck::Library);
+        detail::Callers callers;
+        checker.check_module(ModuleCheck::Library, &callers);
+        detail::enforce_safety_class(module, &analysis, &callers, std::nullopt);
         module_markers = analysis.local_structures.size();
         console.name = "<repl>";
         console.is_async = true;
@@ -206,6 +673,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     auto types = s.bindings.types;
     const auto type = s.checker.check_cell(cell, types, s.console);
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
+    detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell);
     if (type_only) return type_text(type);
 
     std::string result;
@@ -367,10 +835,13 @@ std::size_t detail::TupleHash::operator()(const std::vector<GenericEnumKey>& key
 }
 
 detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects,
-                                 const MarkerIdentities* markers) {
+                                 const MarkerIdentities* markers, std::optional<char> safety_class) {
     Analysis analysis;
+    Callers local_callers;
+    Callers* effective_callers = callers ? callers : &local_callers;
     Checker(program, analysis, markers).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
-                                                     callers, nullptr, 1, effects);
+                                                     effective_callers, nullptr, 1, effects);
+    enforce_safety_class(program, &analysis, effective_callers, safety_class);
     return analysis;
 }
 
@@ -386,6 +857,7 @@ detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects
     const Type result = checker.check_cell(statement, staged.types, cell, &effects);
     if (statement.kind != Statement::Kind::Let) signature.result = result;
     staged.moves = check_cell_moves(statement, staged.moves, checker.move_queries());
+    enforce_repl_cell_safety_class(program, analysis, statement);
     if (required_pure) *required_pure = checker.required_pure(effects);
     return analysis;
 }
@@ -416,11 +888,198 @@ void detail::collect_diagnostics(const Program& program, bool require_main, std:
     try {
         const auto mode = doc_omissions ? ModuleCheck::DocLibrary :
             require_main ? ModuleCheck::Program : ModuleCheck::Library;
-        Checker(program, analysis).check_module(mode, nullptr, &diagnostics, limit);
+        Callers callers;
+        Checker(program, analysis).check_module(mode, &callers, &diagnostics, limit);
+        if (!doc_omissions && diagnostics.empty()) {
+            enforce_safety_class(program, &analysis, &callers, std::nullopt);
+        }
     } catch (const Diagnostic& diagnostic) {
         // 선언 또는 모듈 전체의 효과 검사는 본문별로 복구할 수 없다.
         diagnostics.push_back(diagnostic);
     }
+}
+
+void detail::enforce_safety_class(const Program& program, const Analysis* analysis,
+                                  const Callers* callers, std::optional<char> cli_cls) {
+    auto safety_class_of = [&](const Position& pos) -> char {
+        const std::optional<char> mod_cls =
+            pos.file < program.modules.size() ? program.modules[pos.file].safety_class : program.safety_class;
+        return stricter_safety_class(mod_cls, cli_cls);
+    };
+
+    const auto method_origins = collect_method_origins(analysis);
+    auto origin_of = [&](const Function* f) -> const Function* {
+        if (!f) return nullptr;
+        const auto it = method_origins.find(f);
+        return it == method_origins.end() ? f : it->second;
+    };
+
+    const auto init_fns = collect_init_functions(program);
+    if (analysis) {
+        for (const auto& [_, info] : analysis->structures) {
+            if (!info.decl || !info.decl->exported || safety_class_of(info.decl->pos) != 'C') continue;
+            for (const auto& f : info.fields) {
+                if (contains_bare_float(f)) {
+                    throw Diagnostic{
+                        info.decl->pos, "E_PROFILE",
+                        "bare float cannot appear in exported Class C struct `" + info.decl->name + "` [CL-13]"};
+                }
+            }
+            for (const auto& v : info.variants) {
+                for (const auto& f : v.fields) {
+                    if (contains_bare_float(f)) {
+                        throw Diagnostic{
+                            info.decl->pos, "E_PROFILE",
+                            "bare float cannot appear in exported Class C type `" + info.decl->name + "` [CL-13]"};
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& st : program.structures) {
+        if (safety_class_of(st.pos) == 'C' && st.exported) {
+            for (const auto& fld : st.fields) {
+                if (is_bare_float_type(fld.type.name)) {
+                    throw Diagnostic{
+                        fld.type.pos, "E_PROFILE",
+                        "bare `" + fld.type.name +
+                            "` cannot appear in exported Class C struct `" + st.name + "` [CL-13]"};
+                }
+            }
+            if (st.variants) {
+                for (const auto& var : *st.variants) {
+                    for (const auto& fld : var.fields) {
+                        if (is_bare_float_type(fld.type.name)) {
+                            throw Diagnostic{
+                                fld.type.pos, "E_PROFILE",
+                                "bare `" + fld.type.name +
+                                    "` cannot appear in exported Class C type `" + st.name + "` [CL-13]"};
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::map<std::string, std::vector<std::pair<std::string, Position>>> class_c_edges;
+    std::map<std::string, Position> class_c_fns;
+    auto record_fn = [&](const Function& fn, bool in_destructor) {
+        const char eff = safety_class_of(fn.pos);
+        std::vector<std::pair<std::string, Position>> callees;
+        enforce_function_safety_class(fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
+        if (eff == 'C' && !fn.is_test) {
+            class_c_fns.emplace(fn.name, fn.pos);
+            class_c_edges[fn.name] = std::move(callees);
+        }
+    };
+    for (const auto& fn : program.functions) record_fn(fn, false);
+    for (const auto& st : program.structures) {
+        if (st.destructor) record_fn(*st.destructor, true);
+    }
+
+    if (callers) {
+        std::vector<const Function*> class_c_roots;
+        auto add_if_class_c = [&](const Function* raw) {
+            const Function* f = origin_of(raw);
+            if (!f || f->is_test) return;
+            if (safety_class_of(f->pos) == 'C') class_c_roots.push_back(f);
+        };
+        for (const auto& fn : program.functions) add_if_class_c(&fn);
+        for (const auto& st : program.structures) {
+            if (st.destructor) add_if_class_c(&*st.destructor);
+        }
+        if (analysis) {
+            for (const auto* lf : analysis->local_functions) add_if_class_c(lf);
+            for (const auto& cl : analysis->closures) {
+                if (cl) add_if_class_c(&cl->body);
+            }
+        }
+        if (!class_c_roots.empty()) {
+            std::unordered_map<const Function*, std::vector<const Function*>> callees_map;
+            for (const auto& [raw_callee, raw_callers] : *callers) {
+                const Function* callee = origin_of(raw_callee);
+                if (!callee || callee->is_test) continue;
+                for (const auto* raw_caller : raw_callers) {
+                    const Function* caller = origin_of(raw_caller);
+                    if (!caller || caller->is_test) continue;
+                    callees_map[caller].push_back(callee);
+                }
+            }
+            std::unordered_map<const Function*, int> state;
+            std::function<void(const Function*)> dfs = [&](const Function* node) {
+                state[node] = 1;
+                if (const auto it = callees_map.find(node); it != callees_map.end()) {
+                    for (const Function* callee : it->second) {
+                        const int st = state[callee];
+                        if (st == 1) {
+                            throw Diagnostic{
+                                node->pos, "E_PROFILE",
+                                "recursion (`" + node->name + "` -> `" + callee->name +
+                                    "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                        }
+                        if (st == 0) dfs(callee);
+                    }
+                }
+                state[node] = 2;
+            };
+            for (const Function* root : class_c_roots) {
+                if (state[root] == 0) dfs(root);
+            }
+        }
+        return;
+    }
+
+    // Class C syntax fallback when caller graph is unavailable (e.g., --doc-omissions).
+    if (!class_c_fns.empty()) {
+        std::map<std::string, std::set<std::string>> method_targets;
+        for (const auto& fn : program.functions) {
+            if (!fn.associated_type.empty() && class_c_fns.contains(fn.name)) {
+                method_targets[fn.name].insert(fn.name);
+            }
+        }
+        std::map<std::string, int> state;
+        std::function<void(const std::string&)> dfs = [&](const std::string& name) {
+            state[name] = 1;
+            if (const auto it = class_c_edges.find(name); it != class_c_edges.end()) {
+                for (const auto& [raw_callee, call_pos] : it->second) {
+                    std::vector<std::string> targets;
+                    if (class_c_fns.contains(raw_callee)) {
+                        targets.push_back(raw_callee);
+                    } else if (const auto sep = raw_callee.rfind("::"); sep != std::string::npos) {
+                        const std::string short_name = raw_callee.substr(sep + 2);
+                        if (class_c_fns.contains(short_name)) targets.push_back(short_name);
+                    } else if (const auto mit = method_targets.find(raw_callee); mit != method_targets.end()) {
+                        for (const auto& m : mit->second) targets.push_back(m);
+                    }
+                    for (const auto& callee : targets) {
+                        const int st = state[callee];
+                        if (st == 1) {
+                            throw Diagnostic{
+                                call_pos, "E_PROFILE",
+                                "recursion (`" + name + "` -> `" + callee +
+                                    "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                        }
+                        if (st == 0) dfs(callee);
+                    }
+                }
+            }
+            state[name] = 2;
+        };
+        for (const auto& [name, _] : class_c_fns) {
+            if (state[name] == 0) dfs(name);
+        }
+    }
+}
+
+void detail::enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell) {
+    const std::optional<char> mod_cls =
+        cell.pos.file < program.modules.size() ? program.modules[cell.pos.file].safety_class : program.safety_class;
+    const char eff = stricter_safety_class(mod_cls, std::nullopt);
+    if (eff != 'B' && eff != 'C') return;
+    const auto method_origins = collect_method_origins(&analysis);
+    const auto init_fns = collect_init_functions(program);
+    std::vector<std::pair<std::string, Position>> callees;
+    enforce_statement_body_safety_class(cell, eff, false, false, false, init_fns, &analysis, method_origins, callees);
 }
 
 bool detail::analyze_document(const Program& program, Analysis& analysis) {
@@ -489,8 +1148,8 @@ std::string detail::type_identity(const Type& type) {
     return type_text(type);
 }
 
-void check(const Program& program, bool require_main) {
-    detail::analyze(program, require_main);
+void check(const Program& program, bool require_main, std::optional<char> safety_class) {
+    detail::analyze(program, require_main, nullptr, nullptr, nullptr, safety_class);
 }
 
 } // namespace salus

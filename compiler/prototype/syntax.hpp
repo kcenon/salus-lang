@@ -555,7 +555,7 @@ Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagno
                         bool doc_omissions = false, const DocModules* doc_modules = nullptr);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
-void check(const Program& program, bool require_main = true);
+void check(const Program& program, bool require_main = true, std::optional<char> safety_class = std::nullopt);
 void execute(const Program& program, std::ostream& out); // main을 실행하기 전에 모든 함수를 검사한다.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);
 void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);

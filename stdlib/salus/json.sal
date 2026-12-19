@@ -1,36 +1,44 @@
+#![safety_class(B)]
 module salus.json;
 
 /// Returns true if `doc` is syntactically valid JSON.
+#[req("REQ-STD-JSON")]
 export fn is_valid(doc: str) -> bool {
     json::valid(doc) == 1
 }
 
 /// Returns true if dot-separated `path` (including numeric array indices) exists in `doc`.
+#[req("REQ-STD-JSON")]
 export fn has_path(doc: str, path: str) -> bool {
     json::has(doc, path) == 1
 }
 
 /// Reads the string value at `path` in `doc`.
+#[req("REQ-STD-JSON")]
 export fn get_str(doc: str, path: str) -> str {
     json::get_str(doc, path)
 }
 
 /// Reads the 64-bit integer value at `path` in `doc`.
+#[req("REQ-STD-JSON")]
 export fn get_i64(doc: str, path: str) -> i64 {
     json::get_i64(doc, path)
 }
 
 /// Returns true if `path` exists in `doc` and holds a JSON string value.
+#[req("REQ-STD-JSON")]
 export fn is_str(doc: str, path: str) -> bool {
     json::is_str(doc, path) == 1
 }
 
 /// Returns true if `path` exists in `doc` and holds a JSON integer value.
+#[req("REQ-STD-JSON")]
 export fn is_i64(doc: str, path: str) -> bool {
     json::is_i64(doc, path) == 1
 }
 
 /// Non-panicking string lookup: returns `Some(value)` if `doc` is valid JSON and `path` holds a string, else `None`.
+#[req("REQ-STD-JSON")]
 export fn try_get_str(doc: str, path: str) -> str? {
     if !is_str(doc, path) {
         return None;
@@ -39,6 +47,7 @@ export fn try_get_str(doc: str, path: str) -> str? {
 }
 
 /// Non-panicking 64-bit integer lookup: returns `Some(value)` if `doc` is valid JSON and `path` holds an integer, else `None`.
+#[req("REQ-STD-JSON")]
 export fn try_get_i64(doc: str, path: str) -> i64? {
     if !is_i64(doc, path) {
         return None;
@@ -47,6 +56,7 @@ export fn try_get_i64(doc: str, path: str) -> i64? {
 }
 
 /// Escapes `value` for safe embedding inside a JSON string literal.
+#[req("REQ-STD-JSON")]
 export fn escape(value: str) -> str {
     json::escape(value)
 }
@@ -59,17 +69,20 @@ fn array_elem_path(path: str, index: i32) -> str {
 }
 
 /// Returns true if element `index` exists in the JSON array at `path` (use `""` for a root array).
+#[req("REQ-STD-JSON")]
 export fn has_at(doc: str, path: str, index: i32) -> bool {
     json::has(doc, array_elem_path(path, index)) == 1
 }
 
 /// Returns the number of elements in the JSON array at `path` (0 if missing or empty) in a single pass.
 /// Pass `""` as `path` to measure a root-level JSON array.
+#[req("REQ-STD-JSON")]
 export fn array_len(doc: str, path: str) -> i32 {
     json::array_len(doc, path)
 }
 
 /// Returns the decimal string representation of a JSON number (int or float) at `path`, or `None`.
+#[req("REQ-STD-JSON")]
 export fn try_get_num_str(doc: str, path: str) -> str? {
     let s = json::get_num_str(doc, path);
     if text::byte_len(s) == 0 {
@@ -79,22 +92,26 @@ export fn try_get_num_str(doc: str, path: str) -> str? {
 }
 
 /// Reads the string element at `index` in the JSON array at `path` (use `""` for a root array).
+#[req("REQ-STD-JSON")]
 export fn get_str_at(doc: str, path: str, index: i32) -> str {
     json::get_str(doc, array_elem_path(path, index))
 }
 
 /// Reads the 64-bit integer element at `index` in the JSON array at `path` (use `""` for a root array).
+#[req("REQ-STD-JSON")]
 export fn get_i64_at(doc: str, path: str, index: i32) -> i64 {
     json::get_i64(doc, array_elem_path(path, index))
 }
 
 /// Wraps and escapes `value` as a JSON string literal (`"..."`).
+#[req("REQ-STD-JSON")]
 export fn quote(value: str) -> str {
     let esc = json::escape(value);
     f"\"{esc}\""
 }
 
 /// Formats a `"key":"value"` JSON object member with proper escaping.
+#[req("REQ-STD-JSON")]
 export fn kv_str(key: str, value: str) -> str {
     let k = quote(key);
     let v = quote(value);
@@ -102,12 +119,14 @@ export fn kv_str(key: str, value: str) -> str {
 }
 
 /// Formats a `"key":123` JSON object member.
+#[req("REQ-STD-JSON")]
 export fn kv_i64(key: str, value: i64) -> str {
     let k = quote(key);
     f"{k}:{value}"
 }
 
 /// Formats a `"key":true|false` JSON object member.
+#[req("REQ-STD-JSON")]
 export fn kv_bool(key: str, value: bool) -> str {
     let k = quote(key);
     let b = if value { "true" } else { "false" };
@@ -115,6 +134,7 @@ export fn kv_bool(key: str, value: bool) -> str {
 }
 
 /// Assembles a JSON object from 1 pre-formatted `kv_*` member.
+#[req("REQ-STD-JSON")]
 export fn object1(f1: str) -> str {
     let ob = "{";
     let cb = "}";
@@ -122,6 +142,7 @@ export fn object1(f1: str) -> str {
 }
 
 /// Assembles a JSON object from 2 pre-formatted `kv_*` members.
+#[req("REQ-STD-JSON")]
 export fn object2(f1: str, f2: str) -> str {
     let ob = "{";
     let cb = "}";
@@ -129,6 +150,7 @@ export fn object2(f1: str, f2: str) -> str {
 }
 
 /// Assembles a JSON object from 3 pre-formatted `kv_*` members.
+#[req("REQ-STD-JSON")]
 export fn object3(f1: str, f2: str, f3: str) -> str {
     let ob = "{";
     let cb = "}";

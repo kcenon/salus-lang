@@ -437,13 +437,16 @@ struct Effects {
 };
 bool is_protected_type(const Type& type);
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr,
-                 const MarkerIdentities* markers = nullptr);
+                 const MarkerIdentities* markers = nullptr, std::optional<char> safety_class = std::nullopt);
 // 이미 승인한 모듈 선언과 간접 호출의 효과를 기준으로 동기 식을 검사한다.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
                            CellBindings& staged, FunctionSet* required_pure = nullptr,
                            const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
                          std::vector<Diagnostic>& diagnostics, bool doc_omissions = false);
+void enforce_safety_class(const Program& program, const Analysis* analysis,
+                          const Callers* callers, std::optional<char> cli_cls);
+void enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
 EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,

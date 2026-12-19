@@ -101,7 +101,7 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
             add_callees(effects->callees);
         }
     }
-    if (callers) *callers = std::move(callers_);
+    if (callers) *callers = callers_;
 }
 
 Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,

@@ -1283,9 +1283,30 @@ private:
             }
             start_line(formatting::Before::Line);
             const Position member_start = cur_.pos;
+            Function attr_target;
+            std::vector<FieldName> derives;
+            bool has_member_attr = false;
+            while (is_punct("#[")) {
+                const Position attr_pos = cur_.pos;
+                const std::size_t before = derives.size();
+                function_attribute(attr_target, derives);
+                if (derives.size() > before) {
+                    syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+                }
+                if (attr_target.is_test) {
+                    syntax_error(attr_pos, "#[test] is not allowed on struct methods");
+                }
+                if (!attr_target.trace.verifies.empty()) {
+                    syntax_error(attr_pos, "#[verifies] requires #[test] and is not allowed on struct methods");
+                }
+                has_member_attr = true;
+            }
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
+                if (has_member_attr) {
+                    syntax_error(member_start, "function attributes are not allowed on destructors");
+                }
                 parse_destructor(structure);
                 if (structure.type_parameter) {
                     structure.destructor->type_parameter = structure.type_parameter;
@@ -1305,7 +1326,7 @@ private:
                 continue;
             }
             if (associated && (is_word("fn") || is_word("async"))) {
-                Function function;
+                Function function = std::move(attr_target);
                 function.exported = exported;
                 function.is_async = is_word("async");
                 function.associated_type = structure.name;
@@ -1322,6 +1343,9 @@ private:
                 parse_function(member_start, function);
                 associated->push_back(std::move(function));
                 continue;
+            }
+            if (has_member_attr) {
+                syntax_error(member_start, "function attributes are only allowed on methods");
             }
             Parameter field;
             field.exported = exported;

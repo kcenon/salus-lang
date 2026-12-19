@@ -598,6 +598,186 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             )
             self.assert_three_engines(range_ok, "true\n")
 
+    def test_class_b_stdlib_imports_and_net_rejection(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pure_prog = self.write_case(
+                tmp,
+                "class_b_stdlib.sal",
+                "#![safety_class(B)]\n"
+                "module app.class_b_stdlib;\n"
+                "import salus.math;\n"
+                "import salus.collections;\n"
+                "import salus.hl7;\n"
+                "import salus.fhir;\n"
+                "#[req(\"REQ-B-STDLIB\")]\n"
+                "export fn check_pipeline() -> str {\n"
+                "    let c = math::clamp_i32(99, 0, 10);\n"
+                "    var rb = collections::ring_buffer_new::<i32>(4);\n"
+                "    let pushed = rb.try_push(c);\n"
+                "    let mt = match hl7::parse(\"MSH|^~\\\\&|S|F|R|RF|20260101000000||ADT^A01|ID1|P|2.5\\rPID|1||P1\") {\n"
+                "        Ok(m) => m.message_type(),\n"
+                "        Err(_) => \"ERR\",\n"
+                "    };\n"
+                "    let ok = fhir::validate_fhir_id(\"pat-01\");\n"
+                "    f\"{c}:{pushed}:{rb.len()}:{mt}:{ok}\"\n"
+                "}\n"
+                "#[test]\n"
+                "#[verifies(\"REQ-B-STDLIB\")]\n"
+                "fn test_pipeline() {\n"
+                "    assert(check_pipeline() == \"10:true:1:ADT^A01:true\");\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(check_pipeline());\n"
+                "}\n",
+            )
+            self.assert_three_engines(pure_prog, "10:true:1:ADT^A01:true\n")
+            res_test = self.run_salus("test", "--engines=both", str(pure_prog))
+            self.assertEqual(res_test.returncode, 0, res_test.stderr)
+
+            db_prog = self.write_case(
+                tmp,
+                "class_b_db.sal",
+                "#![safety_class(B)]\n"
+                "module app.class_b_db;\n"
+                "import salus.db;\n"
+                "#[req(\"REQ-B-DB\")]\n"
+                "export fn done_code() -> i32 { db::journal_done() }\n"
+                "fn main() {\n"
+                "    let _ = done_code();\n"
+                "}\n",
+            )
+            res_db = self.run_salus("check", str(db_prog))
+            self.assertEqual(res_db.returncode, 0, res_db.stderr)
+
+            net_prog = self.write_case(
+                tmp,
+                "class_b_net.sal",
+                "#![safety_class(B)]\n"
+                "module app.class_b_net;\n"
+                "import salus.net;\n"
+                "fn main() {}\n",
+            )
+            res_net = self.run_salus("check", str(net_prog))
+            self.assertNotEqual(res_net.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_net.stderr)
+
+    def test_struct_method_attributes_in_class_b(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ok_src = self.write_case(
+                tmp,
+                "ok_method_attr.sal",
+                "#![safety_class(B)]\n"
+                "module app.methods;\n"
+                "export struct Counter {\n"
+                "    val: i32;\n"
+                "    #[req(\"REQ-M1\")]\n"
+                "    export fn value(&self) -> i32 { self.val }\n"
+                "}\n"
+                "fn main() {\n"
+                "    let c = Counter { val: 42 };\n"
+                "    io::println(c.value());\n"
+                "}\n",
+            )
+            self.assert_three_engines(ok_src, "42\n")
+
+            missing_req = self.write_case(
+                tmp,
+                "missing_method_req.sal",
+                "#![safety_class(B)]\n"
+                "module app.missing_req;\n"
+                "export struct Counter {\n"
+                "    val: i32;\n"
+                "    export fn value(&self) -> i32 { self.val }\n"
+                "}\n"
+                "fn main() {}\n",
+            )
+            res_missing = self.run_salus("check", str(missing_req))
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_missing.stderr)
+
+            bad_cases = [
+                (
+                    "struct_method_test.sal",
+                    "module m;\nstruct S { #[test] fn bad() {} }\nfn main() {}\n",
+                ),
+                (
+                    "struct_method_derive.sal",
+                    "module m;\nstruct S { #[derive(Clone)] fn bad() {} }\nfn main() {}\n",
+                ),
+                (
+                    "struct_field_attr.sal",
+                    "module m;\nstruct S { #[req(\"R\")] val: i32; }\nfn main() {}\n",
+                ),
+                (
+                    "struct_dtor_attr.sal",
+                    "module m;\nstruct S { val: i32; #[req(\"R\")] ~S() {} }\nfn main() {}\n",
+                ),
+            ]
+            for name, code in bad_cases:
+                bad_src = self.write_case(tmp, name, code)
+                res_bad = self.run_salus("check", str(bad_src))
+                self.assertNotEqual(res_bad.returncode, 0, name)
+                self.assertIn("[E_SYNTAX]", res_bad.stderr, name)
+
+    def test_repl_enforces_safety_class_ast_and_native(self):
+        def run_repl(args, input_text):
+            return subprocess.run(
+                [str(SALUS), "repl", *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            invalid_b = self.write_case(
+                tmp,
+                "invalid_b.sal",
+                "#![safety_class(B)]\n"
+                "module repl.invalid_b;\n"
+                "export fn missing_req(x: i32) -> i32 { x + 1 }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                res_inv = run_repl([*engine_args, str(invalid_b)], ":quit\n")
+                self.assertNotEqual(res_inv.returncode, 0, f"{engine_args}: {res_inv.stderr}")
+                self.assertIn("[E_PROFILE]", res_inv.stderr, f"{engine_args}: {res_inv.stderr}")
+
+            valid_b = self.write_case(
+                tmp,
+                "valid_b.sal",
+                "#![safety_class(B)]\n"
+                "module repl.valid_b;\n"
+                "struct Boxed { v: i32; fn unwrap(&self) -> i32 { self.v } }\n"
+                "#[req(\"REQ-REPL-B\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                res_unwrap = run_repl([*engine_args, str(valid_b)], "Boxed { v: 1 }.unwrap()\ninc(4)\n:quit\n")
+                self.assertEqual(res_unwrap.returncode, 0, f"{engine_args}: {res_unwrap.stderr}")
+                self.assertIn("[E_PROFILE]", res_unwrap.stderr, f"{engine_args}: {res_unwrap.stderr}")
+                self.assertIn("5", res_unwrap.stdout, f"{engine_args}: {res_unwrap.stdout}")
+
+            valid_c = self.write_case(
+                tmp,
+                "valid_c.sal",
+                "#![safety_class(C)]\n"
+                "module repl.valid_c;\n"
+                "#[req(\"REQ-REPL-C\")]\n"
+                "export fn dbl(x: i32) -> i32 { x * 2 }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                res_c_unsafe = run_repl([*engine_args, str(valid_c)], "#[safety(\"test\")] unsafe { 1 }\ndbl(3)\n:quit\n")
+                self.assertEqual(res_c_unsafe.returncode, 0, f"{engine_args}: {res_c_unsafe.stderr}")
+                self.assertIn("[E_TYPE]", res_c_unsafe.stderr, f"{engine_args}: {res_c_unsafe.stderr}")
+                self.assertIn("6", res_c_unsafe.stdout, f"{engine_args}: {res_c_unsafe.stdout}")
+
+            res_c_alloc = run_repl([str(valid_c)], "Vec::<i32>::new()\n:quit\n")
+            self.assertEqual(res_c_alloc.returncode, 0, res_c_alloc.stderr)
+            self.assertIn("[E_PROFILE]", res_c_alloc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

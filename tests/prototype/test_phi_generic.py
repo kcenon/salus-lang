@@ -241,6 +241,62 @@ fn main() {
             self.assertIn("[E_RUNTIME]", run.stderr)
             self.assertIn("non-finite", run.stderr)
 
+    def test_phi_reveal_rejects_empty_and_blank_reasons_compile_and_3_engines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            for idx, lit in enumerate(('""', '" \\t\\r\\n"')):
+                f_bad = p / f"bad_lit_{idx}.sal"
+                f_bad.write_text(
+                    "module clinic.phi_empty;\n"
+                    f"fn main() {{ let x: Phi<str> = Phi::new(\"SYN\"); let _ = x.reveal({lit}); }}\n",
+                    encoding="utf-8",
+                )
+                r_chk = run_salus("check", str(f_bad))
+                self.assertEqual(r_chk.returncode, 1, lit)
+                self.assertIn("[E_PHI]", r_chk.stderr, lit)
+                self.assertIn("[CL-10]", r_chk.stderr, lit)
+
+            dyn_src = (
+                "module clinic.phi_dyn_blank;\n"
+                "fn main() {\n"
+                "    let x: Phi<str> = Phi::new(\"SYN-SECRET\");\n"
+                "    let reason: str = if true { \"  \\t\\n\" } else { \"ok\" };\n"
+                "    let _ = x.reveal(reason);\n"
+                "}\n"
+            )
+            f_dyn = p / "dyn_blank.sal"
+            f_dyn.write_text(dyn_src, encoding="utf-8")
+            self.assertEqual(run_salus("check", str(f_dyn)).returncode, 0)
+
+            for engine in ("ast", "mir"):
+                r = run_salus("run", "--engine", engine, str(f_dyn))
+                self.assertNotEqual(r.returncode, 0, engine)
+                self.assertIn("[E_RUNTIME]", r.stderr, engine)
+                self.assertIn("[CL-10]", r.stderr, engine)
+                self.assertNotIn("audit:", r.stderr, engine)
+
+            bin_dyn = p / "app_dyn"
+            r_bld = run_salus("build", "-o", str(bin_dyn), str(f_dyn))
+            self.assertEqual(r_bld.returncode, 0, r_bld.stderr)
+            r_nat = subprocess.run([str(bin_dyn)], text=True, capture_output=True, check=False)
+            self.assertNotEqual(r_nat.returncode, 0)
+            self.assertIn("[E_RUNTIME]", r_nat.stderr)
+            self.assertIn("[CL-10]", r_nat.stderr)
+            self.assertNotIn("audit:", r_nat.stderr)
+
+            # trace::audit("") must remain permitted across all 3 engines.
+            f_trace = p / "trace_empty.sal"
+            f_trace.write_text("module clinic.trace_ok;\nfn main() { trace::audit(\"\"); }\n", encoding="utf-8")
+            for engine in ("ast", "mir"):
+                r_tr = run_salus("run", "--engine", engine, str(f_trace))
+                self.assertEqual(r_tr.returncode, 0, f"{engine}: {r_tr.stderr}")
+                self.assertEqual(r_tr.stderr, "audit:\n", engine)
+            bin_trace = p / "app_trace"
+            self.assertEqual(run_salus("build", "-o", str(bin_trace), str(f_trace)).returncode, 0)
+            r_tr_nat = subprocess.run([str(bin_trace)], text=True, capture_output=True, check=False)
+            self.assertEqual(r_tr_nat.returncode, 0, r_tr_nat.stderr)
+            self.assertEqual(r_tr_nat.stderr, "audit:\n")
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

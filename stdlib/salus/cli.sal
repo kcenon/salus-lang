@@ -1,6 +1,8 @@
+#![safety_class(B)]
 module salus.cli;
 
 /// Returns true if `flag` (for example `"--verbose"` or `"-v"`) appears before `--`.
+#[req("REQ-STD-CLI")]
 export fn has_flag(flag: str) -> bool {
     let n = env::arg_count();
     var i: i32 = 0;
@@ -19,6 +21,7 @@ export fn has_flag(flag: str) -> bool {
 
 /// Returns the value for option `name` (supports both `--name value` and `--name=value`),
 /// or `default_value` if not present before `--`.
+#[req("REQ-STD-CLI")]
 export fn get_option(name: str, default_value: str) -> str {
     let n = env::arg_count();
     let prefix = f"{name}=";
@@ -75,6 +78,7 @@ fn is_positional_arg(arg: str, after_sep: bool) -> bool {
 
 /// Returns the count of positional arguments, skipping the value token after any option
 /// listed in the comma-separated `value_opts` string (for example `"--out,-o"`).
+#[req("REQ-STD-CLI")]
 export fn positional_count_with_opts(value_opts: str) -> i32 {
     let n = env::arg_count();
     var count: i32 = 0;
@@ -98,6 +102,7 @@ export fn positional_count_with_opts(value_opts: str) -> i32 {
 
 /// Returns the 0-based positional argument at `index`, skipping the value token after any
 /// option listed in the comma-separated `value_opts` string, or `""` if out of bounds.
+#[req("REQ-STD-CLI")]
 export fn positional_at_with_opts(index: i32, value_opts: str) -> str {
     if index < 0 {
         return "";
@@ -127,6 +132,7 @@ export fn positional_at_with_opts(index: i32, value_opts: str) -> str {
 
 /// Returns true if `flag` appears before `--`, skipping the value token after any
 /// option listed in the comma-separated `value_opts` string (for example `"--out,-o"`).
+#[req("REQ-STD-CLI")]
 export fn has_flag_with_opts(flag: str, value_opts: str) -> bool {
     let n = env::arg_count();
     var i: i32 = 0;
@@ -152,12 +158,14 @@ export fn has_flag_with_opts(flag: str, value_opts: str) -> bool {
 
 /// Returns the count of positional arguments assuming options use `--opt=val` or take no value.
 /// For space-separated value options (e.g. `--out bin.out`), use `positional_count_with_opts`.
+#[req("REQ-STD-CLI")]
 export fn positional_count() -> i32 {
     return positional_count_with_opts("");
 }
 
 /// Returns the 0-based positional argument at `index`, or `""` if out of bounds.
 /// For space-separated value options (e.g. `--out bin.out`), use `positional_at_with_opts`.
+#[req("REQ-STD-CLI")]
 export fn positional_at(index: i32) -> str {
     return positional_at_with_opts(index, "");
 }

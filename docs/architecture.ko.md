@@ -50,11 +50,11 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 1. **차원·임상 안전 타입 (1계층 — 런타임 비용 0)**:
    - **UCUM 물리 단위** (`f64[mg]`, `f64[mL/h]`): 차원 불일치나 암묵적 배율 환산(`mg` ↔ `g`) 시 `E_UNIT` 컴파일 오류가 발생하며 모호한 `cc` 표기를 거부합니다.
    - **환자 좌표계** (`Point3<Lps>` vs `Point3<Ras>`): DICOM LPS와 NIfTI/3D RAS 혼용을 `E_SPACE`로 차단하며 `Affine::<Ras, Lps>` 명시 변환만 허용합니다.
-   - **PHI 격리 (`Phi<T>` 및 `Secret<T>`)**: 평문 로그/네트워크 출력(sink)을 `E_PHI`로 차단하고 순수 변환(`Phi::map`)만 허용하며, `reveal` 호출 시 감사 로그 기록을 강제합니다.
+   - **PHI 격리 (`Phi<T>`)**: 평문 로그/네트워크 출력(sink)을 `E_PHI`로 차단하고 순수 변환(`Phi::map`)만 허용하며, 명시적 `reveal(reason)` 호출 시 공백이 아닌 사유와 감사 로그 기록을 강제합니다(`CL-04`, `CL-10` — 프로토타입 한계는 [safety-manual.ko.md](safety-manual.ko.md) 참조; `Secret<T>` 자동 0 덮어쓰기는 `설계만(Design only)`, `CL-43`).
    - **Nominal 범위 및 코드 체계**: `HeartRate`, `loinc!`, `snomed!`, `kcd!`가 값 범위와 코드 체계 구분을 정적으로 강제합니다.
 2. **단일 소유권, NLL borrow 및 결정론적 소멸 (1–4계층)**:
    - NLL(Non-Lexical Lifetimes) 기반 `&T`/`&mut T`와 개별 필드 borrow 분할(disjoint field borrow) 검사로 데이터 경쟁과 dangling 참조를 컴파일 타임에 제거합니다.
-   - 정상 종료나 태스크 패닉 시 Supervisor에게 먼저 알린 뒤 역순 소멸자(`~T()`)가 실행되어 `Secret<T>` 버퍼를 결정론적으로 0으로 덮어씁니다(zeroization).
+   - 정상 종료나 태스크 패닉 시 Supervisor에게 먼저 알린 뒤 역순 소멸자(`~T()`)가 실행됩니다(`CL-34`, `CL-76`; `Secret<T>` 버퍼 zeroization은 `설계만(Design only)`).
 
 ![PHI 정보 흐름 및 소유권 소멸 생명주기](images/diagrams/phi-ownership-flow.ko.svg)
 
@@ -71,7 +71,7 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 ![런타임 브리지 아키텍처: 독립 C99 shim vs 선택형 kcenon C++20 어댑터](images/diagrams/runtime-abi-layers.ko.svg)
 
 - **기본 독립 C99 shim (`libsalus_rt.a`)**: OpenSSL 3 TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 비식별화, 분리 감사·로그를 외부 C++ 의존성 없이 제공하는 `stdlib/salus/*_shim.c` 기반 기본 백엔드입니다. 오프라인 빌드 및 결정론적 리플레이에 적합합니다.
-- **선택형 `kcenon` C++20 어댑터 (`--backend kcenon`)**: 동일한 C ABI 뒤에서 `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge` 8개 저장소를 정적 링크하는 선택형 어댑터입니다. `salus build`가 Python 호출 없이 C++20으로 직접 아카이브를 해석합니다([kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)).
+- **선택형 `kcenon` C++20 어댑터 (`--backend kcenon`)**: 동일한 C ABI 뒤에서 `common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge` 9개 저장소를 정적 링크하는 선택형 어댑터입니다. `salus build`가 Python 호출 없이 C++20으로 직접 아카이브를 해석합니다([kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)).
 
 ---
 

@@ -83,7 +83,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 
 | 평가 항목 | 점수 (5.0 만점) | 실측 근거 및 주요 개선 과제 |
 |---|---:|---|
-| **언어·타입·안전 코어** | **2.8 / 5.0** | `UCUM`·`Lps`/`Ras`·`Phi<T>`·exhaustive `match` 설계는 갖췄으나 `stdlib/salus/` 23종 중 `#![safety_class(B)]` 표기가 **0/23**이라 Class B import가 `[E_PROFILE]`로 실패하며(`#481`), 중첩 제네릭 파싱, 원시 포인터의 `i64` 소거, `#[derive(Clone)]` 제한, CFG NLL·`CL-13` 린트 누락(`#483`), `Secret<T>` 문서 불일치가 남아 있습니다. |
+| **언어·타입·안전 코어** | **2.8 / 5.0** | `UCUM`·`Lps`/`Ras`·`Phi<T>`·exhaustive `match` 설계와 함께 `#481`에서 `stdlib/salus/` 22/23종 `#![safety_class(B)]` 표기(`salus.net` Class A), `CL-13` 혼합 등급 린트, LSP/REPL 등급 검사 일치, `Phi.reveal` 공백 사유 차단(`CL-10` 한계 명시) 및 `Secret<T>` 문서 정리를 반영했습니다. **남은 과제(`#483`)**: 중첩 제네릭 `>` 분리 파싱, 원시 포인터 `i64` 소거, `#[derive(Clone)]` 제한, CFG NLL 미완성이 남아 있습니다. |
 | **네이티브 컴파일러·런타임 아키텍처** | **2.0 / 5.0** | `libsalus_rt.a`는 순수 C99가 아닌 **C++20 `.cpp` 21개** + C99 shim 조합이며, 구조체·열거형·배열을 힙 셀(`24–32B`)로 박싱(boxing)하고 `async`는 태스크마다 OS 스레드를 생성하며 디버그/릴리스 모두 `-O2`를 씁니다. 컴파일러 커버리지는 기본 **`62.88% / 51.87%`**, CLI 포함 **`77.03% / 68.80%`**(75개 파일, [quality-d41e7d1.md](../../review/quality/quality-d41e7d1.md))입니다(`#487`–`#488`). |
 | **표준 라이브러리·의료 도메인 깊이** | **2.2 / 5.0** | 합성 정상 경로 위주의 하위 집합입니다. DICOM shim은 `SQ`·Implicit LE·`>1 MiB`를 거부하고 DIMSE를 스텁 처리하며, HL7/MLLP는 단일 메시지 수준이고 FHIR R5·IG·HTTP 커스텀 헤더·DB `list_pending()`·`pool.sal` 등이 제한적입니다(`#489`). |
 | **테스트·CI·퍼징 무결성** | **2.9 / 5.0** | 순수 Python 시뮬레이션 15개 스위트(`3,598 LOC`)가 `tools/verify.py` `safety-pr`에 섞여 있고(`#485`), 문서 예제 257건 중 **27건 미통과**(차단 18, 진단 불일치 2, 보류 7, `quality-d41e7d1.md:43-45`)이며, 형식적 퍼저(`port=0, timeout=0`, IR 문자열 grep)와 `kcenon` 어댑터 링크 **0건**인 `kcenon-soak.yml` 수정이 필요합니다(`#486`). |
