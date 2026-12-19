@@ -1,0 +1,18 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-50",
+  "status": "tested",
+  "scope": "prototype-tested (stdlib/salus/dicom + C99/kcenon PACS + HL7/MLLP UTF-8/Latin-1/ISO-2022-IR-149/EUC-KR error reporting on malformed bytes; generated HL7/DICOM conformance profiles out of scope)",
+  "ci_workflows": [
+    "prototype-regression.yml",
+    "prototype-quality.yml",
+    "kcenon-live-link.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_rt_pacs_bridge_abi.py",
+    "tests/prototype/test_stdlib_medical_modules.py",
+    "tests/backends/test_c99_vs_kcenon_parity.py"
+  ],
+  "verified_at": "2026-12-20",
+  "approved_by": "kcenon"
+}

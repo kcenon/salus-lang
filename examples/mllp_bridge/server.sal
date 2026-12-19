@@ -1,46 +1,174 @@
 // HL7 v2 MLLP 루프백 TCP 수신 서버 진입점이다.
-// OS가 배정한 임시 루프백 포트를 `ready <port>` 로 알리고, 단일 연결에서 다중 MLLP 프레임을 순차 수신해
+// 인수: [max_conns] (기본 1, 1..32 범위)
+// salus.framing::FrameBuf 스트리밍 재조립으로 분할 전송 및 단일 연결 파이프라이닝 MLLP 프레임을 처리하고,
 // MSH 헤더 검증 결과에 따라 MLLP ACK(MSA|AA / MSA|AE)를 회신하거나 BAD_FRAME 응답 후 연결을 닫는다.
 module mllp_bridge.server;
 
 import mllp.ack;
 import mllp.transport;
+import salus.framing;
+import salus.env;
+
+fn parse_max_conns() -> i32 {
+    if env::arg_count() < 1 {
+        return 1;
+    }
+    let n = text::parse_i32(env::arg(0));
+    if n < 1 {
+        return 1;
+    }
+    if n > 32 {
+        return 32;
+    }
+    n
+}
+
+fn bytes_to_hex(buf: &mut Bytes, count: i32) -> str {
+    let digits = "0123456789abcdef";
+    var hex = "";
+    var idx: i32 = 0;
+    while idx < count {
+        let b = bytes::get(buf, idx);
+        let hi = b / 16;
+        let lo = b % 16;
+        let ch_hi = text::slice(digits, hi, hi + 1);
+        let ch_lo = text::slice(digits, lo, lo + 1);
+        hex = f"{hex}{ch_hi}{ch_lo}";
+        idx += 1;
+    }
+    hex
+}
+
+fn send_bad_frame(stream: &mut TcpStream) {
+    let reply = "MSA|AE|UNKNOWN|BAD_FRAME";
+    let sent = transport::send_message(stream, reply);
+    if sent {
+        io::println(f"served {reply}");
+    } else {
+        io::println("send failed");
+    }
+}
+
+fn handle_mllp_connection(stream: TcpStream) {
+    var st = stream;
+    match framing::new_buf_raii(8192) {
+        Err(_) => {
+            io::println("framing alloc failed");
+            tcp::close_stream(st);
+        },
+        Ok(fb) => {
+            var fbuf = fb;
+            let chunk = bytes::new(512);
+            let deadline_ms = time::now_unix_ms() + 5000;
+            var frames: i32 = 0;
+            var oversized = false;
+            var bad_sent = false;
+            var stop_conn = false;
+            var prev_b: i32 = -1;
+            var total_read: i32 = 0;
+
+            while !stop_conn && frames < 16 && total_read < 16384 {
+                let rem_ms = deadline_ms - time::now_unix_ms();
+                if rem_ms <= 0 {
+                    break;
+                }
+                let step_to: i32 = if rem_ms > 3000 {
+                    3000
+                } else {
+                    text::parse_i32(f"{rem_ms}")
+                };
+                bytes::clear(chunk);
+                let got = tcp::read(st, chunk, 512, step_to);
+                if got <= 0 {
+                    break;
+                }
+                total_read += got;
+
+                if oversized {
+                    var i: i32 = 0;
+                    while i < got {
+                        let b = bytes::get(chunk, i);
+                        if prev_b == 28 && b == 13 {
+                            stop_conn = true;
+                            break;
+                        }
+                        prev_b = b;
+                        i += 1;
+                    }
+                } else {
+                    let hex = bytes_to_hex(chunk, got);
+                    match fbuf.push_chunk_hex(hex) {
+                        Err(_) => {
+                            oversized = true;
+                            if got > 0 {
+                                prev_b = bytes::get(chunk, got - 1);
+                            }
+                        },
+                        Ok(_) => {
+                            while frames < 16 {
+                                match fbuf.pop_mllp() {
+                                    Ok(Some(payload)) => {
+                                        let plen = text::byte_len(payload);
+                                        if plen == 0 || plen > 4097 {
+                                            send_bad_frame(st);
+                                            bad_sent = true;
+                                            stop_conn = true;
+                                            break;
+                                        }
+                                        let reply = ack::build_ack(payload);
+                                        let sent = transport::send_message(st, reply);
+                                        if sent {
+                                            io::println(f"served {reply}");
+                                        } else {
+                                            io::println("send failed");
+                                            stop_conn = true;
+                                            break;
+                                        }
+                                        frames += 1;
+                                    },
+                                    Ok(None) => {
+                                        if fbuf.len() > 4100 {
+                                            oversized = true;
+                                            if got > 0 {
+                                                prev_b = bytes::get(chunk, got - 1);
+                                            }
+                                        }
+                                        break;
+                                    },
+                                    Err(_) => {
+                                        send_bad_frame(st);
+                                        bad_sent = true;
+                                        stop_conn = true;
+                                        break;
+                                    },
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+
+            if !bad_sent && (oversized || fbuf.len() > 0) {
+                send_bad_frame(st);
+            }
+            bytes::drop(chunk);
+            tcp::close_stream(st);
+        },
+    }
+}
 
 fn main() {
+    let max_conns = parse_max_conns();
     // 포트 0으로 루프백 평문 리스너를 연다.
     let listener = tcp::listen_loopback_plaintext(0);
     let port = tcp::port(listener);
     io::println(f"ready {port}");
 
-    // 최대 10초(10000 ms) 동안 클라이언트 접속 1건을 기다린 뒤 리스너를 닫는다.
-    let stream = tcp::accept(listener, 10000);
-    tcp::close_listener(listener);
-
-    var frames: i32 = 0;
-    while frames < 16 {
-        let rd = transport::recv_frame(stream);
-        if rd.status == "EOF" {
-            break;
-        }
-        if rd.status != "OK" {
-            let reply = "MSA|AE|UNKNOWN|BAD_FRAME";
-            let sent = transport::send_message(stream, reply);
-            if sent {
-                io::println(f"served {reply}");
-            } else {
-                io::println("send failed");
-            }
-            break;
-        }
-        let reply = ack::build_ack(rd.payload);
-        let sent = transport::send_message(stream, reply);
-        if sent {
-            io::println(f"served {reply}");
-        } else {
-            io::println("send failed");
-            break;
-        }
-        frames += 1;
+    var conns: i32 = 0;
+    while conns < max_conns {
+        let stream = tcp::accept(listener, 10000);
+        handle_mllp_connection(stream);
+        conns += 1;
     }
-    tcp::close_stream(stream);
+    tcp::close_listener(listener);
 }

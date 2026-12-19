@@ -17,7 +17,7 @@ A Salus example project structured as a **client/server network service** using 
 - `mllp/frame.sal` — MLLP encoder/decoder and interior framing-byte smuggling prevention
 - `mllp/ack.sal` — HL7 MSH validation and `MSA|AA`/`MSA|AE` response generation
 - `mllp/transport.sal` — TCP stream MLLP send/receive and port parser
-- `server.sal` — Loopback TCP MLLP server entry point
+- `server.sal` — Bounded multi-connection loopback TCP MLLP daemon (`[max_conns]`) wired to `salus.framing::FrameBuf` streaming reassembly and `salus.hl7`/`Phi<str>` ACK handling
 - `client.sal` — Loopback TCP MLLP client entry point
 
 ## Running and Verification

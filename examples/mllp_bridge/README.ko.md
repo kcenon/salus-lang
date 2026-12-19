@@ -17,7 +17,7 @@
 - `mllp/frame.sal` — MLLP 인코더/디코더 및 내부 경계 바이트 smuggling 차단
 - `mllp/ack.sal` — HL7 MSH 검증 및 `MSA|AA`/`MSA|AE` 응답 생성
 - `mllp/transport.sal` — TCP 스트림 MLLP 송수신 및 포트 파서
-- `server.sal` — 루프백 TCP MLLP 서버 진입점
+- `server.sal` — `salus.framing::FrameBuf` 스트리밍 재조립 및 `salus.hl7`/`Phi<str>` ACK 처리 기반 유한 다중 연결 루프백 TCP MLLP 서버 (`[max_conns]`)
 - `client.sal` — 루프백 TCP MLLP 클라이언트 진입점
 
 ## 실행 및 검증
