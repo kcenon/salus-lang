@@ -1309,7 +1309,8 @@ int main() {
         )
         meta = json.loads(build_res.stdout)
         link_args = meta["link_args"]
-        rt_lib = BINARY.parent / ("libsalus_rt_sanitized.a" if SANITIZERS_ENABLED else "libsalus_rt.a")
+        sanitized_rt = BINARY.parent / "libsalus_rt_sanitized.a"
+        rt_lib = sanitized_rt if (SANITIZERS_ENABLED and sanitized_rt.is_file()) else (BINARY.parent / "libsalus_rt.a")
         cpp_harness = r"""
 #include "salus_rt_exec.h"
 
