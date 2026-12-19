@@ -104,6 +104,7 @@ struct Scheduler::Task {
     bool started = false;
     TaskPanic panic;
     Waiter* blocked = nullptr;
+    IoWaiter* io_blocked = nullptr;
     std::uint64_t block_seq = 0;
     std::shared_ptr<JobResult> job;  // finish()가 채우는 CPU 작업의 결과 슬롯
     std::shared_ptr<PoolTicket> pooled;
@@ -221,6 +222,59 @@ struct YieldAwaiter {
     }
     void await_resume() {
         s->enter();
+    }
+};
+
+struct IoWaiter {
+    Scheduler* s;
+    int fd;
+    IoInterest interest;
+    IoReactor::TimePoint deadline;
+    Scheduler::Task* task = nullptr;
+    std::uint64_t token = 0;
+    std::int32_t status = 0;
+    bool parked = false;
+
+    IoWaiter(Scheduler* s_, int fd_, IoInterest interest_, IoReactor::TimePoint deadline_)
+        : s(s_), fd(fd_), interest(interest_), deadline(deadline_) {}
+    IoWaiter(const IoWaiter&) = delete;
+    IoWaiter& operator=(const IoWaiter&) = delete;
+    ~IoWaiter() { unlink(); }
+
+    void unlink() {
+        if (parked && s && s->io_reactor_) {
+            s->io_reactor_->cancel_wait(token);
+        }
+        parked = false;
+        if (task && task->io_blocked == this) task->io_blocked = nullptr;
+    }
+
+    bool await_ready() {
+        task = s->enter();
+        return false;
+    }
+
+    void await_suspend(std::coroutine_handle<> h) {
+        if (!s->io_reactor_) s->io_reactor_ = std::make_unique<IoReactor>();
+        parked = true;
+        task->resume = h;
+        task->state = Scheduler::Task::State::Blocked;
+        task->io_blocked = this;
+        task->block_seq = ++s->seq_;
+        token = s->io_reactor_->register_wait(fd, interest, deadline, [this](std::int32_t st) {
+            this->status = st;
+            this->parked = false;
+            Scheduler::Task* t = this->task;
+            if (!t) return;
+            t->io_blocked = nullptr;
+            t->state = Scheduler::Task::State::Ready;
+            this->s->ready_.push_back(t->id);
+        });
+    }
+
+    std::int32_t await_resume() {
+        s->enter();
+        return status;
     }
 };
 
@@ -542,6 +596,20 @@ Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
     co_return 0;
 }
 
+Routine<live_io::Result> Scheduler::live_io_call(
+    live_io::Op op, live_io::Scalars scalars, live_io::Resources resources,
+    std::string text, std::string extra) {
+    enter();
+    auto state = live_io::start_async(op, scalars, resources, text, extra);
+    std::int32_t status = 0;
+    for (;;) {
+        auto step = state->advance(status);
+        if (step.done) co_return std::move(step.result);
+        const IoInterest interest = step.wait_write ? IoInterest::Write : IoInterest::Read;
+        status = co_await IoWaiter(this, step.wait_fd, interest, step.deadline);
+    }
+}
+
 std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadline, Position pos) {
     if (deadline && *deadline < 0)
         fail("clock", pos, "timer tick must be nonnegative");
@@ -685,7 +753,11 @@ void Scheduler::begin_abort(std::exception_ptr error) {
             w->unlink();
             emit(id, std::string("wake op=") + op_name(w->op) + " reason=abort");
         }
+        if (t->state == Task::State::Blocked && t->io_blocked) {
+            t->io_blocked->unlink();
+        }
         t->blocked = nullptr;
+        t->io_blocked = nullptr;
         t->state = Task::State::Ready;
         if (t->resume) ready_.push_back(id);
     }
@@ -742,6 +814,7 @@ void Scheduler::clear_tasks() {
     for (auto& lane : pending_jobs_) lane.clear();
     ready_job_.reset();
     while (!tasks_.empty()) retire(std::prev(tasks_.end())->first);
+    io_reactor_.reset();
 }
 
 // sleep은 등록되어 있는 동안 유효하다. deadline은 스코프가 열려 있고, 아직 만료되지 않았으며,
@@ -792,6 +865,10 @@ void Scheduler::expire(const std::shared_ptr<Group>& g) {
             t->state = Task::State::Ready;
             ready_.push_back(t->id);
             emit(t->id, std::string("wake op=") + op_name(w->op) + " reason=cancel");
+        } else if (t->state == Task::State::Blocked && t->io_blocked) {
+            t->io_blocked->unlink();
+            t->state = Task::State::Ready;
+            ready_.push_back(t->id);
         }
         // 준비된 태스크는 await가 재개되자마자 보류된 취소를 받는다.
     }
@@ -838,9 +915,18 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
     int main_result = 0;
 
     while (!tasks_.empty()) {
+        if (io_reactor_ && io_reactor_->has_pending()) {
+            io_reactor_->poll_once(0);
+        }
         if (ready_.empty()) {
             if (aborting_) break; // 중단하는 동안에는 아무것도 막힐 수 없다. 방어적 처리다
+            if (io_reactor_ && io_reactor_->has_pending()) {
+                io_reactor_->poll_once(timers_.empty() ? 50 : 5);
+                if (!ready_.empty()) continue;
+                if (timers_.empty()) continue;
+            }
             if (advance_clock()) continue;
+            if (io_reactor_ && io_reactor_->has_pending()) continue;
             deadlock();
             continue;
         }

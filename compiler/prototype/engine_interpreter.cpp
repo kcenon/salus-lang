@@ -1429,6 +1429,7 @@ private:
         case Builtin::LiveIo: {
             live_io::Scalars scalars{};
             live_io::Resources resources{};
+            std::array<Value, 4> kept_values{};
             std::string text;
             std::string extra;
             bool has_text = false;
@@ -1440,13 +1441,18 @@ private:
                 scalars[i] = value.integer;
                 if (value.object) resources[i] = value.object->resource.get();
                 if (info(arg).type.kind == Kind::Text) {
-                    if (!has_text) { text = std::move(value.text); has_text = true; }
-                    else extra = std::move(value.text);
+                    if (!has_text) { text = value.text; has_text = true; }
+                    else extra = value.text;
                 }
+                if (i < kept_values.size()) kept_values[i] = std::move(value);
             }
             if (live_io::may_block(meta.live_op)) out_.flush();
             try {
-                auto result = live_io::call(meta.live_op, scalars, resources, text, extra);
+                const bool use_coop = live_io::is_async_socket_op(meta.live_op) &&
+                                      sync_eval_depth_ == 0 && coop::detail::sync_depth() == 0 && scheduler_.in_task();
+                auto result = use_coop
+                    ? co_await scheduler_.live_io_call(meta.live_op, scalars, resources, text, extra)
+                    : live_io::call(meta.live_op, scalars, resources, text, extra);
                 if (result.resource) {
                     Value value = own(nullptr, {});
                     value.object->resource = std::move(result.resource);
@@ -2338,7 +2344,8 @@ private:
         const auto it = analysis_.exprs.find(&e);
         if (it != analysis_.exprs.end()) {
             const ExprInfo& meta = it->second;
-            if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise) return false;
+            if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
+                (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
             switch (meta.method) {
             case Method::Spawn:
             case Method::SpawnJob:

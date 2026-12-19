@@ -51,6 +51,22 @@ std::string task_symbol(std::size_t index) {
     return "@salus.task." + std::to_string(index);
 }
 
+std::string coro_frame_type(Index index) {
+    return "%salus.frame." + std::to_string(index);
+}
+
+std::string coro_new_symbol(Index index) {
+    return "@salus.coro_new." + std::to_string(index);
+}
+
+std::string coro_poll_symbol(Index index) {
+    return "@salus.coro_poll." + std::to_string(index);
+}
+
+std::string coro_task_symbol(Index index) {
+    return "@salus.coro_task." + std::to_string(index);
+}
+
 std::string escape_bytes(std::string_view bytes) {
     std::string out;
     out.reserve(bytes.size());
@@ -255,6 +271,27 @@ void RuntimeUse::emit(std::ostream& out) const {
         {i64_round_convert, "declare i32 @salus_i64_round_convert(i64, i64, i64, i32, i32, ptr)"},
         {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
         {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
+        {coro_core,
+         "declare ptr @salus_coro_alloc(i64)\n"
+         "declare void @salus_coro_free(ptr)\n"
+         "declare void @salus_coro_free_with(ptr, ptr)\n"
+         "declare void @salus_coro_register_entry(ptr, ptr, ptr)\n"
+         "declare i32 @salus_coro_take_reply(ptr)"},
+        {coro_req_send, "declare void @salus_coro_req_send(ptr, i32, i32, i32, i32, i32)"},
+        {coro_req_recv, "declare void @salus_coro_req_recv(ptr, i32, i32, i32, i32)"},
+        {coro_req_join, "declare void @salus_coro_req_join(ptr, i32, i32, i32, i32)"},
+        {coro_req_close, "declare void @salus_coro_req_close(ptr, i32, i32, i32, i32)"},
+        {coro_req_spawn, "declare void @salus_coro_req_spawn(ptr, i32, ptr, ptr, ptr, i32, i32, i32)"},
+        {coro_req_spawn_job, "declare void @salus_coro_req_spawn_job(ptr, i32, ptr, ptr, ptr, ptr, i32, i32, i32, i32, i32)"},
+        {coro_req_next_job, "declare void @salus_coro_req_next_job(ptr, i32, i32, i32, i32)"},
+        {coro_req_sleep, "declare void @salus_coro_req_sleep(ptr, i32, i32, i32, i32)"},
+        {coro_req_load, "declare void @salus_coro_req_load(ptr, i32, i32, i32, i32)"},
+        {coro_req_store, "declare void @salus_coro_req_store(ptr, i32, i32, i32, i32, i32)"},
+        {coro_live_io, "declare void @salus_coro_req_live_io(ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
+        {coro_supervise,
+         "declare ptr @salus_coro_supervise_new(i32, i32, ptr, ptr, ptr, ptr, i32, i32, i32)\n"
+         "declare i32 @salus_coro_supervise_poll(ptr, ptr, ptr)\n"
+         "declare void @salus_coro_supervise_free(ptr)"},
     };
     bool any = false;
     for (const auto& [used, text] : declarations) {

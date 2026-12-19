@@ -79,7 +79,7 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
             continue;
         }
         std::unique_ptr<Object> object(cur);
-        if (object->destructor) {
+        if (object->destructor && !salus::coop::is_hard_stopping()) {
             try {
                 if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);
                 Depth cleanup(destructor_depth);

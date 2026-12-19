@@ -2978,6 +2978,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
         fn.result_borrowed = sig.result.shared_structure;
+        fn.is_async = f.is_async;
         fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
             return c->is_phi_map && &c->body == &f;
         });
@@ -3018,6 +3019,7 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
                     signature.params.size(), {}, {}, {}, none, {}, {}};
         fn.method_specialization = decl->type_parameter.has_value();
         fn.result_borrowed = signature.result.shared_structure;
+        fn.is_async = decl->is_async;
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
         // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.

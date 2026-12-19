@@ -1758,26 +1758,26 @@ async fn main() {
     def test_measured_deadline_and_atomic_values_reject_independent_mutations(self):
         _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
         earlier = '''
-define internal void @early_sleep(i32 %tick, i32 %row, i32 %col) {
+define internal void @early_sleep(ptr %cx, i32 %tick, i32 %file, i32 %row, i32 %col) {
   %early = sub i32 %tick, 1
-  call void @salus_sleep_until(i32 %early, i32 %row, i32 %col)
+  call void @salus_coro_req_sleep(ptr %cx, i32 %early, i32 %file, i32 %row, i32 %col)
   ret void
 }
 '''
         case = cases["timeout-cancel"]
-        with self.mutate_native_ir("call void @salus_sleep_until(", "call void @early_sleep(", earlier):
+        with self.mutate_native_ir("call void @salus_coro_req_sleep(", "call void @early_sleep(", earlier):
             row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
             self.assertEqual(row["engines"]["native"]["effects"], case["effects"])
             self.assertEqual(row["engines"]["native"]["outcome"], case["outcome"])
             self.assertTrue(any("final wake" in e for e in row["failures"]))
         wrong_read = '''
-define internal i32 @wrong_read(i32 %cell, i32 %row, i32 %col) {
-  %actual = call i32 @salus_atomic_load(i32 %cell, i32 %row, i32 %col)
+define internal i32 @wrong_read(ptr %cx) {
+  %actual = call i32 @salus_coro_take_reply(ptr %cx)
   ret i32 1
 }
 '''
         case = cases["atomic-after"]
-        with self.mutate_native_ir("call i32 @salus_atomic_load(", "call i32 @wrong_read(", wrong_read):
+        with self.mutate_native_ir("call i32 @salus_coro_take_reply(", "call i32 @wrong_read(", wrong_read):
             row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
             self.assertEqual(row["engines"]["native"]["schedule"], "load-first")
             self.assertEqual(row["engines"]["native"]["outcome"], {"return": "i32:1"})
