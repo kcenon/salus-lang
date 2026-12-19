@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -147,7 +148,10 @@ fn main() {
     def test_version_emit_llvm_destructor_compound_float_and_plaintext_gates(self) -> None:
         r_ver = run_salus("--version")
         self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
-        self.assertRegex(r_ver.stdout.strip(), r"^salus \d+\.\d+\.\d+$")
+        self.assertRegex(
+            r_ver.stdout.strip(),
+            r"^salus \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+        )
 
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)
@@ -338,6 +342,63 @@ fn main() {
             r_homo = run_salus("lint", "--deny-warnings", "--json", str(homo_b_local))
             self.assertEqual(r_homo.returncode, 0, r_homo.stderr + r_homo.stdout)
             self.assertEqual(json.loads(r_homo.stdout)["warnings"], [])
+
+    def test_single_authoritative_version_alignment(self) -> None:
+        version_text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertRegex(
+            version_text,
+            r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+        )
+        core_version = version_text.split("-", 1)[0].split("+", 1)[0]
+
+        r_ver = run_salus("--version")
+        self.assertEqual(r_ver.returncode, 0, r_ver.stderr)
+        self.assertEqual(r_ver.stdout.strip(), f"salus {version_text}")
+
+        vhpp = (ROOT / "compiler/prototype/version.hpp").read_text(encoding="utf-8")
+        self.assertIn(f'kSalusVersion = "{version_text}"', vhpp)
+
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn(f"ARG SALUS_VERSION={version_text}", dockerfile)
+
+        vscode_pkg = json.loads((ROOT / "editors/vscode/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(vscode_pkg["version"], core_version)
+
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import qualification_kit  # noqa: E402
+
+            self.assertEqual(qualification_kit.TOOL_VERSION, version_text)
+        finally:
+            if str(ROOT / "tools") in sys.path:
+                sys.path.remove(str(ROOT / "tools"))
+
+        # Check LSP serverInfo.version and CycloneDX/SPDX SBOM versions
+        init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+        exit_req = json.dumps({"jsonrpc": "2.0", "method": "exit", "params": None})
+        lsp_in = "".join(f"Content-Length: {len(m.encode('utf-8'))}\r\n\r\n{m}" for m in (
+            init_req,
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None}),
+            exit_req,
+        ))
+        lsp_proc = subprocess.run([str(SALUS), "lsp"], input=lsp_in, text=True, capture_output=True, check=False)
+        self.assertEqual(lsp_proc.returncode, 0, lsp_proc.stderr)
+        self.assertIn(f'"version":"{version_text}"', lsp_proc.stdout.replace(" ", ""))
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "ver_sample.sal"
+            src.write_text("module ver_sample;\nfn main() -> i32 { 0 }\n", encoding="utf-8")
+            cdx = run_salus("sbom", "--json", str(src))
+            self.assertEqual(cdx.returncode, 0, cdx.stderr)
+            cdx_by_name = {c["name"]: c for c in json.loads(cdx.stdout)["components"]}
+            self.assertEqual(cdx_by_name["salus"]["version"], version_text)
+            self.assertEqual(cdx_by_name["libsalus_rt"]["version"], version_text)
+            self.assertEqual(cdx_by_name["salus"]["purl"], f"pkg:generic/salus@{version_text}")
+
+            spdx = run_salus("sbom", "--json", "--format", "spdx", str(src))
+            self.assertEqual(spdx.returncode, 0, spdx.stderr)
+            spdx_doc = json.loads(spdx.stdout)
+            self.assertEqual(spdx_doc["creationInfo"]["creators"], [f"Tool: salus-{version_text}"])
 
 
 if __name__ == "__main__":

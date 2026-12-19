@@ -6,6 +6,12 @@ const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
 const manifest = require("../package.json");
+const fullVersion = fs.readFileSync(path.resolve(root, "../../VERSION"), "utf8").trim();
+const coreVersion = fullVersion.split("-")[0].split("+")[0];
+if (manifest.version !== coreVersion) {
+  throw new Error(`VS Code package.json version (${manifest.version}) must match VERSION core (${coreVersion} from ${fullVersion}).`);
+}
+const isPrerelease = fullVersion.includes("-");
 const { platform, arch } = process;
 if (!["darwin", "linux"].includes(platform) || !["arm64", "x64"].includes(arch)) {
   throw new Error("Build the native Salus VSIX on macOS or Linux (arm64 or x64).");
@@ -72,11 +78,14 @@ try {
     fs.appendFileSync(path.join(stage, "THIRD-PARTY-NOTICES.txt"), "\n" + names.join(", ") + "\n\n" + body + "\n");
   fs.chmodSync(path.join(stage, "bin", "salus"), 0o755);
   const output = path.join(root, [manifest.name, target, manifest.version].join("-") + ".vsix");
-  execFileSync("npm", ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package",
+  const vsceArgs = ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package"];
+  if (isPrerelease) vsceArgs.push("--pre-release");
+  vsceArgs.push(
     "--target", target, "--no-dependencies", "--allow-missing-repository", "--skip-license",
     "--baseContentUrl", "https://github.com/kcenon/salus-lang/blob/main/editors/vscode",
     "--baseImagesUrl", "https://raw.githubusercontent.com/kcenon/salus-lang/main/editors/vscode",
-    "--out", output],
+    "--out", output);
+  execFileSync("npm", vsceArgs,
   { cwd: stage, stdio: "inherit" });
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

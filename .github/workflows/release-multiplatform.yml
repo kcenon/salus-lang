@@ -9,6 +9,8 @@ on:
       - compiler/prototype/**
       - stdlib/**
       - runtime/abi/**
+      - VERSION
+      - runtime/adapters/kcenon.lock.json
       - .github/workflows/release-multiplatform.yml
   workflow_dispatch:
 
@@ -51,6 +53,18 @@ jobs:
           jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
           make -C compiler/prototype -j"$jobs" CXX="${{ matrix.cxx }}" all
 
+      - name: Verify single authoritative VERSION alignment
+        run: |
+          set -euo pipefail
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          cli_ver="$(./compiler/prototype/build/salus --version | awk '{print $2}')"
+          test -n "$file_ver"
+          test "$file_ver" = "$cli_ver"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_ver="${GITHUB_REF_NAME#v}"
+            test "$tag_ver" = "$file_ver"
+          fi
+
       - name: Smoke test 3 engines and explicit --target build
         run: |
           mkdir -p "$RUNNER_TEMP/smoke"
@@ -81,6 +95,7 @@ jobs:
           cp -R stdlib/salus "${PKG_DIR}/share/salus/stdlib/salus"
           cp -R runtime/abi "${PKG_DIR}/share/salus/runtime/abi"
           cp docs/container.md "${PKG_DIR}/CONTAINER.md"
+          cp VERSION "${PKG_DIR}/VERSION"
           tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
           (
             cd dist
@@ -105,13 +120,22 @@ jobs:
           import json, os, sys
           from pathlib import Path
           sys.path.insert(0, "tools")
+          import g4_review_dossier as g4
           import salus_sbom_provenance as prov
 
           salus_bin = Path("compiler/prototype/build/salus")
+          salus_ver = Path("VERSION").read_text(encoding="utf-8").strip()
           hello_sal = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello.sal"
           hello_host_bin = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello_host_bin"
           art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
           digest = prov.sha256_bytes(art.read_bytes())
+
+          lock_status = g4.verify_kcenon_lock_offline()
+          assert lock_status.get("verified") is True, lock_status
+          assert "simdutf" in lock_status.get("transitive_soup", []), lock_status
+          lock_path = Path("runtime/adapters/kcenon.lock.json")
+          lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+          simdutf_pin = lock_doc["transitive_soup"]["simdutf"]
 
           sbom = prov.run_salus_sbom(
               hello_sal, fmt="cyclonedx", backend="standalone", salus_path=salus_bin
@@ -125,9 +149,12 @@ jobs:
           )
           assert smoke_prov.get("reproducible") is True, smoke_prov
           assert prov.check_deployment_integrity(hello_host_bin, smoke_prov, salus_path=salus_bin) == "OK"
+          ok_bin, verified_bin = prov.verify_binary(hello_host_bin, smoke_prov, salus_path=salus_bin)
+          assert ok_bin is True, verified_bin
 
           rec = {
               "schema": "salus.toolchain_release_provenance.v1",
+              "salus_version": salus_ver,
               "artifact": art.name,
               "sha256": digest,
               "size_bytes": art.stat().st_size,
@@ -136,6 +163,13 @@ jobs:
               "toolchain": os.environ["CXX_NAME"],
               "salus_binary_sha256": prov.sha256_bytes(salus_bin.read_bytes()),
               "runtime_archive_sha256": prov.sha256_bytes(Path("compiler/prototype/build/libsalus_rt.a").read_bytes()),
+              "kcenon_lock_sha256": prov.sha256_bytes(lock_path.read_bytes()),
+              "simdutf_pin": {
+                  "version": simdutf_pin["version"],
+                  "ref": simdutf_pin["ref"],
+                  "commit_sha": simdutf_pin["commit_sha"],
+                  "tree_sha256": simdutf_pin["tree_sha256"],
+              },
               "profile": "release",
               "smoke_provenance": smoke_prov,
           }
@@ -224,12 +258,38 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          for art in salus-linux-amd64 salus-linux-arm64 salus-darwin-arm64; do
+            test -s "dist/${art}.tar.gz"
+            test -s "dist/${art}.cyclonedx.sbom.json"
+            test -s "dist/${art}.provenance.json"
+            test -s "dist/${art}.tar.gz.sig"
+            test -s "dist/${art}.tar.gz.pub"
+          done
+          prerelease_args=()
+          if [[ "$tag" == *-* ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          assets=(
+            dist/salus-*.tar.gz
+            dist/SHA256SUMS
+            dist/salus-*.cyclonedx.sbom.json
+            dist/salus-*.provenance.json
+            dist/salus-*.tar.gz.sig
+            dist/salus-*.tar.gz.pub
+          )
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/salus-*.tar.gz dist/SHA256SUMS --clobber
+            gh release upload "$tag" "${assets[@]}" --clobber
+            if [ "${#prerelease_args[@]}" -gt 0 ]; then
+              gh release edit "$tag" "${prerelease_args[@]}"
+            fi
           else
-            gh release create "$tag" dist/salus-*.tar.gz dist/SHA256SUMS \
+            gh release create "$tag" "${assets[@]}" \
+              "${prerelease_args[@]+"${prerelease_args[@]}"}" \
+              --verify-tag \
               --title "Salus ${tag}" \
               --generate-notes
           fi

@@ -93,7 +93,7 @@ def _collect_entry_branch_outcomes(trace_stderr: str, source_name: str) -> dict[
 
 
 DEFAULT_COMPILER = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
-TOOL_VERSION = "0.1.6"
+TOOL_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 SAMPLE_CLASS_B_SOURCE = r"""#![safety_class(B)]
 module sample_infusion_guard;
 
