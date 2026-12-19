@@ -1308,6 +1308,125 @@ int main() {
             if os.name == "posix":
                 self.assertEqual(dcm_file.stat().st_mode & 0o777, 0o600)
 
+    def test_kcenon_pacs_wave5a_corpus_sq_pixel_and_mtls(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pacs.a"):
+            self.skipTest("kcenon pacs static library not built (run tools/kcenon_deps.py --fetch --build --adapter pacs)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+        import hashlib
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "salus_pacs_helpers", str(ROOT / "tests/prototype/test_rt_pacs_bridge_abi.py")
+        )
+        assert spec and spec.loader
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        if not helpers.find_openssl_flags():
+            self.skipTest("OpenSSL 3 development headers not found")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("pacs"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        link_args = json.loads(build_res.stdout)["link_args"]
+
+        sal_src = """
+module kcenon_pacs_w5a_live;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    if dicom::backend_name() != "kcenon::pacs+pacs_bridge" { return 10; }
+    let corpus_dir: str = env::arg(0);
+    let tmp_dir: str = env::arg(1);
+    let px_sha: str = env::arg(2);
+    let euckr_hex: str = env::arg(3);
+    let ca: str = env::arg(4);
+    let bad_ca: str = env::arg(5);
+    let srv_c: str = env::arg(6);
+    let srv_k: str = env::arg(7);
+    let cli_c: str = env::arg(8);
+    let cli_k: str = env::arg(9);
+
+    match dicom::open_part10(f"{corpus_dir}/ct-iso2022-implicit.dcm") {
+        Ok(d) => {
+            if d.get_raw("00100010") != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 11; }
+        },
+        Err(_) => return 12,
+    }
+    match dicom::open_new() {
+        Ok(ds_in) => {
+            var ds = ds_in;
+            if ds.set("00100010", "PN", "Han^Min").is_err() { return 13; }
+            if ds.set("00280301", "CS", "NO").is_err() { return 14; }
+            if ds.set_u16("00280010", 512).is_err() { return 15; }
+            let _idx = ds.seq_add_item("00081115").unwrap_or(-1);
+            if ds.seq_set("00081115", 0, "00081150", "UI", "1.2.840.10008.5.1.4.1.1.2").is_err() { return 16; }
+            if ds.seq_set("00081115", 0, "00100010", "PN", "LEAK^SQ").is_err() { return 17; }
+            if ds.set_bytes_from_file("7FE00010", "OW", f"{tmp_dir}/px.raw").is_err() { return 18; }
+            if ds.deidentify().is_err() { return 19; }
+            if ds.seq_get("00081115", 0, "00100010") != "" { return 20; }
+            if ds.get_sha256("7FE00010") != px_sha { return 21; }
+
+            let srv = dicom::store_scp_start_tls("KC_SCP", 0, f"{tmp_dir}/store", srv_c, srv_k, ca);
+            if srv < 1 { return 22; }
+            let port = dicom::scp_port(srv);
+            if dicom::c_echo_tls("127.0.0.1", port, "KC_SCU", "KC_SCP", bad_ca, cli_c, cli_k, 5000) >= 0 {
+                return 23;
+            }
+            if ds.c_store_tls("127.0.0.1", port, "KC_SCU", "KC_SCP", ca, cli_c, cli_k, 10000).is_err() {
+                return 24;
+            }
+            if dicom::scp_received_count(srv) != 1 { return 25; }
+            if dicom::scp_stop(srv) != 0 { return 26; }
+        },
+        Err(_) => return 27,
+    }
+    match dicom::open_new() {
+        Ok(dk) => {
+            if dicom::bridge_hl7_orm_hex_to_mwl(euckr_hex, dk.raw_handle()) != 0 { return 28; }
+            if dk.get_raw("00100010") != "\ud64d\uae38\ub3d9^Hong" { return 29; }
+        },
+        Err(_) => return 30,
+    }
+    io::println("SALUS_KCENON_PACS_W5A_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_w5a_") as tmp:
+            td = Path(tmp)
+            (td / "store").mkdir()
+            px_bytes = bytes(((i * 19 + 1) & 0xFF) for i in range(2100000))
+            (td / "px.raw").write_bytes(px_bytes)
+            px_sha = hashlib.sha256(px_bytes).hexdigest()
+            euckr_hex = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|MK2|P|2.5||||||EUC-KR\r"
+                b"PID|1||P-KR-2||" + "홍길동".encode("euc-kr") + b"^Hong\r"
+                b"OBR|1||ACC-KR-2|CT||||||||||||||||||||CT\r"
+            ).hex()
+            certs = helpers.generate_mtls_certs(td)
+            assert certs is not None
+            src = td / "w5a.sal"
+            exe = td / "w5a_bin"
+            src.write_text(sal_src, encoding="utf-8")
+            cmd = _salus_build_cmd("-o", str(exe))
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+            run = subprocess.run(
+                [str(exe), str(ROOT / "review/m1-dicom/corpus"), str(td), px_sha, euckr_hex,
+                 certs["ca"], certs["bad_ca"], certs["server_cert"], certs["server_key"],
+                 certs["client_cert"], certs["client_key"]],
+                capture_output=True, text=True, timeout=25, env=_run_env(),
+            )
+            self.assertEqual(run.returncode, 0, f"failed rc={run.returncode} stderr={run.stderr}")
+            self.assertIn("SALUS_KCENON_PACS_W5A_OK", run.stdout)
+            self.assertEqual(len(list((td / "store").glob("*.dcm"))), 1)
+
     def test_kcenon_thread_exec_live_10k_tasks_and_local_set(self):
         if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
             self.skipTest("kcenon pool static library not built (run tools/kcenon_deps.py --fetch --build --adapter pool)")

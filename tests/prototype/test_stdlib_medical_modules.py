@@ -22,6 +22,22 @@ def find_cc() -> str | None:
     return None
 
 
+def find_openssl_flags():
+    for prefix in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"):
+        inc = Path(prefix) / "include" / "openssl" / "ssl.h"
+        if inc.is_file():
+            return [f"-I{prefix}/include"], [f"-L{prefix}/lib", "-lssl", "-lcrypto"]
+    pkg = shutil.which("pkg-config")
+    if pkg:
+        c = subprocess.run([pkg, "--cflags", "openssl"], capture_output=True, text=True)
+        l = subprocess.run([pkg, "--libs", "openssl"], capture_output=True, text=True)
+        if c.returncode == 0 and l.returncode == 0:
+            return c.stdout.split(), l.stdout.split()
+    if Path("/usr/include/openssl/ssl.h").is_file():
+        return [], ["-lssl", "-lcrypto"]
+    return None
+
+
 class StdlibMedicalModulesTests(unittest.TestCase):
     def assert_three_engines(self, src_text: str, expected_out: str) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -234,17 +250,23 @@ class StdlibMedicalModulesTests(unittest.TestCase):
         cc = find_cc()
         if not cc:
             self.skipTest("no C compiler available")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             shim_obj = td_path / "pacs_bridge_shim.o"
             compile_shim = subprocess.run(
-                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(compile_shim.returncode, 0, compile_shim.stderr)
 
             dcm_path = td_path / "raii_out.dcm"
+            imp_path = td_path / "raii_imp.dcm"
             src = td_path / "dicom_raii.sal"
             src.write_text(
                 "module demo.dicom_raii;\n"
@@ -252,14 +274,44 @@ class StdlibMedicalModulesTests(unittest.TestCase):
                 "import salus.env;\n"
                 "export fn main() -> i32 {\n"
                 "    let out_path = env::arg(0);\n"
+                "    let imp_path = env::arg(1);\n"
                 "    match dicom::open_new() {\n"
                 "        Ok(ds) => {\n"
                 "            var d = ds;\n"
                 "            if d.set(dicom::tag_patient_id(), \"LO\", \"SYN-PAT-99\").is_err() { return 10; }\n"
                 "            if d.set(dicom::tag_modality(), \"CS\", \"CT\").is_err() { return 11; }\n"
                 "            if d.set(\"00280301\", \"CS\", \"NO\").is_err() { return 11; }\n"
+                "            if d.set(\"00081030\", \"LO\", \"\").is_err() { return 19; }\n"
+                "            match d.attr(\"00081030\") {\n"
+                "                Ok(dicom::AttrValue::Empty) => {},\n"
+                "                _ => return 20,\n"
+                "            }\n"
+                "            match d.attr(\"00089999\") {\n"
+                "                Ok(dicom::AttrValue::Absent) => {},\n"
+                "                _ => return 21,\n"
+                "            }\n"
+                "            match d.attr(dicom::tag_modality()) {\n"
+                "                Ok(dicom::AttrValue::Value(mv)) => {\n"
+                "                    if mv != \"CT\" { return 22; }\n"
+                "                },\n"
+                "                _ => return 23,\n"
+                "            }\n"
+                "            if d.tag_vr(\"00280301\") != \"CS\" { return 24; }\n"
+                "            if d.set_u16(\"00280010\", 512).is_err() { return 25; }\n"
+                "            if d.set_f64(\"00181160\", 120.5).is_err() { return 26; }\n"
+                "            if d.set_at(\"00280009\", \"00200013\").is_err() { return 27; }\n"
+                "            if d.get_at(\"00280009\") != \"00200013\" { return 28; }\n"
+                "            let sq_res = d.seq_add_item(\"00081115\");\n"
+                "            match sq_res {\n"
+                "                Ok(idx) => {\n"
+                "                    if d.seq_set(\"00081115\", idx, \"00081150\", \"UI\", \"1.2.840.10008.5.1.4.1.1.2\").is_err() { return 29; }\n"
+                "                    if d.seq_get(\"00081115\", idx, \"00081150\") != \"1.2.840.10008.5.1.4.1.1.2\" { return 30; }\n"
+                "                },\n"
+                "                Err(_) => return 31,\n"
+                "            }\n"
                 "            if d.get(dicom::tag_patient_id()).unwrap_or(\"\") != \"SYN-PAT-99\" { return 12; }\n"
                 "            if d.write(out_path).is_err() { return 13; }\n"
+                "            if d.write_with_ts(imp_path, dicom::ts_implicit_vr_le()).is_err() { return 32; }\n"
                 "        },\n"
                 "        Err(_) => return 14,\n"
                 "    }\n"
@@ -267,26 +319,109 @@ class StdlibMedicalModulesTests(unittest.TestCase):
                 "        Ok(ds2) => {\n"
                 "            var d2 = ds2;\n"
                 "            if d2.get(dicom::tag_modality()).unwrap_or(\"\") != \"CT\" { return 15; }\n"
+                "            if d2.get_u16(\"00280010\").unwrap_or(0) != 512 { return 33; }\n"
+                "            if d2.get_f64(\"00181160\") < 120.4 || d2.get_f64(\"00181160\") > 120.6 { return 34; }\n"
                 "            if d2.deidentify().is_err() { return 16; }\n"
                 "            if d2.get(dicom::tag_patient_id()).unwrap_or(\"\") == \"SYN-PAT-99\" { return 17; }\n"
+                "            if d2.get_u16(\"00280010\").unwrap_or(0) != 512 { return 35; }\n"
+                "            if d2.seq_get(\"00081115\", 0, \"00081150\") != \"1.2.840.10008.5.1.4.1.1.2\" { return 36; }\n"
                 "        },\n"
                 "        Err(_) => return 18,\n"
                 "    }\n"
+                "    match dicom::open_part10(imp_path) {\n"
+                "        Ok(ds3) => {\n"
+                "            if ds3.get_u16(\"00280010\").unwrap_or(0) != 512 { return 37; }\n"
+                "        },\n"
+                "        Err(_) => return 38,\n"
+                "    }\n"
+                "    io::println(\"SALUS_DICOM_RAII_OK\");\n"
                 "    return 0;\n"
                 "}\n",
                 encoding="utf-8",
             )
             exe = td_path / "dicom_raii"
+            build_cmd = [str(SALUS), "build", "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                build_cmd.extend(["--link-arg", flag])
+            build_cmd.extend(["-o", str(exe), str(src)])
             build = subprocess.run(
-                [str(SALUS), "build", "--link-arg", str(shim_obj), "-o", str(exe), str(src)],
+                build_cmd,
                 cwd=td_path,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
             self.assertEqual(build.returncode, 0, build.stderr)
-            run = subprocess.run([str(exe), str(dcm_path)], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(exe), str(dcm_path), str(imp_path)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, f"exit={run.returncode} stderr={run.stderr}")
+            self.assertIn("SALUS_DICOM_RAII_OK", run.stdout)
+
+    def test_salus_dicom_attr_enum_and_hl7_wave5a_three_engines(self) -> None:
+        src = (
+            "module demo.test_wave5a_medical;\n"
+            "import salus.dicom;\n"
+            "import salus.hl7;\n"
+            "fn fmt_attr(a: dicom::AttrValue) -> str {\n"
+            "    match a {\n"
+            "        dicom::AttrValue::Absent => \"absent\",\n"
+            "        dicom::AttrValue::Empty => \"empty\",\n"
+            "        dicom::AttrValue::Value(v) => v,\n"
+            "    }\n"
+            "}\n"
+            "fn main() {\n"
+            "    io::println(fmt_attr(dicom::AttrValue::Absent));\n"
+            "    io::println(fmt_attr(dicom::AttrValue::Empty));\n"
+            "    io::println(fmt_attr(dicom::AttrValue::Value(\"CT\")));\n"
+            "    io::println(dicom::ts_explicit_vr_le());\n"
+            "    io::println(dicom::ts_implicit_vr_le());\n"
+            "\n"
+            '    let raw = "MSH|!@#&|HIS|HOSP|RIS|PACS|||ORU!O01|CTRL-W5|P|2.5\\r'
+            'PID|1||PAT-W5^^^HOSP||KIM!MINJUN||19880203|M|||||ACC-W5\\r'
+            'PID|2||PAT-ALT||LEE!HANA\\r'
+            'OBX|1|NM|8867-4!HR||72|/min|60-100|N|||F\\r'
+            'NTE|1||line1#.br#line2#F#ok#X4142#\\r'
+            'OBX|2|ST|NOTE||ok#X00#bad\\r";\n'
+            "    match hl7::parse(raw) {\n"
+            "        Ok(msg) => {\n"
+            "            io::println(msg.segment_count_of(\"PID\"));\n"
+            "            io::println(msg.component_in(\"PID\", 1, 5, 0, 1).unwrap_or(\"\"));\n"
+            "            io::println(msg.patient_id().unwrap_or(\"\"));\n"
+            "            match msg.patient_id_phi() {\n"
+            "                Some(p) => io::println(p.reveal(\"test\") == \"PAT-W5^^^HOSP\"),\n"
+            "                None => io::println(false),\n"
+            "            }\n"
+            "            let demo = msg.patient_demographics();\n"
+            "            io::println(demo.family_name.is_some());\n"
+            '            let esc_res = msg.escape("a|b!c@d#e&f");\n'
+            '            match esc_res {\n'
+            '                Ok(es) => {\n'
+            '                    io::println(es == "a#F#b#S#c#R#d#E#e#T#f");\n'
+            '                    io::println(msg.unescape(es).unwrap_or("") == "a|b!c@d#e&f");\n'
+            '                },\n'
+            '                Err(e) => io::println(e.code),\n'
+            '            }\n'
+            '            io::println(msg.escape("bad\\nline").is_err());\n'
+            '            io::println(msg.unescape("bad#X00#z").is_err());\n'
+            '            io::println(msg.unescape("line#.br#X#X4142#").unwrap_or("") == "line\\nXAB");\n'
+            "            let obs = msg.observations();\n"
+            "            io::println(obs.len());\n"
+            "            io::println(obs[0].value);\n"
+            "            io::println(obs[0].notes.len());\n"
+            "            match hl7::build_ack(&msg, \"AA\", \"OK\", \"RIS\", \"PACS\") {\n"
+            "                Ok(_) => io::println(\"unexpected-ok\"),\n"
+            "                Err(e) => io::println(e.code),\n"
+            "            }\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "}\n"
+        )
+        expected = (
+            "absent\nempty\nCT\n1.2.840.10008.1.2.1\n1.2.840.10008.1.2\n"
+            "2\nLEE\nPAT-W5^^^HOSP\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+            "2\n72\n1\nE_HL7_MISSING_TS\n"
+        )
+        self.assert_three_engines(src, expected)
 
     def test_fhir_parse_observation_bundle_guard_and_corpus_roundtrip_three_engines(self) -> None:
         corpus_dir = ROOT / "review/m1-fhir/corpus"

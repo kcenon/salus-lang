@@ -733,7 +733,7 @@ int sbom_command(int argc, char** argv) {
                 "",
             });
         }
-        if (uses_openssl || !kcenon_soup.empty()) {
+        if (uses_openssl || uses_icu || !kcenon_soup.empty()) {
             components.push_back({
                 unique_name("openssl", ""),
                 "library",

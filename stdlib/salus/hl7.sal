@@ -144,9 +144,87 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
     return pos == n;
 }
 
-/// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
+fn hex_nibble_value(b: i32) -> i32 {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    return -1;
+}
+
+fn hl7_byte_to_allowed_char(b: i32) -> str {
+    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    if b >= 32 && b <= 126 {
+        return text::slice(table, b - 32, b - 31);
+    }
+    if b == 9 {
+        return "\t";
+    }
+    if b == 10 {
+        return "\n";
+    }
+    if b == 13 {
+        return "\r";
+    }
+    return "";
+}
+
+fn is_valid_hl7_sep_char(s: str) -> bool {
+    if text::byte_len(s) != 1 {
+        return false;
+    }
+    let b = text::byte_at(s, 0);
+    return b >= 33 && b <= 126;
+}
+
+fn valid_hl7_delims(
+    field_sep: str,
+    comp_sep: str,
+    rep_sep: str,
+    esc_char: str,
+    subcomp_sep: str
+) -> bool {
+    if !is_valid_hl7_sep_char(field_sep) || !is_valid_hl7_sep_char(comp_sep) ||
+    !is_valid_hl7_sep_char(rep_sep) || !is_valid_hl7_sep_char(esc_char) ||
+    !is_valid_hl7_sep_char(subcomp_sep) {
+        return false;
+    }
+    let b0 = text::byte_at(field_sep, 0);
+    let b1 = text::byte_at(comp_sep, 0);
+    let b2 = text::byte_at(rep_sep, 0);
+    let b3 = text::byte_at(esc_char, 0);
+    let b4 = text::byte_at(subcomp_sep, 0);
+    return b0 != b1 && b0 != b2 && b0 != b3 && b0 != b4 &&
+    b1 != b2 && b1 != b3 && b1 != b4 &&
+    b2 != b3 && b2 != b4 && b3 != b4;
+}
+
+/// Escapes HL7 v2 delimiters using caller-specified separators and rejects CR/LF/NUL.
 #[req("REQ-MED-HL7")]
-export fn escape_text(s: str) -> Result<str, Hl7Error> {
+export fn escape_text_with(
+    s: str,
+    field_sep: str,
+    comp_sep: str,
+    rep_sep: str,
+    esc_char: str,
+    subcomp_sep: str
+) -> Result<str, Hl7Error> {
+    if !valid_hl7_delims(field_sep, comp_sep, rep_sep, esc_char, subcomp_sep) {
+        return Err(Hl7Error {
+            code: "E_HL7_ENC",
+            detail: "HL7 delimiters must be 5 distinct printable non-space ASCII bytes",
+        });
+    }
+    let fb = text::byte_at(field_sep, 0);
+    let cb = text::byte_at(comp_sep, 0);
+    let rb = text::byte_at(rep_sep, 0);
+    let eb = text::byte_at(esc_char, 0);
+    let sb = text::byte_at(subcomp_sep, 0);
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
     var batch = "";
@@ -158,20 +236,16 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
             return Err(Hl7Error { code: "E_HL7_INJECTION", detail: "control character (CR/LF/NUL) disallowed in HL7 text" });
         }
         var esc = "";
-        if b == 92 {
-            esc = "\\E\\";
-        }
-        if b == 124 {
-            esc = "\\F\\";
-        }
-        if b == 94 {
-            esc = "\\S\\";
-        }
-        if b == 126 {
-            esc = "\\R\\";
-        }
-        if b == 38 {
-            esc = "\\T\\";
+        if b == eb {
+            esc = f"{esc_char}E{esc_char}";
+        } else if b == fb {
+            esc = f"{esc_char}F{esc_char}";
+        } else if b == cb {
+            esc = f"{esc_char}S{esc_char}";
+        } else if b == rb {
+            esc = f"{esc_char}R{esc_char}";
+        } else if b == sb {
+            esc = f"{esc_char}T{esc_char}";
         }
         if !strings::is_empty(esc) {
             if i > run_start {
@@ -197,34 +271,103 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
     return Ok(strings::concat_chunks(&chunks));
 }
 
-/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`) in a single left-to-right pass.
+/// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
 #[req("REQ-MED-HL7")]
-export fn unescape_text(s: str) -> str {
+export fn escape_text(s: str) -> Result<str, Hl7Error> {
+    return escape_text_with(s, "|", "^", "~", "\\", "&");
+}
+
+fn decode_hl7_hex_escape(tok: str) -> Result<str, Hl7Error> {
+    let tlen = text::byte_len(tok);
+    if tlen < 3 || (tlen - 1) % 2 != 0 {
+        return Err(Hl7Error { code: "E_HL7_ESC", detail: "invalid HL7 hex escape sequence length" });
+    }
+    var out = "";
+    var k: i32 = 1;
+    while k < tlen {
+        let hi = hex_nibble_value(text::byte_at(tok, k));
+        let lo = hex_nibble_value(text::byte_at(tok, k + 1));
+        if hi < 0 || lo < 0 {
+            return Err(Hl7Error { code: "E_HL7_ESC", detail: "non-hex digit in HL7 hex escape sequence" });
+        }
+        let val = hi * 16 + lo;
+        let ch = hl7_byte_to_allowed_char(val);
+        if strings::is_empty(ch) {
+            return Err(Hl7Error { code: "E_HL7_ESC", detail: "disallowed control or non-ASCII byte in HL7 hex escape sequence" });
+        }
+        out = f"{out}{ch}";
+        k += 2;
+    }
+    return Ok(out);
+}
+
+fn hl7_unescape_impl(
+    s: str,
+    field_sep: str,
+    comp_sep: str,
+    rep_sep: str,
+    esc_char: str,
+    subcomp_sep: str,
+    strict: bool
+) -> Result<str, Hl7Error> {
+    let eb = text::byte_at(esc_char, 0);
     let n = text::byte_len(s);
     var chunks: Vec<str> = Vec::<str>::new();
     var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
-        if text::byte_at(s, i) == 92 && i + 2 < n && text::byte_at(s, i + 2) == 92 {
-            let code = text::byte_at(s, i + 1);
+        if text::byte_at(s, i) == eb {
+            var j: i32 = i + 1;
+            while j < n && text::byte_at(s, j) != eb {
+                j += 1;
+            }
+            if j >= n {
+                if strict {
+                    return Err(Hl7Error { code: "E_HL7_ESC", detail: "unterminated HL7 escape sequence" });
+                }
+                i += 1;
+                continue;
+            }
+            let tok = text::slice(s, i + 1, j);
+            var matched = false;
             var repl = "";
-            if code == 70 {
-                repl = "|";
+            if tok == "F" {
+                repl = field_sep;
+                matched = true;
+            } else if tok == "S" {
+                repl = comp_sep;
+                matched = true;
+            } else if tok == "R" {
+                repl = rep_sep;
+                matched = true;
+            } else if tok == "E" {
+                repl = esc_char;
+                matched = true;
+            } else if tok == "T" {
+                repl = subcomp_sep;
+                matched = true;
+            } else if tok == ".br" {
+                repl = "\n";
+                matched = true;
+            } else if tok == "H" || tok == "N" {
+                repl = "";
+                matched = true;
+            } else if text::byte_len(tok) >= 1 && text::byte_at(tok, 0) == 88 {
+                let hex_res = decode_hl7_hex_escape(tok);
+                match hex_res {
+                    Ok(decoded) => {
+                        repl = decoded;
+                        matched = true;
+                    },
+                    Err(e) => {
+                        if strict {
+                            return Err(e);
+                        }
+                    },
+                }
             }
-            if code == 83 {
-                repl = "^";
-            }
-            if code == 84 {
-                repl = "&";
-            }
-            if code == 82 {
-                repl = "~";
-            }
-            if code == 69 {
-                repl = "\\";
-            }
-            if !strings::is_empty(repl) {
+            if matched {
                 if i > run_start {
                     let chunk = text::slice(s, run_start, i);
                     batch = f"{batch}{chunk}";
@@ -234,9 +377,12 @@ export fn unescape_text(s: str) -> str {
                     chunks.push(batch);
                     batch = "";
                 }
-                i += 3;
+                i = j + 1;
                 run_start = i;
                 continue;
+            }
+            if strict {
+                return Err(Hl7Error { code: "E_HL7_ESC", detail: "unknown or malformed HL7 escape sequence" });
             }
         }
         i += 1;
@@ -248,7 +394,32 @@ export fn unescape_text(s: str) -> str {
     if text::byte_len(batch) > 0 {
         chunks.push(batch);
     }
-    return strings::concat_chunks(&chunks);
+    return Ok(strings::concat_chunks(&chunks));
+}
+
+/// Unescapes HL7 v2 escape sequences (`F/S/R/E/T`, `.br`, `H/N`, `X<hex>`) with custom delimiters, failing closed on malformed escapes.
+#[req("REQ-MED-HL7")]
+export fn unescape_text_with(
+    s: str,
+    field_sep: str,
+    comp_sep: str,
+    rep_sep: str,
+    esc_char: str,
+    subcomp_sep: str
+) -> Result<str, Hl7Error> {
+    if !valid_hl7_delims(field_sep, comp_sep, rep_sep, esc_char, subcomp_sep) {
+        return Err(Hl7Error {
+            code: "E_HL7_ENC",
+            detail: "HL7 delimiters must be 5 distinct printable non-space ASCII bytes",
+        });
+    }
+    return hl7_unescape_impl(s, field_sep, comp_sep, rep_sep, esc_char, subcomp_sep, true);
+}
+
+/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`, `\.br\`, `\H\`, `\N\`, `\X..\`) in a single left-to-right pass.
+#[req("REQ-MED-HL7")]
+export fn unescape_text(s: str) -> str {
+    return hl7_unescape_impl(s, "|", "^", "~", "\\", "&", false).unwrap_or(s);
 }
 
 fn split_segments(raw: str) -> Vec<str> {
@@ -267,6 +438,70 @@ fn split_segments(raw: str) -> Vec<str> {
     return out;
 }
 
+export struct Hl7Observation {
+    export set_id: str;
+    export value_type: str;
+    export obs_id: str;
+    export obs_sub_id: str;
+    export value: str;
+    export units: str;
+    export ref_range: str;
+    export abnormal_flags: str;
+    export status: str;
+    export notes: Vec<str>;
+}
+
+export struct PatientDemographics {
+    export patient_id: Phi<str>?;
+    export family_name: Phi<str>?;
+    export given_name: Phi<str>?;
+    export birth_date: Phi<str>?;
+    export admin_sex: str?;
+}
+
+fn non_empty_opt(v: str?) -> str? {
+    match v {
+        None => return None,
+        Some(s) => {
+            if strings::is_empty(s) {
+                return None;
+            }
+            return Some(s);
+        },
+    }
+}
+
+fn non_empty_phi(v: str?) -> Phi<str>? {
+    match v {
+        None => return None,
+        Some(s) => {
+            if strings::is_empty(s) {
+                return None;
+            }
+            return Some(Phi::new(s));
+        },
+    }
+}
+
+fn extract_field_from_seg(seg: str, seg_name: str, field_sep: str, field_index: i32) -> str? {
+    if field_index <= 0 {
+        return None;
+    }
+    if seg_name == "MSH" && field_index == 1 {
+        return Some(field_sep);
+    }
+    let parts = strings::split(seg, field_sep);
+    let idx: i32 = if seg_name == "MSH" {
+        field_index - 1
+    } else {
+        field_index
+    };
+    if idx < 0 || idx >= parts.len() {
+        return None;
+    }
+    return Some(parts[idx]);
+}
+
 export struct Hl7Message {
     raw: str;
     field_sep: str;
@@ -279,6 +514,16 @@ export struct Hl7Message {
     #[req("REQ-MED-HL7")]
     export fn segment_count(&self) -> i32 {
         self.segments.len()
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn escape(&self, s: str) -> Result<str, Hl7Error> {
+        return escape_text_with(s, self.field_sep, self.comp_sep, self.rep_sep, self.esc_char, self.subcomp_sep);
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn unescape(&self, s: str) -> Result<str, Hl7Error> {
+        return unescape_text_with(s, self.field_sep, self.comp_sep, self.rep_sep, self.esc_char, self.subcomp_sep);
     }
 
     #[req("REQ-MED-HL7")]
@@ -298,89 +543,89 @@ export struct Hl7Message {
     }
 
     #[req("REQ-MED-HL7")]
-    export fn find_segment(&self, seg_name: str) -> str? {
+    export fn segment_count_of(&self, seg_name: str) -> i32 {
         let prefix = f"{seg_name}{self.field_sep}";
+        var count: i32 = 0;
         var i: i32 = 0;
         let n = self.segments.len();
         while i < n {
             let seg = self.segments[i];
             if seg == seg_name || strings::starts_with(seg, prefix) {
-                return Some(seg);
+                count += 1;
+            }
+            i += 1;
+        }
+        return count;
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn segment_at(&self, seg_name: str, seg_index: i32) -> str? {
+        if seg_index < 0 {
+            return None;
+        }
+        let prefix = f"{seg_name}{self.field_sep}";
+        var seen: i32 = 0;
+        var i: i32 = 0;
+        let n = self.segments.len();
+        while i < n {
+            let seg = self.segments[i];
+            if seg == seg_name || strings::starts_with(seg, prefix) {
+                if seen == seg_index {
+                    return Some(seg);
+                }
+                seen += 1;
             }
             i += 1;
         }
         return None;
     }
 
+    #[req("REQ-MED-HL7")]
+    export fn find_segment(&self, seg_name: str) -> str? {
+        return self.segment_at(seg_name, 0);
+    }
+
+    /// Extracts HL7 field `field_index` (1-based) from the 0-based `seg_index` occurrence of `seg_name`.
+    #[req("REQ-MED-HL7")]
+    export fn field_at(&self, seg_name: str, seg_index: i32, field_index: i32) -> str? {
+        if field_index <= 0 {
+            return None;
+        }
+        match self.segment_at(seg_name, seg_index) {
+            None => return None,
+            Some(seg) => return extract_field_from_seg(seg, seg_name, self.field_sep, field_index),
+        }
+    }
+
     /// Extracts HL7 field `field_index` (1-based) from the first matching segment.
     /// Correctly accounts for MSH-1 (field separator) and MSH-2 (encoding characters).
     #[req("REQ-MED-HL7")]
     export fn field(&self, seg_name: str, field_index: i32) -> str? {
-        if field_index <= 0 {
-            return None;
-        }
-        let seg_opt = self.find_segment(seg_name);
-        match seg_opt {
-            None => return None,
-            Some(seg) => {
-                if seg_name == "MSH" && field_index == 1 {
-                    return Some(self.field_sep);
-                }
-                let parts = strings::split(seg, self.field_sep);
-                let idx: i32 = if seg_name == "MSH" {
-                    field_index - 1
-                } else {
-                    field_index
-                };
-                if idx < 0 || idx >= parts.len() {
-                    return None;
-                }
-                return Some(parts[idx]);
-            },
+        return self.field_at(seg_name, 0, field_index);
+    }
+
+    /// Splits field `seg_name`[seg_index]-`field_index` by the MSH-2 repetition separator (default `~`).
+    #[req("REQ-MED-HL7")]
+    export fn repetitions_at(&self, seg_name: str, seg_index: i32, field_index: i32) -> Vec<str> {
+        match self.field_at(seg_name, seg_index, field_index) {
+            None => return Vec::<str>::new(),
+            Some(fval) => return strings::split(fval, self.rep_sep),
         }
     }
 
     /// Splits a field by the MSH-2 repetition separator (default `~`).
     #[req("REQ-MED-HL7")]
     export fn repetitions(&self, seg_name: str, field_index: i32) -> Vec<str> {
-        let f_opt = self.field(seg_name, field_index);
-        match f_opt {
-            None => return Vec::<str>::new(),
-            Some(fval) => return strings::split(fval, self.rep_sep),
-        }
+        return self.repetitions_at(seg_name, 0, field_index);
     }
 
-    /// Extracts 1-based component `comp_index` from the first repetition of `seg_name`-`field_index`.
+    /// Extracts 1-based component `comp_index` from 0-based `rep_index` of `seg_name`[`seg_index`]-`field_index`.
     #[req("REQ-MED-HL7")]
-    export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
-        if comp_index <= 0 {
-            return None;
-        }
-        let f_opt = self.field(seg_name, field_index);
-        match f_opt {
-            None => return None,
-            Some(fval) => {
-                let reps = strings::split(fval, self.rep_sep);
-                if reps.is_empty() {
-                    return None;
-                }
-                let comps = strings::split(reps[0], self.comp_sep);
-                let cidx: i32 = comp_index - 1;
-                if cidx < 0 || cidx >= comps.len() {
-                    return None;
-                }
-                return Some(comps[cidx]);
-            },
-        }
-    }
-
-    /// Extracts 1-based component `comp_index` from 0-based repetition `rep_index` of `seg_name`-`field_index`.
-    #[req("REQ-MED-HL7")]
-    export fn component_at(&self, seg_name: str, field_index: i32, rep_index: i32, comp_index: i32) -> str? {
+    export fn component_in(&self, seg_name: str, seg_index: i32, field_index: i32, rep_index: i32, comp_index: i32) -> str? {
         if rep_index < 0 || comp_index <= 0 {
             return None;
         }
-        let reps = self.repetitions(seg_name, field_index);
+        let reps = self.repetitions_at(seg_name, seg_index, field_index);
         if rep_index >= reps.len() {
             return None;
         }
@@ -392,14 +637,25 @@ export struct Hl7Message {
         return Some(comps[cidx]);
     }
 
-    /// Extracts 1-based subcomponent `sub_index` from `seg_name`-`field_index`.`comp_index`.
+    /// Extracts 1-based component `comp_index` from the first repetition of `seg_name`-`field_index`.
     #[req("REQ-MED-HL7")]
-    export fn subcomponent(&self, seg_name: str, field_index: i32, comp_index: i32, sub_index: i32) -> str? {
+    export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
+        return self.component_in(seg_name, 0, field_index, 0, comp_index);
+    }
+
+    /// Extracts 1-based component `comp_index` from 0-based repetition `rep_index` of `seg_name`-`field_index`.
+    #[req("REQ-MED-HL7")]
+    export fn component_at(&self, seg_name: str, field_index: i32, rep_index: i32, comp_index: i32) -> str? {
+        return self.component_in(seg_name, 0, field_index, rep_index, comp_index);
+    }
+
+    /// Extracts 1-based subcomponent `sub_index` from `seg_name`[`seg_index`]-`field_index`[`rep_index`].`comp_index`.
+    #[req("REQ-MED-HL7")]
+    export fn subcomponent_in(&self, seg_name: str, seg_index: i32, field_index: i32, rep_index: i32, comp_index: i32, sub_index: i32) -> str? {
         if sub_index <= 0 {
             return None;
         }
-        let c_opt = self.component(seg_name, field_index, comp_index);
-        match c_opt {
+        match self.component_in(seg_name, seg_index, field_index, rep_index, comp_index) {
             None => return None,
             Some(cval) => {
                 let subs = strings::split(cval, self.subcomp_sep);
@@ -410,6 +666,58 @@ export struct Hl7Message {
                 return Some(subs[sidx]);
             },
         }
+    }
+
+    /// Extracts 1-based subcomponent `sub_index` from `seg_name`-`field_index`.`comp_index`.
+    #[req("REQ-MED-HL7")]
+    export fn subcomponent(&self, seg_name: str, field_index: i32, comp_index: i32, sub_index: i32) -> str? {
+        return self.subcomponent_in(seg_name, 0, field_index, 0, comp_index, sub_index);
+    }
+
+    /// Iterates repeating `OBX` observation segments in order and collects trailing `NTE` notes for each.
+    #[req("REQ-MED-HL7")]
+    export fn observations(&self) -> Vec<Hl7Observation> {
+        let obx_prefix = f"OBX{self.field_sep}";
+        let nte_prefix = f"NTE{self.field_sep}";
+        var out: Vec<Hl7Observation> = Vec::<Hl7Observation>::new();
+        var i: i32 = 0;
+        let n = self.segments.len();
+        while i < n {
+            let seg = self.segments[i];
+            if seg == "OBX" || strings::starts_with(seg, obx_prefix) {
+                var notes: Vec<str> = Vec::<str>::new();
+                var j: i32 = i + 1;
+                while j < n {
+                    let nseg = self.segments[j];
+                    if nseg == "NTE" || strings::starts_with(nseg, nte_prefix) {
+                        let note_raw = extract_field_from_seg(nseg, "NTE", self.field_sep, 3).unwrap_or("");
+                        if !strings::is_empty(note_raw) {
+                            notes.push(note_raw);
+                        }
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let obs = Hl7Observation {
+                    set_id: extract_field_from_seg(seg, "OBX", self.field_sep, 1).unwrap_or(""),
+                    value_type: extract_field_from_seg(seg, "OBX", self.field_sep, 2).unwrap_or(""),
+                    obs_id: extract_field_from_seg(seg, "OBX", self.field_sep, 3).unwrap_or(""),
+                    obs_sub_id: extract_field_from_seg(seg, "OBX", self.field_sep, 4).unwrap_or(""),
+                    value: extract_field_from_seg(seg, "OBX", self.field_sep, 5).unwrap_or(""),
+                    units: extract_field_from_seg(seg, "OBX", self.field_sep, 6).unwrap_or(""),
+                    ref_range: extract_field_from_seg(seg, "OBX", self.field_sep, 7).unwrap_or(""),
+                    abnormal_flags: extract_field_from_seg(seg, "OBX", self.field_sep, 8).unwrap_or(""),
+                    status: extract_field_from_seg(seg, "OBX", self.field_sep, 11).unwrap_or(""),
+                    notes: notes,
+                };
+                out.push(obs);
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        return out;
     }
 
     #[req("REQ-MED-HL7")]
@@ -430,6 +738,52 @@ export struct Hl7Message {
     #[req("REQ-MED-HL7")]
     export fn patient_id(&self) -> str? {
         self.component("PID", 3, 1)
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_id_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.component("PID", 3, 1));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_name_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.field("PID", 5));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_family_name_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.component("PID", 5, 1));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_given_name_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.component("PID", 5, 2));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_birth_date_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.component("PID", 7, 1));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_address_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.field("PID", 11));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_account_phi(&self) -> Phi<str>? {
+        return non_empty_phi(self.component("PID", 18, 1));
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn patient_demographics(&self) -> PatientDemographics {
+        return PatientDemographics {
+            patient_id: self.patient_id_phi(),
+            family_name: self.patient_family_name_phi(),
+            given_name: self.patient_given_name_phi(),
+            birth_date: self.patient_birth_date_phi(),
+            admin_sex: non_empty_opt(self.component("PID", 8, 1)),
+        };
     }
 }
 
@@ -542,7 +896,7 @@ export fn build_ack_at(
     return Ok(f"{msh}\r{msa}\r");
 }
 
-/// Builds a compliant HL7 v2 ACK response using the inbound MSH-7 timestamp (or `"20260101000000"` if absent).
+/// Builds a compliant HL7 v2 ACK response using the inbound MSH-7 timestamp (fail-closed if absent or invalid).
 #[req("REQ-MED-HL7")]
 export fn build_ack(
     msg: &Hl7Message,
@@ -552,10 +906,11 @@ export fn build_ack(
     sending_fac: str
 ) -> Result<str, Hl7Error> {
     let inbound_ts = msg.field("MSH", 7).unwrap_or("");
-    let ts = if is_valid_hl7_timestamp(inbound_ts) {
-        inbound_ts
-    } else {
-        "20260101000000"
-    };
-    return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, ts);
+    if !is_valid_hl7_timestamp(inbound_ts) {
+        return Err(Hl7Error {
+            code: "E_HL7_MISSING_TS",
+            detail: "missing or invalid MSH-7 timestamp; supply explicit timestamp via build_ack_at",
+        });
+    }
+    return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, inbound_ts);
 }

@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           TSAN_FLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
           clang -std=c99 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/framing_shim.c -o /tmp/framing_tsan.o
-          clang -std=c99 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/pacs_bridge_shim.c -o /tmp/pacs_tsan.o
+          clang -std=c99 -DSALUS_PACS_NO_TLS=1 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/pacs_bridge_shim.c -o /tmp/pacs_tsan.o
           clang++ -std=c++20 $TSAN_FLAGS -Iruntime/abi \
             tests/stress/cpu_job_pool_stress.cpp \
             /tmp/framing_tsan.o /tmp/pacs_tsan.o \

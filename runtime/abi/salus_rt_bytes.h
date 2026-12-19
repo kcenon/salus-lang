@@ -46,6 +46,20 @@ int32_t salus_rt_bytes_mllp_encode(int32_t handle, const char* hl7_payload);
 int32_t salus_rt_bytes_mllp_validate(int32_t handle);
 const char* salus_rt_bytes_mllp_decode(int32_t handle);
 
+/* Streaming byte-buffer reassembly for fragmented / pipelined MLLP TCP streams.
+ * - clear: resets buffered length to 0 and clears popped frame cache.
+ * - append_hex / append_str: appends raw bytes within max_bytes (or returns SALUS_BYTES_ERR_TOO_LARGE).
+ * - mllp_pop_status: extracts the next complete 0x0B <utf8> 0x1C 0x0D frame from the buffer front,
+ *   preserving trailing pipelined bytes. Returns payload byte length >= 0 on success,
+ *   SALUS_BYTES_ERR_TRUNCATED (-3) if incomplete, SALUS_BYTES_ERR_BAD_MAGIC (-4) on bad framing/smuggling,
+ *   or SALUS_BYTES_ERR_INVALID (-1) if payload is not valid UTF-8 without NUL.
+ * - mllp_pop_payload: returns the payload from the most recent successful mllp_pop_status call. */
+int32_t salus_rt_bytes_clear(int32_t handle);
+int32_t salus_rt_bytes_append_hex(int32_t handle, const char* hex_chunk);
+int32_t salus_rt_bytes_append_str(int32_t handle, const char* chunk);
+int32_t salus_rt_bytes_mllp_pop_status(int32_t handle);
+const char* salus_rt_bytes_mllp_pop_payload(int32_t handle);
+
 /* DICOM UL PDU framing: u8 type, u8 reserved(0), u32_be length, payload[length].
  * salus_rt_bytes_dicom_pdu_payload_str validates UTF-8 without embedded NUL and returns "" fail-closed otherwise. */
 int32_t salus_rt_bytes_dicom_pdu_encode(int32_t handle, int32_t pdu_type, const char* payload);

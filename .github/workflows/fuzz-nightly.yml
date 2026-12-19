@@ -134,7 +134,7 @@ jobs:
               ;;
             c99-obs-pacs)
               clang $C_FUZZ_FLAGS -c stdlib/salus/observability_shim.c -o /tmp/salus-fuzz-bin/observability_shim.o
-              clang $C_FUZZ_FLAGS -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
+              clang $C_FUZZ_FLAGS -DSALUS_PACS_NO_TLS=1 -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
 
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/observability_fuzz.cc /tmp/salus-fuzz-bin/observability_shim.o -lcrypto -lpthread -o /tmp/salus-fuzz-bin/observability_fuzz
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/pacs_bridge_fuzz.cc /tmp/salus-fuzz-bin/pacs_bridge_shim.o -lpthread -o /tmp/salus-fuzz-bin/pacs_bridge_fuzz

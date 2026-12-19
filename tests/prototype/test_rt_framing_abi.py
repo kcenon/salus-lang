@@ -113,6 +113,68 @@ export fn main() -> i32 {
     if framing::free_buf(h) != -6 {
         return 27;
     }
+
+    // Streaming MLLP reassembly: split across 0x1C|0x0D boundary, pipelined 2nd frame, smuggle & bounds checks
+    match framing::new_buf_raii(256) {
+        Ok(sb_in) => {
+            var sb = sb_in;
+            if sb.push_chunk_hex("0b").is_err() { return 28; }
+            if sb.push_chunk_str("MSH|^~\\\\&|A|1").is_err() { return 29; }
+            if sb.push_chunk_hex("1c").is_err() { return 30; }
+            match sb.pop_mllp() {
+                Ok(None) => {},
+                _ => return 31,
+            }
+            if sb.push_chunk_hex("0d0b").is_err() { return 32; }
+            if sb.push_chunk_str("PID|1||B").is_err() { return 33; }
+            match sb.pop_mllp() {
+                Ok(Some(f1)) => {
+                    if f1 != "MSH|^~\\\\&|A|1" { return 34; }
+                },
+                _ => return 35,
+            }
+            match sb.pop_mllp() {
+                Ok(None) => {},
+                _ => return 36,
+            }
+            if sb.push_chunk_hex("1c0d").is_err() { return 37; }
+            match sb.pop_mllp() {
+                Ok(Some(f2)) => {
+                    if f2 != "PID|1||B" { return 38; }
+                },
+                _ => return 39,
+            }
+            if sb.len() != 0 { return 40; }
+
+            // Smuggled 0x0B inside payload must fail closed on pop_mllp
+            if sb.push_chunk_hex("0b410b421c0d").is_err() { return 41; }
+            if sb.pop_mllp().is_ok() { return 42; }
+            if sb.clear().is_err() { return 43; }
+
+            // Invalid UTF-8 inside stream frame must fail closed on pop_mllp
+            if sb.push_chunk_hex("0b801c0d").is_err() { return 44; }
+            if sb.pop_mllp().is_ok() { return 45; }
+            if sb.clear().is_err() { return 46; }
+        },
+        Err(_) => return 47,
+    }
+
+    // Bounded non-mutating overflow check
+    match framing::new_buf_raii(8) {
+        Ok(tiny_in) => {
+            var tb = tiny_in;
+            if tb.push_chunk_str("123456").is_err() { return 48; }
+            match tb.push_chunk_str("789") {
+                Err(fe) => {
+                    if fe.code != -2 { return 49; }
+                },
+                Ok(_) => return 50,
+            }
+            if tb.len() != 6 { return 51; }
+        },
+        Err(_) => return 52,
+    }
+
     io::println("SALUS_TEST_OK");
     return 0;
 }
