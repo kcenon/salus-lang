@@ -1,0 +1,49 @@
+module cl44_accept_mutex_poison_recover;
+// claim: CL-44
+// rule: Panicking while holding a MutexGuard poisons the Mutex during unwind so subsequent lock and try_lock return LockError::Poisoned until clear_poison resets state.
+// release
+// out: fail-1
+// out: ok=false
+// out: poisoned=true
+// out: lock=Poisoned
+// out: try=Poisoned
+// out: cleared=true
+// out: after=42
+// out: final=99
+
+fn on_fail(attempt: i32) {
+    io::println(f"fail-{attempt}");
+}
+
+async fn holder(shared: Arc<Mutex<i32>>) {
+    if let Ok(g) = shared.lock() {
+        g.set(42);
+        assert(false);
+    }
+}
+
+async fn main() {
+    let init: i32 = 10;
+    let shared: Arc<Mutex<i32>> = Arc::new(Mutex::new(init));
+    let ok = task::supervise(0, 10, holder(shared.clone()), on_fail).await;
+    io::println(f"ok={ok}");
+    io::println(f"poisoned={shared.is_poisoned()}");
+    match shared.lock() {
+        Ok(_) => io::println("unexpected-ok"),
+        Err(LockError::Poisoned) => io::println("lock=Poisoned"),
+        Err(LockError::WouldBlock) => io::println("lock=WouldBlock"),
+    }
+    match shared.try_lock() {
+        Ok(_) => io::println("unexpected-try-ok"),
+        Err(LockError::Poisoned) => io::println("try=Poisoned"),
+        Err(LockError::WouldBlock) => io::println("try=WouldBlock"),
+    }
+    shared.clear_poison();
+    io::println(f"cleared={!shared.is_poisoned()}");
+    if let Ok(g) = shared.lock() {
+        io::println(f"after={g.replace(99)}");
+    }
+    if let Ok(g) = shared.lock() {
+        io::println(f"final={g.get()}");
+    }
+}

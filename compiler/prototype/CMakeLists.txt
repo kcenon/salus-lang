@@ -137,6 +137,7 @@ set(SALUS_RT_SOURCES
   native_arrays.cpp
   native_object.cpp
   native_owned.cpp
+  native_sync.cpp
   native_observe.cpp
   native_tasks.cpp
   native_text.cpp

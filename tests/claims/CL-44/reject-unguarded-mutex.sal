@@ -1,0 +1,9 @@
+module cl44_reject_unguarded_mutex;
+// claim: CL-44
+// rule: Mutex yields protected data only through an acquired lock guard; direct unguarded access is rejected statically.
+
+fn main() {
+    let init: i32 = 10;
+    let m: Mutex<i32> = Mutex::new(init);
+    io::println(m.get()); // reject: E_NAME
+}

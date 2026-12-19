@@ -148,10 +148,9 @@ async fn main() {
             f_ok = td / "ok.sal"
             f_ok.write_text(ok_src, encoding="utf-8")
             r_ok = run_salus("check", str(f_ok))
-            # Arc<Pair> without Cell passes is_sync_type and is_send_type (only rejected for move-only E_MOVE)
-            self.assertEqual(r_ok.returncode, 1, r_ok.stderr)
-            self.assertIn("[E_MOVE]", r_ok.stderr)
-            self.assertNotIn("[E_TYPE]", r_ok.stderr)
+            # Arc<Pair> without Cell satisfies Send+Sync and transfers across spawn_parallel.
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertEqual(r_ok.stderr, "")
 
 
 if __name__ == "__main__":

@@ -592,7 +592,8 @@ private:
         }
         static constexpr std::string_view kNonClonePrefixes[] = {
             "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<", "Phi<",
-            "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "Future<"};
+            "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "RwLock<",
+            "MutexGuard<", "RwLockReadGuard<", "RwLockWriteGuard<", "Future<"};
         for (const auto prefix : kNonClonePrefixes) {
             if (type_name.starts_with(prefix)) return false;
         }
@@ -3588,7 +3589,9 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi";
+                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi" ||
+                    path == "Cell" || path == "Channel" || path == "Mutex" || path == "RwLock" ||
+                    path == "channel::bounded";
                 const bool spatial = last_segment == "Point3" || last_segment == "Affine";
                 const bool structure_literal = !element_type && !spatial;
                 const Position argument_pos = cur_.pos;
@@ -3621,6 +3624,7 @@ private:
                     continue;
                 }
                 generic = true;
+                if (path == "channel::bounded" && is_punct("(")) break;
                 generic_pending = true;
             } else {
                 last_pos = cur_.pos;

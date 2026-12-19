@@ -47,6 +47,8 @@ public:
     static std::int32_t next_job(std::int32_t scope, Position pos);
     static void send(std::int32_t channel, std::int32_t value, Position pos);
     static std::int32_t receive(std::int32_t channel, Position pos);
+    static void send_payload(std::int32_t channel, ChannelPayload value, Position pos);
+    static ChannelPayload receive_payload(std::int32_t channel, Position pos);
 };
 
 class CoroTasks {
@@ -54,11 +56,14 @@ public:
     static int run(const RunOptions& options, TaskHit hit, Position pos, CoroEntryNewFn entry_new,
                    CoroPollFn entry_poll, CoroEntryResultFn entry_result);
     static std::int32_t take_reply(void* cx);
+    static ChannelPayload take_payload(void* cx);
     static void last_live_io_site(void* cx, const char*& source, std::int32_t& line, std::int32_t& col) noexcept;
     static std::int32_t now(void* cx);
     static bool is_aborting(void* cx) noexcept;
     static void req_send(void* cx, std::int32_t channel, std::int32_t value, Position pos);
     static void req_recv(void* cx, std::int32_t channel, Position pos);
+    static void req_send_payload(void* cx, std::int32_t channel, ChannelPayload value, Position pos);
+    static void req_recv_payload(void* cx, std::int32_t channel, Position pos);
     static void req_join(void* cx, std::int32_t scope, Position pos);
     static void req_close(void* cx, std::int32_t scope, Position pos);
     static void req_spawn(void* cx, std::int32_t scope, CoroTaskBuildFn build, CoroPollFn poll, Position pos);

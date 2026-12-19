@@ -356,7 +356,8 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
     std::vector<bool> array_ok(na, true);
     for (std::size_t s = 0; s < ns; ++s) {
         const auto& sh = module.structures[s];
-        if (sh.opaque_resource || sh.vector_element || sh.is_arc || sh.destructor != none) {
+        if (sh.opaque_resource || sh.vector_element || sh.is_arc ||
+            sh.sync_kind != StructShape::SyncKind::None || sh.destructor != none) {
             struct_ok[s] = false;
         }
     }
@@ -648,12 +649,28 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
             const auto& sh = module.structures[s];
             for (const Type f : sh.fields) check_cell_limit(f);
             if (sh.vector_element) check_cell_limit(*sh.vector_element);
+            if (sh.sync_payload) check_cell_limit(*sh.sync_payload);
             for (const auto& v : sh.variants) {
                 for (const Type f : v) check_cell_limit(f);
             }
         }
         for (std::size_t a = 0; a < na; ++a) {
             if (!array_ok[a]) check_cell_limit(module.arrays[a].element);
+        }
+        for (const auto& fn : module.functions) {
+            for (const auto& ins : fn.code) {
+                if (ins.op == Op::Send && ins.args.size() >= 2 && ins.args[1] < fn.slots.size()) {
+                    check_cell_limit(fn.slots[ins.args[1]]);
+                } else if (ins.op == Op::Receive && ins.dst != none && ins.dst < fn.slots.size()) {
+                    check_cell_limit(fn.slots[ins.dst]);
+                } else if ((ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) &&
+                           ins.target < module.functions.size()) {
+                    const auto& callee = module.functions[ins.target];
+                    for (Index p = 0; p < callee.parameters && p < callee.slots.size(); ++p) {
+                        check_cell_limit(callee.slots[p]);
+                    }
+                }
+            }
         }
     }
 
@@ -743,6 +760,12 @@ public:
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const Instruction& ins = fn_.code[pc];
             if (ins.op == Op::Format) format_slot_ = true;
+            if (ins.op == Op::MutexLock || ins.op == Op::MutexTryLock || ins.op == Op::MutexIntoInner ||
+                ins.op == Op::RwLockRead || ins.op == Op::RwLockTryRead ||
+                ins.op == Op::RwLockWrite || ins.op == Op::RwLockTryWrite ||
+                ins.op == Op::RwLockIntoInner || ins.op == Op::GuardSet) {
+                has_sync_ops_ = true;
+            }
             if (coroutine_) {
                 const bool is_coro_call = ins.op == Op::Call && !ctx_.repl &&
                     ins.target < ctx_.suspendable.size() && ctx_.suspendable[ins.target];
@@ -841,6 +864,10 @@ public:
         if (has_counted_slots_ && fn_.result != Type::Unit) {
             line("%retval = alloca " + ret_llvm_type(fn_));
         }
+        if (has_sync_ops_) {
+            line("%sync.guard = alloca ptr, align 8");
+            line("%sync.cell = alloca [3 x i64], align 8");
+        }
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
             if (is_counted(fn_.slots[s]) || (owns_type(fn_.slots[s]) && !ctx_.unboxed.is_unboxed(fn_.slots[s])) ||
                 is_unboxed_borrowed_slot(s)) {
@@ -926,6 +953,10 @@ public:
         if (has_supervise_) {
             line("%sup_out = alloca i32");
         }
+        if (has_sync_ops_) {
+            line("%sync.guard = alloca ptr, align 8");
+            line("%sync.cell = alloca [3 x i64], align 8");
+        }
         for (Index s = 0; s < fn_.slots.size(); ++s) {
             if (fn_.slots[s] == Type::Unit) continue;
             line(slot_name(s) + " = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 " +
@@ -962,6 +993,7 @@ private:
     bool coroutine_ = false;
     bool has_child_calls_ = false;
     bool has_supervise_ = false;
+    bool has_sync_ops_ = false;
     Index current_pc_ = 0;
     std::vector<Index> suspend_id_;
     std::vector<Index> slot_field_;
@@ -975,6 +1007,19 @@ private:
         out_ << "  " << text;
         if (current_dbg_loc_ != 0) out_ << ", !dbg !" << current_dbg_loc_;
         out_ << '\n';
+    }
+
+    salus::native::OwnedChild child_kind_of(Type type) const {
+        using salus::native::OwnedChild;
+        if (owns_type(type) && !ctx_.unboxed.is_unboxed(type)) return OwnedChild::Owned;
+        if (is_boxed_copy_array(type)) return OwnedChild::SharedArray;
+        if (is_counted_text(type)) return OwnedChild::SharedText;
+        return OwnedChild::Scalar;
+    }
+
+    static bool is_arc_type(const Module& module, Type type) {
+        return type.kind == Type::Struct && type.shape < module.structures.size() &&
+               module.structures[type.shape].is_arc;
     }
 
     std::string temp() { return "%t" + std::to_string(next_temp_++); }
@@ -1654,6 +1699,7 @@ private:
         case Op::VecElement:
         case Op::VecIndex:
         case Op::VecRemove:
+        case Op::VecSwapRemove:
         case Op::VecRetainKeep:
         case Op::VecRetainReject:
         case Op::VecRetainFinish:
@@ -1674,22 +1720,10 @@ private:
             task_call(ins, "@salus_channel_new", Type::Channel, {Type::I32});
             return;
         case Op::Send:
-            if (coroutine_) {
-                coro_task_req(ins, "@salus_coro_req_send", ctx_.runtime.coro_req_send, Type::Unit,
-                              {Type::Channel, Type::I32});
-            } else {
-                ctx_.runtime.channel_send = true;
-                task_call(ins, "@salus_channel_send", Type::Unit, {Type::Channel, Type::I32});
-            }
+            emit_channel_send(ins);
             return;
         case Op::Receive:
-            if (coroutine_) {
-                coro_task_req(ins, "@salus_coro_req_recv", ctx_.runtime.coro_req_recv, Type::I32,
-                              {Type::Channel});
-            } else {
-                ctx_.runtime.channel_receive = true;
-                task_call(ins, "@salus_channel_receive", Type::I32, {Type::Channel});
-            }
+            emit_channel_recv(ins);
             return;
         case Op::ScopeOpen:
             ctx_.runtime.scope_open = true;
@@ -1744,18 +1778,90 @@ private:
                 owned_cell(load(ins.args.at(0)), std::to_string(ins.target)));
             return;
         case Op::CellRead: {
-            const std::string address = load(ins.args.at(0));
+            const Type elem = slot_type(ins.dst);
+            const std::string addr = load(ins.args.at(0));
             const std::string value = temp();
-            line(value + " = load i32, ptr " + address);
-            store(ins.dst, Type::I32, value);
+            line(value + " = load " + val_llvm_type(elem) + ", ptr " + addr);
+            if (ctx_.unboxed.is_unboxed(elem)) store_unboxed_owned(ins.dst, elem, value);
+            else assign(ins.dst, elem, value, false);
             return;
         }
         case Op::CellWrite: {
-            const std::string address = load(ins.args.at(0));
-            const std::string value = load(ins.args.at(1));
-            line("store i32 " + value + ", ptr " + address);
+            const Type elem = slot_type(ins.args.at(1));
+            const bool boxed_owned = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
+            const std::string addr = load(ins.args.at(0));
+            std::string old;
+            if (boxed_owned || is_counted(elem)) {
+                old = temp();
+                line(old + " = load ptr, ptr " + addr);
+            }
+            const std::string next = load_value(ins.args.at(1));
+            if (is_counted(elem)) retain(next, elem);
+            line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + addr);
+            if (boxed_owned) {
+                clear(ins.args.at(1));
+                drop_owned(old);
+            } else if (is_counted(elem)) {
+                release(old, elem);
+            }
             return;
         }
+        case Op::CellSwap: {
+            const Type elem = slot_type(ins.dst);
+            const bool boxed_owned = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
+            const std::string addr = load(ins.args.at(0));
+            const std::string old = temp();
+            line(old + " = load " + val_llvm_type(elem) + ", ptr " + addr);
+            const std::string next = load_value(ins.args.at(1));
+            if (is_counted(elem)) retain(next, elem);
+            line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + addr);
+            if (boxed_owned) clear(ins.args.at(1));
+            if (ctx_.unboxed.is_unboxed(elem)) store_unboxed_owned(ins.dst, elem, old);
+            else if (boxed_owned) place_owned(ins.dst, elem, old);
+            else assign(ins.dst, elem, old, true);
+            return;
+        }
+        case Op::MutexNew:
+        case Op::RwLockNew:
+            emit_sync_new(ins);
+            return;
+        case Op::MutexIsPoisoned:
+        case Op::RwLockIsPoisoned: {
+            const bool is_mtx = ins.op == Op::MutexIsPoisoned;
+            if (is_mtx) ctx_.runtime.sync_mutex = true;
+            else ctx_.runtime.sync_rwlock = true;
+            const std::string raw = temp();
+            line(raw + " = call i32 " + std::string(is_mtx ? "@salus_mutex_is_poisoned" : "@salus_rwlock_is_poisoned") +
+                 "(ptr " + load(arg(ins, 0)) + ")");
+            const std::string b = temp();
+            line(b + " = icmp ne i32 " + raw + ", 0");
+            store(ins.dst, Type::Bool, b);
+            return;
+        }
+        case Op::MutexClearPoison:
+        case Op::RwLockClearPoison: {
+            const bool is_mtx = ins.op == Op::MutexClearPoison;
+            if (is_mtx) ctx_.runtime.sync_mutex = true;
+            else ctx_.runtime.sync_rwlock = true;
+            line("call void " + std::string(is_mtx ? "@salus_mutex_clear_poison" : "@salus_rwlock_clear_poison") +
+                 "(ptr " + load(arg(ins, 0)) + ")");
+            return;
+        }
+        case Op::MutexLock:
+        case Op::MutexTryLock:
+        case Op::MutexIntoInner:
+        case Op::RwLockRead:
+        case Op::RwLockTryRead:
+        case Op::RwLockWrite:
+        case Op::RwLockTryWrite:
+        case Op::RwLockIntoInner:
+            emit_sync_acquire(ins);
+            return;
+        case Op::GuardGet:
+        case Op::GuardSet:
+        case Op::GuardReplace:
+            emit_guard_op(ins);
+            return;
         case Op::AtomicNew:
             ctx_.runtime.atomic_new = true;
             task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
@@ -2847,15 +2953,16 @@ private:
             return;
         }
         const bool reject = ins.op == Op::VecRetainReject;
-        if (ins.op == Op::VecElement || ins.op == Op::VecIndex || ins.op == Op::VecRemove || reject) {
+        const bool remove = ins.op == Op::VecRemove;
+        const bool swap_remove = ins.op == Op::VecSwapRemove;
+        if (ins.op == Op::VecElement || ins.op == Op::VecIndex || remove || swap_remove || reject) {
             if (slot_type(src) != Type::I32 ||
                 ((ins.dst != none || !reject || owns_type(element)) && slot_type(ins.dst) != element))
                 invalid("vector index or element type mismatch");
-            const bool remove = ins.op == Op::VecRemove;
-            const bool moves = remove || reject;
+            const bool moves = remove || swap_remove || reject;
             const std::string index = load(src);
             // 부호 없는 비교라 음수 첨자도 범위 밖으로 걸린다.
-            if (remove || ins.op == Op::VecIndex) {
+            if (remove || swap_remove || ins.op == Op::VecIndex) {
                 const std::string length = vector_length(object);
                 const std::string in_bounds = temp();
                 line(in_bounds + " = icmp ult i32 " + index + ", " + length);
@@ -2872,7 +2979,10 @@ private:
                 value = temp();
                 line(value + " = load " + val_llvm_type(element) + ", ptr " + cell);
             }
-            if (remove) {
+            if (swap_remove) {
+                ctx_.runtime.vector_swap_erase = true;
+                line("call void @salus_vector_swap_erase(ptr " + object + ", i32 " + index + ")");
+            } else if (remove) {
                 ctx_.runtime.vector_erase = true;
                 line("call void @salus_vector_erase(ptr " + object + ", i32 " + index + ")");
             } else if (reject) {
@@ -2887,10 +2997,7 @@ private:
         }
         if (slot_type(src) != element) invalid("vector element type mismatch");
         using salus::native::OwnedChild;
-        OwnedChild kind = OwnedChild::Scalar;
-        if (boxed_owned_elem) kind = OwnedChild::Owned;
-        else if (is_boxed_copy_array(element)) kind = OwnedChild::SharedArray;
-        else if (is_counted_text(element)) kind = OwnedChild::SharedText;
+        const OwnedChild kind = child_kind_of(element);
         ctx_.runtime.vector_append = true;
         const std::string cell = temp();
         line(cell + " = call ptr @salus_vector_append(ptr " + object + ", i32 " +
@@ -3155,7 +3262,7 @@ private:
         for (std::size_t k = 0; k < callee.parameters; ++k) {
             const Type type = callee.slots[k];
             if (slot_type(arg(ins, k + 1)) != type) invalid("spawn argument type mismatch");
-            if (owns_type(type)) invalid("move-only spawn parameter");
+            if (owns_type(type) && !is_arc_type(ctx_.module, type)) invalid("move-only spawn parameter");
         }
         const std::string scope_value = load(scope);
         ctx_.runtime.args_new = true;
@@ -3170,6 +3277,10 @@ private:
             } else if (is_counted_text(type)) {
                 ctx_.runtime.args_keep_text = true;
                 line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_arc_type(ctx_.module, type)) {
+                ctx_.runtime.args_keep_owned = true;
+                line("call void @salus_args_keep_owned(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+                clear(ins.args[k + 1]);
             } else {
                 ctx_.runtime.args_cell = true;
                 const std::string cell = temp();
@@ -3237,6 +3348,10 @@ private:
             } else if (is_counted_text(type)) {
                 ctx_.runtime.args_keep_text = true;
                 line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_arc_type(ctx_.module, type)) {
+                ctx_.runtime.args_keep_owned = true;
+                line("call void @salus_args_keep_owned(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+                clear(ins.args[k + 2]);
             } else {
                 ctx_.runtime.args_cell = true;
                 const std::string cell = temp();
@@ -3933,6 +4048,280 @@ private:
         open_ = false;
     }
 
+    void emit_channel_send(const Instruction& ins) {
+        const Type elem = slot_type(arg(ins, 1));
+        if (elem == Type::I32) {
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_send", ctx_.runtime.coro_req_send, Type::Unit,
+                              {Type::Channel, Type::I32});
+            } else {
+                ctx_.runtime.channel_send = true;
+                task_call(ins, "@salus_channel_send", Type::Unit, {Type::Channel, Type::I32});
+            }
+            return;
+        }
+        const auto kind = child_kind_of(elem);
+        ctx_.runtime.chan_box = true;
+        const std::string box = throwing_call(
+            "ptr", "@salus_chan_box_new", "i32 " + std::to_string(static_cast<std::int32_t>(kind)));
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_chan_box_cell(ptr " + box + ")");
+        const std::string val = load_value(ins.args[1]);
+        if (is_counted(elem)) retain(val, elem);
+        line("store " + val_llvm_type(elem) + ' ' + val + ", ptr " + cell);
+        if (kind == salus::native::OwnedChild::Owned) clear(ins.args[1]);
+        if (coroutine_) {
+            ctx_.runtime.coro_req_send_box = true;
+            const std::string req_args = "ptr %cx, i32 " + load(arg(ins, 0)) + ", ptr " + box + ", " +
+                coro_position(ins.pos);
+            (void)coro_suspend_req("void", "@salus_coro_req_send_box", req_args);
+        } else {
+            ctx_.runtime.channel_send_box = true;
+            const std::string operands = "i32 " + load(arg(ins, 0)) + ", ptr " + box + ", " +
+                ctx_.task_position(ins.pos);
+            throwing_call("void", ctx_.task_entry("@salus_channel_send_box"), operands);
+        }
+    }
+
+    void emit_channel_recv(const Instruction& ins) {
+        const Type elem = slot_type(ins.dst);
+        if (elem == Type::I32) {
+            if (coroutine_) {
+                coro_task_req(ins, "@salus_coro_req_recv", ctx_.runtime.coro_req_recv, Type::I32,
+                              {Type::Channel});
+            } else {
+                ctx_.runtime.channel_receive = true;
+                task_call(ins, "@salus_channel_receive", Type::I32, {Type::Channel});
+            }
+            return;
+        }
+        std::string box;
+        if (coroutine_) {
+            ctx_.runtime.coro_req_recv_box = true;
+            const std::string req_args = "ptr %cx, i32 " + load(arg(ins, 0)) + ", " + coro_position(ins.pos);
+            (void)coro_suspend_req("void", "@salus_coro_req_recv_box", req_args);
+            box = temp();
+            line(box + " = call ptr @salus_coro_take_box(ptr %cx)");
+        } else {
+            ctx_.runtime.channel_recv_box = true;
+            const std::string operands = "i32 " + load(arg(ins, 0)) + ", " + ctx_.task_position(ins.pos);
+            box = throwing_call("ptr", ctx_.task_entry("@salus_channel_recv_box"), operands);
+        }
+        ctx_.runtime.chan_box = true;
+        const std::string is_null = temp();
+        const std::string unpack_lbl = fresh_label();
+        const std::string skip_lbl = fresh_label();
+        const std::string done_lbl = fresh_label();
+        line(is_null + " = icmp eq ptr " + box + ", null");
+        line("br i1 " + is_null + ", label %" + skip_lbl + ", label %" + unpack_lbl);
+        start_block(unpack_lbl);
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_chan_box_cell(ptr " + box + ")");
+        const std::string val = temp();
+        line(val + " = load " + val_llvm_type(elem) + ", ptr " + cell);
+        line("call void @salus_chan_box_take(ptr " + box + ")");
+        if (ctx_.unboxed.is_unboxed(elem)) store_unboxed_owned(ins.dst, elem, val);
+        else if (owns_type(elem)) place_owned(ins.dst, elem, val);
+        else assign(ins.dst, elem, val, true);
+        line("br label %" + done_lbl);
+        start_block(skip_lbl);
+        line("br label %" + done_lbl);
+        start_block(done_lbl);
+    }
+
+    void emit_sync_new(const Instruction& ins) {
+        const bool is_mtx = ins.op == Op::MutexNew;
+        if (is_mtx) ctx_.runtime.sync_mutex = true;
+        else ctx_.runtime.sync_rwlock = true;
+        const Type payload = slot_type(arg(ins, 0));
+        const auto kind = child_kind_of(payload);
+        const std::string obj = throwing_call(
+            "ptr", is_mtx ? "@salus_mutex_new" : "@salus_rwlock_new",
+            "i32 " + std::to_string(static_cast<std::int32_t>(kind)) + ", " + position_args(ins.pos));
+        const std::string cell = temp();
+        line(cell + " = call ptr " + std::string(is_mtx ? "@salus_mutex_cell" : "@salus_rwlock_cell") +
+             "(ptr " + obj + ")");
+        const std::string val = load_value(ins.args[0]);
+        if (is_counted(payload)) retain(val, payload);
+        line("store " + val_llvm_type(payload) + ' ' + val + ", ptr " + cell);
+        if (kind == salus::native::OwnedChild::Owned) clear(ins.args[0]);
+        place_owned(ins.dst, slot_type(ins.dst), obj);
+    }
+
+    void emit_sync_acquire(const Instruction& ins) {
+        const bool is_into = ins.op == Op::MutexIntoInner || ins.op == Op::RwLockIntoInner;
+        const bool is_mtx = ins.op == Op::MutexLock || ins.op == Op::MutexTryLock || ins.op == Op::MutexIntoInner;
+        if (is_mtx) ctx_.runtime.sync_mutex = true;
+        else ctx_.runtime.sync_rwlock = true;
+        const Type res_type = slot_type(ins.dst);
+        const StructShape& res_shape = structure_of(ctx_.module, res_type);
+        const Type ok_type = res_shape.variants.at(0).at(1);
+        const Type err_type = res_shape.variants.at(1).at(1);
+        const std::string lock_ptr = load(arg(ins, 0));
+        std::string st;
+        if (is_into) {
+            line("store [3 x i64] zeroinitializer, ptr %sync.cell");
+            clear(ins.args.at(0));
+            st = throwing_call("i32", is_mtx ? "@salus_mutex_into_inner" : "@salus_rwlock_into_inner",
+                               "ptr " + lock_ptr + ", ptr %sync.cell");
+        } else if (is_mtx) {
+            line("store ptr null, ptr %sync.guard");
+            const std::string src = ctx_.pool.c_string(ctx_.source_of(ins.pos));
+            const int is_try = (ins.op == Op::MutexTryLock) ? 1 : 0;
+            st = throwing_call("i32", "@salus_mutex_lock",
+                               "ptr " + lock_ptr + ", i32 " + std::to_string(is_try) +
+                                   ", ptr %sync.guard, ptr " + src + ", " + position_args(ins.pos));
+        } else {
+            line("store ptr null, ptr %sync.guard");
+            const std::string src = ctx_.pool.c_string(ctx_.source_of(ins.pos));
+            const int mode = ins.op == Op::RwLockRead ? 0 :
+                             ins.op == Op::RwLockWrite ? 1 :
+                             ins.op == Op::RwLockTryRead ? 2 : 3;
+            st = throwing_call("i32", "@salus_rwlock_acquire",
+                               "ptr " + lock_ptr + ", i32 " + std::to_string(mode) +
+                                   ", ptr %sync.guard, ptr " + src + ", " + position_args(ins.pos));
+        }
+        const std::string ok_cond = temp();
+        const std::string ok_lbl = fresh_label();
+        const std::string err_lbl = fresh_label();
+        const std::string done_lbl = fresh_label();
+        line(ok_cond + " = icmp eq i32 " + st + ", 0");
+        line("br i1 " + ok_cond + ", label %" + ok_lbl + ", label %" + err_lbl);
+
+        start_block(ok_lbl);
+        std::string ok_val;
+        if (is_into) {
+            ok_val = temp();
+            line(ok_val + " = load " + val_llvm_type(ok_type) + ", ptr %sync.cell");
+        } else {
+            ok_val = temp();
+            line(ok_val + " = load ptr, ptr %sync.guard");
+        }
+        if (ctx_.unboxed.is_unboxed_struct(res_type)) {
+            const auto& st_layout = ctx_.unboxed.structs[res_type.shape];
+            const std::string dst_ptr = slot_name(ins.dst);
+            line("store " + st_layout.llvm_type + " zeroinitializer, ptr " + dst_ptr);
+            const std::string tag_ptr = temp();
+            line(tag_ptr + " = getelementptr inbounds " + st_layout.variant_types.at(0) + ", ptr " + dst_ptr +
+                 ", i32 0, i32 0");
+            line("store i32 0, ptr " + tag_ptr);
+            const std::string pay_ptr = temp();
+            line(pay_ptr + " = getelementptr inbounds " + st_layout.variant_types.at(0) + ", ptr " + dst_ptr +
+                 ", i32 0, i32 1");
+            line("store " + val_llvm_type(ok_type) + ' ' + ok_val + ", ptr " + pay_ptr);
+        } else {
+            const std::string res_ok = owned_new(2, "null", "null", ins.pos, res_shape.destructor);
+            const std::string tag_cell = owned_cell(res_ok, "0");
+            line("store i32 0, ptr " + tag_cell);
+            const std::string pay_cell = owned_cell(res_ok, "1");
+            line("store " + val_llvm_type(ok_type) + ' ' + ok_val + ", ptr " + pay_cell);
+            const auto kind = child_kind_of(ok_type);
+            if (kind != salus::native::OwnedChild::Scalar) {
+                ctx_.runtime.owned_tag = true;
+                line("call void @salus_owned_tag(ptr " + res_ok + ", i32 1, i32 " +
+                     std::to_string(static_cast<std::int32_t>(kind)) + ")");
+            }
+            place_owned(ins.dst, res_type, res_ok);
+        }
+        line("br label %" + done_lbl);
+
+        start_block(err_lbl);
+        const std::string is_poisoned = temp();
+        const std::string err_tag = temp();
+        line(is_poisoned + " = icmp eq i32 " + st + ", 1");
+        line(err_tag + " = select i1 " + is_poisoned + ", i32 0, i32 1");
+        if (ctx_.unboxed.is_unboxed_struct(res_type)) {
+            const auto& st_layout = ctx_.unboxed.structs[res_type.shape];
+            const std::string dst_ptr = slot_name(ins.dst);
+            line("store " + st_layout.llvm_type + " zeroinitializer, ptr " + dst_ptr);
+            const std::string tag_ptr = temp();
+            line(tag_ptr + " = getelementptr inbounds " + st_layout.variant_types.at(1) + ", ptr " + dst_ptr +
+                 ", i32 0, i32 0");
+            line("store i32 1, ptr " + tag_ptr);
+            const std::string err_ptr = temp();
+            line(err_ptr + " = getelementptr inbounds " + st_layout.variant_types.at(1) + ", ptr " + dst_ptr +
+                 ", i32 0, i32 1");
+            if (ctx_.unboxed.is_unboxed_struct(err_type)) {
+                const auto& err_layout = ctx_.unboxed.structs[err_type.shape];
+                const std::string et_ptr = temp();
+                line(et_ptr + " = getelementptr inbounds " + err_layout.variant_types.at(0) + ", ptr " + err_ptr +
+                     ", i32 0, i32 0");
+                line("store i32 " + err_tag + ", ptr " + et_ptr);
+            } else {
+                const std::string err_obj = owned_new(1, "null", "null", ins.pos);
+                const std::string e_cell = owned_cell(err_obj, "0");
+                line("store i32 " + err_tag + ", ptr " + e_cell);
+                line("store ptr " + err_obj + ", ptr " + err_ptr);
+            }
+        } else {
+            const std::string res_err = owned_new(2, "null", "null", ins.pos, res_shape.destructor);
+            const std::string tag_cell = owned_cell(res_err, "0");
+            line("store i32 1, ptr " + tag_cell);
+            const std::string err_cell = owned_cell(res_err, "1");
+            if (ctx_.unboxed.is_unboxed_struct(err_type)) {
+                const auto& err_layout = ctx_.unboxed.structs[err_type.shape];
+                const std::string et_ptr = temp();
+                line(et_ptr + " = getelementptr inbounds " + err_layout.variant_types.at(0) + ", ptr " + err_cell +
+                     ", i32 0, i32 0");
+                line("store i32 " + err_tag + ", ptr " + et_ptr);
+            } else {
+                const std::string err_obj = owned_new(1, "null", "null", ins.pos);
+                const std::string e_cell = owned_cell(err_obj, "0");
+                line("store i32 " + err_tag + ", ptr " + e_cell);
+                line("store ptr " + err_obj + ", ptr " + err_cell);
+                ctx_.runtime.owned_tag = true;
+                line("call void @salus_owned_tag(ptr " + res_err + ", i32 1, i32 " +
+                     std::to_string(static_cast<std::int32_t>(salus::native::OwnedChild::Owned)) + ")");
+            }
+            place_owned(ins.dst, res_type, res_err);
+        }
+        line("br label %" + done_lbl);
+        start_block(done_lbl);
+    }
+
+    void emit_guard_op(const Instruction& ins) {
+        ctx_.runtime.sync_guard = true;
+        const std::string guard = load(arg(ins, 0));
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_guard_cell(ptr " + guard + ")");
+        if (ins.op == Op::GuardGet) {
+            const Type elem = slot_type(ins.dst);
+            const std::string val = temp();
+            line(val + " = load " + val_llvm_type(elem) + ", ptr " + cell);
+            if (ctx_.unboxed.is_unboxed(elem)) store_unboxed_owned(ins.dst, elem, val);
+            else assign(ins.dst, elem, val, false);
+            return;
+        }
+        const Type elem = slot_type(ins.args.at(1));
+        const bool boxed_owned = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
+        if (ins.op == Op::GuardSet) {
+            const bool need_old = boxed_owned || is_counted(elem);
+            if (need_old) {
+                line("store [3 x i64] zeroinitializer, ptr %sync.cell");
+                const std::string old = temp();
+                line(old + " = load " + val_llvm_type(elem) + ", ptr " + cell);
+                line("store " + val_llvm_type(elem) + ' ' + old + ", ptr %sync.cell");
+            }
+            const std::string next = load_value(ins.args.at(1));
+            if (is_counted(elem)) retain(next, elem);
+            line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + cell);
+            if (boxed_owned) clear(ins.args.at(1));
+            if (need_old) {
+                throwing_call("void", "@salus_guard_drop_old", "ptr " + guard + ", ptr %sync.cell");
+            }
+            return;
+        }
+        const std::string old = temp();
+        line(old + " = load " + val_llvm_type(elem) + ", ptr " + cell);
+        const std::string next = load_value(ins.args.at(1));
+        if (is_counted(elem)) retain(next, elem);
+        line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + cell);
+        if (boxed_owned) clear(ins.args.at(1));
+        if (ctx_.unboxed.is_unboxed(elem)) store_unboxed_owned(ins.dst, elem, old);
+        else if (boxed_owned) place_owned(ins.dst, elem, old);
+        else assign(ins.dst, elem, old, true);
+    }
+
     // 계수되는 모든 프레임 참조를 해제한다: 복사 배열, 동적 텍스트 슬롯
     // 및 대기 중인 형식 빌더(null 참조는 아무 일도 하지 않는다).
     void release_counted_slots() {
@@ -4243,11 +4632,19 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
         if (type == Type::Unit) invalid("unit parameter");
-        if (ctx.module.owns(type)) invalid("move-only spawn parameter");
+        const bool is_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
+                            ctx.module.structures[type.shape].is_arc;
+        if (ctx.module.owns(type) && !is_arc) invalid("move-only spawn parameter");
         ctx.runtime.args_cell = true;
         const std::string index = std::to_string(p);
         out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
-        out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        if (is_arc) {
+            ctx.runtime.arc = true;
+            out << "  %raw" << index << " = load ptr, ptr %c" << index << '\n';
+            out << "  %v" << index << " = call ptr @salus_arc_clone(ptr %raw" << index << ")\n";
+        } else {
+            out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        }
         list += ", " + llvm_type(type) + " %v" + index;
     }
     if (target.result == Type::I32) {
@@ -4268,11 +4665,19 @@ void emit_coro_task_callback(const Context& ctx, Index function, std::ostream& o
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
         if (type == Type::Unit) invalid("unit parameter");
-        if (ctx.module.owns(type)) invalid("move-only spawn parameter");
+        const bool is_arc = type.kind == Type::Struct && type.shape < ctx.module.structures.size() &&
+                            ctx.module.structures[type.shape].is_arc;
+        if (ctx.module.owns(type) && !is_arc) invalid("move-only spawn parameter");
         ctx.runtime.args_cell = true;
         const std::string index = std::to_string(p);
         out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
-        out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        if (is_arc) {
+            ctx.runtime.arc = true;
+            out << "  %raw" << index << " = load ptr, ptr %c" << index << '\n';
+            out << "  %v" << index << " = call ptr @salus_arc_clone(ptr %raw" << index << ")\n";
+        } else {
+            out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        }
         list += ", " + llvm_type(type) + " %v" + index;
     }
     out << "  %frame = call ptr " << coro_new_symbol(function) << '(' << list << ")\n"
@@ -4617,6 +5022,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_vector_len", "i32", "ptr %object"},
         {"salus_vector_append", "ptr", "ptr %object, i32 %kind"},
         {"salus_vector_erase", "void", "ptr %object, i32 %index"},
+        {"salus_vector_swap_erase", "void", "ptr %object, i32 %index"},
         {"salus_vector_retain_keep", "void", "ptr %object, i32 %index"},
         {"salus_vector_retain_reject", "void", "ptr %object, i32 %index"},
         {"salus_vector_retain_finish", "void", "ptr %object"},
@@ -4736,7 +5142,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_for_write = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     runtime.arc = false;
-    runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;
+    runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_swap_erase =
+        runtime.vector_retain = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 

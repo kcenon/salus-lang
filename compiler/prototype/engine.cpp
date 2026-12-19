@@ -778,6 +778,11 @@ detail::Type detail::parse_error_type() {
     return struct_type(error.info);
 }
 
+detail::Type detail::lock_error_type() {
+    static const BuiltinEnum error("LockError", {{"Poisoned", {}}, {"WouldBlock", {}}});
+    return struct_type(error.info);
+}
+
 detail::Type detail::checked_result_type(bool has_byte) {
     static const BuiltinEnum unit("Result<void>", {{"Ok", {}}, {"Err", {checked_error_type()}}}, StructInfo::ResultKind::Concrete);
     static const BuiltinEnum byte("Result<u8>", {{"Ok", {simple_type(Kind::UInt8)}}, {"Err", {checked_error_type()}}},
@@ -1118,6 +1123,7 @@ std::string detail::type_identity(const Type& type) {
         const StructInfo& structure = *type.structure;
         if (&structure == checked_error_type().structure) return "builtin:Error";
         if (&structure == parse_error_type().structure) return "builtin:ParseError";
+        if (&structure == lock_error_type().structure) return "builtin:LockError";
         if (structure.owned_future) {
             const auto& closure = *structure.owned_future;
             std::string identity = "future:" + scoped_name(structure.decl->pos.file, structure.decl->name) + "(";
@@ -1132,6 +1138,16 @@ std::string detail::type_identity(const Type& type) {
         }
         if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
         if (structure.arc) return "Arc<" + type_identity(structure.fields.front()) + ">";
+        if (structure.sync_kind == StructInfo::SyncKind::Mutex)
+            return "Mutex<" + type_identity(*structure.sync_payload) + ">";
+        if (structure.sync_kind == StructInfo::SyncKind::MutexGuard)
+            return "MutexGuard<" + type_identity(*structure.sync_payload) + ">";
+        if (structure.sync_kind == StructInfo::SyncKind::RwLock)
+            return "RwLock<" + type_identity(*structure.sync_payload) + ">";
+        if (structure.sync_kind == StructInfo::SyncKind::RwLockReadGuard)
+            return "RwLockReadGuard<" + type_identity(*structure.sync_payload) + ">";
+        if (structure.sync_kind == StructInfo::SyncKind::RwLockWriteGuard)
+            return "RwLockWriteGuard<" + type_identity(*structure.sync_payload) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         const auto nominal = "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
         if (!structure.type_argument) return nominal;
@@ -1149,6 +1165,12 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::RawPtr)
         return std::string(type.mutable_ptr ? "*mut " : "*const ") +
             (type.element ? type_identity(*type.element) : std::string("void"));
+    if (type.kind == Kind::Channel)
+        return "Channel<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
+    if (type.kind == Kind::Cell)
+        return "Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
+    if (type.kind == Kind::CellRef)
+        return "&Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.owned_text) return "String";
     return type_text(type);
 }

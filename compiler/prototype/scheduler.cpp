@@ -117,14 +117,17 @@ struct Waiter {
     Position pos;
     Channel* ch;
     Group* group;
-    std::int32_t value; // 페이로드, 또는 Op::Sleep이면 깨어날 틱
+    std::int32_t value; // Op::Sleep이면 깨어날 틱
+    ChannelPayload payload{};
+    ChannelPayload* payload_out = nullptr;
     Scheduler::Task* task = nullptr;
     Scheduler::TimerKey key{};
     bool parked = false;
     bool suspended = false;
 
-    Waiter(Scheduler* s_, Op op_, Position pos_, Channel* ch_, Group* g_, std::int32_t v_)
-        : s(s_), op(op_), pos(pos_), ch(ch_), group(g_), value(v_) {}
+    Waiter(Scheduler* s_, Op op_, Position pos_, Channel* ch_, Group* g_, std::int32_t v_,
+           ChannelPayload p_ = {}, ChannelPayload* out_ = nullptr)
+        : s(s_), op(op_), pos(pos_), ch(ch_), group(g_), value(v_), payload(std::move(p_)), payload_out(out_) {}
     Waiter(const Waiter&) = delete;
     Waiter& operator=(const Waiter&) = delete;
     ~Waiter() {
@@ -165,21 +168,21 @@ struct Waiter {
             if (!ch->receivers.empty()) { // 가장 오래된 수신자에게 직접 넘긴다
                 Waiter* r = ch->receivers.front();
                 ch->receivers.pop_front();
-                r->value = value;
+                r->payload = std::move(payload);
                 s->emit(task->id, "send", "task.send", pos);
                 s->wake(r);
             } else {
-                ch->buffer.push_back(value);
+                ch->buffer.push_back(std::move(payload));
                 s->emit(task->id, "send", "task.send", pos);
             }
         } else if (op == Op::Receive) {
-            value = ch->buffer.front();
+            payload = std::move(ch->buffer.front());
             ch->buffer.pop_front();
             s->emit(task->id, "receive", "task.receive", pos);
             if (!ch->senders.empty()) { // 가장 오래 막힌 송신자의 값을 순서대로 받아들인다
                 Waiter* w = ch->senders.front();
                 ch->senders.pop_front();
-                ch->buffer.push_back(w->value);
+                ch->buffer.push_back(std::move(w->payload));
                 s->emit(w->task->id, "send", "task.send", w->pos);
                 s->wake(w);
             }
@@ -207,6 +210,10 @@ struct Waiter {
         s->enter(); // 다른 연산이 이미 이 태스크를 깨웠더라도 다시 검사한다.
         if (op == Op::Join) s->emit(task->id, "join", "task.scope-join", pos);
         if (op == Op::Receive && suspended) s->emit(task->id, "receive", "task.receive", pos);
+        if (op == Op::Receive && payload_out) {
+            *payload_out = std::move(payload);
+            return payload_out->scalar;
+        }
         return value;
     }
 };
@@ -553,17 +560,27 @@ Routine<int> Scheduler::join(std::shared_ptr<Group> group, Position pos) {
 }
 
 Routine<int> Scheduler::send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos) {
-    if (!channel) throw std::logic_error("send requires a channel");
-    if (can_switch()) co_await YieldAwaiter{this, current_};
-    co_await Waiter(this, Op::Send, pos, channel.get(), nullptr, value);
-    co_return 0;
+    co_return co_await send_payload(std::move(channel), ChannelPayload{value, {}}, pos);
 }
 
 Routine<int> Scheduler::receive(std::shared_ptr<Channel> channel, Position pos) {
+    ChannelPayload payload = co_await receive_payload(std::move(channel), pos);
+    co_return payload.scalar;
+}
+
+Routine<int> Scheduler::send_payload(std::shared_ptr<Channel> channel, ChannelPayload value, Position pos) {
+    if (!channel) throw std::logic_error("send requires a channel");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
+    co_await Waiter(this, Op::Send, pos, channel.get(), nullptr, 0, std::move(value));
+    co_return 0;
+}
+
+Routine<ChannelPayload> Scheduler::receive_payload(std::shared_ptr<Channel> channel, Position pos) {
     if (!channel) throw std::logic_error("receive requires a channel");
     if (can_switch()) co_await YieldAwaiter{this, current_};
-    std::int32_t v = co_await Waiter(this, Op::Receive, pos, channel.get(), nullptr, 0);
-    co_return v;
+    ChannelPayload out{};
+    co_await Waiter(this, Op::Receive, pos, channel.get(), nullptr, 0, {}, &out);
+    co_return out;
 }
 
 std::int32_t Scheduler::now() const { return now_; }

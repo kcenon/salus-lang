@@ -341,11 +341,10 @@ TYPE_CASES = (
     Case("E_TYPE-range-element", "범위 타입은 Range<i32>뿐이다",
          "compiler/prototype/engine.cpp:375", "module m;\nfn f(r: Range<f64>) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] unsupported range type `Range<f64>`; write Range<i32>\n")),
-    Case("E_TYPE-channel-element", "채널은 i32만 나른다",
-         "docs/usage.md#채널의-수신-순서-확인하기; compiler/prototype/engine.cpp:388",
-         "module m;\nfn f(c: Channel<str>) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_TYPE] unsupported channel type `Channel<str>`; channels carry only i32, write "
-                 "Channel<i32>\n")),
+    Case("E_TYPE-channel-element", "Channel requires a storable value type",
+         "compiler/prototype/engine_types.cpp",
+         "module m;\nfn f(c: Channel<void>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported channel type `Channel<void>`; Channel requires a storable value type\n")),
     Case("E_TYPE-channel-bare", "원소 타입 없는 Channel",
          "compiler/prototype/engine.cpp:392", "module m;\nfn f(c: Channel) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] `Channel` needs its element type; write Channel<i32>\n")),
@@ -1828,6 +1827,41 @@ MIR_CASES = (
          "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
          "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
          (0, "7\n", ""), RUNTIME, mir=(("type.kind", "CellRef"),)),
+    Case("OK-mir-vec-swap-remove", "Vec::swap_remove extracts an element in O(1) across three engines",
+         MIR_BASIS,
+         "module m;\nfn main() {\n    var xs = Vec::<i32>::new();\n"
+         "    xs.push(10); xs.push(20); xs.push(30);\n"
+         "    io::println(xs.swap_remove(0));\n    io::println(xs[0]);\n}\n",
+         (0, "10\n30\n", ""), RUNTIME, mir=(("meta.method", "VecSwapRemove"),)),
+    Case("OK-mir-cell-replace-into-inner", "Cell::replace and Cell::into_inner transfer ownership",
+         MIR_BASIS,
+         "module m;\nfn main() {\n    let c = Cell::new(String::from(\"a\"));\n"
+         "    io::println(c.replace(String::from(\"b\")));\n    io::println(c.into_inner());\n}\n",
+         (0, "a\nb\n", ""), RUNTIME, mir=(("meta.method", "CellReplace CellIntoInner"),)),
+    Case("OK-mir-mutex", "Mutex construction, locking, guard operations, and poison state checks",
+         MIR_BASIS,
+         "module m;\nfn main() {\n    let m = Mutex::new(String::from(\"init\"));\n"
+         "    if let Ok(g) = m.lock() { io::println(g.replace(String::from(\"next\"))); }\n"
+         "    let m2 = Mutex::new(1);\n    io::println(m2.is_poisoned());\n    m2.clear_poison();\n"
+         "    if let Ok(g2) = m2.try_lock() { g2.set(7); io::println(g2.get()); }\n"
+         "    if let Ok(v) = m2.into_inner() { io::println(v); }\n}\n",
+         (0, "init\nfalse\n7\n7\n", ""), RUNTIME,
+         mir=(("meta.builtin", "MutexNew"),
+              ("meta.method", "MutexLock MutexTryLock MutexIsPoisoned MutexClearPoison MutexIntoInner "
+                              "GuardGet GuardSet GuardReplace"))),
+    Case("OK-mir-rwlock", "RwLock construction, shared/exclusive guards, poison state, and into_inner",
+         MIR_BASIS,
+         "module m;\nfn main() {\n    let rw = RwLock::new(10);\n"
+         "    if let Ok(w) = rw.write() { w.set(11); }\n"
+         "    if let Ok(r) = rw.read() { io::println(r.get()); }\n"
+         "    if let Ok(r2) = rw.try_read() { io::println(r2.get()); }\n"
+         "    if let Ok(w2) = rw.try_write() { io::println(w2.replace(15)); }\n"
+         "    io::println(rw.is_poisoned());\n    rw.clear_poison();\n"
+         "    if let Ok(v) = rw.into_inner() { io::println(v); }\n}\n",
+         (0, "11\n11\n11\nfalse\n15\n", ""), RUNTIME,
+         mir=(("meta.builtin", "RwLockNew"),
+              ("meta.method", "RwLockRead RwLockTryRead RwLockWrite RwLockTryWrite "
+                              "RwLockIsPoisoned RwLockClearPoison RwLockIntoInner"))),
     Case("OK-mir-move-closure", "이동 클로저 호출 사이에 자신의 Cell 변경을 보존한다",
          "compiler/prototype/mir_lower.cpp (클로저 캡처 슬롯과 지역 호출); review/p1a-semantics/README.md",
          "module m;\nfn main() {\n    let cell = Cell::new(2);\n"

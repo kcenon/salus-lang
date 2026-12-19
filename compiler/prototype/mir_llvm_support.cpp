@@ -200,6 +200,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {vector_len, "declare i32 @salus_vector_len(ptr)"},
         {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
         {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
+        {vector_swap_erase, "declare void @salus_vector_swap_erase(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
@@ -215,6 +216,34 @@ void RuntimeUse::emit(std::ostream& out) const {
         {args_new, "declare ptr @salus_args_new(i32)"},
         {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
         {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
+        {args_keep_owned, "declare void @salus_args_keep_owned(ptr, i32, ptr)"},
+        {chan_box,
+         "declare ptr @salus_chan_box_new(i32)\n"
+         "declare ptr @salus_chan_box_cell(ptr)\n"
+         "declare void @salus_chan_box_take(ptr)"},
+        {channel_send_box, task("declare void @salus_channel_send_box(i32, ptr, i32, i32)")},
+        {channel_recv_box, task("declare ptr @salus_channel_recv_box(i32, i32, i32)")},
+        {coro_req_send_box, "declare void @salus_coro_req_send_box(ptr, i32, ptr, i32, i32, i32)"},
+        {coro_req_recv_box,
+         "declare void @salus_coro_req_recv_box(ptr, i32, i32, i32, i32)\n"
+         "declare ptr @salus_coro_take_box(ptr)"},
+        {sync_mutex,
+         "declare ptr @salus_mutex_new(i32, i32, i32)\n"
+         "declare ptr @salus_mutex_cell(ptr)\n"
+         "declare i32 @salus_mutex_lock(ptr, i32, ptr, ptr, i32, i32)\n"
+         "declare i32 @salus_mutex_is_poisoned(ptr)\n"
+         "declare void @salus_mutex_clear_poison(ptr)\n"
+         "declare i32 @salus_mutex_into_inner(ptr, ptr)"},
+        {sync_rwlock,
+         "declare ptr @salus_rwlock_new(i32, i32, i32)\n"
+         "declare ptr @salus_rwlock_cell(ptr)\n"
+         "declare i32 @salus_rwlock_acquire(ptr, i32, ptr, ptr, i32, i32)\n"
+         "declare i32 @salus_rwlock_is_poisoned(ptr)\n"
+         "declare void @salus_rwlock_clear_poison(ptr)\n"
+         "declare i32 @salus_rwlock_into_inner(ptr, ptr)"},
+        {sync_guard,
+         "declare ptr @salus_guard_cell(ptr)\n"
+         "declare void @salus_guard_drop_old(ptr, ptr)"},
         {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
         {task_supervise, "declare i32 @salus_task_supervise_at(i32, i32, ptr, ptr, ptr, i32, i32, i32)"},
         {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},

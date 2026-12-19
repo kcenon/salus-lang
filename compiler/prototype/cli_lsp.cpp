@@ -1014,6 +1014,7 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("pop", 2, "fn pop(&mut self) -> Option<" + elem + ">");
             push("clear", 2, "fn clear(&mut self) -> void");
             push("remove", 2, "fn remove(&mut self, index: i32) -> " + elem);
+            push("swap_remove", 2, "fn swap_remove(&mut self, index: i32) -> " + elem);
             push("retain", 2, "fn retain(&mut self, predicate) -> void");
             push("map", 2, "fn map(self, f) -> Vec");
             push("filter", 2, "fn filter(self, predicate) -> Vec<" + elem + ">");
@@ -1047,6 +1048,35 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             if (!st->fields.empty()) {
                 emit_member_completions_for_type(st->fields[0], prog, analysis, push, depth + 1);
             }
+            return;
+        }
+        if (st->sync_kind == StructInfo::SyncKind::Mutex) {
+            push("lock", 2, "fn lock(&self) -> Result<MutexGuard, LockError>");
+            push("try_lock", 2, "fn try_lock(&self) -> Result<MutexGuard, LockError>");
+            push("is_poisoned", 2, "fn is_poisoned(&self) -> bool");
+            push("clear_poison", 2, "fn clear_poison(&self) -> void");
+            push("into_inner", 2, "fn into_inner(self) -> Result");
+            return;
+        }
+        if (st->sync_kind == StructInfo::SyncKind::RwLock) {
+            push("read", 2, "fn read(&self) -> Result<RwLockReadGuard, LockError>");
+            push("try_read", 2, "fn try_read(&self) -> Result<RwLockReadGuard, LockError>");
+            push("write", 2, "fn write(&self) -> Result<RwLockWriteGuard, LockError>");
+            push("try_write", 2, "fn try_write(&self) -> Result<RwLockWriteGuard, LockError>");
+            push("is_poisoned", 2, "fn is_poisoned(&self) -> bool");
+            push("clear_poison", 2, "fn clear_poison(&self) -> void");
+            push("into_inner", 2, "fn into_inner(self) -> Result");
+            return;
+        }
+        if (st->sync_kind == StructInfo::SyncKind::MutexGuard ||
+            st->sync_kind == StructInfo::SyncKind::RwLockWriteGuard) {
+            push("get", 2, "fn get(&self)");
+            push("set", 2, "fn set(&self, value) -> void");
+            push("replace", 2, "fn replace(&self, value)");
+            return;
+        }
+        if (st->sync_kind == StructInfo::SyncKind::RwLockReadGuard) {
+            push("get", 2, "fn get(&self)");
             return;
         }
         if (st->decl && !st->decl->variants && !st->tuple && !st->bounded_range) {
@@ -1086,6 +1116,8 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     case Kind::CellRef:
         push("get", 2, "fn get(&self)");
         push("set", 2, "fn set(&self, value) -> void");
+        push("replace", 2, "fn replace(&self, value)");
+        if (type.kind == Kind::Cell) push("into_inner", 2, "fn into_inner(self)");
         break;
     case Kind::Atomic:
         push("load", 2, "fn load(&self) -> i32");
@@ -1190,6 +1222,26 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
         if (base.starts_with("Cell<") || base == "Cell") {
             push("get", 2, "fn get(&self)");
             push("set", 2, "fn set(&self, value) -> void");
+            push("replace", 2, "fn replace(&self, value)");
+            push("into_inner", 2, "fn into_inner(self)");
+            return;
+        }
+        if (base.starts_with("Mutex<") || base == "Mutex") {
+            push("lock", 2, "fn lock(&self) -> Result<MutexGuard, LockError>");
+            push("try_lock", 2, "fn try_lock(&self) -> Result<MutexGuard, LockError>");
+            push("is_poisoned", 2, "fn is_poisoned(&self) -> bool");
+            push("clear_poison", 2, "fn clear_poison(&self) -> void");
+            push("into_inner", 2, "fn into_inner(self) -> Result");
+            return;
+        }
+        if (base.starts_with("RwLock<") || base == "RwLock") {
+            push("read", 2, "fn read(&self) -> Result<RwLockReadGuard, LockError>");
+            push("try_read", 2, "fn try_read(&self) -> Result<RwLockReadGuard, LockError>");
+            push("write", 2, "fn write(&self) -> Result<RwLockWriteGuard, LockError>");
+            push("try_write", 2, "fn try_write(&self) -> Result<RwLockWriteGuard, LockError>");
+            push("is_poisoned", 2, "fn is_poisoned(&self) -> bool");
+            push("clear_poison", 2, "fn clear_poison(&self) -> void");
+            push("into_inner", 2, "fn into_inner(self) -> Result");
             return;
         }
         if (base == "AtomicI32") {
@@ -1398,8 +1450,12 @@ std::string build_completions(LspSession& session, const std::string& uri, const
             } else if (qualifier == "channel") {
                 push("bounded", 3, "fn bounded(cap: i32) -> Channel<i32>");
             } else if (qualifier == "Phi" || qualifier == "Vec" || qualifier == "Arc" ||
-                       qualifier == "Cell" || qualifier == "AtomicI32" || qualifier == "Point3") {
+                       qualifier == "Cell" || qualifier == "Mutex" || qualifier == "RwLock" ||
+                       qualifier == "AtomicI32" || qualifier == "Point3") {
                 push("new", 3, "fn new(...)");
+            } else if (qualifier == "LockError") {
+                push("Poisoned", 20, "LockError::Poisoned");
+                push("WouldBlock", 20, "LockError::WouldBlock");
             } else if (qualifier == "Duration") {
                 push("from_secs_f64", 3, "fn from_secs_f64(secs: f64) -> Duration");
             } else if (qualifier == "String") {
@@ -1543,7 +1599,8 @@ std::string build_completions(LspSession& session, const std::string& uri, const
         for (const char* kw : kKeywords) push(kw, 14, "keyword");
         static const char* kTypes[] = {
             "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "String",
-            "void", "Vec", "Option", "Result", "Phi", "Arc", "Cell", "AtomicI32", "Bytes",
+            "void", "Vec", "Option", "Result", "Phi", "Arc", "Cell", "Mutex", "RwLock", "MutexGuard",
+            "RwLockReadGuard", "RwLockWriteGuard", "LockError", "AtomicI32", "Bytes",
             "TcpListener", "TcpStream", "Terminal", "StrMap", "Duration",
         };
         for (const char* ty : kTypes) push(ty, 25, "type");

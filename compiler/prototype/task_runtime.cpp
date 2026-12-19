@@ -34,6 +34,8 @@ struct Request {
     std::optional<std::int32_t>* previous = nullptr; // 파킹된 워커 스택에 있는 디버거의 결과 슬롯이다.
     std::size_t capture_bytes = 0;
     bool allow_ahead = false;
+    ChannelPayload payload{};
+    ChannelPayload reply_payload{};
 };
 
 // 코디네이터가 실행 가능한 유일한 Salus 태스크를 가진다. 워커는 자신의
@@ -98,6 +100,8 @@ struct CoroTaskState {
     std::int32_t last_live_line = 0;
     std::int32_t last_live_col = 0;
     std::int32_t reply = 0;
+    ChannelPayload payload{};
+    ChannelPayload reply_payload{};
     std::exception_ptr pending_error{};
     std::shared_ptr<Group> cancellation;
     std::vector<std::int32_t> opened;
@@ -133,7 +137,7 @@ public:
     }
 
     // 워커만 호출한다. 요청은 중단 동안 워커 스택에 남아 있다.
-    std::int32_t call(Request request) {
+    Request call_request(Request request) {
         std::unique_lock lock(mutex_);
         if (stopping_) throw HardStop{};
         pending_ = &request;
@@ -141,7 +145,7 @@ public:
         cv_.wait(lock, [&] { return !pending_ || stopping_; });
         if (stopping_) throw HardStop{};
         if (request.error) std::rethrow_exception(request.error);
-        return request.reply;
+        return request;
     }
 
     // 코디네이터만 호출하며, 코디네이터는 answer()까지 요청을 소유한다.
@@ -256,11 +260,15 @@ struct Runtime {
                 case Op::NextJob:
                     request->reply = co_await scheduler.next_job(groups.at(id), pos);
                     break;
-                case Op::Send:
-                    co_await scheduler.send(channels.at(id), request->value, pos);
+                case Op::Send: {
+                    ChannelPayload p = std::move(request->payload);
+                    if (!p.boxed && p.scalar == 0) p.scalar = request->value;
+                    co_await scheduler.send_payload(channels.at(id), std::move(p), pos);
                     break;
+                }
                 case Op::Receive:
-                    request->reply = co_await scheduler.receive(channels.at(id), pos);
+                    request->reply_payload = co_await scheduler.receive_payload(channels.at(id), pos);
+                    request->reply = request->reply_payload.scalar;
                     break;
                 case Op::Now:
                     request->reply = scheduler.now();
@@ -422,11 +430,15 @@ struct Runtime {
                 case CoroOp::NextJob:
                     state.reply = co_await scheduler.next_job(groups.at(id), pos);
                     break;
-                case CoroOp::Send:
-                    co_await scheduler.send(channels.at(id), state.value, pos);
+                case CoroOp::Send: {
+                    ChannelPayload p = std::move(state.payload);
+                    if (!p.boxed && p.scalar == 0) p.scalar = state.value;
+                    co_await scheduler.send_payload(channels.at(id), std::move(p), pos);
                     break;
+                }
                 case CoroOp::Receive:
-                    state.reply = co_await scheduler.receive(channels.at(id), pos);
+                    state.reply_payload = co_await scheduler.receive_payload(channels.at(id), pos);
+                    state.reply = state.reply_payload.scalar;
                     break;
                 case CoroOp::Sleep:
                     co_await scheduler.sleep_until(state.value, pos);
@@ -456,16 +468,19 @@ struct Runtime {
             state.spawn_poll = nullptr;
             state.job_kernel = {};
             state.live_io = {};
+            state.payload = {};
         }
     }
 };
 
 // 네이티브 태스크의 요청은 응답이 올 때까지 호출 스택에 남는다. 대기와 재개를 조정자가 순서대로 처리한다.
-std::int32_t call(Request request) {
+Request call_full(Request request) {
     if (!current_worker) throw std::logic_error("task operation outside a stack task");
     request.synchronous = detail::sync_depth() != 0;
-    return current_worker->call(std::move(request));
+    return current_worker->call_request(std::move(request));
 }
+
+std::int32_t call(Request request) { return call_full(std::move(request)).reply; }
 
 CoroTaskState* coro_state_of(void* cx) {
     auto* state = static_cast<CoroTaskState*>(cx);
@@ -630,6 +645,16 @@ std::int32_t StackTasks::receive(std::int32_t channel, Position pos) {
     return call({Op::Receive, pos, channel});
 }
 
+void StackTasks::send_payload(std::int32_t channel, ChannelPayload value, Position pos) {
+    Request req{Op::Send, pos, channel, value.scalar};
+    req.payload = std::move(value);
+    call_full(std::move(req));
+}
+
+ChannelPayload StackTasks::receive_payload(std::int32_t channel, Position pos) {
+    return call_full({Op::Receive, pos, channel}).reply_payload;
+}
+
 int CoroTasks::run(const RunOptions& options, TaskHit hit, Position pos, CoroEntryNewFn entry_new,
                    CoroPollFn entry_poll, CoroEntryResultFn entry_result) {
     Runtime runtime(options, std::move(hit));
@@ -644,6 +669,14 @@ std::int32_t CoroTasks::take_reply(void* cx) {
         std::rethrow_exception(std::exchange(state->pending_error, {}));
     }
     return state->reply;
+}
+
+ChannelPayload CoroTasks::take_payload(void* cx) {
+    auto* state = coro_state_of(cx);
+    if (state->pending_error) {
+        std::rethrow_exception(std::exchange(state->pending_error, {}));
+    }
+    return std::exchange(state->reply_payload, {});
 }
 
 void CoroTasks::last_live_io_site(void* cx, const char*& source, std::int32_t& line, std::int32_t& col) noexcept {
@@ -672,9 +705,26 @@ void CoroTasks::req_send(void* cx, std::int32_t channel, std::int32_t value, Pos
     state->pos = pos;
     state->handle = channel;
     state->value = value;
+    state->payload = ChannelPayload{value, {}};
 }
 
 void CoroTasks::req_recv(void* cx, std::int32_t channel, Position pos) {
+    auto* state = coro_state_of(cx);
+    state->op = CoroOp::Receive;
+    state->pos = pos;
+    state->handle = channel;
+}
+
+void CoroTasks::req_send_payload(void* cx, std::int32_t channel, ChannelPayload value, Position pos) {
+    auto* state = coro_state_of(cx);
+    state->op = CoroOp::Send;
+    state->pos = pos;
+    state->handle = channel;
+    state->value = value.scalar;
+    state->payload = std::move(value);
+}
+
+void CoroTasks::req_recv_payload(void* cx, std::int32_t channel, Position pos) {
     auto* state = coro_state_of(cx);
     state->op = CoroOp::Receive;
     state->pos = pos;

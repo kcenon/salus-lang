@@ -1,0 +1,49 @@
+module cl44_accept_mutex_rwlock;
+// claim: CL-44
+// rule: Mutex and RwLock allow reading and mutating protected values through acquired guards, report WouldBlock on contention, and support into_inner extraction.
+// release
+// out: mtx0=10
+// out: mtx-wouldblock
+// out: mtx1=15
+// out: mtx-inner=25
+// out: readers=30+30
+// out: rw-write-blocked
+// out: rw-prev=30
+// out: rw-inner=45
+
+fn main() {
+    let init: i32 = 10;
+    let m: Mutex<i32> = Mutex::new(init);
+    if let Ok(g) = m.lock() {
+        io::println(f"mtx0={g.get()}");
+        match m.try_lock() {
+            Err(LockError::WouldBlock) => io::println("mtx-wouldblock"),
+            Err(LockError::Poisoned) => io::println("mtx-poisoned"),
+            Ok(_) => io::println("mtx-unexpected"),
+        }
+        g.set(15);
+        io::println(f"mtx1={g.replace(25)}");
+    }
+    if let Ok(v) = m.into_inner() {
+        io::println(f"mtx-inner={v}");
+    }
+
+    let rw_init: i32 = 30;
+    let rw: RwLock<i32> = RwLock::new(rw_init);
+    if let Ok(r1) = rw.read() {
+        if let Ok(r2) = rw.try_read() {
+            io::println(f"readers={r1.get()}+{r2.get()}");
+        }
+        match rw.try_write() {
+            Err(LockError::WouldBlock) => io::println("rw-write-blocked"),
+            Err(LockError::Poisoned) => io::println("rw-poisoned"),
+            Ok(_) => io::println("rw-unexpected"),
+        }
+    }
+    if let Ok(w) = rw.write() {
+        io::println(f"rw-prev={w.replace(45)}");
+    }
+    if let Ok(v) = rw.into_inner() {
+        io::println(f"rw-inner={v}");
+    }
+}

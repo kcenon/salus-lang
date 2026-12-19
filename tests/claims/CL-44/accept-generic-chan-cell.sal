@@ -1,0 +1,37 @@
+module cl44_accept_generic_chan_cell;
+// claim: CL-44
+// rule: Generic Channel<T> transfers typed values across tasks, while Cell<T> and &Cell<T> provide single-thread interior mutability and owned value replacement.
+// release
+// out: alpha
+// out: 3.5
+// out: cell-num=12
+// out: cell-old=first
+// out: cell-end=second
+
+async fn send_pair(ch_s: Channel<str>, ch_f: Channel<f64>) {
+    ch_s.send("alpha").await;
+    ch_f.send(3.5).await;
+}
+
+fn bump_cell(r: &Cell<i32>) {
+    r.set(r.get() + 5);
+}
+
+async fn main() {
+    let ch_s: Channel<str> = channel::bounded(1);
+    let ch_f: Channel<f64> = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(send_pair(ch_s, ch_f));
+        io::println(ch_s.recv().await);
+        io::println(ch_f.recv().await);
+    }).await;
+
+    let init: i32 = 7;
+    let c_num: Cell<i32> = Cell::new(init);
+    bump_cell(&c_num);
+    io::println(f"cell-num={c_num.get()}");
+
+    let c_str = Cell::new(String::from("first"));
+    io::println(f"cell-old={c_str.replace(String::from("second"))}");
+    io::println(f"cell-end={c_str.into_inner()}");
+}

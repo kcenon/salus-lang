@@ -56,6 +56,12 @@ void salus_vector_erase(Object* object, std::int32_t index) {
     object->members.erase(object->members.begin() + index);
 }
 
+void salus_vector_swap_erase(Object* object, std::int32_t index) {
+    const auto i = static_cast<std::size_t>(index);
+    if (i + 1 < object->members.size()) object->members[i] = object->members.back();
+    object->members.pop_back();
+}
+
 void salus_vector_retain_keep(Object* object, std::int32_t index) {
     object->retain_gap.keep(object->members, static_cast<std::size_t>(index));
 }

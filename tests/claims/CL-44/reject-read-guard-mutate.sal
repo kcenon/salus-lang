@@ -1,0 +1,11 @@
+module cl44_reject_read_guard_mutate;
+// claim: CL-44
+// rule: Shared reader guards (RwLockReadGuard<T>) prohibit mutation through the guard.
+
+fn main() {
+    let init: i32 = 1;
+    let rw: RwLock<i32> = RwLock::new(init);
+    if let Ok(g) = rw.read() {
+        g.set(2); // reject: E_BORROW
+    }
+}

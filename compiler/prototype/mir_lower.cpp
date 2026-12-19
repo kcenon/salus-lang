@@ -43,7 +43,12 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: case Kind::Cell: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: return Type::I32;
+        case Kind::Cell: {
+            detail::Type i32_type;
+            i32_type.kind = Kind::Int32;
+            return lower(type.element ? *type.element : i32_type, pos);
+        }
         case Kind::CellRef: return Type::CellRef;
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
@@ -131,6 +136,21 @@ public:
                 StructShape layout;
                 layout.is_arc = info.arc;
                 layout.repr_c = info.repr_c;
+                switch (info.sync_kind) {
+                case detail::StructInfo::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
+                case detail::StructInfo::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
+                case detail::StructInfo::SyncKind::MutexGuard:
+                    layout.sync_kind = StructShape::SyncKind::MutexGuard;
+                    break;
+                case detail::StructInfo::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
+                case detail::StructInfo::SyncKind::RwLockReadGuard:
+                    layout.sync_kind = StructShape::SyncKind::RwLockReadGuard;
+                    break;
+                case detail::StructInfo::SyncKind::RwLockWriteGuard:
+                    layout.sync_kind = StructShape::SyncKind::RwLockWriteGuard;
+                    break;
+                }
+                if (info.sync_payload) layout.sync_payload = lower(*info.sync_payload, pos);
                 if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
@@ -2511,7 +2531,7 @@ private:
         // get의 정수 사본은 다음 인자의 set과 독립적이다.
         if (meta.method == detail::Method::CellGet) {
             const Index receiver = *scope.find(e.args.front().text);
-            const Index result = slot(Type::I32);
+            const Index result = slot(type);
             if (fn_.slots.at(receiver) == Type::CellRef) append(Op::CellRead, e.pos, result, {receiver});
             else copy(result, receiver, e.pos);
             return result;
@@ -2520,12 +2540,35 @@ private:
             const Index receiver = *scope.find(e.args.front().text);
             const Index value = expression(e.args[1], scope);
             if (live_) {
-                if (fn_.slots.at(receiver) == Type::CellRef)
+                if (fn_.slots.at(receiver) == Type::CellRef) {
                     append(Op::CellWrite, e.pos, none, {receiver, value});
-                else
+                } else {
+                    if (types_.owns(fn_.slots.at(receiver))) {
+                        append(Op::Drop, e.pos, none, {receiver});
+                    }
                     append(Op::Bind, e.pos, receiver, {value});
+                }
             }
             return none;
+        }
+        if (meta.method == detail::Method::CellReplace) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index value = expression(e.args[1], scope);
+            if (!live_) return none;
+            const Index result = slot(type);
+            if (fn_.slots.at(receiver) == Type::CellRef) {
+                append(Op::CellSwap, e.pos, result, {receiver, value});
+            } else {
+                copy(result, receiver, e.pos);
+                append(Op::Bind, e.pos, receiver, {value});
+            }
+            return result;
+        }
+        if (meta.method == detail::Method::CellIntoInner) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index result = slot(type);
+            copy(result, receiver, e.pos);
+            return result;
         }
         if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
         if (meta.method == detail::Method::PhiMap) return phi_map(e, scope, meta);
@@ -2625,6 +2668,8 @@ private:
         const bool borrowed_method = e.kind == K::Method &&
             !(meta.method == detail::Method::PhiReveal &&
               is_owned_detail(analysis_.exprs.at(&e.args.front()).type)) &&
+            meta.method != detail::Method::MutexIntoInner &&
+            meta.method != detail::Method::RwLockIntoInner &&
             (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
             if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
@@ -2773,6 +2818,22 @@ private:
             case detail::Method::VecLen: op = Op::VecLen; break;
             case detail::Method::VecPush: op = Op::VecPush; break;
             case detail::Method::VecRemove: op = Op::VecRemove; break;
+            case detail::Method::VecSwapRemove: op = Op::VecSwapRemove; break;
+            case detail::Method::MutexLock: op = Op::MutexLock; break;
+            case detail::Method::MutexTryLock: op = Op::MutexTryLock; break;
+            case detail::Method::MutexIsPoisoned: op = Op::MutexIsPoisoned; break;
+            case detail::Method::MutexClearPoison: op = Op::MutexClearPoison; break;
+            case detail::Method::MutexIntoInner: op = Op::MutexIntoInner; break;
+            case detail::Method::RwLockRead: op = Op::RwLockRead; break;
+            case detail::Method::RwLockTryRead: op = Op::RwLockTryRead; break;
+            case detail::Method::RwLockWrite: op = Op::RwLockWrite; break;
+            case detail::Method::RwLockTryWrite: op = Op::RwLockTryWrite; break;
+            case detail::Method::RwLockIsPoisoned: op = Op::RwLockIsPoisoned; break;
+            case detail::Method::RwLockClearPoison: op = Op::RwLockClearPoison; break;
+            case detail::Method::RwLockIntoInner: op = Op::RwLockIntoInner; break;
+            case detail::Method::GuardGet: op = Op::GuardGet; break;
+            case detail::Method::GuardSet: op = Op::GuardSet; break;
+            case detail::Method::GuardReplace: op = Op::GuardReplace; break;
             default: unsupported(e.pos, "this method");
             }
         } else {
@@ -2782,6 +2843,8 @@ private:
                 op = Op::DurationFromSeconds;
                 break;
             case B::VecNew: op = Op::MakeStruct; break;
+            case B::MutexNew: op = Op::MutexNew; break;
+            case B::RwLockNew: op = Op::RwLockNew; break;
             case B::ArcNew: {
                 const Index box = slot(type);
                 append(Op::MakeStruct, e.pos, box, std::move(args));
