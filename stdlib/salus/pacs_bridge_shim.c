@@ -3306,7 +3306,8 @@ int32_t salus_rt_dimse_scp_stop(int32_t server_handle) {
     s->stop_requested = 1;
     pthread_mutex_unlock(&s->mu);
     const char wake = 'x';
-    (void)write(s->wake_pipe[1], &wake, 1);
+    ssize_t wrote = write(s->wake_pipe[1], &wake, 1);
+    (void)wrote;
     pthread_t th = s->thread;
     /* Mark closing immediately to prevent ABA reuse while joining without releasing slot early */
     s->closing = 1;
