@@ -288,6 +288,99 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             run = subprocess.run([str(exe), str(dcm_path)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, f"exit={run.returncode} stderr={run.stderr}")
 
+    def test_fhir_parse_observation_bundle_guard_and_corpus_roundtrip_three_engines(self) -> None:
+        corpus_dir = ROOT / "review/m1-fhir/corpus"
+        pat_raw = (corpus_dir / "patient-primitive-extension.json").read_text(encoding="utf-8")
+        obs_raw = (corpus_dir / "observation-decimal.json").read_text(encoding="utf-8")
+        std_raw = (corpus_dir / "study-available.json").read_text(encoding="utf-8")
+
+        def sal_lit(s: str) -> str:
+            return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+        src = (
+            "module demo.test_fhir_corpus;\n"
+            "import salus.fhir;\n"
+            "import salus.json;\n"
+            "import salus.strings;\n"
+            "fn main() {\n"
+            "    // 1. parse_observation round-trip + invalid-JSON/modifierExtension bundle checks (CL-22)\n"
+            "    let obs_in = fhir::FhirObservation {\n"
+            "        id: \"obs-99\",\n"
+            "        status: \"final\",\n"
+            "        loinc_code: \"8867-4\",\n"
+            "        display: \"Heart rate\",\n"
+            "        value_num: 72.5,\n"
+            "        unit: \"/min\",\n"
+            "        subject_ref: \"Patient/p-1\",\n"
+            "    };\n"
+            "    let o_json = fhir::build_observation_json(&obs_in).unwrap_or(\"\");\n"
+            "    match fhir::parse_observation(o_json) {\n"
+            "        Ok(po) => {\n"
+            "            io::println(po.id);\n"
+            "            io::println(po.loinc_code);\n"
+            "            io::println(po.unit);\n"
+            "            io::println(po.value_num > 72.4 && po.value_num < 72.6);\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    var bad_me: Vec<str> = Vec::<str>::new();\n"
+            "    bad_me.push(\"{\\\"resourceType\\\":\\\"Patient\\\",\\\"id\\\":\\\"p1\\\",\\\"modifierExtension\\\":[{}]}\");\n"
+            "    io::println(fhir::build_bundle_json(\"collection\", &bad_me).is_err());\n"
+            "    var bad_json_ent: Vec<str> = Vec::<str>::new();\n"
+            "    bad_json_ent.push(\"{\\\"resourceType\\\":\\\"Patient\\\", broken}\");\n"
+            "    io::println(fhir::build_bundle_json(\"collection\", &bad_json_ent).is_err());\n"
+            "\n"
+            "    // 2. Real corpus CL-52 lossless round-trip (Patient primitive ext, Observation 1.50, ImagingStudy)\n"
+            f"    let c_pat: str = \"{sal_lit(pat_raw)}\";\n"
+            "    match fhir::parse_patient_doc(c_pat) {\n"
+            "        Ok(pd) => {\n"
+            "            let rebuilt_pat = fhir::build_patient_doc_json(&pd).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt_pat));\n"
+            "            io::println(json::has_path(rebuilt_pat, \"_birthDate.extension.0.valueCode\"));\n"
+            "            io::println(json::get_str(rebuilt_pat, \"extension.0.valueString\"));\n"
+            "            io::println(json::get_str(rebuilt_pat, \"_birthDate.extension.0.valueCode\"));\n"
+            "            match fhir::parse_patient_doc(rebuilt_pat) {\n"
+            "                Ok(pd2) => io::println(pd2.active_present && pd2.active),\n"
+            "                Err(_) => io::println(false),\n"
+            "            }\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            f"    let c_obs: str = \"{sal_lit(obs_raw)}\";\n"
+            "    match fhir::parse_observation_doc(c_obs) {\n"
+            "        Ok(od) => {\n"
+            "            let rebuilt_obs = fhir::build_observation_doc_json(&od).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt_obs));\n"
+            "            io::println(od.value_decimal_raw);\n"
+            "            io::println(strings::contains(rebuilt_obs, \"\\\"value\\\":1.50\"));\n"
+            "            io::println(json::get_str(rebuilt_obs, \"code.text\"));\n"
+            "            io::println(json::get_str(rebuilt_obs, \"valueQuantity.system\"));\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            f"    let c_std: str = \"{sal_lit(std_raw)}\";\n"
+            "    match fhir::parse_imaging_study(c_std) {\n"
+            "        Ok(st) => {\n"
+            "            let rebuilt_st = fhir::build_imaging_study_json(&st).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt_st));\n"
+            "            io::println(json::get_str(rebuilt_st, \"status\"));\n"
+            "            io::println(json::get_str(rebuilt_st, \"identifier.0.value\"));\n"
+            "            io::println(json::get_str(rebuilt_st, \"subject.reference\"));\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "}\n"
+        )
+        expected = (
+            "obs-99\n8867-4\n/min\ntrue\ntrue\ntrue\n"
+            "true\ntrue\nsynthetic\nunknown\ntrue\n"
+            "true\n1.50\ntrue\nSynthetic length\nhttp://unitsofmeasure.org\n"
+            "true\navailable\nurn:oid:2.25.321001\nPatient/p-71\n"
+        )
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

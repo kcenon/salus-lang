@@ -15,6 +15,7 @@
 #endif
 
 #include "../../runtime/abi/salus_rt_observability.h"
+#include "../../runtime/abi/salus_rt_sha256.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -31,6 +32,8 @@
 #define MAX_METRICS 128
 #define MAX_PATH_LEN SALUS_OBS_MAX_PATH_LEN
 #define AUDIT_MAGIC "#SALUS_AUDIT_V2"
+#define CHECKPOINT_MAGIC "#SALUS_AUDIT_CHECKPOINT_V1"
+#define CHECKPOINT_DOMAIN "SALUS_AUDIT_CHECKPOINT_V1"
 
 typedef struct {
     int in_use;
@@ -158,104 +161,6 @@ static LogSink* get_log_locked(int32_t handle) {
     return (g_logs[idx].in_use && g_logs[idx].gen == gen) ? &g_logs[idx] : NULL;
 }
 
-/* Compact FIPS 180-4 SHA-256 for audit hash chaining (CL-10). */
-typedef struct {
-    uint32_t state[8];
-    uint64_t bitlen;
-    uint8_t buf[64];
-    size_t buflen;
-} ObsSha256Ctx;
-
-static const uint32_t kObsSha256K[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-};
-
-static uint32_t obs_rotr32(uint32_t x, unsigned int n) {
-    return (x >> n) | (x << (32u - n));
-}
-
-static void obs_sha256_transform(ObsSha256Ctx* ctx, const uint8_t block[64]) {
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i) {
-        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
-               ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
-    }
-    for (int i = 16; i < 64; ++i) {
-        uint32_t s0 = obs_rotr32(w[i - 15], 7) ^ obs_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        uint32_t s1 = obs_rotr32(w[i - 2], 17) ^ obs_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
-    uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
-    for (int i = 0; i < 64; ++i) {
-        uint32_t s1 = obs_rotr32(e, 6) ^ obs_rotr32(e, 11) ^ obs_rotr32(e, 25);
-        uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = h + s1 + ch + kObsSha256K[i] + w[i];
-        uint32_t s0 = obs_rotr32(a, 2) ^ obs_rotr32(a, 13) ^ obs_rotr32(a, 22);
-        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        uint32_t t2 = s0 + maj;
-        h = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
-    }
-    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
-    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
-}
-
-static void obs_sha256_init(ObsSha256Ctx* ctx) {
-    ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
-    ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
-    ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
-    ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
-    ctx->bitlen = 0;
-    ctx->buflen = 0;
-}
-
-static void obs_sha256_update(ObsSha256Ctx* ctx, const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
-        ctx->buf[ctx->buflen++] = data[i];
-        if (ctx->buflen == 64u) {
-            obs_sha256_transform(ctx, ctx->buf);
-            ctx->bitlen += 512u;
-            ctx->buflen = 0;
-        }
-    }
-}
-
-static void obs_sha256_final(ObsSha256Ctx* ctx, char out_hex[65]) {
-    static const char kHex[] = "0123456789abcdef";
-    uint8_t digest[32];
-    ctx->bitlen += (uint64_t)ctx->buflen * 8u;
-    ctx->buf[ctx->buflen++] = 0x80u;
-    if (ctx->buflen > 56u) {
-        while (ctx->buflen < 64u) ctx->buf[ctx->buflen++] = 0;
-        obs_sha256_transform(ctx, ctx->buf);
-        ctx->buflen = 0;
-    }
-    while (ctx->buflen < 56u) ctx->buf[ctx->buflen++] = 0;
-    for (int i = 7; i >= 0; --i) {
-        ctx->buf[56 + (7 - i)] = (uint8_t)((ctx->bitlen >> (i * 8)) & 0xFFu);
-    }
-    obs_sha256_transform(ctx, ctx->buf);
-    for (int i = 0; i < 8; ++i) {
-        digest[i * 4]     = (uint8_t)((ctx->state[i] >> 24) & 0xFFu);
-        digest[i * 4 + 1] = (uint8_t)((ctx->state[i] >> 16) & 0xFFu);
-        digest[i * 4 + 2] = (uint8_t)((ctx->state[i] >> 8) & 0xFFu);
-        digest[i * 4 + 3] = (uint8_t)(ctx->state[i] & 0xFFu);
-    }
-    for (int i = 0; i < 32; ++i) {
-        out_hex[i * 2] = kHex[(digest[i] >> 4) & 0x0Fu];
-        out_hex[i * 2 + 1] = kHex[digest[i] & 0x0Fu];
-    }
-    out_hex[64] = '\0';
-}
-
 static void compute_audit_hash(
     const char* prev_hash,
     int64_t seq,
@@ -265,17 +170,20 @@ static void compute_audit_hash(
     int64_t ts_ms,
     char out_hex[65]) {
     char header[192];
+    uint8_t digest[32];
+    salus_sha256_ctx ctx;
     snprintf(header, sizeof(header), "%s|%lld|%lld|",
              prev_hash, (long long)seq, (long long)ts_ms);
-    ObsSha256Ctx ctx;
-    obs_sha256_init(&ctx);
-    obs_sha256_update(&ctx, (const uint8_t*)header, strlen(header));
-    obs_sha256_update(&ctx, (const uint8_t*)actor, strlen(actor));
-    obs_sha256_update(&ctx, (const uint8_t*)"|", 1);
-    obs_sha256_update(&ctx, (const uint8_t*)action, strlen(action));
-    obs_sha256_update(&ctx, (const uint8_t*)"|", 1);
-    obs_sha256_update(&ctx, (const uint8_t*)resource_id, strlen(resource_id));
-    obs_sha256_final(&ctx, out_hex);
+    salus_sha256_init(&ctx);
+    salus_sha256_update(&ctx, (const uint8_t*)header, strlen(header));
+    salus_sha256_update(&ctx, (const uint8_t*)actor, strlen(actor));
+    salus_sha256_update(&ctx, (const uint8_t*)"|", 1u);
+    salus_sha256_update(&ctx, (const uint8_t*)action, strlen(action));
+    salus_sha256_update(&ctx, (const uint8_t*)"|", 1u);
+    salus_sha256_update(&ctx, (const uint8_t*)resource_id, strlen(resource_id));
+    salus_sha256_final(&ctx, digest);
+    salus_sha256_to_hex(digest, sizeof(digest), out_hex);
+    salus_sha256_wipe(digest, sizeof(digest));
 }
 
 static int file_has_audit_magic(const char* path) {
@@ -576,7 +484,13 @@ int32_t salus_rt_audit_append(
     return SALUS_OBS_OK;
 }
 
-int32_t salus_rt_audit_verify_chain(const char* path) {
+static int verify_audit_file_chain(
+    const char* path,
+    int64_t query_seq,
+    int* out_saw_query_seq,
+    char out_query_hash[65],
+    int64_t* out_last_seq,
+    char out_last_hash[65]) {
     if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
     struct stat st;
     if (lstat(path, &st) != 0 || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) return SALUS_OBS_ERR_IO;
@@ -593,6 +507,15 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
     memset(expected_prev, '0', 64);
     expected_prev[64] = '\0';
     int64_t expected_seq = 1;
+    int64_t last_seq = 0;
+    char last_hash[65];
+    memset(last_hash, '0', 64);
+    last_hash[64] = '\0';
+    if (out_saw_query_seq) *out_saw_query_seq = (query_seq == 0) ? 1 : 0;
+    if (out_query_hash) {
+        memset(out_query_hash, '0', 64);
+        out_query_hash[64] = '\0';
+    }
     int line_no = 0;
     int had_nul = 0;
     int io_err = 0;
@@ -646,6 +569,12 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             fclose(fp);
             return SALUS_OBS_ERR_TAMPERED;
         }
+        memcpy(last_hash, fields[6], 65);
+        last_seq = seq;
+        if (query_seq > 0 && seq == query_seq) {
+            if (out_saw_query_seq) *out_saw_query_seq = 1;
+            if (out_query_hash) memcpy(out_query_hash, fields[6], 65);
+        }
         memcpy(expected_prev, fields[6], 65);
         expected_seq++;
     }
@@ -654,6 +583,253 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
         return SALUS_OBS_ERR_IO;
     }
     fclose(fp);
+    if (out_last_seq) *out_last_seq = last_seq;
+    if (out_last_hash) memcpy(out_last_hash, last_hash, 65);
+    return SALUS_OBS_OK;
+}
+
+static int parse_hmac_key_hex(const char* hex, uint8_t out_key[128], size_t* out_len) {
+    if (!hex || !out_len) return 0;
+    size_t hlen = strlen(hex);
+    if (hlen < 32u || hlen > 256u || (hlen % 2u) != 0u) return 0;
+    size_t klen = hlen / 2u;
+    if (!salus_sha256_from_hex(hex, hlen, out_key, klen)) {
+        salus_sha256_wipe(out_key, 128u);
+        return 0;
+    }
+    *out_len = klen;
+    return 1;
+}
+
+static void compute_checkpoint_mac(
+    const uint8_t* key,
+    size_t key_len,
+    int64_t seq,
+    const char* head_hash,
+    uint8_t out_mac[32]) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%lld|%s", (long long)seq, head_hash);
+    salus_hmac_sha256_domain(
+        key,
+        key_len,
+        (const uint8_t*)CHECKPOINT_DOMAIN,
+        strlen(CHECKPOINT_DOMAIN),
+        (const uint8_t*)msg,
+        strlen(msg),
+        out_mac);
+    salus_sha256_wipe(msg, sizeof(msg));
+}
+
+int32_t salus_rt_audit_verify_chain(const char* path) {
+    return verify_audit_file_chain(path, -1, NULL, NULL, NULL, NULL);
+}
+
+int32_t salus_rt_audit_write_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex) {
+    if (!audit_path || audit_path[0] == '\0' || strlen(audit_path) >= MAX_PATH_LEN ||
+        !checkpoint_path || checkpoint_path[0] == '\0' || strlen(checkpoint_path) >= MAX_PATH_LEN) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    uint8_t key[128];
+    size_t key_len = 0;
+    if (!parse_hmac_key_hex(hmac_key_hex, key, &key_len)) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+
+    char norm_audit[MAX_PATH_LEN];
+    char norm_cp[MAX_PATH_LEN];
+    normalize_obs_path(audit_path, norm_audit, sizeof(norm_audit));
+    normalize_obs_path(checkpoint_path, norm_cp, sizeof(norm_cp));
+
+    pthread_mutex_lock(&g_obs_mu);
+    if (strcmp(norm_audit, norm_cp) == 0 ||
+        path_in_audit_sinks(norm_cp) ||
+        path_in_log_sinks(norm_cp) ||
+        file_has_audit_magic(checkpoint_path)) {
+        pthread_mutex_unlock(&g_obs_mu);
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    }
+    struct stat a_st;
+    int has_a_st = (stat(audit_path, &a_st) == 0);
+    struct stat cp_st;
+    if (stat(checkpoint_path, &cp_st) == 0) {
+        if ((has_a_st && a_st.st_dev == cp_st.st_dev && a_st.st_ino == cp_st.st_ino) ||
+            dev_ino_in_audit_sinks(cp_st.st_dev, cp_st.st_ino) ||
+            dev_ino_in_log_sinks(cp_st.st_dev, cp_st.st_ino)) {
+            pthread_mutex_unlock(&g_obs_mu);
+            salus_sha256_wipe(key, sizeof(key));
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+    }
+    struct stat cp_lst;
+    if (lstat(checkpoint_path, &cp_lst) == 0 && (S_ISDIR(cp_lst.st_mode) || S_ISLNK(cp_lst.st_mode))) {
+        pthread_mutex_unlock(&g_obs_mu);
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_IO;
+    }
+
+    int64_t head_seq = 0;
+    char head_hash[65];
+    int32_t vrc = verify_audit_file_chain(audit_path, -1, NULL, NULL, &head_seq, head_hash);
+    if (vrc != SALUS_OBS_OK) {
+        pthread_mutex_unlock(&g_obs_mu);
+        salus_sha256_wipe(key, sizeof(key));
+        return vrc;
+    }
+
+    uint8_t mac[32];
+    compute_checkpoint_mac(key, key_len, head_seq, head_hash, mac);
+    salus_sha256_wipe(key, sizeof(key));
+    char mac_hex[65];
+    salus_sha256_to_hex(mac, sizeof(mac), mac_hex);
+    salus_sha256_wipe(mac, sizeof(mac));
+
+    int fd = open(checkpoint_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    (void)fchmod(fd, 0600);
+    struct stat fd_st;
+    if (fstat(fd, &fd_st) != 0) {
+        close(fd);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    if ((has_a_st && a_st.st_dev == fd_st.st_dev && a_st.st_ino == fd_st.st_ino) ||
+        dev_ino_in_audit_sinks(fd_st.st_dev, fd_st.st_ino) ||
+        dev_ino_in_log_sinks(fd_st.st_dev, fd_st.st_ino)) {
+        close(fd);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    }
+    FILE* fp = fdopen(fd, "w");
+    if (!fp) {
+        close(fd);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    if (fprintf(fp, "%s\n%lld|%s|%s\n", CHECKPOINT_MAGIC, (long long)head_seq, head_hash, mac_hex) < 0 ||
+        fflush(fp) != 0 || fsync(fileno(fp)) != 0) {
+        fclose(fp);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    fclose(fp);
+    pthread_mutex_unlock(&g_obs_mu);
+    return SALUS_OBS_OK;
+}
+
+int32_t salus_rt_audit_verify_with_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex) {
+    if (!audit_path || audit_path[0] == '\0' || strlen(audit_path) >= MAX_PATH_LEN ||
+        !checkpoint_path || checkpoint_path[0] == '\0' || strlen(checkpoint_path) >= MAX_PATH_LEN) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    uint8_t key[128];
+    size_t key_len = 0;
+    if (!parse_hmac_key_hex(hmac_key_hex, key, &key_len)) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+
+    struct stat cp_lst;
+    if (lstat(checkpoint_path, &cp_lst) != 0 || S_ISDIR(cp_lst.st_mode) || S_ISLNK(cp_lst.st_mode)) {
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_IO;
+    }
+    int fd = open(checkpoint_path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_IO;
+    }
+    FILE* fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_IO;
+    }
+
+    char line1[256];
+    char line2[512];
+    char extra[64];
+    int had_nul = 0;
+    int io_err = 0;
+    if (!read_audit_line(fp, line1, sizeof(line1), &had_nul, &io_err)) {
+        fclose(fp);
+        salus_sha256_wipe(key, sizeof(key));
+        return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
+    }
+    if (had_nul) {
+        fclose(fp);
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_TAMPERED;
+    }
+    size_t l1 = strlen(line1);
+    while (l1 > 0 && (line1[l1 - 1] == '\n' || line1[l1 - 1] == '\r')) line1[--l1] = '\0';
+    if (strcmp(line1, CHECKPOINT_MAGIC) != 0) {
+        fclose(fp);
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_TAMPERED;
+    }
+
+    if (!read_audit_line(fp, line2, sizeof(line2), &had_nul, &io_err) || had_nul) {
+        fclose(fp);
+        salus_sha256_wipe(key, sizeof(key));
+        return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
+    }
+    if (read_audit_line(fp, extra, sizeof(extra), &had_nul, &io_err) || io_err || had_nul) {
+        fclose(fp);
+        salus_sha256_wipe(key, sizeof(key));
+        return io_err ? SALUS_OBS_ERR_IO : SALUS_OBS_ERR_TAMPERED;
+    }
+    fclose(fp);
+
+    size_t l2 = strlen(line2);
+    while (l2 > 0 && (line2[l2 - 1] == '\n' || line2[l2 - 1] == '\r')) line2[--l2] = '\0';
+    char* cp_fields[3];
+    int cp_count = 0;
+    char* p = line2;
+    cp_fields[cp_count++] = p;
+    while (*p && cp_count < 3) {
+        if (*p == '|') {
+            *p = '\0';
+            cp_fields[cp_count++] = p + 1;
+        }
+        ++p;
+    }
+    int64_t cp_seq = 0;
+    uint8_t file_mac[32];
+    if (cp_count != 3 ||
+        !parse_canonical_i64(cp_fields[0], &cp_seq) || cp_seq < 0 ||
+        !parse_canonical_hex256(cp_fields[1]) ||
+        !parse_canonical_hex256(cp_fields[2]) ||
+        !salus_sha256_from_hex(cp_fields[2], 64u, file_mac, sizeof(file_mac))) {
+        salus_sha256_wipe(key, sizeof(key));
+        return SALUS_OBS_ERR_TAMPERED;
+    }
+    uint8_t expected_mac[32];
+    compute_checkpoint_mac(key, key_len, cp_seq, cp_fields[1], expected_mac);
+    salus_sha256_wipe(key, sizeof(key));
+    int mac_ok = salus_sha256_ct_eq(file_mac, expected_mac, sizeof(expected_mac));
+    salus_sha256_wipe(file_mac, sizeof(file_mac));
+    salus_sha256_wipe(expected_mac, sizeof(expected_mac));
+    if (!mac_ok) {
+        return SALUS_OBS_ERR_TAMPERED;
+    }
+
+    int saw_cp = 0;
+    char actual_cp_hash[65];
+    int64_t last_seq = 0;
+    int32_t vrc = verify_audit_file_chain(audit_path, cp_seq, &saw_cp, actual_cp_hash, &last_seq, NULL);
+    if (vrc != SALUS_OBS_OK) return vrc;
+    if (!saw_cp || last_seq < cp_seq || strcmp(actual_cp_hash, cp_fields[1]) != 0) {
+        return SALUS_OBS_ERR_TAMPERED;
+    }
     return SALUS_OBS_OK;
 }
 
@@ -672,16 +848,55 @@ int32_t salus_rt_audit_close(int32_t handle) {
     return SALUS_OBS_OK;
 }
 
-/* Counts every sensitive pattern occurrence using the same left-to-right scan as kcenon::logger. */
-static int64_t count_sensitive_patterns(const char* msg) {
+typedef struct {
+    char* data;
+    size_t len;
+    size_t cap;
+} ObsStrBuf;
+
+static int obs_buf_append(ObsStrBuf* b, const char* s, size_t n) {
+    if (!b) return 1;
+    if (b->len + n + 1u > b->cap) {
+        size_t ncap = b->cap == 0u ? 128u : b->cap;
+        while (ncap < b->len + n + 1u) {
+            if (ncap > SIZE_MAX / 2u) return 0;
+            ncap *= 2u;
+        }
+        char* p = (char*)realloc(b->data, ncap);
+        if (!p) return 0;
+        b->data = p;
+        b->cap = ncap;
+    }
+    if (n > 0u) memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+    return 1;
+}
+
+static int obs_buf_append_cstr(ObsStrBuf* b, const char* lit) {
+    return obs_buf_append(b, lit, strlen(lit));
+}
+
+/* Scans and optionally emits per-token typed redactions matching kcenon::logger identically. */
+static int scan_and_redact_text(const char* msg, char** out_alloc, int64_t* out_count) {
+    if (out_count) *out_count = 0;
+    if (out_alloc) *out_alloc = NULL;
     if (!msg) return 0;
     size_t n = strlen(msg);
+    ObsStrBuf sb = {NULL, 0u, 0u};
+    ObsStrBuf* dst = out_alloc ? &sb : NULL;
+    if (dst) {
+        size_t init_cap = n + 32u;
+        sb.data = (char*)malloc(init_cap);
+        if (!sb.data) return -1;
+        sb.cap = init_cap;
+        sb.data[0] = '\0';
+    }
     int64_t count = 0;
     size_t i = 0;
     while (i < n) {
-        if (ci_starts_with(msg + i, n - i, "phi:", 4) ||
-            ci_starts_with(msg + i, n - i, "rrn:", 4) ||
-            ci_starts_with(msg + i, n - i, "rrn=", 4)) {
+        if (ci_starts_with(msg + i, n - i, "phi:", 4)) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
             count++;
             i += 4;
             while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') {
@@ -690,40 +905,53 @@ static int64_t count_sensitive_patterns(const char* msg) {
             continue;
         }
         if (ci_starts_with(msg + i, n - i, "patientname=", 12)) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
             count++;
             i += 12;
             while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
             continue;
         }
         if (ci_starts_with(msg + i, n - i, "patient_name=", 13)) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
             count++;
             i += 13;
             while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
             continue;
         }
-        if (ci_starts_with(msg + i, n - i, "ssn=", 4)) {
+        if ((i == 0 || msg[i - 1] == '\r' || msg[i - 1] == '\n') &&
+            (ci_starts_with(msg + i, n - i, "pid|", 4) || ci_starts_with(msg + i, n - i, "nk1|", 4))) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
             count++;
             i += 4;
-            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
+            while (i < n && msg[i] != '\r' && msg[i] != '\n') ++i;
             continue;
         }
         if (ci_starts_with(msg + i, n - i, "bearer ", 7)) {
+            if (!obs_buf_append_cstr(dst, "Bearer [REDACTED_TOKEN]")) { free(sb.data); return -1; }
             count++;
             i += 7;
             while (i < n && !isspace((unsigned char)msg[i])) ++i;
             continue;
         }
         if (ci_starts_with(msg + i, n - i, "basic ", 6)) {
+            if (!obs_buf_append_cstr(dst, "Basic [REDACTED_TOKEN]")) { free(sb.data); return -1; }
             count++;
             i += 6;
             while (i < n && !isspace((unsigned char)msg[i])) ++i;
             continue;
         }
-        if ((i == 0 || msg[i - 1] == '\r' || msg[i - 1] == '\n') &&
-            (ci_starts_with(msg + i, n - i, "pid|", 4) || ci_starts_with(msg + i, n - i, "nk1|", 4))) {
+        if (ci_starts_with(msg + i, n - i, "ssn=", 4)) {
+            if (!obs_buf_append_cstr(dst, "ssn=[REDACTED_SSN]")) { free(sb.data); return -1; }
             count++;
             i += 4;
-            while (i < n && msg[i] != '\r' && msg[i] != '\n') ++i;
+            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
+            continue;
+        }
+        if (ci_starts_with(msg + i, n - i, "rrn=", 4) || ci_starts_with(msg + i, n - i, "rrn:", 4)) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_RRN]")) { free(sb.data); return -1; }
+            count++;
+            i += 4;
+            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
             continue;
         }
         if (i + 11 <= n &&
@@ -735,6 +963,7 @@ static int64_t count_sensitive_patterns(const char* msg) {
             msg[i + 6] == '-' &&
             isdigit((unsigned char)msg[i + 7]) && isdigit((unsigned char)msg[i + 8]) &&
             isdigit((unsigned char)msg[i + 9]) && isdigit((unsigned char)msg[i + 10])) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_SSN]")) { free(sb.data); return -1; }
             count++;
             i += 11;
             continue;
@@ -747,18 +976,29 @@ static int64_t count_sensitive_patterns(const char* msg) {
             for (size_t k = 0; k < 6; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
             for (size_t k = 7; k < 14; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
             if (ok) {
+                if (!obs_buf_append_cstr(dst, "[REDACTED_RRN]")) { free(sb.data); return -1; }
                 count++;
                 i += 14;
                 continue;
             }
         }
         if (is_kr_rrn13_at(msg, n, i)) {
+            if (!obs_buf_append_cstr(dst, "[REDACTED_RRN]")) { free(sb.data); return -1; }
             count++;
             i += 13;
             continue;
         }
+        if (!obs_buf_append(dst, msg + i, 1u)) { free(sb.data); return -1; }
         ++i;
     }
+    if (out_count) *out_count = count;
+    if (out_alloc) *out_alloc = sb.data;
+    return 0;
+}
+
+static int64_t count_sensitive_patterns(const char* msg) {
+    int64_t count = 0;
+    (void)scan_and_redact_text(msg, NULL, &count);
     return count;
 }
 
@@ -853,26 +1093,30 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         return SALUS_OBS_ERR_NOT_FOUND;
     }
     const char* lvl = (level == SALUS_LOG_ERROR) ? "ERROR" : (level == SALUS_LOG_WARN ? "WARN" : "INFO");
-    const char* out_comp = component;
-    int64_t comp_matched = count_sensitive_patterns(component);
-    if (comp_matched > 0) {
-        out_comp = "[REDACTED]";
-        s->redactions += comp_matched;
-    }
-    const char* out_msg = message;
-    int64_t matched = count_sensitive_patterns(message);
-    if (matched > 0) {
-        out_msg = "[REDACTED]";
-        s->redactions += matched;
-    }
-    if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"", lvl) < 0 ||
-        write_json_escaped(s->fp, out_comp) < 0 ||
-        fputs("\",\"msg\":\"", s->fp) == EOF ||
-        write_json_escaped(s->fp, out_msg) < 0 ||
-        fputs("\"}\n", s->fp) == EOF) {
+    char* clean_comp = NULL;
+    char* clean_msg = NULL;
+    int64_t comp_matched = 0;
+    int64_t matched = 0;
+    if (scan_and_redact_text(component, &clean_comp, &comp_matched) != 0 ||
+        scan_and_redact_text(message, &clean_msg, &matched) != 0) {
+        free(clean_comp);
+        free(clean_msg);
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
+    s->redactions += comp_matched + matched;
+    if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"", lvl) < 0 ||
+        write_json_escaped(s->fp, clean_comp) < 0 ||
+        fputs("\",\"msg\":\"", s->fp) == EOF ||
+        write_json_escaped(s->fp, clean_msg) < 0 ||
+        fputs("\"}\n", s->fp) == EOF) {
+        free(clean_comp);
+        free(clean_msg);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    free(clean_comp);
+    free(clean_msg);
     if (fflush(s->fp) != 0) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;

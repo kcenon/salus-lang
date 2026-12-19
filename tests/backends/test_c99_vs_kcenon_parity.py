@@ -159,6 +159,7 @@ export fn main() -> i32 {
     let h: i32 = db::open_wal(db_path);
     if h < 1 { return 10; }
     if db::put(h, "patient:1", "Kim", 1700000001) != 0 { return 11; }
+    if db::put(h, "empty_kv", "", 1700000001) != 0 { return 19; }
     if db::begin(h) != 0 { return 12; }
     if db::journal_append(h, "job-done", "ADT^A01", 1700000002) != 1 { return 13; }
     if db::journal_mark_done(h, "job-done") != 0 { return 14; }
@@ -180,7 +181,7 @@ export fn main() -> i32 {
     let h: i32 = db::open_wal(db_path);
     if h < 1 { return 20; }
     if db::get(h, "patient:1") != "Kim" { return 21; }
-    if db::count(h) != 1 { return 22; }
+    if db::count(h) != 2 { return 22; }
     if db::journal_state(h, "job-done") != db::journal_done() { return 23; }
     if db::journal_state(h, "job-pend") != db::journal_pending() { return 24; }
     if db::journal_pending_count(h) != 1 { return 25; }
@@ -194,8 +195,38 @@ export fn main() -> i32 {
     if db::journal_state(h, "job-i64-trunc") != 0 { return 35; }
     if db::journal_pending_count(h) != 1 { return 36; }
     if db::journal_done_count(h) != 1 { return 37; }
+    match db::get_checked(h, "patient:1") {
+        Ok(o) => match o { Some(v) => { if v != "Kim" { return 38; } }, None => { return 39; } },
+        Err(_) => { return 40; },
+    }
+    match db::get_checked(h, "empty_kv") {
+        Ok(o) => match o { Some(v) => { if v != "" { return 41; } }, None => { return 42; } },
+        Err(_) => { return 43; },
+    }
+    match db::get_checked(h, "missing-key") {
+        Ok(o) => match o { Some(_) => { return 44; }, None => {} },
+        Err(_) => { return 45; },
+    }
+    match db::journal_list_pending(h) {
+        Ok(items) => {
+            if items.len() != 1 || items[0].key != "job-pend" || items[0].payload != "ADT^A08" {
+                return 46;
+            }
+        },
+        Err(_) => { return 47; },
+    }
+    match db::journal_list_pending_keys(h) {
+        Ok(keys) => {
+            if keys.len() != 1 || keys[0] != "job-pend" { return 48; }
+        },
+        Err(_) => { return 49; },
+    }
     if db::rollback(h) != -4 { return 30; }
     if db::close(h) != 0 { return 28; }
+    match db::get_checked(h, "patient:1") {
+        Ok(_) => { return 50; },
+        Err(e) => { if e.code >= 0 { return 51; } },
+    }
     io::println("READER_OK");
     return 0;
 }
@@ -457,6 +488,235 @@ export fn main() -> i32 {
             finally:
                 srv.communicate(timeout=5)
                 self.assertEqual(srv.returncode, 0)
+
+    def test_observability_checkpoint_and_redaction_parity(self) -> None:
+        obs_sal = r'''module obs.parity;
+import salus.audit;
+import salus.log as opslog;
+import salus.crypto;
+import salus.env;
+
+export fn main() -> i32 {
+    let mode: str = env::arg(0);
+    let audit_path: str = env::arg(1);
+    let cp_path: str = env::arg(2);
+    let log_path: str = env::arg(3);
+    let key_hex: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    if mode == "run" {
+        let ah: i32 = audit::open(audit_path);
+        if ah < 1 { return 10; }
+        if audit::append(ah, "gw", "INGEST", "Study/1", 1000) != 0 { return 11; }
+        if audit::append(ah, "gw", "LINK", "Study/2", 1001) != 0 { return 12; }
+        if audit::append(ah, "gw", "STORE", "Study/3", 1002) != 0 { return 13; }
+        if audit::close(ah) != 0 { return 14; }
+        if audit::write_checkpoint(audit_path, audit_path, key_hex) != -3 { return 15; }
+        if audit::write_checkpoint(audit_path, cp_path, key_hex) != 0 { return 16; }
+        if audit::verify_with_checkpoint(audit_path, cp_path, key_hex) != 0 { return 17; }
+        let ah2: i32 = audit::open(audit_path);
+        if ah2 < 1 { return 18; }
+        if audit::append(ah2, "gw", "REG", "Study/4", 1003) != 0 { return 19; }
+        if audit::close(ah2) != 0 { return 20; }
+        if audit::verify_with_checkpoint(audit_path, cp_path, key_hex) != 0 { return 21; }
+        let wrong_key: str = crypto::random_bytes_hex(32);
+        if audit::verify_with_checkpoint(audit_path, cp_path, wrong_key) != -4 { return 22; }
+
+        let lh: i32 = opslog::open(log_path);
+        if lh < 1 { return 23; }
+        if opslog::write(lh, opslog::level_info(), "gw", "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") != 0 {
+            return 24;
+        }
+        io::println(opslog::redaction_count(lh));
+        if opslog::close(lh) != 0 { return 25; }
+        io::println("OBS_PARITY_OK");
+        return 0;
+    }
+    if mode == "verify" {
+        io::println(audit::verify_with_checkpoint(audit_path, cp_path, key_hex));
+        return 0;
+    }
+    return 99;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            sal_path = tdir / "obs_parity.sal"
+            sal_path.write_text(obs_sal, encoding="utf-8")
+
+            shim_obj = tdir / "observability_shim.o"
+            subprocess.run(
+                ["cc", "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), "-c",
+                 str(ROOT / "stdlib/salus/observability_shim.c"), "-o", str(shim_obj)],
+                check=True,
+            )
+            c99_bin = tdir / "obs_c99"
+            subprocess.run(
+                [str(SALUS), "build", "-o", str(c99_bin), "--link-arg", str(shim_obj),
+                 "--link-arg", "-lpthread", str(sal_path)],
+                check=True, capture_output=True, text=True,
+            )
+            bins = [("standalone", c99_bin)]
+            if os.environ.get("SALUS_TEST_KCENON_LIVE") == "1":
+                deps = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                     "--build", "--cached", "--adapter", "observability", "--emit-link-args"],
+                    capture_output=True, text=True, check=True,
+                )
+                kc_bin = tdir / "obs_kcenon"
+                cmd = [str(SALUS), "build", "-o", str(kc_bin)]
+                for f in [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]:
+                    cmd.extend(["--link-arg", f])
+                cmd.append(str(sal_path))
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+                bins.append(("kcenon", kc_bin))
+
+            outs = []
+            for label, exe in bins:
+                sub = tdir / label
+                sub.mkdir()
+                audit_f = sub / "audit.log"
+                cp_f = sub / "audit.cp"
+                log_f = sub / "ops.log"
+                res = subprocess.run(
+                    [str(exe), "run", str(audit_f), str(cp_f), str(log_f)],
+                    capture_output=True, text=True, check=True, timeout=15,
+                )
+                self.assertIn("OBS_PARITY_OK", res.stdout)
+                outs.append(res.stdout)
+                log_txt = log_f.read_text(encoding="utf-8")
+                self.assertIn("[REDACTED_PHI]", log_txt)
+                self.assertIn("ssn=[REDACTED_SSN]", log_txt)
+                self.assertIn("[REDACTED_RRN]", log_txt)
+                self.assertIn("Bearer [REDACTED_TOKEN]", log_txt)
+                self.assertNotIn("Kim", log_txt)
+                self.assertNotIn("123-45-6789", log_txt)
+                self.assertNotIn("900101-1234567", log_txt)
+                self.assertNotIn("secret-jwt-xyz", log_txt)
+                # Tail truncation before checkpoint seq=3 -> -4 on both backends
+                lines = audit_f.read_text(encoding="utf-8").splitlines()
+                audit_f.write_text("\n".join(lines[:3]) + "\n", encoding="utf-8")
+                vres = subprocess.run(
+                    [str(exe), "verify", str(audit_f), str(cp_f), str(log_f)],
+                    capture_output=True, text=True, check=True, timeout=15,
+                )
+                self.assertEqual(vres.stdout.strip(), "-4")
+            if len(outs) == 2:
+                self.assertEqual(outs[0], outs[1])
+
+    def test_http_headers_and_binary_body_parity(self) -> None:
+        import http.server
+        import threading
+
+        spec = importlib.util.spec_from_file_location(
+            "salus_tls_test_helpers",
+            str(ROOT / "tests/prototype/test_rt_tls_http_abi.py"),
+        )
+        assert spec and spec.loader
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        cc = helpers.find_cc()
+        ssl_flags = helpers.find_openssl_flags()
+        if not cc or not ssl_flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+        cflags, ldflags = ssl_flags
+
+        seen = []
+
+        class ParityHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                cl = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(cl)
+                seen.append((self.headers.get("Authorization", ""), self.headers.get("If-Match", ""), body))
+                out = b"\x00\xff\x10\x00\xaa"
+                self.send_response(201, "Created")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Location", "/Patient/42")
+                self.send_header("ETag", '"r42"')
+                self.send_header("Content-Length", str(len(out)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(out)
+
+        sal_src = r'''module http.ex.parity;
+import salus.http;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    if http::request_ex("POST", "127.0.0.1", port, "/p", "application/octet-stream", "Host: bad", "00", true, 2000) != -1 {
+        return 10;
+    }
+    let h: i32 = http::request_ex(
+        "POST", "127.0.0.1", port, "/p", "application/octet-stream",
+        "Authorization: Bearer parity-tok\r\nIf-Match: \"v1\"", "0001fe00", true, 3000
+    );
+    if h < 1 { return 11; }
+    io::println(http::response_status(h));
+    io::println(http::response_header(h, "location"));
+    io::println(http::response_header(h, "ETag"));
+    io::println(http::response_body_len(h));
+    io::println(http::response_body_hex(h));
+    io::println(http::response_body(h) == "");
+    if http::response_close(h) != 0 { return 12; }
+    io::println("HTTP_EX_PARITY_OK");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            sp = tdir / "http_parity.sal"
+            sp.write_text(sal_src, encoding="utf-8")
+            shim_obj = tdir / "tls_http_shim.o"
+            subprocess.run(
+                [cc, "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), *cflags,
+                 "-c", str(ROOT / "stdlib/salus/tls_http_shim.c"), "-o", str(shim_obj)],
+                check=True, capture_output=True, text=True,
+            )
+            c99_bin = tdir / "http_c99"
+            cmd_c99 = [str(SALUS), "build", "-o", str(c99_bin), "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                cmd_c99.extend(["--link-arg", flag])
+            cmd_c99.append(str(sp))
+            subprocess.run(cmd_c99, check=True, capture_output=True, text=True)
+            bins = [("standalone", c99_bin)]
+            if (os.environ.get("SALUS_TEST_KCENON_LIVE") == "1" and
+                    os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() != "1"):
+                deps = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                     "--build", "--cached", "--adapter", "network", "--emit-link-args"],
+                    capture_output=True, text=True, check=True,
+                )
+                kc_bin = tdir / "http_kcenon"
+                cmd_kc = [str(SALUS), "build", "-o", str(kc_bin)]
+                for f in [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]:
+                    cmd_kc.extend(["--link-arg", f])
+                cmd_kc.append(str(sp))
+                subprocess.run(cmd_kc, check=True, capture_output=True, text=True)
+                bins.append(("kcenon", kc_bin))
+
+            srv = http.server.HTTPServer(("127.0.0.1", 0), ParityHandler)
+            port = srv.server_address[1]
+            thr = threading.Thread(target=srv.serve_forever, daemon=True)
+            thr.start()
+            try:
+                outs = []
+                for label, exe in bins:
+                    res = subprocess.run([str(exe), str(port)], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(res.returncode, 0, f"{label} failed rc={res.returncode}: {res.stderr}")
+                    self.assertIn("HTTP_EX_PARITY_OK", res.stdout)
+                    outs.append(res.stdout)
+                if len(outs) == 2:
+                    self.assertEqual(outs[0], outs[1])
+                for item in seen:
+                    self.assertEqual(item, ("Bearer parity-tok", '"v1"', b"\x00\x01\xfe\x00"))
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":
