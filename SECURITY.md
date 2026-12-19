@@ -2,19 +2,22 @@
 
 > **Language**: **English** | [한국어](SECURITY.ko.md)
 
-This document defines the public support lifecycle, private defect/vulnerability intake channel, impact assessment, user notification, and patch verification responsibilities for Salus (`#72`, FD&C Act §524B).
+This document defines the **target** GA support lifecycle and Coordinated Vulnerability Disclosure (CVD) policy alongside **actual current Pre-Alpha solo-maintainer capacity** for Salus (`#72`, `#480`, FD&C Act §524B).
 
-## 1. Supported Versions and Support Lifecycle
+> **Pre-Alpha Solo-Maintainer Capacity Notice (`#480`)**: On `develop` (`0.1.6`, 0 released tags, **bus factor = 1**), Salus is maintained by a single developer (`kcenon`) on a **best-effort** basis with **no binding response, triage, or support SLAs**. The multi-year support window and `48 hours` / `72 hours` / `90 days` targets below are **Target v1.x GA Policy Commitments** contingent on v1.0 GA staffing, funding, and external RA readiness.
+
+## 1. Supported Versions and Target GA Support Lifecycle
 
 | Release Line | Security Support Window | Patch Cadence | SBOM EOL Tracking |
 | --- | --- | --- | --- |
-| `v1.x` (GA) | Minimum 3 years from GA release date (exact EOL fixed at GA sign-off) | Critical/High: out-of-band emergency patch; Medium/Low: quarterly | Every SOUP component carries `salus:support_status` and `salus:eol_date` in `sbom.cdx.json` |
-| Pre-v1 (`develop`) | Best-effort during development | Continuous on `develop` | Tracked via `tools/salus_sbom_provenance.py` |
+| `v1.x` (Target GA) | Target GA commitment: **Minimum 3 years** from GA release date (contingent on v1.0 GA staffing; exact EOL fixed at GA sign-off) | Critical/High: out-of-band emergency patch; Medium/Low: quarterly (target) | Every SOUP component carries `salus:support_status` and `salus:eol_date` in `sbom.cdx.json` |
+| Pre-Alpha / Pre-v1 (`develop`) | **None (best-effort only; bus factor = 1)** | Continuous best-effort on `develop` | Tracked via `salus sbom` / `tools/salus_sbom_provenance.py` (`#482`) |
 
 ## 2. Private Intake Channel and Initial Acknowledgement
 
 - **Private channel**: Report security vulnerabilities or safety-relevant compiler/runtime defects privately via GitHub Private Vulnerability Reporting on `kcenon/salus-lang` (do not open public issues for unpatched vulnerabilities).
-- **Initial acknowledgement SLA**: Within **48 hours** of receipt, the maintainer (`kcenon`) acknowledges receipt, assigns an internal tracking ID (`CVD-YYYY-NNN`), and begins triage.
+- **Current Pre-Alpha acknowledgement**: Best-effort response by the sole maintainer (`kcenon`), subject to solo capacity.
+- **Target GA acknowledgement SLA (v1.x only)**: Within **48 hours** of receipt (once v1.0 GA maintenance staffing is active), assign an internal tracking ID (`CVD-YYYY-NNN`) and begin triage.
 
 ## 3. Impact Assessment and Affected-Version Identification
 
@@ -43,5 +46,7 @@ This document defines the public support lifecycle, private defect/vulnerability
 
 ## SOUP Lifecycle Review and Upstream Advisory Triage
 
-- **90-day scheduled review & pre-release refresh**: Every declared SOUP entry in [`spec/soup-inventory.md`](spec/soup-inventory.md) and [`runtime/adapters/kcenon.lock.json`](runtime/adapters/kcenon.lock.json) is reviewed at least once every **90 days** (`SOUP_REVIEW_CADENCE_DAYS = 90`) and prior to every release candidate tag, updating `support_status`, `eol_date`, and upstream CVE status.
-- **72-hour upstream SOUP advisory triage SLA**: Newly published CVEs or upstream advisories affecting declared embedded, linked, or `kcenon` SOUP components are triaged within **72 hours** (`MAX_SOUP_TRIAGE_HOURS = 72`) alongside the 48-hour initial report acknowledgment SLA, with exposure assessment and mitigation/pin updates recorded through [`tools/cvd_drill.py`](tools/cvd_drill.py).
+During Pre-Alpha (`develop`), dependency updates proceed best-effort; the cadences below are **Target v1.x GA commitments** verified only in simulated form by `tools/cvd_drill.py` (`#480`, `#485`):
+
+- **Target GA 90-day scheduled review & pre-release refresh**: Every declared SOUP entry in [`spec/soup-inventory.md`](spec/soup-inventory.md) and [`runtime/adapters/kcenon.lock.json`](runtime/adapters/kcenon.lock.json) is targeted for review at least once every **90 days** (`SOUP_REVIEW_CADENCE_DAYS = 90`) and prior to every release candidate tag, updating `support_status`, `eol_date`, and upstream CVE status.
+- **Target GA 72-hour upstream SOUP advisory triage SLA**: Once GA maintenance capacity is in place, newly published CVEs or upstream advisories affecting declared embedded, linked, or `kcenon` SOUP components are targeted for triage within **72 hours** (`MAX_SOUP_TRIAGE_HOURS = 72`) alongside the 48-hour initial report target, with exposure assessment and mitigation/pin updates recorded through [`tools/cvd_drill.py`](tools/cvd_drill.py).

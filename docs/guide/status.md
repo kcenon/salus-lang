@@ -10,8 +10,8 @@ Salus is at the **language design draft (v0.1.6) and working multi-engine protot
 
 - **Official phase**: Track L (language) completed **P0**, **P1a**, **P1b**, and **P2** (`P1b`/`P2` exit & **G2 Pass** approved on 2026-12-17, Decision #22), formally entering **P3**.
 - **Gates passed**: **G0 (kickoff)**, **G1 (investment, IEC 62304 process & Track M baseline)**, and **G2 (semantic equivalence)** passed. Next formal adjudication gate is **G3 (Medical Accuracy / MVP)**; no gate from G3 onward has a recorded formal pass.
-- **Claims Register**: 78 tracked claims (`spec/claims.md`) — **23 promoted to `Evidenced` within prototype scope** (unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, range deserialization, release reproducibility, etc.), with 55 remaining design-only pending product/clinical phases. [Tested claims](../prereg/claims-p1a-tested.md)
-- **Human/clinical review**: External participant studies and medical/regulatory expert reviews stand at 0. All current evidence is automated verification and technical rehearsals.
+- **Claims Register**: 78 tracked claims (`spec/claims.md`) — **18 `Evidenced` within prototype scope**, **3 `Tested` (scope stated; sampling ceiling on `CL-02`, `CL-05`, `CL-07` per `spec/claims.md:14`)**, and **57 `Design only`** (0/8 PHI/Secret claims verified; `CL-29` and `CL-54` downgraded in `#480`). [Tested claims](../prereg/claims-p1a-tested.md)
+- **Human/clinical review & standards basis**: External participant studies and medical/regulatory/security expert reviews stand at **0** (solo maintainer `kcenon`, bus factor = 1). Furthermore, G0 design verification for IEC 62304, ISO 14971, and IEC 62366-1 relied on **12–39 page public preview PDFs** because full standard texts were unobtainable ([G0 Design Basis](../prereg/g0-standards.md)). All current evidence is automated verification and technical rehearsals.
 
 ## Recent Changes
 
@@ -25,7 +25,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 | **Standard Library (23 Modules)** | Three-tier `stdlib/salus/`: pure 3-engine core (8 modules), synthetic clinical protocols (`hl7`, `fhir`, `workflow`, RAII `dicom`), and runtime-backed systems (`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [Standard Library](stdlib.md) |
 | **Concurrency & Determinism** | `for await`, `async move`, `Arc<T>`, `task::supervise` restart budgets across all 3 engines, prioritized native CPU worker pools (`--job-worker-order`), virtual-clock timeouts, and schedule exploration | [Concurrency](concurrency.md) |
 | **Toolchain, IDE & Packaging** | `salus build --release` hardening, `salus pkg` (`salus.lock`, vendoring), multi-file MIR debugger with live hot reload, XChaCha20 execution record/replay, LSP, and VS Code / Antigravity extension (`0.39.0`) | [Using the Tools](tools.md) · [CLI Usage](../usage.md) |
-| **Dual Runtime Backends** | Zero-dependency standalone C99 shims (`libsalus_rt.a`) vs. zero-Python native C++20 linking for opt-in `kcenon` adapters across all 9 ecosystem repositories behind 6 `extern "C"` ABI headers | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md) |
+| **Dual Runtime Backends** | `libsalus_rt.a` (21 C++20 runtime core `.cpp` files + 5 standalone C99 shims) vs. zero-Python native C++20 linking for opt-in `kcenon` adapters across all **9 ecosystem repositories** behind 6 `extern "C"` ABI headers | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md) |
 | **Clinical Projects & TUI** | 10 multi-module medical `.salproj` projects, 6 architecture archetypes, 3 Tier-0 deterministic TUI apps (`ADR-011`), DICOM loopback Q/R, and 7 DICOM/FHIR/3D acceptance examples | [Examples Index](../../examples/README.md) · [TUI Architecture](../tui-architecture.md) |
 
 ## What Works Today
@@ -48,7 +48,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 | **Three Execution Engines** | AST interpreter, MIR interpreter, LLVM native AOT compiler (`salus build`, `--release`); differential parity via `salus test --engines=both` |
 | **Testing & Traceability** | `#[test]`, requirements traceability (`salus trace`, `--impact`), project verification (`salus verify`), package lock/vendor (`salus pkg`) |
 | **Debugging & Replay** | Multi-file MIR source debugger (breakpoints, conditions, watch, live reload), schedule exploration, encrypted execution record/replay |
-| **Runtime Backends** | Standalone C99 shims (zero external C++ dependencies, ASan/UBSan verified) and opt-in `kcenon` C++20 static-link adapters behind `runtime/abi/salus_rt_*.h` |
+| **Runtime Backends** | `libsalus_rt.a` (C++20 runtime core sources + 5 standalone C99 shims) and opt-in `kcenon` C++20 static-link adapters (**9 repos**) behind `runtime/abi/salus_rt_*.h` |
 | **VS Code Extension** | Diagnostics, run/build, Test Explorer, DAP debugging, go-to-definition, formatting, schedule exploration, recording replay (0.39.0 — `darwin-arm64` & `linux-x64` VSIX verified) |
 
 ## What Is Still Missing
@@ -79,16 +79,17 @@ Detailed anomaly records live in the [Anomaly List](../anomalies.md) (`ANO-001`�
 
 ## Conservative Quality Assessment
 
-To avoid overstating prototype maturity, Salus separates **technical prototype engineering quality** from **clinical/regulatory medical device readiness** based on static cross-audits and continuous automated verification:
+A conservative engineering re-evaluation (`#479` / `#480` against `develop` @ `fa01656a`, `main` @ `11cb1e0b`) supersedes the prior overstated `4.9 / 5.0` self-grade (`5.0 / 5.0` runtime, `0 open defects`, `1.5 / 5.0` readiness) recorded in earlier snapshots. Salus is assessed today as a **Pre-Alpha Research Prototype (`2.5 / 5.0`, TRL 3–4)** and **unusable (`0.8 / 5.0`) for production or clinical use**:
 
-| Dimension | Score (out of 5.0) | Basis & Remaining Gaps |
-|---|---|---|
-| **Language Core maturity** | **4.9 / 5.0** | Two consecutive independent read-only cross-audits confirmed **0 Critical / 0 High / 0 Medium / 0 Low** findings across definition-site `concept` scoping, opaque witness probing, generic `impl<T>`, opaque `Quantity` dimensions, and FFI UTF-8 boundaries; 0.1 held back solely due to static-audit scope bounds. |
-| **Standard Library maturity** | **4.9 / 5.0** | Cross-audited at **0 Critical / 0 High / 0 Medium / 0 Low** across all 23 modules (monotone TLS/HTTP timeouts, per-stream TLS serialization, `0600` PHI file permissions, UTF-8 streaming safety, SQLite WAL & integer storage-class parity, IPv6 Literal `Host`/SNI rules, and shared handle caps); 0.1 held back solely pending static-audit scope. |
-| **Standalone C99 backend + compiler prototype** | **5.0 / 5.0** | 3-engine differential parity (AST/MIR/LLVM), CMake presets, 12 libFuzzer harnesses + nightly fuzzing, TSan/MSan/ASan/UBSan CI, 3 independent M1/M2/HU oracles, LLVM coverage + quality gate, and `ANO-001`–`ANO-012` closed (**0 open findings**). |
-| **`kcenon` C++20 live-link backend** | **5.0 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI (ASan/UBSan + TSan + soak tests), all 6 C ABI adapter suites under nightly fuzzing, 1M concurrent ABA stress on handle tables, cross-backend C99 parity, and SHA/tree lockfile provenance (**0 open findings**). |
-| **Overall prototype-scope quality** | **4.9 / 5.0** | Infrastructure/runtime CI verified at 5.0/5.0 (byte-identical dual-build `--release` reproducibility, ECDSA P-256 signing, CycloneDX 1.5 SBOM, 40-hex action SHA pinning, zero-Python core boundary) combined with 4.9/5.0 core and stdlib (**0C/0H/0M/0L**). |
-| **Production medical device readiness** | **1.5 / 5.0** | Deliberately separate clinical/regulatory axis: officially in Track L **P3** (`G0`–`G2` passed; `G3`–`G4` pending); missing certified clinical `med.*` product libraries, formal P5 tool qualification, and independent human external RA/security/clinical sign-off (**Decision #23** separates solo-project LLM-proxy milestone closure `personal_milestone_ready: true` from `clinical_regulatory_ready: false`). **Not for clinical or real-patient use.** |
+| Dimension | Score (out of 5.0) | Observed Evidence & Primary Remediation Drivers |
+|---|---:|---|
+| **Language, Types & Safety Core** | **2.8 / 5.0** | Strong prototype safety design (`UCUM`, `Lps`/`Ras`, `Phi<T>`, exhaustive `match`), **but** `0/23` `stdlib/salus/` modules carry `#![safety_class(B)]` (causing Class B stdlib imports to fail `[E_PROFILE]`, `#481`), nested generics parsing splits on first `>`, raw pointers erase to `i64`, `#[derive(Clone)]` handles `"String"` only, CFG NLL & `CL-13` mixed-class lint are incomplete (`#483`), and `Secret<T>` docs diverge from code. |
+| **Native Compiler & Runtime Architecture** | **2.0 / 5.0** | `libsalus_rt.a` compiles **21 C++20 `.cpp` files** plus C99 shims (not pure C99); structs/enums/`Option`/`Result`/arrays are heap-boxed (`24–32B` cells + C ABI calls); `async` spawns an OS `std::thread` per task; Debug/Release both emit `-O2`; compiler line/branch coverage sits at **`62.88% / 51.87%`** default and **`77.03% / 68.80%`** with CLI (`75` files, [quality-d41e7d1.md](../../review/quality/quality-d41e7d1.md)). Remediation tracked in `#487`–`#488`. |
+| **Stdlib & Medical Domain Depth** | **2.2 / 5.0** | Synthetic happy-path subsets: DICOM shim rejects `SQ`/Implicit LE/`>1 MiB` and stubs DIMSE; HL7/MLLP is single-message framing; FHIR R5/IG/HTTP custom headers/DB `list_pending()`/pool are minimal or synthetic (`#489`). |
+| **Test, CI & Fuzzing Integrity** | **2.9 / 5.0** | `15` pure-Python simulation suites (`3,598 LOC`) are mixed into `tools/verify.py` `safety-pr` (`#485`); `27/257` doc examples fail/block/defer (`18` blocked, `2` mismatches, `7` deferred, `quality-d41e7d1.md:43-45`); hollow fuzzers (`port=0, timeout=0` & IR text grep) and `kcenon-soak.yml` linking **0 `kcenon` adapters** need repair (`#486`). |
+| **Developer Tooling & Cross-Platform** | **2.0 / 5.0** | `format.cpp` turns `<<`/`>>` into invalid syntax `< <`/`> >`; native LSP lacks `.` completion and hardcodes stale signatures; VS Code defaults to `legacy` mode (`#484`); Windows is broken (`0%` CI, `#490`). |
+| **Clinical & Regulatory Readiness** | **0.8 / 5.0** | `57/78` claims remain **`Design only`** (`0/8` PHI/Secret verified; `18` `Evidenced`, `3` `Tested` sampling-ceiling); G0 IEC/ISO basis used **12–39 page preview PDFs** ([g0-standards.md](../prereg/g0-standards.md)); `PT-F15` (Python XOR) & `PT-F16` (`CRYPTO_ARGON2_I` 1 MiB) reopened in `pentest-73.json` (`personal_milestone_ready: false` pending `#482`); **0 external human reviewers**, 0 releases, bus factor = 1 (`#32`). |
+| **Overall Assessment** | **PoC 2.5 / Prod 0.8** | **Pre-Alpha Research Prototype (TRL 3–4)** under active wave remediation ([Roadmap #479](https://github.com/kcenon/salus-lang/issues/479) -> `#480`–`#490`). **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
 

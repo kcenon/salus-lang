@@ -1,8 +1,8 @@
 {
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-05",
-  "status": "evidenced",
-  "scope": "prototype-verified",
+  "status": "tested",
+  "scope": "prototype-tested-sampling-ceiling (no formal soundness proof; spec/claims.md ceiling rule)",
   "ci_workflows": [
     "prototype-regression.yml",
     "fuzz-nightly.yml"
@@ -13,6 +13,6 @@
     "tests/fuzz/framing_fuzz.cc",
     "tests/fuzz/mir_lower_fuzz.cc"
   ],
-  "verified_at": "2026-12-18",
+  "verified_at": "2026-12-19",
   "approved_by": "kcenon"
 }

@@ -2,11 +2,14 @@
 """Bidirectional verification of CL-*/evidence.json, CI workflows, and claim ledgers.
 
 Checks that:
-1. Every Evidenced claim in spec/claims.md and spec/claims.ko.md has a valid
-   tests/claims/CL-NN/evidence.json (and vice versa), with matching CI workflow lists.
-2. Every evidence.json entry only references test targets under tests/ (never
+1. Every Evidenced or CI-backed Tested claim in spec/claims.md and spec/claims.ko.md
+   has a valid tests/claims/CL-NN/evidence.json (and vice versa), with matching
+   status classifications and CI workflow lists.
+2. Sampling-only universal claims (spec/claims.md:14) cannot exceed 'tested' without
+   an explicit soundness_argument.
+3. Every evidence.json entry only references test targets under tests/ (never
    production tools or non-test files).
-3. Every workflow listed in ci_workflows executes at least one listed
+4. Every workflow listed in ci_workflows executes at least one listed
    verification_test, and every verification_test is executed by at least one
    listed ci_workflow (excluding trigger-only `paths:` filters and comments).
 """
@@ -30,6 +33,8 @@ CLAIM_DIR_RE = re.compile(r"^CL-\d{2,}$")
 CLAIM_TEST_DIR_RE = re.compile(r"^tests/claims/CL-\d{2,}$")
 CI_LIST_RE = re.compile(r"CI:\s*`([^`]+)`")
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+ALLOWED_STATUSES = frozenset({"evidenced", "tested"})
+SAMPLING_CEILING_CLAIMS = frozenset({"CL-02", "CL-05", "CL-07"})
 
 
 def _split_row(line: str) -> list[str]:
@@ -57,12 +62,14 @@ def _split_row(line: str) -> list[str]:
     return cells
 
 
-def parse_evidenced_rows(ledger_path: Path, evidenced_prefix: str) -> tuple[dict[str, list[str]], list[str]]:
-    """Return ({claim_id: [ci_workflows...]}, errors) for Evidenced rows in a claim ledger."""
+def parse_ledger_evidence_rows(
+    ledger_path: Path, evidenced_prefix: str, tested_prefix: str
+) -> tuple[dict[str, tuple[str, list[str]]], list[str]]:
+    """Return ({claim_id: (status, [ci_workflows...])}, errors) for Evidenced/Tested rows."""
     if not ledger_path.is_file():
         return {}, [f"missing claim ledger: {ledger_path}"]
 
-    found: dict[str, list[str]] = {}
+    found: dict[str, tuple[str, list[str]]] = {}
     errors: list[str] = []
     fence: str | None = None
     in_table = False
@@ -94,16 +101,21 @@ def parse_evidenced_rows(ledger_path: Path, evidenced_prefix: str) -> tuple[dict
         if not CLAIM_DIR_RE.match(cid):
             continue
         status_cell = cells[6]
+        row_status: str | None = None
         if status_cell.startswith(evidenced_prefix):
+            row_status = "evidenced"
+        elif status_cell.startswith(tested_prefix):
+            row_status = "tested"
+        if row_status is not None:
             if cid in found:
-                errors.append(f"{ledger_path.name}:{lineno}: duplicate Evidenced row for {cid}")
+                errors.append(f"{ledger_path.name}:{lineno}: duplicate {row_status} row for {cid}")
                 continue
             m = CI_LIST_RE.search(status_cell)
             if not m:
                 errors.append(f"{ledger_path.name}:{lineno}: {cid} missing CI workflow list in Status column")
-                found[cid] = []
+                found[cid] = (row_status, [])
             else:
-                found[cid] = [w.strip() for w in m.group(1).split(",") if w.strip()]
+                found[cid] = (row_status, [w.strip() for w in m.group(1).split(",") if w.strip()])
     return found, errors
 
 
@@ -184,8 +196,16 @@ def validate_claims_evidence(root: Path) -> list[str]:
             errors.append(f"{cid}: invalid schema {data.get('schema')!r}")
         if data.get("claim_id") != cid:
             errors.append(f"{cid}: claim_id {data.get('claim_id')!r} != {cid!r}")
-        if data.get("status") != "evidenced":
-            errors.append(f"{cid}: status must be 'evidenced', got {data.get('status')!r}")
+        status_val = data.get("status")
+        if status_val not in ALLOWED_STATUSES:
+            errors.append(f"{cid}: status must be in {sorted(ALLOWED_STATUSES)}, got {status_val!r}")
+        if cid in SAMPLING_CEILING_CLAIMS and status_val == "evidenced":
+            soundness = data.get("soundness_argument")
+            if not isinstance(soundness, str) or not soundness.strip():
+                errors.append(
+                    f"{cid}: sampling-only universal claim cannot exceed 'tested' "
+                    "without 'soundness_argument' (spec/claims.md:14)"
+                )
         for req_str in ("scope", "approved_by"):
             v = data.get(req_str)
             if not isinstance(v, str) or not v.strip():
@@ -240,37 +260,47 @@ def validate_claims_evidence(root: Path) -> list[str]:
 
         evidence_by_id[cid] = data
 
-    en_rows, en_errs = parse_evidenced_rows(root / "spec/claims.md", "Evidenced")
-    ko_rows, ko_errs = parse_evidenced_rows(root / "spec/claims.ko.md", "증거 확보")
+    en_rows, en_errs = parse_ledger_evidence_rows(root / "spec/claims.md", "Evidenced", "Tested")
+    ko_rows, ko_errs = parse_ledger_evidence_rows(root / "spec/claims.ko.md", "증거 확보", "시험함")
     errors.extend(en_errs)
     errors.extend(ko_errs)
 
     if set(en_rows) != set(evidence_by_id):
         errors.append(
-            f"spec/claims.md Evidenced set mismatch: only_in_md={sorted(set(en_rows) - set(evidence_by_id))}, "
+            f"spec/claims.md Evidenced/Tested set mismatch: only_in_md={sorted(set(en_rows) - set(evidence_by_id))}, "
             f"only_in_json={sorted(set(evidence_by_id) - set(en_rows))}"
         )
     if set(ko_rows) != set(evidence_by_id):
         errors.append(
-            f"spec/claims.ko.md Evidenced set mismatch: only_in_ko={sorted(set(ko_rows) - set(evidence_by_id))}, "
+            f"spec/claims.ko.md Evidenced/Tested set mismatch: only_in_ko={sorted(set(ko_rows) - set(evidence_by_id))}, "
             f"only_in_json={sorted(set(evidence_by_id) - set(ko_rows))}"
         )
 
     for cid, data in sorted(evidence_by_id.items()):
         json_wfs = data.get("ci_workflows")
+        json_status = data.get("status")
         if not isinstance(json_wfs, list):
             continue
-        if cid in en_rows and en_rows[cid] != json_wfs:
-            errors.append(f"{cid}: spec/claims.md CI list {en_rows[cid]} != evidence.json {json_wfs}")
-        if cid in ko_rows and ko_rows[cid] != json_wfs:
-            errors.append(f"{cid}: spec/claims.ko.md CI list {ko_rows[cid]} != evidence.json {json_wfs}")
+        if cid in en_rows:
+            en_status, en_wfs = en_rows[cid]
+            if en_status != json_status:
+                errors.append(f"{cid}: spec/claims.md status {en_status!r} != evidence.json {json_status!r}")
+            if en_wfs != json_wfs:
+                errors.append(f"{cid}: spec/claims.md CI list {en_wfs} != evidence.json {json_wfs}")
+        if cid in ko_rows:
+            ko_status, ko_wfs = ko_rows[cid]
+            if ko_status != json_status:
+                errors.append(f"{cid}: spec/claims.ko.md status {ko_status!r} != evidence.json {json_status!r}")
+            if ko_wfs != json_wfs:
+                errors.append(f"{cid}: spec/claims.ko.md CI list {ko_wfs} != evidence.json {json_wfs}")
 
     return errors
 
 
 def _write_synthetic_repo(root: Path, *, target: str = "tests/sample/test_one.py", run_target: bool = True,
                           extra_paths_only: bool = False, md_ci: str = "sample-ci.yml",
-                          create_json: bool = True) -> None:
+                          create_json: bool = True, claim_id: str = "CL-99",
+                          status: str = "evidenced", soundness_argument: str | None = None) -> None:
     (root / "tools").mkdir(parents=True, exist_ok=True)
     (root / "tools/fake_prod_tool.py").write_text("print('tool')\n", encoding="utf-8")
     (root / "tests/sample").mkdir(parents=True, exist_ok=True)
@@ -294,35 +324,37 @@ def _write_synthetic_repo(root: Path, *, target: str = "tests/sample/test_one.py
         encoding="utf-8",
     )
     (root / "spec").mkdir(parents=True, exist_ok=True)
+    en_prefix = "Tested" if status == "tested" else "Evidenced"
+    ko_prefix = "시험함" if status == "tested" else "증거 확보"
     (root / "spec/claims.md").write_text(
         "| ID | Kind | Claim | Conditions | Method | Phase | Status | Declaration |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        f"| CL-99 | Guarantee | Sample | Scope | Test | P1 | Evidenced (`status: evidenced`, CI: `{md_ci}`, `tests/claims/CL-99/evidence.json`) | README intro |\n",
+        f"| {claim_id} | Guarantee | Sample | Scope | Test | P1 | {en_prefix} (`status: {status}`, CI: `{md_ci}`, `tests/claims/{claim_id}/evidence.json`) | README intro |\n",
         encoding="utf-8",
     )
     (root / "spec/claims.ko.md").write_text(
         "| ID | 구분 | 주장 | 조건 | 검증 수단 | 단계 | 상태(상한) | 선언 위치 |\n"
         "|---|---|---|---|---|---|---|---|\n"
-        f"| CL-99 | 보장 | 표본 | 범위 | 시험 | P1 | 증거 확보 (`status: evidenced`, CI: `{md_ci}`, `tests/claims/CL-99/evidence.json`) | README 머리말 |\n",
+        f"| {claim_id} | 보장 | 표본 | 범위 | 시험 | P1 | {ko_prefix} (`status: {status}`, CI: `{md_ci}`, `tests/claims/{claim_id}/evidence.json`) | README 머리말 |\n",
         encoding="utf-8",
     )
     if create_json:
-        cdir = root / "tests/claims/CL-99"
+        cdir = root / f"tests/claims/{claim_id}"
         cdir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "salus.claim.evidence.v1",
+            "claim_id": claim_id,
+            "status": status,
+            "scope": "prototype-verified",
+            "ci_workflows": ["sample-ci.yml"],
+            "verification_tests": [target],
+            "verified_at": "2026-12-19",
+            "approved_by": "kcenon",
+        }
+        if soundness_argument is not None:
+            payload["soundness_argument"] = soundness_argument
         (cdir / "evidence.json").write_text(
-            json.dumps(
-                {
-                    "schema": "salus.claim.evidence.v1",
-                    "claim_id": "CL-99",
-                    "status": "evidenced",
-                    "scope": "prototype-verified",
-                    "ci_workflows": ["sample-ci.yml"],
-                    "verification_tests": [target],
-                    "verified_at": "2026-12-18",
-                    "approved_by": "kcenon",
-                },
-                indent=2,
-            ),
+            json.dumps(payload, indent=2),
             encoding="utf-8",
         )
 
@@ -375,6 +407,24 @@ class ClaimsEvidenceTests(unittest.TestCase):
             _write_synthetic_repo(root, md_ci="other-ci.yml")
             errs = validate_claims_evidence(root)
             self.assertTrue(any("CI list" in e for e in errs), errs)
+
+    def test_accepts_tested_status_for_sampling_ceiling_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_repo(root, claim_id="CL-02", status="tested")
+            self.assertEqual(validate_claims_evidence(root), [])
+
+    def test_rejects_evidenced_without_soundness_argument_for_sampling_ceiling_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_repo(root, claim_id="CL-02", status="evidenced")
+            errs = validate_claims_evidence(root)
+            self.assertTrue(any("without 'soundness_argument'" in e for e in errs), errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_repo(root, claim_id="CL-02", status="evidenced", soundness_argument="formal proof ref")
+            self.assertEqual(validate_claims_evidence(root), [])
 
 
 if __name__ == "__main__":

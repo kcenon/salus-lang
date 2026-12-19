@@ -7,7 +7,7 @@
 
 Salus is a **safety-first systems programming language** targeting medical systems (Network, PACS, 3D View Rendering, HL7) as its primary domain.
 
-> **Status**: Design draft v0.1.6 and experimental prototype (Track L **P1a**, gate **G0** passed). Suitable for learning, evaluation, and prototyping with synthetic data only — **not for medical device software or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md)
+> **Status**: Design draft v0.1.6 and Pre-Alpha Research Prototype (Track L **P3**, **G0–G2** passed, **G3–G4** pending; conservative audit `#479`). For learning, evaluation, and prototyping with synthetic data only — **not for medical device software, production, or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md)
 
 [System Architecture](docs/architecture.md) · [Docs Hub](docs/README.md) · [User Guide](docs/guide/README.md) · [Current Status](docs/guide/status.md) · [Quick Start](#running-the-language-experiment-prototype) · [Examples](examples/README.md) · [CLI Usage](docs/usage.md) · [VS Code](editors/vscode/README.md)
 
@@ -111,12 +111,12 @@ Salus is developed as an active **language design draft (v0.1.6)** and **working
 
 | Architecture Layer | Current State |
 |---|---|
-| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; `P1b`/`P2` exit & **G2 Pass** approved 2026-12-17, entering **P3**; Decision #22); subsequent formal gates **G3–G4** follow. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
-| **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
+| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; Decision #22), entering **P3**; formal **G3–G4** gates remain open (`#32`). Claims Register tracks 78 claims: **18 `Evidenced`** (prototype scope), **3 `Tested`** (sampling ceiling per `spec/claims.md:14`), and **57 `Design only`** (0/8 PHI/Secret verified; `#480`). |
+| **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); open soundness/tooling items tracked in `#483`–`#484`. |
 | **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, priority CPU pools, and `task::supervise`. |
-| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit`, etc.) over 6 flat `extern "C"` headers backed by standalone C99 shims (ASan/UBSan verified) and opt-in `kcenon` C++20 static adapters (8 repos). |
-| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, source `0.39.0`) with LSP diagnostics, DAP debugger, Test Explorer, `.sal`/`.salproj` file icons, schedule explorer, and execution replay; automated multi-platform CI, doccheck, G2/G3/G3b parity, and zero-Python core boundary checks. |
-| **Readiness & Audit Posture** | Prototype-scope overall quality **4.9 / 5.0** across static core (4.9), stdlib (4.9), standalone C99 (5.0), and `kcenon` C++20 adapters (5.0) with **0 open defects**; clinical medical device readiness explicitly **1.5 / 5.0** (pre-qualification only). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
+| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (0/23 currently Class B annotated — Class B remediation tracked in `#481`) over 6 flat `extern "C"` headers backed by `libsalus_rt.a` (C++20 runtime core sources + standalone C99 shims) and opt-in `kcenon` C++20 adapters (**9 repos** in `kcenon.lock.json`). |
+| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, source `0.39.0`) with LSP/DAP/Test Explorer/icons; multi-platform CI (`22` workflows), doccheck, and zero-Python core boundary checks (CI split & fuzzer remediation in `#485`–`#486`). |
+| **Readiness & Audit Posture** | Conservative re-evaluation (`#479`/`#480`): **Pre-Alpha Research Prototype 2.5 / 5.0 (TRL 3–4)** across core (`2.8`), native runtime (`2.0`), stdlib/domain (`2.2`), CI/fuzzing (`2.9`), tooling/platform (`2.0`); **Production & Clinical Readiness 0.8 / 5.0 (unusable)** — 0 independent human reviewers, preview-PDF G0 standards basis only, and `PT-F15`/`PT-F16` reopened pending `#482`. [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
 
 ## 5. Toolchain
 

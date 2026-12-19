@@ -29,7 +29,7 @@
       "severity": "High",
       "checklist_items": ["RA-02"],
       "disposition": "remediated",
-      "remediation_ref": "PR-C: spec/soup-inventory.{md,ko.md} add ICU4C, simdutf, logger_system libcrypto linkage, kcenon BSD-3-Clause licenses, Known Anomalies column, and pacs_bridge C++23 note",
+      "remediation_ref": "PR-C: spec/soup-inventory.{md,ko.md} add ICU4C, simdutf, logger_system libcrypto linkage, Known Anomalies column, and pacs_bridge C++23 note (originally recorded kcenon BSD-3-Clause at PR-C and subsequently unified to Apache-2.0 WITH LLVM-exception in PR #476/#477)",
       "verification_ref": "tools/doccheck/check.py --syntax, tools/doccheck/terminology.py"
     },
     {
