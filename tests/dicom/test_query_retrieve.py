@@ -6,20 +6,29 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
+import unittest
 
-from pydicom import dcmread
-from pydicom.dataset import Dataset
-from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
-from pynetdicom import StoragePresentationContexts, build_role, evt
-from pynetdicom.sop_class import (
-    CTImageStorage,
-    StudyRootQueryRetrieveInformationModelFind as FIND,
-    StudyRootQueryRetrieveInformationModelGet as GET,
-    StudyRootQueryRetrieveInformationModelMove as MOVE,
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from pydicom import dcmread
+    from pydicom.dataset import Dataset
+    from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
+    from pynetdicom import StoragePresentationContexts, build_role, evt
+    from pynetdicom.sop_class import (
+        CTImageStorage,
+        StudyRootQueryRetrieveInformationModelFind as FIND,
+        StudyRootQueryRetrieveInformationModelGet as GET,
+        StudyRootQueryRetrieveInformationModelMove as MOVE,
+    )
+except ImportError:
+    dcmread = Dataset = ExplicitVRLittleEndian = ImplicitVRLittleEndian = None
+    StoragePresentationContexts = build_role = evt = None
+    CTImageStorage = FIND = GET = MOVE = None
 
 from test_echo import (
-    APP_CONTEXT, ENGINES, IMPLICIT, NetworkPrograms, ROOT, association_request, command,
+    APP_CONTEXT, ENGINES, HAS_PYNETDICOM, IMPLICIT, NetworkPrograms, ROOT, association_request, command,
     fields_in, item, parse_pdu, pdu, pdv, receive_pdu, successful_release, us,
 )
 from test_store import fixture
@@ -58,6 +67,7 @@ def identifier(level, *, study=None, series=None, instance=None, **keys):
     return query
 
 
+@unittest.skipUnless(HAS_PYNETDICOM, "pynetdicom and pydicom required (tests/dicom/requirements.txt)")
 class QueryRetrieveInterop(NetworkPrograms):
     apps = ("qr_scp", "find_scu", "move_scu", "get_scu")
     scp = "qr_scp"
@@ -656,3 +666,10 @@ class QueryRetrieveInterop(NetworkPrograms):
                         peer.sendall(pdu(4, pdv(3, 3, bytes(12))))
                         self.assertEqual(receive_pdu(peer), (7, bytes((0, 0, 2, 6))))
                     self.assertEqual(peer.recv(1), b"")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-") and Path(sys.argv[1]).is_file():
+        import test_echo
+        test_echo.SALUS = Path(sys.argv.pop(1)).resolve()
+    unittest.main(verbosity=2)

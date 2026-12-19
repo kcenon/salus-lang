@@ -58,7 +58,7 @@ These components are used strictly in host-side QA/verification tooling or archi
 
 | Component | Baseline Version | Role & Scope | Location |
 |---|---|---|---|
-| **rustls (Policy Baseline ID)** | `0.23` (`rustls-0.23`) | Declared SOUP baseline identifier used in `TlsConfig` policy checks and simulated CVD impact drills (`CVD-DRILL-2026-001`). | `tools/net_audit_policy.py`, `tools/cvd_drill.py` |
+| **rustls (Policy Baseline ID)** | `0.23` (`rustls-0.23`) | Declared SOUP baseline identifier used in `TlsConfig` host policy model checks. | `tools/net_audit_policy.py` |
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | External independent DICOM SCU/SCP and dataset inspection peers for differential interoperability tests. | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
 
 ---

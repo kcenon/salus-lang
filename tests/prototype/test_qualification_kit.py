@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for Safety Manual and executable Tool Qualification Kit (#71, #27)."""
+"""Tests for Safety Manual and executable Tool Qualification Kit (#71, #27, #485)."""
 
 from __future__ import annotations
 
@@ -73,10 +73,13 @@ class QualificationKitTests(unittest.TestCase):
             self.assertEqual(provenance["runtime_sha256"],
                              hashlib.sha256((compiler.parent / "libsalus_rt.a").read_bytes()).hexdigest())
             rows = json.loads((output / "evidence/traceability.json").read_bytes())
-            self.assertEqual({r["id"] for r in rows}, {"REQ-INF-01", "RC-DOSE-LIMIT"})
+            self.assertEqual(
+                {r["id"] for r in rows},
+                {"REQ-INF-01", "RC-DOSE-LIMIT", "REQ-INF-02", "RC-PHI-ISOLATION"},
+            )
             for row in rows:
                 self.assertTrue(row["complete"])
-                self.assertEqual((row["mir_decision_covered"], row["mir_decision_total"]), (1, 1))
+                self.assertEqual((row["mir_decision_covered"], row["mir_decision_total"]), (3, 3))
             handoff_written = json.loads((output / "evidence/usability/handoff.json").read_bytes())
             self.assertEqual(handoff_written["formative_usability"], "not measured")
             self.assertGreaterEqual(len(handoff_written["residual_use_risks"]), 1)
@@ -100,6 +103,30 @@ class QualificationKitTests(unittest.TestCase):
         )
         self.assertEqual(report["profile_errors"], [])
         self.assertEqual(report["unsafe_violations"], [])
+        self.assertEqual(
+            report["stdlib_imports_verified"],
+            [
+                "stdlib/salus/math.sal",
+                "stdlib/salus/hl7.sal",
+                "stdlib/salus/audit.sal",
+                "stdlib/salus/crypto.sal",
+                "stdlib/salus/env.sal",
+            ],
+        )
+        self.assertEqual(
+            set(report["features_verified"]),
+            {
+                "class_b_stdlib_imports",
+                "ucum_physical_units",
+                "phi_generic_reveal",
+                "audited_unsafe_boundary",
+                "native_runtime_linkage",
+                "reproducible_release_provenance",
+            },
+        )
+        self.assertGreaterEqual(report["native_boundary_check"]["audited_unsafe_blocks"], 1)
+        self.assertGreaterEqual(report["native_boundary_check"]["extern_functions"], 2)
+        self.assertEqual(len(report["native_boundary_check"]["binary_sha256"]), 64)
         self.assertEqual(len(report["kit_sha256"]), 64)
         self.assertEqual(len(report["evidence_tool_sha256"]), 64)
         self.assertEqual(report["usability_handoff"], "usability/reconciliation-cli-handoff.json")
@@ -112,11 +139,13 @@ class QualificationKitTests(unittest.TestCase):
                 "class_b_import_a",
                 "plaintext_no_reason",
                 "unmarked_unsafe",
+                "ucum_unit_mismatch",
+                "phi_raw_channel",
                 "salus_evidence_debug_profile",
                 "verify_binary_tampered",
             },
         )
-        self.assertEqual(report["traceability_rows"], 2)
+        self.assertEqual(report["traceability_rows"], 4)
         self.assertTrue(report["non_release_refused"])
         self.assertIn("provenance.json", report["evidence_files"])
         self.assertIn("sbom.cdx.json", report["evidence_files"])
@@ -138,8 +167,8 @@ class QualificationKitTests(unittest.TestCase):
         sample = qualification_kit.SAMPLE_CLASS_B_SOURCE
         for changed, reason in (
             (sample.replace(', hazard = "H-SAMPLE-01"', ''), "E_SYNTAX"),
-            (sample.replace("assert(!check_rate(0));", ""), "missing MIR branch outcome"),
-            (sample.replace("assert(check_rate(1));", "assert(!check_rate(1));"), "test"),
+            (sample.replace("assert(!check_rate(100.0[mL], 0.0[h]));", ""), "missing MIR branch outcome"),
+            (sample.replace("assert(check_rate(500.0[mL], 1.0[h]));", "assert(!check_rate(500.0[mL], 1.0[h]));"), "test"),
         ):
             with self.subTest(reason=reason), mock.patch.object(qualification_kit, "SAMPLE_CLASS_B_SOURCE", changed):
                 report = qualification_kit.run_qualification_kit()

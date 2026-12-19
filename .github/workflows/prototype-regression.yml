@@ -150,3 +150,21 @@ jobs:
           SALUS_CLANGXX: clang++
         run: |
           SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr-sanitizers
+
+  prototype-model-sim:
+    name: Linux x86-64 Python Reference Model & Drill Simulations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 openssl libssl-dev libsqlite3-dev
+
+      - name: Run Python reference model and CVD/evidence simulation profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile model-sim
