@@ -1865,6 +1865,19 @@ private:
         case Builtin::None:
             break;
         }
+        if (!meta.extern_callee.empty()) {
+            for (const Expr& arg : e.args) {
+                const Type& arg_type = info(arg).type;
+                if (arg_type.shared_structure) {
+                    co_await borrow(arg, env);
+                } else {
+                    co_await eval(arg, env);
+                }
+            }
+            fail(e.pos, "E_RUNTIME",
+                 "extern \"C\" call `" + meta.extern_callee +
+                 "` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI");
+        }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         const bool consume = meta.closure && meta.closure->access == CaptureAccess::Consume;
         Value* environment = meta.closure && !meta.closure->captures.empty() ? &env.find(e.text)->value : nullptr;

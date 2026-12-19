@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(salus_kcenon_adapters LANGUAGES C CXX)
 
+if(WIN32)
+    message(FATAL_ERROR
+        "Salus kcenon runtime adapters target POSIX hosts only (x86_64-unknown-linux-gnu, "
+        "aarch64-unknown-linux-gnu, aarch64-apple-darwin). Windows builds are unsupported "
+        "(see docs/adr/adr-013-posix-v1-platform-policy.md; use WSL2 or Linux Docker).")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -17,6 +24,7 @@ set(SALUS_ABI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../abi")
 set(SALUS_KCENON_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.salus-build/kcenon"
     CACHE PATH "Directory containing checked-out kcenon repositories")
 option(SALUS_ALLOW_FETCHCONTENT "Allow CMake FetchContent network downloads (disabled by default for pinned builds)" OFF)
+option(SALUS_ALLOW_SYSTEM_SIMDUTF "Allow host-installed simdutf instead of pinned lock checkout" OFF)
 if(NOT SALUS_ALLOW_FETCHCONTENT)
     set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "" FORCE)
     set(UNIFIED_ALLOW_FETCHCONTENT OFF CACHE BOOL "" FORCE)
@@ -74,7 +82,10 @@ if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER OR SALUS_USE_KCENON_PACS)
         set(CMAKE_CXX_STANDARD ${_SALUS_SAVED_CXX_STANDARD})
         set(CMAKE_CXX_STANDARD_REQUIRED ${_SALUS_SAVED_CXX_STANDARD_REQUIRED})
         set(CMAKE_CXX_EXTENSIONS ${_SALUS_SAVED_CXX_EXTENSIONS})
-    else()
+        # Prevent downstream thread_system find_package(simdutf) from overriding the pinned checkout with host versions.
+        set(CMAKE_DISABLE_FIND_PACKAGE_simdutf ON CACHE BOOL "Prevent host simdutf from overriding pinned checkout" FORCE)
+        set(simdutf_VERSION "5.2.5" CACHE STRING "Pinned simdutf version from kcenon.lock.json" FORCE)
+    elseif(SALUS_ALLOW_SYSTEM_SIMDUTF)
         if(APPLE)
             if(EXISTS "/opt/homebrew/opt/simdutf")
                 list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/simdutf")
@@ -82,11 +93,11 @@ if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER OR SALUS_USE_KCENON_PACS)
                 list(APPEND CMAKE_PREFIX_PATH "/usr/local/opt/simdutf")
             endif()
         endif()
-        find_package(simdutf 5.2.5 CONFIG QUIET)
+        find_package(simdutf 5.2.5 EXACT CONFIG QUIET)
     endif()
     if(NOT TARGET simdutf::simdutf AND NOT SALUS_ALLOW_FETCHCONTENT)
         message(FATAL_ERROR
-            "Pinned simdutf >= 5.2.5 not found at ${_SIMDUTF_DIR} or host prefix, "
+            "Pinned simdutf 5.2.5 not found at ${_SIMDUTF_DIR} (SALUS_ALLOW_SYSTEM_SIMDUTF=${SALUS_ALLOW_SYSTEM_SIMDUTF}), "
             "and FetchContent network fallback is disabled (SALUS_ALLOW_FETCHCONTENT=OFF). "
             "Run tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json first.")
     endif()

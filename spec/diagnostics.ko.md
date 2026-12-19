@@ -39,6 +39,8 @@
 
 `io::read_line()`이 잘못된 UTF-8을 읽거나 입력 스트림에서 오류가 나면 호출 위치의 `E_RUNTIME`을 보고한다. 계약이나 `assert` 조건식에서 직접 또는 간접으로 읽으면 정적 검사에서 `E_TYPE`이 발생한다. 보호된 값을 `text::field` 등 일반 문자열 연산에 전달하면 `E_PHI`가 발생한다. [실행 중 표준 입력 읽기](../docs/usage.ko.md#실행-중-표준-입력에서-읽기)
 
+AST(`salus run`) 또는 MIR(`salus run --engine mir`) 인터프리터에서 `extern "C"` FFI 함수를 호출하면 호출 인자를 왼쪽에서 오른쪽으로 평가한 뒤 호출 위치에서 `E_RUNTIME`(``extern "C" call `<이름>` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI``)으로 fail-closed 중단한다. `salus build`로 빌드한 네이티브 바이너리만 `extern "C"` 대상을 링크·실행한다. [표준 라이브러리 엔진 호환성 매트릭스](../docs/guide/stdlib.ko.md#실행-엔진-호환성-매트릭스-3-엔진-14종-vs-네이티브-ffi-9종)
+
 입력 경계를 담은 기록에 `replay --engine ast`를 지정하면 프로그램 효과 전에 종료 코드 2로 거부한다. 완주 기록의 문구는 `salus: a recording with input boundaries replays only with the MIR engine`이다. 중단·여러 판 기록의 MIR 제한에는 기존 문구를 쓴다. 범위나 순서가 잘못된 경계는 `invalid or unsupported recording`으로 거부하고, 재생 중 필요한 경계에 이르지 못하면 기존 입력 불일치 문구를 쓴다. [입력 경계의 기록과 재생](../docs/usage.ko.md#eof를-본-뒤-입력이-늘어난-세션)
 
 ## 프로젝트 파일과 검증 진단

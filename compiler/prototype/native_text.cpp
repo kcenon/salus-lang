@@ -13,6 +13,9 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#if defined(_WIN32)
+#error "Salus native runtime targets POSIX hosts only (see docs/adr/adr-013-posix-v1-platform-policy.md)"
+#endif
 #if !defined(__APPLE__)
 #include <cerrno>
 #include <fcntl.h>

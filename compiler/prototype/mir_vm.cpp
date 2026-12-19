@@ -2348,8 +2348,13 @@ void Machine::step() {
         store(frames_.back(), dst, succeeded);
         break;
     }
-    case Op::ExternCall:
-        fail("ffi", inst.pos, "extern \"C\" calls require native compilation (salus build)");
+    case Op::ExternCall: {
+        const std::string callee_name =
+            inst.target < frame.image->externs.size() ? frame.image->externs[inst.target].name : "";
+        fail("ffi", inst.pos,
+             "extern \"C\" call `" + callee_name +
+             "` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI");
+    }
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= frame.image->functions.size()) {

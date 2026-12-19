@@ -6,8 +6,8 @@
 
 ## 1. 대상 범위 및 안전 등급
 
-- **대상 범위 (적격성 평가 전)**: 제품 제조사가 독립적으로 검증하고 적격성 평가를 마친 뒤 `x86_64-unknown-linux-gnu` 환경에서 IEC 62304 Class A·B 의료 소프트웨어 개발을 지원하는 것을 목표로 합니다.
-- **범위 외**: IEC 62304 Class C / 경성 실시간 / 동적 할당 없는 임베디드 타깃, `wasm32` 웹 뷰어, 3D 렌더링, GUI 프레임워크.
+- **대상 범위 (적격성 평가 전)**: 제품 제조사가 독립적으로 검증하고 적격성 평가를 마친 뒤 `x86_64-unknown-linux-gnu` 환경에서 IEC 62304 Class A·B 의료 소프트웨어 개발을 지원하는 것을 목표로 합니다. 시제품·v1 지원 POSIX 툴체인 타깃은 `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`입니다([ADR-013](adr/adr-013-posix-v1-platform-policy.ko.md)).
+- **범위 외**: 네이티브 Windows 호스트 및 타깃 트리플(`*-windows-*`, MSVC, MinGW, Cygwin — `ADR-013`에 따라 fail-closed 차단, `#89` 이연; WSL2 또는 Linux Docker 권장), IEC 62304 Class C / 경성 실시간 / 동적 할당 없는 임베디드 타깃, `wasm32` 웹 뷰어, 3D 렌더링, GUI 프레임워크.
 
 ## 2. 신뢰 컴퓨팅 기반(TCB) 및 프로파일 강제
 

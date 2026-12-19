@@ -39,6 +39,8 @@ Storing a `bool` in `AtomicI32` or performing atomic reads/writes in a contract 
 
 If `io::read_line()` reads invalid UTF-8 or encounters an input stream error, it reports `E_RUNTIME` at the call site. Reading directly or indirectly inside a contract or `assert` condition produces `E_TYPE` during static checking. Passing a protected value to plain string operations such as `text::field` produces `E_PHI`. [Reading stdin at runtime](../docs/usage.md#reading-from-standard-input-during-execution)
 
+Calling an `extern "C"` FFI function under the AST (`salus run`) or MIR (`salus run --engine mir`) interpreter evaluates call arguments left-to-right and then fails closed at the call site with `E_RUNTIME` (``extern "C" call `<name>` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI``). Native binaries built with `salus build` link and execute `extern "C"` callees as checked. [Stdlib Compatibility Matrix](../docs/guide/stdlib.md#execution-engine-compatibility-matrix-14-3-engine-vs-9-native-ffi-modules)
+
 Specifying `replay --engine ast` on a recording that contains input boundaries is rejected with exit code 2 before any program effects occur. For completed recordings, the message is `salus: a recording with input boundaries replays only with the MIR engine`. Aborted and multi-revision recordings keep their existing MIR-only restriction messages. Boundaries with invalid ranges or ordering are rejected with `invalid or unsupported recording`, and failing to reach a required boundary during replay uses the existing input-mismatch message. [Recording and replaying input boundaries](../docs/usage.md#sessions-where-input-grew-after-observing-eof)
 
 ## Project File and Verification Diagnostics

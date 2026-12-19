@@ -62,7 +62,7 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 
 ## 4. 표준 라이브러리 계층과 flat C ABI 브리지
 
-`stdlib/salus/`의 23개 표준 모듈은 3계층으로 분리되어, 순수 연산 모듈은 AST·MIR·네이티브 전반에서 100% 동일하게 동작하고 외부 I/O는 예외를 전파하지 않는 `extern "C"` 경계(`runtime/abi/salus_rt_*.h`)를 통해서만 런타임을 호출합니다:
+`stdlib/salus/`의 23개 표준 모듈은 3계층으로 분리되어, **14개 3-엔진 모듈**(순수 Salus 10종 + 내장 `LiveIo` 4종: `cli`, `env`, `fs`, `net`)은 AST·MIR·네이티브 전반에서 동일하게 동작하며 **9개 네이티브 FFI 모듈**(`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 예외를 전파하지 않는 `extern "C"` 경계(`runtime/abi/salus_rt_*.h`)로 `salus build` 시 링크되고 AST/MIR 인터프리터 호출 시 `E_RUNTIME`으로 fail-closed 차단됩니다([표준 라이브러리 호환성 매트릭스](guide/stdlib.ko.md#실행-엔진-호환성-매트릭스-3-엔진-14종-vs-네이티브-ffi-9종)):
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (23개 모듈)](images/diagrams/stdlib-module-architecture.ko.svg)
 

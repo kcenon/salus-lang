@@ -481,6 +481,8 @@ class NoSalusRuntime : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+void validate_target_triple(std::string_view target_triple);
+
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr,
