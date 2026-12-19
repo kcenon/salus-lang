@@ -123,6 +123,18 @@ class BuildStampSchemaTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(mock_build.call_args.kwargs["pinned_shas"], expected_pins)
 
+    def test_cmake_disables_fetchcontent_and_lockfile_pins_simdutf(self) -> None:
+        cmake_text = (ROOT / "runtime/adapters/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("option(SALUS_ALLOW_FETCHCONTENT", cmake_text)
+        self.assertIn("FETCHCONTENT_FULLY_DISCONNECTED ON", cmake_text)
+        self.assertIn("UNIFIED_ALLOW_FETCHCONTENT OFF", cmake_text)
+        lock_doc = kcenon_deps.load_lockfile(kcenon_deps.DEFAULT_LOCK_PATH)
+        simdutf = lock_doc["transitive_soup"]["simdutf"]
+        self.assertEqual(simdutf["version"], "5.2.5")
+        self.assertEqual(len(simdutf["commit_sha"]), 40)
+        self.assertEqual(len(simdutf["tree_sha256"]), 64)
+        self.assertEqual(simdutf["license"], "Apache-2.0 OR MIT")
+
 
 if __name__ == "__main__":
     unittest.main()

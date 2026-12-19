@@ -155,9 +155,13 @@ fn main() -> i32 {
             self.assertFalse(manifest.exists())
             project = root / "other.salproj"
             project.write_text('entry "main.sal";\nruntime_backend "kcenon";\n', encoding="utf-8")
-            unsupported = run_salus(*args[:-1], str(project))
-            self.assertEqual(unsupported.returncode, 2, unsupported.stderr)
-            self.assertIn("standalone host release", unsupported.stderr)
+            missing_prefix = run_salus(
+                "evidence", "--binary", str(artifact), "--safety-class", "B",
+                "--backend", "kcenon", "--kcenon-prefix", str(root / "no-such-prefix"),
+                "-o", str(root), str(project),
+            )
+            self.assertEqual(missing_prefix.returncode, 2, missing_prefix.stderr)
+            self.assertIn("kcenon host --release", missing_prefix.stderr)
             self.assertFalse(manifest.exists())
             other = root / "untouched"
             other.write_text("original", encoding="utf-8")
@@ -169,6 +173,18 @@ fn main() -> i32 {
             self.assertEqual(run_salus(*args).returncode, 2)
             self.assertEqual(manifest.read_bytes(), release)
             self.assertEqual(artifact.read_bytes(), release)
+
+            kcenon_build_dir = ROOT / ".salus-build" / "kcenon-build"
+            if (kcenon_build_dir / "libsalus_rt_kcenon_pool.a").is_file():
+                k_bin = root / "k_app"
+                r_kb = run_salus("build", "--release", "--backend", "kcenon", "--kcenon-prefix", str(kcenon_build_dir), "-o", str(k_bin), str(project))
+                self.assertEqual(r_kb.returncode, 0, r_kb.stderr)
+                k_out = root / "ev_k_ok"
+                r_kev = run_salus("evidence", "--binary", str(k_bin), "--safety-class", "B", "--kcenon-prefix", str(kcenon_build_dir), "-o", str(k_out), str(project))
+                self.assertEqual(r_kev.returncode, 0, r_kev.stderr)
+                km = json.loads((k_out / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(km["runtime_backend"], "kcenon")
+                self.assertEqual(len(km["kcenon_lock_digest"]), 64)
 
     def test_mir_digest_and_live_coverage_matrix_verification(self) -> None:
         base_src = """module clinic.verify;

@@ -70,8 +70,9 @@ class G4ReviewDossierTests(unittest.TestCase):
         dossier = g4_review_dossier.build_dossier(compiler=SALUS)
         self.assertEqual(dossier["schema"], "salus-g4-review-dossier-v1")
         self.assertEqual(dossier["technical_prerequisites_status"], "pass")
-        # PT-F15 and PT-F16 were reopened by #480 until #482 lands; fail-closed gate stays False.
-        self.assertFalse(dossier["personal_milestone_ready"])
+        # PT-F15 and PT-F16 were resolved by #482, so internal LLM-proxy gates pass while
+        # clinical/v1 external gates stay strictly fail-closed until independent human reviews occur.
+        self.assertTrue(dossier["personal_milestone_ready"])
         self.assertFalse(dossier["clinical_regulatory_ready"])
         self.assertFalse(dossier["v1_release_ready"])
         self.assertTrue(dossier["kcenon_lock"]["verified"])
@@ -86,10 +87,10 @@ class G4ReviewDossierTests(unittest.TestCase):
         self.assertEqual(llm_proxy["ra_review_71"]["status"], "verified")
         self.assertTrue(llm_proxy["ra_review_71"]["personal_milestone_ready"])
         self.assertEqual(llm_proxy["ra_review_71"]["blocking_findings"], 0)
-        self.assertEqual(llm_proxy["pentest_73"]["status"], "remediation_required")
-        self.assertFalse(llm_proxy["pentest_73"]["personal_milestone_ready"])
-        self.assertEqual(llm_proxy["pentest_73"]["unresolved_critical_high"], 2)
-        self.assertEqual(llm_proxy["pentest_73"]["reopened_findings"], ["PT-F15", "PT-F16"])
+        self.assertEqual(llm_proxy["pentest_73"]["status"], "verified")
+        self.assertTrue(llm_proxy["pentest_73"]["personal_milestone_ready"])
+        self.assertEqual(llm_proxy["pentest_73"]["unresolved_critical_high"], 0)
+        self.assertEqual(llm_proxy["pentest_73"]["reopened_findings"], [])
         self.assertEqual(llm_proxy["medical_domain_73"]["status"], "verified")
         self.assertTrue(llm_proxy["medical_domain_73"]["personal_milestone_ready"])
         self.assertEqual(llm_proxy["medical_domain_73"]["verified_features"], 7)
@@ -133,13 +134,7 @@ class G4ReviewDossierTests(unittest.TestCase):
                 self.assertFalse(g4_review_dossier.evaluate_v1_readiness(candidate))
 
     def test_evaluate_personal_milestone_readiness_is_fail_closed(self) -> None:
-        live_dossier = g4_review_dossier.build_dossier(compiler=SALUS)
-        self.assertFalse(g4_review_dossier.evaluate_personal_milestone_readiness(live_dossier))
-
-        base = copy.deepcopy(live_dossier)
-        base["llm_proxy_review"]["pentest_73"]["status"] = "verified"
-        base["llm_proxy_review"]["pentest_73"]["personal_milestone_ready"] = True
-        base["llm_proxy_review"]["pentest_73"]["unresolved_critical_high"] = 0
+        base = g4_review_dossier.build_dossier(compiler=SALUS)
         self.assertTrue(g4_review_dossier.evaluate_personal_milestone_readiness(base))
 
         mutations = (
@@ -169,7 +164,7 @@ class G4ReviewDossierTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             written = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(written["technical_prerequisites_status"], "pass")
-            self.assertFalse(written["personal_milestone_ready"])
+            self.assertTrue(written["personal_milestone_ready"])
             self.assertFalse(written["clinical_regulatory_ready"])
             self.assertFalse(written["v1_release_ready"])
 

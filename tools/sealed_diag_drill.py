@@ -176,6 +176,9 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
             b"crash_sig=0xdeadbeef" not in sealed_bytes
             and b"subsystem=mllp_rx" not in sealed_bytes
             and b"input_digest" not in sealed_bytes
+            and sealed_bytes.startswith(b"SALDIAG3")
+            and seal_meta.get("schema") == "salus.sealed_diag.v3"
+            and seal_meta.get("kdf") == {"alg": "argon2id", "m_kib": 19456, "t": 3, "p": 1}
             and seal_meta.get("consent") == consent_id
             and seal_meta.get("retention_days") == 14
             and seal_meta.get("channel") == "diag"
@@ -228,30 +231,37 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         if not (native_ttl_expired and native_ttl_capped):
             raise AssertionError("native CLI retention TTL bounds or expiration check failed")
 
-    # 5. Authenticated Python TTL helper parity check (1..=90 days, HMAC over expires_day).
-    ttl_key = b"g4-sealed-ttl-policy-key-32bytes"
-    envelope = sp.create_sealed_diagnostic(
+    # 5. Native-delegated Python wrapper parity check (1..=90 days, Argon2id + XChaCha20-Poly1305).
+    ttl_key = "g4-sealed-ttl-policy-key-32bytes"
+    envelope, wrap_meta = sp.seal_diagnostic(
         diag_payload.encode("utf-8"),
-        user_consent=True,
+        consent="DRILL-TTL-WRAP",
         key=ttl_key,
         retention_days=14,
-        created_day=100,
+        now_unix=1766000000,
+        salus_path=binary,
     )
-    opened_in_window = sp.open_sealed_diagnostic(envelope, ttl_key, current_day=110).decode("utf-8") == diag_payload
+    opened_in_window = (
+        wrap_meta.get("schema") == "salus.sealed_diag.v3"
+        and sp.unseal_diagnostic(
+            envelope, key=ttl_key, now_unix=1766000000 + 10 * 86400, salus_path=binary
+        ) == diag_payload.encode("utf-8")
+    )
     expired_rejected = False
     try:
-        sp.open_sealed_diagnostic(envelope, ttl_key, current_day=115)
+        sp.unseal_diagnostic(envelope, key=ttl_key, now_unix=1766000000 + 15 * 86400, salus_path=binary)
     except PermissionError as exc:
         expired_rejected = "E_SEALED_EXPIRED" in str(exc)
 
     excess_ttl_rejected = False
     try:
-        sp.create_sealed_diagnostic(
+        sp.seal_diagnostic(
             diag_payload.encode("utf-8"),
-            user_consent=True,
+            consent="DRILL-TTL-WRAP",
             key=ttl_key,
             retention_days=91,
-            created_day=100,
+            now_unix=1766000000,
+            salus_path=binary,
         )
     except ValueError as exc:
         excess_ttl_rejected = "E_SEALED_TTL" in str(exc)

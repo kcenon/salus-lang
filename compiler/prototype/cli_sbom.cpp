@@ -39,17 +39,29 @@
 
 namespace salus::cli_sub {
 namespace {
-bool uses_host_backend(const std::string& input) {
-    if (!salus::project::is_manifest(input)) return true;
-    const auto manifest = salus::project::load(input);
-    return manifest.runtime_backend.value_or("standalone") == "standalone";
+constexpr std::uint32_t kArgon2BlocksKiB = 19456u;
+constexpr std::uint32_t kArgon2Passes = 3u;
+constexpr std::uint32_t kArgon2Lanes = 1u;
+constexpr std::string_view kVendoredMonocypherSha256 =
+    "a4ea948225b6a9c14801fb353a07a8db9e5b1d36b81ed0a55944e4508117cd7c";
+constexpr std::string_view kVendoredPicoSha2Sha256 =
+    "e6bb873ecc1661a5d2d6541801e58a12e6772a7d15bf0c1d343ed8ffc1eef7b2";
+
+std::filesystem::path weakly_canonical_fallback(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(p, ec);
+    if (!ec && !canon.empty()) return canon;
+    const auto abs = std::filesystem::absolute(p, ec);
+    return (!ec && !abs.empty()) ? abs.lexically_normal() : p.lexically_normal();
 }
 
 std::filesystem::path locate_compiler_binary(const char* driver) {
     std::error_code ec;
-    if (driver && *driver) {
-        const auto p = std::filesystem::weakly_canonical(std::filesystem::path(driver), ec);
-        if (!ec && std::filesystem::is_regular_file(p, ec)) return p;
+    const std::filesystem::path resolved = salus::modules::resolve_self_executable(
+        driver && *driver ? std::filesystem::path(driver) : std::filesystem::path{});
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec) && !ec) {
+        return resolved;
     }
     return {};
 }
@@ -69,19 +81,114 @@ std::optional<std::filesystem::path> locate_proto_root(const std::filesystem::pa
     return std::nullopt;
 }
 
-std::string digest_files_concat(const std::vector<std::filesystem::path>& paths, std::string_view fallback_tag) {
-    std::string acc;
-    bool any = false;
-    for (const auto& p : paths) {
-        if (const auto bytes = salus::cli::read_file(p.string())) {
-            acc.append(p.filename().string());
-            acc.push_back('\0');
-            acc.append(*bytes);
-            acc.push_back('\0');
-            any = true;
+std::optional<std::filesystem::path> locate_repo_root(const std::filesystem::path& compiler_bin,
+                                                      const std::optional<std::filesystem::path>& proto_root) {
+    std::error_code ec;
+    auto has_stdlib_shims = [&](const std::filesystem::path& candidate) {
+        std::error_code lec;
+        return std::filesystem::is_regular_file(candidate / "stdlib" / "salus" / "tls_http_shim.c", lec) && !lec;
+    };
+    if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
+        const std::filesystem::path env_p(env_dir);
+        if (has_stdlib_shims(env_p)) return weakly_canonical_fallback(env_p);
+        if (env_p.has_parent_path() && has_stdlib_shims(env_p.parent_path())) {
+            return weakly_canonical_fallback(env_p.parent_path());
         }
     }
-    return salus::replay::source_digest(any ? std::string_view(acc) : fallback_tag);
+    if (proto_root) {
+        const auto cand = proto_root->parent_path().parent_path();
+        if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+    }
+    if (compiler_bin.empty()) return std::nullopt;
+    std::filesystem::path cur = compiler_bin.parent_path();
+    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+        if (has_stdlib_shims(cur)) return weakly_canonical_fallback(cur);
+        const auto share = cur / "share" / "salus";
+        if (has_stdlib_shims(share)) return weakly_canonical_fallback(share);
+        const auto parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return std::nullopt;
+}
+
+std::filesystem::path resolve_runtime_archive(const std::filesystem::path& compiler_bin,
+                                              const std::optional<std::filesystem::path>& proto_root) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> candidates;
+    if (!compiler_bin.empty()) {
+        candidates.push_back(compiler_bin.parent_path() / "libsalus_rt.a");
+        candidates.push_back(compiler_bin.parent_path().parent_path() / "lib" / "libsalus_rt.a");
+    }
+    if (proto_root) {
+        candidates.push_back(*proto_root / "build" / "libsalus_rt.a");
+    }
+    for (const auto& cand : candidates) {
+        if (!cand.empty() && std::filesystem::is_regular_file(cand, ec) && !ec) {
+            return weakly_canonical_fallback(cand);
+        }
+        ec.clear();
+    }
+    return {};
+}
+
+std::optional<std::string> digest_files_concat_exact(const std::vector<std::filesystem::path>& paths) {
+    if (paths.empty()) return std::nullopt;
+    std::string acc;
+    for (const auto& p : paths) {
+        const auto bytes = salus::cli::read_file(p.string());
+        if (!bytes) return std::nullopt;
+        acc.append(p.filename().string());
+        acc.push_back('\0');
+        acc.append(*bytes);
+        acc.push_back('\0');
+    }
+    return salus::replay::source_digest(acc);
+}
+
+std::optional<std::string> digest_single_file_exact(const std::filesystem::path& path) {
+    if (path.empty()) return std::nullopt;
+    const auto bytes = salus::cli::read_file(path.string());
+    if (!bytes) return std::nullopt;
+    return salus::replay::source_digest(*bytes);
+}
+
+std::vector<std::string> split_csv_tokens(std::string_view text) {
+    std::vector<std::string> out;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const auto comma = text.find(',', pos);
+        const std::size_t end = (comma == std::string_view::npos) ? text.size() : comma;
+        std::string_view tok = text.substr(pos, end - pos);
+        const auto first = tok.find_first_not_of(" \t\r\n");
+        if (first != std::string_view::npos) {
+            const auto last = tok.find_last_not_of(" \t\r\n");
+            out.emplace_back(tok.substr(first, last - first + 1));
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out;
+}
+
+salus::mir::BuildBackendOptions resolve_backend_options(const std::string& raw_arg,
+                                                        const std::string& cli_backend,
+                                                        const std::string& cli_kcenon_prefix,
+                                                        const std::string& cli_kcenon_adapters) {
+    salus::mir::BuildBackendOptions opts;
+    if (!cli_backend.empty()) opts.backend = cli_backend;
+    if (!cli_kcenon_prefix.empty()) opts.kcenon_prefix = cli_kcenon_prefix;
+    if (!cli_kcenon_adapters.empty()) opts.kcenon_adapters = split_csv_tokens(cli_kcenon_adapters);
+    if (salus::project::is_manifest(raw_arg)) {
+        const auto manifest = salus::project::load(raw_arg);
+        if (cli_backend.empty() && manifest.runtime_backend) {
+            opts.backend = *manifest.runtime_backend;
+        }
+        if (opts.kcenon_adapters.empty() && manifest.kcenon_adapters) {
+            opts.kcenon_adapters = split_csv_tokens(*manifest.kcenon_adapters);
+        }
+    }
+    return opts;
 }
 
 std::string bytes_to_hex(const std::uint8_t* data, std::size_t n) {
@@ -120,9 +227,8 @@ bool csprng_fill(std::uint8_t* dst, std::size_t len) {
 }
 
 void derive_seal_key(const std::string& key_text, const std::uint8_t salt[16], std::uint8_t key32[32]) {
-    constexpr std::uint32_t kBlocks = 1024;
-    std::vector<std::uint8_t> work(static_cast<std::size_t>(kBlocks) * 1024u);
-    crypto_argon2_config cfg{CRYPTO_ARGON2_I, kBlocks, 3u, 1u};
+    std::vector<std::uint8_t> work(static_cast<std::size_t>(kArgon2BlocksKiB) * 1024u);
+    crypto_argon2_config cfg{CRYPTO_ARGON2_ID, kArgon2BlocksKiB, kArgon2Passes, kArgon2Lanes};
     crypto_argon2_inputs in{
         reinterpret_cast<const std::uint8_t*>(key_text.data()),
         salt,
@@ -330,15 +436,26 @@ void scrub_argv_secret(char* arg) {
 
 std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
                                                     const std::string& explicit_lock,
-                                                    const char* driver) {
+                                                    const char* driver,
+                                                    bool force_kcenon = false) {
     if (!explicit_lock.empty()) return explicit_lock;
-    if (!salus::project::is_manifest(raw_arg)) return std::nullopt;
-    const auto manifest = salus::project::load(raw_arg);
-    if (!manifest.runtime_backend || *manifest.runtime_backend != "kcenon") return std::nullopt;
+    bool use_kcenon = force_kcenon;
+    if (!use_kcenon && salus::project::is_manifest(raw_arg)) {
+        const auto manifest = salus::project::load(raw_arg);
+        use_kcenon = manifest.runtime_backend && *manifest.runtime_backend == "kcenon";
+    }
+    if (!use_kcenon) return std::nullopt;
     std::error_code ec;
     const auto local_lock = std::filesystem::path(raw_arg).parent_path() / "kcenon.lock.json";
     if (std::filesystem::is_regular_file(local_lock, ec) && !ec) return local_lock.string();
-    std::filesystem::path cur = std::filesystem::weakly_canonical(std::filesystem::path(driver), ec).parent_path();
+    const auto compiler_bin = locate_compiler_binary(driver);
+    if (const auto repo_root = locate_repo_root(compiler_bin, locate_proto_root(compiler_bin))) {
+        const auto repo_lock = *repo_root / "runtime" / "adapters" / "kcenon.lock.json";
+        if (std::filesystem::is_regular_file(repo_lock, ec) && !ec) return repo_lock.string();
+    }
+    std::filesystem::path cur = compiler_bin.empty()
+        ? std::filesystem::weakly_canonical(std::filesystem::path(driver ? driver : ""), ec).parent_path()
+        : compiler_bin.parent_path();
     for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
         const auto cand = cur / "runtime" / "adapters" / "kcenon.lock.json";
         if (std::filesystem::is_regular_file(cand, ec) && !ec) return cand.string();
@@ -351,16 +468,41 @@ std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
 
 int sbom_command(int argc, char** argv) {
     std::string kcenon_lock_arg;
+    std::string format = "cyclonedx";
+    std::string cli_backend;
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
         if (flag == "--json") { ++i; }
-        else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) {
+        else if (flag == "--format" && i + 2 < argc) {
+            format = argv[i + 1];
+            i += 2;
+        } else if (flag.starts_with("--format=")) {
+            format = std::string(flag.substr(9));
+            ++i;
+        } else if (flag == "--backend" && cli_backend.empty() && i + 2 < argc) {
+            cli_backend = argv[i + 1];
+            i += 2;
+        } else if (flag.starts_with("--backend=") && cli_backend.empty()) {
+            cli_backend = std::string(flag.substr(10));
+            ++i;
+        } else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) {
             kcenon_lock_arg = argv[i + 1];
             i += 2;
         } else break;
     }
-    if (i != argc - 1) return usage_error("expected sbom [--json] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
+    if (i != argc - 1) {
+        return usage_error("expected sbom [--json] [--format cyclonedx|spdx] [--backend standalone|kcenon] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
+    }
+    if (format != "cyclonedx" && format != "spdx") {
+        return usage_error("--format expects cyclonedx or spdx");
+    }
+    if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon") {
+        return usage_error("--backend expects standalone or kcenon");
+    }
+    if (cli_backend == "standalone" && !kcenon_lock_arg.empty()) {
+        return usage_error("--backend standalone cannot be combined with --kcenon-lock");
+    }
     const std::string raw_arg = argv[i];
     const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
@@ -380,118 +522,471 @@ int sbom_command(int argc, char** argv) {
             locked = salus::project::verify_lockfile(lock_path.string());
         }
 
+        const bool force_kcenon = (cli_backend == "kcenon");
         std::vector<salus::project::LockedKcenonRepo> kcenon_soup;
-        if (const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0])) {
-            kcenon_soup = salus::project::read_kcenon_lock(*kl);
+        std::vector<salus::project::LockedTransitiveSoup> kcenon_transitive;
+        if (cli_backend != "standalone") {
+            if (const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0], force_kcenon)) {
+                kcenon_soup = salus::project::read_kcenon_lock(*kl);
+                kcenon_transitive = salus::project::read_kcenon_transitive_soup(*kl);
+            } else if (force_kcenon) {
+                return usage_error("kcenon runtime backend requires a valid kcenon.lock.json (pass --kcenon-lock FILE)");
+            }
         }
 
         const auto compiler_bin = locate_compiler_binary(argv[0]);
         const auto proto_root = locate_proto_root(compiler_bin);
-        const auto emit_soup_props = [](std::string_view cls, std::string_view status, std::string_view eol) {
-            std::cout << ",\"properties\":[{\"name\":\"salus:component_class\",\"value\":" << json_escape(cls)
-                      << "},{\"name\":\"salus:support_status\",\"value\":" << json_escape(status)
-                      << "},{\"name\":\"salus:eol_date\",\"value\":" << json_escape(eol) << "}]";
+        const auto repo_root = locate_repo_root(compiler_bin, proto_root);
+        const auto rt_archive = resolve_runtime_archive(compiler_bin, proto_root);
+
+        struct SbomComponent {
+            std::string bom_ref;
+            std::string type;
+            std::string name;
+            std::string version;
+            std::string purl;
+            std::string scope;
+            std::string license;
+            std::string sha256;
+            std::string sha1;
+            std::string component_class;
+            std::string support_status;
+            std::string eol_date;
+            std::string hash_status;
         };
 
-        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"components\":[";
-        bool first = true;
+        std::vector<SbomComponent> components;
+        std::set<std::string> used_names;
+        auto unique_name = [&](std::string base, std::string_view disambig) {
+            if (used_names.insert(base).second) return base;
+            const std::string suff = disambig.empty() ? std::to_string(components.size()) : std::string(disambig.substr(0, std::min<std::size_t>(8, disambig.size())));
+            std::string cand = base + "#" + suff;
+            std::size_t counter = 1;
+            while (!used_names.insert(cand).second) {
+                cand = base + "#" + suff + "-" + std::to_string(++counter);
+            }
+            return cand;
+        };
+
+        const auto canon_target = weakly_canonical_fallback(std::filesystem::path(target));
+        const auto project_root = canon_target.parent_path();
+        std::optional<std::filesystem::path> canon_stdlib_dir;
+        std::optional<std::filesystem::path> canon_repo_root;
+        if (repo_root) {
+            canon_repo_root = weakly_canonical_fallback(*repo_root);
+            canon_stdlib_dir = weakly_canonical_fallback(*repo_root / "stdlib");
+        }
+        auto is_within = [](const std::filesystem::path& child, const std::filesystem::path& parent) {
+            const auto rel = child.lexically_relative(parent);
+            return !rel.empty() && rel != "." && *rel.begin() != ".." && !rel.is_absolute();
+        };
+
+        bool uses_framing = false;
+        bool uses_observability = false;
         bool uses_sqlite = false;
         bool uses_openssl = false;
         bool uses_icu = false;
         for (const auto& f : files) {
-            if (!first) std::cout << ',';
-            first = false;
             std::string norm_p = f.path;
             std::replace(norm_p.begin(), norm_p.end(), '\\', '/');
+            if (norm_p.ends_with("/salus/framing.sal") || norm_p == "salus/framing.sal") uses_framing = true;
+            if (norm_p.ends_with("/salus/log.sal") || norm_p == "salus/log.sal" ||
+                norm_p.ends_with("/salus/audit.sal") || norm_p == "salus/audit.sal") uses_observability = true;
             if (norm_p.ends_with("/salus/db.sal") || norm_p == "salus/db.sal") uses_sqlite = true;
             if (norm_p.ends_with("/salus/http.sal") || norm_p == "salus/http.sal" ||
                 norm_p.ends_with("/salus/tls.sal") || norm_p == "salus/tls.sal") uses_openssl = true;
             if (norm_p.ends_with("/salus/dicom.sal") || norm_p == "salus/dicom.sal") uses_icu = true;
-            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(std::filesystem::path(f.path).filename().string())
-                      << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":"
-                      << json_escape(salus::replay::source_digest(f.text)) << "}]}";
-        }
-        {
-            const std::string mono_sha = proto_root
-                ? digest_files_concat({*proto_root / "third_party" / "monocypher" / "monocypher.c",
-                                       *proto_root / "third_party" / "monocypher" / "monocypher.h"},
-                                      "salus-bundled-monocypher-4.0.3")
-                : salus::replay::source_digest("salus-bundled-monocypher-4.0.3");
-            const std::string pico_sha = proto_root
-                ? digest_files_concat({*proto_root / "third_party" / "picosha2.h"},
-                                      "salus-bundled-picosha2-1.0.1")
-                : salus::replay::source_digest("salus-bundled-picosha2-1.0.1");
-            std::string rt_sha = salus::replay::source_digest("salus-runtime-libsalus_rt-0.1.6");
-            if (!compiler_bin.empty()) {
-                const auto rt_path = compiler_bin.parent_path() / "libsalus_rt.a";
-                std::error_code rec;
-                if (std::filesystem::is_regular_file(rt_path, rec)) {
-                    rt_sha = digest_files_concat({rt_path}, "salus-runtime-libsalus_rt-0.1.6");
-                }
+
+            const auto canon_f = weakly_canonical_fallback(std::filesystem::path(f.path));
+            std::string comp_name;
+            if (canon_stdlib_dir && canon_repo_root && is_within(canon_f, *canon_stdlib_dir)) {
+                comp_name = canon_f.lexically_relative(*canon_repo_root).generic_string();
+            } else if (!project_root.empty() && is_within(canon_f, project_root)) {
+                comp_name = canon_f.lexically_relative(project_root).generic_string();
+            } else if (canon_repo_root && is_within(canon_f, *canon_repo_root)) {
+                comp_name = canon_f.lexically_relative(*canon_repo_root).generic_string();
+            } else {
+                comp_name = canon_f.generic_string();
             }
-            auto emit_licenses = [](std::string_view lic) {
-                const bool is_expr = lic.find(" WITH ") != std::string_view::npos
-                    || lic.find(" OR ") != std::string_view::npos
-                    || lic.find(" AND ") != std::string_view::npos;
-                if (is_expr) {
-                    std::cout << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
-                } else {
-                    std::cout << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
-                }
+            const std::string src_sha = salus::replay::source_digest(f.text);
+            comp_name = unique_name(std::move(comp_name), src_sha);
+            components.push_back({comp_name, "library", comp_name, "", "", "required", "", src_sha, "", "", "", "", ""});
+        }
+
+        const auto compiler_sha = digest_single_file_exact(compiler_bin);
+        components.push_back({
+            unique_name("salus", compiler_sha.value_or("")),
+            "application",
+            "salus",
+            "0.1.6",
+            "pkg:generic/salus@0.1.6",
+            "required",
+            "Apache-2.0 WITH LLVM-exception",
+            compiler_sha.value_or(""),
+            "",
+            "toolchain",
+            "supported",
+            "2029-12-31",
+            compiler_sha ? "" : "unavailable",
+        });
+
+        const std::string mono_sha = (proto_root
+            ? digest_files_concat_exact({*proto_root / "third_party" / "monocypher" / "monocypher.c",
+                                         *proto_root / "third_party" / "monocypher" / "monocypher.h"})
+            : std::nullopt).value_or(std::string(kVendoredMonocypherSha256));
+        const std::string pico_sha = (proto_root
+            ? digest_files_concat_exact({*proto_root / "third_party" / "picosha2.h"})
+            : std::nullopt).value_or(std::string(kVendoredPicoSha2Sha256));
+        const auto rt_sha = digest_single_file_exact(rt_archive);
+
+        components.push_back({
+            unique_name("monocypher", mono_sha),
+            "library",
+            "monocypher",
+            "4.0.3",
+            "pkg:generic/monocypher@4.0.3",
+            "required",
+            "BSD-2-Clause OR CC0-1.0",
+            mono_sha,
+            "",
+            "soup",
+            "supported",
+            "2028-12-31",
+            "",
+        });
+        components.push_back({
+            unique_name("picosha2", pico_sha),
+            "library",
+            "picosha2",
+            "1.0.1",
+            "pkg:generic/picosha2@1.0.1",
+            "required",
+            "MIT",
+            pico_sha,
+            "",
+            "soup",
+            "supported",
+            "2028-12-31",
+            "",
+        });
+        components.push_back({
+            unique_name("libsalus_rt", rt_sha.value_or("")),
+            "library",
+            "libsalus_rt",
+            "0.1.6",
+            "pkg:generic/libsalus_rt@0.1.6",
+            "required",
+            "Apache-2.0 WITH LLVM-exception",
+            rt_sha.value_or(""),
+            "",
+            "runtime",
+            "supported",
+            "2029-12-31",
+            rt_sha ? "" : "unavailable-relocated",
+        });
+
+        const bool kcenon_active = !kcenon_soup.empty() || force_kcenon;
+        if (!kcenon_active) {
+            auto maybe_add_shim = [&](bool active, std::string_view shim_file, std::string_view purl_name) {
+                if (!active) return;
+                const std::string comp_name = "stdlib/salus/" + std::string(shim_file);
+                const auto shim_sha = repo_root
+                    ? digest_single_file_exact(*repo_root / "stdlib" / "salus" / shim_file)
+                    : std::nullopt;
+                components.push_back({
+                    unique_name(comp_name, shim_sha.value_or("")),
+                    "library",
+                    comp_name,
+                    "0.1.6",
+                    "pkg:generic/" + std::string(purl_name) + "@0.1.6",
+                    "required",
+                    "Apache-2.0 WITH LLVM-exception",
+                    shim_sha.value_or(""),
+                    "",
+                    "runtime-shim",
+                    "supported",
+                    "2029-12-31",
+                    shim_sha ? "" : "unavailable-relocated",
+                });
             };
-            struct BuiltinSoup { const char* name; const char* ver; const char* purl; const char* lic; const std::string* sha; const char* cls; const char* eol; };
-            const std::array<BuiltinSoup, 3> builtins{{
-                {"monocypher", "4.0.3", "pkg:generic/monocypher@4.0.3", "BSD-2-Clause", &mono_sha, "soup", "2028-12-31"},
-                {"picosha2", "1.0.1", "pkg:generic/picosha2@1.0.1", "MIT", &pico_sha, "soup", "2028-12-31"},
-                {"libsalus_rt", "0.1.6", "pkg:generic/libsalus_rt@0.1.6", "Apache-2.0 WITH LLVM-exception", &rt_sha, "runtime", "2029-12-31"},
-            }};
-            for (const auto& b : builtins) {
-                std::cout << ",{\"type\":\"library\",\"name\":" << json_escape(b.name)
-                          << ",\"version\":" << json_escape(b.ver)
-                          << ",\"purl\":" << json_escape(b.purl)
-                          << ",\"scope\":\"required\"";
-                emit_licenses(b.lic);
-                std::cout << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(*b.sha) << "}]";
-                emit_soup_props(b.cls, "supported", b.eol);
-                std::cout << '}';
-            }
+            maybe_add_shim(uses_framing, "framing_shim.c", "salus-framing-shim");
+            maybe_add_shim(uses_observability, "observability_shim.c", "salus-observability-shim");
+            maybe_add_shim(uses_sqlite, "sqlite_shim.c", "salus-sqlite-shim");
+            maybe_add_shim(uses_openssl, "tls_http_shim.c", "salus-tls-http-shim");
+            maybe_add_shim(uses_icu, "pacs_bridge_shim.c", "salus-pacs-bridge-shim");
         }
+
         if (uses_sqlite || !kcenon_soup.empty()) {
-            std::cout << ",{\"type\":\"library\",\"name\":\"sqlite3\",\"version\":\"system\",\"scope\":\"optional\""
-                      << ",\"licenses\":[{\"license\":{\"id\":\"blessing\"}}]";
-            emit_soup_props("soup", "supported", "2030-12-31");
-            std::cout << '}';
+            components.push_back({
+                unique_name("sqlite3", ""),
+                "library",
+                "sqlite3",
+                "system",
+                "",
+                "optional",
+                "blessing",
+                "",
+                "",
+                "soup",
+                "supported",
+                "2030-12-31",
+                "",
+            });
         }
         if (uses_openssl || !kcenon_soup.empty()) {
-            std::cout << ",{\"type\":\"library\",\"name\":\"openssl\",\"version\":\"3.x\",\"scope\":\"optional\""
-                      << ",\"licenses\":[{\"license\":{\"id\":\"Apache-2.0\"}}]";
-            emit_soup_props("soup", "supported", "2029-09-07");
-            std::cout << '}';
+            components.push_back({
+                unique_name("openssl", ""),
+                "library",
+                "openssl",
+                "3.x",
+                "",
+                "optional",
+                "Apache-2.0",
+                "",
+                "",
+                "soup",
+                "supported",
+                "2029-09-07",
+                "",
+            });
         }
         if (uses_icu && !kcenon_soup.empty()) {
-            std::cout << ",{\"type\":\"library\",\"name\":\"icu4c\",\"version\":\"system\",\"scope\":\"optional\""
-                      << ",\"licenses\":[{\"license\":{\"id\":\"Unicode-3.0\"}}]";
-            emit_soup_props("soup", "supported", "2028-12-31");
-            std::cout << '}';
+            components.push_back({
+                unique_name("icu4c", ""),
+                "library",
+                "icu4c",
+                "system",
+                "",
+                "optional",
+                "Unicode-3.0",
+                "",
+                "",
+                "soup",
+                "supported",
+                "2028-12-31",
+                "",
+            });
         }
+
         for (const auto& p : locked) {
-            std::cout << ",{\"type\":\"library\",\"name\":" << json_escape(p.name)
-                      << ",\"scope\":\"required\",\"licenses\":[{\"license\":{\"id\":\"NOASSERTION\"}}]"
-                      << ",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":" << json_escape(p.digest) << "}]";
-            emit_soup_props("soup", "supported", "2028-12-31");
-            std::cout << '}';
+            const std::string cname = unique_name(p.name, p.digest);
+            components.push_back({
+                cname,
+                "library",
+                cname,
+                "",
+                "",
+                "required",
+                "NOASSERTION",
+                p.digest,
+                "",
+                "soup",
+                "supported",
+                "2028-12-31",
+                "",
+            });
         }
+
+        bool has_thread_system = false;
         for (const auto& k : kcenon_soup) {
-            std::cout << ",{\"type\":\"library\",\"name\":" << json_escape("kcenon/" + k.name)
-                      << ",\"version\":" << json_escape(k.commit_sha)
-                      << ",\"purl\":" << json_escape("pkg:github/kcenon/" + k.name + "@" + k.commit_sha)
-                      << ",\"scope\":\"required\",\"licenses\":[{\"expression\":\"Apache-2.0 WITH LLVM-exception\"}]"
-                      << ",\"hashes\":[";
-            if (!k.tree_sha256.empty()) {
-                std::cout << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(k.tree_sha256) << "},";
+            if (k.name == "thread_system") has_thread_system = true;
+            const std::string cname = unique_name("kcenon/" + k.name, k.commit_sha);
+            components.push_back({
+                cname,
+                "library",
+                cname,
+                k.commit_sha,
+                "pkg:github/kcenon/" + k.name + "@" + k.commit_sha,
+                "required",
+                k.license.empty() ? "NOASSERTION" : k.license,
+                k.tree_sha256,
+                k.commit_sha,
+                "soup",
+                "supported",
+                "2028-12-31",
+                "",
+            });
+        }
+        for (const auto& t : kcenon_transitive) {
+            const std::string ver = !t.version.empty() ? t.version : t.commit_sha;
+            std::string purl;
+            if (t.repo.starts_with("https://github.com/")) {
+                std::string slug = t.repo.substr(19);
+                if (slug.ends_with(".git")) slug.resize(slug.size() - 4);
+                purl = "pkg:github/" + slug + "@" + t.commit_sha;
             }
-            std::cout << "{\"alg\":\"SHA-1\",\"content\":" << json_escape(k.commit_sha) << "}]";
-            emit_soup_props("soup", "supported", "2028-12-31");
+            const std::string cname = unique_name(t.name, t.commit_sha);
+            components.push_back({
+                cname,
+                "library",
+                cname,
+                ver,
+                purl,
+                "required",
+                t.license.empty() ? "NOASSERTION" : t.license,
+                t.tree_sha256,
+                t.commit_sha,
+                "soup",
+                "supported",
+                "2028-12-31",
+                "",
+            });
+        }
+        if (has_thread_system && kcenon_transitive.empty() && !used_names.contains("simdutf")) {
+            components.push_back({
+                unique_name("simdutf", ""),
+                "library",
+                "simdutf",
+                "5.2.5+",
+                "pkg:github/simdutf/simdutf@v5.2.5",
+                "optional",
+                "Apache-2.0 OR MIT",
+                "",
+                "",
+                "soup",
+                "supported",
+                "2028-12-31",
+                "",
+            });
+        }
+
+        const std::string doc_name = std::filesystem::path(raw_arg).filename().string();
+        if (format == "spdx") {
+            auto make_spdx_id = [](std::size_t idx, std::string_view name) {
+                std::string id = "SPDXRef-Pkg-" + std::to_string(idx) + "-";
+                for (unsigned char ch : name) {
+                    const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                                    (ch >= '0' && ch <= '9') || ch == '.' || ch == '-';
+                    id.push_back(ok ? static_cast<char>(ch) : '-');
+                }
+                return id;
+            };
+            std::string ns_slug;
+            for (unsigned char ch : doc_name) {
+                const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                                (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
+                ns_slug.push_back(ok ? static_cast<char>(ch) : '-');
+            }
+            const std::string doc_digest = salus::replay::source_digest(salus::modules::digest(files));
+            const std::string doc_ns = "https://salus-lang.org/spdx/" + ns_slug + "-" + doc_digest.substr(0, 16);
+            std::vector<std::string> spdx_ids;
+            spdx_ids.reserve(components.size());
+
+            std::cout << "{\"spdxVersion\":\"SPDX-2.3\",\"dataLicense\":\"CC0-1.0\","
+                      << "\"SPDXID\":\"SPDXRef-DOCUMENT\",\"name\":" << json_escape(doc_name)
+                      << ",\"documentNamespace\":" << json_escape(doc_ns)
+                      << ",\"creationInfo\":{\"created\":\"1970-01-01T00:00:00Z\",\"creators\":[\"Tool: salus-0.1.6\"]}"
+                      << ",\"packages\":[";
+            for (std::size_t ci = 0; ci < components.size(); ++ci) {
+                const auto& c = components[ci];
+                const std::string spdx_id = make_spdx_id(ci + 1, c.name);
+                spdx_ids.push_back(spdx_id);
+                if (ci) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(c.name)
+                          << ",\"SPDXID\":" << json_escape(spdx_id);
+                if (!c.version.empty()) std::cout << ",\"versionInfo\":" << json_escape(c.version);
+                const std::string lic = c.license.empty() ? "NOASSERTION" : c.license;
+                std::cout << ",\"downloadLocation\":\"NOASSERTION\""
+                          << ",\"filesAnalyzed\":false"
+                          << ",\"licenseConcluded\":" << json_escape(lic)
+                          << ",\"licenseDeclared\":" << json_escape(lic);
+                if (!c.sha256.empty() || !c.sha1.empty()) {
+                    std::cout << ",\"checksums\":[";
+                    bool need_comma = false;
+                    if (!c.sha256.empty()) {
+                        std::cout << "{\"algorithm\":\"SHA256\",\"checksumValue\":" << json_escape(c.sha256) << '}';
+                        need_comma = true;
+                    }
+                    if (!c.sha1.empty()) {
+                        if (need_comma) std::cout << ',';
+                        std::cout << "{\"algorithm\":\"SHA1\",\"checksumValue\":" << json_escape(c.sha1) << '}';
+                    }
+                    std::cout << ']';
+                }
+                if (!c.purl.empty()) {
+                    std::cout << ",\"externalRefs\":[{\"referenceCategory\":\"PACKAGE-MANAGER\","
+                              << "\"referenceType\":\"purl\",\"referenceLocator\":" << json_escape(c.purl) << "}]";
+                }
+                if (!c.component_class.empty() || !c.support_status.empty() || !c.eol_date.empty() || !c.hash_status.empty()) {
+                    std::string comment;
+                    auto add_kv = [&](std::string_view k, std::string_view v) {
+                        if (v.empty()) return;
+                        if (!comment.empty()) comment += "; ";
+                        comment += std::string(k) + "=" + std::string(v);
+                    };
+                    add_kv("salus:component_class", c.component_class);
+                    add_kv("salus:support_status", c.support_status);
+                    add_kv("salus:eol_date", c.eol_date);
+                    add_kv("salus:hash_status", c.hash_status);
+                    std::cout << ",\"comment\":" << json_escape(comment);
+                }
+                std::cout << '}';
+            }
+            std::cout << "],\"relationships\":[";
+            for (std::size_t ri = 0; ri < spdx_ids.size(); ++ri) {
+                if (ri) std::cout << ',';
+                std::cout << "{\"spdxElementId\":\"SPDXRef-DOCUMENT\",\"relationshipType\":\"DESCRIBES\","
+                          << "\"relatedSpdxElement\":" << json_escape(spdx_ids[ri]) << '}';
+            }
+            std::cout << "]}\n";
+            return exit_ok;
+        }
+
+        auto emit_licenses = [](std::string_view lic) {
+            if (lic.empty()) return;
+            const bool is_expr = lic.find(" WITH ") != std::string_view::npos
+                || lic.find(" OR ") != std::string_view::npos
+                || lic.find(" AND ") != std::string_view::npos;
+            if (is_expr) {
+                std::cout << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
+            } else {
+                std::cout << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
+            }
+        };
+        auto emit_soup_props = [](std::string_view cls, std::string_view status, std::string_view eol, std::string_view hash_status) {
+            if (cls.empty() && status.empty() && eol.empty() && hash_status.empty()) return;
+            std::cout << ",\"properties\":[";
+            bool need_comma = false;
+            auto put_prop = [&](std::string_view k, std::string_view v) {
+                if (v.empty()) return;
+                if (need_comma) std::cout << ',';
+                need_comma = true;
+                std::cout << "{\"name\":" << json_escape(k) << ",\"value\":" << json_escape(v) << '}';
+            };
+            put_prop("salus:component_class", cls);
+            put_prop("salus:support_status", status);
+            put_prop("salus:eol_date", eol);
+            put_prop("salus:hash_status", hash_status);
+            std::cout << ']';
+        };
+
+        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1"
+                  << ",\"metadata\":{\"component\":{\"type\":\"application\",\"name\":" << json_escape(doc_name) << "}}"
+                  << ",\"components\":[";
+        for (std::size_t ci = 0; ci < components.size(); ++ci) {
+            const auto& c = components[ci];
+            if (ci) std::cout << ',';
+            std::cout << "{\"bom-ref\":" << json_escape(c.bom_ref)
+                      << ",\"type\":" << json_escape(c.type)
+                      << ",\"name\":" << json_escape(c.name);
+            if (!c.version.empty()) std::cout << ",\"version\":" << json_escape(c.version);
+            if (!c.purl.empty()) std::cout << ",\"purl\":" << json_escape(c.purl);
+            std::cout << ",\"scope\":" << json_escape(c.scope);
+            emit_licenses(c.license);
+            if (!c.sha256.empty() || !c.sha1.empty()) {
+                std::cout << ",\"hashes\":[";
+                bool need_comma = false;
+                if (!c.sha256.empty()) {
+                    std::cout << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(c.sha256) << '}';
+                    need_comma = true;
+                }
+                if (!c.sha1.empty()) {
+                    if (need_comma) std::cout << ',';
+                    std::cout << "{\"alg\":\"SHA-1\",\"content\":" << json_escape(c.sha1) << '}';
+                }
+                std::cout << ']';
+            }
+            emit_soup_props(c.component_class, c.support_status, c.eol_date, c.hash_status);
             std::cout << '}';
         }
         std::cout << "]}\n";
@@ -505,17 +1000,36 @@ int sbom_command(int argc, char** argv) {
 int provenance_command(int argc, char** argv) {
     std::string binary_path;
     std::string kcenon_lock_arg;
+    std::string cli_backend;
+    std::string cli_kcenon_prefix;
+    std::string cli_kcenon_adapters;
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
         if (flag == "--json") { ++i; }
         else if (flag == "-b" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else if (flag == "--backend" && cli_backend.empty() && i + 2 < argc) { cli_backend = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--backend=") && cli_backend.empty()) { cli_backend = std::string(flag.substr(10)); ++i; }
+        else if (flag == "--kcenon-prefix" && cli_kcenon_prefix.empty() && i + 2 < argc) { cli_kcenon_prefix = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--kcenon-prefix=") && cli_kcenon_prefix.empty()) { cli_kcenon_prefix = std::string(flag.substr(16)); ++i; }
+        else if (flag == "--kcenon-adapters" && cli_kcenon_adapters.empty() && i + 2 < argc) { cli_kcenon_adapters = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--kcenon-adapters=") && cli_kcenon_adapters.empty()) { cli_kcenon_adapters = std::string(flag.substr(18)); ++i; }
         else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) { kcenon_lock_arg = argv[i + 1]; i += 2; }
         else break;
     }
     if (binary_path.empty() || i != argc - 1)
-        return usage_error("expected provenance -b BINARY [--json] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
+        return usage_error("expected provenance -b BINARY [--json] [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
+    if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon")
+        return usage_error("--backend expects standalone or kcenon");
+    if (cli_backend == "standalone" && !kcenon_lock_arg.empty())
+        return usage_error("--backend standalone cannot be combined with --kcenon-lock");
+
     const std::string raw_arg = argv[i];
+    const std::string effective_cli_backend = (cli_backend.empty() && !kcenon_lock_arg.empty()) ? "kcenon" : cli_backend;
+    auto backend = resolve_backend_options(raw_arg, effective_cli_backend, cli_kcenon_prefix, cli_kcenon_adapters);
+    if (backend.backend != "standalone" && backend.backend != "kcenon")
+        return usage_error("unknown runtime backend '" + backend.backend + "'");
+
     const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
     if (!source) return usage_error("cannot read source file '" + target + "'");
@@ -540,36 +1054,35 @@ int provenance_command(int argc, char** argv) {
         }
 
         std::optional<std::string> kcenon_lock_digest;
-        if (const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0])) {
+        if (backend.backend == "kcenon" || !kcenon_lock_arg.empty()) {
+            const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0], true);
+            if (!kl) {
+                return usage_error("kcenon provenance requires a valid kcenon.lock.json (pass --kcenon-lock FILE)");
+            }
             (void)salus::project::read_kcenon_lock(*kl);
             if (const auto klb = salus::cli::read_file(*kl))
                 kcenon_lock_digest = salus::replay::source_digest(*klb);
         }
 
-        // 다른 백엔드의 출처도 읽을 수 있지만 재빌드 성공으로 표시하지 않는다.
-        std::string comparison = "unsupported-backend";
-        std::optional<std::string> mir_digest;
-        if (kcenon_lock_arg.empty() && uses_host_backend(raw_arg)) {
-            salus::check(program, true);
-            const auto module = salus::cli::lower_linked(program, files, false);
-            mir_digest = compute_mir_digest(module);
-            try {
-                comparison = salus::mir::matches_host_release(module, target, argv[0], *bin_bytes)
-                                 ? "match" : "mismatch";
-            } catch (const std::exception&) {
-                comparison = "unavailable";
-            }
+        salus::check(program, true);
+        const auto module = salus::cli::lower_linked(program, files, false);
+        const std::string mir_digest = compute_mir_digest(module);
+        std::string comparison = "unavailable";
+        try {
+            comparison = salus::mir::matches_host_release(module, target, argv[0], *bin_bytes, backend)
+                             ? "match" : "mismatch";
+        } catch (const std::exception&) {
+            comparison = "unavailable";
         }
         std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":"
                   << (comparison == "match" ? "true" : "false")
                   << ",\"profile\":" << (comparison == "match" ? "\"release\"" : "null")
+                  << ",\"runtime_backend\":" << json_escape(backend.backend)
                   << ",\"host_release_comparison\":" << json_escape(comparison)
                   << ",\"entry\":" << json_escape(target)
                   << ",\"source_digest\":" << json_escape(src_digest)
-                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null");
-        if (mir_digest) {
-            std::cout << ",\"mir_digest\":" << json_escape(*mir_digest);
-        }
+                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null")
+                  << ",\"mir_digest\":" << json_escape(mir_digest);
         if (kcenon_lock_digest) {
             std::cout << ",\"kcenon_lock_digest\":" << json_escape(*kcenon_lock_digest);
         }
@@ -732,7 +1245,7 @@ int seal_command(int argc, char** argv) {
     crypto_wipe(key_text.data(), key_text.size());
 
     std::uint8_t tag_key[32]{};
-    static constexpr char kTagDomain[] = "salus-seal-tag-v2";
+    static constexpr char kTagDomain[] = "salus-seal-tag-v3";
     crypto_blake2b_keyed(tag_key, sizeof(tag_key), key32, sizeof(key32),
                          reinterpret_cast<const std::uint8_t*>(kTagDomain), sizeof(kTagDomain) - 1);
     std::uint8_t seal_tag_raw[32]{};
@@ -742,9 +1255,12 @@ int seal_command(int argc, char** argv) {
     crypto_wipe(tag_key, sizeof(tag_key));
 
     const std::int64_t expires_unix = now_unix + static_cast<std::int64_t>(retention_days) * 86400LL;
-    const std::string header = "{\"schema\":\"salus.sealed_diag.v2\",\"consent\":" + json_escape(consent) +
+    const std::string header = "{\"schema\":\"salus.sealed_diag.v3\",\"consent\":" + json_escape(consent) +
                                ",\"retention_days\":" + std::to_string(retention_days) +
                                ",\"channel\":" + json_escape(channel) +
+                               ",\"kdf\":{\"alg\":\"argon2id\",\"m_kib\":" + std::to_string(kArgon2BlocksKiB) +
+                               ",\"t\":" + std::to_string(kArgon2Passes) +
+                               ",\"p\":" + std::to_string(kArgon2Lanes) + "}" +
                                ",\"created_unix\":" + std::to_string(now_unix) +
                                ",\"expires_unix\":" + std::to_string(expires_unix) +
                                ",\"seal_tag\":" + json_escape(seal_tag) + "}";
@@ -760,7 +1276,7 @@ int seal_command(int argc, char** argv) {
     const std::uint32_t hlen = static_cast<std::uint32_t>(header.size());
     std::string bundle;
     bundle.reserve(8 + 4 + 16 + 24 + header.size() + 16 + cipher.size());
-    bundle.append("SALDIAG2", 8);
+    bundle.append("SALDIAG3", 8);
     bundle.push_back(static_cast<char>(hlen & 0xffU));
     bundle.push_back(static_cast<char>((hlen >> 8) & 0xffU));
     bundle.push_back(static_cast<char>((hlen >> 16) & 0xffU));
@@ -820,7 +1336,7 @@ int unseal_command(int argc, char** argv) {
         crypto_wipe(key_text.data(), key_text.size());
         return usage_error("cannot read sealed bundle '" + path + "'");
     }
-    if (raw->size() < 8 + 4 + 16 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG2") {
+    if (raw->size() < 8 + 4 + 16 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG3") {
         crypto_wipe(key_text.data(), key_text.size());
         std::cerr << path << ":1:1: [E_PROJECT] invalid sealed diagnostic bundle header\n";
         return exit_diagnosed;
@@ -854,6 +1370,21 @@ int unseal_command(int argc, char** argv) {
     if (rc != 0) {
         crypto_wipe(plain.data(), plain.size());
         std::cerr << path << ":1:1: [E_PROJECT] sealed diagnostic authentication failed (wrong key or tampered bundle)\n";
+        return exit_diagnosed;
+    }
+
+    const auto header_schema = salus::live_io::json_get_string(header, "schema");
+    const auto kdf_alg = salus::live_io::json_get_string(header, "kdf.alg");
+    const auto kdf_mem = salus::live_io::json_get_int(header, "kdf.m_kib");
+    const auto kdf_passes = salus::live_io::json_get_int(header, "kdf.t");
+    const auto kdf_lanes = salus::live_io::json_get_int(header, "kdf.p");
+    if (!header_schema || *header_schema != "salus.sealed_diag.v3" ||
+        !kdf_alg || *kdf_alg != "argon2id" ||
+        !kdf_mem || *kdf_mem != static_cast<std::int64_t>(kArgon2BlocksKiB) ||
+        !kdf_passes || *kdf_passes != static_cast<std::int64_t>(kArgon2Passes) ||
+        !kdf_lanes || *kdf_lanes != static_cast<std::int64_t>(kArgon2Lanes)) {
+        crypto_wipe(plain.data(), plain.size());
+        std::cerr << path << ":1:1: [E_PROJECT] malformed or unsupported sealed diagnostic metadata\n";
         return exit_diagnosed;
     }
 
@@ -1000,11 +1531,19 @@ int coverage_matrix_command(int argc, char** argv) {
 
 int evidence_command(int argc, char** argv) {
     std::string binary_path, out_dir;
+    std::string cli_backend, cli_kcenon_prefix, cli_kcenon_adapters, kcenon_lock_arg;
     char safety_class = 0;
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
         if (flag == "--binary" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else if (flag == "--backend" && cli_backend.empty() && i + 2 < argc) { cli_backend = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--backend=") && cli_backend.empty()) { cli_backend = std::string(flag.substr(10)); ++i; }
+        else if (flag == "--kcenon-prefix" && cli_kcenon_prefix.empty() && i + 2 < argc) { cli_kcenon_prefix = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--kcenon-prefix=") && cli_kcenon_prefix.empty()) { cli_kcenon_prefix = std::string(flag.substr(16)); ++i; }
+        else if (flag == "--kcenon-adapters" && cli_kcenon_adapters.empty() && i + 2 < argc) { cli_kcenon_adapters = argv[i + 1]; i += 2; }
+        else if (flag.starts_with("--kcenon-adapters=") && cli_kcenon_adapters.empty()) { cli_kcenon_adapters = std::string(flag.substr(18)); ++i; }
+        else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) { kcenon_lock_arg = argv[i + 1]; i += 2; }
         else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
             const std::string_view cls = argv[i + 1];
             if (cls != "A" && cls != "B")
@@ -1015,9 +1554,19 @@ int evidence_command(int argc, char** argv) {
         else break;
     }
     if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1)
-        return usage_error("expected evidence --binary BIN --safety-class A|B -o OUT_DIR FILE.salproj|FILE.sal");
+        return usage_error("expected evidence --binary BIN --safety-class A|B [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] -o OUT_DIR FILE.salproj|FILE.sal");
+    if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon")
+        return usage_error("--backend expects standalone or kcenon");
+    if (cli_backend == "standalone" && !kcenon_lock_arg.empty())
+        return usage_error("--backend standalone cannot be combined with --kcenon-lock");
 
-    const std::string target = entry_file(argv[i]);
+    const std::string raw_arg = argv[i];
+    const std::string effective_cli_backend = (cli_backend.empty() && !kcenon_lock_arg.empty()) ? "kcenon" : cli_backend;
+    auto backend = resolve_backend_options(raw_arg, effective_cli_backend, cli_kcenon_prefix, cli_kcenon_adapters);
+    if (backend.backend != "standalone" && backend.backend != "kcenon")
+        return usage_error("unknown runtime backend '" + backend.backend + "'");
+
+    const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
     if (!source) return usage_error("cannot read source file '" + target + "'");
     const auto bin_bytes = salus::cli::read_file(binary_path);
@@ -1032,14 +1581,23 @@ int evidence_command(int argc, char** argv) {
         salus::modules::link(program, root, files);
         const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class);
 
+        std::optional<std::string> kcenon_lock_digest;
+        if (backend.backend == "kcenon" || !kcenon_lock_arg.empty()) {
+            const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0], true);
+            if (!kl) {
+                return usage_error("kcenon evidence requires a valid kcenon.lock.json (pass --kcenon-lock FILE)");
+            }
+            (void)salus::project::read_kcenon_lock(*kl);
+            if (const auto klb = salus::cli::read_file(*kl))
+                kcenon_lock_digest = salus::replay::source_digest(*klb);
+        }
+
         const auto mod = salus::cli::lower_linked(program, files, false);
-        if (!uses_host_backend(argv[i]))
-            return usage_error("evidence requires a standalone host release build");
         try {
-            if (!salus::mir::matches_host_release(mod, target, argv[0], *bin_bytes))
-                return usage_error("binary does not match a fresh standalone host --release build");
+            if (!salus::mir::matches_host_release(mod, target, argv[0], *bin_bytes, backend))
+                return usage_error("binary does not match a fresh " + backend.backend + " host --release build");
         } catch (const std::exception& e) {
-            return usage_error("cannot verify standalone host --release build: " + std::string(e.what()));
+            return usage_error("cannot verify " + backend.backend + " host --release build: " + std::string(e.what()));
         }
         std::size_t total_decisions = 0;
         for (const auto& mfn : mod.functions) {
@@ -1060,17 +1618,21 @@ int evidence_command(int argc, char** argv) {
         const std::string src_digest = salus::modules::digest(files);
         const std::string mir_digest = compute_mir_digest(mod);
         const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
-        const std::string core = "{\"schema\":\"salus.evidence.v1\",\"release_only\":true"
-                                 ",\"safety_class\":" + json_escape(std::string(1, safety_class)) +
-                                 ",\"entry\":" + json_escape(target) +
-                                 ",\"source_digest\":" + json_escape(src_digest) +
-                                 ",\"mir_digest\":" + json_escape(mir_digest) +
-                                 ",\"binary_digest\":" + json_escape(bin_digest) +
-                                 ",\"binary_size\":" + std::to_string(bin_bytes->size()) +
-                                 ",\"mir_decision_points\":" + std::to_string(total_decisions) +
-                                 ",\"plaintext_allows\":" + std::to_string(allow_count) +
-                                 ",\"unsafe_blocks\":" + std::to_string(unsafe_count) +
-                                 ",\"extern_functions\":" + std::to_string(program.extern_functions.size());
+        std::string core = "{\"schema\":\"salus.evidence.v1\",\"release_only\":true"
+                           ",\"safety_class\":" + json_escape(std::string(1, safety_class)) +
+                           ",\"runtime_backend\":" + json_escape(backend.backend) +
+                           ",\"entry\":" + json_escape(target) +
+                           ",\"source_digest\":" + json_escape(src_digest) +
+                           ",\"mir_digest\":" + json_escape(mir_digest) +
+                           ",\"binary_digest\":" + json_escape(bin_digest) +
+                           ",\"binary_size\":" + std::to_string(bin_bytes->size()) +
+                           ",\"mir_decision_points\":" + std::to_string(total_decisions) +
+                           ",\"plaintext_allows\":" + std::to_string(allow_count) +
+                           ",\"unsafe_blocks\":" + std::to_string(unsafe_count) +
+                           ",\"extern_functions\":" + std::to_string(program.extern_functions.size());
+        if (kcenon_lock_digest) {
+            core += ",\"kcenon_lock_digest\":" + json_escape(*kcenon_lock_digest);
+        }
         const std::string bundle_digest = salus::replay::source_digest(core);
         const std::string manifest = core + ",\"bundle_digest\":" + json_escape(bundle_digest) + "}\n";
 

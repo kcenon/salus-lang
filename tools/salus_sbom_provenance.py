@@ -1,187 +1,246 @@
 #!/usr/bin/env python3
-"""Stage 7-B: #66 (reproducible build provenance), #67 (CycloneDX SBOM + SOUP support/EOL),
-#69 (sealed diagnostics consent/encryption/retention), #70 (runtime integrity self-check)."""
+"""Layer 3 thin CLI wrapper delegating SBOM, provenance, binary verification, and
+sealed-diagnostic operations directly to the native `salus` binary."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
-from typing import Optional
+import subprocess
+import tempfile
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SALUS = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
+
+
+def resolve_salus_binary(salus_path: Path | None = None) -> Path:
+    binary = Path(salus_path) if salus_path is not None else DEFAULT_SALUS
+    if not binary.is_file():
+        raise FileNotFoundError(f"E_SALUS_BINARY: salus binary not found at {binary}")
+    return binary
 
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# --- #66: Reproducible build provenance (SLSA-style normalized record) ---
-
-def generate_provenance(
-    artifact_path: Path,
-    source_commit: str,
-    toolchain: str,
-    source_date_epoch: int,
-    profile: str = "release",
-) -> dict:
-    digest = sha256_bytes(artifact_path.read_bytes())
-    return {
-        "schema": "salus-provenance-v1",
-        "profile": profile,
-        "artifact": artifact_path.name,
-        "sha256": digest,
-        "source_commit": source_commit,
-        "toolchain": toolchain,
-        "source_date_epoch": source_date_epoch,
-    }
-
-
 def verify_reproducible(build_a: Path, build_b: Path) -> bool:
     return sha256_bytes(build_a.read_bytes()) == sha256_bytes(build_b.read_bytes())
 
 
-# --- #67: CycloneDX SBOM with FDA §524B SOUP support status & EOL date ---
-
-@dataclass(frozen=True)
-class SoupComponent:
-    name: str
-    version: str
-    license: str
-    support_status: str  # "supported" | "eol"
-    eol_date: str        # ISO-8601 YYYY-MM-DD
-    sha256: str
+def _run_salus_text(binary: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(binary), *args],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
-def _cyclonedx_license_entry(license_str: str) -> dict:
-    """Return CycloneDX 1.5 license entry using 'expression' for compound SPDX strings."""
-    if any(op in license_str for op in (" WITH ", " OR ", " AND ")):
-        return {"expression": license_str}
-    return {"license": {"id": license_str}}
+def _run_salus_bytes(binary: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [str(binary), *args],
+        text=False,
+        capture_output=True,
+        check=False,
+    )
 
 
-def generate_sbom(product_name: str, product_version: str, components: list[SoupComponent]) -> dict:
-    for c in components:
-        if not c.support_status or not c.eol_date:
-            raise ValueError(f"E_SBOM_SOUP: component '{c.name}' missing support_status or eol_date")
-    return {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.5",
-        "metadata": {"component": {"name": product_name, "version": product_version}},
-        "components": [
-            {
-                "name": c.name,
-                "version": c.version,
-                "licenses": [_cyclonedx_license_entry(c.license)],
-                "hashes": [{"alg": "SHA-256", "content": c.sha256}],
-                "properties": [
-                    {"name": "salus:support_status", "value": c.support_status},
-                    {"name": "salus:eol_date", "value": c.eol_date},
-                ],
-            }
-            for c in components
-        ],
-    }
+def _normalize_key_text(key: str | bytes) -> str:
+    if isinstance(key, bytes):
+        try:
+            text = key.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("sealed diagnostic key bytes must be valid UTF-8") from exc
+    elif isinstance(key, str):
+        text = key
+    else:
+        raise TypeError("sealed diagnostic key must be str or bytes")
+    text = text.rstrip("\r\n")
+    if not text:
+        raise ValueError("sealed diagnostic key must not be empty")
+    return text
 
 
-# --- #69: Sealed diagnostics & input capture (consent + authenticated sealing + retention TTL) ---
-
-def _derive_sealed_subkeys(key: bytes) -> tuple[bytes, bytes]:
-    enc_key = hmac.new(key, b"salus-sealed-v2:enc", hashlib.sha256).digest()
-    mac_key = hmac.new(key, b"salus-sealed-v2:mac", hashlib.sha256).digest()
-    return enc_key, mac_key
-
-
-def _ctr_xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
-    out = bytearray(len(data))
-    off = 0
-    counter = 0
-    while off < len(data):
-        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
-        take = min(len(block), len(data) - off)
-        for i in range(take):
-            out[off + i] = data[off + i] ^ block[i]
-        off += take
-        counter += 1
-    return bytes(out)
-
-
-def _canonical_sealed_aad(retention_days: int, created_day: int, expires_day: int, nonce_hex: str) -> bytes:
-    obj = {
-        "schema": "salus-sealed-diag-v2",
-        "retention_days": retention_days,
-        "created_day": created_day,
-        "expires_day": expires_day,
-        "nonce_hex": nonce_hex,
-    }
-    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def run_salus_sbom(
+    target: Path,
+    *,
+    fmt: str = "cyclonedx",
+    kcenon_lock: Path | None = None,
+    backend: str | None = None,
+    salus_path: Path | None = None,
+) -> dict[str, Any]:
+    binary = resolve_salus_binary(salus_path)
+    args = ["sbom", "--json", "--format", fmt]
+    if backend is not None:
+        args.extend(["--backend", backend])
+    if kcenon_lock is not None:
+        args.extend(["--kcenon-lock", str(kcenon_lock)])
+    args.append(str(target))
+    res = _run_salus_text(binary, *args)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or res.stdout.strip() or f"salus sbom failed ({res.returncode})")
+    return json.loads(res.stdout)
 
 
-def create_sealed_diagnostic(
+def run_salus_provenance(
+    binary_path: Path,
+    target: Path,
+    *,
+    kcenon_lock: Path | None = None,
+    backend: str | None = None,
+    kcenon_prefix: Path | None = None,
+    salus_path: Path | None = None,
+) -> dict[str, Any]:
+    salus = resolve_salus_binary(salus_path)
+    args = ["provenance", "-b", str(binary_path), "--json"]
+    if backend is not None:
+        args.extend(["--backend", backend])
+    if kcenon_prefix is not None:
+        args.extend(["--kcenon-prefix", str(kcenon_prefix)])
+    if kcenon_lock is not None:
+        args.extend(["--kcenon-lock", str(kcenon_lock)])
+    args.append(str(target))
+    res = _run_salus_text(salus, *args)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or res.stdout.strip() or f"salus provenance failed ({res.returncode})")
+    return json.loads(res.stdout)
+
+
+def verify_binary(
+    binary_path: Path,
+    provenance: dict[str, Any] | Path,
+    *,
+    policy: str = "fail-closed",
+    salus_path: Path | None = None,
+) -> tuple[bool, dict[str, Any] | str]:
+    salus = resolve_salus_binary(salus_path)
+
+    def _invoke(prov_path: Path) -> subprocess.CompletedProcess[str]:
+        return _run_salus_text(
+            salus,
+            "verify-binary",
+            "--provenance",
+            str(prov_path),
+            "--policy",
+            policy,
+            str(binary_path),
+        )
+
+    if isinstance(provenance, Path):
+        res = _invoke(provenance)
+    else:
+        with tempfile.TemporaryDirectory(prefix="salus-verify-bin-") as tmp:
+            prov_file = Path(tmp) / "provenance.json"
+            prov_file.write_text(json.dumps(provenance), encoding="utf-8")
+            res = _invoke(prov_file)
+
+    out_text = res.stdout.strip()
+    if out_text:
+        try:
+            payload: dict[str, Any] | str = json.loads(out_text)
+        except json.JSONDecodeError:
+            payload = out_text
+    else:
+        payload = res.stderr.strip()
+    return (res.returncode == 0), payload
+
+
+def check_deployment_integrity(
+    binary_path: Path,
+    provenance: dict[str, Any] | Path,
+    *,
+    salus_path: Path | None = None,
+) -> str:
+    ok, _ = verify_binary(binary_path, provenance, policy="fail-closed", salus_path=salus_path)
+    return "OK" if ok else "HALT_AND_QUARANTINE"
+
+
+def seal_diagnostic(
     payload: bytes,
-    user_consent: bool,
-    key: bytes,
-    retention_days: int,
-    created_day: int,
-) -> dict:
-    if not user_consent:
-        raise PermissionError("E_SEALED_CONSENT: explicit operator consent is required for sealed diagnostic capture")
-    if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days <= 0 or retention_days > 90:
-        raise ValueError("E_SEALED_TTL: retention_days must be within 1..=90")
-    if isinstance(created_day, bool) or not isinstance(created_day, int) or created_day < 0:
-        raise ValueError("E_SEALED_TTL: created_day must be a non-negative integer")
-    nonce = os.urandom(16)
-    nonce_hex = nonce.hex()
-    expires_day = created_day + retention_days
-    enc_key, mac_key = _derive_sealed_subkeys(key)
-    ciphertext = _ctr_xor_keystream(enc_key, nonce, payload)
-    aad = _canonical_sealed_aad(retention_days, created_day, expires_day, nonce_hex)
-    tag = hmac.new(mac_key, aad + b"\x00" + ciphertext, hashlib.sha256).hexdigest()
-    return {
-        "schema": "salus-sealed-diag-v2",
-        "nonce_hex": nonce_hex,
-        "ciphertext_hex": ciphertext.hex(),
-        "mac_sha256": tag,
-        "retention_days": retention_days,
-        "created_day": created_day,
-        "expires_day": expires_day,
-    }
+    *,
+    consent: str,
+    key: str | bytes,
+    retention_days: int = 30,
+    channel: str = "diag",
+    now_unix: int | None = None,
+    salus_path: Path | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    salus = resolve_salus_binary(salus_path)
+    key_text = _normalize_key_text(key)
+    if not isinstance(consent, str):
+        raise TypeError("consent must be a string")
+    if isinstance(retention_days, bool) or not isinstance(retention_days, int):
+        raise ValueError("E_SEALED_TTL: retention_days must be an integer within 1..=90")
+
+    with tempfile.TemporaryDirectory(prefix="salus-seal-wrap-") as tmp:
+        td = Path(tmp)
+        key_file = td / "seal.key"
+        key_file.write_text(key_text + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+        in_file = td / "input.bin"
+        in_file.write_bytes(payload)
+        out_bundle = td / "bundle.saldiag"
+
+        args = [
+            "seal",
+            "--consent",
+            consent,
+            "--retention",
+            str(retention_days),
+            "--channel",
+            channel,
+            "--key-file",
+            str(key_file),
+        ]
+        if now_unix is not None:
+            args.extend(["--now-unix", str(now_unix)])
+        args.extend(["-o", str(out_bundle), str(in_file)])
+
+        res = _run_salus_text(salus, *args)
+        if res.returncode != 0:
+            err = res.stderr.strip() or res.stdout.strip() or f"salus seal failed ({res.returncode})"
+            if "non-empty --consent" in err:
+                raise PermissionError(f"E_SEALED_CONSENT: {err}")
+            raise ValueError(err)
+        return out_bundle.read_bytes(), json.loads(res.stdout)
 
 
-def open_sealed_diagnostic(envelope: dict, key: bytes, current_day: int) -> bytes:
-    if envelope.get("schema") != "salus-sealed-diag-v2":
-        raise ValueError("E_SEALED_TAMPER: unsupported or missing sealed diagnostic schema")
-    try:
-        nonce_hex = envelope["nonce_hex"]
-        nonce = bytes.fromhex(nonce_hex)
-        ciphertext = bytes.fromhex(envelope["ciphertext_hex"])
-        retention_days = envelope["retention_days"]
-        created_day = envelope["created_day"]
-        expires_day = envelope["expires_day"]
-        provided_mac = envelope["mac_sha256"]
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("E_SEALED_TAMPER: malformed sealed diagnostic envelope") from exc
-    if (
-        len(nonce) != 16
-        or any(isinstance(v, bool) or not isinstance(v, int) for v in (retention_days, created_day, expires_day, current_day))
-        or retention_days <= 0
-        or retention_days > 90
-        or expires_day != created_day + retention_days
-    ):
-        raise ValueError("E_SEALED_TAMPER: invalid authenticated retention metadata")
-    enc_key, mac_key = _derive_sealed_subkeys(key)
-    aad = _canonical_sealed_aad(retention_days, created_day, expires_day, nonce_hex)
-    expected_mac = hmac.new(mac_key, aad + b"\x00" + ciphertext, hashlib.sha256).hexdigest()
-    if not isinstance(provided_mac, str) or not hmac.compare_digest(expected_mac, provided_mac):
-        raise ValueError("E_SEALED_TAMPER: sealed diagnostic authentication tag mismatch")
-    if current_day > expires_day:
-        raise PermissionError("E_SEALED_EXPIRED: sealed diagnostic retention window expired; must be purged")
-    return _ctr_xor_keystream(enc_key, nonce, ciphertext)
+def unseal_diagnostic(
+    bundle: bytes,
+    *,
+    key: str | bytes,
+    now_unix: int | None = None,
+    meta_only: bool = False,
+    salus_path: Path | None = None,
+) -> bytes | dict[str, Any]:
+    salus = resolve_salus_binary(salus_path)
+    key_text = _normalize_key_text(key)
 
+    with tempfile.TemporaryDirectory(prefix="salus-unseal-wrap-") as tmp:
+        td = Path(tmp)
+        key_file = td / "seal.key"
+        key_file.write_text(key_text + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+        bundle_file = td / "bundle.saldiag"
+        bundle_file.write_bytes(bundle)
 
-# --- #70: Deployment integrity self-check (fail-closed halt/quarantine on mismatch) ---
+        args = ["unseal", "--key-file", str(key_file)]
+        if now_unix is not None:
+            args.extend(["--now-unix", str(now_unix)])
+        if meta_only:
+            args.append("--meta-only")
+        args.append(str(bundle_file))
 
-def check_deployment_integrity(binary_path: Path, expected_sha256: str) -> str:
-    actual = sha256_bytes(binary_path.read_bytes())
-    if actual != expected_sha256:
-        return "HALT_AND_QUARANTINE"
-    return "OK"
+        res = _run_salus_bytes(salus, *args)
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", "replace").strip() or f"salus unseal failed ({res.returncode})"
+            if "E_SEALED_EXPIRED" in err:
+                raise PermissionError(err)
+            raise ValueError(err)
+        if meta_only:
+            return json.loads(res.stdout.decode("utf-8"))
+        return res.stdout
