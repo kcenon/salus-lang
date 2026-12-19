@@ -5,6 +5,7 @@
   "repositories": {
     "common_system": {
       "commit_sha": "8651ff632381e6b983f77718df803f41413beda1",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/common_system.git",
       "tree_sha": "7fe52f660f743801a6469c6faeb9b121a3c96d7d",
@@ -12,6 +13,7 @@
     },
     "container_system": {
       "commit_sha": "5921120cacceff11dab382202d380711cfa08680",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/container_system.git",
       "tree_sha": "2b33e583195f6df9973070587333a8593cd5200a",
@@ -19,6 +21,7 @@
     },
     "database_system": {
       "commit_sha": "c972d7daa0f912457b09463ad217c86ca2cb8363",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/database_system.git",
       "tree_sha": "d4bb91d7b8e90eef586b8736e180a8961c908342",
@@ -26,6 +29,7 @@
     },
     "logger_system": {
       "commit_sha": "f85813aa562beeaa5ec4d978b111ca023f6e8c60",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/logger_system.git",
       "tree_sha": "7407289ed88998245cfa81bbe180fde899c15202",
@@ -33,6 +37,7 @@
     },
     "monitoring_system": {
       "commit_sha": "71f0769bb309ad3be5d00505c57dbf954e03bce2",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/monitoring_system.git",
       "tree_sha": "1d7d2339d88acf79acc1ad56f33cadbf5f29ecad",
@@ -40,6 +45,7 @@
     },
     "network_system": {
       "commit_sha": "af72863806ee9d40ce3aac228f524e9aab748bcc",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/network_system.git",
       "tree_sha": "76281c23410791a390770a04e35e12700549b973",
@@ -47,6 +53,7 @@
     },
     "pacs_bridge": {
       "commit_sha": "8c05d38c5dafc1e59d2e74dcdadd951b3a83797b",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/pacs_bridge.git",
       "tree_sha": "e0d88993e3ff8d662366b06e300ba183de559575",
@@ -54,6 +61,7 @@
     },
     "pacs_system": {
       "commit_sha": "26cb90cc1ab8eeda2961f1b988aa7a684a7ff5d3",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/pacs_system.git",
       "tree_sha": "7efd2e5fc0145f165176256ff757d6f2bd5918cd",
@@ -61,10 +69,23 @@
     },
     "thread_system": {
       "commit_sha": "faf71e7adb9335bf74cb6eef8377527f75935dde",
+      "license": "Apache-2.0 WITH LLVM-exception",
       "ref": "main",
       "repo": "https://github.com/kcenon/thread_system.git",
       "tree_sha": "ba8700e702f12972ad7c65a4f84c1b16dabfdd07",
       "tree_sha256": "fe7bcd6e7e9a772a6cf110a516788ddb9f4556f6f24a96083d6ac86237d4f0ae"
+    }
+  },
+  "transitive_soup": {
+    "simdutf": {
+      "version": "5.2.5",
+      "ref": "v5.2.5",
+      "repo": "https://github.com/simdutf/simdutf.git",
+      "commit_sha": "81dab16ad288e19389144dc981c86daef73b9e8b",
+      "tree_sha": "ca86ff4b45b04ff2dedde05c2cc22a97b6185574",
+      "tree_sha256": "0cfee68fa08d6ff8d833a5d8788563e7687799458992dc07505fe5f08ad42d52",
+      "license": "Apache-2.0 OR MIT",
+      "required_by": "thread_system"
     }
   }
 }

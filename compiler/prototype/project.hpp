@@ -62,6 +62,18 @@ struct LockedKcenonRepo {
     std::string commit_sha;
     std::string tree_sha;
     std::string tree_sha256;
+    std::string license;
+};
+
+struct LockedTransitiveSoup {
+    std::string name;
+    std::string version;
+    std::string repo;
+    std::string ref;
+    std::string commit_sha;
+    std::string tree_sha;
+    std::string tree_sha256;
+    std::string license;
 };
 
 // salus.lock의 해시·서명·권한(unsafe, ffi 등)을 검증하고 결정적 순서의 패키지 목록을 반환한다.
@@ -73,5 +85,6 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path,
                                            std::string_view signing_key = "salus-default-lock-key",
                                            bool verify_digests = true);
 std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path);
+std::vector<LockedTransitiveSoup> read_kcenon_transitive_soup(const std::string& lock_path);
 
 } // namespace salus::project

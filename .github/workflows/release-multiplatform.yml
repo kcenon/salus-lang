@@ -96,40 +96,49 @@ jobs:
           ARTIFACT_NAME: ${{ matrix.artifact }}
           SOURCE_COMMIT: ${{ github.sha }}
           CXX_NAME: ${{ matrix.cxx }}
+          TARGET_TRIPLE: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          ./compiler/prototype/build/salus build --release \
+            -o "$RUNNER_TEMP/smoke/hello_host_bin" "$RUNNER_TEMP/smoke/hello.sal"
           python3 -B - <<'EOF'
           import json, os, sys
           from pathlib import Path
           sys.path.insert(0, "tools")
           import salus_sbom_provenance as prov
 
+          salus_bin = Path("compiler/prototype/build/salus")
+          hello_sal = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello.sal"
+          hello_host_bin = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello_host_bin"
           art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
           digest = prov.sha256_bytes(art.read_bytes())
-          sbom = prov.generate_sbom(
-              product_name=os.environ["ARTIFACT_NAME"],
-              product_version="0.1.6",
-              components=[
-                  prov.SoupComponent(
-                      name="monocypher",
-                      version="4.0.2",
-                      license="BSD-2-Clause OR CC0-1.0",
-                      support_status="supported",
-                      eol_date="2028-12-31",
-                      sha256=prov.sha256_bytes(Path("compiler/prototype/third_party/monocypher/monocypher.c").read_bytes()),
-                  )
-              ],
+
+          sbom = prov.run_salus_sbom(
+              hello_sal, fmt="cyclonedx", backend="standalone", salus_path=salus_bin
           )
           Path(f"dist/{os.environ['ARTIFACT_NAME']}.cyclonedx.sbom.json").write_text(
               json.dumps(sbom, indent=2) + "\n", encoding="utf-8"
           )
-          rec = prov.generate_provenance(
-              artifact_path=art,
-              source_commit=os.environ["SOURCE_COMMIT"],
-              toolchain=os.environ["CXX_NAME"],
-              source_date_epoch=1700000000,
-              profile="release",
+
+          smoke_prov = prov.run_salus_provenance(
+              hello_host_bin, hello_sal, backend="standalone", salus_path=salus_bin
           )
+          assert smoke_prov.get("reproducible") is True, smoke_prov
+          assert prov.check_deployment_integrity(hello_host_bin, smoke_prov, salus_path=salus_bin) == "OK"
+
+          rec = {
+              "schema": "salus.toolchain_release_provenance.v1",
+              "artifact": art.name,
+              "sha256": digest,
+              "size_bytes": art.stat().st_size,
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "target": os.environ["TARGET_TRIPLE"],
+              "toolchain": os.environ["CXX_NAME"],
+              "salus_binary_sha256": prov.sha256_bytes(salus_bin.read_bytes()),
+              "runtime_archive_sha256": prov.sha256_bytes(Path("compiler/prototype/build/libsalus_rt.a").read_bytes()),
+              "profile": "release",
+              "smoke_provenance": smoke_prov,
+          }
           Path(f"dist/{os.environ['ARTIFACT_NAME']}.provenance.json").write_text(
               json.dumps(rec, indent=2) + "\n", encoding="utf-8"
           )

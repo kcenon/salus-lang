@@ -216,6 +216,15 @@ def fetch_repository(name, info, cache_dir, pinned_sha=None):
 
 
 def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
+    lock_file = Path(lock_path)
+    existing_doc = {}
+    if lock_file.is_file():
+        try:
+            existing_doc = json.loads(lock_file.read_text(encoding="utf-8"))
+        except Exception:
+            existing_doc = {}
+    existing_repos = existing_doc.get("repositories", {}) if isinstance(existing_doc, dict) else {}
+
     entries = {}
     for name in sorted(resolved.keys()):
         info = resolved[name]
@@ -230,12 +239,14 @@ def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
             eff_ref = info["effective_ref"] if branch in ("HEAD", "") else branch
         tree_sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD^{tree}"], check=True).stdout.strip()
         tree_sha256 = hashlib.sha256(tree_sha.encode("utf-8")).hexdigest()
+        prev_entry = existing_repos.get(name, {}) if isinstance(existing_repos, dict) else {}
         entries[name] = {
             "repo": info["repo"],
             "ref": eff_ref,
             "commit_sha": sha,
             "tree_sha": tree_sha,
             "tree_sha256": tree_sha256,
+            "license": prev_entry.get("license", "Apache-2.0 WITH LLVM-exception"),
         }
     doc = {
         "schema": "salus.kcenon.lock.v1",
@@ -243,7 +254,8 @@ def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
         "release_ref": manifest.get("release_ref", "main"),
         "repositories": entries,
     }
-    lock_file = Path(lock_path)
+    if isinstance(existing_doc, dict) and isinstance(existing_doc.get("transitive_soup"), dict):
+        doc["transitive_soup"] = existing_doc["transitive_soup"]
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return doc
@@ -256,35 +268,52 @@ def load_lockfile(lock_path):
     return doc
 
 
+def load_transitive_soup(lock_path=DEFAULT_LOCK_PATH):
+    p = Path(lock_path)
+    if not p.is_file():
+        return {}
+    doc = load_lockfile(p)
+    soup = doc.get("transitive_soup", {})
+    return soup if isinstance(soup, dict) else {}
+
+
+def _verify_locked_checkout(name, entry, cache_dir, mismatches, verified):
+    expected = entry.get("commit_sha", "")
+    dest = Path(cache_dir) / name
+    if not (dest / ".git").exists():
+        mismatches.append(f"{name}: checkout missing at {dest}")
+        return
+    actual = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
+    if actual != expected:
+        mismatches.append(f"{name}: expected commit {expected}, got {actual}")
+        return
+    if _is_worktree_dirty(dest):
+        mismatches.append(f"{name}: dirty working tree in {dest}")
+        return
+    expected_tree = entry.get("tree_sha", "")
+    expected_tree_sha256 = entry.get("tree_sha256", "")
+    if expected_tree or expected_tree_sha256:
+        actual_tree = _run(["git", "-C", str(dest), "rev-parse", "HEAD^{tree}"], check=False).stdout.strip()
+        actual_tree_sha256 = hashlib.sha256(actual_tree.encode("utf-8")).hexdigest() if actual_tree else ""
+        if expected_tree and actual_tree != expected_tree:
+            mismatches.append(f"{name}: expected tree {expected_tree}, got {actual_tree}")
+            return
+        if expected_tree_sha256 and actual_tree_sha256 != expected_tree_sha256:
+            mismatches.append(f"{name}: expected tree_sha256 {expected_tree_sha256}, got {actual_tree_sha256}")
+            return
+    verified[name] = actual
+
+
 def verify_lockfile(lock_path, cache_dir):
     doc = load_lockfile(lock_path)
     mismatches = []
     verified = {}
     for name, entry in sorted(doc.get("repositories", {}).items()):
-        expected = entry.get("commit_sha", "")
-        dest = Path(cache_dir) / name
-        if not (dest / ".git").exists():
-            mismatches.append(f"{name}: checkout missing at {dest}")
-            continue
-        actual = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
-        if actual != expected:
-            mismatches.append(f"{name}: expected commit {expected}, got {actual}")
-            continue
-        if _is_worktree_dirty(dest):
-            mismatches.append(f"{name}: dirty working tree in {dest}")
-            continue
-        expected_tree = entry.get("tree_sha", "")
-        expected_tree_sha256 = entry.get("tree_sha256", "")
-        if expected_tree or expected_tree_sha256:
-            actual_tree = _run(["git", "-C", str(dest), "rev-parse", "HEAD^{tree}"], check=False).stdout.strip()
-            actual_tree_sha256 = hashlib.sha256(actual_tree.encode("utf-8")).hexdigest() if actual_tree else ""
-            if expected_tree and actual_tree != expected_tree:
-                mismatches.append(f"{name}: expected tree {expected_tree}, got {actual_tree}")
-                continue
-            if expected_tree_sha256 and actual_tree_sha256 != expected_tree_sha256:
-                mismatches.append(f"{name}: expected tree_sha256 {expected_tree_sha256}, got {actual_tree_sha256}")
-                continue
-        verified[name] = actual
+        _verify_locked_checkout(name, entry, cache_dir, mismatches, verified)
+    transitive = doc.get("transitive_soup", {})
+    if isinstance(transitive, dict):
+        for name, entry in sorted(transitive.items()):
+            _verify_locked_checkout(name, entry, cache_dir, mismatches, verified)
     return len(mismatches) == 0, verified, mismatches
 
 
@@ -376,10 +405,13 @@ def _collect_link_args(adapters, build_dir):
     link_args = []
     built_archives = {}
     seen_L = set()
+    simdutf_a = _try_find_archive(build_dir, "libsimdutf.a")
     for adapter_name in adapters:
         spec = ADAPTER_SPECS[adapter_name]
         adapter_a = _find_archive(build_dir, spec["adapter_archive"])
         dep_as = [_find_archive(build_dir, d) for d in spec["dep_archives"]]
+        if "thread_system" in spec["repos"] and simdutf_a is not None and simdutf_a not in dep_as:
+            dep_as.append(simdutf_a)
         built_archives[adapter_name] = {
             "adapter_archive": str(adapter_a),
             "dep_archives": [str(p) for p in dep_as],
@@ -498,11 +530,14 @@ def write_link_manifest(build_dir, sanitizers=False):
             return str(resolved)
 
     lines = [LINK_MANIFEST_HEADER]
+    simdutf_a = _try_find_archive(root, "libsimdutf.a")
     for adapter_name, spec in ADAPTER_SPECS.items():
         adapter_a = _try_find_archive(root, spec["adapter_archive"])
         dep_as = [_try_find_archive(root, d) for d in spec["dep_archives"]]
         if adapter_a is None or any(d is None for d in dep_as):
             continue
+        if "thread_system" in spec["repos"] and simdutf_a is not None and simdutf_a not in dep_as:
+            dep_as.append(simdutf_a)
         lines.append(f"[adapter:{adapter_name}]")
         tag = "@force_load" if spec.get("override_weak", False) else "@archive"
         lines.append(f"{tag}:{_rel_or_abs(adapter_a)}")
@@ -621,10 +656,19 @@ def build_adapters(
             }
 
     fetched = {}
+    transitive_soup = load_transitive_soup(DEFAULT_LOCK_PATH)
     if do_fetch:
         for repo_name in needed_repos:
             pin = pinned_shas.get(repo_name) if pinned_shas else None
             fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir, pinned_sha=pin)
+        if "thread_system" in needed_repos and "simdutf" in transitive_soup:
+            ts_entry = transitive_soup["simdutf"]
+            ts_info = {
+                "repo": ts_entry["repo"],
+                "effective_ref": ts_entry.get("ref", "v5.2.5"),
+                "fallback_ref": ts_entry.get("ref", "v5.2.5"),
+            }
+            fetched["simdutf"] = fetch_repository("simdutf", ts_info, cache_dir, pinned_sha=ts_entry.get("commit_sha"))
     else:
         for repo_name in needed_repos:
             dest = Path(cache_dir) / repo_name
@@ -639,6 +683,25 @@ def build_adapters(
                     fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir, pinned_sha=pin)
                 else:
                     fetched[repo_name] = {"name": repo_name, "path": str(dest), "commit_sha": sha}
+        if "thread_system" in needed_repos and "simdutf" in transitive_soup and pinned_shas is not None:
+            ts_entry = transitive_soup["simdutf"]
+            ts_dest = Path(cache_dir) / "simdutf"
+            ts_pin = ts_entry.get("commit_sha")
+            ts_info = {
+                "repo": ts_entry["repo"],
+                "effective_ref": ts_entry.get("ref", "v5.2.5"),
+                "fallback_ref": ts_entry.get("ref", "v5.2.5"),
+            }
+            if not ts_dest.exists():
+                fetched["simdutf"] = fetch_repository("simdutf", ts_info, cache_dir, pinned_sha=ts_pin)
+            else:
+                if _is_worktree_dirty(ts_dest):
+                    raise RuntimeError(f"dirty working tree in {ts_dest}")
+                sha = _run(["git", "-C", str(ts_dest), "rev-parse", "HEAD"], check=False).stdout.strip()
+                if ts_pin and sha != ts_pin:
+                    fetched["simdutf"] = fetch_repository("simdutf", ts_info, cache_dir, pinned_sha=ts_pin)
+                else:
+                    fetched["simdutf"] = {"name": "simdutf", "path": str(ts_dest), "commit_sha": sha}
 
     build_dir.mkdir(parents=True, exist_ok=True)
     cmake_cmd = [
@@ -763,13 +826,23 @@ def main(argv=None):
         return 0
 
     if args.fetch:
-        repo_names = args.repo or list(resolved.keys())
+        transitive_soup = load_transitive_soup(args.use_lock or DEFAULT_LOCK_PATH)
+        repo_names = args.repo or [*resolved.keys(), *sorted(transitive_soup.keys())]
         out = {}
         for name in repo_names:
-            if name not in resolved:
+            if name in resolved:
+                out[name] = fetch_repository(name, resolved[name], args.cache_dir, pinned_sha=pinned.get(name))
+            elif name in transitive_soup:
+                ts_entry = transitive_soup[name]
+                ts_info = {
+                    "repo": ts_entry["repo"],
+                    "effective_ref": ts_entry.get("ref", "v5.2.5"),
+                    "fallback_ref": ts_entry.get("ref", "v5.2.5"),
+                }
+                out[name] = fetch_repository(name, ts_info, args.cache_dir, pinned_sha=ts_entry.get("commit_sha"))
+            else:
                 print(f"unknown kcenon repository: {name}", file=sys.stderr)
                 return 2
-            out[name] = fetch_repository(name, resolved[name], args.cache_dir, pinned_sha=pinned.get(name))
         print(json.dumps(out, indent=2))
         return 0
 

@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -52,7 +55,22 @@ def validate_soup_triage_sla(reported_utc: str, triaged_utc: str) -> float:
     return round(hours, 2)
 
 
-def _run_linked_runtime_soup_drill() -> dict:
+def _snapshot_with_version(base_sbom: dict, component_name: str, version: str) -> dict:
+    snap = copy.deepcopy(base_sbom)
+    for comp in snap.get("components", []):
+        if comp.get("name") == component_name:
+            comp["version"] = version
+            return snap
+    snap.setdefault("components", []).append({
+        "type": "library",
+        "name": component_name,
+        "version": version,
+        "scope": "optional",
+    })
+    return snap
+
+
+def _run_linked_runtime_soup_drill(base_sbom: dict) -> dict:
     inv_text = SOUP_INVENTORY_PATH.read_text(encoding="utf-8")
     if "Monocypher" not in inv_text or "4.0.3" not in inv_text or "OpenSSL" not in inv_text:
         raise ValueError("E_SOUP_INVENTORY: runtime SOUP entries missing from spec/soup-inventory.md")
@@ -69,22 +87,8 @@ def _run_linked_runtime_soup_drill() -> dict:
     )
     ack_h = validate_intake_sla(mono_report)
     sboms = {
-        "0.1.5": sp.generate_sbom(
-            "salus-gateway",
-            "0.1.5",
-            [
-                sp.SoupComponent("monocypher", "4.0.2", "BSD-2-Clause OR CC0-1.0", "supported", "2029-12-31", "c" * 64),
-                sp.SoupComponent("openssl", "3.5.5", "Apache-2.0", "supported", "2030-04-08", "d" * 64),
-            ],
-        ),
-        "0.1.6": sp.generate_sbom(
-            "salus-gateway",
-            "0.1.6",
-            [
-                sp.SoupComponent("monocypher", "4.0.3", "BSD-2-Clause OR CC0-1.0", "supported", "2029-12-31", "e" * 64),
-                sp.SoupComponent("openssl", "3.5.5", "Apache-2.0", "supported", "2030-04-08", "d" * 64),
-            ],
-        ),
+        "0.1.5": _snapshot_with_version(base_sbom, "monocypher", "4.0.2"),
+        "0.1.6": copy.deepcopy(base_sbom),
     }
     aff, unaff = identify_affected_releases(sboms, mono_report)
     return {
@@ -115,7 +119,8 @@ def identify_affected_releases(sboms_by_release: dict[str, dict], report: Defect
     return affected, unaffected
 
 
-def run_simulated_drill() -> dict:
+def run_simulated_drill(salus_path: Path | None = None) -> dict:
+    binary = sp.resolve_salus_binary(salus_path)
     report = DefectReport(
         defect_id="CVD-DRILL-2026-001",
         component="rustls",
@@ -128,45 +133,46 @@ def run_simulated_drill() -> dict:
     )
     ack_hours = validate_intake_sla(report)
 
-    sboms = {
-        "1.0.0": sp.generate_sbom(
-            "salus-gateway",
-            "1.0.0",
-            [sp.SoupComponent("rustls", "0.23.1", "Apache-2.0", "supported", "2029-12-31", "a" * 64)],
-        ),
-        "1.0.1": sp.generate_sbom(
-            "salus-gateway",
-            "1.0.1",
-            [sp.SoupComponent("rustls", "0.23.1", "Apache-2.0", "supported", "2029-12-31", "a" * 64)],
-        ),
-        "1.0.2": sp.generate_sbom(
-            "salus-gateway",
-            "1.0.2",
-            [sp.SoupComponent("rustls", "0.23.2", "Apache-2.0", "supported", "2029-12-31", "b" * 64)],
-        ),
-    }
-    affected, unaffected = identify_affected_releases(sboms, report)
-
     with tempfile.TemporaryDirectory(prefix="salus-cvd-drill-") as tmp:
         tmp_dir = Path(tmp)
+        src = tmp_dir / "main.sal"
+        src.write_text("module cvd_gateway;\nfn main() -> i32 { 0 }\n", encoding="utf-8")
         build_a = tmp_dir / "salus-gateway-1.0.2-a"
         build_b = tmp_dir / "salus-gateway-1.0.2-b"
         tampered = tmp_dir / "salus-gateway-1.0.2-tampered"
-        payload = b"SALUS_PATCHED_RELEASE_1.0.2_RUSTLS_0.23.2"
-        build_a.write_bytes(payload)
-        build_b.write_bytes(payload)
-        tampered.write_bytes(payload + b"X")
+
+        for idx, out_bin in enumerate((build_a, build_b)):
+            env = {**os.environ, "SALUS_CACHE_DIR": str(tmp_dir / f"cache-{idx}")}
+            res = subprocess.run(
+                [str(binary), "build", "--release", "-o", str(out_bin), str(src)],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"salus build --release failed: {res.stderr.strip()}")
+
+        tampered.write_bytes(build_b.read_bytes() + b"X")
+
+        base_sbom = sp.run_salus_sbom(src, salus_path=binary)
+        sboms = {
+            "1.0.0": _snapshot_with_version(base_sbom, "rustls", "0.23.1"),
+            "1.0.1": _snapshot_with_version(base_sbom, "rustls", "0.23.1"),
+            "1.0.2": _snapshot_with_version(base_sbom, "rustls", "0.23.2"),
+        }
+        affected, unaffected = identify_affected_releases(sboms, report)
 
         reproducible = sp.verify_reproducible(build_a, build_b)
-        prov = sp.generate_provenance(build_a, "patched-commit-102", "clang-21.1.8", 1796860800, profile="release")
-        integrity_ok = sp.check_deployment_integrity(build_b, prov["sha256"])
-        integrity_tampered = sp.check_deployment_integrity(tampered, prov["sha256"])
+        prov = sp.run_salus_provenance(build_a, src, salus_path=binary)
+        integrity_ok = sp.check_deployment_integrity(build_b, prov, salus_path=binary)
+        integrity_tampered = sp.check_deployment_integrity(tampered, prov, salus_path=binary)
 
     bus = net_audit_policy.SeparatedTelemetryBus()
     bus.security.append("kcenon", "CVD_INTAKE_ACK", report.defect_id)
     bus.security.append("kcenon", "CVD_IMPACT_IDENTIFIED", ",".join(affected))
     bus.security.append("kcenon", "CVD_ADVISORY_PUBLISHED", report.defect_id)
-    bus.security.append("kcenon", "CVD_PATCH_VERIFIED", prov["sha256"])
+    bus.security.append("kcenon", "CVD_PATCH_VERIFIED", prov["binary_digest"])
 
     return {
         "status": "pass",
@@ -177,12 +183,12 @@ def run_simulated_drill() -> dict:
         "unaffected_releases": unaffected,
         "fixed_release": "1.0.2",
         "reproducible": reproducible,
-        "patched_sha256": prov["sha256"],
+        "patched_sha256": prov["binary_digest"],
         "integrity_ok": integrity_ok,
         "integrity_tampered": integrity_tampered,
         "audit_chain_valid": bus.security.verify_integrity(),
         "audit_events": len(bus.security.records),
-        "runtime_soup_drill": _run_linked_runtime_soup_drill(),
+        "runtime_soup_drill": _run_linked_runtime_soup_drill(base_sbom),
         "public_policy": "SECURITY.md",
         "internal_record": "docs/prereg/g4-decision-package.md",
         "completed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

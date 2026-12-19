@@ -155,8 +155,66 @@ fn main() {
 
             r_text = run_salus("audit", str(main_f))
             self.assertEqual(r_text.returncode, 0, r_text.stderr)
+            self.assertIn("runtime_backend: standalone", r_text.stdout)
             self.assertIn("plaintext_allows: 2", r_text.stdout)
             self.assertIn("unsafe_blocks: 1", r_text.stdout)
+            self.assertIn("live_io_capabilities:", r_text.stdout)
+
+    def test_audit_inventories_live_io_capabilities_and_runtime_backend(self) -> None:
+        src = """module clinic.live_io_audit;
+
+fn main() -> i32 {
+    let buf = bytes::new(8);
+    let n = bytes::len(buf);
+    bytes::drop(buf);
+    let argc = env::arg_count();
+    let ok = json::valid("{}");
+    let ts = time::now_unix_ms();
+    let ex = file::exists("/nonexistent-path");
+    let m = map::new();
+    map::drop(m);
+    if n >= 0 && argc >= 0 && ok >= 0 && ts >= 0 && ex >= 0 {
+        io::eprintln("audit-ok");
+    }
+    0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            main_f = td_path / "main.sal"
+            main_f.write_text(src, encoding="utf-8")
+            proj_k = td_path / "k.salproj"
+            proj_k.write_text('entry "main.sal";\nruntime_backend "kcenon";\n', encoding="utf-8")
+
+            r_std = run_salus("audit", "--json", str(main_f))
+            self.assertEqual(r_std.returncode, 0, r_std.stderr)
+            std_rep = json.loads(r_std.stdout)
+            self.assertEqual(std_rep["runtime_backend"], "standalone")
+            caps = std_rep["live_io_capabilities"]
+            by_call = {c["call"]: c for c in caps}
+            for call_name, op_name, category, blocking in (
+                ("bytes::new", "BytesNew", "bytes", False),
+                ("bytes::drop", "BytesClear", "bytes", False),
+                ("env::arg_count", "EnvArgCount", "env", False),
+                ("json::valid", "JsonValid", "json", False),
+                ("time::now_unix_ms", "TimeNowUnixMs", "time", False),
+                ("file::exists", "FileExists", "filesystem", True),
+                ("map::new", "MapNew", "map", False),
+                ("map::drop", "MapLen", "map", False),
+                ("io::eprintln", "IoEprintln", "io", True),
+            ):
+                self.assertIn(call_name, by_call)
+                self.assertEqual(by_call[call_name]["op"], op_name)
+                self.assertEqual(by_call[call_name]["category"], category)
+                self.assertIs(by_call[call_name]["may_block"], blocking)
+
+            r_k = run_salus("audit", "--json", str(proj_k))
+            self.assertEqual(r_k.returncode, 0, r_k.stderr)
+            self.assertEqual(json.loads(r_k.stdout)["runtime_backend"], "kcenon")
+            r_k_txt = run_salus("audit", str(proj_k))
+            self.assertEqual(r_k_txt.returncode, 0, r_k_txt.stderr)
+            self.assertIn("runtime_backend: kcenon", r_k_txt.stdout)
+            self.assertIn("live_io_capabilities:", r_k_txt.stdout)
 
 
 if __name__ == "__main__":

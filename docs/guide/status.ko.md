@@ -88,7 +88,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **표준 라이브러리·의료 도메인 깊이** | **2.2 / 5.0** | 합성 정상 경로 위주의 하위 집합입니다. DICOM shim은 `SQ`·Implicit LE·`>1 MiB`를 거부하고 DIMSE를 스텁 처리하며, HL7/MLLP는 단일 메시지 수준이고 FHIR R5·IG·HTTP 커스텀 헤더·DB `list_pending()`·`pool.sal` 등이 제한적입니다(`#489`). |
 | **테스트·CI·퍼징 무결성** | **2.9 / 5.0** | 순수 Python 시뮬레이션 15개 스위트(`3,598 LOC`)가 `tools/verify.py` `safety-pr`에 섞여 있고(`#485`), 문서 예제 257건 중 **27건 미통과**(차단 18, 진단 불일치 2, 보류 7, `quality-d41e7d1.md:43-45`)이며, 형식적 퍼저(`port=0, timeout=0`, IR 문자열 grep)와 `kcenon` 어댑터 링크 **0건**인 `kcenon-soak.yml` 수정이 필요합니다(`#486`). |
 | **개발 도구·크로스 플랫폼** | **2.0 / 5.0** | `format.cpp`가 `<<`/`>>`를 잘못된 구문 `< <`/`> >`로 깨뜨리고, 네이티브 LSP는 `.` 자동 완성과 실시간 시그니처가 부족하며, VS Code 기본값이 `legacy` 모드입니다(`#484`). Windows 빌드는 **0% CI**로 미지원·오류 상태입니다(`#490`). |
-| **임상·규제 준비도** | **0.8 / 5.0** | 78개 Claim 중 **57건 `설계만`**(PHI/Secret 0/8 검증, `증거 확보` 18건, `시험함` 3건), G0 규격 검토는 **12~39쪽 미리보기 PDF** 기반([g0-standards.ko.md](../prereg/g0-standards.ko.md))이며, `pentest-73.json`의 `PT-F15`·`PT-F16`이 재개방(`personal_milestone_ready: false`, `#482` 대기)되었고 **외부 독립 검토자 0명**, 릴리스 0건, bus factor = 1입니다(`#32`). |
+| **임상·규제 준비도** | **0.8 / 5.0** | 78개 Claim 중 **57건 `설계만`**(PHI/Secret 0/8 검증, `증거 확보` 18건, `시험함` 3건), G0 규격 검토는 **12~39쪽 미리보기 PDF** 기반([g0-standards.ko.md](../prereg/g0-standards.ko.md))이며, `#482`에서 Python XOR(`PT-F15`) 폐기·OWASP Argon2id 업그레이드(`PT-F16`)·SBOM(`CycloneDX`/`SPDX`) 및 `salus audit` `LiveIo` 권한 추출을 반영했으나 **외부 독립 검토자 0명**, 릴리스 0건, bus factor = 1입니다(`#32`). |
 | **종합 평가** | **PoC 2.5 / 운영 0.8** | 단계별 개선 로드맵([로드맵 #479](https://github.com/kcenon/salus-lang/issues/479) -> `#480`–`#490`)이 진행 중인 **Pre-Alpha 연구용 프로토타입(TRL 3–4)**입니다. **임상 및 실제 환자 데이터에는 사용할 수 없습니다.** |
 
 ## Salus를 시험해 볼 때 권장 사항

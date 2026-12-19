@@ -17,7 +17,8 @@ void build_native(const Module&, const std::string&, const std::string&, const s
                   const std::vector<std::string>&, const BuildBackendOptions&, const std::string&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
-bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view) {
+bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view,
+                          const BuildBackendOptions&) {
     throw std::runtime_error("release comparison requires the POSIX Salus linker driver");
 }
 int run_native_exec(const Module&, const std::string&, const std::string&, bool, const RunOptions&,
@@ -1171,11 +1172,11 @@ void build_native(const Module& module, const std::string& source, const std::st
 }
 
 bool matches_host_release(const Module& module, const std::string& source, const std::string& driver,
-                          std::string_view bytes) {
+                          std::string_view bytes, const BuildBackendOptions& backend) {
     BuildDirectory tmp(fs::temp_directory_path());
     const auto output = (tmp.path / "release").string();
     build_native(module, source, output, driver, false, {}, false, nullptr, true,
-                 {}, {}, {}, {}, (tmp.path / "obj-cache").string());
+                 {}, {}, {}, backend, (tmp.path / "obj-cache").string());
     const auto rebuilt = cli::read_file(output);
     if (!rebuilt || rebuilt->empty()) throw std::runtime_error("cannot read rebuilt host release");
     return *rebuilt == bytes;

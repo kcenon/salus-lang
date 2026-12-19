@@ -535,7 +535,7 @@ void build_native(const Module& module, const std::string& source, const std::st
 
 // 주어진 바이트를 실행하지 않고, 비어 있는 전용 캐시로 다시 만든 호스트 릴리스와 비교한다.
 bool matches_host_release(const Module& module, const std::string& source, const std::string& driver,
-                          std::string_view bytes);
+                          std::string_view bytes, const BuildBackendOptions& backend = {});
 
 int run_native_exec(const Module& module, const std::string& source, const std::string& driver,
                     bool hits, const RunOptions& options,
