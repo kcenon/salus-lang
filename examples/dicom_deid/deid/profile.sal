@@ -36,8 +36,8 @@ export fn deidentify_study(
     exam_year: i32,
     year_shift: i32,
 ) -> Result<DeidentifiedStudy, DeidError>
-pre(cohort_seq > 0)
-pre(exam_year >= 1990 && exam_year <= 2100)
+    pre(cohort_seq > 0)
+    pre(exam_year >= 1990 && exam_year <= 2100)
 {
     if !uid::is_valid_uid(orig_study_uid) {
         return Err(DeidError::InvalidStudyUid);

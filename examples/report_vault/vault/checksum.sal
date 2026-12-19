@@ -4,8 +4,8 @@ module vault.checksum;
 // 양수 정수 나눗셈의 하위 8비트(0..255)를 구한다.
 #[req("REQ-VLT-001")]
 export fn mod_u8(value: i32) -> i32
-pre(value >= 0)
-post(r: r >= 0 && r <= 255)
+    pre(value >= 0)
+    post(r: r >= 0 && r <= 255)
 {
     value - (value / 256) * 256
 }
@@ -28,8 +28,8 @@ fn byte_to_u32(v: i32) -> u32 {
 // 32비트 부호 없는 정수에서 지정 바이트 인덱스(0=최하위..3=최상위)의 값(0..255)을 추출한다.
 #[req("REQ-VLT-001")]
 export fn byte_at_u32(val: u32, byte_index: i32) -> i32
-pre(byte_index >= 0 && byte_index <= 3)
-post(r: r >= 0 && r <= 255)
+    pre(byte_index >= 0 && byte_index <= 3)
+    post(r: r >= 0 && r <= 255)
 {
     var shifted = val;
     for _ in 0..byte_index {
@@ -51,7 +51,7 @@ post(r: r >= 0 && r <= 255)
 // 버퍼의 앞에서 count 바이트에 대한 IEEE 802.3 CRC-32 체크섬을 계산한다.
 #[req("REQ-VLT-001")]
 export fn crc32(buf: &mut Bytes, count: i32) -> u32
-pre(count >= 0)
+    pre(count >= 0)
 {
     var crc: u32 = 0xFFFFFFFF;
     for idx in 0..count {

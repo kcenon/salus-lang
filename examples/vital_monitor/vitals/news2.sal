@@ -22,8 +22,8 @@ export fn to_fahrenheit(temp: f64[Cel]) -> f64[[degF]] {
 // 사전 조건으로 0~350 범위만 허용하고, 사후 조건으로 0~3점 반환을 보장한다.
 #[req("REQ-VM-SCORE")]
 export fn heart_rate_points(bpm: i32) -> i32
-pre(bpm >= 0 && bpm <= 350)
-post(score: score >= 0 && score <= 3)
+    pre(bpm >= 0 && bpm <= 350)
+    post(score: score >= 0 && score <= 3)
 {
     match bpm {
         0..=40 => 3,
@@ -38,8 +38,8 @@ post(score: score >= 0 && score <= 3)
 // 산소포화도(%)에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
 #[req("REQ-VM-SCORE")]
 export fn spo2_points(pct: i32) -> i32
-pre(pct >= 0 && pct <= 100)
-post(score: score >= 0 && score <= 3)
+    pre(pct >= 0 && pct <= 100)
+    post(score: score >= 0 && score <= 3)
 {
     match pct {
         0..=91 => 3,
@@ -53,8 +53,8 @@ post(score: score >= 0 && score <= 3)
 // 압력 단위 mm[Hg]끼리만 비교하므로 단위가 다른 값(예: Cel)을 넘기면 E_UNIT이다.
 #[req("REQ-VM-SCORE")]
 export fn systolic_points(bp: f64[mm[Hg]]) -> i32
-pre(bp >= 0[mm[Hg]] && bp <= 300[mm[Hg]])
-post(score: score >= 0 && score <= 3)
+    pre(bp >= 0[mm[Hg]] && bp <= 300[mm[Hg]])
+    post(score: score >= 0 && score <= 3)
 {
     if bp <= 90[mm[Hg]] || bp >= 220[mm[Hg]] {
         3
@@ -70,7 +70,7 @@ post(score: score >= 0 && score <= 3)
 // 체온(f64[Cel])에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
 #[req("REQ-VM-TEMP")]
 export fn temperature_points(temp: f64[Cel]) -> i32
-post(score: score >= 0 && score <= 3)
+    post(score: score >= 0 && score <= 3)
 {
     if temp <= 35.0[Cel] {
         3
@@ -86,7 +86,7 @@ post(score: score >= 0 && score <= 3)
 // 스냅샷의 모든 항목(심박수, SpO2, 수축기 혈압, 체온, 보조 산소 투여 가산 2점)을 합산한다.
 #[req("REQ-VM-SCORE")]
 export fn total_score(s: &types::VitalSnapshot) -> i32
-post(total: total >= 0 && total <= 14)
+    post(total: total >= 0 && total <= 14)
 {
     let o2_bonus: i32 = if s.supplemental_o2 {
         2

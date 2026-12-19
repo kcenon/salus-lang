@@ -84,7 +84,7 @@ export async fn fanout_study(
     secondary_aet: str,
     budget_ticks: i32,
 ) -> FanoutResult
-pre(budget_ticks > 0)
+    pre(budget_ticks > 0)
 {
     let base = time::now();
     let acks = channel::bounded(4);

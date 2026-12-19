@@ -547,3 +547,89 @@ test("a tool that exits successfully with no format response cannot erase a buff
   for (let i = 0; i < 2; ++i) assert.deepEqual(await ls.ask("formatting", { options: {} }), []);
   assert.equal(ls.warnings.length, 1);
 });
+
+test("native salus lsp stdio parity covers initialize, incremental didChange, symbols, completion and missingModule", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus-native-lsp-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const child = spawn(compiler, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
+  const exited = once(child, "exit");
+  const rpc = createMessageConnection(new StreamMessageReader(child.stdout), new StreamMessageWriter(child.stdin));
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  rpc.listen();
+  t.after(async () => {
+    try {
+      await rpc.sendRequest("shutdown");
+      await rpc.sendNotification("exit");
+      const [code] = await exited;
+      assert.equal(code, 0, stderr);
+    } finally {
+      rpc.dispose();
+      child.kill();
+    }
+  });
+
+  const { capabilities } = await rpc.sendRequest("initialize", {
+    processId: process.pid,
+    rootUri: pathToFileURL(dir).href,
+    capabilities: { textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true } } }
+  });
+  assert.equal(capabilities.positionEncoding, "utf-16");
+  assert.equal(capabilities.textDocumentSync, 2);
+
+  const fileUri = pathToFileURL(path.join(dir, "app.sal")).href;
+  const target = { uri: fileUri };
+  const initial = "module app;\nstruct Dose { mg: f64; }\nfn main() -> f64 {\n  let d = Dose { mg: 1.5 };\n  d.mg\n}\n";
+  await rpc.sendNotification("textDocument/didOpen", {
+    textDocument: { uri: fileUri, languageId: "salus", version: 1, text: initial }
+  });
+
+  const symbols = await rpc.sendRequest("textDocument/documentSymbol", { textDocument: target });
+  const doseSym = symbols.find(s => s.name === "Dose");
+  assert.ok(doseSym);
+  assert.deepEqual(doseSym.children.map(c => c.name), ["mg"]);
+
+  const hover = await rpc.sendRequest("textDocument/hover", {
+    textDocument: target,
+    position: { line: 4, character: 2 }
+  });
+  assert.ok(hover && hover.contents && hover.contents.value.includes("Dose"));
+
+  const defs = await rpc.sendRequest("textDocument/definition", {
+    textDocument: target,
+    position: { line: 4, character: 2 }
+  });
+  assert.ok(defs && defs.range && defs.range.start.line === 3);
+
+  // Incremental change adding incomplete `d.` on line 4 triggers live dot completion.
+  await rpc.sendNotification("textDocument/didChange", {
+    textDocument: { uri: fileUri, version: 2 },
+    contentChanges: [{
+      range: { start: { line: 4, character: 2 }, end: { line: 4, character: 6 } },
+      text: "d."
+    }]
+  });
+  const dotItems = await rpc.sendRequest("textDocument/completion", {
+    textDocument: target,
+    position: { line: 4, character: 4 }
+  });
+  assert.ok(dotItems.some(i => i.label === "mg" && i.kind === 5));
+
+  await rpc.sendNotification("textDocument/didChange", {
+    textDocument: { uri: fileUri, version: 3 },
+    contentChanges: [{ text: "module app;\nimport salus.\nfn main() {}\n" }]
+  });
+  const stdItems = await rpc.sendRequest("textDocument/completion", {
+    textDocument: target,
+    position: { line: 1, character: "import salus.".length }
+  });
+  assert.ok(stdItems.some(i => i.label === "http"));
+  assert.ok(!stdItems.some(i => i.label === "obs"));
+
+  const missingUri = pathToFileURL(path.join(dir, "missing.sal")).href;
+  await rpc.sendNotification("textDocument/didOpen", {
+    textDocument: { uri: missingUri, languageId: "salus", version: 1, text: "/* 😀 */ fn main() {}\n" }
+  });
+  const missingPos = await rpc.sendRequest("salus/missingModule", { uri: missingUri, version: 1 });
+  assert.deepEqual(missingPos, { line: 0, character: "/* 😀 */ ".length });
+});

@@ -693,6 +693,233 @@ class NativeLspTests(unittest.TestCase):
             self.assertEqual(diag_notifs[1][0]["code"], "E_TYPE")
             self.assertEqual(diag_notifs[2], [])
 
+    def test_lsp_dot_completion_and_live_stdlib_builtins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            main_path = root / "dot_app.sal"
+            uri = main_path.as_uri()
+            env_mod_path = root / "env_app.sal"
+            env_uri = env_mod_path.as_uri()
+
+            src = "\n".join([
+                "module dot_app;",
+                "concept Tagged {",
+                "    fn get_tag(&self) -> str;",
+                "}",
+                "struct Dose {",
+                "    mg: f64;",
+                "    tag: str;",
+                "    fn double_mg(&self) -> f64 { self.mg * 2.0 }",
+                "}",
+                "impl Tagged for Dose {",
+                "    fn get_tag(&self) -> str { self.tag }",
+                "}",
+                "fn make_dose() -> Dose { Dose { mg: 5.0, tag: \"ok\" } }",
+                "fn check_members(xs: Vec<i32>, opt: Option<i32>, phi: Phi<str>) {",
+                "    let inferred = make_dose();",
+                "    inferred.",
+                "}",
+            ]) + "\n"
+            src_prefix = src.replace("    inferred.\n", "    inferred.do\n")
+            src_xs = src.replace("    inferred.\n", "    xs.\n")
+            src_opt = src.replace("    inferred.\n", "    opt.\n")
+            src_phi = src.replace("    inferred.\n", "    phi.\n")
+            src_io = src.replace("    inferred.\n", "    io::\n")
+            src_time = src.replace("    inferred.\n", "    time::\n")
+            src_env = src.replace("    inferred.\n", "    env::\n")
+            src_gen = src.replace("    inferred.\n", "    let \n")
+            src_stdlib = "module dot_app;\nimport salus.\nfn main() {}\n"
+            env_src = "module env_app;\nimport salus.env;\nfn f() {\n    env::\n}\n"
+
+            def complete(doc_uri: str, req_id: int, line: int, text_before: str) -> dict:
+                char = len(text_before.encode("utf-16-le")) // 2
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": doc_uri}, "position": {"line": line, "character": char}},
+                }
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src_stdlib}}},
+                complete(uri, 2, 1, "import salus."),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": src}]}},
+                complete(uri, 3, 15, "    inferred."),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": src_prefix}]}},
+                complete(uri, 4, 15, "    inferred.do"),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": src_xs}]}},
+                complete(uri, 5, 15, "    xs."),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": src_opt}]}},
+                complete(uri, 6, 15, "    opt."),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 6}, "contentChanges": [{"text": src_phi}]}},
+                complete(uri, 7, 15, "    phi."),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 7}, "contentChanges": [{"text": src_io}]}},
+                complete(uri, 8, 15, "    io::"),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 8}, "contentChanges": [{"text": src_time}]}},
+                complete(uri, 9, 15, "    time::"),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 9}, "contentChanges": [{"text": src_env}]}},
+                complete(uri, 10, 15, "    env::"),
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 10}, "contentChanges": [{"text": src_gen}]}},
+                complete(uri, 11, 15, "    let "),
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": env_uri, "languageId": "salus", "version": 1, "text": env_src}}},
+                complete(env_uri, 12, 3, "    env::"),
+                {"jsonrpc": "2.0", "id": 13, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m["result"] for m in _read_messages(proc.stdout) if "id" in m}
+
+            stdlib_labels = {x["label"] for x in by_id[2]}
+            for real_mod in ("http", "hl7", "fhir", "audit", "workflow"):
+                self.assertIn(real_mod, stdlib_labels)
+            for fake_mod in ("obs", "pacs", "text"):
+                self.assertNotIn(fake_mod, stdlib_labels)
+
+            dose_dot = {x["label"]: x for x in by_id[3]}
+            self.assertIn("mg", dose_dot)
+            self.assertIn("tag", dose_dot)
+            self.assertIn("double_mg", dose_dot)
+            self.assertIn("get_tag", dose_dot)
+            self.assertEqual(dose_dot["mg"]["kind"], 5)
+            self.assertEqual(dose_dot["double_mg"]["kind"], 2)
+
+            dose_prefix = {x["label"] for x in by_id[4]}
+            self.assertIn("double_mg", dose_prefix)
+            self.assertNotIn("tag", dose_prefix)
+
+            self.assertTrue({"len", "push", "pop"}.issubset({x["label"] for x in by_id[5]}))
+            self.assertTrue({"is_some", "unwrap_or"}.issubset({x["label"] for x in by_id[6]}))
+            self.assertTrue({"reveal", "map"}.issubset({x["label"] for x in by_id[7]}))
+
+            io_labels = {x["label"] for x in by_id[8]}
+            self.assertTrue({"println", "eprintln", "read_line"}.issubset(io_labels))
+            self.assertNotIn("print", io_labels)
+
+            time_labels = {x["label"] for x in by_id[9]}
+            self.assertTrue({"now", "sleep_until", "now_unix_ms", "monotonic_ms"}.issubset(time_labels))
+            self.assertNotIn("now_ms", time_labels)
+            self.assertNotIn("sleep_ms", time_labels)
+
+            builtin_env_labels = {x["label"] for x in by_id[10]}
+            self.assertTrue({"arg_count", "arg_at", "var_get"}.issubset(builtin_env_labels))
+
+            general_labels = {x["label"] for x in by_id[11]}
+            self.assertNotIn("Map", general_labels)
+            self.assertIn("Phi", general_labels)
+
+            imported_env_labels = {x["label"] for x in by_id[12]}
+            self.assertGreater(len(imported_env_labels), 0)
+
+    def test_lsp_utf16_diag_span_non_root_clearing_incremental_and_hierarchy(self) -> None:
+        def u16_len(s: str) -> int:
+            return len(s.encode("utf-16-le")) // 2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            helper = root / "helper.sal"
+            app = root / "app.sal"
+            class_c = root / "class_c.sal"
+            helper_uri = helper.as_uri()
+            app_uri = app.as_uri()
+            class_c_uri = class_c.as_uri()
+
+            helper_broken = "module helper;\nexport fn val() -> i32 { let bad_var: i32 = true; 0 }\n"
+            helper_fixed = "module helper;\nexport fn val() -> i32 { 42 }\n"
+            helper.write_text(helper_broken, encoding="utf-8")
+
+            bad_line = '    let lbl: str = "한글😀"; return missing_tok;'
+            app_err = f"module app;\nimport helper;\nfn f() -> i32 {{\n{bad_line}\n}}\n"
+            app_ok = "module app;\nimport helper;\nstruct Dose { mg: f64; }\nfn main() -> i32 { helper::val() }\n"
+            class_c_bad = "#![safety_class(C)]\nmodule class_c;\nimport helper;\nfn main() -> i32 { helper::val() }\n"
+
+            win_uri = "file:///c%3A/proj/app.sal"
+            missing_mod_src = "/* 😀 */ fn f() -> i32 { 1 }\n"
+
+            requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "rootUri": root.as_uri(),
+                        "capabilities": {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}},
+                    },
+                },
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "salus", "version": 1, "text": app_err}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": win_uri, "languageId": "salus", "version": 1, "text": missing_mod_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "salus/missingModule", "params": {"uri": win_uri, "version": 1}},
+                # Incremental change replacing missing_tok -> 1 on line 3
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": app_uri, "version": 2},
+                        "contentChanges": [{
+                            "range": {
+                                "start": {"line": 3, "character": u16_len(bad_line.split("missing_tok")[0])},
+                                "end": {"line": 3, "character": u16_len(bad_line.split("missing_tok")[0]) + len("missing_tok")},
+                            },
+                            "text": "1",
+                        }],
+                    },
+                },
+                # Fix helper, then switch app_uri to app_ok -> clears helper diagnostics to []
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": app_uri, "version": 3}, "contentChanges": [{"text": app_ok}]}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": app_uri}}},
+                # Cross-module safety class E_PROFILE (Class C importing Class A helper)
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": class_c_uri, "languageId": "salus", "version": 1, "text": class_c_bad}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            # Write fixed helper right before running? Wait: we want didChange v2 to see helper_broken, then test stale clear:
+            # Instead let's send first session with helper_broken and second change via open helper doc!
+            proc_cmds = [
+                requests[0],
+                requests[1],
+                requests[2],
+                requests[3],
+                requests[4],  # app fixed, helper still broken -> foreign helper_uri gets diagnostic!
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_uri, "languageId": "salus", "version": 1, "text": helper_fixed}}},
+                requests[5],  # app_ok with fixed helper_uri -> clears stale foreign diagnostic on helper_uri if still owned
+                requests[6],
+                requests[7],
+                requests[8],
+                requests[9],
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in proc_cmds), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            msgs = _read_messages(proc.stdout)
+            by_id = {m["id"]: m["result"] for m in msgs if "id" in m}
+
+            init_caps = by_id[1]["capabilities"]
+            self.assertEqual(init_caps["positionEncoding"], "utf-16")
+            self.assertEqual(init_caps["textDocumentSync"], 2)
+
+            # salus/missingModule accounts for surrogate pair emoji in UTF-16
+            self.assertEqual(by_id[2], {"line": 0, "character": u16_len("/* 😀 */ ")})
+
+            # Hierarchical documentSymbol has Dose with child mg and no parent field
+            syms = {s["name"]: s for s in by_id[3]}
+            self.assertIn("Dose", syms)
+            self.assertNotIn("parent", syms["Dose"])
+            self.assertEqual([c["name"] for c in syms["Dose"]["children"]], ["mg"])
+
+            diags = [m["params"] for m in msgs if m.get("method") == "textDocument/publishDiagnostics"]
+            app_first = next(p["diagnostics"] for p in diags if p["uri"] == app_uri and p["diagnostics"])
+            expected_start = u16_len(bad_line.split("missing_tok")[0])
+            expected_end = expected_start + len("missing_tok")
+            self.assertEqual(app_first[0]["range"]["start"], {"line": 3, "character": expected_start})
+            self.assertEqual(app_first[0]["range"]["end"], {"line": 3, "character": expected_end})
+
+            helper_pub = [p["diagnostics"] for p in diags if p["uri"] == helper_uri]
+            self.assertTrue(any(len(d) > 0 for d in helper_pub), f"expected non-root diagnostic for {helper_uri}: {diags}")
+            self.assertEqual(helper_pub[-1], [])
+
+            class_c_diags = [p["diagnostics"] for p in diags if p["uri"] == class_c_uri]
+            self.assertTrue(any(d and d[0]["code"] == "E_PROFILE" for d in class_c_diags))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

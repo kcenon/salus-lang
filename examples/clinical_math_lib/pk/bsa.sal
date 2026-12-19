@@ -7,8 +7,8 @@ module pk.bsa;
 // 외부 수학 런타임 의존성 없이 결정적 스칼라 연산으로 동작한다.
 #[req("REQ-PK-001")]
 export fn approx_sqrt(x: f64) -> f64
-pre(x > 0.0)
-post(r: r > 0.0)
+    pre(x > 0.0)
+    post(r: r > 0.0)
 {
     var s = x;
     var scale = 1.0;
@@ -36,9 +36,9 @@ post(r: r > 0.0)
 // 항암제·소아 약물 체표면적 기반 용량 산출의 표준 기초 함수다.
 #[req("REQ-PK-001")]
 export fn mosteller_bsa(height: f64[cm], weight: f64[kg]) -> f64[m2]
-pre(height >= 30.0[cm] && height <= 250.0[cm])
-pre(weight >= 1.0[kg] && weight <= 300.0[kg])
-post(r: r > 0.0[m2] && r < 5.0[m2])
+    pre(height >= 30.0[cm] && height <= 250.0[cm])
+    pre(weight >= 1.0[kg] && weight <= 300.0[kg])
+    post(r: r > 0.0[m2] && r < 5.0[m2])
 {
     let h_val = height / 1.0[cm];
     let w_val = weight / 1.0[kg];
@@ -49,9 +49,9 @@ post(r: r > 0.0[m2] && r < 5.0[m2])
 // is_female == 1 이면 여성(45.5 kg 기준), 0 이면 남성(50.0 kg 기준)을 적용한다.
 #[req("REQ-PK-001")]
 export fn devine_ibw(height: f64[cm], is_female: i32) -> f64[kg]
-pre(height >= 152.4[cm] && height <= 230.0[cm])
-pre(is_female == 0 || is_female == 1)
-post(r: r >= 45.0[kg])
+    pre(height >= 152.4[cm] && height <= 230.0[cm])
+    pre(is_female == 0 || is_female == 1)
+    post(r: r >= 45.0[kg])
 {
     let inches_over_5ft = (height - 152.4[cm]) / 2.54[cm];
     let base = if is_female == 1 {

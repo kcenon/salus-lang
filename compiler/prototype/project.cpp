@@ -101,7 +101,7 @@ std::string default_lock_key() {
     if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
         return std::string(env_key);
     }
-    return "salus-default-lock-key";
+    return {};
 }
 
 namespace {
@@ -301,11 +301,13 @@ bool is_valid_git_url(std::string_view url) {
 
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key,
                                            bool verify_digests) {
-    if (signing_key == "salus-default-lock-key") {
+    if (signing_key.empty()) {
         if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
             signing_key = env_key;
-        } else if (const char* strict = std::getenv("SALUS_LOCK_STRICT"); strict && std::string_view(strict) == "1") {
-            throw LoadError{lock_path, {{}, "E_PROJECT", "SALUS_LOCK_STRICT=1 refuses the default lock signing key; set SALUS_LOCK_KEY or pass --key"}, 1};
+        } else {
+            throw LoadError{lock_path,
+                            {{}, "E_PROJECT", "lockfile signing key is required; set SALUS_LOCK_KEY or pass --key"},
+                            1};
         }
     }
     const auto text = cli::read_file(lock_path);

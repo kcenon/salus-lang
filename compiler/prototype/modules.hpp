@@ -86,4 +86,10 @@ std::filesystem::path resolve_self_executable(const std::filesystem::path& compi
 // 컴파일러 실행 파일 경로를 등록해 작업 디렉터리와 무관하게 stdlib/salus/*.sal을 찾게 한다.
 void set_compiler_path(const std::filesystem::path& compiler_binary);
 
+// Discover stdlib module files and list available `salus.*` module stems.
+std::optional<std::filesystem::path> find_stdlib_file(
+    const std::string& name, const std::optional<std::filesystem::path>& root = std::nullopt);
+std::vector<std::string> list_stdlib_modules(
+    const std::optional<std::filesystem::path>& root = std::nullopt);
+
 } // namespace salus::modules

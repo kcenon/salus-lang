@@ -7,8 +7,8 @@ import salus.workflow;
 #[req("REQ-GW-POLICY")]
 #[risk_control("RC-GW-RETRY-BOUND", hazard = "HAZ-GW-RETRY-STORM")]
 export fn bounded_retry_ms(attempt: i32, base_ms: i32, max_ms: i32) -> i32
-pre(attempt >= 0 && base_ms > 0 && max_ms >= base_ms)
-post(r: r >= base_ms && r <= max_ms)
+    pre(attempt >= 0 && base_ms > 0 && max_ms >= base_ms)
+    post(r: r >= base_ms && r <= max_ms)
 {
     workflow::retry_backoff_ms(attempt, base_ms, max_ms)
 }
@@ -17,7 +17,7 @@ post(r: r >= base_ms && r <= max_ms)
 #[req("REQ-GW-POLICY")]
 #[risk_control("RC-GW-STATE-LOCK", hazard = "HAZ-GW-ILLEGAL-TRANSITION")]
 export fn can_advance_state(from_code: i32, to_code: i32) -> bool
-pre(from_code >= 0 && from_code <= 5 && to_code >= 0 && to_code <= 5)
+    pre(from_code >= 0 && from_code <= 5 && to_code >= 0 && to_code <= 5)
 {
     match workflow::state_from_code(from_code) {
         None => false,
@@ -34,8 +34,8 @@ pre(from_code >= 0 && from_code <= 5 && to_code >= 0 && to_code <= 5)
 // 길이 접두사 기반 충돌 없는 멱등 키를 생성한다.
 #[req("REQ-GW-POLICY")]
 export fn delivery_idempotency_key(source_app: str, control_id: str, msg_type: str) -> str
-pre(text::byte_len(source_app) > 0 && text::byte_len(control_id) > 0 && text::byte_len(msg_type) > 0)
-post(r: text::byte_len(r) > 0)
+    pre(text::byte_len(source_app) > 0 && text::byte_len(control_id) > 0 && text::byte_len(msg_type) > 0)
+    post(r: text::byte_len(r) > 0)
 {
     workflow::idempotency_key(source_app, control_id, msg_type)
 }
@@ -43,7 +43,7 @@ post(r: text::byte_len(r) > 0)
 // 상태 코드가 종결 상태(Delivered=2 또는 Quarantined=5)인지 판정한다.
 #[req("REQ-GW-POLICY")]
 export fn is_terminal_code(code: i32) -> bool
-pre(code >= 0 && code <= 5)
+    pre(code >= 0 && code <= 5)
 {
     match workflow::state_from_code(code) {
         None => false,

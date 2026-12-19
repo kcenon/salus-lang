@@ -8,7 +8,7 @@ const SATURATION_LIMIT_MV: i32 = 4500;
 // 4-샘플 파형 창의 피크-투-피크 진폭(max - min)을 계산한다.
 #[req("REQ-TF-WAVEFORM")]
 export fn peak_to_peak(window: [i32; 4]) -> i32
-post(r: r >= 0)
+    post(r: r >= 0)
 {
     var lo: i32 = window[0];
     var hi: i32 = window[0];

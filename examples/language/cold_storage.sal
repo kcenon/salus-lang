@@ -16,7 +16,7 @@ fn warming(before: f64[Cel], after: f64[Cel]) -> f64[K] {
 // 온도 상승폭이 허용 한도(limit) 이상이면 검토 대상(true)으로 판정한다.
 // 사전 조건(pre)으로 음수 한도를 실행 시점에 차단한다.
 fn needs_review(start: f64[Cel], end: f64[Cel], limit: f64[K]) -> bool
-pre(limit >= 0[K])
+    pre(limit >= 0[K])
 {
     // 한도에 정확히 도달한 경우도 검토 대상으로 분류한다.
     warming(start, end) >= limit

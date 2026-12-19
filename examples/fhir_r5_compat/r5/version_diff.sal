@@ -31,7 +31,7 @@ export struct CompatVerdict {
 #[req("RC-R5-BREAKING-DIFF")]
 #[req("RC-R5-MODEXT-LOCK")]
 export fn evaluate_resource_compat(env: &ResourceEnvelope) -> CompatVerdict
-post(r: !env.has_modifier_extension || (!r.accepted && r.diag_code == "ERR_MODEXT_REJECTED"))
+    post(r: !env.has_modifier_extension || (!r.accepted && r.diag_code == "ERR_MODEXT_REJECTED"))
 {
     if env.has_modifier_extension {
         return CompatVerdict {

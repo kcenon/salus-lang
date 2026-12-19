@@ -33,10 +33,10 @@ export enum FrameError {
 // SensorFrame을 11바이트 이진 프레임으로 인코딩해 소유권 있는 Bytes 버퍼를 반환한다.
 #[req("REQ-TF-ENCODE")]
 export fn encode_frame(frame: SensorFrame) -> Bytes
-pre(frame.sensor_id >= 0 && frame.sensor_id <= 65535)
-pre(frame.seq >= 0 && frame.seq <= 65535)
-pre(frame.sample_mv >= 0 && frame.sample_mv <= 5000)
-pre(frame.spo2_pct >= 0 && frame.spo2_pct <= 100)
+    pre(frame.sensor_id >= 0 && frame.sensor_id <= 65535)
+    pre(frame.seq >= 0 && frame.seq <= 65535)
+    pre(frame.sample_mv >= 0 && frame.sample_mv <= 5000)
+    pre(frame.spo2_pct >= 0 && frame.spo2_pct <= 100)
 {
     let buf = bytes::new(FRAME_BYTES);
     bytes::push(buf, MAGIC_0);

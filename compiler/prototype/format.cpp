@@ -73,14 +73,15 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (comment(prev.role) || comment(cur.role)) return true;
     if (b == "." && a.front() >= '0' && a.front() <= '9' && i + 1 < pieces.size() &&
         (comment(pieces[i + 1].role) || breaks(gap(source, pieces, i + 1)))) return true;
+    if (prev.role == Role::BinaryBit || cur.role == Role::BinaryBit) return true;
     if (cur.role == Role::GenericOpen || cur.role == Role::GenericClose || cur.role == Role::BinderClose ||
         cur.role == Role::IndexOpen || cur.role == Role::Unit || cur.role == Role::OptionalTypeSuffix ||
         cur.role == Role::MacroBang) return false;
     if (a == "?" && (b == "?" || b == "." || b == "?.")) return true;
     if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::" || b == "?" || b == "?.") return false;
     if (b == "(" && cur.role != Role::GroupOpen) return false;
-    if (prev.role == Role::GenericOpen || prev.role == Role::Prefix ||
-        a == "(" || a == "[" || a == "#[" || a == "." || a == "?." || a == "::" || a == "&" || a == "~") return false;
+    if (prev.role == Role::GenericOpen || prev.role == Role::Prefix || prev.role == Role::ShiftFirst ||
+        a == "(" || a == "[" || a == "#[" || a == "#![" || a == "." || a == "?." || a == "::" || a == "&" || a == "~") return false;
     if (prev.role == Role::Range || cur.role == Role::Range) return false;
     if (a == "|" && prev.role != Role::BinderClose && prev.role != Role::PatternOr) return false;
     return !(a == "{" && b == "}");
@@ -136,7 +137,8 @@ std::string format(std::string_view input, std::string_view indent) {
                 }
                 newline(out, eol, source, prev);
                 if (lines == 2) out += eol;
-                for (int j = 0; j < depth; ++j) out += indent;
+                const int extra = p.role == Role::Contract ? 1 : 0;
+                for (int j = 0; j < depth + extra; ++j) out += indent;
             } else if (space(source, pieces, i)) out += ' ';
         }
         out += raw;

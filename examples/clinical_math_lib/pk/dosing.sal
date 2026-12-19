@@ -8,8 +8,8 @@ import pk.clearance;
 #[req("REQ-PK-003")]
 #[risk_control("RC-PK-MAX-LOAD", hazard = "HAZ-PK-OVERDOSE")]
 export fn vancomycin_loading(weight: f64[kg]) -> f64[mg]
-pre(weight >= 25.0[kg] && weight <= 250.0[kg])
-post(r: r > 0.0[mg] && r <= 3000.0[mg])
+    pre(weight >= 25.0[kg] && weight <= 250.0[kg])
+    post(r: r > 0.0[mg] && r <= 3000.0[mg])
 {
     let dose = weight * 25.0[mg/kg];
     if dose > 3000.0[mg] {
@@ -22,8 +22,8 @@ post(r: r > 0.0[mg] && r <= 3000.0[mg])
 //   정상(>=60 mL/min): 12h, 중등도(30..60): 24h, 중증(<30): 48h
 #[req("REQ-PK-003")]
 export fn recommended_interval(crcl: f64[mL/min]) -> f64[h]
-pre(crcl > 0.0[mL/min])
-post(r: r == 12.0[h] || r == 24.0[h] || r == 48.0[h])
+    pre(crcl > 0.0[mL/min])
+    post(r: r == 12.0[h] || r == 24.0[h] || r == 48.0[h])
 {
     let tier = clearance::renal_tier(crcl);
     if tier == 0 {
@@ -38,9 +38,9 @@ post(r: r == 12.0[h] || r == 24.0[h] || r == 48.0[h])
 // 유지 용량(15 mg/kg, 1회 최대 2000 mg)을 권장 간격으로 나눈 시간당 평균 투여율(mg/h)을 구한다.
 #[req("REQ-PK-003")]
 export fn maintenance_rate(weight: f64[kg], crcl: f64[mL/min]) -> f64[mg/h]
-pre(weight >= 25.0[kg] && weight <= 250.0[kg])
-pre(crcl > 0.0[mL/min])
-post(r: r > 0.0[mg/h])
+    pre(weight >= 25.0[kg] && weight <= 250.0[kg])
+    pre(crcl > 0.0[mL/min])
+    post(r: r > 0.0[mg/h])
 {
     var single_dose = weight * 15.0[mg/kg];
     if single_dose > 2000.0[mg] {

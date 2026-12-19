@@ -21,7 +21,7 @@ export struct Label {
 
 #[req("REQ-INF-LABEL")]
 export fn label(order_id: i32) -> Label
-pre(order_id >= 0)
+    pre(order_id >= 0)
 {
     Label { order_id, check: digit(order_id) }
 }

@@ -461,6 +461,12 @@ int pkg_command(int argc, char** argv) {
         return salus::cli::write_file_atomic(lock_path, buf.str(), false);
     };
 
+    auto require_lock_key = [](const std::string& key) -> bool {
+        if (!key.empty()) return true;
+        std::cerr << "error [E_PROJECT]: lockfile signing key is required; set SALUS_LOCK_KEY or pass --key\n";
+        return false;
+    };
+
     if (sub == "verify" || sub == "list") {
         bool as_json = false;
         std::string key = salus::project::default_lock_key();
@@ -473,6 +479,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i != argc - 1)
             return usage_error("expected pkg " + std::string(sub) + " [--json] [--key KEY] FILE.salproj|salus.lock");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string lock_path = argv[i];
         if (salus::project::is_manifest(lock_path)) {
             lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
@@ -531,6 +538,7 @@ int pkg_command(int argc, char** argv) {
         if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
         const std::string name = spec.substr(0, eq);
         if (!is_safe_pkg_name(name)) return usage_error("invalid package name '" + name + "'");
+        if (!require_lock_key(key)) return exit_diagnosed;
         const std::string rest = spec.substr(eq + 1);
         const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
 
@@ -575,6 +583,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i + 1 != argc - 1)
             return usage_error("expected pkg remove [--key KEY] FILE.salproj|salus.lock NAME");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string lock_path = argv[i];
         if (salus::project::is_manifest(lock_path)) {
             lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
@@ -595,6 +604,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i >= argc || i + 2 < argc)
             return usage_error("expected pkg update [--key KEY] FILE.salproj|salus.lock [NAME]");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string lock_path = argv[i];
         if (salus::project::is_manifest(lock_path)) {
             lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
@@ -638,6 +648,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i != argc - 1)
             return usage_error("expected pkg vendor [--key KEY] [--out DIR] FILE.salproj|salus.lock");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string root_lock = argv[i];
         if (salus::project::is_manifest(root_lock)) {
             root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
@@ -698,6 +709,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i != argc - 1)
             return usage_error("expected pkg install [--offline] [--vendor DIR] [--key KEY] FILE.salproj|salus.lock");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string root_lock = argv[i];
         if (salus::project::is_manifest(root_lock)) {
             root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
@@ -809,6 +821,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (i != argc - 1)
             return usage_error("expected pkg tree [--json] [--key KEY] FILE.salproj|salus.lock");
+        if (!require_lock_key(key)) return exit_diagnosed;
         std::string root_lock = argv[i];
         if (salus::project::is_manifest(root_lock)) {
             root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
@@ -888,6 +901,7 @@ int pkg_command(int argc, char** argv) {
         }
         if (out_path.empty() || specs.empty())
             return usage_error("expected pkg lock [--key KEY] -o salus.lock NAME=PATH[:CAP1,CAP2] ...");
+        if (!require_lock_key(key)) return exit_diagnosed;
         const std::filesystem::path lock_dir = std::filesystem::absolute(out_path).parent_path();
         std::ostringstream buf;
         buf << "# salus.lock v1\n";

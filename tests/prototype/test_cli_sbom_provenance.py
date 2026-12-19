@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SALUS = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 
 
-def run_salus(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False)
+def run_salus(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False, env=env)
 
 
 class TestCliSbomProvenance(unittest.TestCase):
@@ -67,15 +67,16 @@ class TestCliSbomProvenance(unittest.TestCase):
             proj = td / "app.salproj"
             proj.write_text('entry "main.sal";\n', encoding="utf-8")
             lock = td / "salus.lock"
-            self.assertEqual(run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal").returncode, 0)
+            lock_env = {**os.environ, "SALUS_LOCK_KEY": "test-sbom-lock-key"}
+            self.assertEqual(run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal", env=lock_env).returncode, 0)
 
             bin_path = td / "app_bin"
-            r_build = run_salus("build", "--release", "-o", str(bin_path), str(proj))
+            r_build = run_salus("build", "--release", "-o", str(bin_path), str(proj), env=lock_env)
             self.assertEqual(r_build.returncode, 0, r_build.stderr)
 
             # #67: Deterministic CycloneDX 1.5 SBOM including valid SOUP scope, SPDX license & EOL metadata
-            r_sbom1 = run_salus("sbom", "--json", str(proj))
-            r_sbom2 = run_salus("sbom", "--json", str(proj))
+            r_sbom1 = run_salus("sbom", "--json", str(proj), env=lock_env)
+            r_sbom2 = run_salus("sbom", "--json", str(proj), env=lock_env)
             self.assertEqual(r_sbom1.returncode, 0, r_sbom1.stderr)
             self.assertEqual(r_sbom1.stdout, r_sbom2.stdout)
             sbom = json.loads(r_sbom1.stdout)
@@ -103,7 +104,7 @@ class TestCliSbomProvenance(unittest.TestCase):
                 [{"expression": "Apache-2.0 WITH LLVM-exception"}],
             )
             lock_json = ROOT / "runtime/adapters/kcenon.lock.json"
-            r_sbom_k = run_salus("sbom", "--json", "--kcenon-lock", str(lock_json), str(proj))
+            r_sbom_k = run_salus("sbom", "--json", "--kcenon-lock", str(lock_json), str(proj), env=lock_env)
             self.assertEqual(r_sbom_k.returncode, 0, r_sbom_k.stderr)
             k_by_name = {c["name"]: c for c in json.loads(r_sbom_k.stdout)["components"]}
             k_names = [n for n in k_by_name if n.startswith("kcenon/")]
@@ -123,8 +124,8 @@ class TestCliSbomProvenance(unittest.TestCase):
                 self.assertEqual(by_name[name]["hashes"], [{"alg": "SHA-256", "content": digest}])
 
             # #66: Deterministic build provenance linking source, lockfile, and binary
-            r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
-            r_prov2 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
+            r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
+            r_prov2 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
             self.assertEqual(r_prov1.returncode, 0, r_prov1.stderr)
             self.assertEqual(r_prov1.stdout, r_prov2.stdout)
             prov = json.loads(r_prov1.stdout)
@@ -147,7 +148,7 @@ class TestCliSbomProvenance(unittest.TestCase):
             with bin_path.open("ab") as fh:
                 fh.write(b"\x00tamper")
 
-            changed = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
+            changed = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
             self.assertEqual(changed.returncode, 0, changed.stderr)
             self.assertFalse(json.loads(changed.stdout)["reproducible"])
             self.assertIsNone(json.loads(changed.stdout)["profile"])
