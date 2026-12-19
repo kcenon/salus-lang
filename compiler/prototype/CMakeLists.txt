@@ -18,8 +18,16 @@ option(SALUS_REPRODUCIBLE "Enable deterministic reproducible build flags" OFF)
 find_package(Threads REQUIRED)
 
 set(SALUS_WARN_FLAGS)
+set(SALUS_COMPILER_FRAME_FLAGS)
+set(SALUS_RT_FRAME_FLAGS)
 if(NOT MSVC)
   list(APPEND SALUS_WARN_FLAGS -Wall -Wextra -Wpedantic)
+  list(APPEND SALUS_COMPILER_FRAME_FLAGS -Wframe-larger-than=65536)
+  if(SALUS_ENABLE_ASAN OR SALUS_ENABLE_TSAN OR SALUS_ENABLE_MSAN OR SALUS_ENABLE_FUZZER)
+    list(APPEND SALUS_RT_FRAME_FLAGS -Wframe-larger-than=16384)
+  else()
+    list(APPEND SALUS_RT_FRAME_FLAGS -Wframe-larger-than=8192)
+  endif()
   if(SALUS_REPRODUCIBLE OR DEFINED ENV{SOURCE_DATE_EPOCH})
     list(APPEND SALUS_WARN_FLAGS "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=." -frandom-seed=salus)
   endif()
@@ -102,13 +110,14 @@ add_library(salus_compiler_lib STATIC ${SALUS_COMPILER_LIB_SOURCES})
 target_include_directories(salus_compiler_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(salus_compiler_lib PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+  ${SALUS_COMPILER_FRAME_FLAGS}
   ${SALUS_INST_COMPILE_FLAGS}
 )
 target_link_libraries(salus_compiler_lib PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 target_link_options(salus_compiler_lib PUBLIC ${SALUS_INST_LINK_FLAGS})
 
 add_executable(salus main.cpp)
-target_compile_options(salus PRIVATE ${SALUS_WARN_FLAGS} ${SALUS_INST_COMPILE_FLAGS})
+target_compile_options(salus PRIVATE ${SALUS_WARN_FLAGS} ${SALUS_COMPILER_FRAME_FLAGS} ${SALUS_INST_COMPILE_FLAGS})
 target_link_libraries(salus PRIVATE salus_compiler_lib)
 target_link_options(salus PRIVATE ${SALUS_INST_LINK_FLAGS})
 
@@ -150,6 +159,7 @@ add_library(salus_rt STATIC ${SALUS_RT_SOURCES})
 target_include_directories(salus_rt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(salus_rt PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+  ${SALUS_RT_FRAME_FLAGS}
   $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -fstack-protector-strong>
   $<$<AND:$<NOT:$<BOOL:${MSVC}>>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2>
   ${SALUS_INST_COMPILE_FLAGS}

@@ -19,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 namespace salus {
 namespace {
@@ -206,9 +207,18 @@ void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functio
 
 void discard_native_object(native::Object* ptr) noexcept {
     if (!ptr) return;
-    std::unique_ptr<native::Object> object(ptr);
-    auto remaining = object->members.size();
-    object->drop_children(remaining, discard_native_object);
+    std::vector<native::Object*> work{ptr};
+    while (!work.empty()) {
+        native::Object* cur = work.back();
+        work.pop_back();
+        if (!cur) continue;
+        if (cur->shared_refs.load(std::memory_order_relaxed) != 0 &&
+            cur->shared_refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+            continue;
+        }
+        std::unique_ptr<native::Object> object(cur);
+        object->release_children([&](native::Object* child) { work.push_back(child); });
+    }
 }
 
 void release_native_value(mir::NativeReplValue& value) {
@@ -347,34 +357,40 @@ extern "C" void native_repl_drop_object(void* context, native::Object* ptr, std:
                                          std::int32_t unwinding) {
     if (!ptr) return;
     auto& callbacks = *static_cast<NativeCallbacks*>(context);
-    std::unique_ptr<native::Object> object(ptr);
-    auto remaining = object->members.size();
-    const auto drop_children = [&](std::int32_t mode) {
-        object->drop_children(remaining, [&](native::Object* child) {
-            native_repl_drop_object(context, child, depth, mode);
-        });
-    };
-    try {
-        if (object->repl_destructor && !callbacks.skip_destructors) {
-            struct CleanupDepth {
-                unsigned& value;
-                explicit CleanupDepth(unsigned& count) : value(count) { ++value; }
-                ~CleanupDepth() { --value; }
-            } cleanup(callbacks.cleanup_depth);
-            callbacks.destroy(*object->repl_destructor, object.get(), depth);
+    std::vector<native::Object*> work{ptr};
+    std::int32_t mode = unwinding;
+    std::exception_ptr pending_panic;
+    while (!work.empty()) {
+        native::Object* cur = work.back();
+        work.pop_back();
+        if (!cur) continue;
+        if (cur->shared_refs.load(std::memory_order_relaxed) != 0 &&
+            cur->shared_refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+            continue;
         }
-        drop_children(unwinding);
-    } catch (const mir::NativeReplPanic&) {
-        // LLVM 랜딩 패드는 원래 예외를 다시 전파해야 한다. 정리 도중의 실패는 호스트에 전달할 수 있도록 보관한다.
-        if (unwinding && !callbacks.double_panic) callbacks.cleanup_failure = std::current_exception();
-        drop_children(1);
-        if (!unwinding) throw;
-    } catch (...) {
-        callbacks.skip_destructors = true;
-        if (unwinding && !callbacks.cleanup_failure) callbacks.cleanup_failure = std::current_exception();
-        drop_children(1);
-        if (!unwinding) throw;
+        std::unique_ptr<native::Object> object(cur);
+        if (object->repl_destructor && !callbacks.skip_destructors) {
+            try {
+                struct CleanupDepth {
+                    unsigned& value;
+                    explicit CleanupDepth(unsigned& count) : value(count) { ++value; }
+                    ~CleanupDepth() { --value; }
+                } cleanup(callbacks.cleanup_depth);
+                callbacks.destroy(*object->repl_destructor, object.get(), depth);
+            } catch (const mir::NativeReplPanic&) {
+                if (mode && !callbacks.double_panic) callbacks.cleanup_failure = std::current_exception();
+                if (!mode && !pending_panic) pending_panic = std::current_exception();
+                mode = 1;
+            } catch (...) {
+                callbacks.skip_destructors = true;
+                if (mode && !callbacks.cleanup_failure) callbacks.cleanup_failure = std::current_exception();
+                if (!mode && !pending_panic) pending_panic = std::current_exception();
+                mode = 1;
+            }
+        }
+        object->release_children([&](native::Object* child) { work.push_back(child); });
     }
+    if (!unwinding && pending_panic) std::rethrow_exception(pending_panic);
 }
 
 struct NativeSession {

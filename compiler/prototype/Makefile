@@ -18,6 +18,9 @@ export SALUS_RT_CXX := $(value SALUS_CLANGXX)
 # 항상 적용되므로 CXXFLAGS를 재정의해도 언어 수준과 경고가 유지된다.
 STD_FLAGS  := -std=c++20 -pthread
 WARN_FLAGS := -Wall -Wextra -Wpedantic
+COMPILER_FRAME_WARN := -Wframe-larger-than=65536
+RT_FRAME_WARN       := -Wframe-larger-than=8192
+SAN_RT_FRAME_WARN   := -Wframe-larger-than=16384
 DEP_FLAGS   = -MMD -MP
 REPRO_FLAGS := $(if $(or $(SOURCE_DATE_EPOCH),$(filter 1,$(SALUS_REPRODUCIBLE))),-ffile-prefix-map=$(CURDIR)=. -frandom-seed=salus,)
 AR_FLAGS   := $(if $(filter Linux,$(shell uname -s)),rcsD,rcs)
@@ -52,18 +55,18 @@ $(BINARY): $(OBJECTS) | $(RUNTIME)
 	$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$@" $(call quote,$(OBJECTS)) $(NATIVE_LOADER_LIBS)
 
 $(BUILD_DIR)/monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 $(REPRO_FLAGS) $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(COMPILER_FRAME_WARN) $(REPRO_FLAGS) $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) $(CXXFLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(COMPILER_FRAME_WARN) $(REPRO_FLAGS) $(CXXFLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
 
 # 독립 실행형 런타임은 대상 실행 파일에 링크되며, 컴파일러 자체를 빌드하는 데 쓰는
 # 플래그(새니타이저 포함)와는 무관하다.
 $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) -O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(RT_FRAME_WARN) $(REPRO_FLAGS) -O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 $(DEP_FLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 $(REPRO_FLAGS) -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(RT_FRAME_WARN) $(REPRO_FLAGS) -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
 
 $(RUNTIME): $(RT_OBJS)
 	$(AR) $(AR_FLAGS) "$@" $(call quote,$(RT_OBJS))
@@ -72,10 +75,10 @@ $(RUNTIME): $(RT_OBJS)
 sanitized-runtime: $(SAN_RUNTIME)
 
 $(BUILD_DIR)/san-rt-%.o: %.cpp Makefile | $(BUILD_DIR)
-	"$${SALUS_RT_CXX:-clang++}" $(STD_FLAGS) $(WARN_FLAGS) $(SAN_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" $(STD_FLAGS) $(WARN_FLAGS) $(SAN_RT_FRAME_WARN) $(SAN_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/san-rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h Makefile | $(BUILD_DIR)
-	"$${SALUS_RT_CXX:-clang++}" -x c -std=c99 $(SAN_FLAGS) -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" -x c -std=c99 $(SAN_RT_FRAME_WARN) $(SAN_FLAGS) -c -o "$@" "$<"
 
 $(SAN_RUNTIME): $(SAN_RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(SAN_RT_OBJS))
@@ -95,10 +98,10 @@ $(TARGET_RT_DIR):
 	mkdir -p "$(TARGET_RT_DIR)"
 
 $(TARGET_RT_DIR)/rt-%.o: %.cpp | $(TARGET_RT_DIR)
-	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) $(STD_FLAGS) $(WARN_FLAGS) -O2 -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) $(STD_FLAGS) $(WARN_FLAGS) $(RT_FRAME_WARN) -O2 -c -o "$@" "$<"
 
 $(TARGET_RT_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(TARGET_RT_DIR)
-	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) -x c -std=c99 -O2 -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) -x c -std=c99 $(RT_FRAME_WARN) -O2 -c -o "$@" "$<"
 
 $(TARGET_RT_DIR)/libsalus_rt.a: $(TARGET_RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(TARGET_RT_OBJS))

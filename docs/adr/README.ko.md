@@ -21,6 +21,7 @@
 | ADR-009 | 표준 판본과 법률 적용 범위, Salus 코딩 규칙, 제품 조직의 인허가 제출 판단을 분리합니다. | [표준과 책임](../07-regulatory.ko.md#71-관련-규격과-salus의-접점) · [G0 공개 근거](../prereg/g0-standards.md) |
 | ADR-010 | 언어 독립 자산을 조기에 축적하고 단일 A01 MVP와 중단 규칙을 둡니다. 3D·정밀 모드·Class C·C++ 헤더 상호운용은 후속 단계로 배정합니다. | [단계와 검증 게이트](../08-roadmap.ko.md#83-두-트랙-단계-관문) · [투자 판정](../prereg/g1-investment.md) |
 | ADR-011 | 장기 GUI 기반 착수 전에 결정적 UI 모델(Display List)과 Zero-SOUP 선형 리소스(`term::*`) 기반 TUI 아키텍처를 선행 도입합니다. 모델 계층은 3개 실행 엔진(`salus verify`)으로 검증하고, 터미널 제어는 `live_io`에 격리합니다. | [TUI 아키텍처 및 API 명세](../tui-architecture.md) · [GUI 경계](../08-roadmap.ko.md#814-gui-지원-계획) |
+| ADR-012 | C-ABI 코어 임베딩을 1급으로 지원하는 안전 우선 의료 시스템 언어(선택지 A)를 채택했습니다: LLVM 값 언박싱, `#[repr(C)]` FFI, 반복형 drop, 침투형 `Arc<T>`, `--release` `-O3`(ThinLTO 유예), `bus factor = 1` 조건의 `#488`–`#490` 단계적 경계 수립. | [ADR-012](adr-012-systems-vs-domain-core.ko.md) · [현재 구현 상태](../guide/status.ko.md) |
 
 ## 프로젝트 결정의 인덱스
 

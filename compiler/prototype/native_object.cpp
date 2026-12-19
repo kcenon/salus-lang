@@ -22,19 +22,18 @@ void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
 }
 
 Object* salus_arc_wrap(Object* box) {
-    auto handle = std::make_unique<Object>();
-    handle->arc = std::make_shared<salus::ArcStorage<Object*>>(box);
-    return handle.release();
+    if (!box) return nullptr;
+    box->shared_refs.store(1, std::memory_order_relaxed);
+    return box;
 }
 
 Object* salus_arc_clone(Object* source) {
-    auto handle = std::make_unique<Object>();
-    handle->arc = source->arc;
-    handle->arc->retain();
-    return handle.release();
+    if (!source) return nullptr;
+    source->shared_refs.fetch_add(1, std::memory_order_relaxed);
+    return source;
 }
 
-Object* salus_arc_borrow(Object* source) { return source->arc->box; }
+Object* salus_arc_borrow(Object* source) { return source; }
 
 std::int32_t salus_vector_len(Object* object) {
     object->retain_gap.finish(object->members);

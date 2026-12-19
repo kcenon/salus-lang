@@ -66,6 +66,9 @@ struct StructShape {
     Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
     std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
     std::optional<Type> vector_element{}; // Vec의 길이는 프레임 타입이 아닌 객체에 있다.
+    bool opaque_resource = false;
+    bool is_arc = false;
+    bool repr_c = false;
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
@@ -204,6 +207,7 @@ struct Function {
     bool block_local = false;
     bool method_specialization = false;
     bool phi_map_body = false;
+    bool result_borrowed = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -303,6 +307,7 @@ struct Module {
     struct ExternDecl {
         std::string name;
         std::vector<Type> params;
+        std::vector<bool> param_borrowed;
         Type result = Type::Unit;
     };
     std::vector<ExternDecl> externs{};

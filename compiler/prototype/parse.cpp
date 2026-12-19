@@ -366,7 +366,13 @@ private:
         return id;
     }
 
-    void function_attribute(Function& fn, std::vector<FieldName>& derives) {
+    struct StructAttributes {
+        std::vector<FieldName> derives;
+        bool repr_c = false;
+        std::optional<Position> repr_pos{};
+    };
+
+    void function_attribute(Function& fn, StructAttributes& attrs) {
         advance(); // '#['
         const Position pos = cur_.pos;
         if (is_word("derive")) {
@@ -376,13 +382,32 @@ private:
             for (;;) {
                 const Position name_pos = cur_.pos;
                 std::string name = expect_name("a derive name");
-                derives.push_back(FieldName{name_pos, std::move(name)});
+                attrs.derives.push_back(FieldName{name_pos, std::move(name)});
                 if (!is_punct(",")) break;
                 advance();
                 if (is_punct(")")) break;
             }
             expect_punct(")", "after derive arguments");
             expect_punct("]", "to close the derive attribute");
+            start_line(formatting::Before::Line);
+            return;
+        }
+        if (is_word("repr")) {
+            advance();
+            expect_punct("(", "after 'repr'");
+            if (is_punct(")")) syntax_error(cur_.pos, "#[repr(...)] currently only supports `C`");
+            const Position arg_pos = cur_.pos;
+            std::string layout = expect_name("a layout representation such as `C`");
+            if (layout != "C") syntax_error(arg_pos, "#[repr(...)] currently only supports `C`");
+            if (is_punct(",")) {
+                advance();
+                if (!is_punct(")")) syntax_error(cur_.pos, "#[repr(...)] currently only supports `C`");
+            }
+            expect_punct(")", "after repr arguments");
+            expect_punct("]", "to close the repr attribute");
+            if (attrs.repr_c) syntax_error(pos, "duplicate #[repr(C)]");
+            attrs.repr_c = true;
+            attrs.repr_pos = pos;
             start_line(formatting::Before::Line);
             return;
         }
@@ -432,13 +457,20 @@ private:
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
         Function function;
-        std::vector<FieldName> derives;
+        StructAttributes attrs;
         bool has_fn_attr = false;
         while (is_punct("#[")) {
-            const std::size_t before = derives.size();
-            function_attribute(function, derives);
-            if (derives.size() == before) has_fn_attr = true;
+            const std::size_t before_derives = attrs.derives.size();
+            const bool before_repr = attrs.repr_c;
+            function_attribute(function, attrs);
+            if (attrs.derives.size() == before_derives && attrs.repr_c == before_repr) has_fn_attr = true;
         }
+        auto reject_struct_only_attrs = [&] {
+            if (!attrs.derives.empty())
+                syntax_error(attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            if (attrs.repr_c)
+                syntax_error(*attrs.repr_pos, "#[repr(C)] is only allowed on struct declarations");
+        };
         if (!function.is_test && !function.trace.verifies.empty())
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
@@ -456,8 +488,7 @@ private:
             if (!is_word("fn")) unexpected("'fn' after 'constexpr'");
         }
         if (is_word("fn")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             function.is_async = async;
             function.exported = exported;
             parse_function(start, function);
@@ -465,8 +496,7 @@ private:
         } else if (has_fn_attr) {
             unexpected("a function declaration after the attribute");
         } else if (is_word("type")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             Structure range = parse_range_type(start);
             range.exported = exported;
             program.structures.push_back(std::move(range));
@@ -474,37 +504,33 @@ private:
             std::vector<Function> associated;
             Structure structure = parse_structure(start, &associated);
             structure.exported = exported;
-            structure.derives = std::move(derives);
+            structure.derives = std::move(attrs.derives);
+            structure.repr_c = attrs.repr_c;
+            structure.repr_pos = attrs.repr_pos;
             expand_struct_derives(structure, associated);
             program.structures.push_back(std::move(structure));
             std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
         } else if (is_word("const")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.constants.push_back(parse_module_constant(start, exported));
         } else if (is_word("concept")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.concepts.push_back(parse_concept(start, exported));
         } else if (is_word("impl")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             if (exported) syntax_error(start, "an impl block cannot be marked `export`");
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
         } else if (is_word("extern")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             parse_extern_block(program, exported);
         } else {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
     }
@@ -1301,14 +1327,17 @@ private:
             start_line(formatting::Before::Line);
             const Position member_start = cur_.pos;
             Function attr_target;
-            std::vector<FieldName> derives;
+            StructAttributes member_attrs;
             bool has_member_attr = false;
             while (is_punct("#[")) {
                 const Position attr_pos = cur_.pos;
-                const std::size_t before = derives.size();
-                function_attribute(attr_target, derives);
-                if (derives.size() > before) {
-                    syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+                const std::size_t before = member_attrs.derives.size();
+                function_attribute(attr_target, member_attrs);
+                if (member_attrs.derives.size() > before) {
+                    syntax_error(member_attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+                }
+                if (member_attrs.repr_c) {
+                    syntax_error(*member_attrs.repr_pos, "#[repr(C)] is only allowed on struct declarations");
                 }
                 if (attr_target.is_test) {
                     syntax_error(attr_pos, "#[test] is not allowed on struct methods");

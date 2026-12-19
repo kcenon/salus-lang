@@ -331,7 +331,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                    "-fno-omit-frame-pointer"});
     } else if (release) {
-        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+        words.insert(words.end(), {"-O3", "-fPIE", "-fstack-protector-strong"});
         if (target_is_apple(target_triple)) {
             // 링크 뒤 strip만 하면 임시 오브젝트 경로·시각이 LC_UUID와 서명에 남을 수 있다.
             words.insert(words.end(), {"-Wl,-dead_strip", "-Wl,-S"});
@@ -380,7 +380,7 @@ void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize,
         words.insert(words.end(), {"-O1", "-g", "-fsanitize=address,undefined",
                                    "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"});
     } else if (release) {
-        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+        words.insert(words.end(), {"-O3", "-fPIE", "-fstack-protector-strong"});
     } else {
         words.push_back("-O2");
     }
@@ -434,7 +434,7 @@ void write_all(int fd, const std::string& data) {
 
 std::string read_all(int fd) {
     std::string data;
-    char buffer[1 << 16];
+    char buffer[4096];
     for (;;) {
         const ssize_t n = pread(fd, buffer, sizeof buffer, static_cast<off_t>(data.size()));
         if (n == 0) return data;
@@ -588,7 +588,8 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     std::vector<std::string> words{configured && *configured ? configured : "clang"};
     if (!target_triple.empty()) words.push_back("--target=" + target_triple);
     if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
-    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : "-O2",
+    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : (release ? "-O3" : "-O2"),
+                               sanitize ? "-Wframe-larger-than=16384" : "-Wframe-larger-than=8192",
                                "-I" + (repo_root / "runtime" / "abi").string(),
                                "-I" + repo_root.string()});
     if (sanitize) {
@@ -1054,7 +1055,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         fs::path(custom_cxx).filename() == "clang++";
     const std::string mod_key_material =
         ir_text + "|" + effective_cxx_id + "|" + target_triple + "|" + sysroot + "|" +
-        (release ? "R" : "D") + "|" + (sanitize_native ? "S" : "N");
+        (release ? "R3" : "D") + "|" + (sanitize_native ? "S" : "N");
     const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
     const fs::path cached_mod_obj = obj_cache_dir / ("mod-" + mod_key + ".o");
     fs::path mod_input = ll;
@@ -1106,7 +1107,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
             std::string key_material = std::string(shim_name) + "|" + effective_cc_id + "|" + target_triple + "|" +
-                                       sysroot + "|" + (release ? "R" : "D") + "|" +
+                                       sysroot + "|" + (release ? "R3" : "D") + "|" +
                                        (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
                                        abi_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {

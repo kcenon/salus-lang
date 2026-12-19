@@ -84,13 +84,62 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         }
         const Signature& sig = ext_it->second;
         require_arity(e, path, sig.params.size(), e.args.size());
+        ExprInfo info;
+        struct BorrowedPlace {
+            const BindingType* root;
+            std::vector<std::string> path;
+            bool exclusive;
+        };
+        auto extract_field_path = [](const Expr& place) {
+            std::vector<std::string> segments;
+            const Expr* cur = &place;
+            while (cur->kind == Expr::Kind::Field && !cur->args.empty()) {
+                segments.push_back(cur->text);
+                cur = &cur->args.front();
+            }
+            std::reverse(segments.begin(), segments.end());
+            return std::pair{cur, std::move(segments)};
+        };
+        auto paths_overlap = [](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+            const std::size_t n = std::min(a.size(), b.size());
+            for (std::size_t k = 0; k < n; ++k) {
+                if (a[k] != b[k]) return false;
+            }
+            return true;
+        };
+        std::vector<BorrowedPlace> borrowed_places;
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
-            const Type actual = check_expected(e.args[i], scope, sig.params[i]);
-            require_assignable(sig.params[i], actual, e.args[i].pos,
+            const Type& expected = sig.params[i];
+            const Type actual = expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
+                                expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
+                                                            check_expected(e.args[i], scope, expected);
+            if (expected.exclusive_structure) {
+                info.exclusive_structure_args.resize(e.args.size());
+                info.exclusive_structure_args[i] = true;
+            }
+            if (expected.shared_structure) {
+                const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+                    ? e.args[i].args.front()
+                    : e.args[i];
+                const auto [root_ptr, field_path] = extract_field_path(place);
+                if (root_ptr->kind == Expr::Kind::Name) {
+                    if (const auto* root_binding = scope.find(root_ptr->text)) {
+                        for (const auto& prev : borrowed_places) {
+                            if (prev.root == root_binding && paths_overlap(prev.path, field_path) &&
+                                (prev.exclusive || expected.exclusive_structure)) {
+                                fail(e.args[i].pos, "E_BORROW",
+                                     "cannot borrow `" + root_ptr->text +
+                                         "` as mutable while it is already borrowed in the same call");
+                            }
+                        }
+                        borrowed_places.push_back({root_binding, field_path, expected.exclusive_structure});
+                    }
+                }
+            }
+            require_assignable(expected, actual, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " of extern `" + path + "`");
         }
         if (current_function_) ffi_effects_.insert(current_function_);
-        ExprInfo info;
         info.type = sig.result;
         info.extern_callee = path;
         return record(e, std::move(info));

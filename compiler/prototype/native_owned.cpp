@@ -10,8 +10,10 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -62,26 +64,38 @@ void salus_set_panic_notifier(void (*fn)(std::int32_t), std::int32_t attempt) {
     active_panic_attempt = attempt;
 }
 
-// 소멸자와 자식 필드의 정리를 수행한다. 정상 종료와 패닉 언와인드에서 같은 객체를 두 번 정리하지 않도록 소유권을 따른다.
+// Iterative LIFO destructor and child release; avoids C++ stack overflow on deep owned trees.
 void salus_owned_drop(Object* ptr, std::int32_t depth) {
     if (!ptr) return;
-    std::unique_ptr<Object> object(ptr);
-    std::size_t remaining = object->members.size();
-    try {
-        if (object->destructor) {
-            if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);
-            Depth cleanup(destructor_depth);
-            salus::coop::detail::SyncRegion synchronous;
-            object->destructor(depth, object.get());
+    std::vector<Object*> work{ptr};
+    std::exception_ptr pending_panic;
+    std::optional<Depth> unwind_guard;
+    while (!work.empty()) {
+        Object* cur = work.back();
+        work.pop_back();
+        if (!cur) continue;
+        if (cur->shared_refs.load(std::memory_order_relaxed) != 0 &&
+            cur->shared_refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+            continue;
         }
-        object->drop_children(remaining, [depth](Object* child) { salus_owned_drop(child, depth); });
-    } catch (const Panic&) {
-        // 커서는 이미 실패한 자식을 지나갔다. 첫 패닉이 전파되는 동안
-        // 나머지 필드는 여전히 이 객체에 속한다.
-        Depth unwind(child_unwind_depth);
-        object->drop_children(remaining, [depth](Object* child) { salus_owned_drop(child, depth); });
-        throw;
+        std::unique_ptr<Object> object(cur);
+        if (object->destructor) {
+            try {
+                if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);
+                Depth cleanup(destructor_depth);
+                salus::coop::detail::SyncRegion synchronous;
+                object->destructor(depth, object.get());
+            } catch (const Panic&) {
+                if (!pending_panic) {
+                    pending_panic = std::current_exception();
+                    unwind_guard.emplace(child_unwind_depth);
+                }
+            }
+        }
+        object->release_children([&](Object* child) { work.push_back(child); });
     }
+    unwind_guard.reset();
+    if (pending_panic) std::rethrow_exception(pending_panic);
 }
 
 void salus_check_call(std::int32_t depth, const char* name, const char* source,
