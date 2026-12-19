@@ -3,7 +3,7 @@
 > **Language**: **English** | [한국어](README.ko.md)
 
 > [!NOTE]
-> **Separate Reality from Target Design**: Salus documentation is organized so readers always know **what runs in the prototype today** versus **what is specified for v1 and post-v1 product releases**. Salus is a design draft (v0.1.6) and experimental C++20/LLVM prototype suitable for evaluation and synthetic-data testing only — **not for clinical software or real patient data**.
+> **Separate Reality from Target Design**: Salus documentation is organized so readers always know **what runs in the prototype today** versus **what is specified for v1 and post-v1 product releases**. Salus is a design draft and experimental C++20/LLVM prototype (`v0.2.0-alpha.1`) suitable for evaluation and synthetic-data testing only — **not for clinical software or real patient data**.
 
 ![Salus Documentation Architecture & Reading Paths](images/diagrams/docs-navigation-map.svg)
 
@@ -58,6 +58,6 @@ Design specifications defining the target v1 (`Class A/B`) and long-term (`Class
 | Area | Primary Documents |
 |---|---|
 | **Pre-Qualification & Security** | [Safety Manual (IEC 62304 Class A/B)](safety-manual.md) · [Security Policy & CVD](../SECURITY.md) |
-| **Roadmap & Decisions** | [Implementation Roadmap](08-roadmap.md) · [Conservative Review](09-conservative-review.md) · [Architecture Decisions (`adr/`)](adr/README.md) · [Anomaly List](anomalies.md) |
+| **Roadmap & Decisions** | [Implementation Roadmap](08-roadmap.md) · [Conservative Review](09-conservative-review.md) · [Architecture Decisions (`adr/`)](adr/README.md) · [Versioning & Compatibility Policy](versioning-policy.md) · [Anomaly List](anomalies.md) |
 | **Formal Specifications** | [EBNF Grammar](../spec/grammar.ebnf) · [Grammar Conformance](../spec/grammar-conformance.md) · [Claims Register](../spec/claims.md) · [Diagnostic Catalog](../spec/diagnostics.md) · [Gateway Transitions](../spec/gateway-transitions.md) · [P0 Hazard Analysis](../spec/p0-hazards.md) · [SOUP Inventory](../spec/soup-inventory.md) |
 | **Preregistration & Verification Tools** | [Preregistrations & Benchmarks (`prereg/`)](prereg/g1-comparison.md) · [Doccheck Guide](../tools/doccheck/README.md) · [Korean Terminology Guide](korean-terminology.md) · [Declarative Tests](../tests/ui/declarative/README.md) |

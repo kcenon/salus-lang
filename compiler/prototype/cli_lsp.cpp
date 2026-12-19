@@ -7,6 +7,7 @@
 #include "modules.hpp"
 #include "navigation.hpp"
 #include "syntax.hpp"
+#include "version.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -2175,7 +2176,8 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 "\"documentFormattingProvider\":true,"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},"
-                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.4.0\"}}";
+                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"" +
+                std::string(salus::kSalusVersion) + "\"}}";
             if (id) send_response(out, *id, caps);
         } else if (method == "shutdown") {
             shutdown_requested = true;

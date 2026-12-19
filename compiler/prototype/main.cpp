@@ -28,6 +28,7 @@
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
 #include "units.hpp"
+#include "version.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
 #include "project.hpp"
@@ -80,7 +81,7 @@ bool valid_doc_module_name(std::string_view name) {
     return true;
 }
 
-constexpr std::string_view kSalusVersion = "0.1.6";
+constexpr std::string_view kSalusVersion = salus::kSalusVersion;
 
 constexpr std::string_view usage_text =
     "usage: salus <command> [options] [target]\n"

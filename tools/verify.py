@@ -107,7 +107,7 @@ class Broad(NamedTuple):
 
 ALWAYS = "always"
 PROCESSOR = "compiler/prototype/"
-FULL_RUN_PATHS = ("tools/verify.py", "compiler/prototype/Makefile", "review/prototype-rust/Cargo.toml",
+FULL_RUN_PATHS = ("tools/verify.py", "VERSION", "compiler/prototype/Makefile", "review/prototype-rust/Cargo.toml",
                   "review/prototype-rust/Cargo.lock", "editors/vscode/package.json", "editors/vscode/package-lock.json")
 _PROTO_TESTS = "tests/prototype/"
 _EXAMPLES = Broad("examples/")
@@ -236,13 +236,21 @@ STAGE_INPUTS = {
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
     "compiler-audit-allow": (PROCESSOR, "tests/prototype/test_compiler_audit_and_allow.py"),
     "phi-generic": (PROCESSOR, "tests/prototype/test_phi_generic.py"),
-    "cli-lint-safety-class": (PROCESSOR, "tests/prototype/test_cli_lint_and_safety_class.py"),
+    "cli-lint-safety-class": (
+        PROCESSOR,
+        "VERSION",
+        "Dockerfile",
+        "editors/vscode/package.json",
+        "tools/qualification_kit.py",
+        "tests/prototype/test_cli_lint_and_safety_class.py",
+    ),
     "cli-pkg-lock": (PROCESSOR, "tests/prototype/test_cli_pkg_lock.py"),
     "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
     "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
     "cli-sbom-provenance": (
         PROCESSOR,
+        "VERSION",
         "stdlib/",
         "runtime/",
         "tests/prototype/test_cli_sbom_provenance.py",
@@ -309,13 +317,13 @@ STAGE_INPUTS = {
                   "runtime/adapters/kcenon.lock.json", "stdlib/", "runtime/",
                   "tools/cvd_drill.py", "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
                   "tests/prototype/test_cvd_drill.py"),
-    "qualification-kit": (PROCESSOR, "docs/safety-manual.md", "SECURITY.md",
+    "qualification-kit": (PROCESSOR, "VERSION", "docs/safety-manual.md", "SECURITY.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
                           "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",
                           "tools/qualification_kit.py", "tools/salus_evidence.py",
                           "tests/prototype/test_qualification_kit.py"),
-    "g4-review-dossier": (PROCESSOR, "SECURITY.md", "docs/safety-manual.md",
+    "g4-review-dossier": (PROCESSOR, "VERSION", "SECURITY.md", "docs/safety-manual.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
                           "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",

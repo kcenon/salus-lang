@@ -10,6 +10,7 @@
 #include "syntax.hpp"
 #include "third_party/monocypher/monocypher.h"
 #include "units.hpp"
+#include "version.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -613,13 +614,14 @@ int sbom_command(int argc, char** argv) {
             components.push_back({comp_name, "library", comp_name, "", "", "required", "", src_sha, "", "", "", "", ""});
         }
 
+        const std::string salus_ver(salus::kSalusVersion);
         const auto compiler_sha = digest_single_file_exact(compiler_bin);
         components.push_back({
             unique_name("salus", compiler_sha.value_or("")),
             "application",
             "salus",
-            "0.1.6",
-            "pkg:generic/salus@0.1.6",
+            salus_ver,
+            "pkg:generic/salus@" + salus_ver,
             "required",
             "Apache-2.0 WITH LLVM-exception",
             compiler_sha.value_or(""),
@@ -673,8 +675,8 @@ int sbom_command(int argc, char** argv) {
             unique_name("libsalus_rt", rt_sha.value_or("")),
             "library",
             "libsalus_rt",
-            "0.1.6",
-            "pkg:generic/libsalus_rt@0.1.6",
+            salus_ver,
+            "pkg:generic/libsalus_rt@" + salus_ver,
             "required",
             "Apache-2.0 WITH LLVM-exception",
             rt_sha.value_or(""),
@@ -697,8 +699,8 @@ int sbom_command(int argc, char** argv) {
                     unique_name(comp_name, shim_sha.value_or("")),
                     "library",
                     comp_name,
-                    "0.1.6",
-                    "pkg:generic/" + std::string(purl_name) + "@0.1.6",
+                    salus_ver,
+                    "pkg:generic/" + std::string(purl_name) + "@" + salus_ver,
                     "required",
                     "Apache-2.0 WITH LLVM-exception",
                     shim_sha.value_or(""),
@@ -875,7 +877,8 @@ int sbom_command(int argc, char** argv) {
             std::cout << "{\"spdxVersion\":\"SPDX-2.3\",\"dataLicense\":\"CC0-1.0\","
                       << "\"SPDXID\":\"SPDXRef-DOCUMENT\",\"name\":" << json_escape(doc_name)
                       << ",\"documentNamespace\":" << json_escape(doc_ns)
-                      << ",\"creationInfo\":{\"created\":\"1970-01-01T00:00:00Z\",\"creators\":[\"Tool: salus-0.1.6\"]}"
+                      << ",\"creationInfo\":{\"created\":\"1970-01-01T00:00:00Z\",\"creators\":[\"Tool: salus-"
+                      << salus::kSalusVersion << "\"]}"
                       << ",\"packages\":[";
             for (std::size_t ci = 0; ci < components.size(); ++ci) {
                 const auto& c = components[ci];

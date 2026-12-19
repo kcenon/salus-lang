@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
+      - "VERSION"
       - "editors/vscode/**"
       - "compiler/prototype/**"
       - ".github/workflows/vscode-vsix.yml"
@@ -43,17 +44,19 @@ jobs:
       - name: Verify VSIX contents, ELF64 x86-64 binary, and smoke run
         run: |
           set -euo pipefail
-          vsix="editors/vscode/salus-linux-x64-0.39.0.vsix"
+          full_ver="$(tr -d '\r\n' < VERSION)"
+          vsix_ver="${full_ver%%-*}"
+          vsix="editors/vscode/salus-linux-x64-${vsix_ver}.vsix"
           test -f "$vsix"
           check_dir="$RUNNER_TEMP/vsix-check"
           rm -rf "$check_dir"
           mkdir -p "$check_dir"
           unzip -q "$vsix" -d "$check_dir"
-          python3 -IB - "$check_dir/extension/package.json" <<'EOF'
+          python3 -IB - "$check_dir/extension/package.json" "$vsix_ver" <<'EOF'
           import json, sys
           with open(sys.argv[1], encoding="utf-8") as fh:
               pkg = json.load(fh)
-          assert pkg["version"] == "0.39.0", f"unexpected version: {pkg['version']}"
+          assert pkg["version"] == sys.argv[2], f"unexpected version: {pkg['version']} != {sys.argv[2]}"
           print("Verified VSIX package.json version:", pkg["version"])
           EOF
           test -f "$check_dir/extension/bin/libsalus_rt.a"

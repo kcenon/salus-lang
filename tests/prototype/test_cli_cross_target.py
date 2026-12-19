@@ -130,6 +130,14 @@ class CliCrossTargetTest(unittest.TestCase):
             "aarch64-apple-darwin",
             "SHA256SUMS",
             "salus build --release --target",
+            "Verify single authoritative VERSION alignment",
+            ".cyclonedx.sbom.json",
+            ".provenance.json",
+            ".tar.gz.sig",
+            ".tar.gz.pub",
+            "--prerelease",
+            "GH_REPO: ${{ github.repository }}",
+            "--verify-tag",
         ):
             self.assertIn(token, text)
 

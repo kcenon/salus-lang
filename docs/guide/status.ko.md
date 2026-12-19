@@ -6,7 +6,7 @@
 
 ## 한 줄 요약
 
-Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토타입** 단계입니다. 프로토타입으로 프로그램을 작성·검사·실행·디버깅·테스트·빌드할 수 있지만 v1 정식 제품은 아니며, **의료기기 소프트웨어와 실제 환자 데이터에는 사용할 수 없습니다.**
+Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토타입(`v0.2.0-alpha.1`, [`VERSION`](../../VERSION))** 단계입니다. POSIX 지원 타깃(`ADR-013`)에서 프로그램을 작성·검사·실행·디버깅·테스트·빌드할 수 있지만 v1 정식 제품은 아니며, **의료기기 소프트웨어와 실제 환자 데이터에는 사용할 수 없습니다.** [버전 정책](../versioning-policy.ko.md) · [POSIX 플랫폼 정책 (ADR-013)](../adr/adr-013-posix-v1-platform-policy.ko.md)
 
 - **공식 단계**: 트랙 L(언어) **P0**, **P1a**, **P1b**, **P2**를 완료해(2026-12-17 P1b/P2 종료 및 **G2 통과** 승인, 결정 #22) 공식적으로 **P3**에 진입했습니다.
 - **통과한 검증 게이트**: **G0(착수)**, **G1(투자·IEC 62304 절차·트랙 M 기준선)**, **G2(의미 일치)** 통과를 완료했습니다. 다음 공식 판정 게이트는 **G3(의료 정확성·MVP)**이며, G3 이후 게이트는 아직 공식 통과 기록이 없습니다.
@@ -22,9 +22,9 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **컴파일러와 3-엔진 코어** | 외부 C++ 의존성 없는 C++20 단일 프론트엔드 기반 AST·MIR VM·LLVM 네이티브 AOT 3-엔진 동작 일치(parity)(`--engines=both`), `#![safety_class(A\|B\|C)]` 정적 프로파일 규칙(`#[init]`, `#[bounded(N)]`, `#[req]`), `Send`/`Sync` 검사 | [시스템 아키텍처](../architecture.ko.md) · [언어 둘러보기](language.ko.md) |
 | **제네릭·Concept·NLL borrow** | 교차 모듈 중첩 다중 파라미터 제네릭, 제네릭 소멸자 `~T()`, 구체·제네릭 `impl<T>`(교차 모듈 `impl Concept for mod::Target` 포함), 타입 바인딩 기반 `Self::Assoc`/`T::Assoc` 해석과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(`Vec`/`Arc`/`Option`/중첩/제네릭), CFG NLL borrow 검사(일반/전달 `&mut T`, 개별 필드 borrow 분할(disjoint field borrow), 고정 배열 `[T; N]` 및 `&mut Vec` 인덱스(index) 접근, 댕글링 차단 참조 반환) | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
 | **의료·combinator 타입** | `Quantity` 단위 다형성, 임상 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 로그 기반 `reveal`, `Option`/`Result`/`Vec` 함수형 combinator | [안전 타입](safety.ko.md) |
-| **표준 라이브러리 (23종)** | 3계층 `stdlib/salus/`: 순수 3-엔진 코어(8종), 합성 임상 프로토콜(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
-| **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
-| **툴체인·IDE·패키징** | `salus build --release` 보안 강화(hardening), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`0.39.0`) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
+| **표준 라이브러리 (23종)** | 3계층 `stdlib/salus/`: **3-엔진 모듈 14종**(순수 `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow` + `LiveIo` `cli`, `env`, `fs`, `net`)과 **네이티브 FFI(`extern "C"`) 모듈 9종**(`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`; AST/MIR에서는 `E_RUNTIME`으로 fail-closed 종료) | [표준 라이브러리](stdlib.ko.md) |
+| **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, 스택리스 MIR 코루틴 실행기, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
+| **툴체인·IDE·패키징** | `salus build --release`(`-O3`) 보안 강화(hardening), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`VERSION` `0.2.0-alpha.1`과 정합된 `0.2.0` 사전 릴리스) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
 | **이중 런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 21개 + 독립 C99 shim 5종) 대 선택형 `kcenon` C++20 어댑터(**9개 생태계 저장소**) — 6종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 | **임상 프로젝트와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 10종, 아키텍처 패턴 예제(archetype) 6종, Tier-0 결정론적 TUI 앱 3종(ADR-011), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
 
@@ -49,7 +49,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **테스트와 추적성** | `#[test]`, 요구사항 추적성(`salus trace`, `--impact`), 프로젝트 검증(`salus verify`), 패키지 잠금/벤더링(`salus pkg`) |
 | **디버깅과 리플레이** | 다중 파일 MIR 소스 디버거(중단점, 조건식, 감시, 라이브 리로드), 스케줄 탐색, 암호화 실행 기록/재생 |
 | **런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 소스 + 독립 C99 shim 5종)와 선택형 `kcenon` C++20 정적 링크 어댑터(**9개 저장소**, `runtime/abi/salus_rt_*.h`) |
-| **VS Code 확장** | 진단, 실행/빌드, 테스트 탐색기, DAP 디버깅, 정의로 이동, 코드 포매팅, 스케줄 탐색, 실행 기록 재생(0.39.0 — `darwin-arm64`·`linux-x64` VSIX 검증 완료) |
+| **VS Code 확장** | 진단, 실행/빌드, 테스트 탐색기, DAP 디버깅, 정의로 이동, 코드 포매팅, 스케줄 탐색, 실행 기록 재생(`VERSION` `0.2.0-alpha.1`과 정합된 `0.2.0` 사전 릴리스 — `darwin-arm64`·`linux-x64` VSIX 검증 완료) |
 
 ## 아직 없는 것
 
@@ -58,7 +58,7 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
   - **v1 이후/보류**: `i128`, `u128`, `isize`, 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 borrowed Future, 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 shim과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 프로토타입 런타임 계층입니다.
 - **규제 도구**: 공식 P5 규제 등급 `audit`/`evidence` 패키지 밸리데이션, 컴파일러 툴 적격성 평가, 외부 침투 테스트 및 규제 전문가 검토(프로토타입 `salus new`, `lsp`, `bindgen`, `lint`, `doc`, `sbom`, `provenance`, `verify-binary`, `seal`/`unseal`, `coverage-matrix`, `audit`/`evidence`, ECDSA P-256 릴리스 서명은 구현되어 있습니다).
-- **플랫폼**: 공식 v1 목표는 Linux x86-64이며, macOS arm64는 검증된 개발 환경, Windows는 미검증 상태입니다.
+- **플랫폼**: v0.x/v1 공식 지원 POSIX 타깃은 `x86_64-unknown-linux-gnu`(1차 CI·적격성 목표), `aarch64-unknown-linux-gnu`(Docker·릴리스 CI), `aarch64-apple-darwin`(전체 PR 회귀·릴리스 CI)입니다. 네이티브 Windows 호스트·트리플(`*-windows-*`, MSVC, MinGW)은 [ADR-013](../adr/adr-013-posix-v1-platform-policy.ko.md)에 따라 공식 미지원이며 fail-closed 차단됩니다(`#89` 이연).
 
 ## 로드맵
 
@@ -89,9 +89,9 @@ Salus는 **언어 설계 초안(v0.1.6) 및 실행 가능한 3-엔진 프로토�
 | **네이티브 컴파일러·런타임 아키텍처** | **2.0 / 5.0** | `libsalus_rt.a`는 순수 C99가 아닌 **C++20 `.cpp` 21개** + C99 shim 조합이며, 구조체·열거형·배열을 힙 셀(`24–32B`)로 박싱(boxing)하고 `async`는 태스크마다 OS 스레드를 생성하며 디버그/릴리스 모두 `-O2`를 씁니다. 컴파일러 커버리지는 기본 **`62.88% / 51.87%`**, CLI 포함 **`77.03% / 68.80%`**(75개 파일, [quality-d41e7d1.md](../../review/quality/quality-d41e7d1.md))입니다(`#487`–`#488`). |
 | **표준 라이브러리·의료 도메인 깊이** | **2.2 / 5.0** | `#489`에서 C99·`kcenon` 양 백엔드(DICOM `> 2 MiB` PixelData·중첩 `SQ`·Implicit/Explicit LE·수치/이진 VR·TLS 1.3 mTLS C-ECHO/C-STORE·`EUC-KR`/`ISO 2022 IR 149`, 스트리밍 MLLP, `Phi<str>` HL7/DICOM 접근자, HTTP 커스텀 헤더·응답 헤더, R4 `Patient`/`Observation`/`ImagingStudy` 왕복 보존, `journal_list_pending()`, XChaCha20-Poly1305, HMAC-SHA256 외부 체크포인트, 다중 요청 `hospital_gateway`/`mllp_bridge`/`pacs_scp` 데몬)를 구현했으나, FHIR R5·공식 IG 검증·전체 PS3.6 생성 사전·정식 `med.workflow` 조정 계층은 남아 있습니다. |
 | **테스트·CI·퍼징 무결성** | **2.9 / 5.0** | 순수 Python 시뮬레이션 15개 스위트(`3,598 LOC`)가 `tools/verify.py` `safety-pr`에 섞여 있고(`#485`), 문서 예제 257건 중 **27건 미통과**(차단 18, 진단 불일치 2, 보류 7, `quality-d41e7d1.md:43-45`)이며, 형식적 퍼저(`port=0, timeout=0`, IR 문자열 grep)와 `kcenon` 어댑터 링크 **0건**인 `kcenon-soak.yml` 수정이 필요합니다(`#486`). |
-| **개발 도구·크로스 플랫폼** | **2.0 / 5.0** | `format.cpp`가 `<<`/`>>`를 잘못된 구문 `< <`/`> >`로 깨뜨리고, 네이티브 LSP는 `.` 자동 완성과 실시간 시그니처가 부족하며, VS Code 기본값이 `legacy` 모드입니다(`#484`). Windows 빌드는 **0% CI**로 미지원·오류 상태입니다(`#490`). |
-| **임상·규제 준비도** | **0.8 / 5.0** | 78개 Claim 중 **54건 `설계만`**(PHI/Secret UI 0/8 검증, `증거 확보` 18건, `시험함` 6건), G0 규격 검토는 **12~39쪽 미리보기 PDF** 기반([g0-standards.ko.md](../prereg/g0-standards.ko.md))이며, `#482`에서 Python XOR(`PT-F15`) 폐기·OWASP Argon2id 업그레이드(`PT-F16`)·SBOM(`CycloneDX`/`SPDX`) 및 `salus audit` `LiveIo` 권한 추출을 반영했으나 **외부 독립 검토자 0명**, 릴리스 0건, bus factor = 1입니다(`#32`). |
-| **종합 평가** | **PoC 2.5 / 운영 0.8** | 단계별 개선 로드맵([로드맵 #479](https://github.com/kcenon/salus-lang/issues/479) -> `#480`–`#490`)이 진행 중인 **Pre-Alpha 연구용 프로토타입(TRL 3–4)**입니다. **임상 및 실제 환자 데이터에는 사용할 수 없습니다.** |
+| **개발 도구·크로스 플랫폼** | **2.0 / 5.0** -> **개선 반영 (`#484`, `#490`)** | `#484`에서 `format.cpp` 시프트·비트 연산 구문 파손 수정, 네이티브 LSP(`. ` 자동 완성·시그니처 도움말) 고도화, VS Code 현대적 기본값을 반영했고, `#490`에서 POSIX 전용 v1 정책(`ADR-013` 및 Windows fail-closed 차단), macOS arm64 전체 회귀·C99 shim 새니타이저 CI 승격, 루트 `VERSION`(`0.2.0-alpha.1`) 및 호환성 정책 수립, `simdutf` `5.2.5` 잠금 검증, 14종 대 9종 AST/MIR FFI 경계 명확화를 완료했습니다. |
+| **임상·규제 준비도** | **0.8 / 5.0** | 78개 Claim 중 **54건 `설계만`**(PHI/Secret UI 0/8 검증, `증거 확보` 18건, `시험함` 6건), G0 규격 검토는 **12~39쪽 미리보기 PDF** 기반([g0-standards.ko.md](../prereg/g0-standards.ko.md))이며, `#482`에서 Python XOR(`PT-F15`) 폐기·OWASP Argon2id 업그레이드(`PT-F16`)·SBOM(`CycloneDX`/`SPDX`) 및 `salus audit` `LiveIo` 권한 추출을 반영했으나 **외부 독립 검토자 0명**, 비임상 `v0.2.0-alpha.1` 알파 태그 단계, bus factor = 1입니다(`#32`). |
+| **종합 평가** | **PoC 2.5 / 운영 0.8 (Pre-Alpha -> Alpha 개선 `#480`–`#490` 반영)** | [로드맵 #479](https://github.com/kcenon/salus-lang/issues/479) Wave `0`–`5B` 개선이 반영된 **`v0.2.0-alpha.1` 사전 릴리스 연구용 프로토타입(TRL 3–4)**입니다. 외부 인적 검토(`#32`) 완료 전까지 **임상 및 실제 환자 데이터에는 사용할 수 없습니다.** |
 
 ## Salus를 시험해 볼 때 권장 사항
 
