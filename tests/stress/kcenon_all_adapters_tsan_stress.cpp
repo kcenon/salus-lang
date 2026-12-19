@@ -69,7 +69,7 @@ int main() {
     std::atomic<bool> stop_server{false};
     std::thread server_thread([&]() {
         while (!stop_server.load(std::memory_order_acquire)) {
-            const int32_t conn = salus_rt_tls_accept(listener, 100);
+            const int32_t conn = salus_rt_tls_accept(listener, 2000);
             if (conn == SALUS_NET_ERR_TIMEOUT) continue;
             if (conn < 1) break;
             const char* req = salus_rt_tls_read_str(conn, 4096, 3000);
