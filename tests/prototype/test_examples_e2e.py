@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import codecs
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import pty
@@ -140,10 +141,12 @@ class ExamplesEndToEnd(unittest.TestCase):
         return self.builds[(target, flags, release)]
 
     def _run_exe(self, exe: Path, *, args: tuple[str, ...] = (), stdin: bytes = b"",
-                 merge: bool = False, timeout: int = 60) -> tuple[int, str, str]:
+                 merge: bool = False, timeout: int = 60,
+                 extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        env = {**self.env, **extra_env} if extra_env else self.env
         proc = subprocess.run(
             [str(exe), *args], cwd=ROOT, input=stdin, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT if merge else subprocess.PIPE, env=self.env, timeout=timeout,
+            stderr=subprocess.STDOUT if merge else subprocess.PIPE, env=env, timeout=timeout,
         )
         return proc.returncode, proc.stdout.decode("utf-8"), (proc.stderr or b"").decode("utf-8")
 
@@ -1284,6 +1287,12 @@ class ExamplesEndToEnd(unittest.TestCase):
         )
         idem_key = "3:HIS|7:ADT^A01|12:MSG-GW-E2E-1"
         phi_tokens = ("MRN-SECRET-9001", "HONG", "GILDONG")
+        mrn_key = "salus-e2e-mrn-hmac-key-0001"
+        mrn_key_alt = "salus-e2e-mrn-hmac-key-0002"
+        canonical_mrn = b"salus-gw-mrn-v1|15:MRN-SECRET-9001|0:"
+        expected_fhir_id = "pat-" + hmac.new(mrn_key.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
+        expected_alt_id = "pat-" + hmac.new(mrn_key_alt.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
+        self.assertNotEqual(expected_fhir_id, expected_alt_id)
 
         for release in (False, True):
             tag = "release" if release else "debug"
@@ -1295,6 +1304,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                 db_path = work / "gateway.db"
                 audit_path = work / "gateway.audit"
                 port_file = work / "port.txt"
+                gw_env = {**self.env, "SALUS_GW_MRN_KEY": mrn_key}
 
                 srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=release)
                 cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=release)
@@ -1305,7 +1315,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                         str(db_path), str(audit_path), str(port_file),
                     ],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=self.env,
+                    env=gw_env,
                 )
                 try:
                     port = self._wait_port_file(port_file, srv_proc)
@@ -1329,8 +1339,8 @@ class ExamplesEndToEnd(unittest.TestCase):
                 digest = cli_match.group(1)
 
                 self.assertEqual(srv_res[0], 0, srv_res)
-                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id=pat-9cc23f60e76a sha256={digest}\n", srv_res[1])
-                self.assertIn("audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id=pat-9cc23f60e76a\n", srv_res[2])
+                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={expected_fhir_id} sha256={digest}\n", srv_res[1])
+                self.assertIn(f"audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id={expected_fhir_id}\n", srv_res[2])
 
                 audit_bytes = audit_path.read_bytes()
                 db_bytes = db_path.read_bytes()
@@ -1360,7 +1370,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                         str(db_path), str(audit_path), str(port_file2),
                     ],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=self.env,
+                    env=gw_env,
                 )
                 try:
                     port2 = self._wait_port_file(port_file2, srv_proc2)
@@ -1397,6 +1407,59 @@ class ExamplesEndToEnd(unittest.TestCase):
                     f"recover state=done done=1 pending=0 sha256={digest} chain=tampered chain_rc=-4\n",
                 )
 
+                if release:
+                    # Different MRN HMAC key produces a distinct pseudonym for the exact same patient MRN
+                    port_file_alt = work / "port_alt.txt"
+                    srv_alt = subprocess.Popen(
+                        [
+                            str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                            str(work / "alt.db"), str(work / "alt.audit"), str(port_file_alt),
+                        ],
+                        cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env={**self.env, "SALUS_GW_MRN_KEY": mrn_key_alt},
+                    )
+                    try:
+                        port_alt = self._wait_port_file(port_file_alt, srv_alt)
+                        alt_cli = self._run_exe(
+                            cli_exe,
+                            args=(str(port_alt), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                        )
+                    except Exception:
+                        self._abort_proc(srv_alt)
+                        raise
+                    alt_srv = self._finish_server(srv_alt)
+                    self.assertIn("client-ok status=201 ", alt_cli[1])
+                    self.assertIn(f"fhir_id={expected_alt_id} ", alt_srv[1])
+
+                    # Missing/weak MRN key and CLI-passed secrets fail closed
+                    no_key_res = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "nk.db"), str(work / "nk.audit"), str(work / "nk_port.txt")),
+                    )
+                    self.assertEqual(no_key_res[1], "server-err missing-mrn-key\n")
+                    weak_key_res = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "wk.db"), str(work / "wk.audit"), str(work / "wk_port.txt")),
+                        extra_env={"SALUS_GW_MRN_KEY": "too-short"},
+                    )
+                    self.assertEqual(weak_key_res[1], "server-err missing-mrn-key\n")
+                    cli_secret_srv = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "cs.db"), str(work / "cs.audit"), str(work / "cs_port.txt"),
+                              "1", str(work / "ckpt"), "extra-secret-arg"),
+                        extra_env={"SALUS_GW_MRN_KEY": mrn_key},
+                    )
+                    self.assertEqual(cli_secret_srv[1], "server-err usage\n")
+                    cli_secret_cli = self._run_exe(
+                        cli_exe,
+                        args=("12345", certs["ca"], "-", certs["client_cert"], certs["client_key"],
+                              hl7_payload, "secret-token-on-cli"),
+                    )
+                    self.assertEqual(cli_secret_cli[1], "client-err usage\n")
+
         with self.subTest("multi-request-bearer-checkpoint-pending-recovery"):
             work = self.dir / "hospital_gw_multi"
             certs = self._generate_mtls_certs(work / "certs")
@@ -1406,8 +1469,22 @@ class ExamplesEndToEnd(unittest.TestCase):
             audit_path = work / "gateway.audit"
             ckpt_path = work / "gateway.ckpt"
             port_file = work / "port.txt"
+            mrn_key_file = work / "mrn.key"
+            bearer_file = work / "bearer.tok"
+            hmac_file = work / "hmac.key"
             bearer = "tok-gw-alpha-503"
             hmac_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            mrn_key_file.write_text(f"{mrn_key}\n", encoding="utf-8")
+            bearer_file.write_text(f"{bearer}\n", encoding="utf-8")
+            hmac_file.write_text(f"{hmac_key}\n", encoding="utf-8")
+            for p in (mrn_key_file, bearer_file, hmac_file):
+                os.chmod(p, 0o600)
+            srv_env = {
+                **self.env,
+                "SALUS_GW_MRN_KEY_FILE": str(mrn_key_file),
+                "SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file),
+                "SALUS_GW_HMAC_KEY_FILE": str(hmac_file),
+            }
             hl7_2 = (
                 "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261220090000||ORM^O01|MSG-GW-E2E-2|P|2.5.1\r"
                 "PID|1||MRN-SECRET-9002||LEE^SUJIN||19900105|F"
@@ -1421,35 +1498,48 @@ class ExamplesEndToEnd(unittest.TestCase):
                 [
                     str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
                     str(db_path), str(audit_path), str(port_file),
-                    "5", bearer, str(ckpt_path), hmac_key,
+                    "7", str(ckpt_path),
                 ],
                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=self.env,
+                env=srv_env,
             )
             try:
                 port = self._wait_port_file(port_file, srv_proc)
                 res_health = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], "@health", "-"),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], "@health"),
                 )
                 res_unauth = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "-"),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+                res_bad_same_len = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": "tok-gw-alpha-504"},
+                )
+                res_bad_diff_len = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": "short"},
                 )
                 res_ok1 = self._run_exe(
                     cli_exe,
                     args=(
                         str(port), certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"],
-                        hl7_payload, bearer,
+                        hl7_payload, "--ext",
                     ),
+                    extra_env={"SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file)},
                 )
                 res_dup = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, bearer),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": bearer},
                 )
                 res_ok2 = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_2, bearer),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_2, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file)},
                 )
             except Exception:
                 self._abort_proc(srv_proc)
@@ -1459,24 +1549,27 @@ class ExamplesEndToEnd(unittest.TestCase):
             self.assertEqual(res_health[0], 0, res_health)
             self.assertIn('client-health status=200 body={"status":"ok"}\n', res_health[1])
             self.assertEqual(res_unauth, (0, "client-err bad-response status=401\n", ""))
+            self.assertEqual(res_bad_same_len, (0, "client-err bad-response status=401\n", ""))
+            self.assertEqual(res_bad_diff_len, (0, "client-err bad-response status=401\n", ""))
             self.assertIn("tls-rejected\n", res_ok1[1])
             m1 = re.search(
-                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]{32}) etag=W/"([0-9a-f]{64})"\n',
                 res_ok1[1],
             )
             self.assertIsNotNone(m1, res_ok1[1])
+            self.assertEqual(m1.group(2), expected_fhir_id)
             digest1 = m1.group(1)
             self.assertEqual(digest1, m1.group(3))
             self.assertEqual(res_dup, (0, "client-err bad-response status=409\n", ""))
             self.assertEqual(res_ok2[0], 0, res_ok2)
             m2 = re.search(
-                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]{32}) etag=W/"([0-9a-f]{64})"\n',
                 res_ok2[1],
             )
             self.assertIsNotNone(m2, res_ok2[1])
             self.assertEqual(srv_res[0], 0, srv_res)
             self.assertIn("server-health-ok\n", srv_res[1])
-            self.assertIn("server-auth-rejected\n", srv_res[1])
+            self.assertEqual(srv_res[1].count("server-auth-rejected\n"), 3)
             self.assertIn("server-err duplicate-idempotency-key\n", srv_res[1])
             self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m1.group(2)} sha256={digest1}\n", srv_res[1])
             self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m2.group(2)} sha256={m2.group(1)}\n", srv_res[1])
@@ -1496,7 +1589,8 @@ class ExamplesEndToEnd(unittest.TestCase):
 
             rec_ckpt_ok = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 rec_ckpt_ok,
@@ -1509,7 +1603,8 @@ class ExamplesEndToEnd(unittest.TestCase):
             audit_path.write_text("".join(lines[:2]), encoding="utf-8")
             rec_trunc = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(rec_trunc[0], 0, rec_trunc)
             self.assertIn("chain=tampered ", rec_trunc[1])
@@ -1531,7 +1626,8 @@ class ExamplesEndToEnd(unittest.TestCase):
 
             pend_rec = self._run_exe(
                 srv_exe,
-                args=("recover-pending", str(db_path), str(audit_path), str(ckpt_path), hmac_key),
+                args=("recover-pending", str(db_path), str(audit_path), str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 pend_rec,
@@ -1539,12 +1635,99 @@ class ExamplesEndToEnd(unittest.TestCase):
             )
             rec_seeded = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), seed_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), seed_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 rec_seeded,
                 (0, f"recover state=done done=3 pending=0 sha256={seed_sha} chain=ok chain_rc=0\n", ""),
             )
+
+        with self.subTest("db-rollback-and-outbox-atomicity"):
+            work = self.dir / "hospital_gw_atomicity"
+            certs = self._generate_mtls_certs(work / "certs")
+            if certs is None:
+                self.skipTest("openssl CLI required for mTLS E2E")
+            srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=True)
+            cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=True)
+            atom_env = {**self.env, "SALUS_GW_MRN_KEY": mrn_key}
+
+            # A. SQLite WAL rollback before commit must leave zero bogus audit log entries
+            rb_db = work / "rb.db"
+            rb_audit = work / "rb.audit"
+            rb_port_file = work / "rb_port.txt"
+            conn = sqlite3.connect(str(rb_db))
+            try:
+                conn.executescript(
+                    "PRAGMA journal_mode=WAL;"
+                    "CREATE TABLE IF NOT EXISTS kv_journal (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL, ts INTEGER NOT NULL);"
+                    "CREATE TABLE IF NOT EXISTS workflow_journal (idempotency_key TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, state INTEGER NOT NULL, ts INTEGER NOT NULL);"
+                    "CREATE TRIGGER abort_kv_insert BEFORE INSERT ON kv_journal BEGIN SELECT RAISE(ABORT, 'simulated-tx-failure'); END;"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            rb_srv = subprocess.Popen(
+                [
+                    str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                    str(rb_db), str(rb_audit), str(rb_port_file),
+                ],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=atom_env,
+            )
+            try:
+                rb_port = self._wait_port_file(rb_port_file, rb_srv)
+                rb_cli = self._run_exe(
+                    cli_exe,
+                    args=(str(rb_port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+            except Exception:
+                self._abort_proc(rb_srv)
+                raise
+            rb_srv_res = self._finish_server(rb_srv)
+            self.assertEqual(rb_cli, (0, "client-err bad-response status=500\n", ""))
+            self.assertIn("server-err put op=put ", rb_srv_res[1])
+            self.assertFalse(rb_audit.exists(), "failed SQLite transaction must not write audit entries")
+            rb_rec = self._run_exe(srv_exe, args=("recover", str(rb_db), str(work / "missing.audit"), idem_key))
+            self.assertIn("recover state=missing done=0 pending=0 sha256=MISSING ", rb_rec[1])
+
+            # B. Audit write failure after Tx1 commit leaves journal PENDING (not DONE) for recover-pending
+            out_db = work / "outbox.db"
+            blocked_audit_dir = work / "audit_is_dir"
+            blocked_audit_dir.mkdir(parents=True, exist_ok=True)
+            out_port_file = work / "out_port.txt"
+            out_srv = subprocess.Popen(
+                [
+                    str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                    str(out_db), str(blocked_audit_dir), str(out_port_file),
+                ],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=atom_env,
+            )
+            try:
+                out_port = self._wait_port_file(out_port_file, out_srv)
+                out_cli = self._run_exe(
+                    cli_exe,
+                    args=(str(out_port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+            except Exception:
+                self._abort_proc(out_srv)
+                raise
+            out_srv_res = self._finish_server(out_srv)
+            self.assertEqual(out_cli, (0, "client-err bad-response status=500\n", ""))
+            self.assertIn("server-err audit-", out_srv_res[1])
+            out_audit = work / "outbox_recovered.audit"
+            rec_before = self._run_exe(srv_exe, args=("recover", str(out_db), str(out_audit), idem_key))
+            self.assertIn("recover state=pending done=0 pending=1 ", rec_before[1])
+            rec_pend = self._run_exe(srv_exe, args=("recover-pending", str(out_db), str(out_audit)))
+            self.assertEqual(
+                rec_pend,
+                (0, "recover-pending recovered=1 done=1 pending=0 chain=ok chain_rc=0\n", ""),
+            )
+            rec_after = self._run_exe(srv_exe, args=("recover", str(out_db), str(out_audit), idem_key))
+            self.assertIn("recover state=done done=1 pending=0 ", rec_after[1])
+            self.assertIn(" chain=ok chain_rc=0\n", rec_after[1])
 
     def test_dicom_deid_part10_cli_e2e(self):
         work = self.dir / "dicom_deid_cli"

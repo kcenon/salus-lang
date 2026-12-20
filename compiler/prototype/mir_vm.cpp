@@ -807,6 +807,52 @@ private:
         throw std::logic_error("mir::run: operand has unexpected type");
     }
 
+    static bool try_eval_builtin_crypto_extern(Frame& frame, const Instruction& inst, const Module::ExternDecl& ext) {
+        if (ext.params.size() != inst.args.size()) return false;
+        const auto to_crypto_kind = [](Type t, salus::native::CryptoArgKind& out) {
+            switch (t.kind) {
+            case Type::Text:
+                out = salus::native::CryptoArgKind::Text;
+                return true;
+            case Type::I64:
+                out = salus::native::CryptoArgKind::I64;
+                return true;
+            case Type::I32:
+                out = salus::native::CryptoArgKind::I32;
+                return true;
+            default:
+                return false;
+            }
+        };
+        salus::native::CryptoArgKind res_kind = salus::native::CryptoArgKind::Text;
+        if (!to_crypto_kind(ext.result, res_kind)) return false;
+        std::vector<salus::native::BuiltinCryptoArg> crypto_args(inst.args.size());
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            salus::native::CryptoArgKind ak = salus::native::CryptoArgKind::Text;
+            if (!to_crypto_kind(ext.params[i], ak)) return false;
+            crypto_args[i].kind = ak;
+            const Value& v = arg(frame, inst, i);
+            if (ak == salus::native::CryptoArgKind::Text) {
+                crypto_args[i].text = &as<std::string>(v);
+            } else if (ak == salus::native::CryptoArgKind::I64) {
+                crypto_args[i].i64 = as<std::int64_t>(v);
+            } else {
+                crypto_args[i].i32 = as<std::int32_t>(v);
+            }
+        }
+        salus::native::BuiltinCryptoResult res;
+        if (!salus::native::try_call_builtin_crypto_extern(
+                ext.name, res_kind, crypto_args.data(), crypto_args.size(), res)) {
+            return false;
+        }
+        if (res.is_i32) {
+            store(frame, inst.dst, res.i32);
+        } else {
+            store(frame, inst.dst, std::move(res.text));
+        }
+        return true;
+    }
+
     // -- 소유권: 이동과 비우기 -------------------------------------
 
     bool move_only(const Frame& frame, Index index) const {
@@ -2350,6 +2396,10 @@ void Machine::step() {
         break;
     }
     case Op::ExternCall: {
+        if (inst.target < frame.image->externs.size()) {
+            const auto& ext = frame.image->externs[inst.target];
+            if (try_eval_builtin_crypto_extern(frame, inst, ext)) break;
+        }
         const std::string callee_name =
             inst.target < frame.image->externs.size() ? frame.image->externs[inst.target].name : "";
         fail("ffi", inst.pos,

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -681,12 +682,129 @@ bool valid_kcd(std::string_view code) {
     return true;
 }
 
+bool match_crypto_sig(salus::native::CryptoArgKind actual_res,
+                      salus::native::CryptoArgKind expected_res,
+                      const salus::native::BuiltinCryptoArg* args,
+                      std::size_t argc,
+                      std::initializer_list<salus::native::CryptoArgKind> expected_params) {
+    if (actual_res != expected_res || argc != expected_params.size()) return false;
+    if (argc > 0 && args == nullptr) return false;
+    std::size_t i = 0;
+    for (const auto expected : expected_params) {
+        if (args[i].kind != expected) return false;
+        if (expected == salus::native::CryptoArgKind::Text && args[i].text == nullptr) return false;
+        ++i;
+    }
+    return true;
+}
+
+std::int64_t clamp_crypto_len(const std::string& s, std::int64_t n) {
+    const std::int64_t avail = static_cast<std::int64_t>(s.size());
+    if (n <= 0) return 0;
+    return n > avail ? avail : n;
+}
+
+void set_crypto_text(salus::native::BuiltinCryptoResult& out, const char* s) {
+    out.is_i32 = false;
+    out.text = s ? s : "";
+}
+
 } // namespace
 
 bool is_valid_terminology_code(std::string_view code, std::int32_t system) {
     if (system == 0) return valid_loinc(code);
     if (system == 1) return valid_snomed(code);
     if (system == 2) return valid_kcd(code);
+    return false;
+}
+
+bool try_call_builtin_crypto_extern(std::string_view name,
+                                    CryptoArgKind expected_result,
+                                    const BuiltinCryptoArg* args,
+                                    std::size_t argc,
+                                    BuiltinCryptoResult& out) {
+    using K = CryptoArgKind;
+    if (name == "salus_rt_crypto_blake2b_hex_n") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::I64})) return false;
+        const std::string& data = *args[0].text;
+        set_crypto_text(out, salus_rt_crypto_blake2b_hex_n(data.data(), clamp_crypto_len(data, args[1].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_hmac_blake2b_hex_n") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::I64, K::Text, K::I64})) return false;
+        const std::string& key = *args[0].text;
+        const std::string& data = *args[2].text;
+        set_crypto_text(out, salus_rt_crypto_hmac_blake2b_hex_n(
+            key.data(), clamp_crypto_len(key, args[1].i64),
+            data.data(), clamp_crypto_len(data, args[3].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_ct_eq_n") {
+        if (!match_crypto_sig(expected_result, K::I32, args, argc, {K::Text, K::I64, K::Text, K::I64})) return false;
+        const std::string& a = *args[0].text;
+        const std::string& b = *args[2].text;
+        out.is_i32 = true;
+        out.i32 = salus_rt_crypto_ct_eq_n(
+            a.data(), clamp_crypto_len(a, args[1].i64),
+            b.data(), clamp_crypto_len(b, args[3].i64));
+        return true;
+    }
+    if (name == "salus_rt_crypto_sha256_hex_n") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::I64})) return false;
+        const std::string& data = *args[0].text;
+        set_crypto_text(out, salus_rt_crypto_sha256_hex_n(data.data(), clamp_crypto_len(data, args[1].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_hmac_sha256_hex_n") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::Text, K::I64, K::Text, K::I64})) return false;
+        const std::string& key = *args[0].text;
+        const std::string& data = *args[2].text;
+        set_crypto_text(out, salus_rt_crypto_hmac_sha256_hex_n(
+            key.data(), clamp_crypto_len(key, args[1].i64),
+            data.data(), clamp_crypto_len(data, args[3].i64)));
+        return true;
+    }
+    if (name == "salus_rt_crypto_random_hex") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {K::I32})) return false;
+        set_crypto_text(out, salus_rt_crypto_random_hex(args[0].i32));
+        return true;
+    }
+    if (name == "salus_rt_crypto_uuid_v4") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc, {})) return false;
+        set_crypto_text(out, salus_rt_crypto_uuid_v4());
+        return true;
+    }
+    if (name == "salus_rt_crypto_aead_seal_hex_n" ||
+        name == "salus_rt_crypto_aead_open_str_n" ||
+        name == "salus_rt_crypto_aead_seal_bytes_hex_n" ||
+        name == "salus_rt_crypto_aead_open_bytes_hex_n") {
+        if (!match_crypto_sig(expected_result, K::Text, args, argc,
+                              {K::Text, K::I64, K::Text, K::I64, K::Text, K::I64, K::Text, K::I64})) {
+            return false;
+        }
+        const std::string& k = *args[0].text;
+        const std::string& n = *args[2].text;
+        const std::string& ad = *args[4].text;
+        const std::string& p = *args[6].text;
+        const auto kl = clamp_crypto_len(k, args[1].i64);
+        const auto nl = clamp_crypto_len(n, args[3].i64);
+        const auto al = clamp_crypto_len(ad, args[5].i64);
+        const auto pl = clamp_crypto_len(p, args[7].i64);
+        if (name == "salus_rt_crypto_aead_seal_hex_n") {
+            set_crypto_text(out, salus_rt_crypto_aead_seal_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else if (name == "salus_rt_crypto_aead_open_str_n") {
+            set_crypto_text(out, salus_rt_crypto_aead_open_str_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else if (name == "salus_rt_crypto_aead_seal_bytes_hex_n") {
+            set_crypto_text(out, salus_rt_crypto_aead_seal_bytes_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        } else {
+            set_crypto_text(out, salus_rt_crypto_aead_open_bytes_hex_n(
+                k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));
+        }
+        return true;
+    }
     return false;
 }
 

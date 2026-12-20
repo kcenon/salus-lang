@@ -22,6 +22,7 @@ export struct FhirObservation {
     export status: str;
     export loinc_code: str;
     export display: str;
+    export has_value_quantity: bool;
     export value_num: f64;
     export unit: str;
     export subject_ref: str;
@@ -187,7 +188,7 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     if strings::is_empty(o.loinc_code) {
         return Err(FhirError { code: "E_FHIR_CODE", detail: "Observation LOINC code must not be empty" });
     }
-    if !o.value_num.is_finite() {
+    if o.has_value_quantity && !o.value_num.is_finite() {
         return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
     }
     let rt = json::kv_str("resourceType", "Observation");
@@ -206,6 +207,9 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     if !strings::is_empty(o.subject_ref) {
         let subj_kv = json::kv_str("reference", o.subject_ref);
         out = f"{out},\"subject\":{{{subj_kv}}}";
+    }
+    if !o.has_value_quantity {
+        return Ok(f"{out}}}");
     }
     let vq_inner = if strings::is_empty(o.unit) {
         f"\"value\":{o.value_num}"
@@ -409,7 +413,7 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     var name_idx: i32 = 0;
     let name_count = json::array_len(doc, "name");
     var probe: i32 = 0;
-    while probe < name_count && probe < 8 {
+    while probe < name_count {
         let u = json::try_get_str(doc, f"name.{probe}.use").unwrap_or("");
         if u == "official" {
             name_idx = probe;
@@ -418,7 +422,17 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
         probe += 1;
     }
     let family = json::try_get_str(doc, f"name.{name_idx}.family").unwrap_or("");
-    let given = json::try_get_str(doc, f"name.{name_idx}.given.0").unwrap_or("");
+    let given_count = json::array_len(doc, f"name.{name_idx}.given");
+    var given_parts: Vec<str> = Vec::<str>::new();
+    var gi: i32 = 0;
+    while gi < given_count {
+        let g = json::try_get_str(doc, f"name.{name_idx}.given.{gi}").unwrap_or("");
+        if !strings::is_empty(g) {
+            given_parts.push(g);
+        }
+        gi += 1;
+    }
+    let given = strings::join(&given_parts, " ");
     let birth_date = json::try_get_str(doc, "birthDate").unwrap_or("");
     if !validate_fhir_date(birth_date) {
         return Err(FhirError { code: "E_FHIR_DATE", detail: "invalid Patient.birthDate" });
@@ -728,8 +742,10 @@ export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
     if strings::is_empty(loinc_code) && strings::is_empty(code_text) {
         return Err(FhirError { code: "E_FHIR_CODE", detail: "missing Observation.code coding or text" });
     }
+    var has_value_quantity: bool = false;
     var value_num: f64 = 0.0;
     if json::has_path(doc, "valueQuantity") {
+        has_value_quantity = true;
         let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
         let parsed_val = parse_decimal_f64(num_raw);
         match parsed_val {
@@ -750,6 +766,7 @@ export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
         status: status,
         loinc_code: loinc_code,
         display: display,
+        has_value_quantity: has_value_quantity,
         value_num: value_num,
         unit: unit,
         subject_ref: subject_ref,
@@ -763,6 +780,7 @@ export struct FhirPatientDoc {
     export active: bool;
     export family: str;
     export given: str;
+    export name_raw_json: str;
     export birth_date: str;
     export birth_date_ext_json: str;
     export gender: str;
@@ -778,6 +796,7 @@ export struct FhirObservationDoc {
     export display: str;
     export code_text: str;
     export code_raw_json: str;
+    export has_value_quantity: bool;
     export value_num: f64;
     export value_decimal_raw: str;
     export unit: str;
@@ -814,6 +833,7 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
     let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
     var active_present: bool = false;
     var active: bool = false;
+    var name_raw_json: str = "";
     var birth_date_ext_json: str = "";
     var extension_json: str = "";
     var extra: Vec<str> = Vec::<str>::new();
@@ -828,11 +848,13 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
             }
             active_present = true;
             active = rv == "true";
+        } else if k == "name" {
+            name_raw_json = rv;
         } else if k == "extension" {
             extension_json = rv;
         } else if k == "_birthDate" {
             birth_date_ext_json = rv;
-        } else if k != "resourceType" && k != "id" && k != "name" && k != "gender" && k != "birthDate" {
+        } else if k != "resourceType" && k != "id" && k != "gender" && k != "birthDate" {
             extra.push(f"{members[i].raw_key}:{rv}");
         }
         i += 1;
@@ -843,6 +865,7 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
         active: active,
         family: base.family,
         given: base.given,
+        name_raw_json: name_raw_json,
         birth_date: base.birth_date,
         birth_date_ext_json: birth_date_ext_json,
         gender: base.gender,
@@ -885,15 +908,28 @@ fn append_extra_members_checked(base_open_json: str, extra: &Vec<str>) -> Result
 /// Serializes a `FhirPatientDoc` preserving `active`, `extension`, `_birthDate`, and extra fields (CL-52).
 #[req("REQ-MED-FHIR")]
 export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
+    let has_raw_name = !strings::is_empty(p.name_raw_json);
     let base_res = FhirPatient {
         id: p.id,
-        family: p.family,
-        given: p.given,
+        family: if has_raw_name {
+            ""
+        } else {
+            p.family
+        },
+        given: if has_raw_name {
+            ""
+        } else {
+            p.given
+        },
         birth_date: p.birth_date,
         gender: p.gender,
     };
     let base_json = build_patient_json(&base_res)?;
     var out = text::slice(base_json, 0, text::byte_len(base_json) - 1);
+    if has_raw_name {
+        let _ok = check_fragment_safe(p.name_raw_json)?;
+        out = f"{out},\"name\":{p.name_raw_json}";
+    }
     if p.active_present {
         let act_kv = json::kv_bool("active", p.active);
         out = f"{out},{act_kv}";
@@ -944,6 +980,7 @@ export fn parse_observation_doc(doc: str) -> Result<FhirObservationDoc, FhirErro
         display: base.display,
         code_text: code_text,
         code_raw_json: code_raw_json,
+        has_value_quantity: base.has_value_quantity,
         value_num: base.value_num,
         value_decimal_raw: value_decimal_raw,
         unit: base.unit,
@@ -964,22 +1001,25 @@ export fn build_observation_doc_json(o: &FhirObservationDoc) -> Result<str, Fhir
     if !validate_observation_status(o.status) {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
     }
-    if !o.value_num.is_finite() {
-        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
-    }
-    let val_tok = if !strings::is_empty(o.value_decimal_raw) {
-        match parse_decimal_f64(o.value_decimal_raw) {
-            Some(v) => {
-                if !v.is_finite() {
-                    return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" });
-                }
-                o.value_decimal_raw
-            },
-            None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" }),
+    var val_tok = "";
+    if o.has_value_quantity {
+        if !o.value_num.is_finite() {
+            return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
         }
-    } else {
-        f"{o.value_num}"
-    };
+        val_tok = if !strings::is_empty(o.value_decimal_raw) {
+            match parse_decimal_f64(o.value_decimal_raw) {
+                Some(v) => {
+                    if !v.is_finite() {
+                        return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" });
+                    }
+                    o.value_decimal_raw
+                },
+                None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" }),
+            }
+        } else {
+            f"{o.value_num}"
+        };
+    }
     let rt = json::kv_str("resourceType", "Observation");
     let id_kv = json::kv_str("id", o.id);
     let st_kv = json::kv_str("status", o.status);
@@ -1013,30 +1053,32 @@ export fn build_observation_doc_json(o: &FhirObservationDoc) -> Result<str, Fhir
         let subj_kv = json::kv_str("reference", o.subject_ref);
         out = f"{out},\"subject\":{{{subj_kv}}}";
     }
-    var vq_inner = f"\"value\":{val_tok}";
-    if !strings::is_empty(o.unit) {
-        let u_kv = json::kv_str("unit", o.unit);
-        vq_inner = f"{vq_inner},{u_kv}";
+    if o.has_value_quantity {
+        var vq_inner = f"\"value\":{val_tok}";
+        if !strings::is_empty(o.unit) {
+            let u_kv = json::kv_str("unit", o.unit);
+            vq_inner = f"{vq_inner},{u_kv}";
+        }
+        let vsys = if strings::is_empty(o.value_system) && !strings::is_empty(o.unit) {
+            "http://unitsofmeasure.org"
+        } else {
+            o.value_system
+        };
+        if !strings::is_empty(vsys) {
+            let vs_kv = json::kv_str("system", vsys);
+            vq_inner = f"{vq_inner},{vs_kv}";
+        }
+        let vcode = if strings::is_empty(o.value_code) && !strings::is_empty(o.unit) {
+            o.unit
+        } else {
+            o.value_code
+        };
+        if !strings::is_empty(vcode) {
+            let vc_kv = json::kv_str("code", vcode);
+            vq_inner = f"{vq_inner},{vc_kv}";
+        }
+        out = f"{out},\"valueQuantity\":{{{vq_inner}}}";
     }
-    let vsys = if strings::is_empty(o.value_system) && !strings::is_empty(o.unit) {
-        "http://unitsofmeasure.org"
-    } else {
-        o.value_system
-    };
-    if !strings::is_empty(vsys) {
-        let vs_kv = json::kv_str("system", vsys);
-        vq_inner = f"{vq_inner},{vs_kv}";
-    }
-    let vcode = if strings::is_empty(o.value_code) && !strings::is_empty(o.unit) {
-        o.unit
-    } else {
-        o.value_code
-    };
-    if !strings::is_empty(vcode) {
-        let vc_kv = json::kv_str("code", vcode);
-        vq_inner = f"{vq_inner},{vc_kv}";
-    }
-    out = f"{out},\"valueQuantity\":{{{vq_inner}}}";
     if !strings::is_empty(o.extension_json) {
         let _ok = check_fragment_safe(o.extension_json)?;
         out = f"{out},\"extension\":{o.extension_json}";

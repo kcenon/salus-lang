@@ -1871,12 +1871,60 @@ private:
             break;
         }
         if (!meta.extern_callee.empty()) {
+            std::vector<Value> eval_args;
+            eval_args.reserve(e.args.size());
             for (const Expr& arg : e.args) {
                 const Type& arg_type = info(arg).type;
                 if (arg_type.shared_structure) {
-                    co_await borrow(arg, env);
+                    eval_args.push_back(co_await borrow(arg, env));
                 } else {
-                    co_await eval(arg, env);
+                    eval_args.push_back(co_await eval(arg, env));
+                }
+            }
+            const auto to_crypto_kind = [](Kind k, salus::native::CryptoArgKind& out) {
+                switch (k) {
+                case Kind::Text:
+                    out = salus::native::CryptoArgKind::Text;
+                    return true;
+                case Kind::Int64:
+                    out = salus::native::CryptoArgKind::I64;
+                    return true;
+                case Kind::Int32:
+                    out = salus::native::CryptoArgKind::I32;
+                    return true;
+                default:
+                    return false;
+                }
+            };
+            salus::native::CryptoArgKind res_kind = salus::native::CryptoArgKind::Text;
+            if (to_crypto_kind(meta.type.kind, res_kind)) {
+                std::vector<salus::native::BuiltinCryptoArg> crypto_args(eval_args.size());
+                bool args_ok = true;
+                for (std::size_t i = 0; i < eval_args.size(); ++i) {
+                    salus::native::CryptoArgKind ak = salus::native::CryptoArgKind::Text;
+                    if (!to_crypto_kind(info(e.args[i]).type.kind, ak)) {
+                        args_ok = false;
+                        break;
+                    }
+                    crypto_args[i].kind = ak;
+                    if (ak == salus::native::CryptoArgKind::Text) {
+                        crypto_args[i].text = &eval_args[i].text;
+                    } else if (ak == salus::native::CryptoArgKind::I64) {
+                        crypto_args[i].i64 = eval_args[i].i64;
+                    } else {
+                        crypto_args[i].i32 = eval_args[i].integer;
+                    }
+                }
+                salus::native::BuiltinCryptoResult crypto_res;
+                if (args_ok && salus::native::try_call_builtin_crypto_extern(
+                                   meta.extern_callee, res_kind, crypto_args.data(), crypto_args.size(), crypto_res)) {
+                    Value out;
+                    if (crypto_res.is_i32) {
+                        out.integer = crypto_res.i32;
+                    } else {
+                        out.text = std::move(crypto_res.text);
+                    }
+                    co_return out;
                 }
             }
             fail(e.pos, "E_RUNTIME",

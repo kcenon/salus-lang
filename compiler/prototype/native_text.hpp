@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace salus::native {
@@ -20,6 +21,27 @@ Text* make_text(std::string bytes);
 bool is_valid_terminology_code(std::string_view code, std::int32_t system);
 
 enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6, U8 = 7, U16 = 8, U32 = 9, I64 = 10, F32 = 11, U64 = 12 };
+
+enum class CryptoArgKind { Text, I64, I32 };
+
+struct BuiltinCryptoArg {
+    CryptoArgKind kind = CryptoArgKind::Text;
+    const std::string* text = nullptr;
+    std::int64_t i64 = 0;
+    std::int32_t i32 = 0;
+};
+
+struct BuiltinCryptoResult {
+    bool is_i32 = false;
+    std::string text{};
+    std::int32_t i32 = 0;
+};
+
+bool try_call_builtin_crypto_extern(std::string_view name,
+                                    CryptoArgKind expected_result,
+                                    const BuiltinCryptoArg* args,
+                                    std::size_t argc,
+                                    BuiltinCryptoResult& out);
 
 } // namespace salus::native
 
@@ -44,4 +66,35 @@ std::int32_t salus_text_contains_only(const salus::native::Text* value, const sa
 std::int32_t salus_text_parse_int_ok(const salus::native::Text* value, std::int32_t scalar_kind);
 std::int64_t salus_text_parse_int_value(const salus::native::Text* value, std::int32_t scalar_kind);
 std::int32_t salus_text_valid_code(const salus::native::Text* value, std::int32_t system);
+
+const char* salus_rt_crypto_blake2b_hex_n(const char* data, std::int64_t len);
+const char* salus_rt_crypto_hmac_blake2b_hex_n(const char* key, std::int64_t key_len,
+                                               const char* data, std::int64_t data_len);
+std::int32_t salus_rt_crypto_ct_eq_n(const char* a, std::int64_t len_a,
+                                     const char* b, std::int64_t len_b);
+const char* salus_rt_crypto_sha256_hex_n(const char* data, std::int64_t len);
+const char* salus_rt_crypto_hmac_sha256_hex_n(const char* key, std::int64_t key_len,
+                                              const char* data, std::int64_t data_len);
+const char* salus_rt_crypto_random_hex(std::int32_t num_bytes);
+const char* salus_rt_crypto_uuid_v4();
+const char* salus_rt_crypto_aead_seal_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* pt, std::int64_t pt_len);
+const char* salus_rt_crypto_aead_open_str_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* sealed_hex, std::int64_t sealed_len);
+const char* salus_rt_crypto_aead_seal_bytes_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* pt_hex, std::int64_t pt_hex_len);
+const char* salus_rt_crypto_aead_open_bytes_hex_n(
+    const char* key_hex, std::int64_t key_len,
+    const char* nonce_hex, std::int64_t nonce_len,
+    const char* ad, std::int64_t ad_len,
+    const char* sealed_hex, std::int64_t sealed_len);
 }
