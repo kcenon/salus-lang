@@ -567,6 +567,86 @@ export fn main() -> i32 {
                 stored_tls = list((tmpdir / "tls_store").glob("*.dcm"))
                 self.assertEqual(len(stored_tls), 1)
 
+    def test_negative_charset_fixtures_and_unsupported_charsets_fail_closed(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
+
+        neg_prog = """
+module pacs_neg_charsets;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    var i: i32 = 0;
+    while i < 5 {
+        let p: str = env::arg(i);
+        match dicom::open_part10(p) {
+            Ok(d) => {
+                if d.get_raw("00100010") != "" { return 10 + i; }
+                if d.get("00100010").is_some() { return 20 + i; }
+                if d.attr("00100010").is_ok() { return 25 + i; }
+            },
+            Err(_) => { return 30 + i; },
+        }
+        i += 1;
+    }
+    io::println("SALUS_NEG_CHARSET_OK");
+    return 0;
+}
+"""
+        ts_uid = b"1.2.840.10008.1.2.1\x00"
+
+        def make_part10(charset: bytes, pn_bytes: bytes) -> bytes:
+            cs_padded = charset + (b" " if len(charset) % 2 else b"")
+            pn_padded = pn_bytes + (b" " if len(pn_bytes) % 2 else b"")
+            return (
+                b"\x00" * 128 + b"DICM"
+                + b"\x02\x00\x10\x00UI" + len(ts_uid).to_bytes(2, "little") + ts_uid
+                + b"\x08\x00\x05\x00CS" + len(cs_padded).to_bytes(2, "little") + cs_padded
+                + b"\x10\x00\x10\x00PN" + len(pn_padded).to_bytes(2, "little") + pn_padded
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            fixtures = [
+                ("bad_utf8_ir192.dcm", b"ISO_IR 192", b"\xff\xfe^Bad"),
+                ("bad_jis_ir149.dcm", b"ISO 2022 IR 149", b"\x1b$B\x24\x22"),
+                ("unsupported_ir87.dcm", b"ISO 2022 IR 87", b"DOE^JOHN"),
+                ("unsupported_sjis.dcm", b"SHIFT_JIS", b"DOE^JOHN"),
+                ("unsupported_utf16.dcm", b"UTF-16", b"DOE^JOHN"),
+            ]
+            paths: list[str] = []
+            for fname, cs_bytes, pn_bytes in fixtures:
+                fpath = tmpdir / fname
+                fpath.write_bytes(make_part10(cs_bytes, pn_bytes))
+                paths.append(str(fpath))
+
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            src = tmpdir / "pacs_neg_cs.sal"
+            out = tmpdir / "pacs_neg_cs"
+            src.write_text(neg_prog, encoding="utf-8")
+            build_cmd = [str(BINARY), "build", "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                build_cmd.extend(["--link-arg", flag])
+            build_cmd.extend(["-o", str(out), str(src)])
+            build = subprocess.run(build_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(build.returncode, 0, build.stderr)
+
+            run = subprocess.run([str(out), *paths], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"neg charset failed rc={run.returncode} stderr={run.stderr}")
+            self.assertIn("SALUS_NEG_CHARSET_OK", run.stdout)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -1214,6 +1214,110 @@ class ExamplesEndToEnd(unittest.TestCase):
         for uid in ("2.25.901.1.dcm", "2.25.901.2.dcm"):
             self.assertEqual((got_dir / uid).read_bytes(), (archive_dir / uid).read_bytes())
 
+    def test_dicom_store_scp_idempotent_conflict_restart_and_uid_rejection_e2e(self):
+        work = self.dir / "dicom_store_hardening"
+        store_dir = work / "store"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        ct_orig = work / "ct_orig.dcm"
+        ct_conflict = work / "ct_conflict.dcm"
+
+        ct_res = self._run_exe(
+            self._exe("examples/dicom/ct_fixture.sal", release=True),
+            stdin=f"{ct_orig}\nexplicit\n".encode("utf-8"),
+        )
+        self.assertEqual(ct_res, (0, "fixture written\n", ""))
+        orig_bytes = ct_orig.read_bytes()
+        # Flip the last pixel byte while preserving the SOP Instance UID.
+        ct_conflict.write_bytes(orig_bytes[:-1] + bytes([(orig_bytes[-1] + 1) & 0xFF]))
+
+        store_scp = self._exe("examples/dicom/store_scp.sal", release=True)
+        store_scu = self._exe("examples/dicom/store_scu.sal", release=True)
+        stored_file = store_dir / f"{SYNTHETIC_CT_UID}.dcm"
+
+        def run_scu_against_restarted_scp(input_file: Path, expected_status: int) -> None:
+            scp_proc, port = self._start_ready_server(store_scp, stdin_text=f"{store_dir}\n")
+            try:
+                scu_res = self._run_exe(store_scu, stdin=f"{port}\nSALUS\n{input_file}\n".encode("utf-8"))
+            except Exception:
+                self._abort_proc(scp_proc)
+                raise
+            scp_res = self._finish_server(scp_proc)
+            self.assertEqual(scu_res, (0, f"status {expected_status} id 51966 released\n", ""))
+            self.assertEqual(scp_res, (0, "released\n", ""))
+
+        # 1. Initial C-STORE persists file; identical retry after SCP restart returns 0x0000;
+        #    conflicting payload after SCP restart returns 0xC211 (49681) and preserves original bytes.
+        run_scu_against_restarted_scp(ct_orig, 0)
+        self.assertTrue(stored_file.is_file())
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+        run_scu_against_restarted_scp(ct_orig, 0)
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+        run_scu_against_restarted_scp(ct_conflict, 0xC211)
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+
+        # 2. Invalid / path-traversal AffectedSOPInstanceUID in C-STORE-RQ aborts without writing files.
+        ct_sop = b"1.2.840.10008.5.1.4.1.1.2"
+        explicit_ts = b"1.2.840.10008.1.2.1"
+        app_ctx = b"1.2.840.10008.3.1.1.1"
+        impl_uid = b"2.25.251823734814795433188356063467571808538"
+
+        def pdu(kind: int, body: bytes) -> bytes:
+            return struct.pack(">BBi", kind, 0, len(body)) + body
+
+        def sub_item(kind: int, body: bytes) -> bytes:
+            return struct.pack(">BBH", kind, 0, len(body)) + body
+
+        assoc_rq = pdu(
+            1,
+            struct.pack(">H2x16s16s32x", 1, b"SALUS".ljust(16), b"RAW_SCU".ljust(16))
+            + sub_item(16, app_ctx)
+            + sub_item(32, bytes((1, 0, 0, 0)) + sub_item(48, ct_sop) + sub_item(64, explicit_ts))
+            + sub_item(80, sub_item(81, struct.pack(">I", 16384)) + sub_item(82, impl_uid)),
+        )
+
+        for bad_uid in (b"../1.2", b"1.2.03", b"1..2"):
+            with self.subTest(bad_uid=bad_uid):
+                padded_uid = bad_uid + (b"\x00" if len(bad_uid) % 2 else b"")
+                padded_cls = ct_sop + (b"\x00" if len(ct_sop) % 2 else b"")
+                elements = b"".join(
+                    struct.pack("<HHI", 0, tag, len(val)) + val
+                    for tag, val in (
+                        (2, padded_cls),
+                        (0x100, struct.pack("<H", 1)),
+                        (0x110, struct.pack("<H", 9)),
+                        (0x700, struct.pack("<H", 0)),
+                        (0x800, struct.pack("<H", 0)),
+                        (0x1000, padded_uid),
+                    )
+                )
+                cmd_bytes = struct.pack("<HHII", 0, 0, 4, len(elements)) + elements
+                p_data = pdu(4, struct.pack(">IBB", len(cmd_bytes) + 2, 1, 3) + cmd_bytes)
+
+                scp_proc, port = self._start_ready_server(store_scp, stdin_text=f"{store_dir}\n")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as peer:
+                        peer.sendall(assoc_rq)
+                        hdr = peer.recv(6)
+                        self.assertEqual(len(hdr), 6)
+                        kind, _, length = struct.unpack(">BBI", hdr)
+                        self.assertEqual(kind, 2)
+                        rest = bytearray()
+                        while len(rest) < length:
+                            chunk = peer.recv(length - len(rest))
+                            if not chunk:
+                                break
+                            rest.extend(chunk)
+                        peer.sendall(p_data)
+                        abort_hdr = peer.recv(6)
+                        self.assertEqual(abort_hdr[0], 7)
+                except Exception:
+                    self._abort_proc(scp_proc)
+                    raise
+                scp_res = self._finish_server(scp_proc)
+                self.assertEqual(scp_res, (0, "protocol-error\n", ""))
+                self.assertEqual(sorted(p.name for p in store_dir.iterdir()), [f"{SYNTHETIC_CT_UID}.dcm"])
+                self.assertFalse((work / "1.2").exists())
+
     @staticmethod
     def _generate_mtls_certs(cert_dir: Path) -> dict[str, str] | None:
         openssl = shutil.which("openssl")

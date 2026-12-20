@@ -623,6 +623,132 @@ class StdlibMedicalModulesTests(unittest.TestCase):
         expected = "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
         self.assert_three_engines(src, expected)
 
+    def test_framing_str_and_hl7_enhanced_ack_and_adversarial_three_engines(self) -> None:
+        src = (
+            "module demo.test_framing_hl7_edges;\n"
+            "import salus.framing;\n"
+            "import salus.hl7;\n"
+            "fn main() {\n"
+            "    let payload = \"MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261214120000||ADT^A01^ADT_A01|CTRL-77|D|2.5.1\";\n"
+            "    match framing::mllp_wrap_str(payload) {\n"
+            "        Ok(wrapped) => {\n"
+            "            match framing::mllp_unwrap_str(wrapped) {\n"
+            "                Ok(unwrapped) => io::println(unwrapped == payload),\n"
+            "                Err(e) => io::println(e.op),\n"
+            "            }\n"
+            "        },\n"
+            "        Err(e) => io::println(e.op),\n"
+            "    }\n"
+            "    // Smuggled 0x0B / 0x1C rejected on both mllp_wrap_str (-2) and mllp_unwrap_str (-4), short frame (-3).\n"
+            "    match framing::mllp_wrap_str(\"bad\\u{000B}vt\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_wrap_str(\"bad\\u{001C}fs\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"ab\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"\\u{000B}A\\u{000B}B\\u{001C}\\r\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"\\u{000B}A\\u{001C}B\\u{001C}\\r\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    // Enhanced CA/CE/CR and reject AR/AE with 3-part MSH-9 and MSH-11=D echo.\n"
+            "    match hl7::parse(payload) {\n"
+            "        Ok(m) => {\n"
+            "            io::println(m.message_type());\n"
+            "            let ca = hl7::build_ack(&m, \"CA\", \"commit accept\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ce = hl7::build_ack(&m, \"CE\", \"commit error\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let cr = hl7::build_ack(&m, \"CR\", \"audit outage\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ar = hl7::build_ack(&m, \"AR\", \"missing consent\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ae = hl7::build_ack(&m, \"AE\", \"bad pid\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let am_ca = hl7::parse(ca).unwrap_or(m);\n"
+            "            io::println(am_ca.field(\"MSH\", 11).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSH\", 12).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 1).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 2).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 3).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ce).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(cr).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ar).map(|x| x.field(\"MSA\", 3).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ae).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    // Structured adversarial HL7 inputs fail closed with Err.\n"
+            "    io::println(hl7::parse(\"\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^~\\\\&\").is_err());\n"
+            "    io::println(hl7::parse(\"PID|1||P1\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH$^~\\\\&$A$B$C$D$2026$$ADT^A01$CTRL$P$2.5\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^^^^|A|B|C|D|2026||ADT^A01|CTRL|P|2.5\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^~\\\\&|A|B|C|D|2026||ADT^A01||P|2.5\").is_err());\n"
+            "}\n"
+        )
+        expected = (
+            "true\n-2\n-2\n-3\n-4\n-4\n"
+            "ADT^A01^ADT_A01\nD\n2.5.1\nCA\nCTRL-77\ncommit accept\nCE\nCR\nmissing consent\nAE\n"
+            "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        )
+        self.assert_three_engines(src, expected)
+
+    def test_fhir_deep_nested_modifier_extension_depths_1_to_7_three_engines(self) -> None:
+        import json as _json
+
+        def sal_lit(s: str) -> str:
+            return s.replace("\\", "\\\\").replace('"', '\\"')
+
+        depth_docs: list[str] = []
+        for depth in range(1, 8):
+            node: object = {"modifierExtension": [{"url": "http://example.org/ext"}]}
+            # Wrap with alternating array and object containers to test depths 1..7 (including [[{modifierExtension}]]).
+            for level in range(1, depth):
+                if level % 2 == 1:
+                    node = [node]
+                else:
+                    node = {"wrap": node}
+            if depth == 2:
+                # Explicitly cover nested-list [[{modifierExtension}]] shape too.
+                node = [[{"modifierExtension": [{"url": "http://example.org/ext"}]}]]
+            doc = {
+                "resourceType": "Patient",
+                "id": f"pat-d{depth}",
+                "extension": node,
+            }
+            depth_docs.append(_json.dumps(doc))
+
+        benign_deep = _json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-benign",
+            "name": [{"family": "Lee", "given": ["Min"], "text": "modifierExtension note"}],
+            "extension": [{"wrap": [{"note": "harmless"}]}],
+        })
+
+        checks = "\n".join(
+            f"    let d{idx + 1} = \"{sal_lit(raw)}\";\n"
+            f"    io::println(fhir::has_modifier_extension(d{idx + 1}));\n"
+            f"    io::println(fhir::parse_patient(d{idx + 1}).is_err());"
+            for idx, raw in enumerate(depth_docs)
+        )
+        src = (
+            "module demo.test_fhir_depth;\n"
+            "import salus.fhir;\n"
+            "fn main() {\n"
+            f"{checks}\n"
+            f"    let benign = \"{sal_lit(benign_deep)}\";\n"
+            "    io::println(fhir::has_modifier_extension(benign));\n"
+            "    io::println(fhir::parse_patient(benign).is_ok());\n"
+            "}\n"
+        )
+        expected = ("true\ntrue\n" * 7) + "false\ntrue\n"
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main()
