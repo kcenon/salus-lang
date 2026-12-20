@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: class-b-plaintext-allowed
+#![safety_class(B)]
+module decl.run.plaintext_class_b_annotated;
+
+fn main() {
+    #[allow(plaintext, risk = "RC-01", phi = "no-phi", reason = "isolated loopback test")]
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    assert(port > 0);
+    tcp::close_listener(listener);
+    io::println("class-b-plaintext-allowed");
+}

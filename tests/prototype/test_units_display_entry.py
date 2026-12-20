@@ -68,8 +68,12 @@ class TestUnitsDisplayEntry(unittest.TestCase):
         self.assertIn("[E_UNIT]", r_missing.stderr)
         self.assertIn("missing explicit unit", r_missing.stderr)
 
-        # Forbidden abbreviations rejected (cc, u, IU)
-        for bad in ("5 cc", "10 U", "10 u", "100 IU", "250 ml", "120 mmHg", "2\n mg", "1\r mg", "1\r\n\tmg"):
+        # Forbidden abbreviations rejected (cc, u, IU) and case/compound forms
+        for bad in (
+            "5 cc", "10 U", "10 u", "100 IU", "250 ml", "120 mmHg",
+            "5 CC", "10 Iu", "1 qd", "2 qod", "10 U/mL", "5 IU/L", "20 cc/hr",
+            "2\n mg", "1\r mg", "1\r\n\tmg",
+        ):
             with self.subTest(bad=bad):
                 r_bad = run_salus("units", "parse-entry", bad)
                 self.assertEqual(r_bad.returncode, 1)
@@ -92,7 +96,7 @@ class TestUnitsDisplayEntry(unittest.TestCase):
                     self.assertIn("--kind", result.stderr)
 
     def test_numeric_syntax_is_separate_from_option_validation(self) -> None:
-        for value in ("--5", "+-1", "+.", "1.", "1..2", "1e5", "nan"):
+        for value in ("--5", "+-1", "+.", "1.", "1..2", "1e5", "nan", "Infinity", "-Infinity"):
             for args in (("format", value, "mg"), ("parse-entry", f"{value} mg")):
                 with self.subTest(args=args):
                     result = run_salus("units", *args)

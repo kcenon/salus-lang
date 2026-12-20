@@ -15,7 +15,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "review" / "m2-equivalence"))
+sys.path.insert(0, str(ROOT / "tools"))
 import measure_ack  # noqa: E402
+import product_fuzz_evidence  # noqa: E402
 
 EVIDENCE_DIR = ROOT / "review" / "m2-equivalence" / "evidence" / "4b3ec05-linux-x86-64"
 EXPECTED_COMMIT = None
@@ -26,7 +28,7 @@ RECORDS = ("build.txt", "a01-retry-and-rejection.json", "a01-training-admission.
            "m2-suite.txt", "g3-defensive-fuzz.json")
 
 
-def check_build_records(directory: pathlib.Path, env: dict[str, str]) -> None:
+def check_build_records(directory: pathlib.Path, env: dict[str, str]) -> dict[str, str]:
     """Cross-check the retained records. The workflow checks the binaries on the runner."""
     manifest = (directory / "build.sha256").read_bytes()
     if hashlib.sha256(manifest).hexdigest() != env.get("build_manifest_sha256"):
@@ -48,6 +50,7 @@ def check_build_records(directory: pathlib.Path, env: dict[str, str]) -> None:
     metadata = "".join(f"{key}={env[key]}\n" for key in ("commit", "clang", "rustc"))
     if (directory / "build.txt").read_bytes() != metadata.encode("utf-8"):
         raise ValueError("recorded build does not match measurement environment")
+    return entries
 
 
 def check_receiver_trace(row: dict) -> None:
@@ -97,7 +100,12 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
                 self.assertGreater(int(env_map[key]), 0)
         # Pre-split archives have no build manifest. Always require one for the live CI check.
         if EXPECTED_COMMIT or "build_manifest_sha256" in env_map or (EVIDENCE_DIR / "build.sha256").exists():
-            check_build_records(EVIDENCE_DIR, env_map)
+            entries = check_build_records(EVIDENCE_DIR, env_map)
+            if EXPECTED_COMMIT is not None:
+                fuzz_data = json.loads((EVIDENCE_DIR / "g3-defensive-fuzz.json").read_text(encoding="utf-8"))
+                product_fuzz_evidence.validate_product_fuzz_evidence(
+                    fuzz_data, suite="g3", expected_salus_sha256=entries["salus"]
+                )
 
     def test_both_a01_cases_equivalent_against_expected_and_rust(self) -> None:
         for fname in ("a01-training-admission.json", "a01-retry-and-rejection.json"):
@@ -224,6 +232,63 @@ class BuildRecordTests(unittest.TestCase):
                 (directory / "build.sha256").write_bytes(raw)
                 with self.assertRaises(ValueError):
                     check_build_records(directory, {**env, "build_manifest_sha256": hashlib.sha256(raw).hexdigest()})
+
+    def test_g3_product_fuzz_evidence_contract_accepts_valid_and_rejects_legacy_or_corrupt(self) -> None:
+        salus_sha = "1" * 64
+        valid = {
+            "schema": product_fuzz_evidence.SCHEMA_VERSION,
+            "suite": "g3",
+            "fuzz_engine": "libfuzzer",
+            "seed": 20261210,
+            "runs_per_target": 300,
+            "product_binary": {"path": "compiler/prototype/build/salus", "sha256": salus_sha},
+            "elapsed_ms": 100.0,
+            "targets_run": len(product_fuzz_evidence.SUITE_TARGETS["g3"]),
+            "failures": 0,
+            "errors": 0,
+            "targets": [
+                {
+                    "name": spec.name,
+                    "kind": spec.kind,
+                    "source": spec.source,
+                    "source_sha256": "a" * 64,
+                    "corpus_dir": spec.corpus_dir,
+                    "corpus_files": 6,
+                    "runs": 300,
+                    "exit_code": 0,
+                    "crashes": 0,
+                    "elapsed_ms": 10.0,
+                    "sanitizers": "libfuzzer",
+                }
+                for spec in product_fuzz_evidence.SUITE_TARGETS["g3"]
+            ],
+        }
+        product_fuzz_evidence.validate_product_fuzz_evidence(valid, suite="g3", expected_salus_sha256=salus_sha)
+
+        # Legacy Python-model schema or wrong salus binary digest or missing target must fail closed.
+        legacy = {
+            "seed": 20261210,
+            "fuzz_iterations_per_parser": 300,
+            "tests_run": 5,
+            "failures": 0,
+            "errors": 0,
+            "tls_soup": {"declared_soup": "rustls-0.23"},
+        }
+        with self.assertRaises(ValueError):
+            product_fuzz_evidence.validate_product_fuzz_evidence(legacy, suite="g3")
+
+        with self.assertRaises(ValueError):
+            product_fuzz_evidence.validate_product_fuzz_evidence(valid, suite="g3", expected_salus_sha256="2" * 64)
+
+        missing_hl7 = dict(valid, targets=[t for t in valid["targets"] if t["name"] != "sal_hl7"])
+        missing_hl7["targets_run"] = len(missing_hl7["targets"])
+        with self.assertRaises(ValueError):
+            product_fuzz_evidence.validate_product_fuzz_evidence(missing_hl7, suite="g3")
+
+        crashed = json.loads(json.dumps(valid))
+        crashed["targets"][0]["crashes"] = 1
+        with self.assertRaises(ValueError):
+            product_fuzz_evidence.validate_product_fuzz_evidence(crashed, suite="g3")
 
 
 if __name__ == "__main__":

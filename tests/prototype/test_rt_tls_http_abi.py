@@ -1459,6 +1459,156 @@ export fn main() -> i32 {
                 tls_proc.communicate(timeout=10)
                 self.assertEqual(tls_proc.returncode, 0, f"mtls_ex_srv stderr: {tls_proc.stderr}")
 
+    def test_tls12_profile_negative_timeout_mtls_missing_cert_and_tls10_rejection(self):
+        srv_sal = """
+module tls_policy_srv;
+import salus.tls;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    let cert: str = env::arg(0);
+    let key: str = env::arg(1);
+    let ca: str = env::arg(2);
+    let prof: i32 = text::parse_i32(env::arg(3));
+    let pf: str = env::arg(4);
+
+    if tls::listen("127.0.0.1", 0, cert, key, ca, 99) != -1 { return 10; }
+    let listener: i32 = tls::listen("127.0.0.1", 0, cert, key, ca, prof);
+    if listener < 1 { return 11; }
+    if tls::accept(listener, 0) != -1 { let _c = tls::close(listener); return 12; }
+    if tls::accept(listener, -1) != -1 { let _c = tls::close(listener); return 13; }
+
+    let port: i32 = tls::listener_port(listener);
+    let _w: i32 = fs::write_text(pf, f"{port}\\n");
+
+    // 1. Client without client certificate must fail mTLS accept (< 0).
+    let no_cert: i32 = tls::accept(listener, 5000);
+    if no_cert >= 0 { let _c1 = tls::close(no_cert); let _c2 = tls::close(listener); return 14; }
+
+    // 2. Legacy TLS 1.0 ClientHello must fail accept (< 0).
+    let legacy_ch: i32 = tls::accept(listener, 5000);
+    if legacy_ch >= 0 { let _c1 = tls::close(legacy_ch); let _c2 = tls::close(listener); return 15; }
+
+    // 3. Valid mTLS client succeeds and reports negotiated protocol.
+    let ok_s: i32 = tls::accept(listener, 5000);
+    if ok_s < 1 { let _c = tls::close(listener); return 16; }
+    let ver: str = tls::protocol_version(ok_s);
+    if prof == tls::profile_tls13() {
+        if ver != "TLSv1.3" { let _c1 = tls::close(ok_s); let _c2 = tls::close(listener); return 17; }
+    } else {
+        if ver != "TLSv1.3" && ver != "TLSv1.2" { let _c1 = tls::close(ok_s); let _c2 = tls::close(listener); return 18; }
+    }
+    let ping: str = tls::read_str(ok_s, 64, 5000);
+    if ping != "PING" { let _c1 = tls::close(ok_s); let _c2 = tls::close(listener); return 19; }
+    let wr: i32 = tls::write_str(ok_s, f"PONG:{ver}", 5000);
+    let _sc: i32 = tls::close(ok_s);
+    let _lc: i32 = tls::close(listener);
+    if wr <= 0 { return 20; }
+    return 0;
+}
+"""
+        cli_sal = """
+module tls_policy_cli;
+import salus.tls;
+import salus.env;
+
+export fn main() -> i32 {
+    let mode: str = env::arg(0);
+    let port: i32 = text::parse_i32(env::arg(1));
+    let ca: str = env::arg(2);
+    let cert: str = env::arg(3);
+    let key: str = env::arg(4);
+    let prof: i32 = text::parse_i32(env::arg(5));
+
+    if mode == "probes" {
+        if tls::connect("127.0.0.1", port, ca, cert, key, 99, 2000) != -1 { return 30; }
+        if tls::connect("127.0.0.1", port, ca, cert, key, prof, -1) != -1 { return 31; }
+        let no_cert: i32 = tls::connect("127.0.0.1", port, ca, "", "", prof, 3000);
+        if no_cert >= 1 {
+            let _w: i32 = tls::write_str(no_cert, "NO_CERT", 1500);
+            let r: str = tls::read_str(no_cert, 64, 1500);
+            let _c: i32 = tls::close(no_cert);
+            if r != "" { return 32; }
+        }
+        io::println("PROBES_OK");
+        return 0;
+    }
+
+    if mode == "valid" {
+        let s: i32 = tls::connect("127.0.0.1", port, ca, cert, key, prof, 5000);
+        if s < 1 { return 33; }
+        if tls::write_str(s, "PING", 5000) != 4 { let _c = tls::close(s); return 34; }
+        let resp: str = tls::read_str(s, 64, 5000);
+        let _c: i32 = tls::close(s);
+        if !text::starts_with(resp, "PONG:TLSv1.") { return 35; }
+        io::println(resp);
+        return 0;
+    }
+    return 39;
+}
+"""
+        # Minimal TLS 1.0 (0x0301) ClientHello without modern versions extension.
+        legacy_client_hello = bytes.fromhex(
+            "16030100310100002d0301"
+            + "00" * 32
+            + "000004002f00350100"
+            + "0000"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_src = tmpdir / "tls_policy_srv.sal"
+            cli_src = tmpdir / "tls_policy_cli.sal"
+            srv_bin = tmpdir / "tls_policy_srv"
+            cli_bin = tmpdir / "tls_policy_cli"
+            srv_src.write_text(srv_sal, encoding="utf-8")
+            cli_src.write_text(cli_sal, encoding="utf-8")
+            self._build_salus(srv_src, srv_bin, shim_obj, ldflags)
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            for profile_name, prof_val in (("tls12_min", "1"), ("tls13", "0")):
+                with self.subTest(profile=profile_name):
+                    pf = tmpdir / f"port_{profile_name}.txt"
+                    srv = subprocess.Popen(
+                        [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], prof_val, str(pf)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    try:
+                        deadline = time.time() + 5.0
+                        while not pf.is_file() and time.time() < deadline:
+                            time.sleep(0.05)
+                        self.assertTrue(pf.is_file(), f"server failed to bind ({profile_name})")
+                        port_str = pf.read_text(encoding="utf-8").strip()
+
+                        p_res = subprocess.run(
+                            [str(cli_bin), "probes", port_str, certs["ca"], certs["client_cert"], certs["client_key"], prof_val],
+                            capture_output=True, text=True, timeout=15,
+                        )
+                        self.assertEqual(p_res.returncode, 0, f"probes failed ({profile_name}): {p_res.stdout} {p_res.stderr}")
+                        self.assertIn("PROBES_OK", p_res.stdout)
+
+                        with socket.create_connection(("127.0.0.1", int(port_str)), timeout=5.0) as sock:
+                            sock.sendall(legacy_client_hello)
+                            peer_reply = sock.recv(64)
+                            if peer_reply:
+                                # Expect TLS fatal alert (0x15) rather than a ServerHello (0x16).
+                                self.assertEqual(peer_reply[0], 0x15)
+
+                        v_res = subprocess.run(
+                            [str(cli_bin), "valid", port_str, certs["ca"], certs["client_cert"], certs["client_key"], prof_val],
+                            capture_output=True, text=True, timeout=15,
+                        )
+                        self.assertEqual(v_res.returncode, 0, f"valid failed ({profile_name}): {v_res.stdout} {v_res.stderr}")
+                        self.assertIn("PONG:TLSv1.", v_res.stdout)
+                    finally:
+                        srv.communicate(timeout=10)
+                        self.assertEqual(srv.returncode, 0, f"tls_policy_srv ({profile_name}) rc={srv.returncode} stderr={srv.stderr}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
