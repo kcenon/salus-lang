@@ -1,0 +1,10 @@
+module proof;
+import lib.slot.{Slot};
+
+fn c1() { let x = Slot::<i32> { data: 2 }; let _ = x.carry(true); } // expect-error: E_TYPE expects i32
+fn c2() { let x = Slot::<i32> { data: 2 }; let _ = x.carry::<i32>(7); } // expect-error: E_TYPE uses the receiver's type argument
+fn c3() { let x = Slot::<i32> { data: 2 }; x.private(); } // expect-error: E_MODULE_PRIVATE is private
+fn c4() { let x = Slot::<i32> { data: 2 }; x.change(7); } // expect-error: E_BORROW requires a named var
+fn c5() { let x = Slot::<i32> { data: 2 }; let _ = x.take(); let _ = x.take(); } // expect-error: E_MOVE moved
+fn refuse(x: &Slot<String>) -> String { x.take() } // expect-error: E_TYPE receives &lib.slot::Slot<String>
+fn main() {}

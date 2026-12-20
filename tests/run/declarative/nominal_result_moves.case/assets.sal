@@ -1,0 +1,18 @@
+module assets;
+
+export struct Volume {
+    export id: i32;
+    ~Volume() { io::println(self.id); }
+    export fn load(ok: bool) -> Result<Volume> {
+        if ok { Result::Ok(Volume { id: 7 }) } else { Result::Err(Error::OutOfRange(3, 0, 1)) }
+    }
+}
+
+export enum Outcome { Ready(i32) }
+
+export fn wrap(ok: bool) -> Result<Outcome, Error> {
+    let volume = Volume::load(ok)?;
+    Result::Ok(Outcome::Ready(volume.id))
+}
+
+export fn inferred() -> Result<_> { Result::Ok(Volume { id: 8 }) }

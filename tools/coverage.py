@@ -36,7 +36,10 @@ PROTO = ROOT / PROTO_REL
 DEFAULT_BUILD = "build-coverage"   # compiler/prototype/.gitignore의 /build-*/에 든다
 COVERAGE_FLAGS = "-O0 -fprofile-instr-generate -fcoverage-mapping"
 STAMP = "coverage-flags.txt"
-DEFAULT_SUITES = ("unit", "golden", "diagnostics", "cli-contract", "examples", "claims", "g2-engines", "g2-parity")
+DEFAULT_SUITES = (
+    "unit", "golden", "diagnostics", "cli-contract", "declarative-sal-runner",
+    "examples", "claims", "g2-engines", "g2-parity",
+)
 SLOW_SUITES = ("cli",)
 SUITE_TIMEOUT = {"cli": 3600}
 DEFAULT_TIMEOUT = 1800

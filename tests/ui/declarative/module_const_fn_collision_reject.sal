@@ -1,0 +1,4 @@
+module experiment;
+const N: i32 = 1; // expect-error: E_NAME conflicts
+fn N() {}
+fn main() {}

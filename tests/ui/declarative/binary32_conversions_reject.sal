@@ -1,0 +1,12 @@
+module f32_reject;
+
+fn c1() { let d: f64 = 0.5; let _n: f32 = d; } // expect-error: E_TYPE expects f32 but receives f64
+fn c2() { let n: f32 = 0.5; let _d: f64 = n; } // expect-error: E_TYPE expects f64 but receives f32
+fn c3() { let d: f64 = 0.5; let _n = d as f32; } // expect-error: E_TYPE without losing values
+fn c4() { let _n: f32[%] = 50[1]; } // expect-error: E_UNIT expects f32[%] but receives f32[1]
+fn c5() { let _n: f32[1] = 50[%]; } // expect-error: E_UNIT expects f32[1] but receives f32[%]
+fn c6() { let _n: f32 = 50[1]; } // expect-error: E_UNIT expects f32 but receives f32[1]
+fn c7() { let n: f32[%] = 50[%]; let _ = n as f32[1]; } // expect-error: E_UNIT cannot remove or change a unit
+fn c8() { let n: f32[%] = 50[%]; let _ = n as f64; } // expect-error: E_UNIT cannot remove or change a unit
+fn c9() { let n: f32 = 1; let m: f64 = 2; let _ = n + m; } // expect-error: E_TYPE requires two f32
+fn main() {}

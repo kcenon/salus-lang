@@ -1,0 +1,4 @@
+module experiment;
+const N: i32 = Other;
+const Other: i32 = N; // expect-error: E_TYPE cyclic initializer
+fn main() {}

@@ -1,0 +1,8 @@
+// forbid-output: PRIVATE-SENTINEL
+module bool_compare_reject;
+
+fn c1() { io::println(true < false); } // expect-error: E_TYPE
+fn c2() { io::println(2[mg] == 2[g]); } // expect-error: E_UNIT
+fn c3() { io::println(!2); } // expect-error: E_TYPE
+fn c4() { io::println(Phi::new("PRIVATE-SENTINEL") == Phi::new("x")); } // expect-error: E_PHI
+fn main() {}

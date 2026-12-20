@@ -1,0 +1,11 @@
+module lib.now;
+
+struct Guard { ~Guard() { let t = time::now(); trace::audit(f"tick {t}"); } }
+
+export fn seven() -> i32 {
+    let g = Guard {};
+    let _c = channel::bounded(1);
+    let cell = AtomicI32::new(9);
+    cell.store(7);
+    cell.load() + time::now()
+}

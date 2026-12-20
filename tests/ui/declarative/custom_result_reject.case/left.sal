@@ -1,0 +1,8 @@
+module left;
+
+export enum Fault { Bad(i32) }
+enum Private { Hidden }
+
+export fn hidden() -> Result<void, Private> { Result::Err(Private::Hidden) }
+export fn accept(value: Result<void, Private>) {}
+export fn failed() -> Result<u8, Fault> { Result::Err(Fault::Bad(1)) }

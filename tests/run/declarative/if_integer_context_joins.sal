@@ -1,0 +1,22 @@
+// engines: both
+// expect-stdout: 10
+// expect-stdout: 3
+// expect-stdout: 3
+// expect-stdout: 13
+// expect-stdout: 3.5
+module if_joins;
+
+fn main() {
+    let n: i32 = 10;
+    let left = if true {
+        let k = if false { 7 / 2 } else { n };
+        io::println(k);
+        7 / 2
+    } else {
+        n
+    };
+    io::println(left);
+    io::println(if false { n } else { 7 / 2 });
+    io::println((if true { 7 / 2 } else { 9 }) + n);
+    io::println(if true { 7 / 2 } else { 9 });
+}

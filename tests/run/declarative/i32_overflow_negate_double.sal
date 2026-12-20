@@ -1,0 +1,14 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr: i32_overflow_negate_double.sal:12:19: [E_RUNTIME] i32 overflow in `-`
+// forbid-output: after
+module overflow;
+
+fn unused() -> i32 { 1 / 0 }
+
+fn main() {
+    io::println("before");
+    let _r: i32 = --2147483648;
+    io::println("after");
+}

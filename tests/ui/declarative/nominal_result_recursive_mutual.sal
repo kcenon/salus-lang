@@ -1,0 +1,4 @@
+module sample;
+struct First { value: Result<Second>; } // expect-error: E_TYPE recursive by-value field
+struct Second { back: First; }
+fn main() {}

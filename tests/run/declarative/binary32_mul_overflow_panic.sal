@@ -1,0 +1,11 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr-contains: the result of `*` is not a finite f32
+module f32_panic;
+
+fn main() {
+    io::println("before");
+    let n: f32 = 3e38;
+    let _ = n * 2;
+}

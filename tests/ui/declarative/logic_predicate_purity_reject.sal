@@ -1,0 +1,5 @@
+// forbid-output: PRIVATE-SENTINEL
+module logic_purity;
+fn effect() -> bool { io::println("PRIVATE-SENTINEL"); true }
+fn c1() pre(true || effect()) {} // expect-error: E_TYPE
+fn main() {}

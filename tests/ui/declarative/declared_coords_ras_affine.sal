@@ -1,0 +1,5 @@
+module geometry;
+struct Ras;
+fn c1() { let _ = Affine::<Ras, Lps>::flip_xy(); } // expect-error: E_SPACE built-in Lps and Ras
+fn c2() { let _t: Affine<Ras, Lps> = if true { return; } else { return; }; } // expect-error: E_SPACE built-in Lps and Ras
+fn main() {}

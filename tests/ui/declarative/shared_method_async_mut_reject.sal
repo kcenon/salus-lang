@@ -1,0 +1,3 @@
+module work;
+struct Bad { async fn invalid(&mut self) {} } // expect-error: E_BORROW requires a synchronous function
+fn main() {}

@@ -1,0 +1,14 @@
+// forbid-output: PRIVATE-SENTINEL
+module text_reject;
+
+fn c01() { let _ = text::field(Phi::new("PRIVATE-SENTINEL"), "|", 0); } // expect-error: E_PHI
+fn c02() { let _ = text::field("a", Phi::new("PRIVATE-SENTINEL"), 0); } // expect-error: E_PHI
+fn c03() { let _ = text::field_count(Phi::new("PRIVATE-SENTINEL"), "|"); } // expect-error: E_PHI
+fn c04() { let _ = text::byte_len(Phi::new("PRIVATE-SENTINEL")); } // expect-error: E_PHI
+fn c05() { let _ = text::contains_only("x", Phi::new("PRIVATE-SENTINEL")); } // expect-error: E_PHI
+fn c06() { let _ = text::field("a", "|", 1.5); } // expect-error: E_TYPE
+fn c07() { let _ = text::field("a", "|"); } // expect-error: E_TYPE
+fn c08() { let _ = text::field_count("a", true); } // expect-error: E_TYPE
+fn c09() { let _ = io::read_line("extra"); } // expect-error: E_TYPE
+fn c10() { assert(io::read_line() == ""); } // expect-error: E_TYPE
+fn main() {}

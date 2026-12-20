@@ -1,0 +1,2 @@
+module c; fn f() pre(1) {} // expect-error: E_TYPE
+fn main() {}

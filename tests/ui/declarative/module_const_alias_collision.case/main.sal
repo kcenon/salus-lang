@@ -1,0 +1,4 @@
+module experiment;
+import lib.values.{Public as N}; // expect-error: E_NAME conflicts
+const N: i32 = 0;
+fn main() {}

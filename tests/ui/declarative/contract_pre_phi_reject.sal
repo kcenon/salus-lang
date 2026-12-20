@@ -1,0 +1,4 @@
+// forbid-output: PRIVATE-SENTINEL
+module c;
+fn f() pre(Phi::new("PRIVATE-SENTINEL")) {} // expect-error: E_PHI
+fn main() {}

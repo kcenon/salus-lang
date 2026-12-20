@@ -1,0 +1,2 @@
+module proof;
+fn main() { let raw = "2345-7"; let _ = loinc!(raw); } // expect-error: E_SYNTAX one string literal

@@ -1,0 +1,1 @@
+module r_syn_1; fn main() { let _r = ..2; } // expect-error: E_SYNTAX lower bound

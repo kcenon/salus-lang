@@ -1,0 +1,4 @@
+module proof;
+struct A { x: Option<Bad<i32>>; } // expect-error: E_TYPE recursive by-value
+struct Bad<T> { parent: A; }
+fn main() {}

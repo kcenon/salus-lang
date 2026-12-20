@@ -1,0 +1,10 @@
+// forbid-output: PRIVATE-SENTINEL
+module x;
+
+fn identity(p: Phi<str>) -> Phi<str> { p.clone() }
+fn c1() { let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a); log::info(b); } // expect-error: E_PHI
+fn c2() { let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a); io::println(b); } // expect-error: E_PHI
+fn c3() { let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a); log::info(f"event {b}"); } // expect-error: E_PHI
+fn c4() { let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a); let _r: str = b; } // expect-error: E_PHI
+fn c5() { let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a); let _r = b as str; } // expect-error: E_PHI
+fn main() {}

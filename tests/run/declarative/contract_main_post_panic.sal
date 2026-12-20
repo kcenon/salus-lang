@@ -1,0 +1,6 @@
+// engines: both
+// expect-exit: 1
+// expect-stderr: contract_main_post_panic.sal:6:11: [E_RUNTIME] postcondition failed in `main`
+module m;
+
+fn main() post(false) { return; }

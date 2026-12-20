@@ -1,0 +1,8 @@
+// forbid-output: PRIVATE-SENTINEL
+module if_joins_reject;
+
+fn c1() { let x = if true { 1.0 } else { 1.0[1] }; let _m = x as f64[mg]; } // expect-error: E_UNIT
+fn c2() { let x = if true { 1.0[1] } else { 1.0 }; let _m = x as f64[mg]; } // expect-error: E_UNIT
+fn c3() { let _x = if true { Phi::new("PRIVATE-SENTINEL") } else { "ok" }; } // expect-error: E_PHI
+fn c4() { let _x = if true { "ok" } else { Phi::new("PRIVATE-SENTINEL") }; } // expect-error: E_PHI
+fn main() {}

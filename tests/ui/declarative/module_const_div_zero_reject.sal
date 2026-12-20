@@ -1,0 +1,3 @@
+module experiment;
+const N: f64 = 1.0 / 0.0; // expect-error: E_TYPE division by zero
+fn main() {}

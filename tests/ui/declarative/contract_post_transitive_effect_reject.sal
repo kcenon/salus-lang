@@ -1,0 +1,6 @@
+// forbid-output: secret
+module c;
+fn a(n: i32) -> bool { b(n) }
+fn b(n: i32) -> bool { if n > 0 { a(n - 1) } else { log::info("secret"); true } }
+fn f() post(a(0)) {} // expect-error: E_TYPE
+fn main() {}

@@ -1,0 +1,3 @@
+module array_sig_reject;
+fn read_dim(a: [f64; 1]) { io::println(a[0] as f64[kg]); }
+fn main() { read_dim([1[1]]); } // expect-error: E_UNIT

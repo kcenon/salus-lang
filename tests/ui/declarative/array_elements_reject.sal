@@ -1,0 +1,15 @@
+// forbid-output: PRIVATE-SENTINEL
+module array_reject;
+
+fn case_phi_1() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; io::println(a); } // expect-error: E_PHI
+fn case_phi_2() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; log::info(a[0][0]); } // expect-error: E_PHI
+fn case_phi_3() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; log::info(f"{a[0]}"); } // expect-error: E_PHI
+fn case_phi_4() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; let _b = a as [[str; 1]; 1]; } // expect-error: E_PHI
+fn case_phi_5() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; let _b: [[str; 1]; 1] = a; } // expect-error: E_PHI
+fn case_u1() { let _u = [1[mg], 1[g]]; } // expect-error: E_UNIT
+fn case_u2() { let _u: [f64[s]; 1] = [1[mg]]; } // expect-error: E_UNIT
+fn case_u3() { let u = [1[mg]]; let _b: [f64[s]; 1] = u; } // expect-error: E_UNIT
+fn case_u4() { let u = if true { [[1]] } else { [[1[1]]] }; let _x = u[0][0] as f64[kg]; } // expect-error: E_UNIT
+fn case_u5() { let u: [f64; 1] = [1[1]]; let _x = u[0] as f64[kg]; } // expect-error: E_UNIT
+fn case_space() { let p = Point3::<Ras>::new(0[mm], 0[mm], 0[mm]); let _a: [Point3<Lps>; 1] = [p]; } // expect-error: E_SPACE
+fn main() {}

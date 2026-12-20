@@ -1,0 +1,11 @@
+module proof;
+import custom;
+
+fn c1() { let raw = "2345-7"; let _x: Code<Loinc> = raw; } // expect-error: E_TYPE expects Code<Loinc>
+fn c2() { let raw = "2345-7"; let _ = raw as Code<Loinc>; } // expect-error: E_TYPE code cast
+fn c3() { let _ = loinc!("2345-7") as str; } // expect-error: E_TYPE code cast
+fn c4() { let raw = "2345-7"; let _ = loinc!("12345-5") == raw; } // expect-error: E_TYPE comparison
+fn c5() { let _ = Code::<Loinc> {}; } // expect-error: E_NAME Code
+fn c6() { let _x: custom::Code<custom::Loinc> = loinc!("2345-7"); } // expect-error: E_TYPE Code<Loinc>
+fn c7() { let _x: Code<custom::Loinc> = loinc!("2345-7"); } // expect-error: E_TYPE only Code<Loinc>
+fn main() {}

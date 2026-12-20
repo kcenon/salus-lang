@@ -1,0 +1,12 @@
+// engines: both
+// expect-stdout: 4
+module proof;
+
+import lib.alpha;
+import lib.bridge.Renamed;
+
+fn main() {
+    let base = Renamed { value: 4 };
+    let result = alpha::Data { ..base };
+    io::println(result.value);
+}

@@ -1,0 +1,8 @@
+// engines: both
+// expect-exit: 1
+// expect-stderr: channel_capacity_zero_panic.sal:7:14: [E_RUNTIME] channel capacity must be positive
+module ch;
+
+async fn main() {
+    let _c = channel::bounded(0);
+}

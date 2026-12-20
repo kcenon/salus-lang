@@ -1,0 +1,3 @@
+module policy;
+export fn from_secs_f64(v: i32) -> i32 { v + 1 }
+export struct Duration;

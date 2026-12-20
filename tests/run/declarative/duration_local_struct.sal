@@ -1,0 +1,12 @@
+// engines: both
+// expect-stdout: 9
+module proof;
+
+struct Duration {
+    fn from_secs_f64(v: i32) -> i32 { v }
+}
+
+fn main() {
+    let _subject: Duration = Duration {};
+    io::println(Duration::from_secs_f64(9));
+}

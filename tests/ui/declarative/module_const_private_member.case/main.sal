@@ -1,0 +1,3 @@
+module experiment;
+import lib.values;
+fn main() { io::println(values::Private); } // expect-error: E_MODULE_PRIVATE Private

@@ -1,0 +1,2 @@
+module match_i32_min;
+fn main() { let _ = match 0 { -2147483649 => 0, _ => 1 }; } // expect-error: E_TYPE

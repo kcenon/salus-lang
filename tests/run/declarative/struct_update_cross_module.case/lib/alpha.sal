@@ -1,0 +1,2 @@
+module lib.alpha;
+export struct Data { export value: i32; }

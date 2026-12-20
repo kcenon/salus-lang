@@ -1,0 +1,3 @@
+module proof;
+import custom.Measurement as f32; // expect-error: E_NAME conflicts with a built-in
+fn main() {}

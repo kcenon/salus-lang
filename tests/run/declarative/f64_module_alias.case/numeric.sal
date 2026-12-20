@@ -1,0 +1,3 @@
+module numeric;
+export const INFINITY: f64 = 42.0;
+export const NAN: f64 = 7.0;

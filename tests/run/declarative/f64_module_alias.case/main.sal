@@ -1,0 +1,11 @@
+// engines: both
+// expect-exit: 0
+module proof;
+
+import numeric as f64;
+
+fn main() {
+    assert(f64::INFINITY == 42.0);
+    assert(f64::NAN == 7.0);
+    assert((f64::INFINITY as f64[mg]).is_finite());
+}

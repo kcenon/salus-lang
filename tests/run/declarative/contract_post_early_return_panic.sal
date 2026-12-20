@@ -1,0 +1,14 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: body
+// expect-stderr: contract_post_early_return_panic.sal:8:5: [E_RUNTIME] postcondition failed in `f`
+module m;
+
+fn f(n: i32) -> i32
+    post(r: r > 0)
+{
+    io::println("body");
+    return 0;
+}
+
+fn main() { io::println(f(1)); }

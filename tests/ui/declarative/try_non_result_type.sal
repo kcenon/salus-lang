@@ -1,0 +1,2 @@
+module sample;
+fn main() { let _ = 3 as i32?; } // expect-error: E_TYPE:29 `?` requires a function returning Result

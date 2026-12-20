@@ -1,0 +1,4 @@
+module hidden;
+struct Volume { id: i32; }
+export fn load() -> Result<Volume> { Result::Ok(Volume { id: 9 }) }
+export fn accept(value: Result<Volume>) {}

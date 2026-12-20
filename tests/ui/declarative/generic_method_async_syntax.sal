@@ -1,0 +1,3 @@
+module proof;
+struct Slot<T> { async fn get(&self) {} } // expect-error: E_SYNTAX must be synchronous
+fn main() {}

@@ -1,0 +1,3 @@
+// forbid-output: PRIVATE-SENTINEL
+module s_syn_2;
+fn main() { let _ = match "" { f"PRIVATE-SENTINEL" => 0, _ => 1 }; } // expect-error: E_SYNTAX string

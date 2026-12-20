@@ -1,0 +1,9 @@
+module lib.slot;
+
+export struct Slot<T> {
+    export data: T;
+    export fn carry(&self, value: T) -> T { value }
+    export fn change(&mut self, value: T) { self.data = value; }
+    export fn take(self) -> T { self.data }
+    fn private(&self) {}
+}

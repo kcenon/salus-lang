@@ -1,0 +1,12 @@
+// engines: both
+// expect-stdout: 500000000 ns
+// expect-stdout: 10
+module proof;
+
+import policy as Duration;
+
+fn main() {
+    let d: i64[ns] = 500[ms];
+    io::println(d);
+    io::println(Duration::from_secs_f64(9));
+}

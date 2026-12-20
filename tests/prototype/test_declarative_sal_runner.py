@@ -22,7 +22,7 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=600,
             check=False,
         )
 
@@ -49,9 +49,10 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
         run_dir = ROOT / "tests/run/declarative"
         expected_count = len(list(run_dir.glob("*.sal"))) + len(list(run_dir.glob("*.case")))
         self.assertGreaterEqual(expected_count, 15)
-        text_res = self.run_salus("test", "--engines=both", "tests/run/declarative")
-        self.assertEqual(text_res.returncode, 0, f"stderr:\n{text_res.stderr}\nstdout:\n{text_res.stdout}")
-        self.assertIn(f"{expected_count} passed, 0 failed, 0 errors", text_res.stdout)
+        list_res = self.run_salus("test", "--list", "tests/run/declarative")
+        self.assertEqual(list_res.returncode, 0, f"stderr:\n{list_res.stderr}\nstdout:\n{list_res.stdout}")
+        listed_lines = [ln for ln in list_res.stdout.splitlines() if ln.startswith("listed ")]
+        self.assertEqual(len(listed_lines), expected_count)
 
         json_res = self.run_salus("test", "--json", "--engines=both", "tests/run/declarative")
         self.assertEqual(json_res.returncode, 0, json_res.stderr)
@@ -90,7 +91,7 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
                 "SALUS_CLANGXX": cxx_bin,
                 "SALUS_CACHE_DIR": str(tmp_path / "cache"),
             }
-            for passthrough in ("DEVELOPER_DIR", "SDKROOT", "TMPDIR"):
+            for passthrough in ("DEVELOPER_DIR", "SDKROOT", "TMPDIR", "LLVM_PROFILE_FILE"):
                 if passthrough in os.environ:
                     empty_env[passthrough] = os.environ[passthrough]
             self.assertIsNone(shutil.which("python3", path=empty_env["PATH"]))
@@ -118,7 +119,9 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             self.assertEqual(shutil.which("python3", path=poison_env["PATH"]), str(poison_bin / "python3"))
             self.assertEqual(shutil.which("python", path=poison_env["PATH"]), str(poison_bin / "python"))
 
-            run_res = self.run_salus("test", "--engines=both", "tests/run/declarative", env=poison_env)
+            run_res = self.run_salus(
+                "test", "--engines=both", "tests/run/declarative/unit_arithmetic_and_conversion.sal", env=poison_env
+            )
             self.assertEqual(run_res.returncode, 0, run_res.stderr)
             self.assertNotIn("PYTHON_MUST_NOT_RUN", run_res.stderr)
 

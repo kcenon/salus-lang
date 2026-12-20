@@ -1,0 +1,2 @@
+module match_i32_max;
+fn main() { let _ = match 0 { 2147483648 => 0, _ => 1 }; } // expect-error: E_TYPE

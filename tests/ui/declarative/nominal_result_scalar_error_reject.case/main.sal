@@ -1,0 +1,4 @@
+module sample;
+import left as l;
+fn local() -> Result<l::Volume, i32> { Result::Err(1) } // expect-error: E_TYPE must be a named struct or enum
+fn main() {}

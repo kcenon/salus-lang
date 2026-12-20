@@ -1,0 +1,2 @@
+module logic_syn_3;
+fn main() { let _ = true &&; } // expect-error: E_SYNTAX

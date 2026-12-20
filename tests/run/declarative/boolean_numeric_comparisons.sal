@@ -1,0 +1,47 @@
+// engines: both
+// forbid-output: PRIVATE-SENTINEL
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: 7
+module bool_compare;
+
+fn show_cmp(a: i32, b: i32) {
+    io::println(a < b);
+    io::println(a <= b);
+    io::println(a > b);
+    io::println(a >= b);
+    io::println(a == b);
+    io::println(a != b);
+}
+
+fn main() {
+    show_cmp(-2147483648, 2147483647);
+    show_cmp(0, 0);
+    show_cmp(7, -1);
+    io::println(1 + 2 * 3 >= 7);
+    io::println(!false == true);
+    io::println("b" != "a");
+    io::println(500[mg] < (1[g] as f64[mg]));
+    let _p: Phi<str> = Phi::new("PRIVATE-SENTINEL");
+    io::println(f"{if 2 > 1 { 7 } else { 0 }}");
+}

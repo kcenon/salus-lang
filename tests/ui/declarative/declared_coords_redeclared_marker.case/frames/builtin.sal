@@ -1,0 +1,2 @@
+module frames.builtin;
+export fn point() -> Point3<Lps> { Point3::<Lps>::new(0[mm], 0[mm], 0[mm]) }

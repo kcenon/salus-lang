@@ -1,0 +1,6 @@
+module assert_reject;
+
+fn c1() { assert(1); } // expect-error: E_TYPE
+fn c2() { assert(); } // expect-error: E_TYPE
+fn c3() { assert(if true { return; } else { false }); } // expect-error: E_TYPE
+fn main() {}
