@@ -22,7 +22,7 @@ TOOLS_DIR = ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import net_audit_policy  # noqa: E402
+import drill_audit  # noqa: E402
 
 DRILL_ID = "G4-SEALED-DRILL-2026-001"
 DEFAULT_SALUS = ROOT / "compiler/prototype/build/salus"
@@ -306,13 +306,13 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         raise AssertionError("retention TTL window/expiry enforcement failed")
 
     # 6. Tamper-evident hash-chained security audit trail.
-    bus = net_audit_policy.SeparatedTelemetryBus()
-    bus.security.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
-    bus.security.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
-    bus.security.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['seal_tag']}")
-    bus.security.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
-    bus.security.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
-    bus.security.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")
+    audit_chain = drill_audit.SecurityAuditChain()
+    audit_chain.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
+    audit_chain.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
+    audit_chain.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['seal_tag']}")
+    audit_chain.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
+    audit_chain.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
+    audit_chain.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")
 
     return {
         "status": "pass",
@@ -326,8 +326,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         "wrong_key_rejected": wrong_key_rejected,
         "tamper_rejected": tamper_rejected,
         "retention_ttl_enforced": retention_ttl_enforced,
-        "audit_chain_valid": bus.security.verify_integrity(),
-        "audit_events": len(bus.security.records),
+        "audit_chain_valid": audit_chain.verify_integrity(),
+        "audit_events": len(audit_chain.records),
         "soup_inventory": "spec/soup-inventory.md",
         "internal_record": "docs/prereg/g4-decision-package.md",
         "completed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
