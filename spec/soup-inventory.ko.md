@@ -58,7 +58,6 @@
 
 | 구성 요소 | 기준 버전 | 역할 및 범위 | 위치 |
 |---|---|---|---|
-| **rustls (정책 기준 식별자)** | `0.23` (`rustls-0.23`) | `TlsConfig` 호스트 정책 모델 검증에 사용하는 선언된 SOUP 기준 식별자 | `tools/net_audit_policy.py` |
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | DICOM 상호운용성 교차 검증을 위한 독립 외부 SCU/SCP 및 데이터셋 검사 피어 | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
 
 ---
@@ -69,7 +68,7 @@
 |---|---|---|
 | **정기 검토 주기** | **90일**마다 SOUP 취약점 및 라이선스 검토를 의무 수행하며, 릴리스 태그 생성 전 최신화를 필수 적용합니다. | [SECURITY.ko.md](../SECURITY.ko.md), [g3-security-dependency-review.ko.md](../docs/prereg/g3-security-dependency-review.ko.md) |
 | **보안 권고 SLA** | 취약점 접수 초기 확인 **48시간** 이내, SOUP 보안 권고 검토 **72시간** 이내, v1 최소 **3년** 보안 지원을 제공합니다. | [SECURITY.ko.md](../SECURITY.ko.md), `tools/cvd_drill.py` |
-| **SBOM 및 출처 결합** | 네이티브 `salus sbom --format cyclonedx\|spdx`(CycloneDX `1.5`·SPDX `2.3`) 단일 진실 원천(single source of truth)이 컴파일러·런타임·shim·SOUP의 SHA-256 해시, SPDX 라이선스, `salus:support_status`, `salus:eol_date`를 기록하며 `tools/salus_sbom_provenance.py`는 네이티브 CLI에 위임합니다. | `compiler/prototype/cli_sbom.cpp`, `tools/salus_sbom_provenance.py` |
+| **SBOM 및 출처 결합** | 네이티브 `salus sbom --format cyclonedx\|spdx`(CycloneDX `1.5`·SPDX `2.3`) 단일 진실 원천(single source of truth)이 컴파일러·런타임·shim·SOUP의 SHA-256 해시, SPDX 라이선스, `salus:support_status`, `salus:eol_date`를 직접 기록합니다. | `compiler/prototype/cli_sbom.cpp` |
 | **알려진 이상 대장** | 컴파일러·런타임 이상 `ANO-001`–`ANO-012`는 이상 목록에 추적하며, `2026-12-13` 공식 종결 및 `2026-12-15` P1a 종료 승인 시 재확인을 완료했습니다. | [docs/anomalies.ko.md](../docs/anomalies.ko.md), [docs/prereg/p1a-exit-evidence.ko.md](../docs/prereg/p1a-exit-evidence.ko.md) |
 | **현장 장애 및 봉인 진단 연습** | 동의(`--consent`) 강제, PHI 채널 차단(`[E_PHI]`), Monocypher AEAD 봉인, 변조·키 불일치 거부, 보관 만료(TTL) 차단을 `tools/sealed_diag_drill.py`(`G4-SEALED-DRILL-2026-001`)로 종단 간 검증합니다. | `tools/sealed_diag_drill.py`, [g4-decision-package.ko.md](../docs/prereg/g4-decision-package.ko.md) |
 | **제품 제조사 검증 책임** | 도입 제조사는 `provenance.json`에 타깃 바이너리와 SOUP 해시를 고정하고, 배포 대상 환경에서 `tools/qualification_kit.py`를 실행하며, 자체 IEC 62304 / FD&C Act §524B 취약점 모니터링 체계를 유지해야 합니다. | [docs/safety-manual.ko.md](../docs/safety-manual.ko.md) §5 |

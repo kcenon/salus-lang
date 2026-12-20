@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
-import net_audit_policy  # noqa: E402
+import drill_audit  # noqa: E402
 
 
 def _resolve_salus_binary(salus_path: Path | None = None) -> Path:
@@ -378,11 +378,11 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
         integrity_prepatch = _check_deployment_integrity(build_prepatch, prov_patched, salus_path=binary)
         integrity_tampered = _check_deployment_integrity(tampered, prov_patched, salus_path=binary)
 
-    bus = net_audit_policy.SeparatedTelemetryBus()
-    bus.security.append("kcenon", "CVD_INTAKE_ACK", report.defect_id)
-    bus.security.append("kcenon", "CVD_SBOM_IMPACT_IDENTIFIED", ",".join(affected))
-    bus.security.append("kcenon", "CVD_SOUP_ADVISORY_TRIAGED", f"{TARGET_SOUP_COMPONENT}@{fixed_commit[:12]}")
-    bus.security.append("kcenon", "CVD_PATCH_VERIFIED", prov_patched["binary_digest"])
+    audit_chain = drill_audit.SecurityAuditChain()
+    audit_chain.append("kcenon", "CVD_INTAKE_ACK", report.defect_id)
+    audit_chain.append("kcenon", "CVD_SBOM_IMPACT_IDENTIFIED", ",".join(affected))
+    audit_chain.append("kcenon", "CVD_SOUP_ADVISORY_TRIAGED", f"{TARGET_SOUP_COMPONENT}@{fixed_commit[:12]}")
+    audit_chain.append("kcenon", "CVD_PATCH_VERIFIED", prov_patched["binary_digest"])
 
     elapsed_seconds = round(time.monotonic() - started_mono, 3)
     return {
@@ -409,8 +409,8 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
         "sbom_diff": sbom_diff,
         "provenance_diff": provenance_diff,
         "runtime_output": runtime_out,
-        "audit_chain_valid": bus.security.verify_integrity(),
-        "audit_events": len(bus.security.records),
+        "audit_chain_valid": audit_chain.verify_integrity(),
+        "audit_events": len(audit_chain.records),
         "runtime_soup_drill": {
             "defect_id": report.defect_id,
             "linked_component": "monocypher",

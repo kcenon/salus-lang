@@ -151,8 +151,8 @@ jobs:
         run: |
           SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr-sanitizers
 
-  prototype-model-sim:
-    name: Linux x86-64 Python Reference Model & Drill Simulations
+  prototype-track-m-reference:
+    name: Linux x86-64 Track M Reference Suites
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -166,8 +166,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang g++ make python3 openssl libssl-dev libsqlite3-dev
 
-      - name: Run Python reference model and CVD/evidence simulation profile (tools/verify.py)
-        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile model-sim
+      - name: Run Track M reference reproducibility profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile track-m-reference
 
   prototype-suites-macos:
     name: macOS arm64 Prototype & Stdlib Regression

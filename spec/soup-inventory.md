@@ -58,7 +58,6 @@ These components are used strictly in host-side QA/verification tooling or archi
 
 | Component | Baseline Version | Role & Scope | Location |
 |---|---|---|---|
-| **rustls (Policy Baseline ID)** | `0.23` (`rustls-0.23`) | Declared SOUP baseline identifier used in `TlsConfig` host policy model checks. | `tools/net_audit_policy.py` |
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | External independent DICOM SCU/SCP and dataset inspection peers for differential interoperability tests. | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
 
 ---
@@ -69,7 +68,7 @@ These components are used strictly in host-side QA/verification tooling or archi
 |---|---|---|
 | **Periodic Review Cadence** | Mandatory SOUP vulnerability and license review every **90 days**; pre-release refresh required before every release tag. | [SECURITY.md](../SECURITY.md), [g3-security-dependency-review.md](../docs/prereg/g3-security-dependency-review.md) |
 | **Security Advisory SLA** | Initial vulnerability acknowledgement within **48 hours**; SOUP security advisory triage within **72 hours**; minimum **3-year** v1 security support window. | [SECURITY.md](../SECURITY.md), `tools/cvd_drill.py` |
-| **SBOM & Provenance Binding** | Native `salus sbom --format cyclonedx\|spdx` (CycloneDX `1.5` & SPDX `2.3`) is the single source of truth recording compiler/runtime/shim/SOUP SHA-256 digests, SPDX licenses, `salus:support_status`, and `salus:eol_date`; `tools/salus_sbom_provenance.py` delegates directly to the native CLI. | `compiler/prototype/cli_sbom.cpp`, `tools/salus_sbom_provenance.py` |
+| **SBOM & Provenance Binding** | Native `salus sbom --format cyclonedx\|spdx` (CycloneDX `1.5` & SPDX `2.3`) is the single source of truth recording compiler/runtime/shim/SOUP SHA-256 digests, SPDX licenses, `salus:support_status`, and `salus:eol_date`. | `compiler/prototype/cli_sbom.cpp` |
 | **Known Anomaly Ledger** | Compiler/runtime anomalies `ANO-001`–`ANO-012` are tracked in the Anomaly List (all 12 formally closed on `2026-12-13` and re-confirmed at `2026-12-15` P1a exit sign-off). | [docs/anomalies.md](../docs/anomalies.md), [docs/prereg/p1a-exit-evidence.md](../docs/prereg/p1a-exit-evidence.md) |
 | **Field Failure & Sealed Diagnostics Drill** | End-to-end consent (`--consent`), PHI channel blocking (`[E_PHI]`), AEAD sealing (`Monocypher`), tamper rejection, and TTL expiration verified via `tools/sealed_diag_drill.py` (`G4-SEALED-DRILL-2026-001`). | `tools/sealed_diag_drill.py`, [g4-decision-package.md](../docs/prereg/g4-decision-package.md) |
 | **Manufacturer Verification Duty** | Adopting device manufacturers must freeze target binaries/SOUP hashes in `provenance.json`, run `tools/qualification_kit.py` on the deployment target, and maintain their own IEC 62304 / FD&C Act §524B vulnerability monitoring. | [docs/safety-manual.md](../docs/safety-manual.md) §5 |

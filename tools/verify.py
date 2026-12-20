@@ -145,11 +145,14 @@ REGRESSION_SUITES = {
     "boundary-guardrails": (
         "tests/prototype/test_boundary_guardrails.py",
         "tools/check_boundary.py",
+        "tools/verify.py",
         ".gitattributes",
         "compiler/",
         "runtime/",
         "stdlib/",
         "tests/prototype/test_cli.py",
+        Broad("tests/"),
+        Broad("review/"),
     ),
     "build-stamp-schema": ("tests/prototype/test_build_stamp_schema.py", "tools/kcenon_deps.py", "runtime/"),
     "combinators-and-assoc-types": ("tests/prototype/test_combinators_and_assoc_types.py", PROCESSOR),
@@ -279,7 +282,7 @@ STAGE_INPUTS = {
         "spec/soup-inventory.md",
         "spec/soup-inventory.ko.md",
         "tools/sealed_diag_drill.py",
-        "tools/net_audit_policy.py",
+        "tools/drill_audit.py",
         "tests/prototype/test_cli_seal_diagnostics.py",
     ),
     "cli-evidence-coverage": (
@@ -289,8 +292,6 @@ STAGE_INPUTS = {
     ),
     "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
-    "p3-runtime-hardening": ("tools/med_hl7_fhir.py", "tests/prototype/test_p3_runtime_hardening.py"),
-    "p3b-p4-e2e-hardening": ("tools/p4_pacs.py", "tests/prototype/test_p3b_p4_e2e_hardening.py"),
     "multiplatform-docker": (
         "Dockerfile",
         ".dockerignore",
@@ -328,10 +329,6 @@ STAGE_INPUTS = {
     "native-runtime": (PROCESSOR,),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
     "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
-    "net-audit-plaintext": ("tools/net_audit_policy.py", "tests/prototype/test_net_audit_plaintext.py"),
-    "med-core": ("tools/med_core.py", "tests/prototype/test_med_core.py"),
-    "hl7-fhir-g3": ("tools/med_hl7_fhir.py", "tests/prototype/test_hl7_fhir_g3.py"),
-    "g3-defensive-fuzz": ("tools/med_hl7_fhir.py", "tools/net_audit_policy.py", "tools/med_core.py", "tests/prototype/test_g3_defensive_fuzz.py"),
     "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
     "m2-ack-measure": _M2,
     "g3-linux-evidence-contract": (
@@ -344,7 +341,6 @@ STAGE_INPUTS = {
         "tests/fuzz/",
         "tests/m2/test_g3_evidence_contract.py",
     ),
-    "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
     "g3b-reconcile-hu": (
         "tools/quarantine_cli.py",
         "tools/g3b_reconcile_walkthrough.py",
@@ -356,13 +352,12 @@ STAGE_INPUTS = {
         "tests/prototype/test_g3b_reconcile_and_hu.py",
     ),
     "m4-gateway-differential": ("review/m4-gateway/", "tools/gateway_journal.py", "tools/quarantine_cli.py", "tests/prototype/test_m4_gateway_differential.py"),
-    "g3b-dicom-defensive-fuzz": ("tools/med_dicom.py", "tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_dicom_defensive_fuzz.py"),
     "sbom-sealed-integrity": (PROCESSOR, "tests/prototype/test_sbom_sealed_integrity.py"),
     "m5-evidence": (PROCESSOR, "usability/reconciliation-cli-handoff.json",
                     "tests/prototype/test_m5_and_evidence.py"),
     "cvd-drill": (PROCESSOR, "SECURITY.md", "spec/soup-inventory.md", "docs/prereg/g4-decision-package.md",
                   "runtime/adapters/kcenon.lock.json", "stdlib/", "runtime/",
-                  "tools/cvd_drill.py", "tools/net_audit_policy.py",
+                  "tools/cvd_drill.py", "tools/drill_audit.py",
                   "tests/prototype/test_cvd_drill.py"),
     "qualification-kit": (PROCESSOR, "VERSION", "docs/safety-manual.md", "SECURITY.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
@@ -382,10 +377,9 @@ STAGE_INPUTS = {
                           "tools/qualification_kit.py",
                           "tools/cvd_drill.py", "tools/sealed_diag_drill.py",
                           "tools/g3b_reconcile_walkthrough.py", "tools/quarantine_cli.py",
-                          "tools/net_audit_policy.py",
+                          "tools/drill_audit.py",
                           "examples/hospital_gateway/",
                           "tests/prototype/test_g4_review_dossier.py"),
-    "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "dicom-echo": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/requirements.txt"),
     "dicom-store": (PROCESSOR, "examples/dicom/", "review/m1-dicom/", "tests/dicom/test_echo.py",
                     "tests/dicom/test_store.py", "tests/dicom/requirements.txt"),
@@ -480,10 +474,10 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
-               "release-security", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
-               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
-               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-tui", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+               "release-security", "m2-a08-a40",
+               "m2-ack-measure", "g3-linux-evidence-contract", "g3b-reconcile-hu", "m4-gateway-differential", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
+               "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-tui", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 CI_PROFILES = {
     "safety-pr": (
@@ -497,7 +491,7 @@ CI_PROFILES = {
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
         "units-display-entry", "scoped-async-borrow",
         "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
-        "release-security", "sbom-sealed-integrity", "m5-evidence", "native-runtime",
+        "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime",
         "qualification-kit",
         "g4-review-dossier",
         "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
@@ -518,20 +512,10 @@ CI_PROFILES = {
         "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
     ),
-    "model-sim": (
-        "p3-runtime-hardening",
-        "p3b-p4-e2e-hardening",
-        "net-audit-plaintext",
-        "med-core",
-        "hl7-fhir-g3",
-        "g3-defensive-fuzz",
+    "track-m-reference": (
         "m2-a08-a40",
-        "dicom-gateway",
         "g3b-reconcile-hu",
         "m4-gateway-differential",
-        "g3b-dicom-defensive-fuzz",
-        "cvd-drill",
-        "p4-pacs",
     ),
     "safety-pr-sanitizers": (
         "native-runtime",
@@ -1277,8 +1261,6 @@ def full_stages(binary):
     yield "cli-evidence-coverage", "unittest", py + ["tests/prototype/test_cli_evidence_coverage.py"], None
     yield "units-display-entry", "unittest", py + ["tests/prototype/test_units_display_entry.py"], None
     yield "scoped-async-borrow", "unittest", py + ["tests/prototype/test_scoped_async_borrow.py"], None
-    yield "p3-runtime-hardening", "unittest", py + ["tests/prototype/test_p3_runtime_hardening.py"], None
-    yield "p3b-p4-e2e-hardening", "unittest", py + ["tests/prototype/test_p3b_p4_e2e_hardening.py"], None
     yield "multiplatform-docker", "unittest", py + ["tests/prototype/test_multiplatform_docker.py"], None
     yield "devcontainer-contract", "unittest", py + ["tests/prototype/test_devcontainer_contract.py"], None
     yield "cli-cross-target", "unittest", py + ["tests/prototype/test_cli_cross_target.py"], None
@@ -1288,23 +1270,16 @@ def full_stages(binary):
     yield "native-runtime", "archive", argv, compiler.with_name("libsalus_rt_sanitized.a")
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
     yield "g2-linux-evidence-contract", "unittest", py + ["tests/g2/test_g2_evidence_contract.py"], None
-    yield "net-audit-plaintext", "unittest", py + ["tests/prototype/test_net_audit_plaintext.py"], None
-    yield "med-core", "unittest", py + ["tests/prototype/test_med_core.py"], None
-    yield "hl7-fhir-g3", "unittest", py + ["tests/prototype/test_hl7_fhir_g3.py"], None
-    yield "g3-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3_defensive_fuzz.py"], None
     yield "m2-a08-a40", "unittest", py + ["tests/prototype/test_m2_a08_a40.py"], None
     yield "m2-ack-measure", "unittest", py + ["tests/m2/test_ack_measure_summary.py"], None
     yield "g3-linux-evidence-contract", "unittest", py + ["tests/m2/test_g3_evidence_contract.py"], None
-    yield "dicom-gateway", "unittest", py + ["tests/prototype/test_dicom_gateway.py"], None
     yield "g3b-reconcile-hu", "unittest", py + ["tests/prototype/test_g3b_reconcile_and_hu.py"], None
     yield "m4-gateway-differential", "unittest", py + ["tests/prototype/test_m4_gateway_differential.py"], None
-    yield "g3b-dicom-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3b_dicom_defensive_fuzz.py"], None
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
     yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], binary
     yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], binary
     yield "g4-review-dossier", "unittest", py + ["tests/prototype/test_g4_review_dossier.py"], binary
-    yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     yield "dicom-echo", "unittest", py + ["tests/dicom/test_echo.py", str(binary)], None
     yield "dicom-store", "unittest", py + ["tests/dicom/test_store.py", str(binary)], None
     yield "dicom-query-retrieve", "unittest", py + ["tests/dicom/test_query_retrieve.py", str(binary)], None

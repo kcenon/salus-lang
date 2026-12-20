@@ -41,4 +41,4 @@ FDA CDRH의 2026-08-03 개발 가이던스 §6.4.3은 개발 중 형성 평가�
   2. **해제**: 감사 장애(`E_AUDIT_OUTAGE`, 응급 경로 비활성) 시 외부 쓰기 0건 보류 후, 복구 상태에서 오더 없는 `STUDY-B`→`P20`(`order_id=None`) 해제 검증.
   3. **정정**: `STUDY-C` 기존 PACS 다이제스트(`pacs_content_digest`) 무변조 보존, `E_STALE_REVISION` 차단, 응답 유실 시 `UNCERTAIN` 유지 및 과업 열림 보존, 정상 `P30 -> P31` 대상 변경·인계 기록·과업 닫힘 검증.
   4. **일괄 처리 (`max_batch_size=2`)**: 상한 초과(`E_BATCH_CAP_EXCEEDED`)와 와일드카드(`E_WILDCARD_FORBIDDEN`, `["*"]`) 요청 시 부분 효과/감사 0건 확인, 정상 2건 처리 시 제3 유사 항목 미변경 검증.
-- **대표 사용자 형성 평가**: 결정 `#19`에 따라 **"측정하지 않음"**(`0`명)으로 분리 기록하고, 잔여 사용 위험은 [docs/safety-manual.ko.md](../safety-manual.ko.md) 및 `usability/reconciliation-cli-handoff.json`(`tools/salus_evidence.py`가 `evidence/usability/handoff.json`에 포함)으로 이관함. 외부 G3b ① 도메인·사용적합성 검토는 별도 대기.
+- **대표 사용자 형성 평가**: 결정 `#19`에 따라 **"측정하지 않음"**(`0`명)으로 분리 기록하고, 잔여 사용 위험은 [docs/safety-manual.ko.md](../safety-manual.ko.md) 및 `usability/reconciliation-cli-handoff.json`(네이티브 `salus evidence --usability-handoff`가 `evidence/usability/handoff.json`에 포함)으로 이관함. 외부 G3b ① 도메인·사용적합성 검토는 별도 대기.
