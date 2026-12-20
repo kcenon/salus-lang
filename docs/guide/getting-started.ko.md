@@ -17,6 +17,18 @@ Salus 프로토타입을 빌드하고 첫 프로그램을 검사·실행·테스
 
 검증된 환경은 macOS arm64와 Linux x86-64입니다. 다른 환경에서의 동작은 확인하지 않았습니다.
 
+## 배포본 설치하기
+
+플랫폼에 맞는 배포 아카이브를 압축 해제한 뒤, 아카이브 루트에서 `install.sh`를 실행합니다.
+
+```sh
+tar -xzf salus-<플랫폼>.tar.gz
+cd salus-<플랫폼>
+./install.sh                  # 기본 경로 ~/.local 에 설치 (또는 --prefix /usr/local 지정)
+```
+
+`install.sh`를 쓰지 않는다면 압축을 푼 디렉터리에서 `bin/`과 `share/salus/`를 분리하지 말고 함께 둔 채 `<압축해제경로>/bin`을 `PATH`에 추가합니다. `share/salus/` 없이 `bin/salus`만 복사하면 `salus.*` 표준 라이브러리 모듈을 찾지 못해 `E_MODULE_NOT_FOUND`가 발생하므로, 표준 prefix에 `share/salus/`를 함께 설치하거나 `SALUS_STDLIB_DIR` / `SALUS_HOME`을 설정해야 합니다.
+
 ## 빌드하기
 
 저장소 루트(`README.md`와 `compiler/`가 있는 디렉터리)에서 다음 명령을 실행합니다.

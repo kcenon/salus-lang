@@ -83,6 +83,9 @@ const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, 
 // Resolve the canonical path of the running salus executable using OS-native APIs with argv[0]/PATH fallback.
 std::filesystem::path resolve_self_executable(const std::filesystem::path& compiler_binary);
 
+// Resolve the invoked path of the salus command (via argv[0]/PATH) without following a final symlink.
+std::filesystem::path resolve_invoked_executable(const std::filesystem::path& compiler_binary);
+
 // 컴파일러 실행 파일 경로를 등록해 작업 디렉터리와 무관하게 stdlib/salus/*.sal을 찾게 한다.
 void set_compiler_path(const std::filesystem::path& compiler_binary);
 

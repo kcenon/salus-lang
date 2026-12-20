@@ -104,7 +104,7 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 | Code | Cause | Fix |
 |---|---|---|
-| `E_MODULE_NOT_FOUND` | `a/b.sal` for `import a.b;` does not exist under the module root | Verify the file exists at the path in the message and that the entry source location is right |
+| `E_MODULE_NOT_FOUND` | `a/b.sal` for `import a.b;` does not exist under the module root, or `salus.*` stdlib files are missing next to the binary | Verify local module files match the entry path; for `salus.*` imports, ensure `share/salus/stdlib` is installed alongside `bin/salus` (via `install.sh`) or set `SALUS_STDLIB_DIR` / `SALUS_HOME` |
 | `E_MODULE_NAME` | The file's `module` declaration does not match the imported name (case-sensitive) | Make them match |
 | `E_MODULE_CYCLE` | Modules import each other in a cycle | Extract the shared part into a third module |
 | `E_MODULE_PRIVATE` | Accessed a non-`export`ed item or private field of another module | Mark the definition `export` or go through a public function |

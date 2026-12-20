@@ -34,6 +34,11 @@ fs::path& compiler_binary_dir() {
     return dir;
 }
 
+fs::path& compiler_invoked_dir() {
+    static fs::path dir;
+    return dir;
+}
+
 constexpr std::size_t kMaxModules = max_files;
 constexpr std::uint32_t pending_geometry = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint32_t pending_unlinked = pending_geometry - 1;
@@ -109,27 +114,61 @@ bool has_symlink_in_rel(const fs::path& base, const fs::path& rel) {
 template <class Visitor>
 void for_each_stdlib_root(const std::optional<fs::path>& root, Visitor&& visit) {
     std::error_code ec;
-    if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
-        std::string raw(env_dir);
+    auto trim_trailing_seps = [](const char* raw_cstr) {
+        std::string raw(raw_cstr);
         while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
-        const fs::path base = fs::path(raw).lexically_normal();
-        if (visit(base, fs::path{})) return;
-        if (visit(base, fs::path("stdlib"))) return;
+        return fs::path(raw).lexically_normal();
+    };
+    if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
+        const fs::path base = trim_trailing_seps(env_dir);
+        if (visit(base, fs::path{}, true)) return;
+        if (visit(base, fs::path("stdlib"), true)) return;
+        if (visit(base, fs::path("share") / "salus" / "stdlib", true)) return;
+        if (base.filename() == "salus" && base.has_parent_path()) {
+            if (visit(base.parent_path(), fs::path{}, true)) return;
+        }
     }
-    std::vector<fs::path> starts;
-    if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
-    if (root) starts.push_back(*root);
-    starts.push_back(fs::current_path(ec));
-    for (const fs::path& start : starts) {
-        if (start.empty()) continue;
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const fs::path base = trim_trailing_seps(home_dir);
+        if (visit(base, fs::path("share") / "salus" / "stdlib", true)) return;
+        if (visit(base, fs::path("stdlib"), true)) return;
+        if (visit(base, fs::path{}, true)) return;
+    }
+    std::vector<std::pair<fs::path, bool>> starts;
+    const auto add_start = [&](const fs::path& dir, bool allow_root_symlink) {
+        if (dir.empty()) return;
+        for (const auto& [existing, _] : starts) {
+            if (existing == dir) return;
+        }
+        starts.emplace_back(dir, allow_root_symlink);
+    };
+    add_start(compiler_binary_dir(), true);
+    add_start(compiler_invoked_dir(), true);
+    if (root) add_start(*root, false);
+    add_start(fs::current_path(ec), false);
+    for (const auto& [start, allow_root_symlink] : starts) {
         fs::path cur = start;
         for (int depth = 0; depth < 8; ++depth) {
-            if (visit(cur, fs::path("share") / "salus" / "stdlib")) return;
-            if (visit(cur, fs::path("stdlib"))) return;
+            if (visit(cur, fs::path("share") / "salus" / "stdlib", allow_root_symlink)) return;
+            if (visit(cur, fs::path("stdlib"), allow_root_symlink)) return;
             if (!cur.has_parent_path() || cur.parent_path() == cur) break;
             cur = cur.parent_path();
         }
     }
+#ifndef _WIN32
+    if (const char* xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && *xdg_data) {
+        if (visit(trim_trailing_seps(xdg_data) / "salus" / "stdlib", fs::path{}, true)) return;
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        if (visit(trim_trailing_seps(user_home) / ".local" / "share" / "salus" / "stdlib", fs::path{}, true)) return;
+    }
+    for (const char* sys_dir : {"/usr/local/share/salus/stdlib",
+                                "/usr/local/lib/salus/share/salus/stdlib",
+                                "/opt/homebrew/share/salus/stdlib",
+                                "/usr/share/salus/stdlib"}) {
+        if (visit(fs::path(sys_dir), fs::path{}, true)) return;
+    }
+#endif
 }
 
 MemberDeclarations member_declarations(const Program& source, const std::string& name) {
@@ -285,6 +324,7 @@ private:
     }
 
     void require_root(const Import& imported) const {
+        if (!doc_omissions_ && (imported.name == "salus" || imported.name.starts_with("salus."))) return;
         if (!root_ && (doc_omissions_ || !resolve_stdlib_file(imported.name, root_)))
             fail(imported.pos, "E_MODULE_UNSUPPORTED",
                  "a source read from standard input under a name without a directory has no module "
@@ -624,11 +664,18 @@ private:
         const std::string path = source_path(name);
         auto text = probing_parents_.empty() ? read_(path) : probe_(name, path, true).text;
         if (!text) {
+            const bool stdlib_import = !prelude && !fixture && (name == "salus" || name.starts_with("salus."));
             fail(at, "E_MODULE_NOT_FOUND",
                  "cannot read module `" + name + "` from `" + path +
                      (prelude ? "`; check the path passed to --doc-prelude"
                               : fixture ? "`; check the path passed to --doc-module"
-                                        : "`; local modules are found relative to the directory of the entry source"));
+                                        : stdlib_import
+                                              ? "`; standard library modules (`salus.*`) are loaded from "
+                                                "`SALUS_STDLIB_DIR`, `SALUS_HOME`, or `share/salus/stdlib` next to "
+                                                "the `salus` binary (keep `bin/` and `share/salus/` together when "
+                                                "installing a release archive, run `install.sh`, or set "
+                                                "`SALUS_STDLIB_DIR`)"
+                                              : "`; local modules are found relative to the directory of the entry source"));
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
         files_.push_back({path, std::move(*text), name});
@@ -667,6 +714,33 @@ private:
     std::map<std::string, std::uint32_t> by_name_;
     bool uses_geometry_ = false;
 };
+
+fs::path find_on_path(const fs::path& binary) {
+    if (binary.empty() || binary.has_parent_path()) return {};
+    const char* path_env = std::getenv("PATH");
+    if (!path_env || !*path_env) return {};
+    std::error_code ec;
+    const std::string paths(path_env);
+#ifdef _WIN32
+    constexpr char sep = ';';
+#else
+    constexpr char sep = ':';
+#endif
+    for (std::size_t start = 0; start <= paths.size();) {
+        const auto end = paths.find(sep, start);
+        const fs::path cand = fs::path(paths.substr(start, end - start)) / binary;
+#ifdef _WIN32
+        const bool executable = fs::is_regular_file(cand, ec) && !ec;
+#else
+        const bool executable = fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0;
+#endif
+        if (executable) return cand;
+        ec.clear();
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return {};
+}
 
 } // namespace
 
@@ -743,6 +817,18 @@ const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, 
     return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
 }
 
+std::filesystem::path resolve_invoked_executable(const std::filesystem::path& compiler_binary) {
+    if (compiler_binary.empty()) return {};
+    fs::path invoked = compiler_binary;
+    if (!invoked.has_parent_path()) {
+        invoked = find_on_path(compiler_binary);
+        if (invoked.empty()) return {};
+    }
+    std::error_code ec;
+    const fs::path abs = fs::absolute(invoked, ec);
+    return (!ec && !abs.empty()) ? abs.lexically_normal() : invoked.lexically_normal();
+}
+
 std::filesystem::path resolve_self_executable(const std::filesystem::path& compiler_binary) {
     std::error_code ec;
     fs::path self_path;
@@ -770,30 +856,8 @@ std::filesystem::path resolve_self_executable(const std::filesystem::path& compi
     if (self_path.empty()) {
         self_path = compiler_binary;
         if (!compiler_binary.has_parent_path()) {
-            if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
-                const std::string paths(path_env);
-#ifdef _WIN32
-                constexpr char sep = ';';
-#else
-                constexpr char sep = ':';
-#endif
-                for (std::size_t start = 0; start <= paths.size();) {
-                    const auto end = paths.find(sep, start);
-                    const fs::path cand = fs::path(paths.substr(start, end - start)) / compiler_binary;
-#ifdef _WIN32
-                    const bool executable = fs::is_regular_file(cand, ec) && !ec;
-#else
-                    const bool executable = fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0;
-#endif
-                    if (executable) {
-                        self_path = cand;
-                        break;
-                    }
-                    ec.clear();
-                    if (end == std::string::npos) break;
-                    start = end + 1;
-                }
-            }
+            const fs::path cand = find_on_path(compiler_binary);
+            if (!cand.empty()) self_path = cand;
         }
     }
     const fs::path resolved = fs::weakly_canonical(self_path, ec);
@@ -805,6 +869,10 @@ void set_compiler_path(const std::filesystem::path& compiler_binary) {
     if (resolved.has_parent_path()) {
         compiler_binary_dir() = resolved.parent_path();
     }
+    const fs::path invoked = resolve_invoked_executable(compiler_binary);
+    if (invoked.has_parent_path()) {
+        compiler_invoked_dir() = invoked.parent_path();
+    }
 }
 
 std::optional<std::filesystem::path> find_stdlib_file(
@@ -813,7 +881,22 @@ std::optional<std::filesystem::path> find_stdlib_file(
     const fs::path mod_rel = relative_file(name);
     std::optional<fs::path> found;
     std::error_code ec;
-    for_each_stdlib_root(root, [&](const fs::path& check_base, const fs::path& stdlib_rel) {
+    for_each_stdlib_root(root, [&](const fs::path& check_base, const fs::path& stdlib_rel, bool allow_root_symlink) {
+        if (allow_root_symlink) {
+            const fs::path stdlib_dir = stdlib_rel.empty() ? check_base : check_base / stdlib_rel;
+            const fs::path canon_root = fs::canonical(stdlib_dir, ec);
+            if (ec || !fs::is_directory(canon_root, ec) || ec) {
+                ec.clear();
+                return false;
+            }
+            const fs::path candidate = canon_root / mod_rel;
+            if (!has_symlink_in_rel(canon_root, mod_rel) && fs::is_regular_file(candidate, ec) && !ec) {
+                found = candidate;
+                return true;
+            }
+            ec.clear();
+            return false;
+        }
         const fs::path full_rel = stdlib_rel.empty() ? mod_rel : stdlib_rel / mod_rel;
         const fs::path candidate = check_base / full_rel;
         if (!has_symlink_in_rel(check_base, full_rel) && fs::is_regular_file(candidate, ec) && !ec) {
@@ -829,10 +912,21 @@ std::optional<std::filesystem::path> find_stdlib_file(
 std::vector<std::string> list_stdlib_modules(const std::optional<std::filesystem::path>& root) {
     std::vector<std::string> names;
     std::error_code ec;
-    for_each_stdlib_root(root, [&](const fs::path& check_base, const fs::path& stdlib_rel) {
-        const fs::path salus_rel = stdlib_rel.empty() ? fs::path("salus") : stdlib_rel / "salus";
-        const fs::path salus_dir = check_base / salus_rel;
-        if (has_symlink_in_rel(check_base, salus_rel) || !fs::is_directory(salus_dir, ec) || ec) {
+    for_each_stdlib_root(root, [&](const fs::path& check_base, const fs::path& stdlib_rel, bool allow_root_symlink) {
+        fs::path resolved_base = check_base;
+        fs::path salus_rel = stdlib_rel.empty() ? fs::path("salus") : stdlib_rel / "salus";
+        if (allow_root_symlink) {
+            const fs::path stdlib_dir = stdlib_rel.empty() ? check_base : check_base / stdlib_rel;
+            const fs::path canon_root = fs::canonical(stdlib_dir, ec);
+            if (ec || !fs::is_directory(canon_root, ec) || ec) {
+                ec.clear();
+                return false;
+            }
+            resolved_base = canon_root;
+            salus_rel = fs::path("salus");
+        }
+        const fs::path salus_dir = resolved_base / salus_rel;
+        if (has_symlink_in_rel(resolved_base, salus_rel) || !fs::is_directory(salus_dir, ec) || ec) {
             ec.clear();
             return false;
         }
