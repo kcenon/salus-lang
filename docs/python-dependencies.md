@@ -23,7 +23,7 @@ The repository enforces strict layer separation between shipping toolchain/runti
 - **Native `--backend kcenon` linking**: `salus build --backend kcenon` discovers pre-built static archives and optional `salus-kcenon-links.v1` manifests directly in C++20 (`compiler/prototype/native_build.cpp`); `tools/kcenon_deps.py` serves strictly as an optional offline/CI pre-fetch and CMake bootstrap helper.
 - **Declarative test policy**: New language, ownership, UCUM unit, diagnostic, and pure stdlib tests belong under `tests/ui/declarative/` and `tests/run/declarative/` rather than Python test modules. [Declarative Test Guide](../tests/ui/declarative/README.md)
 - **Clean language statistics**: Repository `.gitattributes` marks `tests/**` and `review/**` as `linguist-detectable=false` so GitHub language metadata reflects the C++20/Salus toolchain core while preserving PR diffs.
-- **Retained Layer 3 Python tooling**: 14 active scripts (`salus_sbom_provenance.py` — thin wrapper delegating to native `salus`, `release_sign.py`, `release_symbols.py`, `salus_evidence.py`, `qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, and `p4_pacs.py`) remain in Layer 3 for CI/release signing, Track M reproducibility, and G3/G3b/G4 verification models.
+- **Retained Layer 3 Python tooling**: 10 active scripts (`qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, and `p4_pacs.py`) remain in Layer 3 for qualification-kit assembly, Track M reproducibility, and G3/G3b/G4 verification models (`salus_sbom_provenance.py`, `salus_evidence.py`, `release_symbols.py`, and `release_sign.py` were retired in `#530`).
 
 ## Self-Contained Native Execution
 
@@ -31,7 +31,7 @@ The repository enforces strict layer separation between shipping toolchain/runti
 
 ## Layer 3 Repository QA & Oracle Scopes
 
-Repository automation tracks 238 Python files strictly inside Layer 3 (`59` in `review/`, `141` in `tests/`, `38` in `tools/` — zero inside `compiler/`, `runtime/`, or `stdlib/`):
+Repository automation tracks 245 Python files strictly inside Layer 3 (`59` in `review/`, `147` in `tests/`, `39` in `tools/` — zero inside `compiler/`, `runtime/`, or `stdlib/`):
 
 - **Documentation checks and repository verification**: `tools/doccheck/check.py` (Python 3.9+ stdlib) checks `[CL-*]` claim tags, anchors, and EBNF syntax across design docs. `tools/verify.py` (`--fast`, `--changed`, `--full`) orchestrates full C++, Rust, Node.js, sanitizer, and parity verification. [Doccheck Guide](../tools/doccheck/README.md) · [Full Verification Usage](usage.md#verify-everything-at-once)
 - **Research verification and reproduction**: M1 exact-ratio unit oracles (`review/m1-units/rehearse.py`), G2 coverage scripts (`review/g2-coverage/measure.py`), and gateway property models (`review/gateway-model/README.md`) cross-check compiler behavior independently.

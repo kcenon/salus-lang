@@ -1619,7 +1619,8 @@ int coverage_matrix_command(int argc, char** argv) {
 
 int evidence_command(int argc, char** argv) {
     std::string binary_path, out_dir;
-    std::string cli_backend, cli_kcenon_prefix, cli_kcenon_adapters, kcenon_lock_arg;
+    std::string cli_backend, cli_kcenon_prefix, cli_kcenon_adapters, kcenon_lock_arg, usability_handoff_path;
+    bool has_usability_handoff = false;
     char safety_class = 0;
     int i = 2;
     while (i + 1 < argc) {
@@ -1632,7 +1633,15 @@ int evidence_command(int argc, char** argv) {
         else if (flag == "--kcenon-adapters" && cli_kcenon_adapters.empty() && i + 2 < argc) { cli_kcenon_adapters = argv[i + 1]; i += 2; }
         else if (flag.starts_with("--kcenon-adapters=") && cli_kcenon_adapters.empty()) { cli_kcenon_adapters = std::string(flag.substr(18)); ++i; }
         else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) { kcenon_lock_arg = argv[i + 1]; i += 2; }
-        else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
+        else if (flag == "--usability-handoff" && !has_usability_handoff && i + 2 < argc) {
+            usability_handoff_path = argv[i + 1];
+            has_usability_handoff = true;
+            i += 2;
+        } else if (flag.starts_with("--usability-handoff=") && !has_usability_handoff) {
+            usability_handoff_path = std::string(flag.substr(20));
+            has_usability_handoff = true;
+            ++i;
+        } else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
             const std::string_view cls = argv[i + 1];
             if (cls != "A" && cls != "B")
                 return usage_error("evidence --safety-class supports release Class A or B");
@@ -1641,8 +1650,9 @@ int evidence_command(int argc, char** argv) {
         } else if (flag == "-o" && out_dir.empty() && i + 2 < argc) { out_dir = argv[i + 1]; i += 2; }
         else break;
     }
-    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1)
-        return usage_error("expected evidence --binary BIN --safety-class A|B [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] -o OUT_DIR FILE.salproj|FILE.sal");
+    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1 ||
+        (has_usability_handoff && usability_handoff_path.empty()))
+        return usage_error("expected evidence --binary BIN --safety-class A|B [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] [--usability-handoff FILE] -o OUT_DIR FILE.salproj|FILE.sal");
     if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon")
         return usage_error("--backend expects standalone or kcenon");
     if (cli_backend == "standalone" && !kcenon_lock_arg.empty())
@@ -1687,6 +1697,37 @@ int evidence_command(int argc, char** argv) {
         } catch (const std::exception& e) {
             return usage_error("cannot verify " + backend.backend + " host --release build: " + std::string(e.what()));
         }
+
+        std::optional<std::string> handoff_text;
+        std::optional<std::string> handoff_digest;
+        if (has_usability_handoff) {
+            handoff_text = salus::cli::read_file(usability_handoff_path);
+            if (!handoff_text)
+                return usage_error("cannot read usability handoff '" + usability_handoff_path + "'");
+            const auto trim_ascii = [](std::string_view s) {
+                const auto first = s.find_first_not_of(" \t\r\n");
+                if (first == std::string_view::npos) return std::string_view{};
+                return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+            };
+            const auto formative = salus::live_io::json_get_string(*handoff_text, "formative_usability");
+            if (!formative || trim_ascii(*formative).empty()) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty formative_usability");
+            }
+            const auto participants = salus::live_io::json_get_int(*handoff_text, "representative_user_participants");
+            if (!participants || *participants < 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-negative integer representative_user_participants");
+            }
+            const auto residual_len = salus::live_io::json_array_len(*handoff_text, "residual_use_risks");
+            if (!residual_len || *residual_len == 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty residual_use_risks");
+            }
+            const auto duties_len = salus::live_io::json_array_len(*handoff_text, "manufacturer_duties");
+            if (!duties_len || *duties_len == 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty manufacturer_duties");
+            }
+            handoff_digest = salus::replay::source_digest(*handoff_text);
+        }
+
         std::size_t total_decisions = 0;
         for (const auto& mfn : mod.functions) {
             for (const auto& ins : mfn.code) {
@@ -1721,6 +1762,10 @@ int evidence_command(int argc, char** argv) {
         if (kcenon_lock_digest) {
             core += ",\"kcenon_lock_digest\":" + json_escape(*kcenon_lock_digest);
         }
+        if (handoff_digest) {
+            core += ",\"usability_handoff\":\"usability/handoff.json\""
+                    ",\"usability_handoff_sha256\":" + json_escape(*handoff_digest);
+        }
         const std::string bundle_digest = salus::replay::source_digest(core);
         const std::string manifest = core + ",\"bundle_digest\":" + json_escape(bundle_digest) + "}\n";
 
@@ -1728,12 +1773,27 @@ int evidence_command(int argc, char** argv) {
         std::filesystem::create_directories(out_dir, ec);
         if (ec) return usage_error("cannot create evidence directory '" + out_dir + "'");
         const auto manifest_path = std::filesystem::path(out_dir) / "manifest.json";
-        const auto aliases_manifest = [&](const std::string& path) {
-            return std::filesystem::equivalent(manifest_path, path, ec);
+        const auto handoff_out_path = std::filesystem::path(out_dir) / "usability" / "handoff.json";
+        const auto aliases_output = [&](const std::filesystem::path& output, const std::string& input) {
+            return std::filesystem::equivalent(output, input, ec);
         };
-        if (aliases_manifest(binary_path) || aliases_manifest(argv[i]) ||
-            std::ranges::any_of(files, [&](const auto& file) { return aliases_manifest(file.path); }))
+        if (aliases_output(manifest_path, binary_path) || aliases_output(manifest_path, argv[i]) ||
+            (has_usability_handoff && aliases_output(manifest_path, usability_handoff_path)) ||
+            std::ranges::any_of(files, [&](const auto& file) { return aliases_output(manifest_path, file.path); })) {
             return usage_error("evidence manifest would overwrite an input");
+        }
+        if (has_usability_handoff) {
+            if (aliases_output(handoff_out_path, binary_path) || aliases_output(handoff_out_path, argv[i]) ||
+                aliases_output(handoff_out_path, usability_handoff_path) ||
+                std::ranges::any_of(files, [&](const auto& file) { return aliases_output(handoff_out_path, file.path); })) {
+                return usage_error("evidence usability handoff would overwrite an input");
+            }
+            ec.clear();
+            std::filesystem::create_directories(handoff_out_path.parent_path(), ec);
+            if (ec) return usage_error("cannot create evidence usability directory");
+            if (!salus::cli::write_file_atomic(handoff_out_path.string(), *handoff_text, false))
+                return usage_error("cannot write evidence usability handoff");
+        }
         if (!salus::cli::write_file_atomic(manifest_path.string(), manifest, false))
             return usage_error("cannot write evidence manifest");
         std::cout << manifest;

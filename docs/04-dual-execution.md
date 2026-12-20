@@ -225,7 +225,7 @@ IEC 62304 Clause 9 mandates a problem resolution process, and postmarket cyberse
 4. **Crash signatures**
    - On panic or fail-safe stop, emits `build ID + error code + call stack as module-relative offsets`—addresses only, never memory contents.
    - Crashes are grouped by hashing this call stack; because hashing is one-way, resolving locations requires the offset list.
-   - The vendor symbolicates locations in-house using the separately stored symbol map (`release-symbols`, never shipped inside the binary).
+   - **Planned / not yet implemented in the prototype toolchain (`#530`)**: Neither the native runtime nor `salus` CLI currently emits `SALUS-CRASH` signatures or symbolication maps (`release-symbols` is deferred post-freeze). Target design: the vendor symbolicates locations in-house using the separately stored symbol map (`release-symbols`, never shipped inside the binary).
 5. **Sealed diagnostics** (opt-in, off by default)
    - Enabled only with hospital consent. On crash, writes a minimal dump **encrypted with the vendor's public key**, excluding memory regions containing PHI.
    - Third parties cannot open it; only the vendor can analyze it in-house.
@@ -271,7 +271,7 @@ IEC 62304 Clause 9 mandates a problem resolution process, and postmarket cyberse
 | `dev` | Interpreter | Everyday development, REPL, debugging; `--precise` selects precise mode |
 | `test` | Interpreter + instrumented native | Differential testing, coverage measurement (instrumented builds are never deployed) |
 | `release` | Native | Deployable binary; embeds no debugging or tracing facilities (4.5.2) |
-| `release-symbols` | Artifacts only | Symbol map retained internally by the vendor, separated from the binary under access control |
+| `release-symbols` *(planned, not yet implemented in prototype)* | Artifacts only | Symbol map retained internally by the vendor, separated from the binary under access control |
 
 ---
 > **Language**: **English** | [한국어](04-dual-execution.ko.md)

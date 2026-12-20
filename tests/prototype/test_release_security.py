@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for #40 (release hardening & trace removal), #41 (crash symbols), and #42 (release-only signing)."""
+"""Tests for #40 (release hardening & strip) and #530 (PHI-free panics; retired symbols/signing)."""
 
-import json
 import platform
 import re
 import subprocess
@@ -12,8 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SALUS = ROOT / "compiler" / "prototype" / "build" / "salus"
-REL_SYMBOLS = ROOT / "tools" / "release_symbols.py"
-REL_SIGN = ROOT / "tools" / "release_sign.py"
 
 
 class ReleaseSecurityTests(unittest.TestCase):
@@ -118,13 +115,14 @@ fn main() {
                 self.assertEqual(nm_ctl.returncode, 0, nm_ctl.stderr)
                 self.assertIn("salus_hit", nm_ctl.stdout)
 
-    # --- #41: Offline crash signature and release-symbols resolution ---
+    # --- Release panic behavior & retirement of release_symbols/release_sign (#530) ---
 
-    def test_offline_release_symbols_resolve_and_reject_mismatched_build(self):
+    def test_release_panic_never_leaks_phi(self):
+        self.assertFalse((ROOT / "tools/release_symbols.py").exists())
+        self.assertFalse((ROOT / "tools/release_sign.py").exists())
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "demo.sal"
             rel_bin = Path(td) / "demo_release"
-            sym_file = Path(td) / "release-symbols.json"
             panic_sample = self.SAMPLE.replace("io::println(compute(21));", "io::println(compute(0));")
             src.write_text(panic_sample, encoding="utf-8")
 
@@ -143,140 +141,6 @@ fn main() {
             self.assertNotIn("JOHN_DOE", crash_run.stdout + crash_run.stderr)
             m_line = re.search(r":(\d+):\d+: \[E_RUNTIME\]", crash_run.stderr)
             self.assertIsNotNone(m_line, crash_run.stderr)
-            panic_line = int(m_line.group(1))
-
-            gen = subprocess.run(
-                [sys.executable, "-IB", str(REL_SYMBOLS), "generate",
-                 "--binary", str(rel_bin), "--source", str(src), "--output", str(sym_file)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(gen.returncode, 0, gen.stderr)
-            sym_raw = sym_file.read_text(encoding="utf-8")
-            self.assertNotIn("SYNTHETIC_PHI", sym_raw)
-            self.assertNotIn("JOHN_DOE", sym_raw)
-            sym_data = json.loads(sym_raw)
-            build_id = sym_data["build_id"]
-            sig = f"SALUS-CRASH:{build_id}:S{panic_line:04d}"
-
-            res = subprocess.run(
-                [sys.executable, "-IB", str(REL_SYMBOLS), "resolve",
-                 "--symbols", str(sym_file), "--signature", sig],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            resolved = json.loads(res.stdout)
-            self.assertEqual(resolved["file"], "demo.sal")
-            self.assertEqual(resolved["line"], panic_line)
-            self.assertEqual(resolved["function"], "compute")
-
-            # Different build_id, unknown site, and invalid signature format must be rejected
-            for bad_sig, expected_err in (
-                (f"SALUS-CRASH:0000000000000000:S{panic_line:04d}", "build_id mismatch"),
-                (f"SALUS-CRASH:{build_id}:S9999", "unknown"),
-                ("NOT-A-VALID-CRASH-SIG", "invalid"),
-            ):
-                bad = subprocess.run(
-                    [sys.executable, "-IB", str(REL_SYMBOLS), "resolve",
-                     "--symbols", str(sym_file), "--signature", bad_sig],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(bad.returncode, 1, f"{bad_sig}: {bad.stderr}")
-                self.assertIn(expected_err, bad.stderr)
-
-    # --- #42: Release-only signing and verification workflow ---
-
-    def test_release_only_signing_and_tamper_blocking(self):
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "demo.sal"
-            rel_bin = Path(td) / "demo_release"
-            priv = Path(td) / "test.key"
-            pub = Path(td) / "test.pub"
-            sig_file = Path(td) / "demo_release.sig.json"
-            src.write_text(self.SAMPLE, encoding="utf-8")
-
-            r_rel = subprocess.run(
-                [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(r_rel.returncode, 0, r_rel.stderr)
-
-            # Generate ephemeral ECDSA P-256 test keypair
-            kgen = subprocess.run(
-                ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(priv)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(kgen.returncode, 0, kgen.stderr)
-            pgen = subprocess.run(
-                ["openssl", "ec", "-in", str(priv), "-pubout", "-out", str(pub)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(pgen.returncode, 0, pgen.stderr)
-
-            # Non-release profiles must be refused
-            for bad_profile in ("debug", "demo"):
-                refuse = subprocess.run(
-                    [sys.executable, "-IB", str(REL_SIGN), "sign",
-                     "--profile", bad_profile, "--artifact", str(rel_bin),
-                     "--key", str(priv), "--output", str(sig_file)],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(refuse.returncode, 2)
-                self.assertIn("refusing to sign non-release profile", refuse.stderr)
-
-            # Release profile signs and verifies cleanly
-            sign = subprocess.run(
-                [sys.executable, "-IB", str(REL_SIGN), "sign",
-                 "--profile", "release", "--artifact", str(rel_bin),
-                 "--key", str(priv), "--output", str(sig_file)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(sign.returncode, 0, sign.stderr)
-
-            verify_ok = subprocess.run(
-                [sys.executable, "-IB", str(REL_SIGN), "verify",
-                 "--artifact", str(rel_bin), "--signature", str(sig_file), "--pubkey", str(pub)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(verify_ok.returncode, 0, verify_ok.stderr)
-
-            # Tampering with 1 byte of the artifact must fail verification
-            with rel_bin.open("ab") as f:
-                f.write(b"\x00")
-            verify_bad = subprocess.run(
-                [sys.executable, "-IB", str(REL_SIGN), "verify",
-                 "--artifact", str(rel_bin), "--signature", str(sig_file), "--pubkey", str(pub)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(verify_bad.returncode, 1)
-            self.assertIn("SHA-256 mismatch", verify_bad.stderr)
-
-            # Renaming artifact must fail filename verification (PT-F02)
-            rel_bin2 = Path(td) / "renamed_release"
-            rel_bin2.write_bytes(rel_bin.read_bytes())
-            verify_renamed = subprocess.run(
-                [sys.executable, "-IB", str(REL_SIGN), "verify",
-                 "--artifact", str(rel_bin2), "--signature", str(sig_file), "--pubkey", str(pub)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(verify_renamed.returncode, 1)
-            self.assertIn("filename mismatch", verify_renamed.stderr)
-
-            # Sign with mismatched provenance must fail
-            bad_prov = Path(td) / "bad.prov.json"
-            bad_prov.write_text(json.dumps({
-                "schema": "salus.provenance.v1",
-                "profile": "release",
-                "reproducible": False,
-                "host_release_comparison": "mismatch",
-                "binary_digest": "0" * 64,
-            }), encoding="utf-8")
-            refuse_prov = subprocess.run(
-                [sys.executable, "-IB", str(REL_SIGN), "sign",
-                 "--profile", "release", "--provenance", str(bad_prov),
-                 "--artifact", str(rel_bin), "--key", str(priv), "--output", str(sig_file)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(refuse_prov.returncode, 2)
 
     def test_release_strips_source_directory_paths(self):
         with tempfile.TemporaryDirectory() as td:

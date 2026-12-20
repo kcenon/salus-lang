@@ -23,7 +23,7 @@ Salus 프로토타입 컴파일러 빌드, AST·MIR 인터프리터 실행, 그�
 - **네이티브 `--backend kcenon` 링크**: `salus build --backend kcenon`은 `python3`를 호출하지 않고 `--kcenon-prefix`와 `salus-kcenon-links.v1` 매니페스트를 C++20에서 직접 해석해 링크합니다(`compiler/prototype/native_build.cpp`). `tools/kcenon_deps.py`는 오프라인·CI 사전 취득 및 CMake 부트스트랩 보조 도구로만 남습니다.
 - **선언적 테스트 단일화 정책**: 신규 언어·소유권·UCUM 단위·진단·순수 표준 라이브러리 테스트는 `tests/ui/declarative/`와 `tests/run/declarative/`의 `.sal` 픽스처로 작성하며 기존 Python 테스트는 점진적으로 이관합니다. [선언적 테스트 안내](../tests/ui/declarative/README.md)
 - **저장소 언어 통계 분리**: 루트 [.gitattributes](../.gitattributes)가 `tests/**`와 `review/**`를 `linguist-detectable=false`로 지정해 PR diff 노출은 유지하면서 언어 비율이 C++20·Salus 코어를 정확히 반영하도록 합니다.
-- **유지되는 3계층 스크립트**: 활성 CI·릴리스 서명·Track M 재현성·G3/G3b/G4 검증 모델용 스크립트 14종(`salus_sbom_provenance.py`(네이티브 `salus` CLI 위임 래퍼), `release_sign.py`, `release_symbols.py`, `salus_evidence.py`, `qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, `p4_pacs.py`)을 3계층에 명시적으로 유지합니다.
+- **유지되는 3계층 스크립트**: 적격성 검증 키트 조합·Track M 재현성·G3/G3b/G4 검증 모델용 스크립트 10종(`qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, `p4_pacs.py`)을 3계층에 명시적으로 유지합니다(`salus_sbom_provenance.py`, `salus_evidence.py`, `release_symbols.py`, `release_sign.py`는 `#530`에서 네이티브 `salus` CLI 및 GitHub OIDC/Sigstore 증명으로 대체·제거됨).
 
 ## 독립 네이티브 실행 검증
 
@@ -31,7 +31,7 @@ Salus 프로토타입 컴파일러 빌드, AST·MIR 인터프리터 실행, 그�
 
 ## 3계층 Python QA 및 오라클 작업
 
-Git으로 추적되는 238개 Python 파일(`review/` 59, `tests/` 141, `tools/` 38)은 모두 3계층에만 존재하며 코어 계층에는 0개입니다:
+Git으로 추적되는 245개 Python 파일(`review/` 59, `tests/` 147, `tools/` 39)은 모두 3계층에만 존재하며 코어 계층에는 0개입니다:
 
 - **문서 검사 및 저장소 회귀 검증**: `tools/doccheck/check.py`(Python 3.9+ 표준 라이브러리)가 `[CL-*]` 보장 태그·앵커·EBNF 문법을 검사하고, `tools/verify.py`(`--fast`, `--changed`, `--full`)가 C++·Rust·Node.js·새니타이저·동작 일치 검증을 일괄 조율합니다. [문서 검사기 안내](../tools/doccheck/README.ko.md) · [전체 검증 사용법](usage.ko.md#한-번에-검증하기)
 - **연구 검증 및 독립 오라클**: M1 유리수 단위 오라클(`review/m1-units/rehearse.py`), G2 커버리지 스크립트(`review/g2-coverage/measure.py`), 게이트웨이 상태 모델(`review/gateway-model/README.ko.md`)이 컴파일러·런타임과 독립적으로 결과를 대조합니다.

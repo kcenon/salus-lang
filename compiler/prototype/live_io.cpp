@@ -1566,6 +1566,15 @@ std::optional<std::int64_t> json_get_int(std::string_view text, std::string_view
     return node->integer;
 }
 
+std::optional<std::size_t> json_array_len(std::string_view text, std::string_view path) {
+    json_impl::Value root;
+    json_impl::Parser parser(text);
+    if (!parser.parse(root)) return std::nullopt;
+    const auto* node = path.empty() ? &root : json_impl::lookup_path(root, path);
+    if (!node || node->type != json_impl::Value::Type::Array) return std::nullopt;
+    return node->arr.size();
+}
+
 std::optional<std::vector<std::string>> json_object_keys(std::string_view text, std::string_view path) {
     json_impl::Value root;
     json_impl::Parser parser(text);

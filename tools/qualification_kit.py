@@ -19,8 +19,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
-import salus_evidence  # noqa: E402
-
 
 def _build_traceability_from_matrix(
     matrix: dict,
@@ -248,7 +246,6 @@ def _exercise(compiler: Path, work: Path) -> dict:
     soup_inventory_hash = _sha256(ROOT / "spec/soup-inventory.md")
     kcenon_lock_hash = _sha256(ROOT / "runtime/adapters/kcenon.lock.json")
     kit_sha256 = _sha256(Path(__file__).resolve())
-    evidence_tool_sha256 = _sha256(ROOT / "tools/salus_evidence.py")
     usability_handoff_path = ROOT / "usability/reconciliation-cli-handoff.json"
     usability_handoff_sha256 = _sha256(usability_handoff_path)
     usability_handoff = json.loads(usability_handoff_path.read_text(encoding="utf-8"))
@@ -427,8 +424,6 @@ def _exercise(compiler: Path, work: Path) -> dict:
         tool_version=TOOL_VERSION,
         host_platform=host_platform,
         kit_sha256=kit_sha256,
-        evidence_tool="tools/salus_evidence.py",
-        evidence_tool_sha256=evidence_tool_sha256,
         usability_handoff="usability/reconciliation-cli-handoff.json",
         usability_handoff_sha256=usability_handoff_sha256,
         safety_manual="docs/safety-manual.md",
@@ -511,63 +506,64 @@ def _exercise(compiler: Path, work: Path) -> dict:
     for req_comp in ("stdlib/salus/audit.sal", "stdlib/salus/crypto.sal", "libsalus_rt", "monocypher", "picosha2"):
         _require(req_comp in boundary_comps, f"native boundary SBOM missing {req_comp}")
 
-    def evidence(binary: str, output: str, expected: int):
-        return salus("evidence", "--binary", binary, "--safety-class", "B", "-o", output, source.name, expected=expected)
+    def evidence(binary: str, output: str, handoff: Path, expected: int):
+        return salus(
+            "evidence",
+            "--binary",
+            binary,
+            "--safety-class",
+            "B",
+            "--usability-handoff",
+            str(handoff),
+            "-o",
+            output,
+            source.name,
+            expected=expected,
+        )
 
     salus("build", "-o", "debug.bin", source.name)
-    refused = evidence("debug.bin", "rejected", 2)
-    _require("does not match" in refused.stderr and not (work / "rejected/manifest.json").exists(),
+    refused = evidence("debug.bin", "rejected", usability_handoff_path, 2)
+    _require("does not match" in refused.stderr and not (work / "rejected").exists(),
              "non-release binary was not rejected")
-    evidence(artifact.name, "cli", 0)
-    cli_manifest = json.loads((work / "cli/manifest.json").read_text(encoding="utf-8"))
-    _require(cli_manifest["release_only"] is True and cli_manifest["safety_class"] == "B"
-             and cli_manifest["source_digest"] == linked_source_digest and cli_manifest["binary_digest"] == artifact_hash
-             and cli_manifest["mir_decision_points"] == matrix["total_decision_points"]
-             and cli_manifest.get("mir_digest") == mir_digest, "CLI evidence mismatch")
+
+    bad_handoff = work / "bad_handoff.json"
+    bad_handoff.write_text(json.dumps({**usability_handoff, "formative_usability": ""}), encoding="utf-8")
+    refused_u = evidence(artifact.name, "rejected-usability", bad_handoff, 2)
+    _require("E_EVIDENCE_USABILITY" in refused_u.stderr and not (work / "rejected-usability").exists(),
+             "invalid usability handoff was not rejected")
+
+    evidence(artifact.name, "evidence", usability_handoff_path, 0)
+    package = work / "evidence"
+    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    _require(manifest["release_only"] is True and manifest["safety_class"] == "B"
+             and manifest["source_digest"] == linked_source_digest and manifest["binary_digest"] == artifact_hash
+             and manifest["mir_decision_points"] == matrix["total_decision_points"]
+             and manifest.get("mir_digest") == mir_digest
+             and manifest.get("usability_handoff") == "usability/handoff.json"
+             and manifest.get("usability_handoff_sha256") == usability_handoff_sha256,
+             "CLI evidence mismatch")
+    _require(json.loads((package / "usability/handoff.json").read_text(encoding="utf-8")) == usability_handoff,
+             "packaged usability handoff mismatch")
     _require((_sha256(compiler), _sha256(runtime), _sha256(source), _sha256(artifact)) ==
              (compiler_hash, runtime_hash, source_hash, artifact_hash), "toolchain or sample changed during execution")
 
-    usability_notes = {
-        **usability_handoff,
-        "safety_manual": "docs/safety-manual.md",
-        "handoff_doc": "usability/reconciliation-cli-handoff.json",
-        "scope": "synthetic sample",
-    }
-    py_refused = False
-    try:
-        salus_evidence.build_evidence_package(
-            work / "rejected-py",
-            "sample-infusion-guard",
-            "B",
-            "debug",
-            prov,
-            sbom,
-            trace,
-            unsafe_inv,
-            usability_notes,
-        )
-    except ValueError as exc:
-        py_refused = "E_EVIDENCE_PROFILE" in str(exc)
-    _require(
-        py_refused and not (work / "rejected-py").exists(),
-        "salus_evidence.build_evidence_package did not refuse debug profile",
-    )
-
-    package = work / "evidence"
-    manifest_path = salus_evidence.build_evidence_package(
-        package,
-        "sample-infusion-guard",
-        "B",
-        "release",
-        prov,
-        sbom,
-        trace,
-        unsafe_inv,
-        usability_notes,
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    _require(manifest["profile"] == "release" and manifest["safety_class"] == "B"
-             and all((package / path).is_file() for path in manifest["files"]), "incomplete sample package")
+    for rel, payload in (
+        ("provenance.json", prov),
+        ("sbom.cdx.json", sbom),
+        ("traceability.json", trace),
+        ("unsafe-audit.json", unsafe_inv),
+    ):
+        (package / rel).write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    evidence_manifest_sha256 = _sha256(package / "manifest.json")
+    evidence_files = [
+        "manifest.json",
+        "provenance.json",
+        "sbom.cdx.json",
+        "traceability.json",
+        "unsafe-audit.json",
+        "usability/handoff.json",
+    ]
+    _require(all((package / path).is_file() for path in evidence_files), "incomplete sample package")
     integrity = json.loads(salus("verify-binary", "--provenance", "evidence/provenance.json", artifact.name).stdout)
     _require(integrity["status"] == "verified" and integrity["binary_digest"] == artifact_hash,
              "packaged provenance does not verify the sample")
@@ -581,6 +577,7 @@ def _exercise(compiler: Path, work: Path) -> dict:
     (work / "mir-trace.log").write_text(traced.stderr, encoding="utf-8")
     for tmp_path in (
         work / "debug.bin",
+        bad_handoff,
         work / "mod_a.sal",
         import_a,
         pt_no_reason,
@@ -605,7 +602,7 @@ def _exercise(compiler: Path, work: Path) -> dict:
         "binary_sha256": artifact_hash,
         "mir_digest": mir_digest,
         "kit_sha256": kit_sha256,
-        "evidence_tool_sha256": evidence_tool_sha256,
+        "evidence_manifest_sha256": evidence_manifest_sha256,
         "usability_handoff": "usability/reconciliation-cli-handoff.json",
         "usability_handoff_sha256": usability_handoff_sha256,
         "safety_manual": "docs/safety-manual.md",
@@ -651,12 +648,13 @@ def _exercise(compiler: Path, work: Path) -> dict:
             "unmarked_unsafe",
             "ucum_unit_mismatch",
             "phi_raw_channel",
-            "salus_evidence_debug_profile",
+            "native_evidence_debug_profile",
+            "native_evidence_invalid_usability",
             "verify_binary_tampered",
         ],
         "traceability_rows": len(trace),
         "non_release_refused": True,
-        "evidence_files": manifest["files"],
+        "evidence_files": evidence_files,
     }
 
 
