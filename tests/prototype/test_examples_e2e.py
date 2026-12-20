@@ -55,6 +55,8 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom/pacs_scp.sal",
     "examples/dicom/pacs_scu.sal",
     "examples/dicom_deid/deid_cli.sal",
+    "examples/dicom_mwl/mwl_scp.sal",
+    "examples/dicom_mwl/mwl_scu.sal",
     "examples/dicom_stgcmt/journal_cli.sal",
     "examples/hospital_gateway/gateway_server.sal",
     "examples/hospital_gateway/gateway_client.sal",
@@ -294,7 +296,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 80)
+        self.assertEqual(len(covered_runs | covered_net), 82)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -1503,6 +1505,70 @@ class ExamplesEndToEnd(unittest.TestCase):
                     raw_sf = sf.read_bytes()
                     if "2.25.251823734814795433188356063467571808560" not in sf.name:
                         self.assertNotIn(iso_raw_name, raw_sf)
+
+    def test_dicom_mwl_wire_loopback_e2e(self):
+        cases = (
+            (
+                "explicit_utf8_ct_range",
+                "explicit",
+                (
+                    "SpecificCharacterSet=ISO_IR 192",
+                    "Modality=CT",
+                    "ScheduledStationAETitle=CT_SCANNER_01",
+                    "ScheduledProcedureStepStartDate=20261211-20261212",
+                ),
+                (
+                    "match sps=SPS-1001 acc=ACC-2026-001 mod=CT aet=CT_SCANNER_01 date=20261211 "
+                    "pid=P-9001 name=KIM^MINJUN=김^민준 dob=19840512 study=2.25.97001.1 charset=ISO_IR 192",
+                    "match sps=SPS-1002 acc=ACC-2026-002 mod=CT aet=CT_SCANNER_01 date=20261212 "
+                    "pid=P-9002 name=KIM^MINJUN=김^민준 dob=19950820 study=2.25.97001.2 charset=ISO_IR 192",
+                    "status 0 syntax explicit released",
+                ),
+            ),
+            (
+                "implicit_iso2022_korean_mr",
+                "implicit",
+                (
+                    "SpecificCharacterSet=\\ISO 2022 IR 149",
+                    "Modality=MR",
+                    "PatientName=PARK^*",
+                ),
+                (
+                    "match sps=SPS-1003 acc=ACC-2026-003 mod=MR aet=MR_SCANNER_02 date=20261211 "
+                    "pid=P-9003 name=PARK^JIYUN=박^지윤 dob=19651102 study=2.25.97001.3 charset=\\ISO 2022 IR 149",
+                    "status 0 syntax implicit released",
+                ),
+            ),
+            (
+                "wildcard_guard_0xc001",
+                "explicit",
+                ("SpecificCharacterSet=ISO_IR 192", "Modality=CT", "PatientID=*"),
+                ("status 49153 syntax explicit released",),
+            ),
+            (
+                "unsupported_charset_0xc001",
+                "implicit",
+                ("SpecificCharacterSet=ISO_IR 100", "Modality=CT", "ScheduledProcedureStepStartDate=20261211"),
+                ("status 49153 syntax implicit released",),
+            ),
+        )
+        for release in (False, True):
+            scp_exe = self._exe("examples/dicom_mwl/mwl_scp.sal", release=release)
+            scu_exe = self._exe("examples/dicom_mwl/mwl_scu.sal", release=release)
+            for label, syntax, query_lines, expected_lines in cases:
+                with self.subTest(release=release, case=label):
+                    scp_proc, port = self._start_ready_server(scp_exe)
+                    try:
+                        payload = "\n".join([str(port), "SALUS", syntax, *query_lines, ""]) + "\n"
+                        scu_res = self._run_exe(scu_exe, stdin=payload.encode("utf-8"))
+                    except Exception:
+                        self._abort_proc(scp_proc)
+                        raise
+                    scp_res = self._finish_server(scp_proc)
+                    self.assertEqual(scp_res, (0, "released\n", ""))
+                    self.assertEqual(scu_res[0], 0, scu_res)
+                    self.assertEqual(scu_res[2], "")
+                    self.assertEqual(scu_res[1].splitlines(), list(expected_lines))
 
 
 if __name__ == "__main__":
