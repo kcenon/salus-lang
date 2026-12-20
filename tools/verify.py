@@ -281,6 +281,10 @@ STAGE_INPUTS = {
                               "tests/prototype/test_devcontainer_contract.py"),
     "cli-cross-target": (
         PROCESSOR,
+        "VERSION",
+        "stdlib/",
+        "runtime/",
+        "tools/install-release.sh",
         ".github/workflows/release-multiplatform.yml",
         "docs/adr/adr-013-posix-v1-platform-policy.md",
         "runtime/adapters/CMakeLists.txt",

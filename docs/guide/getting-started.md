@@ -17,6 +17,18 @@ This guide covers building the prototype and checking, running, testing, and bui
 
 The tested environments are macOS arm64 and Linux x86-64. Behavior on other platforms has not been verified.
 
+## Installing a Prebuilt Release
+
+Extract the release archive for your platform and run `install.sh` from the extracted directory:
+
+```sh
+tar -xzf salus-<platform>.tar.gz
+cd salus-<platform>
+./install.sh                  # Installs into ~/.local (or pass --prefix /usr/local)
+```
+
+If you prefer not to run `install.sh`, keep `bin/` and `share/salus/` together inside the extracted directory and add `<extracted>/bin` to `PATH`. Copying only `bin/salus` without `share/salus/` causes `E_MODULE_NOT_FOUND` for `salus.*` modules unless `share/salus/` is installed under a standard prefix or `SALUS_STDLIB_DIR` / `SALUS_HOME` is set.
+
 ## Building
 
 Run these commands from the repository root (the directory containing `README.md` and `compiler/`).

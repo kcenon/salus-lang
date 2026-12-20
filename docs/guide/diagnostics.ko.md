@@ -104,7 +104,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 | 코드 | 원인 | 해결 방법 |
 |---|---|---|
-| `E_MODULE_NOT_FOUND` | `import a.b;`에 대응하는 `a/b.sal` 파일이 모듈 루트(root) 아래에 없음 | 오류 메시지에 표시된 경로에 파일이 존재하는지, 시작 소스 위치가 올바른지 확인 |
+| `E_MODULE_NOT_FOUND` | `import a.b;`에 대응하는 `a/b.sal` 파일이 모듈 루트(root) 아래에 없거나 `salus.*` 표준 라이브러리를 찾지 못함 | 로컬 모듈은 표시된 경로와 시작 소스 위치를 확인하고, `salus.*` 모듈은 `bin/salus` 옆에 `share/salus/stdlib`가 설치되었는지(`install.sh`) 확인하거나 `SALUS_STDLIB_DIR` / `SALUS_HOME`을 설정 |
 | `E_MODULE_NAME` | 파일의 `module` 선언이 `import`한 이름과 일치하지 않음 (대소문자 구분) | 두 이름을 동일하게 맞춤 |
 | `E_MODULE_CYCLE` | 모듈 간에 순환 `import` 발생 | 공통 부분을 제3의 모듈로 분리 |
 | `E_MODULE_PRIVATE` | 다른 모듈의 `export`되지 않은 항목이나 비공개 필드에 접근함 | 정의에 `export`를 붙이거나 공개 함수를 통해 접근 |

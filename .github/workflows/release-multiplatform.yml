@@ -10,6 +10,7 @@ on:
       - stdlib/**
       - runtime/abi/**
       - editors/vscode/**
+      - tools/install-release.sh
       - .vscode/**
       - VERSION
       - runtime/adapters/kcenon.lock.json
@@ -139,9 +140,10 @@ jobs:
           cat > "$vsix_work/vsix_smoke.sal" <<'EOF'
           module vsix_smoke;
           import salus.json;
+          import salus.strings;
           fn main() {
               let v: str = json::try_get_str("{\"ide\":\"ok\"}", "ide") ?? "";
-              if v == "ok" {
+              if strings::to_upper(v) == "OK" {
                   io::println("vsix-bundled-stdlib-ok");
               }
           }
@@ -179,6 +181,8 @@ jobs:
           cp -R runtime/abi "${PKG_DIR}/share/salus/runtime/abi"
           cp .vscode/launch.json .vscode/tasks.json .vscode/extensions.json "${PKG_DIR}/share/salus/vscode/"
           cp "dist/${vsix_name}" "${PKG_DIR}/editors/vscode/${vsix_name}"
+          cp tools/install-release.sh "${PKG_DIR}/install.sh"
+          chmod 0755 "${PKG_DIR}/install.sh"
           cp docs/container.md "${PKG_DIR}/CONTAINER.md"
           cp VERSION "${PKG_DIR}/VERSION"
           tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
@@ -310,6 +314,7 @@ jobs:
           mkdir -p "$EXTRACT_DIR" "$WORK_DIR"
           tar -xzf "dist/${{ matrix.artifact }}.tar.gz" -C "$EXTRACT_DIR"
           test -s "$EXTRACT_DIR/${{ matrix.artifact }}/editors/vscode/${vsix_name}"
+          test -s "$EXTRACT_DIR/${{ matrix.artifact }}/install.sh"
           test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/launch.json"
           test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/tasks.json"
           test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/extensions.json"
@@ -317,9 +322,10 @@ jobs:
           module release_smoke;
           import salus.json;
           import salus.datetime;
+          import salus.strings;
           fn main() {
               let v: str = json::try_get_str("{\"ok\":\"yes\"}", "ok") ?? "";
-              if v == "yes" && datetime::is_leap_year(2024) {
+              if strings::to_upper(v) == "YES" && datetime::is_leap_year(2024) {
                   io::println("release-stdlib-ok");
               }
           }
@@ -332,6 +338,19 @@ jobs:
             PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus build --release -o cli_smoke_bin cli_smoke.sal
             ./cli_smoke_bin > native.txt
             cmp expected.txt native.txt
+          )
+          INSTALL_PREFIX="${RUNNER_TEMP}/verify_prefix"
+          rm -rf "$INSTALL_PREFIX"
+          sh "$EXTRACT_DIR/${{ matrix.artifact }}/install.sh" --prefix "$INSTALL_PREFIX"
+          rm -rf "$EXTRACT_DIR"
+          (
+            cd "$WORK_DIR"
+            PATH="$INSTALL_PREFIX/bin:$PATH" salus new --template service "$WORK_DIR/svc_proj"
+            PATH="$INSTALL_PREFIX/bin:$PATH" salus build --release -o "$WORK_DIR/svc_bin" "$WORK_DIR/svc_proj/svc_proj.salproj"
+            "$WORK_DIR/svc_bin" >/dev/null
+            PATH="$INSTALL_PREFIX/bin:$PATH" salus build --release -o "$WORK_DIR/installed_smoke_bin" "$WORK_DIR/cli_smoke.sal"
+            "$WORK_DIR/installed_smoke_bin" > installed_native.txt
+            cmp expected.txt installed_native.txt
           )
 
       - name: Upload platform archive artifact

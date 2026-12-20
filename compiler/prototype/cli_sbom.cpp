@@ -82,47 +82,98 @@ std::optional<std::filesystem::path> locate_proto_root(const std::filesystem::pa
     return std::nullopt;
 }
 
+std::filesystem::path locate_invoked_binary(const char* driver) {
+    std::error_code ec;
+    const std::filesystem::path resolved = salus::modules::resolve_invoked_executable(
+        driver && *driver ? std::filesystem::path(driver) : std::filesystem::path{});
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec) && !ec) {
+        return resolved;
+    }
+    return {};
+}
+
 std::optional<std::filesystem::path> locate_repo_root(const std::filesystem::path& compiler_bin,
-                                                      const std::optional<std::filesystem::path>& proto_root) {
+                                                      const std::optional<std::filesystem::path>& proto_root,
+                                                      const std::filesystem::path& invoked_bin = {}) {
     std::error_code ec;
     auto has_stdlib_shims = [&](const std::filesystem::path& candidate) {
         std::error_code lec;
-        return std::filesystem::is_regular_file(candidate / "stdlib" / "salus" / "tls_http_shim.c", lec) && !lec;
+        return !candidate.empty() &&
+               std::filesystem::is_regular_file(candidate / "stdlib" / "salus" / "tls_http_shim.c", lec) && !lec;
     };
     if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
         const std::filesystem::path env_p(env_dir);
-        if (has_stdlib_shims(env_p)) return weakly_canonical_fallback(env_p);
-        if (env_p.has_parent_path() && has_stdlib_shims(env_p.parent_path())) {
-            return weakly_canonical_fallback(env_p.parent_path());
+        for (const auto& cand : {env_p, env_p / "share" / "salus", env_p.parent_path(), env_p.parent_path().parent_path()}) {
+            if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+        }
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const std::filesystem::path home_p(home_dir);
+        for (const auto& cand : {home_p / "share" / "salus", home_p}) {
+            if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
         }
     }
     if (proto_root) {
         const auto cand = proto_root->parent_path().parent_path();
         if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
     }
-    if (compiler_bin.empty()) return std::nullopt;
-    std::filesystem::path cur = compiler_bin.parent_path();
-    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
-        if (has_stdlib_shims(cur)) return weakly_canonical_fallback(cur);
-        const auto share = cur / "share" / "salus";
-        if (has_stdlib_shims(share)) return weakly_canonical_fallback(share);
-        const auto parent = cur.parent_path();
-        if (parent == cur) break;
-        cur = parent;
+    for (const auto& bin : {compiler_bin, invoked_bin}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        std::filesystem::path cur = bin.parent_path();
+        for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+            if (has_stdlib_shims(cur)) return weakly_canonical_fallback(cur);
+            const auto share = cur / "share" / "salus";
+            if (has_stdlib_shims(share)) return weakly_canonical_fallback(share);
+            const auto parent = cur.parent_path();
+            if (parent == cur) break;
+            cur = parent;
+        }
+    }
+    if (const char* xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && *xdg_data) {
+        const auto cand = std::filesystem::path(xdg_data) / "salus";
+        if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        const auto cand = std::filesystem::path(user_home) / ".local" / "share" / "salus";
+        if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+    }
+    for (const char* sys_dir : {"/usr/local/share/salus", "/usr/local/lib/salus/share/salus",
+                                "/opt/homebrew/share/salus", "/usr/share/salus"}) {
+        if (has_stdlib_shims(sys_dir)) return weakly_canonical_fallback(sys_dir);
     }
     return std::nullopt;
 }
 
 std::filesystem::path resolve_runtime_archive(const std::filesystem::path& compiler_bin,
-                                              const std::optional<std::filesystem::path>& proto_root) {
+                                              const std::optional<std::filesystem::path>& proto_root,
+                                              const std::filesystem::path& invoked_bin = {}) {
     std::error_code ec;
     std::vector<std::filesystem::path> candidates;
-    if (!compiler_bin.empty()) {
-        candidates.push_back(compiler_bin.parent_path() / "libsalus_rt.a");
-        candidates.push_back(compiler_bin.parent_path().parent_path() / "lib" / "libsalus_rt.a");
+    for (const auto& bin : {compiler_bin, invoked_bin}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        const auto bin_dir = bin.parent_path();
+        const auto prefix = bin_dir.parent_path();
+        candidates.push_back(bin_dir / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib" / "salus" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib64" / "salus" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib64" / "libsalus_rt.a");
     }
     if (proto_root) {
         candidates.push_back(*proto_root / "build" / "libsalus_rt.a");
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const std::filesystem::path base(home_dir);
+        candidates.push_back(base / "bin" / "libsalus_rt.a");
+        candidates.push_back(base / "lib" / "salus" / "libsalus_rt.a");
+        candidates.push_back(base / "lib" / "libsalus_rt.a");
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        candidates.push_back(std::filesystem::path(user_home) / ".local" / "lib" / "salus" / "libsalus_rt.a");
+    }
+    for (const char* sys_dir : {"/usr/local/lib/salus", "/usr/local/lib",
+                                "/opt/homebrew/lib/salus", "/opt/homebrew/lib", "/usr/lib/salus"}) {
+        candidates.push_back(std::filesystem::path(sys_dir) / "libsalus_rt.a");
     }
     for (const auto& cand : candidates) {
         if (!cand.empty() && std::filesystem::is_regular_file(cand, ec) && !ec) {
@@ -450,7 +501,8 @@ std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
     const auto local_lock = std::filesystem::path(raw_arg).parent_path() / "kcenon.lock.json";
     if (std::filesystem::is_regular_file(local_lock, ec) && !ec) return local_lock.string();
     const auto compiler_bin = locate_compiler_binary(driver);
-    if (const auto repo_root = locate_repo_root(compiler_bin, locate_proto_root(compiler_bin))) {
+    const auto invoked_bin = locate_invoked_binary(driver);
+    if (const auto repo_root = locate_repo_root(compiler_bin, locate_proto_root(compiler_bin), invoked_bin)) {
         const auto repo_lock = *repo_root / "runtime" / "adapters" / "kcenon.lock.json";
         if (std::filesystem::is_regular_file(repo_lock, ec) && !ec) return repo_lock.string();
     }
@@ -536,9 +588,10 @@ int sbom_command(int argc, char** argv) {
         }
 
         const auto compiler_bin = locate_compiler_binary(argv[0]);
+        const auto invoked_bin = locate_invoked_binary(argv[0]);
         const auto proto_root = locate_proto_root(compiler_bin);
-        const auto repo_root = locate_repo_root(compiler_bin, proto_root);
-        const auto rt_archive = resolve_runtime_archive(compiler_bin, proto_root);
+        const auto repo_root = locate_repo_root(compiler_bin, proto_root, invoked_bin);
+        const auto rt_archive = resolve_runtime_archive(compiler_bin, proto_root, invoked_bin);
 
         struct SbomComponent {
             std::string bom_ref;
