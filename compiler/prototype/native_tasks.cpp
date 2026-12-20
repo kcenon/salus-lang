@@ -1,7 +1,9 @@
+#include "../../runtime/abi/salus_rt_pool.h"
 #include "native_cell.hpp"
 #include "cpu_job_pool.hpp"
 #include "native_error.hpp"
 #include "live_io.hpp"
+#include "native_object.hpp"
 #include "native_record.hpp"
 #include "native_task_abi.hpp"
 #include "replay_fingerprint.hpp"
@@ -12,24 +14,61 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <sstream>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+extern "C" void salus_owned_drop(salus::native::Object* ptr, std::int32_t depth);
+extern "C" [[noreturn]] void salus_raise(const char*, std::int32_t, std::int32_t, const char*);
+
 namespace {
 
+using salus::coop::CoroTasks;
 using salus::coop::StackTasks;
 using salus::native::Array;
+using salus::native::Object;
+using salus::native::OwnedChild;
 using salus::native::Text;
 
-enum class Retained { None, SharedArray, SharedText };
+struct NativeChannelBox {
+    salus::native::Cell cell{};
+    OwnedChild kind = OwnedChild::Scalar;
+    ~NativeChannelBox() {
+        if (kind == OwnedChild::Owned && cell.handle()) {
+            salus_owned_drop(static_cast<Object*>(cell.handle()), 0);
+        } else if (kind == OwnedChild::SharedArray && cell.handle()) {
+            salus_array_release(static_cast<Array*>(cell.handle()));
+        } else if (kind == OwnedChild::SharedText && cell.handle()) {
+            salus_text_release(static_cast<Text*>(cell.handle()));
+        }
+    }
+};
+
+struct ChannelBoxHolder {
+    std::shared_ptr<NativeChannelBox> ptr;
+};
+
+struct CoroEntry {
+    salus::coop::CoroEntryNewFn new_fn = nullptr;
+    salus::coop::CoroPollFn poll = nullptr;
+    salus::coop::CoroEntryResultFn result_fn = nullptr;
+};
+
+CoroEntry g_coro_entry{};
+
+enum class Retained { None, SharedArray, SharedText, Owned };
 
 struct Argument {
     salus::native::Cell value;
@@ -45,6 +84,7 @@ struct Arguments {
         for (const auto& arg : entries) {
             if (arg.retained == Retained::SharedArray) salus_array_release(static_cast<Array*>(arg.value.handle()));
             if (arg.retained == Retained::SharedText) salus_text_release(static_cast<Text*>(arg.value.handle()));
+            if (arg.retained == Retained::Owned) salus_owned_drop(static_cast<Object*>(arg.value.handle()), 0);
         }
     }
     std::size_t capture_bytes() const {
@@ -54,6 +94,8 @@ struct Arguments {
                 bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Array*>(arg.value.handle())));
             if (arg.retained == Retained::SharedText)
                 bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Text*>(arg.value.handle())));
+            if (arg.retained == Retained::Owned)
+                bytes = salus::native::add_capture_bytes(bytes, sizeof(Object));
         }
         return bytes;
     }
@@ -118,12 +160,45 @@ salus::coop::TaskHit located_observer(LocatedHit hit, Sources sources) {
     };
 }
 
+extern "C" std::int32_t salus_coop_external_trampoline(
+    void* ctx, std::uint32_t worker, std::uint64_t order) noexcept {
+    return salus::coop::CpuJobPool::external_trampoline(ctx, worker, order);
+}
+
+void configure_pool_backend() noexcept {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* name = salus_rt_pool_backend_name();
+        if (name && std::strcmp(name, "kcenon::thread") == 0) {
+            static const salus::coop::CpuJobPool::ExternalPoolOps ops{
+                +[]() { return salus_rt_pool_backend_name(); },
+                +[](std::int32_t w) { return salus_rt_pool_create(w); },
+                +[](std::int32_t w, const std::int32_t* p, const std::int32_t* c) {
+                    return salus_rt_pool_create_ordered(w, p, c);
+                },
+                +[](std::int32_t h, std::int32_t p, void* ctx, std::int64_t* out_id) {
+                    return salus_rt_pool_submit_with_claim(h, p, &salus_coop_external_trampoline, ctx, out_id);
+                },
+                +[](std::int32_t h, std::int64_t jid) { return salus_rt_pool_cancel_job(h, jid); },
+                +[](std::int32_t h) { return salus_rt_pool_cancel_pending(h); },
+                +[](std::int32_t h) { return salus_rt_pool_peak_active(h); },
+                +[](std::int32_t h) { return salus_rt_pool_claims(h); },
+                +[](std::int32_t h) { return salus_rt_pool_queued_count(h); },
+                +[](std::int32_t h) { return salus_rt_pool_destroy(h); },
+            };
+            salus::coop::CpuJobPool::set_external_backend(&ops);
+        }
+    });
+}
+
 // 세 진입 래퍼(기본, 선택한 스케줄 경로, 재생 지문)의 공통 구현이다. 진단은 그 위치의 파일 경로로 보고한다.
 // recording은 이 판의 생성 모듈이 넣은 빌드 틀이다. 비어 있으면(이전에 방출한 모듈) --record를 모르는 옵션으로 본다.
 int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
               std::int32_t col, std::int32_t order, std::int32_t trace, salus::coop::TaskHit observe,
               void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text,
               std::string_view recording = {}, bool checked = false) {
+    configure_pool_backend();
+    const CoroEntry coro_entry = std::exchange(g_coro_entry, {});
     const bool hit = static_cast<bool>(observe);
     salus::RunOptions options;
     options.child_first = order == 1;
@@ -254,7 +329,10 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
         }
         int value;
         try {
-            value = StackTasks::run(options, std::move(observe), {line, col}, entry);
+            value = coro_entry.poll
+                ? CoroTasks::run(options, std::move(observe), {line, col}, coro_entry.new_fn, coro_entry.poll,
+                                 coro_entry.result_fn)
+                : StackTasks::run(options, std::move(observe), {line, col}, entry);
         } catch (const salus::native::Panic&) {
             if (choices) choices->finish();
             throw;
@@ -283,9 +361,232 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
 }
 
 
+struct CoroSuperviseState {
+    std::int32_t max_restarts = 0;
+    std::int32_t within_ticks = 0;
+    void* (*build)(void*) = nullptr;
+    salus::coop::CoroPollFn poll = nullptr;
+    std::shared_ptr<Arguments> args;
+    salus_failure_notify on_failure = nullptr;
+    std::deque<std::int32_t> failures;
+    std::int32_t attempt = 0;
+    void* child_frame = nullptr;
+
+    ~CoroSuperviseState() {
+        if (child_frame) {
+            std::free(child_frame);
+            child_frame = nullptr;
+        }
+    }
+};
+
 } // namespace
 
 extern "C" {
+
+void* salus_coro_alloc(std::int64_t bytes) {
+    const std::size_t size = bytes > 0 ? static_cast<std::size_t>(bytes) : 1u;
+    void* mem = std::calloc(1, size);
+    if (!mem) throw std::bad_alloc();
+    return mem;
+}
+
+void salus_coro_free(void* frame) { std::free(frame); }
+
+void salus_coro_free_with(void* ptr, void (*free_fn)(void*)) {
+    if (ptr && free_fn) free_fn(ptr);
+}
+
+void salus_coro_register_entry(salus::coop::CoroEntryNewFn entry_new, salus::coop::CoroPollFn entry_poll,
+                               salus::coop::CoroEntryResultFn entry_result) {
+    g_coro_entry = {entry_new, entry_poll, entry_result};
+}
+
+std::int32_t salus_coro_take_reply(void* cx) {
+    try {
+        return CoroTasks::take_reply(cx);
+    } catch (const salus::live_io::Error& error) {
+        const char* source = nullptr;
+        std::int32_t line = 0;
+        std::int32_t col = 0;
+        CoroTasks::last_live_io_site(cx, source, line, col);
+        salus_raise(source ? source : "", line, col, error.what());
+    } catch (const std::bad_alloc&) {
+        const char* source = nullptr;
+        std::int32_t line = 0;
+        std::int32_t col = 0;
+        CoroTasks::last_live_io_site(cx, source, line, col);
+        salus_raise(source ? source : "", line, col, "binary I/O allocation failed");
+    }
+}
+
+void salus_coro_req_send(void* cx, std::int32_t channel, std::int32_t value,
+                         std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_send(cx, channel, value, located(file, line, col));
+}
+
+void salus_coro_req_recv(void* cx, std::int32_t channel,
+                         std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_recv(cx, channel, located(file, line, col));
+}
+
+void salus_coro_req_send_box(void* cx, std::int32_t channel, void* raw_box,
+                             std::int32_t file, std::int32_t line, std::int32_t col) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    CoroTasks::req_send_payload(cx, channel, salus::coop::ChannelPayload{0, std::move(holder->ptr)},
+                                located(file, line, col));
+}
+
+void salus_coro_req_recv_box(void* cx, std::int32_t channel,
+                             std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_recv_payload(cx, channel, located(file, line, col));
+}
+
+void* salus_coro_take_box(void* cx) {
+    auto p = CoroTasks::take_payload(cx);
+    return new ChannelBoxHolder{std::static_pointer_cast<NativeChannelBox>(std::move(p.boxed))};
+}
+
+void salus_coro_req_join(void* cx, std::int32_t scope,
+                         std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_join(cx, scope, located(file, line, col));
+}
+
+void salus_coro_req_close(void* cx, std::int32_t scope,
+                          std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_close(cx, scope, located(file, line, col));
+}
+
+void salus_coro_req_spawn(void* cx, std::int32_t scope, void* (*build)(void*), salus::coop::CoroPollFn poll,
+                          void* captured, std::int32_t file, std::int32_t line, std::int32_t col) {
+    auto args = std::shared_ptr<Arguments>(box_of(captured));
+    CoroTasks::req_spawn(
+        cx, scope, [build, args = std::move(args)]() -> void* { return build(args.get()); }, poll,
+        located(file, line, col));
+}
+
+void salus_coro_req_spawn_job(void* cx, std::int32_t scope, void* (*build)(void*), salus::coop::CoroPollFn poll,
+                              salus_job_body sync_fn, void* captured, std::int32_t allow_ahead,
+                              std::int32_t priority, std::int32_t file, std::int32_t line, std::int32_t col) {
+    auto args = std::shared_ptr<Arguments>(box_of(captured));
+    const auto bytes = StackTasks::pooled_jobs() ? args->capture_bytes() : 0;
+    CoroTasks::req_spawn_job(
+        cx, scope,
+        [build, args]() -> void* { return build(args.get()); },
+        poll,
+        [sync_fn, args]() -> int { return sync_fn(args.get()); },
+        static_cast<salus::JobPriority>(priority), bytes, allow_ahead != 0, located(file, line, col));
+}
+
+void salus_coro_req_next_job(void* cx, std::int32_t scope,
+                             std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_next_job(cx, scope, located(file, line, col));
+}
+
+void salus_coro_req_sleep(void* cx, std::int32_t tick,
+                          std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_sleep(cx, tick, located(file, line, col));
+}
+
+void salus_coro_req_load(void* cx, std::int32_t cell,
+                         std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_load(cx, cell, located(file, line, col));
+}
+
+void salus_coro_req_store(void* cx, std::int32_t cell, std::int32_t value,
+                          std::int32_t file, std::int32_t line, std::int32_t col) {
+    CoroTasks::req_store(cx, cell, value, located(file, line, col));
+}
+
+void salus_coro_req_live_io(void* cx, std::int32_t op, std::int32_t a, std::int32_t b, std::int32_t c,
+                            std::int32_t d, Object* first, Object* second, const Text* text,
+                            const Text* extra_text, void* output, const char* source, std::int32_t line,
+                            std::int32_t column) {
+    const auto operation = static_cast<salus::live_io::Op>(op);
+    if (salus::live_io::may_block(operation)) std::cout.flush();
+    std::string input(text && text->size > 0 ? std::string_view(text->bytes, static_cast<std::size_t>(text->size))
+                                             : std::string_view{});
+    std::string extra(extra_text && extra_text->size > 0
+                          ? std::string_view(extra_text->bytes, static_cast<std::size_t>(extra_text->size))
+                          : std::string_view{});
+    CoroTasks::req_live_io(
+        cx, operation, {a, b, c, d},
+        {first ? first->resource.get() : nullptr, second ? second->resource.get() : nullptr},
+        std::move(input), std::move(extra), source, line, column,
+        [output, line, column](salus::live_io::Result res) -> std::int32_t {
+            if (res.resource) {
+                auto object = std::make_unique<Object>();
+                object->created = {line, column};
+                object->resource = std::move(res.resource);
+                *static_cast<Object**>(output) = object.release();
+            } else if (res.text) {
+                *static_cast<Text**>(output) = salus::native::make_text(std::move(*res.text));
+            } else if (res.has_i64 && output) {
+                *static_cast<std::int64_t*>(output) = res.integer64;
+            }
+            return res.integer;
+        });
+}
+
+void* salus_coro_supervise_new(std::int32_t max_restarts, std::int32_t within_ticks, void* (*build)(void*),
+                               salus::coop::CoroPollFn poll, void* captured, salus_failure_notify on_failure,
+                               std::int32_t file, std::int32_t line, std::int32_t col) {
+    auto args = std::shared_ptr<Arguments>(box_of(captured));
+    const salus::Position pos = located(file, line, col);
+    if (max_restarts < 0)
+        throw salus::Diagnostic{pos, "E_RUNTIME", "supervisor max_restarts must be non-negative"};
+    if (within_ticks < 0)
+        throw salus::Diagnostic{pos, "E_RUNTIME", "supervisor within_ticks must be non-negative"};
+    auto sup = std::make_unique<CoroSuperviseState>();
+    sup->max_restarts = max_restarts;
+    sup->within_ticks = within_ticks;
+    sup->build = build;
+    sup->poll = poll;
+    sup->args = std::move(args);
+    sup->on_failure = on_failure;
+    return sup.release();
+}
+
+std::int32_t salus_coro_supervise_poll(void* raw_sup, void* cx, std::int32_t* out_ok) {
+    auto* sup = static_cast<CoroSuperviseState*>(raw_sup);
+    for (;;) {
+        if (!sup->child_frame) {
+            ++sup->attempt;
+            sup->child_frame = sup->build(sup->args.get());
+        }
+        bool failed = false;
+        struct NotifierReset {
+            ~NotifierReset() { salus_set_panic_notifier(nullptr, 0); }
+        } reset;
+        salus_set_panic_notifier(sup->on_failure, sup->attempt);
+        try {
+            const std::int32_t st = sup->poll(sup->child_frame, cx);
+            if (st != 0) return 1;
+        } catch (const salus::native::Panic&) {
+            if (CoroTasks::is_aborting(cx)) throw;
+            failed = true;
+        }
+        std::free(sup->child_frame);
+        sup->child_frame = nullptr;
+        if (!failed) {
+            *out_ok = 1;
+            return 0;
+        }
+        const std::int32_t now = CoroTasks::now(cx);
+        sup->failures.push_back(now);
+        while (!sup->failures.empty() && (now - sup->failures.front()) > sup->within_ticks) {
+            sup->failures.pop_front();
+        }
+        if (sup->max_restarts == 0 || static_cast<std::int32_t>(sup->failures.size()) > sup->max_restarts) {
+            *out_ok = 0;
+            return 0;
+        }
+    }
+}
+
+void salus_coro_supervise_free(void* raw_sup) {
+    delete static_cast<CoroSuperviseState*>(raw_sup);
+}
 
 void* salus_args_new(std::int32_t count) { return new Arguments(count); }
 
@@ -304,6 +605,27 @@ void salus_args_keep_text(void* box, std::int32_t index, Text* text) {
     arg.value.text = text;
     arg.retained = Retained::SharedText;
     salus_text_retain(text);
+}
+
+void salus_args_keep_owned(void* box, std::int32_t index, Object* object) {
+    auto& arg = box_of(box)->entries.at(index);
+    arg.value.child = object;
+    arg.retained = Retained::Owned;
+}
+
+void* salus_chan_box_new(std::int32_t kind) {
+    auto ptr = std::make_shared<NativeChannelBox>();
+    ptr->kind = static_cast<OwnedChild>(kind);
+    return new ChannelBoxHolder{std::move(ptr)};
+}
+
+void* salus_chan_box_cell(void* raw_box) {
+    return &static_cast<ChannelBoxHolder*>(raw_box)->ptr->cell;
+}
+
+void salus_chan_box_take(void* raw_box) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    if (holder && holder->ptr) holder->ptr->kind = OwnedChild::Scalar;
 }
 
 // `_at` 진입점은 다중 파일 프로그램의 위치를 (파일, 행, 열)로 받는다. 파일 번호는 진입 래퍼
@@ -413,6 +735,26 @@ void salus_channel_send_at(std::int32_t channel, std::int32_t value, std::int32_
 
 std::int32_t salus_channel_receive_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col) {
     return StackTasks::receive(channel, located(file, line, col));
+}
+
+void salus_channel_send_box_at(std::int32_t channel, void* raw_box, std::int32_t file, std::int32_t line,
+                               std::int32_t col) {
+    std::unique_ptr<ChannelBoxHolder> holder(static_cast<ChannelBoxHolder*>(raw_box));
+    StackTasks::send_payload(channel, salus::coop::ChannelPayload{0, std::move(holder->ptr)},
+                             located(file, line, col));
+}
+
+void* salus_channel_recv_box_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col) {
+    auto p = StackTasks::receive_payload(channel, located(file, line, col));
+    return new ChannelBoxHolder{std::static_pointer_cast<NativeChannelBox>(std::move(p.boxed))};
+}
+
+void salus_channel_send_box(std::int32_t channel, void* box, std::int32_t line, std::int32_t col) {
+    salus_channel_send_box_at(channel, box, 0, line, col);
+}
+
+void* salus_channel_recv_box(std::int32_t channel, std::int32_t line, std::int32_t col) {
+    return salus_channel_recv_box_at(channel, 0, line, col);
 }
 
 // ---- 단일 파일 ABI: 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 쓰는 행·열 진입점 ----

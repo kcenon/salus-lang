@@ -15,8 +15,8 @@ export enum GuardVerdict {
 // 단위 곱셈 kg * (mg/kg) -> mg는 컴파일러가 정적으로 검증한다.
 #[req("REQ-PUMP-DOSE")]
 export fn total_dose_mg(weight: f64[kg], dose_per_kg: f64[mg/kg]) -> f64[mg]
-pre(weight > 0.0[kg] && dose_per_kg > 0.0[mg/kg])
-post(r: r > 0.0[mg])
+    pre(weight > 0.0[kg] && dose_per_kg > 0.0[mg/kg])
+    post(r: r > 0.0[mg])
 {
     weight * dose_per_kg
 }
@@ -24,8 +24,8 @@ post(r: r > 0.0[mg])
 // 총 약물량(mg)과 주입 시간(h)으로 시간당 약물 주입률(mg/h)을 계산한다.
 #[req("REQ-PUMP-DOSE")]
 export fn mass_rate_mg_per_h(dose: f64[mg], duration: f64[h]) -> f64[mg/h]
-pre(dose > 0.0[mg] && duration > 0.0[h])
-post(r: r > 0.0[mg/h])
+    pre(dose > 0.0[mg] && duration > 0.0[h])
+    post(r: r > 0.0[mg/h])
 {
     dose / duration
 }
@@ -34,8 +34,8 @@ post(r: r > 0.0[mg/h])
 // (mg/h) / (mg/mL) -> mL/h 차원 소거가 컴파일 타임에 보장된다.
 #[req("REQ-PUMP-DOSE")]
 export fn flow_rate_ml_per_h(mass_rate: f64[mg/h], concentration: f64[mg/mL]) -> f64[mL/h]
-pre(mass_rate > 0.0[mg/h] && concentration > 0.0[mg/mL])
-post(r: r > 0.0[mL/h])
+    pre(mass_rate > 0.0[mg/h] && concentration > 0.0[mg/mL])
+    post(r: r > 0.0[mL/h])
 {
     mass_rate / concentration
 }
@@ -48,8 +48,8 @@ export fn evaluate_guardrail(
     soft_max: f64[mL/h],
     hard_max: f64[mL/h],
 ) -> GuardVerdict
-pre(rate > 0.0[mL/h])
-pre(soft_max > 0.0[mL/h] && hard_max > soft_max)
+    pre(rate > 0.0[mL/h])
+    pre(soft_max > 0.0[mL/h] && hard_max > soft_max)
 {
     if rate > hard_max {
         GuardVerdict::HardLimitBlocked

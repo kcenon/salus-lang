@@ -3,7 +3,7 @@
 > **언어**: [English](README.md) | **한국어**
 
 > [!NOTE]
-> **프로토타입 동작과 제품 목표의 구분**: Salus 문서는 **현재 프로토타입에서 바로 실행할 수 있는 기능**과 **v1 및 장기 제품 설계 목표**를 혼동하지 않도록 계층화되어 있습니다. Salus는 설계 초안(v0.1.6) 및 실험용 C++20/LLVM 프로토타입으로, 합성 데이터 기반의 학습·평가·프로토타이핑에만 사용해야 하며 **실제 의료기기나 환자 데이터에는 사용할 수 없습니다**.
+> **프로토타입 동작과 제품 목표의 구분**: Salus 문서는 **현재 프로토타입에서 바로 실행할 수 있는 기능**과 **v1 및 장기 제품 설계 목표**를 혼동하지 않도록 계층화되어 있습니다. Salus는 설계 초안이자 실험용 C++20/LLVM 프로토타입(`v0.2.0-alpha.1`)으로, 합성 데이터 기반의 학습·평가·프로토타이핑에만 사용해야 하며 **실제 의료기기나 환자 데이터에는 사용할 수 없습니다**.
 
 ![Salus 문서 구조 및 읽기 경로](images/diagrams/docs-navigation-map.ko.svg)
 
@@ -58,6 +58,6 @@ v1(`Class A/B`) 및 장기(`Class C`, 3D 렌더링, GUI 기반) 목표 설계를
 | 영역 | 주요 문서 |
 |---|---|
 | **적격성 평가 전 가이드 및 보안 정책** | [안전 매뉴얼 (IEC 62304 Class A/B)](safety-manual.ko.md) · [보안 정책 및 CVD](../SECURITY.ko.md) |
-| **로드맵 및 의사결정** | [구현 로드맵](08-roadmap.ko.md) · [보수적 검토 기록](09-conservative-review.ko.md) · [아키텍처 결정 기록(`adr/`)](adr/README.ko.md) · [이상 목록](anomalies.ko.md) |
+| **로드맵 및 의사결정** | [구현 로드맵](08-roadmap.ko.md) · [보수적 검토 기록](09-conservative-review.ko.md) · [아키텍처 결정 기록(`adr/`)](adr/README.ko.md) · [버전 관리·호환성 정책](versioning-policy.ko.md) · [이상 목록](anomalies.ko.md) |
 | **형식 명세** | [EBNF 핵심 문법](../spec/grammar.ebnf) · [문법 적합성](../spec/grammar-conformance.ko.md) · [Claim Ledger](../spec/claims.ko.md) · [진단 카탈로그](../spec/diagnostics.ko.md) · [게이트웨이 전이표](../spec/gateway-transitions.ko.md) · [P0 위해 분석](../spec/p0-hazards.ko.md) · [SOUP 목록](../spec/soup-inventory.ko.md) |
 | **사전 등록 및 검증 도구** | [사전 등록·벤치마크(`prereg/`)](prereg/g1-comparison.ko.md) · [문서·Claim 검사기](../tools/doccheck/README.ko.md) · [한국어 기술 용어집](korean-terminology.ko.md) · [선언적 테스트 정책](../tests/ui/declarative/README.md) |

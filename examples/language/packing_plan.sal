@@ -14,7 +14,7 @@ struct Plan {
 // 세 주문의 수량을 상자 용량(capacity)으로 나누어 상자 수와 낱개 수를 집계한다.
 // 사전 조건 pre(capacity > 0)으로 0 나눗셈이나 음수 용량을 진입 시점에 막는다.
 fn plan(orders: [i32; 3], capacity: i32) -> Plan
-pre(capacity > 0)
+    pre(capacity > 0)
 {
     var full: i32 = 0;
     var loose: i32 = 0;

@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.crypto;
 
 extern "C" {
@@ -8,60 +9,190 @@ extern "C" {
     fn salus_rt_crypto_hmac_sha256_hex_n(key: str, key_len: i64, data: str, data_len: i64) -> str;
     fn salus_rt_crypto_random_hex(num_bytes: i32) -> str;
     fn salus_rt_crypto_uuid_v4() -> str;
+    fn salus_rt_crypto_aead_seal_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt: str, pt_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_str_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+    fn salus_rt_crypto_aead_seal_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt_hex: str, pt_hex_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
 }
 
 /// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn blake2b_hex(data: str) -> str {
     let n: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_blake2b_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
-    unsafe { salus_rt_crypto_blake2b_hex_n(data, n) }
+    unsafe {
+        salus_rt_crypto_blake2b_hex_n(data, n)
+    }
 }
 
 /// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars, binary/NUL-safe).
 /// Keys longer than 64 bytes are pre-hashed with BLAKE2b-512 before keying.
+#[req("REQ-STD-CRYPTO")]
 export fn keyed_blake2b_hex(key: str, data: str) -> str {
     let kl: i64 = text::byte_len(key) as i64;
     let dl: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_hmac_blake2b_hex_n computes keyed BLAKE2b over exact byte lengths")]
-    unsafe { salus_rt_crypto_hmac_blake2b_hex_n(key, kl, data, dl) }
+    unsafe {
+        salus_rt_crypto_hmac_blake2b_hex_n(key, kl, data, dl)
+    }
 }
 
 /// Backward-compatible alias for `keyed_blake2b_hex` (uses native keyed BLAKE2b, not RFC 2104 HMAC).
+#[req("REQ-STD-CRYPTO")]
 export fn hmac_blake2b_hex(key: str, data: str) -> str {
     keyed_blake2b_hex(key, data)
 }
 
 /// Compares two strings in constant time over their exact byte lengths (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn constant_time_eq(a: str, b: str) -> bool {
     let la: i64 = text::byte_len(a) as i64;
     let lb: i64 = text::byte_len(b) as i64;
     #[safety("salus_rt_crypto_ct_eq_n compares exact byte lengths without early exit")]
-    unsafe { salus_rt_crypto_ct_eq_n(a, la, b, lb) != 0 }
+    unsafe {
+        salus_rt_crypto_ct_eq_n(a, la, b, lb) != 0
+    }
 }
 
 /// Computes the FIPS 180-4 SHA-256 digest (64 lowercase hex chars) of `data` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn sha256_hex(data: str) -> str {
     let n: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_sha256_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
-    unsafe { salus_rt_crypto_sha256_hex_n(data, n) }
+    unsafe {
+        salus_rt_crypto_sha256_hex_n(data, n)
+    }
 }
 
 /// Computes RFC 2104 HMAC-SHA256 (64 lowercase hex chars) for `data` under `key` (binary/NUL-safe).
+#[req("REQ-STD-CRYPTO")]
 export fn hmac_sha256_hex(key: str, data: str) -> str {
     let kl: i64 = text::byte_len(key) as i64;
     let dl: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_hmac_sha256_hex_n computes HMAC-SHA256 over exact byte lengths")]
-    unsafe { salus_rt_crypto_hmac_sha256_hex_n(key, kl, data, dl) }
+    unsafe {
+        salus_rt_crypto_hmac_sha256_hex_n(key, kl, data, dl)
+    }
 }
 
 /// Generates `num_bytes` (clamped to 0..128) from the OS CSPRNG encoded as lowercase hex.
+#[req("REQ-STD-CRYPTO")]
 export fn random_bytes_hex(num_bytes: i32) -> str {
     #[safety("salus_rt_crypto_random_hex reads from OS CSPRNG into a thread-local hex buffer")]
-    unsafe { salus_rt_crypto_random_hex(num_bytes) }
+    unsafe {
+        salus_rt_crypto_random_hex(num_bytes)
+    }
 }
 
 /// Generates an RFC 4122 version-4 UUID string using the OS CSPRNG.
+#[req("REQ-STD-CRYPTO")]
 export fn uuid_v4() -> str {
     #[safety("salus_rt_crypto_uuid_v4 formats 16 OS CSPRNG bytes into a thread-local UUID string")]
-    unsafe { salus_rt_crypto_uuid_v4() }
+    unsafe {
+        salus_rt_crypto_uuid_v4()
+    }
+}
+
+export struct CryptoError {
+    export message: str;
+}
+
+fn split_aead_status(raw: str) -> Result<str, CryptoError> {
+    let n: i32 = text::byte_len(raw);
+    if n < 2 {
+        return Err(CryptoError { message: "invalid_aead_response" });
+    }
+    if text::starts_with(raw, "1:") {
+        return Ok(text::slice(raw, 2, n));
+    }
+    if text::starts_with(raw, "0:") {
+        return Err(CryptoError { message: text::slice(raw, 2, n) });
+    }
+    Err(CryptoError { message: "invalid_aead_response" })
+}
+
+fn call_aead_seal_hex(
+    key_hex: str, kl: i64, nonce_hex: str, nl: i64, ad: str, al: i64, plaintext: str, pl: i64
+) -> str {
+    #[safety("salus_rt_crypto_aead_seal_hex_n validates 32B key / 24B nonce hex lengths and returns ASCII hex into a thread-local buffer")]
+    unsafe {
+        salus_rt_crypto_aead_seal_hex_n(key_hex, kl, nonce_hex, nl, ad, al, plaintext, pl)
+    }
+}
+
+fn call_aead_open_str(
+    key_hex: str, kl: i64, nonce_hex: str, nl: i64, ad: str, al: i64, sealed_hex: str, sl: i64
+) -> str {
+    #[safety("salus_rt_crypto_aead_open_str_n checks Poly1305 tag and UTF-8 validity before returning status-prefixed plaintext")]
+    unsafe {
+        salus_rt_crypto_aead_open_str_n(key_hex, kl, nonce_hex, nl, ad, al, sealed_hex, sl)
+    }
+}
+
+fn call_aead_seal_bytes_hex(
+    key_hex: str, kl: i64, nonce_hex: str, nl: i64, ad: str, al: i64, pt_hex: str, phl: i64
+) -> str {
+    #[safety("salus_rt_crypto_aead_seal_bytes_hex_n decodes even-length hex input and returns ASCII hex into a thread-local buffer")]
+    unsafe {
+        salus_rt_crypto_aead_seal_bytes_hex_n(key_hex, kl, nonce_hex, nl, ad, al, pt_hex, phl)
+    }
+}
+
+fn call_aead_open_bytes_hex(
+    key_hex: str, kl: i64, nonce_hex: str, nl: i64, ad: str, al: i64, sealed_hex: str, sl: i64
+) -> str {
+    #[safety("salus_rt_crypto_aead_open_bytes_hex_n checks Poly1305 tag and returns status-prefixed lowercase hex")]
+    unsafe {
+        salus_rt_crypto_aead_open_bytes_hex_n(key_hex, kl, nonce_hex, nl, ad, al, sealed_hex, sl)
+    }
+}
+
+/// Seals UTF-8 plaintext with XChaCha20-Poly1305 (64-hex key, 48-hex nonce), returning lowercase hex `mac(16B)||ciphertext`.
+#[req("REQ-STD-CRYPTO")]
+export fn aead_seal_hex(key_hex: str, nonce_hex: str, ad: str, plaintext: str) -> Result<str, CryptoError> {
+    let kl: i64 = text::byte_len(key_hex) as i64;
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let pl: i64 = text::byte_len(plaintext) as i64;
+    let out: str = call_aead_seal_hex(key_hex, kl, nonce_hex, nl, ad, al, plaintext, pl);
+    if text::byte_len(out) == 0 {
+        return Err(CryptoError { message: "invalid_key_or_nonce" });
+    }
+    Ok(out)
+}
+
+/// Verifies and decrypts XChaCha20-Poly1305 `mac(16B)||ciphertext` hex into UTF-8 plaintext without embedded NUL.
+#[req("REQ-STD-CRYPTO")]
+export fn aead_open_str(key_hex: str, nonce_hex: str, ad: str, sealed_hex: str) -> Result<str, CryptoError> {
+    let kl: i64 = text::byte_len(key_hex) as i64;
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let sl: i64 = text::byte_len(sealed_hex) as i64;
+    let raw: str = call_aead_open_str(key_hex, kl, nonce_hex, nl, ad, al, sealed_hex, sl);
+    split_aead_status(raw)
+}
+
+/// Seals hex-encoded binary plaintext with XChaCha20-Poly1305 (64-hex key, 48-hex nonce), returning lowercase hex `mac(16B)||ciphertext`.
+#[req("REQ-STD-CRYPTO")]
+export fn aead_seal_bytes_hex(key_hex: str, nonce_hex: str, ad: str, plaintext_hex: str) -> Result<str, CryptoError> {
+    let kl: i64 = text::byte_len(key_hex) as i64;
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let phl: i64 = text::byte_len(plaintext_hex) as i64;
+    let out: str = call_aead_seal_bytes_hex(key_hex, kl, nonce_hex, nl, ad, al, plaintext_hex, phl);
+    if text::byte_len(out) == 0 {
+        return Err(CryptoError { message: "invalid_input" });
+    }
+    Ok(out)
+}
+
+/// Verifies and decrypts XChaCha20-Poly1305 `mac(16B)||ciphertext` hex into lowercase hex-encoded raw bytes.
+#[req("REQ-STD-CRYPTO")]
+export fn aead_open_bytes_hex(key_hex: str, nonce_hex: str, ad: str, sealed_hex: str) -> Result<str, CryptoError> {
+    let kl: i64 = text::byte_len(key_hex) as i64;
+    let nl: i64 = text::byte_len(nonce_hex) as i64;
+    let al: i64 = text::byte_len(ad) as i64;
+    let sl: i64 = text::byte_len(sealed_hex) as i64;
+    let raw: str = call_aead_open_bytes_hex(key_hex, kl, nonce_hex, nl, ad, al, sealed_hex, sl);
+    split_aead_status(raw)
 }

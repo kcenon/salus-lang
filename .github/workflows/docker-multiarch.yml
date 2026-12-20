@@ -9,6 +9,7 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
+      - VERSION
       - compiler/prototype/**
       - stdlib/**
       - runtime/abi/**
@@ -75,6 +76,13 @@ jobs:
         env:
           IMAGE_SUFFIX: ${{ matrix.image_suffix }}
 
+      - name: Read authoritative Salus version
+        id: version
+        run: |
+          ver="$(tr -d '\r\n' < VERSION)"
+          test -n "$ver"
+          echo "value=${ver}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -95,6 +103,7 @@ jobs:
           load: true
           tags: salus-test:${{ matrix.target }}-${{ matrix.arch }}
           build-args: |
+            SALUS_VERSION=${{ steps.version.outputs.value }}
             VCS_REF=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}-${{ matrix.arch }}
@@ -147,6 +156,7 @@ jobs:
           sbom: true
           provenance: mode=max
           build-args: |
+            SALUS_VERSION=${{ steps.version.outputs.value }}
             VCS_REF=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}
 

@@ -35,9 +35,16 @@ namespace {
 
 constexpr std::size_t kMaxDbSlots = SALUS_DB_MAX_HANDLES;
 
+struct PendingJournalItem {
+    std::string key;
+    std::string payload;
+};
+
 struct DbSlot {
     std::mutex mu;
     std::unique_ptr<kcenon::database::backends::sqlite_backend> backend;
+    std::string last_value;
+    std::vector<PendingJournalItem> pending_items;
     bool in_tx = false;
     std::thread::id tx_owner{};
 
@@ -496,6 +503,112 @@ int32_t salus_rt_db_journal_done_count(int32_t handle) {
         return static_cast<int32_t>(extract_i64(it->second, 0));
     } catch (...) {
         return SALUS_DB_ERR_SQL;
+    }
+}
+
+int32_t salus_rt_db_kv_fetch(int32_t handle, const char* key) {
+    if (!key) return SALUS_DB_ERR_INVALID;
+    auto slot = lookup_slot(handle);
+    if (!slot || !slot->backend) return SALUS_DB_ERR_INVALID;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        slot->last_value.clear();
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        std::vector<kcenon::database::core::database_value> params;
+        params.emplace_back(std::string(key));
+        auto res = slot->backend->select_prepared("SELECT v FROM kv_journal WHERE k = ?;", params);
+        if (res.is_err()) return SALUS_DB_ERR_SQL;
+        if (res.value().empty()) return SALUS_DB_ERR_NOT_FOUND;
+        const auto& row = res.value().front();
+        auto it = row.find("v");
+        if (it == row.end()) return SALUS_DB_ERR_NOT_FOUND;
+        std::string val = extract_str(it->second);
+        if (!val.empty() && !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(val.data()), val.size())) {
+            return SALUS_DB_ERR_NUL;
+        }
+        slot->last_value = std::move(val);
+        return SALUS_DB_OK;
+    } catch (...) {
+        return SALUS_DB_ERR_SQL;
+    }
+}
+
+const char* salus_rt_db_kv_last_value(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot) return "";
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        if (slot->last_value.empty()) return "";
+        static thread_local std::string tls_last;
+        tls_last = slot->last_value;
+        return tls_last.c_str();
+    } catch (...) {
+        return "";
+    }
+}
+
+int32_t salus_rt_db_journal_snapshot_pending(int32_t handle) {
+    auto slot = lookup_slot(handle);
+    if (!slot || !slot->backend) return SALUS_DB_ERR_INVALID;
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        slot->pending_items.clear();
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        auto res = slot->backend->select_query(
+            "SELECT idempotency_key, payload FROM workflow_journal "
+            "WHERE typeof(state) = 'integer' AND state = 1 "
+            "ORDER BY ts ASC, idempotency_key ASC LIMIT 65537;");
+        if (res.is_err()) return SALUS_DB_ERR_SQL;
+        const auto& rows = res.value();
+        if (rows.size() > SALUS_DB_MAX_PENDING_SNAPSHOT) return SALUS_DB_ERR_FULL;
+        std::vector<PendingJournalItem> items;
+        items.reserve(rows.size());
+        for (const auto& row : rows) {
+            auto kit = row.find("idempotency_key");
+            auto pit = row.find("payload");
+            if (kit == row.end() || pit == row.end()) return SALUS_DB_ERR_SQL;
+            std::string k = extract_str(kit->second);
+            std::string p = extract_str(pit->second);
+            if ((!k.empty() && !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(k.data()), k.size())) ||
+                (!p.empty() && !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(p.data()), p.size()))) {
+                return SALUS_DB_ERR_NUL;
+            }
+            items.push_back(PendingJournalItem{std::move(k), std::move(p)});
+        }
+        slot->pending_items = std::move(items);
+        return static_cast<int32_t>(slot->pending_items.size());
+    } catch (...) {
+        return SALUS_DB_ERR_SQL;
+    }
+}
+
+const char* salus_rt_db_journal_snapshot_key(int32_t handle, int32_t index) {
+    auto slot = lookup_slot(handle);
+    if (!slot || index < 0) return "";
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        const auto uidx = static_cast<std::size_t>(index);
+        if (uidx >= slot->pending_items.size() || slot->pending_items[uidx].key.empty()) return "";
+        static thread_local std::string tls_key;
+        tls_key = slot->pending_items[uidx].key;
+        return tls_key.c_str();
+    } catch (...) {
+        return "";
+    }
+}
+
+const char* salus_rt_db_journal_snapshot_payload(int32_t handle, int32_t index) {
+    auto slot = lookup_slot(handle);
+    if (!slot || index < 0) return "";
+    try {
+        std::lock_guard<std::mutex> lock(slot->mu);
+        const auto uidx = static_cast<std::size_t>(index);
+        if (uidx >= slot->pending_items.size() || slot->pending_items[uidx].payload.empty()) return "";
+        static thread_local std::string tls_payload;
+        tls_payload = slot->pending_items[uidx].payload;
+        return tls_payload.c_str();
+    } catch (...) {
+        return "";
     }
 }
 

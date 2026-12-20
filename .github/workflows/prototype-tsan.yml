@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           TSAN_FLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
           clang -std=c99 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/framing_shim.c -o /tmp/framing_tsan.o
-          clang -std=c99 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/pacs_bridge_shim.c -o /tmp/pacs_tsan.o
+          clang -std=c99 -DSALUS_PACS_NO_TLS=1 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/pacs_bridge_shim.c -o /tmp/pacs_tsan.o
           clang++ -std=c++20 $TSAN_FLAGS -Iruntime/abi \
             tests/stress/cpu_job_pool_stress.cpp \
             /tmp/framing_tsan.o /tmp/pacs_tsan.o \
@@ -155,6 +155,18 @@ jobs:
             stdlib/salus/sqlite_shim.c \
             -lsqlite3 -lpthread -o /tmp/obs_sqlite_tsan
           TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/obs_sqlite_tsan "$TSAN_TMP"
+
+      - name: Run concurrent C99 tls_http_shim TSan stress
+        run: |
+          set -euo pipefail
+          TSAN_FLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer"
+          clang -std=c99 $TSAN_FLAGS -Iruntime/abi -c stdlib/salus/tls_http_shim.c -o /tmp/tls_http_tsan.o
+          clang++ -std=c++20 $TSAN_FLAGS -Iruntime/abi \
+            tests/stress/tls_http_tsan_stress.cpp \
+            /tmp/tls_http_tsan.o \
+            -lssl -lcrypto -lpthread -o /tmp/tls_http_tsan_stress
+          TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/tls_http_tsan_stress
+          rm -f /tmp/tls_http_tsan.o /tmp/tls_http_tsan_stress
 
       - name: Exercise TSan compiler (MIR) and TSan native runtime on concurrent .sal workloads
         run: |

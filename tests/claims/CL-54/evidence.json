@@ -1,16 +1,17 @@
 {
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-54",
-  "status": "evidenced",
-  "scope": "prototype-verified",
+  "status": "tested",
+  "scope": "prototype-tested (stdlib/salus/audit + C99/kcenon HMAC-SHA256 external checkpoint files detecting mid-chain tampering and pre-checkpoint truncation, plus explicit post-checkpoint truncation boundary reproduction)",
   "ci_workflows": [
     "prototype-regression.yml",
+    "prototype-quality.yml",
     "kcenon-live-link.yml"
   ],
   "verification_tests": [
     "tests/prototype/test_rt_observability_abi.py",
     "tests/backends/test_c99_vs_kcenon_parity.py"
   ],
-  "verified_at": "2026-12-18",
+  "verified_at": "2026-12-20",
   "approved_by": "kcenon"
 }

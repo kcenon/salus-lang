@@ -366,7 +366,13 @@ private:
         return id;
     }
 
-    void function_attribute(Function& fn, std::vector<FieldName>& derives) {
+    struct StructAttributes {
+        std::vector<FieldName> derives;
+        bool repr_c = false;
+        std::optional<Position> repr_pos{};
+    };
+
+    void function_attribute(Function& fn, StructAttributes& attrs) {
         advance(); // '#['
         const Position pos = cur_.pos;
         if (is_word("derive")) {
@@ -376,13 +382,32 @@ private:
             for (;;) {
                 const Position name_pos = cur_.pos;
                 std::string name = expect_name("a derive name");
-                derives.push_back(FieldName{name_pos, std::move(name)});
+                attrs.derives.push_back(FieldName{name_pos, std::move(name)});
                 if (!is_punct(",")) break;
                 advance();
                 if (is_punct(")")) break;
             }
             expect_punct(")", "after derive arguments");
             expect_punct("]", "to close the derive attribute");
+            start_line(formatting::Before::Line);
+            return;
+        }
+        if (is_word("repr")) {
+            advance();
+            expect_punct("(", "after 'repr'");
+            if (is_punct(")")) syntax_error(cur_.pos, "#[repr(...)] currently only supports `C`");
+            const Position arg_pos = cur_.pos;
+            std::string layout = expect_name("a layout representation such as `C`");
+            if (layout != "C") syntax_error(arg_pos, "#[repr(...)] currently only supports `C`");
+            if (is_punct(",")) {
+                advance();
+                if (!is_punct(")")) syntax_error(cur_.pos, "#[repr(...)] currently only supports `C`");
+            }
+            expect_punct(")", "after repr arguments");
+            expect_punct("]", "to close the repr attribute");
+            if (attrs.repr_c) syntax_error(pos, "duplicate #[repr(C)]");
+            attrs.repr_c = true;
+            attrs.repr_pos = pos;
             start_line(formatting::Before::Line);
             return;
         }
@@ -432,13 +457,20 @@ private:
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
         Function function;
-        std::vector<FieldName> derives;
+        StructAttributes attrs;
         bool has_fn_attr = false;
         while (is_punct("#[")) {
-            const std::size_t before = derives.size();
-            function_attribute(function, derives);
-            if (derives.size() == before) has_fn_attr = true;
+            const std::size_t before_derives = attrs.derives.size();
+            const bool before_repr = attrs.repr_c;
+            function_attribute(function, attrs);
+            if (attrs.derives.size() == before_derives && attrs.repr_c == before_repr) has_fn_attr = true;
         }
+        auto reject_struct_only_attrs = [&] {
+            if (!attrs.derives.empty())
+                syntax_error(attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            if (attrs.repr_c)
+                syntax_error(*attrs.repr_pos, "#[repr(C)] is only allowed on struct declarations");
+        };
         if (!function.is_test && !function.trace.verifies.empty())
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
@@ -456,8 +488,7 @@ private:
             if (!is_word("fn")) unexpected("'fn' after 'constexpr'");
         }
         if (is_word("fn")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             function.is_async = async;
             function.exported = exported;
             parse_function(start, function);
@@ -465,8 +496,7 @@ private:
         } else if (has_fn_attr) {
             unexpected("a function declaration after the attribute");
         } else if (is_word("type")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             Structure range = parse_range_type(start);
             range.exported = exported;
             program.structures.push_back(std::move(range));
@@ -474,37 +504,33 @@ private:
             std::vector<Function> associated;
             Structure structure = parse_structure(start, &associated);
             structure.exported = exported;
-            structure.derives = std::move(derives);
+            structure.derives = std::move(attrs.derives);
+            structure.repr_c = attrs.repr_c;
+            structure.repr_pos = attrs.repr_pos;
             expand_struct_derives(structure, associated);
             program.structures.push_back(std::move(structure));
             std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
         } else if (is_word("const")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.constants.push_back(parse_module_constant(start, exported));
         } else if (is_word("concept")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             program.concepts.push_back(parse_concept(start, exported));
         } else if (is_word("impl")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             if (exported) syntax_error(start, "an impl block cannot be marked `export`");
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
         } else if (is_word("extern")) {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             parse_extern_block(program, exported);
         } else {
-            if (!derives.empty())
-                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            reject_struct_only_attrs();
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
     }
@@ -554,6 +580,26 @@ private:
         (void)start;
     }
 
+    static bool should_emit_derive_clone_call(const std::string& type_name) {
+        if (type_name == "i32" || type_name == "i64" || type_name == "u8" || type_name == "u16" ||
+            type_name == "u32" || type_name == "u64" || type_name == "f32" || type_name == "f64" ||
+            type_name == "bool" || type_name == "str" || type_name == "&str" || type_name == "void" ||
+            type_name == "usize" || type_name == "Duration" || type_name == "PatientId" ||
+            type_name == "RoundingMode" || type_name == "task::Priority" ||
+            type_name == "LoincCode" || type_name == "SnomedCode" || type_name == "AtomicI32" ||
+            is_live_handle_name(type_name)) {
+            return false;
+        }
+        static constexpr std::string_view kNonClonePrefixes[] = {
+            "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<", "Phi<",
+            "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "RwLock<",
+            "MutexGuard<", "RwLockReadGuard<", "RwLockWriteGuard<", "Future<"};
+        for (const auto prefix : kNonClonePrefixes) {
+            if (type_name.starts_with(prefix)) return false;
+        }
+        return true;
+    }
+
     // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
     static void expand_struct_derives(const Structure& structure, std::vector<Function>& associated) {
         constexpr std::size_t kMaxDeriveFields = 256;
@@ -566,17 +612,33 @@ private:
             clone_fn.associated_type = structure.name;
             clone_fn.pos = derive.pos;
             clone_fn.exported = structure.exported;
+            const auto tps = structure.all_type_parameters();
+            std::string target_spelling = structure.name;
+            if (!tps.empty()) {
+                clone_fn.type_parameter = tps[0];
+                for (std::size_t i = 1; i < tps.size(); ++i) {
+                    clone_fn.extra_type_parameters.push_back(tps[i]);
+                    clone_fn.extra_type_bounds.push_back(std::nullopt);
+                }
+                clone_fn.uses_receiver_type_parameter = true;
+                target_spelling += "<";
+                for (std::size_t i = 0; i < tps.size(); ++i) {
+                    if (i) target_spelling += ", ";
+                    target_spelling += tps[i].name;
+                }
+                target_spelling += ">";
+            }
             Parameter self_param;
             self_param.pos = derive.pos;
             self_param.name = "self";
-            self_param.type = TypeRef{derive.pos, "&" + structure.name};
+            self_param.type = TypeRef{derive.pos, "&" + target_spelling};
             clone_fn.params.push_back(std::move(self_param));
-            clone_fn.result = TypeRef{derive.pos, structure.name};
+            clone_fn.result = TypeRef{derive.pos, target_spelling};
 
             Expr construct;
             construct.kind = Expr::Kind::Construct;
             construct.pos = derive.pos;
-            construct.text = structure.name;
+            construct.text = target_spelling;
             for (const Parameter& field : structure.fields) {
                 construct.fields.push_back(FieldName{field.pos, field.name});
                 Expr self_ref;
@@ -590,7 +652,7 @@ private:
                 access.text = field.name;
                 access.args.push_back(std::move(self_ref));
 
-                if (field.type.name == "String") {
+                if (should_emit_derive_clone_call(field.type.name)) {
                     Expr cloned;
                     cloned.kind = Expr::Kind::Method;
                     cloned.pos = field.pos;
@@ -644,6 +706,7 @@ private:
                             syntax_error(param.pos, "a method receiver must be the first parameter");
                         std::string prefix;
                         if (is_punct("&")) {
+                            mark(formatting::Role::Prefix);
                             advance();
                             prefix = "&";
                             if (is_word("mut")) {
@@ -687,6 +750,7 @@ private:
         decl.pos = start;
         std::vector<FieldName> impl_type_params;
         if (is_punct("<")) {
+            mark(formatting::Role::GenericOpen);
             advance();
             impl_type_params.push_back(FieldName{cur_.pos, expect_name("an impl type parameter")});
             while (is_punct(",")) {
@@ -710,20 +774,28 @@ private:
         }
         if (!is_word("for")) unexpected("'for' after the concept name in impl");
         advance();
+        decl.type_parameters = impl_type_params;
         decl.target_pos = cur_.pos;
-        decl.target_type = expect_name("a target type name");
+        decl.target_type = expect_type_path("a target type name");
+        std::string receiver_spelling = decl.target_type;
         if (is_punct("<")) {
+            mark(formatting::Role::GenericOpen);
             advance();
-            (void)expect_name("a target type parameter");
+            decl.target_type_args.push_back(parse_type());
             while (is_punct(",")) {
                 advance();
                 if (is_punct(">") || is_punct(">>")) break;
-                (void)expect_name("a target type parameter");
+                decl.target_type_args.push_back(parse_type());
             }
             expect_close_angle("to close target type arguments in impl");
+            receiver_spelling += "<";
+            for (std::size_t idx = 0; idx < decl.target_type_args.size(); ++idx) {
+                if (idx) receiver_spelling += ", ";
+                receiver_spelling += decl.target_type_args[idx].name;
+            }
+            receiver_spelling += ">";
         }
         expect_punct("{", "to open the impl body");
-        const std::size_t methods_start = methods.size();
         while (!is_punct("}") && cur_.kind != Tok::End) {
             if (is_word("type")) {
                 advance();
@@ -737,6 +809,7 @@ private:
             const Position method_start = cur_.pos;
             Function fn;
             fn.associated_type = decl.target_type;
+            fn.associated_receiver_type = receiver_spelling;
             if (!impl_type_params.empty()) {
                 fn.type_parameter = impl_type_params[0];
                 for (std::size_t i = 1; i < impl_type_params.size(); ++i) {
@@ -755,37 +828,6 @@ private:
         }
         const Position end = cur_.pos;
         expect_punct("}", "to close the impl body");
-        if (!decl.associated_types.empty()) {
-            const auto rewrite_self_assoc = [&](std::string& type_name) {
-                for (int round = 0; round < 16; ++round) {
-                    bool changed = false;
-                    for (const auto& [assoc, target] : decl.associated_types) {
-                        const std::string needle = "Self::" + assoc.name;
-                        if (target.name.find(needle) != std::string::npos) continue;
-                        std::size_t pos = 0;
-                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
-                            const bool left_ok = pos == 0 ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
-                            const std::size_t after = pos + needle.size();
-                            const bool right_ok = after == type_name.size() ||
-                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
-                            if (left_ok && right_ok) {
-                                type_name.replace(pos, needle.size(), target.name);
-                                pos += target.name.size();
-                                changed = true;
-                            } else {
-                                pos += needle.size();
-                            }
-                        }
-                    }
-                    if (!changed) break;
-                }
-            };
-            for (std::size_t i = methods_start; i < methods.size(); ++i) {
-                for (auto& p : methods[i].params) rewrite_self_assoc(p.type.name);
-                rewrite_self_assoc(methods[i].result.name);
-            }
-        }
         extent(decl.pos, start, end);
         return decl;
     }
@@ -1213,7 +1255,8 @@ private:
         advance(); // type
         Structure declaration;
         declaration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
@@ -1234,7 +1277,8 @@ private:
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
@@ -1283,9 +1327,33 @@ private:
             }
             start_line(formatting::Before::Line);
             const Position member_start = cur_.pos;
+            Function attr_target;
+            StructAttributes member_attrs;
+            bool has_member_attr = false;
+            while (is_punct("#[")) {
+                const Position attr_pos = cur_.pos;
+                const std::size_t before = member_attrs.derives.size();
+                function_attribute(attr_target, member_attrs);
+                if (member_attrs.derives.size() > before) {
+                    syntax_error(member_attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+                }
+                if (member_attrs.repr_c) {
+                    syntax_error(*member_attrs.repr_pos, "#[repr(C)] is only allowed on struct declarations");
+                }
+                if (attr_target.is_test) {
+                    syntax_error(attr_pos, "#[test] is not allowed on struct methods");
+                }
+                if (!attr_target.trace.verifies.empty()) {
+                    syntax_error(attr_pos, "#[verifies] requires #[test] and is not allowed on struct methods");
+                }
+                has_member_attr = true;
+            }
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
+                if (has_member_attr) {
+                    syntax_error(member_start, "function attributes are not allowed on destructors");
+                }
                 parse_destructor(structure);
                 if (structure.type_parameter) {
                     structure.destructor->type_parameter = structure.type_parameter;
@@ -1305,7 +1373,7 @@ private:
                 continue;
             }
             if (associated && (is_word("fn") || is_word("async"))) {
-                Function function;
+                Function function = std::move(attr_target);
                 function.exported = exported;
                 function.is_async = is_word("async");
                 function.associated_type = structure.name;
@@ -1322,6 +1390,9 @@ private:
                 parse_function(member_start, function);
                 associated->push_back(std::move(function));
                 continue;
+            }
+            if (has_member_attr) {
+                syntax_error(member_start, "function attributes are only allowed on methods");
             }
             Parameter field;
             field.exported = exported;
@@ -1350,7 +1421,8 @@ private:
         advance();  // 'enum'
         Structure enumeration;
         enumeration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident &&
+            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -1491,7 +1563,11 @@ private:
         if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
-        if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
+        if (!function.associated_type.empty()) {
+            function.name = (function.associated_receiver_type.empty() ? function.associated_type
+                                                                     : function.associated_receiver_type) +
+                "::" + function.name;
+        }
         if (is_punct("<") && !function.is_async) {
             if (function.uses_receiver_type_parameter)
                 syntax_error(cur_.pos, "a generic struct method cannot declare an additional type parameter");
@@ -1560,8 +1636,10 @@ private:
                     if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
                     name_at(param.pos);
                     param.name = "self";
-                    param.type = {param.pos, prefix + function.associated_type};
-                    if (function.uses_receiver_type_parameter) {
+                    param.type = {param.pos, prefix + (function.associated_receiver_type.empty()
+                                                            ? function.associated_type
+                                                            : function.associated_receiver_type)};
+                    if (function.uses_receiver_type_parameter && function.associated_receiver_type.empty()) {
                         param.type.name += "<";
                         const auto tps = function.all_type_parameters();
                         for (std::size_t idx = 0; idx < tps.size(); ++idx) {
@@ -1665,6 +1743,7 @@ private:
         contract.kind = cur_.text == "pre" ? Contract::Kind::Pre : Contract::Kind::Post;
         contract.pos = cur_.pos;
         const bool is_post = contract.kind == Contract::Kind::Post;
+        mark(formatting::Role::Contract);
         advance();
         expect_punct("(", is_post ? "after 'post' to open the postcondition"
                                   : "after 'pre' to open the precondition");
@@ -2069,6 +2148,7 @@ private:
         type.pos = cur_.pos;
 
         if (is_punct("*")) {
+            mark(formatting::Role::Prefix);
             advance();
             std::string qual;
             if (is_word("const")) { qual = "const"; advance(); }
@@ -2102,6 +2182,7 @@ private:
         }
 
         if (is_punct("&")) {
+            mark(formatting::Role::Prefix);
             advance();
             Lexer after_name = lexer_;
             if (is_word("mut")) {
@@ -2238,7 +2319,7 @@ private:
             advance();
             type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
                                    "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
@@ -2418,6 +2499,7 @@ private:
         if (is_shift_assign_op()) {
             const Position pos = cur_.pos;
             std::string op = is_punct("<") ? "<<=" : ">>=";
+            mark(formatting::Role::ShiftFirst);
             advance();
             advance();
             Expr assign = make_node(Expr::Kind::Assign, pos, std::move(op));
@@ -2567,6 +2649,7 @@ private:
         Expr left = parse_bitxor();
         while (is_punct("|")) {
             const Position pos = cur_.pos;
+            mark(formatting::Role::BinaryBit);
             advance();
             Expr right = parse_bitxor();
             left = make_binary("|", pos, std::move(left), std::move(right));
@@ -2589,6 +2672,7 @@ private:
         Expr left = parse_shift();
         while (is_punct("&")) {
             const Position pos = cur_.pos;
+            mark(formatting::Role::BinaryBit);
             advance();
             Expr right = parse_shift();
             left = make_binary("&", pos, std::move(left), std::move(right));
@@ -2601,6 +2685,7 @@ private:
         while (is_shift_op("<") || is_shift_op(">")) {
             std::string op = is_punct("<") ? "<<" : ">>";
             const Position pos = cur_.pos;
+            mark(formatting::Role::ShiftFirst);
             advance();
             advance();
             Expr right = parse_additive();
@@ -3504,7 +3589,9 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi";
+                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi" ||
+                    path == "Cell" || path == "Channel" || path == "Mutex" || path == "RwLock" ||
+                    path == "channel::bounded";
                 const bool spatial = last_segment == "Point3" || last_segment == "Affine";
                 const bool structure_literal = !element_type && !spatial;
                 const Position argument_pos = cur_.pos;
@@ -3537,6 +3624,7 @@ private:
                     continue;
                 }
                 generic = true;
+                if (path == "channel::bounded" && is_punct("(")) break;
                 generic_pending = true;
             } else {
                 last_pos = cur_.pos;

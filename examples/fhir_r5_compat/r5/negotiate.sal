@@ -21,7 +21,7 @@ export fn is_known_version(ver: str) -> bool {
 #[req("RC-R5-VERSION-GUARD")]
 #[req("RC-R5-NO-SILENT-COERCE")]
 export fn negotiate_version(client_ver: str, server_ver: str) -> NegotiationResult
-post(r: !r.accepted || (r.negotiated_version == client_ver && client_ver == server_ver))
+    post(r: !r.accepted || (r.negotiated_version == client_ver && client_ver == server_ver))
 {
     if !is_known_version(client_ver) || !is_known_version(server_ver) {
         return NegotiationResult {

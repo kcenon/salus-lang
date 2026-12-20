@@ -34,7 +34,7 @@ export fn is_krcore_identifier_system(uri: str) -> bool {
 #[req("REQ-IG-KRCORE")]
 #[risk_control("RC-IG-CARDINALITY", hazard = "HAZ-IG-INCOMPLETE-PATIENT")]
 export fn validate_krcore_patient(p: &r4_base::PatientResource) -> ValidationReport
-post(r: r.base_r4_status != "" && r.profile_status != "" && (!p.has_unknown_modifier_ext || r.outcome_class == "MODEXT_REJECTED"))
+    post(r: r.base_r4_status != "" && r.profile_status != "" && (!p.has_unknown_modifier_ext || r.outcome_class == "MODEXT_REJECTED"))
 {
     let base = r4_base::validate_patient_base_r4(p);
     let prof = krcore_patient_profile();
@@ -93,7 +93,7 @@ post(r: r.base_r4_status != "" && r.profile_status != "" && (!p.has_unknown_modi
 #[req("REQ-IG-BINDING")]
 #[risk_control("RC-IG-LOINC-BINDING", hazard = "HAZ-IG-UNBOUND-CODE")]
 export fn validate_krcore_vitals(o: &r4_base::ObservationResource) -> ValidationReport
-post(r: r.base_r4_status != "" && r.profile_status != "" && (!o.has_unknown_modifier_ext || r.outcome_class == "MODEXT_REJECTED"))
+    post(r: r.base_r4_status != "" && r.profile_status != "" && (!o.has_unknown_modifier_ext || r.outcome_class == "MODEXT_REJECTED"))
 {
     let base = r4_base::validate_observation_base_r4(o);
     let prof = krcore_vitals_profile();

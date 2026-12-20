@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SALUS = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 
 
-def run_salus(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False)
+def run_salus(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False, env=env)
 
 
 class TestCliSbomProvenance(unittest.TestCase):
@@ -65,15 +67,16 @@ class TestCliSbomProvenance(unittest.TestCase):
             proj = td / "app.salproj"
             proj.write_text('entry "main.sal";\n', encoding="utf-8")
             lock = td / "salus.lock"
-            self.assertEqual(run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal").returncode, 0)
+            lock_env = {**os.environ, "SALUS_LOCK_KEY": "test-sbom-lock-key"}
+            self.assertEqual(run_salus("pkg", "lock", "-o", str(lock), "helper=helper.sal", env=lock_env).returncode, 0)
 
             bin_path = td / "app_bin"
-            r_build = run_salus("build", "--release", "-o", str(bin_path), str(proj))
+            r_build = run_salus("build", "--release", "-o", str(bin_path), str(proj), env=lock_env)
             self.assertEqual(r_build.returncode, 0, r_build.stderr)
 
             # #67: Deterministic CycloneDX 1.5 SBOM including valid SOUP scope, SPDX license & EOL metadata
-            r_sbom1 = run_salus("sbom", "--json", str(proj))
-            r_sbom2 = run_salus("sbom", "--json", str(proj))
+            r_sbom1 = run_salus("sbom", "--json", str(proj), env=lock_env)
+            r_sbom2 = run_salus("sbom", "--json", str(proj), env=lock_env)
             self.assertEqual(r_sbom1.returncode, 0, r_sbom1.stderr)
             self.assertEqual(r_sbom1.stdout, r_sbom2.stdout)
             sbom = json.loads(r_sbom1.stdout)
@@ -91,11 +94,17 @@ class TestCliSbomProvenance(unittest.TestCase):
                 self.assertRegex(props.get("salus:eol_date", ""), r"^\d{4}-\d{2}-\d{2}$")
                 self.assertTrue(by_name[req_soup].get("licenses"))
             self.assertEqual(
+                by_name["salus"]["hashes"],
+                [{"alg": "SHA-256", "content": hashlib.sha256(SALUS.read_bytes()).hexdigest()}],
+            )
+            self.assertEqual(by_name["salus"]["licenses"], [{"expression": "Apache-2.0 WITH LLVM-exception"}])
+            self.assertEqual(by_name["monocypher"]["licenses"], [{"expression": "BSD-2-Clause OR CC0-1.0"}])
+            self.assertEqual(
                 by_name["libsalus_rt"]["licenses"],
                 [{"expression": "Apache-2.0 WITH LLVM-exception"}],
             )
             lock_json = ROOT / "runtime/adapters/kcenon.lock.json"
-            r_sbom_k = run_salus("sbom", "--json", "--kcenon-lock", str(lock_json), str(proj))
+            r_sbom_k = run_salus("sbom", "--json", "--kcenon-lock", str(lock_json), str(proj), env=lock_env)
             self.assertEqual(r_sbom_k.returncode, 0, r_sbom_k.stderr)
             k_by_name = {c["name"]: c for c in json.loads(r_sbom_k.stdout)["components"]}
             k_names = [n for n in k_by_name if n.startswith("kcenon/")]
@@ -105,19 +114,24 @@ class TestCliSbomProvenance(unittest.TestCase):
                     k_by_name[k_name]["licenses"],
                     [{"expression": "Apache-2.0 WITH LLVM-exception"}],
                 )
+            self.assertIn("simdutf", k_by_name)
+            self.assertEqual(k_by_name["simdutf"]["version"], "5.2.5")
+            self.assertEqual(k_by_name["simdutf"]["licenses"], [{"expression": "Apache-2.0 OR MIT"}])
+            self.assertEqual(k_by_name["sqlite3"]["licenses"], [{"license": {"id": "blessing"}}])
             sources = {"main.sal": main_f, "helper.sal": helper, "helper": helper}
             for name, src_path in sources.items():
                 digest = hashlib.sha256(src_path.read_bytes()).hexdigest()
                 self.assertEqual(by_name[name]["hashes"], [{"alg": "SHA-256", "content": digest}])
 
             # #66: Deterministic build provenance linking source, lockfile, and binary
-            r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
-            r_prov2 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
+            r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
+            r_prov2 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
             self.assertEqual(r_prov1.returncode, 0, r_prov1.stderr)
             self.assertEqual(r_prov1.stdout, r_prov2.stdout)
             prov = json.loads(r_prov1.stdout)
             self.assertTrue(prov["reproducible"])
             self.assertEqual(prov["profile"], "release")
+            self.assertEqual(prov["runtime_backend"], "standalone")
             self.assertEqual(prov["host_release_comparison"], "match")
             self.assertEqual(prov["binary_digest"], hashlib.sha256(bin_path.read_bytes()).hexdigest())
             self.assertIsNotNone(prov["lockfile_digest"])
@@ -134,7 +148,7 @@ class TestCliSbomProvenance(unittest.TestCase):
             with bin_path.open("ab") as fh:
                 fh.write(b"\x00tamper")
 
-            changed = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
+            changed = run_salus("provenance", "-b", str(bin_path), "--json", str(proj), env=lock_env)
             self.assertEqual(changed.returncode, 0, changed.stderr)
             self.assertFalse(json.loads(changed.stdout)["reproducible"])
             self.assertIsNone(json.loads(changed.stdout)["profile"])
@@ -147,6 +161,111 @@ class TestCliSbomProvenance(unittest.TestCase):
             r_deg = run_salus("verify-binary", "--provenance", str(prov_file), "--policy", "degraded", str(bin_path))
             self.assertEqual(r_deg.returncode, 2)
             self.assertEqual(json.loads(r_deg.stdout)["status"], "degraded")
+
+    def test_cl64_shims_relocated_hash_collision_free_and_spdx(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            (td / "a").mkdir()
+            (td / "b").mkdir()
+            (td / "a/util.sal").write_text("module a.util;\nexport fn x() -> i32 { 1 }\n", encoding="utf-8")
+            (td / "b/util.sal").write_text("module b.util;\nexport fn y() -> i32 { 2 }\n", encoding="utf-8")
+            app_sal = td / "main.sal"
+            app_sal.write_text(
+                "module app;\n"
+                "import a.util;\n"
+                "import b.util as b_util;\n"
+                "import salus.framing;\n"
+                "import salus.audit;\n"
+                "import salus.db;\n"
+                "import salus.tls;\n"
+                "import salus.dicom;\n"
+                "fn main() -> i32 { util::x() + b_util::y() }\n",
+                encoding="utf-8",
+            )
+            r_cdx = run_salus("sbom", "--json", str(app_sal))
+            self.assertEqual(r_cdx.returncode, 0, r_cdx.stderr)
+            cdx = json.loads(r_cdx.stdout)
+            names = [c["name"] for c in cdx["components"]]
+            self.assertEqual(len(names), len(set(names)), "component names must not collide")
+            self.assertIn("a/util.sal", names)
+            self.assertIn("b/util.sal", names)
+            by_name = {c["name"]: c for c in cdx["components"]}
+
+            # All 5 active C99 shims appear with real file SHA-256 digests
+            for shim_rel in (
+                "stdlib/salus/framing_shim.c",
+                "stdlib/salus/observability_shim.c",
+                "stdlib/salus/sqlite_shim.c",
+                "stdlib/salus/tls_http_shim.c",
+                "stdlib/salus/pacs_bridge_shim.c",
+            ):
+                self.assertIn(shim_rel, by_name)
+                expected_sha = hashlib.sha256((ROOT / shim_rel).read_bytes()).hexdigest()
+                self.assertEqual(by_name[shim_rel]["hashes"], [{"alg": "SHA-256", "content": expected_sha}])
+
+            # SPDX 2.3 format is deterministic and matches CycloneDX component set
+            r_spdx1 = run_salus("sbom", "--format", "spdx", str(app_sal))
+            r_spdx2 = run_salus("sbom", "--format", "spdx", str(app_sal))
+            self.assertEqual(r_spdx1.returncode, 0, r_spdx1.stderr)
+            self.assertEqual(r_spdx1.stdout, r_spdx2.stdout)
+            spdx = json.loads(r_spdx1.stdout)
+            self.assertEqual(spdx["spdxVersion"], "SPDX-2.3")
+            self.assertEqual(spdx["dataLicense"], "CC0-1.0")
+            self.assertEqual(spdx["SPDXID"], "SPDXRef-DOCUMENT")
+            spdx_by_name = {p["name"]: p for p in spdx["packages"]}
+            self.assertEqual(set(spdx_by_name), set(by_name))
+            described = {rel["relatedSpdxElement"] for rel in spdx["relationships"] if rel["relationshipType"] == "DESCRIBES"}
+            self.assertEqual(described, {p["SPDXID"] for p in spdx["packages"]})
+            self.assertIn("salus:support_status=supported", spdx_by_name["monocypher"]["comment"])
+
+            r_bad_fmt = run_salus("sbom", "--format", "unknown", str(app_sal))
+            self.assertEqual(r_bad_fmt.returncode, 2)
+
+            # Custom kcenon.lock.json proves licenses come from lockfile (not hardcoded) and shims are excluded
+            custom_lock = td / "custom.lock.json"
+            custom_lock.write_text(json.dumps({
+                "schema": "salus.kcenon.lock.v1",
+                "default_ref": "main",
+                "release_ref": "main",
+                "repositories": {
+                    "common_system": {
+                        "commit_sha": "a" * 40,
+                        "ref": "main",
+                        "repo": "https://github.com/kcenon/common_system.git",
+                        "license": "BSD-3-Clause",
+                    },
+                },
+            }), encoding="utf-8")
+            r_custom = run_salus("sbom", "--json", "--kcenon-lock", str(custom_lock), str(app_sal))
+            self.assertEqual(r_custom.returncode, 0, r_custom.stderr)
+            c_by_name = {c["name"]: c for c in json.loads(r_custom.stdout)["components"]}
+            self.assertEqual(c_by_name["kcenon/common_system"]["licenses"], [{"license": {"id": "BSD-3-Clause"}}])
+            self.assertNotIn("stdlib/salus/sqlite_shim.c", c_by_name)
+
+            # Relocated compiler binary without sibling libsalus_rt.a does not fabricate bogus placeholder string hashes
+            reloc_bin = td / "salus_relocated"
+            shutil.copy2(SALUS, reloc_bin)
+            reloc_bin.chmod(0o755)
+            plain_sal = td / "plain.sal"
+            plain_sal.write_text("module plain;\nfn main() -> i32 { 0 }\n", encoding="utf-8")
+            r_reloc = subprocess.run([str(reloc_bin), "sbom", "--json", str(plain_sal)], text=True, capture_output=True, check=False)
+            self.assertEqual(r_reloc.returncode, 0, r_reloc.stderr)
+            rel_by = {c["name"]: c for c in json.loads(r_reloc.stdout)["components"]}
+            self.assertEqual(rel_by["monocypher"]["hashes"], by_name["monocypher"]["hashes"])
+            self.assertEqual(rel_by["picosha2"]["hashes"], by_name["picosha2"]["hashes"])
+            self.assertNotIn("hashes", rel_by["libsalus_rt"])
+            rt_props = {p["name"]: p["value"] for p in rel_by["libsalus_rt"]["properties"]}
+            self.assertEqual(rt_props["salus:hash_status"], "unavailable-relocated")
+
+            # Provenance supports --backend kcenon instead of emitting "unsupported-backend"
+            fake_bin = td / "fake.bin"
+            fake_bin.write_bytes(b"binary")
+            r_kprov = run_salus("provenance", "-b", str(fake_bin), "--backend", "kcenon", "--json", str(plain_sal))
+            self.assertEqual(r_kprov.returncode, 0, r_kprov.stderr)
+            kprov = json.loads(r_kprov.stdout)
+            self.assertEqual(kprov["runtime_backend"], "kcenon")
+            self.assertIn(kprov["host_release_comparison"], ("mismatch", "unavailable"))
+            self.assertNotEqual(kprov["host_release_comparison"], "unsupported-backend")
 
 
 if __name__ == "__main__":

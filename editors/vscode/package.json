@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.39.0",
+  "version": "0.2.0",
   "license": "Apache-2.0 WITH LLVM-exception",
   "publisher": "salus-lang",
   "icon": "images/icon.png",
@@ -22,7 +22,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "구문 강조와 스니펫을 제공하며, 코드 탐색·검사·실행·디버깅·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
+      "description": "%salus.capabilities.untrustedWorkspaces.description%",
       "restrictedConfigurations": ["salus.compilerPath", "salus.lint.compilerPath", "salus.native.clangPath"]
     }
   },
@@ -31,27 +31,27 @@
       "[salus]": { "editor.defaultFormatter": "salus-lang.salus" }
     },
     "commands": [
-      { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
-      { "command": "salus.runProject", "category": "Salus", "title": "프로젝트 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.verifyProject", "category": "Salus", "title": "프로젝트 검증", "icon": "$(check-all)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.testFile", "category": "Salus", "title": "현재 파일 테스트", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.traceFile", "category": "Salus", "title": "현재 파일 요구사항 추적", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.traceImpact", "category": "Salus", "title": "Git 변경 영향 분석", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.testById", "category": "Salus", "title": "ID로 테스트 실행", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.runFileWith", "category": "Salus", "title": "실행 방식 선택 후 실행", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.addLaunchConfiguration", "category": "Salus", "title": "프로젝트 실행 구성에 추가", "icon": "$(pin)", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
-      { "command": "salus.startRepl", "category": "Salus", "title": "대화형 인터프리터 열기 (REPL)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.reloadFunctions", "category": "Salus", "title": "수정한 함수 본문 적용", "enablement": "isWorkspaceTrusted && debugType == salus" },
-      { "command": "salus.recordRun", "category": "Salus", "title": "실행 기록 저장", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.replayRecording", "category": "Salus", "title": "실행 기록 재생", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.cleanSourceStore", "category": "Salus", "title": "원문 저장소 정리", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.exploreSchedules", "category": "Salus", "title": "태스크 스케줄 탐색", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.saveSchedule", "category": "Salus", "title": "스케줄 재현 구성 저장", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.replaySavedSchedule", "category": "Salus", "title": "저장한 스케줄 재현", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.buildFile", "category": "Salus", "title": "네이티브 빌드", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.buildAndRunFile", "category": "Salus", "title": "네이티브 빌드 후 실행", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
+      { "command": "salus.lintDocument", "category": "Salus", "title": "%salus.command.lintDocument.title%" },
+      { "command": "salus.runProject", "category": "Salus", "title": "%salus.command.runProject.title%", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.verifyProject", "category": "Salus", "title": "%salus.command.verifyProject.title%", "icon": "$(check-all)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.runFile", "category": "Salus", "title": "%salus.command.runFile.title%", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.testFile", "category": "Salus", "title": "%salus.command.testFile.title%", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.traceFile", "category": "Salus", "title": "%salus.command.traceFile.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.traceImpact", "category": "Salus", "title": "%salus.command.traceImpact.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.testById", "category": "Salus", "title": "%salus.command.testById.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.runFileWith", "category": "Salus", "title": "%salus.command.runFileWith.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.addLaunchConfiguration", "category": "Salus", "title": "%salus.command.addLaunchConfiguration.title%", "icon": "$(pin)", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+      { "command": "salus.startRepl", "category": "Salus", "title": "%salus.command.startRepl.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.debugFile", "category": "Salus", "title": "%salus.command.debugFile.title%", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.reloadFunctions", "category": "Salus", "title": "%salus.command.reloadFunctions.title%", "enablement": "isWorkspaceTrusted && debugType == salus" },
+      { "command": "salus.recordRun", "category": "Salus", "title": "%salus.command.recordRun.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.replayRecording", "category": "Salus", "title": "%salus.command.replayRecording.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.cleanSourceStore", "category": "Salus", "title": "%salus.command.cleanSourceStore.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.exploreSchedules", "category": "Salus", "title": "%salus.command.exploreSchedules.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.saveSchedule", "category": "Salus", "title": "%salus.command.saveSchedule.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.replaySavedSchedule", "category": "Salus", "title": "%salus.command.replaySavedSchedule.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.buildFile", "category": "Salus", "title": "%salus.command.buildFile.title%", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.buildAndRunFile", "category": "Salus", "title": "%salus.command.buildAndRunFile.title%", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
     ],
     "menus": {
       "commandPalette": [
@@ -111,28 +111,28 @@
         "launch": {
           "required": ["program"],
           "properties": {
-            "program": { "type": "string", "description": "실행하거나 디버그할 Salus 파일 또는 .salproj 경로입니다. 가져온 로컬 모듈의 파일도 함께 디버그합니다.", "default": "${file}" },
-            "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "디버깅 없이 실행할 때 사용할 방식입니다. 생략하면 salus.run.engine 설정을 따릅니다. F5 디버깅은 MIR을 사용합니다." },
-            "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." },
-            "recordFile": { "type": "string", "description": "F5 디버그 세션을 저장할 새 .salrec 경로입니다. 로컬 모듈을 가져온 프로그램은 디버그를 시작할 때의 파일 묶음을 v2 기록으로 저장합니다. 핫 리로드를 적용하지 않고 끝까지 실행한 세션은 다시 재생할 수 있고, 끝나기 전에 중지한 세션은 그때까지 관찰한 앞부분과 멈춘 자리(정지, 프로그램 시작 전 또는 입력을 기다리던 읽기)를 담은 중단 기록이 되어 실행 기록 재생으로 그 자리까지 다시 엽니다(단일 파일과 로컬 모듈을 가져온 프로그램 모두). 핫 리로드를 적용하면 교체 지점과 그 정지의 순번이 기록되고, keepSources에 판마다의 원문을 저장해 두면 그 기록(끝까지 실행했거나 중지한 기록)을 실행 기록 재생(sourcesFrom)으로 다시 열 수 있습니다. keepSources 없이 저장한 리로드 기록과 이전 판 Salus가 저장한 리로드·중단 기록은 결정적으로 재생하지 않습니다. 디버깅 없이 실행(Ctrl+F5)하면 디버거 없는 일반 실행 기록(salus run --record)을 저장합니다." },
-            "keepSources": { "type": "string", "description": "recordFile과 함께 쓰는 판별 원문 저장소 디렉터리입니다(salus debug --keep-sources). 세션이 성립할 때 판 1의 모든 파일을, 함수 본문을 적용할 때마다 바뀐 파일을 SHA-256 이름으로 저장합니다. 없으면 만들고(0700), 심볼릭 링크나 파일이면 시작하지 않습니다. 작업 폴더 기준 상대 경로도 받습니다. 단일 파일 프로그램에도 쓸 수 있습니다(이를 지원하지 않는 이전 Salus는 사용법 오류로 시작하지 않습니다). 디버깅 없이 실행(Ctrl+F5)에는 쓸 수 없으며 Salus의 사용법 오류를 그대로 보여 줍니다. 디버깅 없이 실행하면 salus run --record가 --keep-sources를 받지 않으므로 작업 터미널에 사용법 오류가 남고 기록하지 않습니다(종료 코드 2)." },
-            "replayFile": { "type": "string", "description": "실제 실행을 기록한 .salrec 파일입니다. F5는 MIR 디버거, Ctrl+F5는 기록한 인터프리터 또는 runMode를 사용합니다. 끝나기 전에 중지한 디버그 세션의 기록(단일 파일과 로컬 모듈을 가져온 프로그램)은 F5로 그 세션이 멈춘 자리까지 재생하고 거기서 멈춥니다. 그 자리에서는 계속·단계 실행을 받지 않습니다(resumeAfterEnd를 켜면 실제 실행으로 이어 갑니다)." },
-            "resumeAfterEnd": { "type": "boolean", "default": false, "description": "replayFile이 끝나기 전에 중지한 디버그 세션의 기록일 때, 그 세션이 멈춘 자리(기록의 끝)에서 계속·단계 실행을 받아 기록에 없는 실제 실행으로 이어 갑니다. 넘어가는 순간 디버그 콘솔에 알리며, 그 뒤의 출력·입력·스케줄은 기록과 대조하지 않습니다. 이어 간 뒤의 프로그램 입력은 replayInput 파일에서 기록이 소비한 뒤의 바이트이고, 입력을 담은 기록이나 입력 없는 기록이면 곧바로 입력의 끝(EOF)입니다. 프로그램을 시작하기 전에 끝난 기록은 시작할 때 프로그램을 처음부터 실행합니다. 지원하는 Salus에서는 이어 간 다음 디버거 정지부터 함수 본문을 적용할 수 있습니다. 이어 가며 기록할 때는 resumeKeepSources도 필요합니다. 이어 간 세션을 새 기록으로 남기려면 resumeRecordFile을 함께 지정합니다. 끄면(기본값) 기록의 끝에서 진행하지 않습니다. 이를 지원하지 않는 이전 Salus와는 이어 가지 않습니다." },
-            "resumeRecordFile": { "type": "string", "description": "replayFile과 resumeAfterEnd(true)를 함께 쓰는 F5 재생에서, 기록의 끝에서 이어 간 세션 전체(프로그램 시작부터 세션이 끝날 때까지)를 저장할 새 .salrec 경로입니다(salus replay --debug --record). 끝까지 실행하면 다시 재생할 수 있는 기록, 다시 중지하면 그 자리까지 재생하고 또 이어 갈 수 있는 중단 기록이 됩니다. 입력 방식은 원래 기록을 따르고(입력을 담은 기록이면 새 기록도 담습니다) 여러 판 기록은 판별 원문 저장소(sourcesFrom)로 재생합니다. resumeKeepSources로 원래 판과 새 판을 같은 저장소에 보관할 수 있습니다. 이미 있는 파일은 바꾸지 않고 시작하지 않으며, 기록의 끝에서 이어 가지 않고 끝내면 아무것도 저장하지 않습니다. 작업 폴더 기준 상대 경로도 받습니다. resumeAfterEnd 없이 지정하면 구성 오류이고, 디버깅 없이 실행(Ctrl+F5)하면 Salus의 사용법 오류로 재생하지 않습니다. 이를 지원하지 않는 이전 Salus는 시작하지 않습니다." },
-            "replayInput": { "type": "string", "description": "원문을 포함하지 않은 실행 기록에 공급할 원래 입력 파일입니다." },
-            "resumeKeepSources": { "type": "string", "description": "resumeRecordFile과 함께 쓰는 판별 원문 저장소 디렉터리입니다(salus replay --keep-sources). 실제 실행으로 이어 갈 때 기록한 모든 판의 원문을 보관하고, 이어 간 뒤 적용하는 판의 원문도 보관합니다. 출력 저장소가 인증되어 있으면 새 기록은 이 저장소에 묶입니다. 인증된 입력 저장소에서 이어 갈 때는 출력 저장소도 인증합니다. 새 여러 판 기록이나 인증된 기록을 재생할 때 이 경로를 sourcesFrom에 지정하세요. 작업 폴더 기준 상대 경로도 받습니다." },
-            "authenticateSources": { "type": "boolean", "description": "keepSources 또는 resumeKeepSources의 원문을 실행 기록 키로 인증합니다. 새 저장소 또는 같은 키로 인증된 저장소를 사용하세요." },
-            "requireSourceAuth": { "type": "boolean", "description": "sourcesFrom의 원문 저장소가 실행 기록 키로 인증되어 있어야 재생합니다. 인증된 저장소를 지정한 기록은 이 설정 없이도 인증을 요구합니다." },
-            "sourcesFrom": { "type": "string", "description": "함수 본문을 바꾼 여러 판 기록(replayFile, 끝까지 실행했거나 중지한 기록)을 재생할 판별 원문 저장소 디렉터리입니다(salus replay --sources-from). 기록할 때 keepSources로 저장한 디렉터리를 줍니다. 원래 경로의 파일이 그 판의 바이트와 같으면 그 파일을, 아니면 저장소의 원문을 읽기 전용 리비전 원문으로 보여 줍니다. 기록한 판은 기록한 정지에서 다시 적용되며 디버그 콘솔에 알립니다. 작업 폴더 기준 상대 경로도 받습니다." },
-            "schedulePath": { "type": "string", "description": "태스크 스케줄 탐색 결과에서 복사한 v1 경로로 실행합니다." },
-            "scheduleInput": { "type": "string", "description": "schedulePath와 함께 재현할 입력 파일입니다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준입니다." },
-            "scheduleFingerprint": { "type": "string", "pattern": "^v1\\.[0-9a-f]{64}\\.[0-9a-f]{64}$", "description": "탐색한 소스와 입력의 식별값입니다. 다른 바이트를 사용하면 프로그램을 시작하기 전에 중단합니다." },
-            "stopOnPanic": { "type": "boolean", "default": false, "description": "이번 디버그 실행의 첫 런타임 패닉에서 멈춥니다." }
+            "program": { "type": "string", "description": "%salus.debugger.launch.program.description%", "default": "${file}" },
+            "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "%salus.debugger.launch.runMode.description%" },
+            "stopOnEntry": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.stopOnEntry.description%" },
+            "recordFile": { "type": "string", "description": "%salus.debugger.launch.recordFile.description%" },
+            "keepSources": { "type": "string", "description": "%salus.debugger.launch.keepSources.description%" },
+            "replayFile": { "type": "string", "description": "%salus.debugger.launch.replayFile.description%" },
+            "resumeAfterEnd": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.resumeAfterEnd.description%" },
+            "resumeRecordFile": { "type": "string", "description": "%salus.debugger.launch.resumeRecordFile.description%" },
+            "replayInput": { "type": "string", "description": "%salus.debugger.launch.replayInput.description%" },
+            "resumeKeepSources": { "type": "string", "description": "%salus.debugger.launch.resumeKeepSources.description%" },
+            "authenticateSources": { "type": "boolean", "description": "%salus.debugger.launch.authenticateSources.description%" },
+            "requireSourceAuth": { "type": "boolean", "description": "%salus.debugger.launch.requireSourceAuth.description%" },
+            "sourcesFrom": { "type": "string", "description": "%salus.debugger.launch.sourcesFrom.description%" },
+            "schedulePath": { "type": "string", "description": "%salus.debugger.launch.schedulePath.description%" },
+            "scheduleInput": { "type": "string", "description": "%salus.debugger.launch.scheduleInput.description%" },
+            "scheduleFingerprint": { "type": "string", "pattern": "^v1\\.[0-9a-f]{64}\\.[0-9a-f]{64}$", "description": "%salus.debugger.launch.scheduleFingerprint.description%" },
+            "stopOnPanic": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.stopOnPanic.description%" }
           }
         }
       },
       "initialConfigurations": [
-        { "type": "salus", "request": "launch", "name": "Salus 파일 디버그", "program": "${file}" }
+        { "type": "salus", "request": "launch", "name": "%salus.debugger.initialConfigurations.debugFile.name%", "program": "${file}" }
       ]
     }],
     "problemMatchers": [
@@ -149,52 +149,52 @@
           "type": "boolean",
           "scope": "resource",
           "default": false,
-          "description": "Salus 원문 저장소 정리 명령에서 실행 기록 키로 인증된 저장소만 검사하고 정리합니다."
+          "description": "%salus.config.sources.requireAuthentication.description%"
         },
         "salus.test.engines": {
           "type": "string", "enum": ["ast", "mir", "native", "both"], "default": "ast", "scope": "resource",
-          "description": "현재 파일 테스트에 사용할 실행 방식입니다. both는 AST, MIR, 네이티브의 결과를 비교합니다."
+          "description": "%salus.config.test.engines.description%"
         },
         "salus.test.inputFile": {
           "type": "string", "default": "", "scope": "resource",
-          "description": "각 테스트에서 처음부터 읽을 입력 파일입니다. 상대 경로는 작업 폴더 기준이며, 단일 파일 창에서는 소스 폴더 기준입니다."
+          "description": "%salus.config.test.inputFile.description%"
         },
         "salus.explore.maxSchedules": {
           "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 256, "scope": "resource",
-          "description": "태스크 스케줄 탐색에서 실행할 최대 횟수입니다."
+          "description": "%salus.config.explore.maxSchedules.description%"
         },
         "salus.explore.depth": {
           "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 8, "scope": "resource",
-          "description": "실행당 다른 태스크를 시도할 분기점 수입니다. 이후에는 가장 작은 준비 태스크 ID를 선택합니다."
+          "description": "%salus.config.explore.depth.description%"
         },
         "salus.explore.inputFile": {
           "type": "string", "default": "", "scope": "resource",
-          "description": "모든 탐색 실행에서 처음부터 읽을 입력 파일입니다. 비우면 빈 입력을 씁니다."
+          "description": "%salus.config.explore.inputFile.description%"
         },
         "salus.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "description": "검사·실행·디버깅·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
+          "description": "%salus.config.compilerPath.description%"
         },
         "salus.lsp.mode": {
-          "type": "string", "enum": ["legacy", "native"], "default": "legacy", "scope": "window",
-          "description": "언어 서버 백엔드 모드입니다. 'native'는 내장 'salus lsp' stdio 서버를 직접 실행합니다."
+          "type": "string", "enum": ["legacy", "native"], "default": "native", "scope": "window",
+          "description": "%salus.config.lsp.mode.description%"
         },
         "salus.debug.reloadOnSave": {
           "type": "boolean", "default": false, "scope": "resource",
-          "description": "일반 MIR 디버깅 중 원본(여러 파일 프로그램에서는 시작 소스나 실제로 읽은 모듈 파일)을 저장하면 다음 실행 지점에서 함수 본문을 적용합니다."
+          "description": "%salus.config.debug.reloadOnSave.description%"
         },
         "salus.run.engine": {
           "type": "string", "enum": ["ast", "mir", "native"], "default": "ast", "scope": "resource",
-          "enumDescriptions": ["AST 인터프리터로 실행합니다.", "MIR 인터프리터로 실행합니다.", "네이티브 실행 파일을 빌드한 뒤 실행합니다."],
-          "description": "현재 파일 실행과 디버깅 없이 실행의 기본 방식입니다."
+          "enumDescriptions": ["%salus.config.run.engine.enum.ast%", "%salus.config.run.engine.enum.mir%", "%salus.config.run.engine.enum.native%"],
+          "description": "%salus.config.run.engine.description%"
         },
         "salus.native.clangPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "description": "네이티브 빌드에 사용할 clang++의 경로 또는 명령 이름입니다. 비우면 Salus의 SALUS_CLANGXX 환경 변수 또는 PATH의 clang++를 사용합니다."
+          "description": "%salus.config.native.clangPath.description%"
         },
         "salus.native.jobWorkers": {
           "type": "integer", "default": -1, "minimum": -1, "maximum": 64, "scope": "resource",
-          "description": "네이티브 CPU 잡을 실행할 워커 수입니다. -1이면 워커별 우선순위 목록 수를 사용합니다. 목록이 비었을 때 -1은 일반 실행 최대 4개, 경로 재생 0개입니다. 0은 순차 참조 실행, 1~64는 고정 풀 크기입니다."
+          "description": "%salus.config.native.jobWorkers.description%"
         },
         "salus.native.workerPriorities": {
           "type": "array", "default": [], "maxItems": 64, "scope": "resource",
@@ -202,27 +202,27 @@
             "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
             "items": {"type": "string", "enum": ["High", "Normal", "Low"]}
           },
-          "description": "워커마다 우선 처리할 잡 등급부터 차례로 나열합니다. 예를 들어 [[\"High\", \"Normal\"], [\"Low\", \"Normal\"]]은 두 워커의 목록입니다. 빈 배열은 기본 배정을 사용합니다."
+          "description": "%salus.config.native.workerPriorities.description%"
         },
         "salus.native.jobStats": {
           "type": "boolean", "default": false, "scope": "resource",
-          "description": "네이티브 태스크 프로그램의 터미널에 잡 대기 시간, 동시 실행 수와 캡처 크기를 표시합니다. 워커별 우선순위 목록을 지정하면 각 잡의 워커 번호와 실제 배정 순번도 표시합니다."
+          "description": "%salus.config.native.jobStats.description%"
         },
         "salus.lint.enabled": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "편집 중인 Salus 문서를 컴파일러로 정적 검사합니다."
+          "description": "%salus.config.lint.enabled.description%"
         },
         "salus.lint.requireMain": {
           "type": "boolean", "default": true, "scope": "resource",
-          "description": "실행할 프로그램에 main 진입점이 있는지 검사합니다. 함수 또는 구조체만 정의하는 라이브러리를 편집할 때 끄세요."
+          "description": "%salus.config.lint.requireMain.description%"
         },
         "salus.lint.maxErrors": {
           "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 50, "scope": "resource",
-          "description": "한 번에 표시할 진단 수입니다. 문법 오류를 수정하면 각 함수 본문의 정적 검사 결과를 확인할 수 있습니다."
+          "description": "%salus.config.lint.maxErrors.description%"
         },
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "deprecationMessage": "검사·실행·디버깅·빌드에 공통으로 적용되는 salus.compilerPath를 사용하세요. 기존 값도 계속 사용할 수 있습니다."
+          "deprecationMessage": "%salus.config.lint.compilerPath.deprecationMessage%"
         }
       }
     },
@@ -256,7 +256,7 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/"],
+  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "package.nls.json", "package.nls.ko.json", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
     "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs test/modules.test.cjs",
     "test:editor": "node test/editor.cjs",

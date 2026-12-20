@@ -77,7 +77,7 @@ export fn empty_instance(uid: str) -> MppsInstance {
 #[req("RC-MPPS-STATE-TRANSITION")]
 #[req("RC-MPPS-DUP-ORDER")]
 export fn eval_n_create(current: &MppsInstance, req: &MppsCreateReq) -> MppsTransitionResult
-post(r: !r.accepted || (r.dicom_status == "0x0000" && r.next_status == "IN_PROGRESS"))
+    post(r: !r.accepted || (r.dicom_status == "0x0000" && r.next_status == "IN_PROGRESS"))
 {
     if current.status != "NONE" && current.sop_instance_uid == req.sop_instance_uid {
         return MppsTransitionResult {
@@ -125,7 +125,7 @@ post(r: !r.accepted || (r.dicom_status == "0x0000" && r.next_status == "IN_PROGR
 #[req("RC-MPPS-TERMINAL-LOCK")]
 #[req("RC-MPPS-COMPLETION-GATE")]
 export fn eval_n_set(current: &MppsInstance, req: &MppsSetReq) -> MppsTransitionResult
-post(r: !r.accepted || r.dicom_status == "0x0000")
+    post(r: !r.accepted || r.dicom_status == "0x0000")
 {
     if current.status == "NONE" || current.sop_instance_uid != req.sop_instance_uid {
         return MppsTransitionResult {
@@ -219,7 +219,7 @@ post(r: !r.accepted || r.dicom_status == "0x0000")
 #[req("REQ-MPPS-02")]
 #[req("RC-MPPS-STATE-TRANSITION")]
 export fn apply_create(current: &MppsInstance, req: &MppsCreateReq) -> MppsInstance
-post(r: r.status != "NONE" || current.status == "NONE")
+    post(r: r.status != "NONE" || current.status == "NONE")
 {
     let res = eval_n_create(current, req);
     if !res.accepted {
@@ -255,7 +255,7 @@ post(r: r.status != "NONE" || current.status == "NONE")
 #[req("RC-MPPS-STATE-TRANSITION")]
 #[req("RC-MPPS-TERMINAL-LOCK")]
 export fn apply_set(current: &MppsInstance, req: &MppsSetReq) -> MppsInstance
-post(r: (current.status != "COMPLETED" || r.status == "COMPLETED") && (current.status != "DISCONTINUED" || r.status == "DISCONTINUED"))
+    post(r: (current.status != "COMPLETED" || r.status == "COMPLETED") && (current.status != "DISCONTINUED" || r.status == "DISCONTINUED"))
 {
     let res = eval_n_set(current, req);
     if !res.accepted {

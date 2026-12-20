@@ -16,8 +16,8 @@ under `runtime/abi/`:
 
 | Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20 Adapters (`--backend kcenon`) |
 |---|---|---|
-| **Static Archive** | `libsalus_rt.a` (`stdlib/salus/*_shim.c`) | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`) |
-| **External C++ Deps** | Zero external C++ dependencies (OpenSSL 3 / SQLite3 C libs only) | 8 `kcenon` repos (`thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
+| **Static Archive** | `libsalus_rt.a` (21 C++20 runtime core `.cpp` sources + 5 `stdlib/salus/*_shim.c` files) | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`) |
+| **External C++ Deps** | Zero external C++ dependencies (OpenSSL 3 / SQLite3 C libs only) | 9 `kcenon` repos (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
 | **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
 

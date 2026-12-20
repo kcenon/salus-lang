@@ -1,0 +1,130 @@
+// stdlib/salus/dicom 기반 Part 10 디코딩·PS3.15 비식별화·C-ECHO/C-STORE(TCP 및 TLS 1.3 mTLS) 클라이언트다.
+// 모드 1: echo-tls <port> <calling_ae> <called_ae> <ca_pem> <client_cert_pem> <client_key_pem>
+// 모드 2: store-tcp <port> <calling_ae> <called_ae> <dcm_path> <deid:0|1>
+// 모드 3: store-tls <port> <calling_ae> <called_ae> <dcm_path> <deid:0|1> <ca_pem> <client_cert_pem> <client_key_pem>
+module pacs_scu;
+
+import salus.dicom;
+import salus.env;
+
+fn run_store(
+    port: i32,
+    calling_ae: str,
+    called_ae: str,
+    dcm_path: str,
+    deid_flag: str,
+    use_tls: bool,
+    ca_pem: str,
+    cli_cert: str,
+    cli_key: str,
+) -> i32 {
+    var rc: i32 = 0;
+    match dicom::open_part10(dcm_path) {
+        Err(oe) => {
+            io::println(f"pacs-scu-err open op={oe.op} code={oe.code}");
+            rc = 11;
+        },
+        Ok(h) => {
+            var ds = h;
+            var ok = true;
+            if deid_flag == "1" {
+                match ds.deidentify() {
+                    Err(de) => {
+                        io::println(f"pacs-scu-err deid op={de.op} code={de.code}");
+                        rc = 12;
+                        ok = false;
+                    },
+                    Ok(_) => {},
+                }
+            }
+            if ok {
+                let modality = ds.get_raw(dicom::tag_modality());
+                let pixel_len = ds.tag_len("7FE00010").unwrap_or(0);
+                let pixel_sha = ds.get_sha256("7FE00010");
+                if use_tls {
+                    match ds.c_store_tls(
+                        "127.0.0.1", port, calling_ae, called_ae, ca_pem, cli_cert, cli_key, 10000,
+                    ) {
+                        Err(se) => {
+                            io::println(f"pacs-scu-err store op={se.op} code={se.code}");
+                            rc = 13;
+                        },
+                        Ok(_) => {
+                            io::println(
+                                f"pacs-scu-ok mode=tls status=0 modality={modality} pixel_len={pixel_len} pixel_sha256={pixel_sha}",
+                            );
+                        },
+                    }
+                } else {
+                    match ds.c_store("127.0.0.1", port, calling_ae, called_ae, 10000) {
+                        Err(se) => {
+                            io::println(f"pacs-scu-err store op={se.op} code={se.code}");
+                            rc = 13;
+                        },
+                        Ok(_) => {
+                            io::println(
+                                f"pacs-scu-ok mode=tcp status=0 modality={modality} pixel_len={pixel_len} pixel_sha256={pixel_sha}",
+                            );
+                        },
+                    }
+                }
+            }
+        },
+    }
+    rc
+}
+
+fn main() -> i32 {
+    let argc = env::arg_count();
+    if argc < 6 {
+        io::println("pacs-scu-err usage");
+        return 2;
+    }
+    let mode = env::arg(0);
+    let port = text::parse_i32(env::arg(1));
+    let calling_ae = env::arg(2);
+    let called_ae = env::arg(3);
+    if port < 1 || port > 65535 {
+        io::println("pacs-scu-err invalid-port");
+        return 3;
+    }
+
+    if mode == "echo-tls" {
+        if argc < 7 {
+            io::println("pacs-scu-err usage");
+            return 2;
+        }
+        let ca_pem = env::arg(4);
+        let cli_cert = env::arg(5);
+        let cli_key = env::arg(6);
+        let erc = dicom::c_echo_tls("127.0.0.1", port, calling_ae, called_ae, ca_pem, cli_cert, cli_key, 5000);
+        if erc != 0 {
+            io::println(f"pacs-echo-err code={erc}");
+            return 10;
+        }
+        io::println("pacs-echo-ok status=0");
+        return 0;
+    }
+
+    if mode == "store-tcp" {
+        let dcm_path = env::arg(4);
+        let deid_flag = env::arg(5);
+        return run_store(port, calling_ae, called_ae, dcm_path, deid_flag, false, "", "", "");
+    }
+
+    if mode == "store-tls" {
+        if argc < 9 {
+            io::println("pacs-scu-err usage");
+            return 2;
+        }
+        let dcm_path = env::arg(4);
+        let deid_flag = env::arg(5);
+        let ca_pem = env::arg(6);
+        let cli_cert = env::arg(7);
+        let cli_key = env::arg(8);
+        return run_store(port, calling_ae, called_ae, dcm_path, deid_flag, true, ca_pem, cli_cert, cli_key);
+    }
+
+    io::println("pacs-scu-err bad-mode");
+    2
+}

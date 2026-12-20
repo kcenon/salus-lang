@@ -23,7 +23,7 @@ Salus 프로토타입 컴파일러 빌드, AST·MIR 인터프리터 실행, 그�
 - **네이티브 `--backend kcenon` 링크**: `salus build --backend kcenon`은 `python3`를 호출하지 않고 `--kcenon-prefix`와 `salus-kcenon-links.v1` 매니페스트를 C++20에서 직접 해석해 링크합니다(`compiler/prototype/native_build.cpp`). `tools/kcenon_deps.py`는 오프라인·CI 사전 취득 및 CMake 부트스트랩 보조 도구로만 남습니다.
 - **선언적 테스트 단일화 정책**: 신규 언어·소유권·UCUM 단위·진단·순수 표준 라이브러리 테스트는 `tests/ui/declarative/`와 `tests/run/declarative/`의 `.sal` 픽스처로 작성하며 기존 Python 테스트는 점진적으로 이관합니다. [선언적 테스트 안내](../tests/ui/declarative/README.md)
 - **저장소 언어 통계 분리**: 루트 [.gitattributes](../.gitattributes)가 `tests/**`와 `review/**`를 `linguist-detectable=false`로 지정해 PR diff 노출은 유지하면서 언어 비율이 C++20·Salus 코어를 정확히 반영하도록 합니다.
-- **유지되는 3계층 스크립트**: 활성 CI·릴리스 서명·Track M 재현성·G3/G3b/G4 검증 모델용 스크립트 14종(`salus_sbom_provenance.py`, `release_sign.py`, `release_symbols.py`, `salus_evidence.py`, `qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, `p4_pacs.py`)을 3계층에 명시적으로 유지합니다.
+- **유지되는 3계층 스크립트**: 활성 CI·릴리스 서명·Track M 재현성·G3/G3b/G4 검증 모델용 스크립트 14종(`salus_sbom_provenance.py`(네이티브 `salus` CLI 위임 래퍼), `release_sign.py`, `release_symbols.py`, `salus_evidence.py`, `qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, `p4_pacs.py`)을 3계층에 명시적으로 유지합니다.
 
 ## 독립 네이티브 실행 검증
 

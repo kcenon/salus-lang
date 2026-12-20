@@ -16,6 +16,7 @@
 #include "i32.hpp"
 #include "modules.hpp"
 #include "native_cell.hpp"
+#include "native_object.hpp"
 #include "pattern_coverage.hpp"
 #include "project.hpp"
 #include "reload_interface.hpp"
@@ -45,6 +46,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace std::string_view_literals;
@@ -1940,9 +1942,9 @@ fn main() {
                 "3:52: [E_MOVE] cannot change 'cell' while it is borrowed by this call",
                 diagnostic("fn take(cell: Cell<i32>) -> i32 { cell.get() }\n"
                            "fn main() { let cell = Cell::new(0); cell.set(take(cell)); }"));
-    table.check("owned-cell/wrong-type", "셀의 타입 인자는 i32다",
-                "2:13: [E_TYPE] only Cell<i32> is supported",
-                diagnostic("fn wrong(c: Cell<f64>) {}\nfn main() {}"));
+    table.check("owned-cell/wrong-type", "Cell requires a storable value type",
+                "2:13: [E_TYPE] unsupported cell type `Cell<void>`; Cell requires a storable value type",
+                diagnostic("fn wrong(c: Cell<void>) {}\nfn main() {}"));
     table.check("owned-cell/opaque", "정수와 같은 저장 표현을 쓰더라도 캐스트로 값을 꺼낼 수 없다",
                 "2:43: [E_TYPE] Cell cast expects i32 but receives Cell<i32>",
                 diagnostic("fn main() { let cell = Cell::new(0); cell as i32; }"));
@@ -2693,6 +2695,53 @@ void test_derive_clone() {
                 non_copy_error);
 }
 
+void test_intrusive_arc_and_iterative_array_release() {
+    using namespace salus::native;
+    Table table("intrusive_arc_and_array_release", "compiler/prototype/native_object.cpp");
+
+    auto* box = salus_owned_new(1, nullptr, nullptr, 1, 1);
+    const bool zero_before = (box->shared_refs.load() == 0);
+    auto* arc1 = salus_arc_wrap(box);
+    const bool wrap_ok = zero_before && (arc1 == box) && (box->shared_refs.load() == 1);
+    table.check("arc/wrap-is-intrusive", "salus_arc_wrap reuses box without extra allocation", "true", yes(wrap_ok));
+
+    auto* arc2 = salus_arc_clone(arc1);
+    auto* borrowed = salus_arc_borrow(arc2);
+    const bool clone_ok = (arc2 == box) && (borrowed == box) && (box->shared_refs.load() == 2);
+    table.check("arc/clone-borrow", "salus_arc_clone and borrow share single atomic control block", "true", yes(clone_ok));
+
+    box->shared_refs.fetch_sub(1, std::memory_order_acq_rel); // release arc2 handle
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([arc1] {
+            for (int k = 0; k < 5000; ++k) {
+                auto* tmp = salus_arc_clone(arc1);
+                tmp->shared_refs.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+    const bool mt_ok = (box->shared_refs.load() == 1) && (box->shared_refs.fetch_sub(1, std::memory_order_acq_rel) == 1);
+    delete box;
+    table.check("arc/concurrent-refcount", "concurrent intrusive clones leave exact final refcount", "true", yes(mt_ok));
+
+    bool array_ok = false;
+    std::thread array_worker([&] {
+        constexpr std::size_t depth = 100000;
+        Array* cur = salus_array_new(1, static_cast<int>(ArrayElement::Scalar));
+        for (std::size_t i = 0; i < depth; ++i) {
+            Array* parent = salus_array_new(1, static_cast<int>(ArrayElement::NestedArray));
+            auto* cell = static_cast<Cell*>(salus_array_at(parent, 0));
+            cell->child = cur;
+            cur = parent;
+        }
+        salus_array_release(cur);
+        array_ok = true;
+    });
+    array_worker.join();
+    table.check("array/iterative-release-100k", "iterative salus_array_release frees 100k nested nodes on worker stack", "true", yes(array_ok));
+}
+
 } // namespace
 
 int main() {
@@ -2723,6 +2772,7 @@ int main() {
     test_array_write();
     test_decimal_f32();
     test_derive_clone();
+    test_intrusive_arc_and_iterative_array_release();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

@@ -28,6 +28,7 @@
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
 #include "units.hpp"
+#include "version.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
 #include "project.hpp"
@@ -80,7 +81,7 @@ bool valid_doc_module_name(std::string_view name) {
     return true;
 }
 
-constexpr std::string_view kSalusVersion = "0.1.6";
+constexpr std::string_view kSalusVersion = salus::kSalusVersion;
 
 constexpr std::string_view usage_text =
     "usage: salus <command> [options] [target]\n"
@@ -461,11 +462,6 @@ struct Command {
     std::optional<char> safety_class;
 };
 
-void enforce_safety_class(const salus::Program& program, const salus::detail::Analysis* analysis,
-                          const salus::detail::Callers* callers, std::optional<char> cli_cls) {
-    salus::cli_sub::enforce_safety_class(program, analysis, callers, cli_cls);
-}
-
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
 struct Discard : std::streambuf {
     int_type overflow(int_type c) override { return traits_type::not_eof(c); }
@@ -669,20 +665,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
         };
         if (command.explore) {
             if (command.action == Action::RunAst) {
-                salus::detail::Callers callers;
-                const auto analysis = salus::detail::analyze(program, true, &callers);
-                enforce_safety_class(program, &analysis, &callers, command.safety_class);
+                const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
                 if (analysis.live_io)
                     throw salus::Diagnostic{analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in schedule exploration"};
                 return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                     return salus::detail::execute_checked(analysis, sink, sink, opts);
                 });
             }
-            {
-                salus::detail::Callers callers;
-                const auto analysis = salus::detail::analyze(program, true, &callers);
-                enforce_safety_class(program, &analysis, &callers, command.safety_class);
-            }
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                 return salus::mir::run(module, sink, sink, command.hits ? &std::cerr : nullptr, opts);
@@ -698,44 +688,38 @@ int compile(const std::string& path, const std::string& source, const Command& c
                     std::ranges::none_of(program.functions, [](const salus::Function& fn) {
                         return fn.is_test && fn.pos.file == 0;
                     });
-                salus::detail::Callers callers;
                 std::optional<salus::detail::Analysis> checked_analysis;
                 if (command.max_errors == 1 && !command.doc_omissions) {
-                    checked_analysis = salus::detail::analyze(program, require_main, &callers);
+                    checked_analysis = salus::detail::analyze(program, require_main, nullptr, nullptr, nullptr,
+                                                              command.safety_class);
                 } else {
                     salus::detail::collect_diagnostics(program, require_main, command.max_errors,
                                                        diagnostics, command.doc_omissions);
                     if (diagnostics.empty() && !command.doc_omissions) {
-                        checked_analysis = salus::detail::analyze(program, require_main, &callers);
+                        checked_analysis = salus::detail::analyze(program, require_main, nullptr, nullptr, nullptr,
+                                                                  command.safety_class);
                     }
                 }
-                if (diagnostics.empty()) {
-                    enforce_safety_class(program, checked_analysis ? &*checked_analysis : nullptr,
-                                         checked_analysis ? &callers : nullptr, command.safety_class);
+                if (diagnostics.empty() && !checked_analysis) {
+                    salus::detail::enforce_safety_class(program, nullptr, nullptr, command.safety_class);
                 }
             }
             for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
         case Action::RunAst: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             outcome = salus::detail::execute_checked(analysis, std::cout, std::cerr, options);
             break;
         }
         case Action::RunMir: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             outcome = salus::mir::run(lower(false), std::cout, std::cerr,
                                       command.hits ? &std::cerr : nullptr, options);
             break;
         }
         case Action::RunNative: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             try {
                 return salus::mir::run_native_exec(module, path, driver, command.hits, options,
@@ -746,18 +730,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
             }
         }
         case Action::Debug: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             // 로더가 읽고 검사한 파일 묶음 그대로 디버깅한다. 시작 소스만 다시 파싱하지 않는다.
             salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
                               command.hits ? &std::cerr : nullptr, options, &outcome);
             break;
         }
         case Action::EmitLlvm: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -770,9 +750,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::Build: {
-            salus::detail::Callers callers;
-            const auto analysis = salus::detail::analyze(program, true, &callers);
-            enforce_safety_class(program, &analysis, &callers, command.safety_class);
+            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -1270,16 +1248,162 @@ std::string json_escape(std::string_view text) {
     return out;
 }
 
+namespace {
+std::string_view live_io_op_name(salus::live_io::Op op) {
+    using L = salus::live_io::Op;
+    switch (op) {
+        case L::BytesNew: return "BytesNew";
+        case L::BytesFromText: return "BytesFromText";
+        case L::BytesLen: return "BytesLen";
+        case L::BytesGet: return "BytesGet";
+        case L::BytesPush: return "BytesPush";
+        case L::BytesClear: return "BytesClear";
+        case L::Listen: return "Listen";
+        case L::Port: return "Port";
+        case L::Accept: return "Accept";
+        case L::Connect: return "Connect";
+        case L::Read: return "Read";
+        case L::Write: return "Write";
+        case L::BytesToText: return "BytesToText";
+        case L::FileRead: return "FileRead";
+        case L::FilePublishNew: return "FilePublishNew";
+        case L::TryConnect: return "TryConnect";
+        case L::ConnectStatus: return "ConnectStatus";
+        case L::TermIsTty: return "TermIsTty";
+        case L::TermOpen: return "TermOpen";
+        case L::TermCols: return "TermCols";
+        case L::TermRows: return "TermRows";
+        case L::TermWrite: return "TermWrite";
+        case L::TermReadEvent: return "TermReadEvent";
+        case L::EnvArgCount: return "EnvArgCount";
+        case L::EnvArg: return "EnvArg";
+        case L::EnvHas: return "EnvHas";
+        case L::EnvGet: return "EnvGet";
+        case L::IoEprintln: return "IoEprintln";
+        case L::TimeNowUnixMs: return "TimeNowUnixMs";
+        case L::TimeMonotonicMs: return "TimeMonotonicMs";
+        case L::FileWrite: return "FileWrite";
+        case L::FileAppend: return "FileAppend";
+        case L::FileExists: return "FileExists";
+        case L::FileSize: return "FileSize";
+        case L::FileRemove: return "FileRemove";
+        case L::FsMkdirAll: return "FsMkdirAll";
+        case L::FsListDir: return "FsListDir";
+        case L::MapNew: return "MapNew";
+        case L::MapSet: return "MapSet";
+        case L::MapGet: return "MapGet";
+        case L::MapHas: return "MapHas";
+        case L::MapRemove: return "MapRemove";
+        case L::MapLen: return "MapLen";
+        case L::MapKeys: return "MapKeys";
+        case L::JsonValid: return "JsonValid";
+        case L::JsonHas: return "JsonHas";
+        case L::JsonGetStr: return "JsonGetStr";
+        case L::JsonGetI64: return "JsonGetI64";
+        case L::JsonEscape: return "JsonEscape";
+        case L::ListenAddr: return "ListenAddr";
+        case L::ConnectAddr: return "ConnectAddr";
+        case L::TryConnectAddr: return "TryConnectAddr";
+        case L::JsonIsStr: return "JsonIsStr";
+        case L::JsonIsI64: return "JsonIsI64";
+        case L::JsonArrayLen: return "JsonArrayLen";
+        case L::JsonGetNumStr: return "JsonGetNumStr";
+        case L::BytesIsValidUtf8: return "BytesIsValidUtf8";
+    }
+    return "Unknown";
+}
+
+std::string_view live_io_capability_category(salus::live_io::Op op) {
+    using L = salus::live_io::Op;
+    switch (op) {
+        case L::BytesNew:
+        case L::BytesFromText:
+        case L::BytesLen:
+        case L::BytesGet:
+        case L::BytesPush:
+        case L::BytesClear:
+        case L::BytesToText:
+        case L::BytesIsValidUtf8:
+            return "bytes";
+        case L::Listen:
+        case L::Port:
+        case L::Accept:
+        case L::Connect:
+        case L::Read:
+        case L::Write:
+        case L::TryConnect:
+        case L::ConnectStatus:
+        case L::ListenAddr:
+        case L::ConnectAddr:
+        case L::TryConnectAddr:
+            return "network";
+        case L::FileRead:
+        case L::FilePublishNew:
+        case L::FileWrite:
+        case L::FileAppend:
+        case L::FileExists:
+        case L::FileSize:
+        case L::FileRemove:
+        case L::FsMkdirAll:
+        case L::FsListDir:
+            return "filesystem";
+        case L::TermIsTty:
+        case L::TermOpen:
+        case L::TermCols:
+        case L::TermRows:
+        case L::TermWrite:
+        case L::TermReadEvent:
+            return "terminal";
+        case L::EnvArgCount:
+        case L::EnvArg:
+        case L::EnvHas:
+        case L::EnvGet:
+            return "env";
+        case L::IoEprintln:
+            return "io";
+        case L::TimeNowUnixMs:
+        case L::TimeMonotonicMs:
+            return "time";
+        case L::MapNew:
+        case L::MapSet:
+        case L::MapGet:
+        case L::MapHas:
+        case L::MapRemove:
+        case L::MapLen:
+        case L::MapKeys:
+            return "map";
+        case L::JsonValid:
+        case L::JsonHas:
+        case L::JsonGetStr:
+        case L::JsonGetI64:
+        case L::JsonEscape:
+        case L::JsonIsStr:
+        case L::JsonIsI64:
+        case L::JsonArrayLen:
+        case L::JsonGetNumStr:
+            return "json";
+    }
+    return "unknown";
+}
+} // namespace
+
 int audit_command(int argc, char** argv) {
     bool as_json = false;
     bool library = false;
     std::optional<char> safety_class;
+    std::string cli_backend;
     int index = 2;
     while (index + 1 < argc) {
         const std::string_view flag = argv[index];
         if (flag == "--json" && !as_json) { as_json = true; ++index; }
         else if (flag == "--library" && !library) { library = true; ++index; }
-        else if (flag == "--safety-class" && !safety_class && index + 2 < argc) {
+        else if (flag == "--backend" && cli_backend.empty() && index + 2 < argc) {
+            cli_backend = argv[index + 1];
+            index += 2;
+        } else if (flag.starts_with("--backend=") && cli_backend.empty()) {
+            cli_backend = std::string(flag.substr(10));
+            ++index;
+        } else if (flag == "--safety-class" && !safety_class && index + 2 < argc) {
             const std::string_view cls = argv[index + 1];
             if (cls != "A" && cls != "B" && cls != "C")
                 return usage_error("--safety-class expects A, B or C");
@@ -1287,8 +1411,21 @@ int audit_command(int argc, char** argv) {
             index += 2;
         } else break;
     }
-    if (index != argc - 1) return usage_error("expected audit [--json] [--library] [--safety-class A|B|C] FILE");
-    const std::string target = entry_file(argv[index]);
+    if (index != argc - 1)
+        return usage_error("expected audit [--json] [--library] [--backend standalone|kcenon] [--safety-class A|B|C] FILE");
+    if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon")
+        return usage_error("--backend expects standalone or kcenon");
+
+    const std::string raw_arg = argv[index];
+    std::string runtime_backend = cli_backend.empty() ? "standalone" : cli_backend;
+    if (cli_backend.empty() && salus::project::is_manifest(raw_arg)) {
+        const auto manifest = salus::project::load(raw_arg);
+        runtime_backend = manifest.runtime_backend.value_or("standalone");
+    }
+    if (runtime_backend != "standalone" && runtime_backend != "kcenon")
+        return usage_error("unknown runtime backend '" + runtime_backend + "'");
+
+    const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
     if (!source) return usage_error("cannot read source file '" + target + "'");
     std::vector<salus::modules::File> files{{target, *source, {}}};
@@ -1298,9 +1435,7 @@ int audit_command(int argc, char** argv) {
         std::optional<std::filesystem::path> root;
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
-        salus::detail::Callers callers;
-        const auto analysis = salus::detail::analyze(program, !library, &callers);
-        enforce_safety_class(program, &analysis, &callers, safety_class);
+        const auto analysis = salus::detail::analyze(program, !library, nullptr, nullptr, nullptr, safety_class);
 
         struct AllowEntry {
             std::string file;
@@ -1318,8 +1453,19 @@ int audit_command(int argc, char** argv) {
             std::string function;
             std::string rationale;
         };
+        struct LiveIoEntry {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string call;
+            std::string op;
+            std::string category;
+            bool may_block;
+        };
         std::vector<AllowEntry> allows;
         std::vector<UnsafeEntry> unsafes;
+        std::vector<LiveIoEntry> live_ios;
 
         auto file_of = [&](const salus::Position& pos) -> std::string {
             return pos.file < files.size() ? files[pos.file].path : target;
@@ -1336,11 +1482,27 @@ int audit_command(int argc, char** argv) {
             if (e.is_unsafe) {
                 unsafes.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name, e.safety_rationale});
             }
+            const auto it = analysis.exprs.find(&e);
+            if (it != analysis.exprs.end() &&
+                (it->second.builtin == salus::detail::Builtin::LiveIo ||
+                 it->second.builtin == salus::detail::Builtin::LiveDrop)) {
+                live_ios.push_back({
+                    file_of(e.pos),
+                    e.pos.line,
+                    e.pos.column,
+                    fn_name,
+                    e.text,
+                    std::string(live_io_op_name(it->second.live_op)),
+                    std::string(live_io_capability_category(it->second.live_op)),
+                    salus::live_io::may_block(it->second.live_op),
+                });
+            }
         };
         salus::cli_sub::walk_program_ast(program, cb);
 
         if (as_json) {
-            std::cout << "{\"plaintext_allows\":[";
+            std::cout << "{\"runtime_backend\":" << json_escape(runtime_backend)
+                      << ",\"plaintext_allows\":[";
             for (std::size_t i = 0; i < allows.size(); ++i) {
                 const auto& a = allows[i];
                 if (i) std::cout << ',';
@@ -1372,8 +1534,22 @@ int audit_command(int argc, char** argv) {
                           << ",\"abi\":" << json_escape(ex.abi)
                           << ",\"name\":" << json_escape(ex.name) << '}';
             }
+            std::cout << "],\"live_io_capabilities\":[";
+            for (std::size_t i = 0; i < live_ios.size(); ++i) {
+                const auto& l = live_ios[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(l.file)
+                          << ",\"line\":" << l.line
+                          << ",\"column\":" << l.column
+                          << ",\"function\":" << json_escape(l.function)
+                          << ",\"call\":" << json_escape(l.call)
+                          << ",\"op\":" << json_escape(l.op)
+                          << ",\"category\":" << json_escape(l.category)
+                          << ",\"may_block\":" << (l.may_block ? "true" : "false") << '}';
+            }
             std::cout << "]}\n";
         } else {
+            std::cout << "runtime_backend: " << runtime_backend << '\n';
             std::cout << "plaintext_allows: " << allows.size() << '\n';
             for (const auto& a : allows) {
                 std::cout << "  " << a.file << ':' << a.line << ':' << a.column
@@ -1390,6 +1566,13 @@ int audit_command(int argc, char** argv) {
             for (const auto& ex : program.extern_functions) {
                 std::cout << "  " << file_of(ex.pos) << ':' << ex.pos.line << ':' << ex.pos.column
                           << " abi=" << ex.abi << " fn=" << ex.name << '\n';
+            }
+            std::cout << "live_io_capabilities: " << live_ios.size() << '\n';
+            for (const auto& l : live_ios) {
+                std::cout << "  " << l.file << ':' << l.line << ':' << l.column
+                          << " fn=" << l.function << " call=" << l.call
+                          << " op=" << l.op << " category=" << l.category
+                          << " may_block=" << (l.may_block ? "true" : "false") << '\n';
             }
         }
         return exit_ok;
@@ -1487,6 +1670,30 @@ int lint_command(int argc, char** argv) {
             }
         };
         salus::cli_sub::walk_program_ast(program, lint_cb);
+        if (program.modules.size() > 1) {
+            std::set<char> classes;
+            for (const auto& mod : program.modules) {
+                if (mod.document_fixture) continue;
+                classes.insert(mod.safety_class.value_or('A'));
+            }
+            if (classes.size() >= 2) {
+                std::string list;
+                for (const char cls : classes) {
+                    if (!list.empty()) list += ", ";
+                    list += "Class ";
+                    list.push_back(cls);
+                }
+                const int line = program.safety_class_pos.line > 0 ? program.safety_class_pos.line : 1;
+                const int col = program.safety_class_pos.column > 0 ? program.safety_class_pos.column : 1;
+                findings.push_back({
+                    file_of({line, col, 0}), line, col, "<module>",
+                    "W_MED_MIXED_SAFETY_CLASS",
+                    "program links modules of mixed IEC 62304 safety classes (" + list +
+                        ") in a single process without runtime segregation [CL-13]",
+                    "segregate safety classes across OS/process boundaries or align #![safety_class(...)] declarations"
+                });
+            }
+        }
 
         if (as_json) {
             std::cout << "{\"warnings\":[";

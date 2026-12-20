@@ -12,6 +12,8 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
+      - "compiler/prototype/**"
+      - "runtime/abi/**"
       - "tests/fuzz/**"
       - "stdlib/salus/*_shim.c"
       - "stdlib/salus/framing.sal"
@@ -70,12 +72,22 @@ jobs:
             -DSALUS_ENABLE_ASAN=ON -DSALUS_ENABLE_FUZZER=ON
           cmake --build compiler/prototype/build-fuzz --target salus_compiler_lib -j"$(nproc)"
 
+      - name: Build clean Release native runtime archive for differential execution
+        if: matrix.shard == 'differential'
+        run: |
+          cmake -S compiler/prototype -B compiler/prototype/build-rt -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build compiler/prototype/build-rt --target salus_rt -j"$(nproc)"
+
       - name: Build and run shard libFuzzer harnesses
         env:
           SHARD: ${{ matrix.shard }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_FUZZ_TIME: ${{ inputs.fuzz_time }}
           SALUS_STDLIB_DIR: ${{ github.workspace }}/stdlib
+          SALUS_RT_ARCHIVE: ${{ github.workspace }}/compiler/prototype/build-rt/libsalus_rt.a
+          SALUS_CLANGXX: clang++
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "schedule" ]; then
@@ -107,7 +119,7 @@ jobs:
           case "$SHARD" in
             c99-net-db)
               clang $C_FUZZ_FLAGS -c stdlib/salus/framing_shim.c -o /tmp/salus-fuzz-bin/framing_shim.o
-              clang $C_FUZZ_FLAGS -c stdlib/salus/tls_http_shim.c -o /tmp/salus-fuzz-bin/tls_http_shim.o
+              clang $C_FUZZ_FLAGS -DSALUS_ENABLE_NET_FUZZ_HOOKS=1 -c stdlib/salus/tls_http_shim.c -o /tmp/salus-fuzz-bin/tls_http_shim.o
               clang $C_FUZZ_FLAGS -c stdlib/salus/sqlite_shim.c -o /tmp/salus-fuzz-bin/sqlite_shim.o
 
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/framing_fuzz.cc /tmp/salus-fuzz-bin/framing_shim.o -o /tmp/salus-fuzz-bin/framing_fuzz
@@ -122,7 +134,7 @@ jobs:
               ;;
             c99-obs-pacs)
               clang $C_FUZZ_FLAGS -c stdlib/salus/observability_shim.c -o /tmp/salus-fuzz-bin/observability_shim.o
-              clang $C_FUZZ_FLAGS -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
+              clang $C_FUZZ_FLAGS -DSALUS_PACS_NO_TLS=1 -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
 
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/observability_fuzz.cc /tmp/salus-fuzz-bin/observability_shim.o -lcrypto -lpthread -o /tmp/salus-fuzz-bin/observability_fuzz
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/pacs_bridge_fuzz.cc /tmp/salus-fuzz-bin/pacs_bridge_shim.o -lpthread -o /tmp/salus-fuzz-bin/pacs_bridge_fuzz

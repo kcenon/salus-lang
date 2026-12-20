@@ -47,17 +47,33 @@ void salus_array_retain(Array* array) {
     if (array) array->references.fetch_add(1, std::memory_order_relaxed);
 }
 
-// 마지막 참조를 놓을 때만 요소를 순회한다. 요소 태그에 따라 내부 배열과 텍스트의 참조도 해제한다.
+// Iterative release on last reference so deeply nested arrays cannot overflow the native stack.
 void salus_array_release(Array* array) {
     if (!array || array->references.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-    // LLVM은 삽입 시 참조를 유지하므로 저장된 각 물리 셀은 참조 하나를 소유한다.
-    if (array->element == ArrayElement::NestedArray) {
-        for (const auto& cell : array->cells) salus_array_release(static_cast<Array*>(cell.handle()));
-    } else if (array->element == ArrayElement::SharedText) {
-        for (const auto& cell : array->cells)
-            salus_text_release(static_cast<salus::native::Text*>(cell.handle()));
+    if (array->element != ArrayElement::NestedArray) {
+        if (array->element == ArrayElement::SharedText) {
+            for (const auto& cell : array->cells)
+                salus_text_release(static_cast<salus::native::Text*>(cell.handle()));
+        }
+        delete array;
+        return;
     }
-    delete array;
+    std::vector<Array*> work{array};
+    while (!work.empty()) {
+        Array* cur = work.back();
+        work.pop_back();
+        if (cur->element == ArrayElement::NestedArray) {
+            for (const auto& cell : cur->cells) {
+                auto* child = static_cast<Array*>(cell.handle());
+                if (child && child->references.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    work.push_back(child);
+            }
+        } else if (cur->element == ArrayElement::SharedText) {
+            for (const auto& cell : cur->cells)
+                salus_text_release(static_cast<salus::native::Text*>(cell.handle()));
+        }
+        delete cur;
+    }
 }
 
 void* salus_array_at(Array* array, std::int32_t index) {

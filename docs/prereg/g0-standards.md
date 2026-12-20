@@ -2,6 +2,8 @@
 
 > **Language**: **English** | [한국어](g0-standards.ko.md)
 
+> **CRITICAL PRE-ALPHA / REGULATORY LIMITATION (`#480`)**: Full normative texts of **IEC 62304**, **ISO 14971**, and **IEC 62366-1** were **not obtainable** by this project. All G0 traceability recorded below rests exclusively on **12–39 page public preview PDFs** (table-of-contents headings and introductory scopes) plus public regulatory guidance, with **0 independent RA/QA reviewers**. Full-text clause-by-clause verification against licensed copies by qualified RA/QA reviewers is a **mandatory blocking prerequisite** before any clinical or v1 conformance claim (`#32`).
+
 Verified 2026-11-24. For the three standards whose full-text PDFs were not publicly obtainable, this Markdown serves as the G0 design verification record per user decision. Below, preview body text, tables of contents, regulatory guidance, and Salus design decisions are clearly distinguished. The scope of determination is the design starting point; standards conformance and product-specific applicability must be judged by RA/QA and domain reviewers against the full text of the applicable editions and actual artifacts.
 
 ## IEC 62304 Software Lifecycle Processes

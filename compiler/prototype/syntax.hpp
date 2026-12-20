@@ -236,6 +236,7 @@ struct Function {
     bool owned_future_body = false;
     bool annotated_move_closure = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
+    std::string associated_receiver_type{}; // impl 블록의 구체적 또는 매개변수화된 수신자 타입 표기다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
     std::vector<FieldName> extra_type_parameters{};
@@ -287,6 +288,8 @@ struct Structure {
     std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
     std::vector<FieldName> derives{};
+    bool repr_c = false;
+    std::optional<Position> repr_pos{};
 
     std::vector<FieldName> all_type_parameters() const {
         std::vector<FieldName> out;
@@ -416,7 +419,9 @@ struct ConceptDecl {
 struct ImplDecl {
     std::string concept_name;
     Position concept_pos{};
+    std::vector<FieldName> type_parameters{};
     std::string target_type;
+    std::vector<TypeRef> target_type_args{};
     Position target_pos{};
     Position pos{};
     std::vector<std::pair<FieldName, TypeRef>> associated_types;
@@ -555,7 +560,7 @@ Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagno
                         bool doc_omissions = false, const DocModules* doc_modules = nullptr);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
-void check(const Program& program, bool require_main = true);
+void check(const Program& program, bool require_main = true, std::optional<char> safety_class = std::nullopt);
 void execute(const Program& program, std::ostream& out); // main을 실행하기 전에 모든 함수를 검사한다.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);
 void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);

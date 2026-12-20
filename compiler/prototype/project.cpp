@@ -101,7 +101,7 @@ std::string default_lock_key() {
     if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
         return std::string(env_key);
     }
-    return "salus-default-lock-key";
+    return {};
 }
 
 namespace {
@@ -301,11 +301,13 @@ bool is_valid_git_url(std::string_view url) {
 
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key,
                                            bool verify_digests) {
-    if (signing_key == "salus-default-lock-key") {
+    if (signing_key.empty()) {
         if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
             signing_key = env_key;
-        } else if (const char* strict = std::getenv("SALUS_LOCK_STRICT"); strict && std::string_view(strict) == "1") {
-            throw LoadError{lock_path, {{}, "E_PROJECT", "SALUS_LOCK_STRICT=1 refuses the default lock signing key; set SALUS_LOCK_KEY or pass --key"}, 1};
+        } else {
+            throw LoadError{lock_path,
+                            {{}, "E_PROJECT", "lockfile signing key is required; set SALUS_LOCK_KEY or pass --key"},
+                            1};
         }
     }
     const auto text = cli::read_file(lock_path);
@@ -473,10 +475,71 @@ std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path) {
             }
             entry.tree_sha256 = *s;
         }
+        if (const auto s = live_io::json_get_string(*text, prefix + "license")) {
+            entry.license = *s;
+        }
         repos.push_back(std::move(entry));
     }
     std::ranges::sort(repos, {}, &LockedKcenonRepo::name);
     return repos;
+}
+
+std::vector<LockedTransitiveSoup> read_kcenon_transitive_soup(const std::string& lock_path) {
+    const auto text = cli::read_file(lock_path);
+    if (!text) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot read kcenon lockfile '" + lock_path + "'"}, 2};
+
+    auto is_hex40 = [](std::string_view s) {
+        if (s.size() != 40) return false;
+        for (char c : s) {
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    };
+
+    const auto names = live_io::json_object_keys(*text, "transitive_soup");
+    if (!names) return {};
+
+    std::vector<LockedTransitiveSoup> items;
+    items.reserve(names->size());
+    for (const auto& name : *names) {
+        if (!is_valid_package_name(name)) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "invalid transitive SOUP name '" + name + "'"}, 1};
+        }
+        const std::string prefix = "transitive_soup." + name + ".";
+        LockedTransitiveSoup entry;
+        entry.name = name;
+        if (const auto s = live_io::json_get_string(*text, prefix + "version")) entry.version = *s;
+        if (const auto s = live_io::json_get_string(*text, prefix + "ref")) entry.ref = *s;
+        if (const auto s = live_io::json_get_string(*text, prefix + "license")) entry.license = *s;
+        if (const auto s = live_io::json_get_string(*text, prefix + "commit_sha")) entry.commit_sha = *s;
+        if (!is_hex40(entry.commit_sha)) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                "invalid commit_sha for transitive SOUP '" + entry.name + "'"}, 1};
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "repo")) entry.repo = *s;
+        if (entry.repo.empty() || !entry.repo.starts_with("https://")) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                "invalid repo URL for transitive SOUP '" + entry.name + "'"}, 1};
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "tree_sha")) {
+            if (!is_hex40(*s)) {
+                throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                    "invalid tree_sha for transitive SOUP '" + entry.name + "'"}, 1};
+            }
+            entry.tree_sha = *s;
+        }
+        if (const auto s = live_io::json_get_string(*text, prefix + "tree_sha256")) {
+            if (!replay::is_digest(*s)) {
+                throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                    "invalid tree_sha256 for transitive SOUP '" + entry.name + "'"}, 1};
+            }
+            entry.tree_sha256 = *s;
+        }
+        items.push_back(std::move(entry));
+    }
+    std::ranges::sort(items, {}, &LockedTransitiveSoup::name);
+    return items;
 }
 
 } // namespace salus::project

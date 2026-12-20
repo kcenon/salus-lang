@@ -234,6 +234,118 @@ class NllAndCrossFeatureTests(unittest.TestCase):
                 "audit:audit-score\naudit:drop-sample\naudit:drop-sample\n",
             )
 
+    def test_cfg_nll_branches_shadowing_closures_reborrow_and_await(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            ok_src = self.write_case(
+                td_path,
+                "cfg_nll_ok.sal",
+                "module demo.cfg_nll_ok;\n"
+                "struct Boxed { v: i32; }\n"
+                "fn forward_local_mut(x: &mut Boxed) {\n"
+                "    let alias = &mut x;\n"
+                "    alias.v = alias.v + 4;\n"
+                "}\n"
+                "fn check_branch(cond: bool) -> i32 {\n"
+                "    var c = Boxed { v: 10 };\n"
+                "    let r = &c;\n"
+                "    if cond {\n"
+                "        r.v\n"
+                "    } else {\n"
+                "        c.v = 25;\n"
+                "        c.v\n"
+                "    }\n"
+                "}\n"
+                "fn main() {\n"
+                "    let b1 = check_branch(true);\n"
+                "    let b2 = check_branch(false);\n"
+                "    var a = Boxed { v: 1 };\n"
+                "    var b = Boxed { v: 2 };\n"
+                "    let s = &a;\n"
+                "    {\n"
+                "        let s = &b;\n"
+                "        io::println(s.v);\n"
+                "    }\n"
+                "    a.v = 3;\n"
+                "    let r1 = &mut a;\n"
+                "    forward_local_mut(r1);\n"
+                "    let r2 = &mut r1;\n"
+                "    r2.v = r2.v + 5;\n"
+                "    io::println(f\"{b1}:{b2}:{a.v}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(ok_src, "2\n10:25:12\n")
+
+            async_ok = self.write_case(
+                td_path,
+                "cfg_nll_await_ok.sal",
+                "module demo.cfg_nll_await_ok;\n"
+                "struct Item { v: i32; }\n"
+                "async fn step() -> i32 { 7 }\n"
+                "async fn work() -> i32 {\n"
+                "    let x = Item { v: 5 };\n"
+                "    let r = &x;\n"
+                "    let first = r.v;\n"
+                "    let second = step().await;\n"
+                "    first + second\n"
+                "}\n"
+                "fn main() {}\n",
+            )
+            r_async = self.run_salus("check", str(async_ok))
+            self.assertEqual(r_async.returncode, 0, r_async.stderr)
+
+            bad_cases = [
+                (
+                    "loop_back_edge_conflict",
+                    "module m;\n"
+                    "struct C { v: i32; }\n"
+                    "fn main() {\n"
+                    "    var acc = C { v: 0 };\n"
+                    "    let r = &acc;\n"
+                    "    var i: i32 = 0;\n"
+                    "    while i < 3 {\n"
+                    "        let _x = r.v;\n"
+                    "        acc.v = i;\n"
+                    "        i = i + 1;\n"
+                    "    }\n"
+                    "}\n",
+                    "[E_BORROW]",
+                ),
+                (
+                    "closure_capture_keeps_borrow_live",
+                    "module m;\n"
+                    "struct C { v: i32; }\n"
+                    "fn main() {\n"
+                    "    var c = C { v: 1 };\n"
+                    "    let r = &c;\n"
+                    "    let f = || r.v;\n"
+                    "    c.v = 2;\n"
+                    "    io::println(f());\n"
+                    "}\n",
+                    "[E_BORROW]",
+                ),
+                (
+                    "reborrow_mut_blocks_parent_write",
+                    "module m;\n"
+                    "struct C { v: i32; }\n"
+                    "fn main() {\n"
+                    "    var c = C { v: 1 };\n"
+                    "    let r1 = &mut c;\n"
+                    "    let r2 = &mut r1;\n"
+                    "    r1.v = 2;\n"
+                    "    r2.v = 3;\n"
+                    "}\n",
+                    "[E_BORROW]",
+                ),
+            ]
+            for name, code, code_tag in bad_cases:
+                with self.subTest(case=name):
+                    f = td_path / f"{name}.sal"
+                    f.write_text(code, encoding="utf-8")
+                    r = self.run_salus("check", str(f))
+                    self.assertEqual(r.returncode, 1, f"{name}: {r.stderr}")
+                    self.assertIn(code_tag, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

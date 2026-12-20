@@ -51,6 +51,22 @@ std::string task_symbol(std::size_t index) {
     return "@salus.task." + std::to_string(index);
 }
 
+std::string coro_frame_type(Index index) {
+    return "%salus.frame." + std::to_string(index);
+}
+
+std::string coro_new_symbol(Index index) {
+    return "@salus.coro_new." + std::to_string(index);
+}
+
+std::string coro_poll_symbol(Index index) {
+    return "@salus.coro_poll." + std::to_string(index);
+}
+
+std::string coro_task_symbol(Index index) {
+    return "@salus.coro_task." + std::to_string(index);
+}
+
 std::string escape_bytes(std::string_view bytes) {
     std::string out;
     out.reserve(bytes.size());
@@ -184,6 +200,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {vector_len, "declare i32 @salus_vector_len(ptr)"},
         {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
         {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
+        {vector_swap_erase, "declare void @salus_vector_swap_erase(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
         {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
@@ -199,6 +216,34 @@ void RuntimeUse::emit(std::ostream& out) const {
         {args_new, "declare ptr @salus_args_new(i32)"},
         {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
         {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
+        {args_keep_owned, "declare void @salus_args_keep_owned(ptr, i32, ptr)"},
+        {chan_box,
+         "declare ptr @salus_chan_box_new(i32)\n"
+         "declare ptr @salus_chan_box_cell(ptr)\n"
+         "declare void @salus_chan_box_take(ptr)"},
+        {channel_send_box, task("declare void @salus_channel_send_box(i32, ptr, i32, i32)")},
+        {channel_recv_box, task("declare ptr @salus_channel_recv_box(i32, i32, i32)")},
+        {coro_req_send_box, "declare void @salus_coro_req_send_box(ptr, i32, ptr, i32, i32, i32)"},
+        {coro_req_recv_box,
+         "declare void @salus_coro_req_recv_box(ptr, i32, i32, i32, i32)\n"
+         "declare ptr @salus_coro_take_box(ptr)"},
+        {sync_mutex,
+         "declare ptr @salus_mutex_new(i32, i32, i32)\n"
+         "declare ptr @salus_mutex_cell(ptr)\n"
+         "declare i32 @salus_mutex_lock(ptr, i32, ptr, ptr, i32, i32)\n"
+         "declare i32 @salus_mutex_is_poisoned(ptr)\n"
+         "declare void @salus_mutex_clear_poison(ptr)\n"
+         "declare i32 @salus_mutex_into_inner(ptr, ptr)"},
+        {sync_rwlock,
+         "declare ptr @salus_rwlock_new(i32, i32, i32)\n"
+         "declare ptr @salus_rwlock_cell(ptr)\n"
+         "declare i32 @salus_rwlock_acquire(ptr, i32, ptr, ptr, i32, i32)\n"
+         "declare i32 @salus_rwlock_is_poisoned(ptr)\n"
+         "declare void @salus_rwlock_clear_poison(ptr)\n"
+         "declare i32 @salus_rwlock_into_inner(ptr, ptr)"},
+        {sync_guard,
+         "declare ptr @salus_guard_cell(ptr)\n"
+         "declare void @salus_guard_drop_old(ptr, ptr)"},
         {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
         {task_supervise, "declare i32 @salus_task_supervise_at(i32, i32, ptr, ptr, ptr, i32, i32, i32)"},
         {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},
@@ -255,6 +300,27 @@ void RuntimeUse::emit(std::ostream& out) const {
         {i64_round_convert, "declare i32 @salus_i64_round_convert(i64, i64, i64, i32, i32, ptr)"},
         {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
         {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
+        {coro_core,
+         "declare ptr @salus_coro_alloc(i64)\n"
+         "declare void @salus_coro_free(ptr)\n"
+         "declare void @salus_coro_free_with(ptr, ptr)\n"
+         "declare void @salus_coro_register_entry(ptr, ptr, ptr)\n"
+         "declare i32 @salus_coro_take_reply(ptr)"},
+        {coro_req_send, "declare void @salus_coro_req_send(ptr, i32, i32, i32, i32, i32)"},
+        {coro_req_recv, "declare void @salus_coro_req_recv(ptr, i32, i32, i32, i32)"},
+        {coro_req_join, "declare void @salus_coro_req_join(ptr, i32, i32, i32, i32)"},
+        {coro_req_close, "declare void @salus_coro_req_close(ptr, i32, i32, i32, i32)"},
+        {coro_req_spawn, "declare void @salus_coro_req_spawn(ptr, i32, ptr, ptr, ptr, i32, i32, i32)"},
+        {coro_req_spawn_job, "declare void @salus_coro_req_spawn_job(ptr, i32, ptr, ptr, ptr, ptr, i32, i32, i32, i32, i32)"},
+        {coro_req_next_job, "declare void @salus_coro_req_next_job(ptr, i32, i32, i32, i32)"},
+        {coro_req_sleep, "declare void @salus_coro_req_sleep(ptr, i32, i32, i32, i32)"},
+        {coro_req_load, "declare void @salus_coro_req_load(ptr, i32, i32, i32, i32)"},
+        {coro_req_store, "declare void @salus_coro_req_store(ptr, i32, i32, i32, i32, i32)"},
+        {coro_live_io, "declare void @salus_coro_req_live_io(ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
+        {coro_supervise,
+         "declare ptr @salus_coro_supervise_new(i32, i32, ptr, ptr, ptr, ptr, i32, i32, i32)\n"
+         "declare i32 @salus_coro_supervise_poll(ptr, ptr, ptr)\n"
+         "declare void @salus_coro_supervise_free(ptr)"},
     };
     bool any = false;
     for (const auto& [used, text] : declarations) {
@@ -363,3 +429,47 @@ void DwarfBuilder::emit(std::ostream& out) const {
 }
 
 } // namespace salus::mir::llvm_detail
+
+namespace salus::mir {
+namespace {
+
+bool is_valid_target_triple_chars(std::string_view triple) {
+    if (triple.empty() || triple.find("..") != std::string_view::npos) return false;
+    for (const char ch : triple) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool is_unsupported_windows_target(std::string_view triple) {
+    std::string lower;
+    lower.reserve(triple.size());
+    for (const char ch : triple) {
+        if (ch >= 'A' && ch <= 'Z') lower.push_back(static_cast<char>(ch - 'A' + 'a'));
+        else lower.push_back(ch);
+    }
+    return lower.find("windows") != std::string::npos ||
+           lower.find("mingw") != std::string::npos ||
+           lower.find("msvc") != std::string::npos ||
+           lower.find("win32") != std::string::npos ||
+           lower.find("cygwin") != std::string::npos;
+}
+
+} // namespace
+
+void validate_target_triple(std::string_view target_triple) {
+    if (target_triple.empty()) return;
+    if (!is_valid_target_triple_chars(target_triple)) {
+        throw std::runtime_error("invalid target triple: " + std::string(target_triple));
+    }
+    if (is_unsupported_windows_target(target_triple)) {
+        throw std::runtime_error(
+            "unsupported target triple '" + std::string(target_triple) +
+            "': Windows targets are not supported in Salus v0.x/v1 (POSIX-only targets: "
+            "x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin; see ADR-013)");
+    }
+}
+
+} // namespace salus::mir

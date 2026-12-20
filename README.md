@@ -7,7 +7,7 @@
 
 Salus is a **safety-first systems programming language** targeting medical systems (Network, PACS, 3D View Rendering, HL7) as its primary domain.
 
-> **Status**: Design draft v0.1.6 and experimental prototype (Track L **P1a**, gate **G0** passed). Suitable for learning, evaluation, and prototyping with synthetic data only — **not for medical device software or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md)
+> **Status**: Pre-Alpha Research Prototype (`v0.2.0-alpha.1`; Track L **P3**, **G0–G2** passed, **G3–G4** pending; conservative audit `#479`). For learning, evaluation, and prototyping with synthetic data only — **not for medical device software, production, or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md) · [Versioning Policy](docs/versioning-policy.md) · [POSIX Platform Policy (ADR-013)](docs/adr/adr-013-posix-v1-platform-policy.md)
 
 [System Architecture](docs/architecture.md) · [Docs Hub](docs/README.md) · [User Guide](docs/guide/README.md) · [Current Status](docs/guide/status.md) · [Quick Start](#running-the-language-experiment-prototype) · [Examples](examples/README.md) · [CLI Usage](docs/usage.md) · [VS Code](editors/vscode/README.md)
 
@@ -107,16 +107,16 @@ In the release design, native binaries are signed and language debugging/tracing
 
 ## 4. Current Status
 
-Salus is developed as an active **language design draft (v0.1.6)** and **working three-engine C++20/LLVM prototype**. Gate details, claim statuses, and anomaly history live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), and [Claims Register](spec/claims.md).
+Salus is developed as an active **language design draft** and **working three-engine C++20/LLVM prototype (`v0.2.0-alpha.1`)**. Gate details, claim statuses, versioning policy, and platform boundaries live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), [Versioning Policy](docs/versioning-policy.md), [ADR-013](docs/adr/adr-013-posix-v1-platform-policy.md), and [Claims Register](spec/claims.md).
 
 | Architecture Layer | Current State |
 |---|---|
-| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; `P1b`/`P2` exit & **G2 Pass** approved 2026-12-17, entering **P3**; Decision #22); subsequent formal gates **G3–G4** follow. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
-| **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
-| **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, priority CPU pools, and `task::supervise`. |
-| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit`, etc.) over 6 flat `extern "C"` headers backed by standalone C99 shims (ASan/UBSan verified) and opt-in `kcenon` C++20 static adapters (8 repos). |
-| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, source `0.39.0`) with LSP diagnostics, DAP debugger, Test Explorer, `.sal`/`.salproj` file icons, schedule explorer, and execution replay; automated multi-platform CI, doccheck, G2/G3/G3b parity, and zero-Python core boundary checks. |
-| **Readiness & Audit Posture** | Prototype-scope overall quality **4.9 / 5.0** across static core (4.9), stdlib (4.9), standalone C99 (5.0), and `kcenon` C++20 adapters (5.0) with **0 open defects**; clinical medical device readiness explicitly **1.5 / 5.0** (pre-qualification only). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
+| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; Decision #22), entering **P3**; formal **G3–G4** gates remain open (`#32`). Claims Register tracks 78 claims: **18 `Evidenced`** (prototype scope), **6 `Tested`** (scope stated), and **54 `Design only`** (0/8 PHI/Secret verified; `#480`/`#489`). |
+| **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX-only v0.x/v1 targets (`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`) with unboxed LLVM aggregates, stackless MIR coroutines, and `-O3` release hardening (`#483`–`#490`). |
+| **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, `Mutex<T>`/`RwLock<T>`, priority CPU pools, and `task::supervise`. |
+| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`22/23` Class B annotated, `salus.net` Class A; **14 3-engine modules** + **9 native-FFI modules** failing closed cleanly in AST/MIR) over 6 flat `extern "C"` headers backed by `libsalus_rt.a` (21 C++20 runtime core `.cpp` files + standalone C99 shims) and opt-in `kcenon` C++20 adapters (**9 repos** + pinned `simdutf` `5.2.5` in `kcenon.lock.json`). |
+| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, `0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.1`) with LSP/DAP/Test Explorer/icons; Linux x86-64 + macOS arm64 full CI regression, standalone C99 shim ASan/UBSan, doccheck, and zero-Python core boundary checks (`#485`–`#490`). |
+| **Readiness & Audit Posture** | Conservative remediation roadmap `#479` (`#480`–`#490`): **`v0.2.0-alpha.1` pre-release research prototype (`TRL 3–4`)**; **not approved for clinical or production use** — 0 independent external human reviewers, preview-PDF G0 standards basis only (`#32` remains open). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
 
 ## 5. Toolchain
 

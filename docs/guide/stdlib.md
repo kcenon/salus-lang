@@ -51,6 +51,15 @@ See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the
 | `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded `-7`), plus unkeyed 64-bit FNV-1a hash-chained audit log handle API (accidental corruption / casual tamper detection; not a keyed cryptographic MAC) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded `-7`), plus separated operational logging & bounded metrics (`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
+## Execution Engine Compatibility Matrix (14 3-Engine vs. 9 Native-FFI Modules)
+
+When evaluating cross-engine parity (`salus test --engines=both`), the 23 modules in `stdlib/salus/` divide into two exact runtime compatibility classes:
+
+| Class | Count | Modules | Behavior in AST / MIR Interpreters |
+|---|---|---|---|
+| **3-Engine Verified (Pure Salus + Built-in `LiveIo`)** | **14** | **Pure Salus (10)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**Built-in Runtime / `LiveIo` (4)**: `cli`, `env`, `fs`, `net` | Supported identically across AST (`salus run`), MIR VM (`salus run --engine mir`), and LLVM native (`salus build`). |
+| **Native-FFI (`extern "C"`) Backed** | **9** | `audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | Require `salus build` (standalone C99 shim or `--backend kcenon`). Calling an `extern "C"` entry point under `salus run` / `--engine mir` fails closed at runtime with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` after evaluating arguments. Pure-Salus protocol helpers inside `framing` (`mllp_wrap_str`/`mllp_unwrap_str`) and `http` (`parse_body_framed`/`parse_header`/`format_response`) run on all 3 engines. |
+
 ## Further Reading
 
 - [Language Tour](language.md) · [Current Status](status.md) · [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)

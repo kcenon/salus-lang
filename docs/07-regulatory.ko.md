@@ -191,13 +191,12 @@ SRS-PUMP-013   (구현 없음)                       —                        
 안전 등급은 이 SOUP를 사용하는 항목의 등급을 의존성 그래프에서 확인합니다.
 
 - `salus sbom --format cyclonedx|spdx`
-  - Salus 패키지, 네이티브 C/C++ 의존성, 컴파일러와 런타임까지 SBOM에 포함합니다. [CL-64]
-  - Salus SBOM은 구성 요소마다 지원 수준과 지원 종료일을 담습니다. FDA 가이던스는 이 정보를 SBOM 또는 부록 등 별도 자료로 제출할 수 있다고 설명합니다(7.1). [CL-64]
+  - 연결된 Salus 패키지, 컴파일러 바이너리(`salus`), 런타임(`libsalus_rt`), 활성 C99 shim(`stdlib/salus/*_shim.c`), 내장 C/C++ SOUP, `kcenon.lock.json` 고정 항목(전이 `simdutf` 포함)을 CycloneDX 1.5(기본값) 또는 SPDX 2.3 JSON으로 출력합니다. [CL-64]
+  - Salus SBOM은 구성 요소마다 지원 수준(`salus:support_status`)과 지원 종료일(`salus:eol_date`)을 담습니다. FDA 가이던스는 이 정보를 SBOM 또는 부록 등 별도 자료로 제출할 수 있다고 설명합니다(7.1). [CL-64]
   - 국내 제품 조직은 SBOM을 공급망 점검과 보안 근거에 활용할 수 있습니다. SBOM을 보유하거나 공유하는 경우 그 정보를 보호합니다(7.1). 제품별 보안 대책과 검증 자료는 제품 조직이 작성합니다.
 - `salus audit`
-  - 취약점 DB(OSV 등)와 대조합니다.
-  - 라이선스를 검사합니다. 용어 체계(SNOMED CT 등)의 라이선스와 판도 함께 점검합니다.
-  - `unsafe`·FFI를 사용하는 패키지와 평문 통신 구간을 목록으로 추출합니다.
+  - 현재 프로토타입(`compiler/prototype/main.cpp`)은 `#[allow(plaintext, ...)]` 예외, `unsafe` 블록, `extern` 함수, 비-`unsafe` `LiveIo` 시스템 권한 호출(`network`·`filesystem`·`env`·`terminal`·`json`·`map`·`bytes`·`time`·`io`), `runtime_backend`(`standalone` 대 `kcenon`)를 추출합니다.
+  - v1 및 CI 릴리스 파이프라인 계획 범위: SBOM 구성 요소의 취약점 DB(OSV 등) 대조 및 외부 임상 용어 체계(SNOMED CT 등)의 라이선스·판 점검.
 - **SOUP 목록 문서**는 이 메타데이터에서 생성합니다. 이상 목록 URL과 검증 방법이 함께 포함됩니다.
 
 ## 7.5 재현 가능 빌드, 서명, 출처

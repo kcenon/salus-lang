@@ -1,0 +1,6 @@
+module pp;
+fn clamp(x: i32) -> i32
+requires x >= -10
+ensures result >= 0
+{ if x < 0 { 0 } else { x } }
+fn main() { let _ = clamp(3); }

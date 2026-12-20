@@ -241,6 +241,152 @@ fn main() {
             self.assertIn("[E_RUNTIME]", run.stderr)
             self.assertIn("non-finite", run.stderr)
 
+    def test_phi_reveal_rejects_empty_and_blank_reasons_compile_and_3_engines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            for idx, lit in enumerate(('""', '" \\t\\r\\n"')):
+                f_bad = p / f"bad_lit_{idx}.sal"
+                f_bad.write_text(
+                    "module clinic.phi_empty;\n"
+                    f"fn main() {{ let x: Phi<str> = Phi::new(\"SYN\"); let _ = x.reveal({lit}); }}\n",
+                    encoding="utf-8",
+                )
+                r_chk = run_salus("check", str(f_bad))
+                self.assertEqual(r_chk.returncode, 1, lit)
+                self.assertIn("[E_PHI]", r_chk.stderr, lit)
+                self.assertIn("[CL-10]", r_chk.stderr, lit)
+
+            dyn_src = (
+                "module clinic.phi_dyn_blank;\n"
+                "fn main() {\n"
+                "    let x: Phi<str> = Phi::new(\"SYN-SECRET\");\n"
+                "    let reason: str = if true { \"  \\t\\n\" } else { \"ok\" };\n"
+                "    let _ = x.reveal(reason);\n"
+                "}\n"
+            )
+            f_dyn = p / "dyn_blank.sal"
+            f_dyn.write_text(dyn_src, encoding="utf-8")
+            self.assertEqual(run_salus("check", str(f_dyn)).returncode, 0)
+
+            for engine in ("ast", "mir"):
+                r = run_salus("run", "--engine", engine, str(f_dyn))
+                self.assertNotEqual(r.returncode, 0, engine)
+                self.assertIn("[E_RUNTIME]", r.stderr, engine)
+                self.assertIn("[CL-10]", r.stderr, engine)
+                self.assertNotIn("audit:", r.stderr, engine)
+
+            bin_dyn = p / "app_dyn"
+            r_bld = run_salus("build", "-o", str(bin_dyn), str(f_dyn))
+            self.assertEqual(r_bld.returncode, 0, r_bld.stderr)
+            r_nat = subprocess.run([str(bin_dyn)], text=True, capture_output=True, check=False)
+            self.assertNotEqual(r_nat.returncode, 0)
+            self.assertIn("[E_RUNTIME]", r_nat.stderr)
+            self.assertIn("[CL-10]", r_nat.stderr)
+            self.assertNotIn("audit:", r_nat.stderr)
+
+            # trace::audit("") must remain permitted across all 3 engines.
+            f_trace = p / "trace_empty.sal"
+            f_trace.write_text("module clinic.trace_ok;\nfn main() { trace::audit(\"\"); }\n", encoding="utf-8")
+            for engine in ("ast", "mir"):
+                r_tr = run_salus("run", "--engine", engine, str(f_trace))
+                self.assertEqual(r_tr.returncode, 0, f"{engine}: {r_tr.stderr}")
+                self.assertEqual(r_tr.stderr, "audit:\n", engine)
+            bin_trace = p / "app_trace"
+            self.assertEqual(run_salus("build", "-o", str(bin_trace), str(f_trace)).returncode, 0)
+            r_tr_nat = subprocess.run([str(bin_trace)], text=True, capture_output=True, check=False)
+            self.assertEqual(r_tr_nat.returncode, 0, r_tr_nat.stderr)
+            self.assertEqual(r_tr_nat.stderr, "audit:\n")
+
+    def test_nested_generics_and_owned_phi_move_safety_three_engines(self) -> None:
+        src = """module clinic.nested_phi;
+
+struct Bundle {
+    items: Phi<Vec<i32>>;
+    opt: Phi<Option<i32>>;
+}
+
+fn first_or_zero<T>(xs: Vec<i32>) -> i32 {
+    if xs.is_empty() { 0 } else { xs[0] }
+}
+
+fn main() -> i32 {
+    var v: Vec<i32> = Vec::<i32>::new();
+    v.push(42);
+    v.push(9);
+    let b = Bundle {
+        items: Phi::<Vec<i32>>::new(v),
+        opt: Phi::<Option<i32>>::new(Some(7)),
+    };
+    let revealed_vec: Vec<i32> = b.items.reveal("inspect-vec");
+    let total = first_or_zero::<Vec<i32>>(revealed_vec);
+    let revealed_opt: Option<i32> = b.opt.reveal("inspect-opt");
+    let ov = revealed_opt ?? 0;
+    io::println(f"{total}:{ov}");
+    0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "main.sal"
+            f.write_text(src, encoding="utf-8")
+            self.assertEqual(run_salus("check", str(f)).returncode, 0)
+            expected_out = "42:7\n"
+            expected_audit = "audit:inspect-vec\naudit:inspect-opt\n"
+            for engine in ("ast", "mir"):
+                r = run_salus("run", "--engine", engine, str(f))
+                self.assertEqual(r.returncode, 0, f"{engine}: {r.stderr}")
+                self.assertEqual(r.stdout, expected_out)
+                self.assertEqual(r.stderr, expected_audit)
+            bin_path = Path(td) / "app"
+            b = run_salus("build", "-o", str(bin_path), str(f))
+            self.assertEqual(b.returncode, 0, b.stderr)
+            r_nat = subprocess.run([str(bin_path)], text=True, capture_output=True, check=False)
+            self.assertEqual(r_nat.returncode, 0, r_nat.stderr)
+            self.assertEqual(r_nat.stdout, expected_out)
+            self.assertEqual(r_nat.stderr, expected_audit)
+
+    def test_owned_phi_use_after_reveal_and_borrowed_move_rejected(self) -> None:
+        cases = [
+            (
+                "use_after_reveal_owned_phi",
+                "module m;\n"
+                "fn main() {\n"
+                "    let p: Phi<Vec<i32>> = Phi::<Vec<i32>>::new(Vec::<i32>::new());\n"
+                "    let _a = p.reveal(\"one\");\n"
+                "    let _b = p.reveal(\"two\");\n"
+                "}\n",
+                "[E_MOVE]",
+            ),
+            (
+                "use_after_map_owned_phi",
+                "module m;\n"
+                "fn main() {\n"
+                "    let p: Phi<Vec<i32>> = Phi::<Vec<i32>>::new(Vec::<i32>::new());\n"
+                "    let _a = p.map(|xs| xs.len());\n"
+                "    let _b = p.reveal(\"two\");\n"
+                "}\n",
+                "[E_MOVE]",
+            ),
+            (
+                "reveal_owned_phi_from_borrowed_struct",
+                "module m;\n"
+                "struct Holder { p: Phi<Vec<i32>>; }\n"
+                "fn read(h: &Holder) -> i32 {\n"
+                "    let v = h.p.reveal(\"bad\");\n"
+                "    v.len()\n"
+                "}\n"
+                "fn main() {}\n",
+                "[E_MOVE]",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for name, code, code_tag in cases:
+                with self.subTest(case=name):
+                    f = Path(td) / f"{name}.sal"
+                    f.write_text(code, encoding="utf-8")
+                    r = run_salus("check", str(f))
+                    self.assertEqual(r.returncode, 1, f"{name}: {r.stderr}")
+                    self.assertIn(code_tag, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

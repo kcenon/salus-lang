@@ -7,7 +7,7 @@
 
 Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**입니다.
 
-> **현재 상태**: 언어 설계 초안 v0.1.6 및 실험용 프로토타입(트랙 L **P1a**, 검증 게이트 **G0** 통과) 단계입니다. 합성 데이터를 활용한 학습·평가·프로토타이핑 용도이며 **의료기기 소프트웨어나 실제 환자 데이터에는 사용할 수 없습니다**. [현재 상태](#4-현재-상태) · [로드맵](docs/08-roadmap.ko.md)
+> **현재 상태**: Pre-Alpha 연구용 프로토타입(`v0.2.0-alpha.1`, 트랙 L **P3**, **G0–G2** 통과, **G3–G4** 대기, 보수적 감사 `#479`) 단계입니다. 합성 데이터를 활용한 학습·평가·프로토타이핑 용도이며 **의료기기 소프트웨어·실제 운영·실제 환자 데이터에는 사용할 수 없습니다**. [현재 상태](#4-현재-상태) · [로드맵](docs/08-roadmap.ko.md) · [버전 정책](docs/versioning-policy.ko.md) · [POSIX 플랫폼 정책 (ADR-013)](docs/adr/adr-013-posix-v1-platform-policy.ko.md)
 
 [시스템 아키텍처](docs/architecture.ko.md) · [문서 허브](docs/README.ko.md) · [사용자 안내서](docs/guide/README.ko.md) · [현재 상태](docs/guide/status.ko.md) · [빠른 시작](#프로토타입-실행하기) · [예제 모음](examples/README.ko.md) · [CLI 사용법](docs/usage.ko.md) · [VS Code](editors/vscode/README.ko.md)
 
@@ -107,16 +107,16 @@ $ salus build --release
 
 ## 4. 현재 상태
 
-Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 C++20/LLVM 프로토타입** 단계에서 개발되고 있습니다. 세부 게이트 기준, 보장 항목 상태, 알려진 이상 목록(Anomaly List)은 [현재 상태](docs/guide/status.ko.md), [로드맵](docs/08-roadmap.ko.md), [Claim Ledger](spec/claims.ko.md)에서 관리합니다.
+Salus는 **언어 설계 초안**과 **실행 가능한 3-엔진 C++20/LLVM 프로토타입(`v0.2.0-alpha.1`)** 단계에서 개발되고 있습니다. 세부 게이트 기준, 보장 항목 상태, 버전 정책, 플랫폼 경계는 [현재 상태](docs/guide/status.ko.md), [로드맵](docs/08-roadmap.ko.md), [버전 정책](docs/versioning-policy.ko.md), [ADR-013](docs/adr/adr-013-posix-v1-platform-policy.ko.md), [Claim Ledger](spec/claims.ko.md)에서 관리합니다.
 
 | 아키텍처 영역 | 현재 상태 |
 |---|---|
-| **공식 트랙과 검증 게이트** | 트랙 L **P0**, **P1a**, **P1b**, **P2**를 완료해 **G0**, **G1**, **G2** 검증 게이트를 통과했습니다(2026-12-17 `P1b`/`P2` 종료·**G2 통과** 승인·**P3** 진입, 결정 #22). 후속 공식 검증 게이트 **G3–G4** 판정이 남아 있으며, Claim Ledger 78개 항목 중 프로토타입 범위 **23건 `Evidenced`**, 55건 설계 항목입니다. |
-| **컴파일러와 3-엔진 구조** | 외부 의존성 없는 C++20 프론트엔드(`compiler/prototype`) 기반 **AST 인터프리터**, **MIR VM/디버거**, **LLVM 네이티브 AOT**(`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
-| **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 필드 단위 분할 borrow, 다중 파라미터 제네릭, `concept`/연관 타입, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, 우선순위 CPU 워커 풀, `task::supervise`. |
-| **표준·런타임 백엔드** | `stdlib/salus/` 23개 모듈(`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit` 등)과 6개 `extern "C"` 헤더 기반 독립 C99 shim(ASan/UBSan 검증 완료) 및 선택형 `kcenon` C++20 어댑터(8개 저장소). |
-| **에디터 및 자동 검증** | VS Code / Antigravity 확장(`editors/vscode/`, 소스 `0.39.0`) — LSP 진단, DAP 디버거, Test Explorer, `.sal`/`.salproj` 전용 아이콘, 스케줄 탐색, 실행 기록 재생 지원; 멀티 플랫폼 CI·문서 문법·G2/G3/G3b 실행 일치·Python 없는 코어 경계 검증. |
-| **성숙도 및 임상 준비도** | 프로토타입 범위 종합 품질 **4.9 / 5.0**(언어 코어 4.9, 표준 라이브러리 4.9, 독립 C99 백엔드 5.0, `kcenon` C++20 어댑터 5.0 — 잔여 결함 **0건**); 실제 의료기기 출시 준비도 **1.5 / 5.0**(적격성 평가 전 단계). [세부 품질 평가](docs/guide/status.ko.md#보수적-품질-평가) |
+| **공식 트랙과 검증 게이트** | 트랙 L **P0**, **P1a**, **P1b**, **P2**를 완료해 **G0**, **G1**, **G2**를 통과(결정 #22)하고 **P3**에 진입했으나 공식 **G3–G4** 판정은 미완료(`#32`)입니다. Claim Ledger 78건 중 **증거 확보 18건**(프로토타입 범위), **시험함 6건**(범위 명시), **설계만 54건**입니다(PHI/Secret 0/8 검증, `#480`/`#489`). |
+| **컴파일러와 3-엔진 구조** | 외부 의존성 없는 C++20 프론트엔드(`compiler/prototype`) 기반 **AST 인터프리터**, **MIR VM/디버거**, **LLVM 네이티브 AOT**(`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX 전용 v0.x/v1 타깃(`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`)에서 언박싱 LLVM 집합체·스택리스 MIR 코루틴·`-O3` 릴리스 빌드를 지원합니다(`#483`–`#490`). |
+| **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 개별 필드 borrow 분할(disjoint field borrow), 다중 파라미터 제네릭, `concept`/연관 타입, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, `Mutex<T>`/`RwLock<T>`, 우선순위 CPU 워커 풀, `task::supervise`. |
+| **표준·런타임 백엔드** | `stdlib/salus/` 23개 모듈(`22/23` Class B 표기, `salus.net` Class A; **3-엔진 14종** + AST/MIR에서 fail-closed 종료하는 **네이티브 FFI 9종**)과 6개 `extern "C"` 헤더 기반 `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 21개 + 독립 C99 shim) 및 선택형 `kcenon` C++20 어댑터(`kcenon.lock.json` **9개 저장소** + 고정 `simdutf` `5.2.5`). |
+| **에디터 및 자동 검증** | VS Code / Antigravity 확장(`editors/vscode/`, `VERSION` `0.2.0-alpha.1`과 정합된 `0.2.0` 사전 릴리스 — LSP·DAP·테스트 탐색기·아이콘); Linux x86-64 + macOS arm64 전체 CI 회귀, 독립 C99 shim ASan/UBSan, 문서 구문 검사, Python 없는 코어 경계 검증(`#485`–`#490`). |
+| **성숙도 및 임상 준비도** | 보수적 개선 로드맵 `#479`(`#480`–`#490`) 반영 기준 **`v0.2.0-alpha.1` 사전 릴리스 연구 프로토타입(TRL 3–4)**입니다. **실제 운영 및 임상 환자 데이터에는 사용할 수 없습니다** — 외부 독립 검토 0건, G0 규격 미리보기 PDF 한계(`#32` 미결). [세부 품질 평가](docs/guide/status.ko.md#보수적-품질-평가) |
 
 ## 5. 툴체인
 

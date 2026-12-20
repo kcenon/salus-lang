@@ -81,7 +81,10 @@ class BenchmarkEvidenceTests(unittest.TestCase):
     def test_live_report_validates_all_workloads_and_records_the_measured_build(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
             path = Path(tmp) / "benchmark.json"
-            self.assertEqual(bench.main(["--compiler", str(SALUS), "--runs", "1", "--json", str(path)]), 0)
+            self.assertEqual(
+                bench.main(["--compiler", str(SALUS), "--runs", "1", "--enforce-ceilings", "--json", str(path)]),
+                0,
+            )
             report = json.loads(path.read_bytes())
         for name, source in (("compiler", SALUS), ("runtime", RUNTIME_ARCHIVE)):
             self.assertEqual(report["meta"][name + "_sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
@@ -89,14 +92,57 @@ class BenchmarkEvidenceTests(unittest.TestCase):
         for workload in report["engines"].values():
             for engine in ("ast", "mir", "native"):
                 self.assertEqual(len(workload[engine]["samples_ms"]), 1)
+                self.assertGreater(workload[engine]["peak_rss_kib"], 0)
         for workers, run in report["parallel"]["by_workers"].items():
             self.assertEqual(len(run["samples_ms"]), 1)
             self.assertEqual(run["sample_stats"], [run["stats"]])
             self.assertEqual((run["stats"]["workers"], run["stats"]["dispatched"]), (int(workers), 4))
+            self.assertGreater(run["peak_rss_kib"], 0)
+        for cmd_name in ("check", "emit_llvm"):
+            self.assertGreater(report["compiler"][cmd_name]["peak_rss_kib"], 0)
+        self.assertEqual(bench.check_perf_ceilings(report), [])
         baseline = {"engines": {"array_write": {"source_sha256": "different"}}}
         with redirect_stdout(io.StringIO()) as out:
             bench.print_report(report, baseline)
         self.assertIn("omitted (different workload source)", out.getvalue())
+
+    def test_perf_ceilings_reject_latency_rss_and_scaling_regressions(self):
+        base = {
+            "meta": {"cpu_count": 4},
+            "engines": {
+                "unit_loop": {
+                    "native_build_ms": 200.0,
+                    "ast_vs_native_x": 5.0,
+                    "ast": {"median_ms": 50.0, "peak_rss_kib": 16384.0},
+                    "mir": {"median_ms": 15.0, "peak_rss_kib": 16384.0},
+                    "native": {"median_ms": 10.0, "peak_rss_kib": 4096.0},
+                }
+            },
+            "parallel": {
+                "by_workers": {
+                    "1": {"median_ms": 250.0, "peak_rss_kib": 8192.0},
+                    "2": {"median_ms": 140.0, "speedup_vs_1w": 1.79, "peak_rss_kib": 8192.0},
+                }
+            },
+            "compiler": {
+                "check": {"median_ms": 10.0, "peak_rss_kib": 16384.0},
+                "emit_llvm": {"median_ms": 20.0, "peak_rss_kib": 16384.0},
+            },
+        }
+        self.assertEqual(bench.check_perf_ceilings(base), [])
+
+        import copy
+        for mutator, needle in (
+            (lambda r: r["engines"]["unit_loop"]["native"].__setitem__("median_ms", 9999.0), "native.median_ms"),
+            (lambda r: r["engines"]["unit_loop"]["mir"].__setitem__("peak_rss_kib", 999999.0), "mir.peak_rss_kib"),
+            (lambda r: r["engines"]["unit_loop"].__setitem__("ast_vs_native_x", 0.9), "ast_vs_native_x"),
+            (lambda r: r["parallel"]["by_workers"]["2"].__setitem__("speedup_vs_1w", 0.8), "speedup_vs_1w"),
+            (lambda r: r["compiler"]["emit_llvm"].__setitem__("median_ms", 9999.0), "emit_llvm.median_ms"),
+        ):
+            regressed = copy.deepcopy(base)
+            mutator(regressed)
+            violations = bench.check_perf_ceilings(regressed)
+            self.assertTrue(any(needle in v for v in violations), f"missing {needle} in {violations}")
 
     def test_percentile_uses_nearest_rank_and_exposes_measurement_order(self):
         samples = list(range(12, 0, -1))
@@ -265,6 +311,25 @@ class ZeroCostUnitsIRTests(unittest.TestCase):
         self.assertNotIn("@salus_owned_new", ir)
         self.assertNotIn("@salus_array_new", ir)
 
+    def test_repr_c_and_f32_i64_unit_erasure(self) -> None:
+        raw_ir = self.emit_ir(
+            "module m;\n"
+            "#[repr(C)]\n"
+            "struct Packet { d: f64; t: i32; v: f32; ns: i64; }\n"
+            "fn step(p: &Packet) -> f64 { p.d + 1.0 }\n"
+            "fn main() { let p = Packet { d: 2.0, t: 3, v: 4.0, ns: 5 }; let _ = step(&p); }\n"
+        )
+        unit_ir = self.emit_ir(
+            "module m;\n"
+            "#[repr(C)]\n"
+            "struct Packet { d: f64[mg]; t: i32[ms]; v: f32[mL]; ns: i64[ns]; }\n"
+            "fn step(p: &Packet) -> f64[mg] { p.d + 1.0[mg] }\n"
+            "fn main() { let p = Packet { d: 2.0[mg], t: 3[ms], v: 4.0[mL], ns: 5[ns] }; let _ = step(&p); }\n"
+        )
+        self.assertEqual(extract_function_bodies(raw_ir), extract_function_bodies(unit_ir))
+        self.assertNotIn("@salus_owned_new", unit_ir)
+        self.assertNotIn("@salus_owned_cell", unit_ir)
+
 
 class OptimizationSafetyTests(unittest.TestCase):
     def test_panic_helpers_marked_cold_noreturn(self) -> None:
@@ -306,45 +371,72 @@ class OptimizationSafetyTests(unittest.TestCase):
                 self.assertEqual(emitted.returncode, 0, emitted.stderr)
                 exe_o0 = build_with_opt(emitted.stdout, td_path, name, "-O0")
                 exe_o2 = build_with_opt(emitted.stdout, td_path, name, "-O2")
+                exe_o3 = build_with_opt(emitted.stdout, td_path, name, "-O3")
+                exe_rel = td_path / f"{name}_release"
+                rb = run_salus("build", "--release", "-o", str(exe_rel), str(sal_path))
+                self.assertEqual(rb.returncode, 0, rb.stderr)
                 r0 = subprocess.run([str(exe_o0)], capture_output=True, text=True, timeout=15.0)
                 r2 = subprocess.run([str(exe_o2)], capture_output=True, text=True, timeout=15.0)
+                r3 = subprocess.run([str(exe_o3)], capture_output=True, text=True, timeout=15.0)
+                r_rel = subprocess.run([str(exe_rel)], capture_output=True, text=True, timeout=15.0)
                 self.assertNotEqual(r0.returncode, 0, f"{name} -O0 unexpectedly succeeded")
                 self.assertEqual(r0.returncode, r2.returncode, f"{name} exit code mismatch between -O0 and -O2")
+                self.assertEqual(r0.returncode, r3.returncode, f"{name} exit code mismatch between -O0 and -O3")
+                self.assertEqual(r0.returncode, r_rel.returncode, f"{name} exit code mismatch in --release")
                 self.assertIn(expected_err, r0.stderr)
                 self.assertEqual(r0.stderr, r2.stderr, f"{name} diagnostic mismatch between -O0 and -O2")
+                self.assertEqual(r0.stderr, r3.stderr, f"{name} diagnostic mismatch between -O0 and -O3")
 
     def test_o0_and_o2_preserve_effect_order_across_panic(self) -> None:
         src = (
             "module m;\n"
             "struct Guard {\n"
             "    tag: i32;\n"
-            "    ~Guard() { io::println(f\"drop:{self.tag}\"); }\n"
+            "    ~Guard() { io::println(f\"drop:{self.tag}\"); trace::audit(f\"audit-drop:{self.tag}\"); }\n"
             "}\n"
             "fn work(x: i32) -> i32 {\n"
             "    let g = Guard { tag: 7 };\n"
             "    io::println(\"before\");\n"
+            "    trace::audit(\"audit-before\");\n"
             "    let y = x + 1;\n"
             "    io::println(\"after\");\n"
+            "    trace::audit(\"audit-after\");\n"
             "    let _ = g;\n"
             "    y\n"
             "}\n"
-            "fn main() { let _ = work(2147483647); }\n"
+            "fn main() { let _ = work(__INPUT__); }\n"
         )
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            sal_path = td_path / "effect_order.sal"
-            sal_path.write_text(src, encoding="utf-8")
-            emitted = run_salus("emit-llvm", str(sal_path))
-            self.assertEqual(emitted.returncode, 0, emitted.stderr)
-            exe_o0 = build_with_opt(emitted.stdout, td_path, "effect", "-O0")
-            exe_o2 = build_with_opt(emitted.stdout, td_path, "effect", "-O2")
-            r0 = subprocess.run([str(exe_o0)], capture_output=True, text=True, timeout=15.0)
-            r2 = subprocess.run([str(exe_o2)], capture_output=True, text=True, timeout=15.0)
-            self.assertNotEqual(r0.returncode, 0)
-            self.assertEqual(r0.returncode, r2.returncode)
-            self.assertEqual(r0.stdout.splitlines(), ["before", "drop:7"])
-            self.assertEqual(r2.stdout.splitlines(), ["before", "drop:7"])
-            self.assertEqual(r0.stderr, r2.stderr)
+            for label, val, expect_ok in (("panic", "2147483647", False), ("ok", "41", True)):
+                sal_path = td_path / f"effect_{label}.sal"
+                sal_path.write_text(src.replace("__INPUT__", val), encoding="utf-8")
+                rm = run_salus("run", "--engine", "mir", str(sal_path))
+                emitted = run_salus("emit-llvm", str(sal_path))
+                self.assertEqual(emitted.returncode, 0, emitted.stderr)
+                exe_o0 = build_with_opt(emitted.stdout, td_path, f"effect_{label}", "-O0")
+                exe_o2 = build_with_opt(emitted.stdout, td_path, f"effect_{label}", "-O2")
+                exe_o3 = build_with_opt(emitted.stdout, td_path, f"effect_{label}", "-O3")
+                exe_rel = td_path / f"effect_{label}_rel"
+                rb = run_salus("build", "--release", "-o", str(exe_rel), str(sal_path))
+                self.assertEqual(rb.returncode, 0, rb.stderr)
+                runs = [rm] + [
+                    subprocess.run([str(e)], capture_output=True, text=True, timeout=15.0)
+                    for e in (exe_o0, exe_o2, exe_o3, exe_rel)
+                ]
+                expected_lines = ["before", "after", "drop:7"] if expect_ok else ["before", "drop:7"]
+                expected_rc = 0 if expect_ok else 1
+                for proc in runs:
+                    self.assertEqual(proc.returncode, expected_rc)
+                    self.assertEqual(proc.stdout.splitlines(), expected_lines)
+                    if expect_ok:
+                        self.assertEqual(proc.stderr, "audit:audit-before\naudit:audit-after\naudit:audit-drop:7\n")
+                # MIR, -O0, -O2, -O3 panic diagnostics match before --release filename normalization
+                for proc in runs[1:4]:
+                    self.assertEqual(runs[0].stderr, proc.stderr)
+                if not expect_ok:
+                    self.assertIn("audit:audit-before\naudit:audit-drop:7\n", runs[4].stderr)
+                    self.assertIn("i32 overflow", runs[4].stderr)
 
 
 class CompilerScalingTests(unittest.TestCase):
@@ -534,6 +626,164 @@ class BoundedMemoryTests(unittest.TestCase):
             self.assertEqual(rm.returncode, rn.returncode)
             self.assertEqual(rm.stdout, rn.stdout)
             self.assertEqual(rm.stdout.splitlines(), [f"d{i}" for i in range(9)])
+
+
+class UnboxedAggregatesAndIterativeDropTests(unittest.TestCase):
+    def test_unboxed_aggregates_hot_loop_emits_zero_heap_calls(self) -> None:
+        src = (
+            "module unbox;\n"
+            "struct Pair { a: i32; b: f64; }\n"
+            "enum Mode { Direct(i32), Scaled(i32, i32), Off }\n"
+            "fn bump(p: &mut Pair, m: Mode, xs: [i32; 8], idx: i32) -> i32 {\n"
+            "    p.a = p.a + 1;\n"
+            "    var copy_xs = xs;\n"
+            "    copy_xs[idx] = p.a;\n"
+            "    let delta = match m {\n"
+            "        Mode::Direct(v) => v,\n"
+            "        Mode::Scaled(v, k) => v * k,\n"
+            "        Mode::Off => 0,\n"
+            "    };\n"
+            "    let opt: Option<i32> = Option::Some(copy_xs[idx] + delta);\n"
+            "    let opt_v = match opt { Option::Some(v) => v, Option::None => 0 };\n"
+            "    let res: Result<i32, Mode> = Result::Ok(opt_v);\n"
+            "    let res_v = match res { Result::Ok(v) => v, Result::Err(_) => 0 };\n"
+            "    let tup = (res_v, p.b);\n"
+            "    tup.0\n"
+            "}\n"
+            "fn main() {\n"
+            "    var p = Pair { a: 0, b: 2.5 };\n"
+            "    let xs: [i32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];\n"
+            "    var i: i32 = 0;\n"
+            "    var acc: i32 = 0;\n"
+            "    while i < 1000 {\n"
+            "        let mode = if i % 2 == 0 { Mode::Scaled(2, 3) } else { Mode::Direct(6) };\n"
+            "        acc += bump(&mut p, mode, xs, i % 8);\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    io::println(f\"{acc} {p.a}\");\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            p = td_path / "unbox.sal"
+            p.write_text(src, encoding="utf-8")
+            ir_proc = run_salus("emit-llvm", str(p))
+            self.assertEqual(ir_proc.returncode, 0, ir_proc.stderr)
+            for forbidden in (
+                "@salus_owned_new",
+                "@salus_owned_cell",
+                "@salus_owned_drop",
+                "@salus_array_new",
+                "@salus_array_at",
+                "@salus_array_for_write",
+            ):
+                self.assertNotIn(forbidden, ir_proc.stdout)
+            self.assertIn("getelementptr inbounds", ir_proc.stdout)
+
+            ra = run_salus("run", "--engine", "ast", str(p))
+            rm = run_salus("run", "--engine", "mir", str(p))
+            exe_dbg = td_path / "unbox_dbg"
+            exe_rel = td_path / "unbox_rel"
+            exe_san = td_path / "unbox_san"
+            self.assertEqual(run_salus("build", "-o", str(exe_dbg), str(p)).returncode, 0)
+            self.assertEqual(run_salus("build", "--release", "-o", str(exe_rel), str(p)).returncode, 0)
+            self.assertEqual(run_salus("build", "--sanitize-native", "-o", str(exe_san), str(p)).returncode, 0)
+            rd = subprocess.run([str(exe_dbg)], capture_output=True, text=True, timeout=15.0)
+            rr = subprocess.run([str(exe_rel)], capture_output=True, text=True, timeout=15.0)
+            rs = subprocess.run([str(exe_san)], capture_output=True, text=True, timeout=15.0)
+            for proc in (ra, rm, rd, rr, rs):
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "506500 1000\n", ""))
+
+    def test_iterative_owned_drop_100k_nodes_without_stack_overflow(self) -> None:
+        cpp_harness = """\
+#include "native_object.hpp"
+#include <atomic>
+#include <cstdint>
+#include <pthread.h>
+#include <vector>
+
+extern "C" void salus_owned_drop(salus::native::Object* ptr, std::int32_t depth);
+
+static std::atomic<int> g_dtors{0};
+static void count_dtor(std::int32_t, void*) { g_dtors.fetch_add(1, std::memory_order_relaxed); }
+
+static void* worker(void*) {
+    salus::native::Object* head = nullptr;
+    for (int i = 0; i < 100000; ++i) {
+        auto* node = salus_owned_new(1, count_dtor, nullptr, 1, 1);
+        *static_cast<void**>(salus_owned_cell(node, 0)) = head;
+        salus_owned_tag(node, 0, 1); // OwnedChild::Owned
+        head = node;
+    }
+    salus_owned_drop(head, 0);
+
+    auto* payload = salus_owned_new(1, count_dtor, nullptr, 1, 1);
+    auto* a1 = salus_arc_wrap(payload);
+    auto* a2 = salus_arc_clone(a1);
+    if (a1 != payload || a2 != payload || salus_arc_borrow(a2) != payload) return (void*)1;
+    salus_owned_drop(a1, 0);
+    if (g_dtors.load() != 100000) return (void*)2;
+    salus_owned_drop(a2, 0);
+    return g_dtors.load() == 100001 ? nullptr : (void*)3;
+}
+
+int main() {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
+    pthread_t th;
+    if (pthread_create(&th, &attr, worker, nullptr) != 0) return 10;
+    void* ret = nullptr;
+    pthread_join(th, &ret);
+    pthread_attr_destroy(&attr);
+    return ret == nullptr ? 0 : 1;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            cpp_file = td_path / "drop100k.cpp"
+            exe = td_path / "drop100k"
+            cpp_file.write_text(cpp_harness, encoding="utf-8")
+            comp = subprocess.run(
+                [CLANGXX, "-std=c++20", "-O2", f"-I{ROOT / 'compiler/prototype'}",
+                 str(cpp_file), str(RUNTIME_ARCHIVE), "-pthread", "-o", str(exe)],
+                capture_output=True, text=True, timeout=60.0,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30.0)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            sal_file = td_path / "nodes100k.sal"
+            sal_file.write_text(
+                "module nodes100k;\n"
+                "struct ChainNode {\n"
+                "    val: i32;\n"
+                "    ~ChainNode() { }\n"
+                "    fn read(&self) -> i32 { self.val }\n"
+                "}\n"
+                "fn main() {\n"
+                "    var nodes: Vec<ChainNode> = Vec::<ChainNode>::new();\n"
+                "    var i: i32 = 0;\n"
+                "    while i < 100000 {\n"
+                "        nodes.push(ChainNode { val: i });\n"
+                "        i += 1;\n"
+                "    }\n"
+                "    let shared: Arc<ChainNode> = Arc::new(ChainNode { val: 42 });\n"
+                "    let shared2: Arc<ChainNode> = shared.clone();\n"
+                "    io::println(f\"{nodes.len()} {shared2.read()}\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            sal_bin = td_path / "tree100k_bin"
+            rb = run_salus("build", "-o", str(sal_bin), str(sal_file))
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            rr = subprocess.run([str(sal_bin)], capture_output=True, text=True, timeout=30.0)
+            self.assertEqual((rr.returncode, rr.stdout), (0, "100000 42\n"), rr.stderr)
+            san_bin = td_path / "tree100k_san"
+            rsb = run_salus("build", "--sanitize-native", "-o", str(san_bin), str(sal_file))
+            self.assertEqual(rsb.returncode, 0, rsb.stderr)
+            rsr = subprocess.run([str(san_bin)], capture_output=True, text=True, timeout=30.0)
+            self.assertEqual((rsr.returncode, rsr.stdout), (0, "100000 42\n"), rsr.stderr)
 
 
 if __name__ == "__main__":

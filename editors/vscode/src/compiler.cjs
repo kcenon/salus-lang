@@ -10,10 +10,10 @@ const execute = promisify(execFile);
 const binary = process.platform === "win32" ? "salus.exe" : "salus";
 
 function workspaceFolder(document) {
-  const containing = vscode.workspace.getWorkspaceFolder(document.uri);
+  const containing = document?.uri && vscode.workspace.getWorkspaceFolder(document.uri);
   if (containing) return containing;
   const folders = vscode.workspace.workspaceFolders || [];
-  return document.isUntitled && folders.length === 1 ? folders[0] : undefined;
+  return (!document || document.isUntitled) && folders.length === 1 ? folders[0] : undefined;
 }
 
 async function executable(file) {
@@ -39,7 +39,7 @@ async function configuredTool(value, folder, setting) {
 
 // 설정한 도구와 패키지에 든 도구를 정해진 순서로 찾는다. 선택된 실행 파일은 린트·실행·디버깅 경로에서 공유한다.
 async function resolveCompiler(document, context) {
-  const config = vscode.workspace.getConfiguration("salus", document.uri);
+  const config = vscode.workspace.getConfiguration("salus", document?.uri);
   const key = config.get("compilerPath", "").trim() ? "compilerPath" : "lint.compilerPath";
   const configured = config.get(key, "").trim();
   const folder = workspaceFolder(document);

@@ -70,6 +70,8 @@ class G4ReviewDossierTests(unittest.TestCase):
         dossier = g4_review_dossier.build_dossier(compiler=SALUS)
         self.assertEqual(dossier["schema"], "salus-g4-review-dossier-v1")
         self.assertEqual(dossier["technical_prerequisites_status"], "pass")
+        # PT-F15 and PT-F16 were resolved by #482, so internal LLM-proxy gates pass while
+        # clinical/v1 external gates stay strictly fail-closed until independent human reviews occur.
         self.assertTrue(dossier["personal_milestone_ready"])
         self.assertFalse(dossier["clinical_regulatory_ready"])
         self.assertFalse(dossier["v1_release_ready"])
@@ -82,9 +84,15 @@ class G4ReviewDossierTests(unittest.TestCase):
             self.assertEqual(llm_proxy[key]["decision_ref"], "Decision #23")
             self.assertEqual(llm_proxy[key]["independent_human_reviewers"], 0)
             self.assertIs(llm_proxy[key]["clinical_clearance"], False)
-            self.assertEqual(llm_proxy[key]["status"], "verified")
+        self.assertEqual(llm_proxy["ra_review_71"]["status"], "verified")
+        self.assertTrue(llm_proxy["ra_review_71"]["personal_milestone_ready"])
         self.assertEqual(llm_proxy["ra_review_71"]["blocking_findings"], 0)
+        self.assertEqual(llm_proxy["pentest_73"]["status"], "verified")
+        self.assertTrue(llm_proxy["pentest_73"]["personal_milestone_ready"])
         self.assertEqual(llm_proxy["pentest_73"]["unresolved_critical_high"], 0)
+        self.assertEqual(llm_proxy["pentest_73"]["reopened_findings"], [])
+        self.assertEqual(llm_proxy["medical_domain_73"]["status"], "verified")
+        self.assertTrue(llm_proxy["medical_domain_73"]["personal_milestone_ready"])
         self.assertEqual(llm_proxy["medical_domain_73"]["verified_features"], 7)
         self.assertEqual(
             llm_proxy["medical_domain_73"]["deferred_prototype_boundaries"],
@@ -134,6 +142,7 @@ class G4ReviewDossierTests(unittest.TestCase):
             (("llm_proxy_review", "ra_review_71", "status"), "pending"),
             (("llm_proxy_review", "ra_review_71", "blocking_findings"), 1),
             (("llm_proxy_review", "ra_review_71", "independent_human_reviewers"), True),
+            (("llm_proxy_review", "pentest_73", "status"), "remediation_required"),
             (("llm_proxy_review", "pentest_73", "unresolved_critical_high"), 1),
             (("llm_proxy_review", "pentest_73", "clinical_clearance"), True),
             (("llm_proxy_review", "medical_domain_73", "verified_features"), 6),

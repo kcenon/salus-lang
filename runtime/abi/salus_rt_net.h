@@ -25,6 +25,9 @@ enum salus_net_status {
 /* Cross-backend contract limits enforced identically by standalone C99 and kcenon::network. */
 #define SALUS_NET_MAX_TIMEOUT_MS 300000
 #define SALUS_NET_MAX_IO_BYTES (4 * 1024 * 1024)
+#define SALUS_NET_MAX_EXTRA_HEADERS 64
+#define SALUS_NET_MAX_EXTRA_HEADER_BYTES 32768
+#define SALUS_TLS_SYSTEM_CA_SENTINEL "@system"
 
 /* TLS minimum protocol profiles matching kcenon::network::tls_profile. */
 enum salus_tls_profile {
@@ -69,7 +72,8 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
 const char* salus_rt_tls_protocol_version(int32_t stream_handle);
 int32_t salus_rt_tls_close(int32_t handle);
 
-/* HTTP/1.1 & HTTPS/mTLS client/server helpers (CL-09 mandatory timeouts). */
+/* HTTP/1.1 & HTTPS/mTLS client/server helpers (CL-09 mandatory timeouts).
+ * ca_pem may be a PEM bundle path or "@system" (SALUS_TLS_SYSTEM_CA_SENTINEL) to opt into OS CA roots. */
 int32_t salus_rt_http_request(
     const char* method,
     const char* host,
@@ -91,8 +95,37 @@ int32_t salus_rt_https_request(
     const char* client_key_pem,
     int32_t timeout_ms);
 
+int32_t salus_rt_http_request_ex(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* body_or_hex,
+    int32_t binary_body,
+    int32_t timeout_ms);
+
+int32_t salus_rt_https_request_ex(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* body_or_hex,
+    int32_t binary_body,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t timeout_ms);
+
 int32_t salus_rt_http_response_status(int32_t resp_handle);
 const char* salus_rt_http_response_body(int32_t resp_handle);
+const char* salus_rt_http_response_header(int32_t resp_handle, const char* name);
+const char* salus_rt_http_response_headers(int32_t resp_handle);
+int32_t salus_rt_http_response_body_len(int32_t resp_handle);
+const char* salus_rt_http_response_body_hex(int32_t resp_handle);
 int32_t salus_rt_http_response_close(int32_t resp_handle);
 
 /* Sends an HTTP/1.1 response on tls_stream_handle. Empty/NULL content_type defaults to
@@ -102,6 +135,15 @@ int32_t salus_rt_http_send_response(
     int32_t status_code,
     const char* content_type,
     const char* body,
+    int32_t timeout_ms);
+
+int32_t salus_rt_http_send_response_ex(
+    int32_t tls_stream_handle,
+    int32_t status_code,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* body_or_hex,
+    int32_t binary_body,
     int32_t timeout_ms);
 
 #ifdef __cplusplus

@@ -51,6 +51,11 @@ export fn main() -> i32 {
         return 13;
     }
 
+    let q0: i32 = pool::queued_count(h);
+    if q0 != 0 {
+        return 24;
+    }
+
     let c: i64 = pool::claims(h);
     if c < 3 {
         return 14;
@@ -96,6 +101,15 @@ export fn main() -> i32 {
         return 23;
     }
 
+    match pool::create_raii(2) {
+        Result::Ok(wp) => {
+            var pool_raii = wp;
+            if pool_raii.queued_count() != 0 { return 25; }
+            if pool_raii.run_i32(pool::prio_high(), 11, 8) <= 0 { return 26; }
+        }
+        Result::Err(_) => { return 27; }
+    }
+
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -105,9 +119,13 @@ CPP_ABI_HARNESS = r"""
 #include "salus_rt_pool.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <vector>
 
 struct AddCtx {
     int32_t a;
@@ -121,6 +139,211 @@ static int32_t add_job(void* raw) {
 
 static int32_t throwing_job(void*) {
     throw std::runtime_error("intentional panic inside C ABI callback");
+}
+
+struct Gate {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+};
+
+static int32_t gate_job(void* raw) {
+    auto* g = static_cast<Gate*>(raw);
+    std::unique_lock<std::mutex> lock(g->mu);
+    g->entered = true;
+    g->cv.notify_all();
+    g->cv.wait(lock, [&] { return g->release; });
+    return 1;
+}
+
+struct OrderLog {
+    std::mutex mu;
+    std::vector<int32_t> seen;
+};
+
+struct OrderItem {
+    OrderLog* log;
+    int32_t tag;
+    std::atomic<int>* ran_count = nullptr;
+};
+
+static int32_t record_order_job(void* raw) {
+    auto* item = static_cast<OrderItem*>(raw);
+    if (item->ran_count) item->ran_count->fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(item->log->mu);
+    item->log->seen.push_back(item->tag);
+    return item->tag;
+}
+
+struct ClaimItem {
+    std::atomic<uint64_t>* last_order;
+    std::atomic<int32_t>* wrong_worker;
+    int32_t tag;
+};
+
+static int32_t claim_job(void* raw, uint32_t worker_idx, uint64_t claim_order) {
+    auto* item = static_cast<ClaimItem*>(raw);
+    if (worker_idx != 0) item->wrong_worker->fetch_add(1, std::memory_order_relaxed);
+    uint64_t prev = item->last_order->exchange(claim_order, std::memory_order_relaxed);
+    if (claim_order == 0 || claim_order == prev) item->wrong_worker->fetch_add(1, std::memory_order_relaxed);
+    return item->tag;
+}
+
+static bool test_priority_aging_backpressure_and_ordered() {
+    // 1. Strict priority order (HIGH > NORMAL > LOW)
+    int32_t p = salus_rt_pool_create(1);
+    if (p < 1) return false;
+    {
+        Gate gate;
+        int64_t g_id = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, gate_job, &gate, &g_id) != SALUS_RT_OK) return false;
+        {
+            std::unique_lock<std::mutex> lock(gate.mu);
+            if (!gate.cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate.entered; })) return false;
+        }
+        OrderLog log;
+        OrderItem lo{&log, 3}, med{&log, 2}, hi{&log, 1};
+        int64_t jl = 0, jm = 0, jh = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, record_order_job, &lo, &jl) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, record_order_job, &med, &jm) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, record_order_job, &hi, &jh) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_queued_count(p) != 3) return false;
+        {
+            std::lock_guard<std::mutex> lock(gate.mu);
+            gate.release = true;
+            gate.cv.notify_all();
+        }
+        int32_t out = 0;
+        if (salus_rt_pool_wait(p, g_id, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(p, jl, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(p, jm, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(p, jh, &out) != SALUS_RT_OK) return false;
+        if (log.seen.size() != 3 || log.seen[0] != 1 || log.seen[1] != 2 || log.seen[2] != 3) return false;
+    }
+
+    // 2. Aging fairness: 1 LOW enqueued before 20 HIGH must not starve past position 17
+    {
+        Gate gate;
+        int64_t g_id = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, gate_job, &gate, &g_id) != SALUS_RT_OK) return false;
+        {
+            std::unique_lock<std::mutex> lock(gate.mu);
+            if (!gate.cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate.entered; })) return false;
+        }
+        OrderLog log;
+        OrderItem lo{&log, 999};
+        int64_t j_lo = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_LOW, record_order_job, &lo, &j_lo) != SALUS_RT_OK) return false;
+        std::vector<OrderItem> highs(20, OrderItem{&log, 1});
+        std::vector<int64_t> high_ids(20, 0);
+        for (size_t i = 0; i < 20; ++i) {
+            if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, record_order_job, &highs[i], &high_ids[i]) != SALUS_RT_OK)
+                return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(gate.mu);
+            gate.release = true;
+            gate.cv.notify_all();
+        }
+        int32_t out = 0;
+        if (salus_rt_pool_wait(p, g_id, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(p, j_lo, &out) != SALUS_RT_OK) return false;
+        for (int64_t jid : high_ids) {
+            if (salus_rt_pool_wait(p, jid, &out) != SALUS_RT_OK) return false;
+        }
+        size_t lo_pos = log.seen.size();
+        for (size_t i = 0; i < log.seen.size(); ++i) {
+            if (log.seen[i] == 999) { lo_pos = i; break; }
+        }
+        if (lo_pos == 0 || lo_pos >= 18) return false;
+    }
+
+    // 3. Bounded backpressure (256 max queued) + cancel_job
+    {
+        Gate gate;
+        int64_t g_id = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, gate_job, &gate, &g_id) != SALUS_RT_OK) return false;
+        {
+            std::unique_lock<std::mutex> lock(gate.mu);
+            if (!gate.cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate.entered; })) return false;
+        }
+        std::atomic<int> cancelled_ran{0};
+        OrderLog log;
+        OrderItem victim{&log, 777, &cancelled_ran};
+        std::vector<OrderItem> filler(256, OrderItem{&log, 1});
+        std::vector<int64_t> ids(256, 0);
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, record_order_job, &victim, &ids[0]) != SALUS_RT_OK) return false;
+        for (size_t i = 1; i < 256; ++i) {
+            if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, record_order_job, &filler[i], &ids[i]) != SALUS_RT_OK)
+                return false;
+        }
+        if (salus_rt_pool_queued_count(p) != 256) return false;
+        int64_t extra = 0;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_HIGH, record_order_job, &filler[0], &extra) != SALUS_RT_ERR_FULL)
+            return false;
+        if (salus_rt_pool_cancel_job(p, ids[0]) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_cancel_job(p, ids[0]) != SALUS_RT_ERR_NOT_FOUND) return false;
+        if (salus_rt_pool_queued_count(p) != 255) return false;
+        int32_t dummy = 0;
+        if (salus_rt_pool_wait(p, ids[0], &dummy) != SALUS_RT_ERR_NOT_FOUND) return false;
+        if (salus_rt_pool_submit(p, SALUS_RT_PRIO_NORMAL, record_order_job, &filler[0], &ids[0]) != SALUS_RT_OK)
+            return false;
+        {
+            std::lock_guard<std::mutex> lock(gate.mu);
+            gate.release = true;
+            gate.cv.notify_all();
+        }
+        if (salus_rt_pool_wait(p, g_id, &dummy) != SALUS_RT_OK) return false;
+        for (int64_t jid : ids) {
+            if (salus_rt_pool_wait(p, jid, &dummy) != SALUS_RT_OK) return false;
+        }
+        if (cancelled_ran.load() != 0) return false;
+    }
+    if (salus_rt_pool_destroy(p) != SALUS_RT_OK) return false;
+
+    // 4. create_ordered ([LOW, HIGH] omits NORMAL) + submit_with_claim
+    const int32_t bad_dup[] = {SALUS_RT_PRIO_HIGH, SALUS_RT_PRIO_HIGH};
+    const int32_t bad_cnt[] = {2};
+    if (salus_rt_pool_create_ordered(1, bad_dup, bad_cnt) != SALUS_RT_ERR_INVALID) return false;
+    const int32_t ord_prios[] = {SALUS_RT_PRIO_LOW, SALUS_RT_PRIO_HIGH};
+    const int32_t ord_cnts[] = {2};
+    int32_t op = salus_rt_pool_create_ordered(1, ord_prios, ord_cnts);
+    if (op < 1) return false;
+    int64_t bad_j = 0;
+    if (salus_rt_pool_submit(op, SALUS_RT_PRIO_NORMAL, add_job, nullptr, &bad_j) != SALUS_RT_ERR_INVALID) return false;
+    {
+        Gate gate;
+        int64_t g_id = 0;
+        if (salus_rt_pool_submit(op, SALUS_RT_PRIO_LOW, gate_job, &gate, &g_id) != SALUS_RT_OK) return false;
+        {
+            std::unique_lock<std::mutex> lock(gate.mu);
+            if (!gate.cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate.entered; })) return false;
+        }
+        OrderLog log;
+        OrderItem hi{&log, 1}, lo{&log, 3};
+        int64_t jh = 0, jl = 0, jc = 0;
+        std::atomic<uint64_t> last_order{0};
+        std::atomic<int32_t> wrong_worker{0};
+        ClaimItem ci{&last_order, &wrong_worker, 55};
+        if (salus_rt_pool_submit(op, SALUS_RT_PRIO_HIGH, record_order_job, &hi, &jh) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_submit(op, SALUS_RT_PRIO_LOW, record_order_job, &lo, &jl) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_submit_with_claim(op, SALUS_RT_PRIO_HIGH, claim_job, &ci, &jc) != SALUS_RT_OK) return false;
+        {
+            std::lock_guard<std::mutex> lock(gate.mu);
+            gate.release = true;
+            gate.cv.notify_all();
+        }
+        int32_t out = 0;
+        if (salus_rt_pool_wait(op, g_id, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(op, jh, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(op, jl, &out) != SALUS_RT_OK) return false;
+        if (salus_rt_pool_wait(op, jc, &out) != SALUS_RT_OK || out != 55) return false;
+        if (wrong_worker.load() != 0 || last_order.load() == 0) return false;
+        if (log.seen.size() != 2 || log.seen[0] != 3 || log.seen[1] != 1) return false;
+    }
+    if (salus_rt_pool_destroy(op) != SALUS_RT_OK) return false;
+    return true;
 }
 
 int main() {
@@ -153,6 +376,7 @@ int main() {
 
     if (salus_rt_pool_destroy(h) != SALUS_RT_OK) return 15;
     if (salus_rt_pool_destroy(h) != SALUS_RT_ERR_NOT_FOUND) return 16;
+    if (!test_priority_aging_backpressure_and_ordered()) return 17;
     return 0;
 }
 """

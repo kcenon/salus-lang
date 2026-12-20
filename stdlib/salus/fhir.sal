@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.fhir;
 
 import salus.json;
@@ -27,6 +28,7 @@ export struct FhirObservation {
 }
 
 /// Validates FHIR R4 `id` datatype: `[A-Za-z0-9\-\.]{1,64}`.
+#[req("REQ-MED-FHIR")]
 export fn validate_fhir_id(id: str) -> bool {
     let n = text::byte_len(id);
     if n < 1 || n > 64 {
@@ -64,6 +66,7 @@ fn days_in_month(y: i32, m: i32) -> i32 {
 }
 
 /// Validates FHIR R4 `date` (`YYYY`, `YYYY-MM`, `YYYY-MM-DD` with calendar bounds, or empty if omitted).
+#[req("REQ-MED-FHIR")]
 export fn validate_fhir_date(d: str) -> bool {
     let n = text::byte_len(d);
     if n == 0 {
@@ -109,6 +112,7 @@ export fn validate_fhir_date(d: str) -> bool {
 }
 
 /// Validates FHIR R4 Observation.status ValueSet.
+#[req("REQ-MED-FHIR")]
 export fn validate_observation_status(status: str) -> bool {
     status == "registered" || status == "preliminary" || status == "final" ||
     status == "amended" || status == "corrected" || status == "cancelled" ||
@@ -116,17 +120,20 @@ export fn validate_observation_status(status: str) -> bool {
 }
 
 /// Validates FHIR R4 AdministrativeGender ValueSet.
+#[req("REQ-MED-FHIR")]
 export fn validate_gender(gender: str) -> bool {
     gender == "male" || gender == "female" || gender == "other" || gender == "unknown"
 }
 
 /// Validates FHIR R4 Bundle.type ValueSet (common clinical subset).
+#[req("REQ-MED-FHIR")]
 export fn validate_bundle_type(bundle_type: str) -> bool {
     bundle_type == "document" || bundle_type == "message" || bundle_type == "transaction" ||
     bundle_type == "batch" || bundle_type == "searchset" || bundle_type == "collection"
 }
 
 /// Serializes a validated `FhirPatient` to FHIR R4 JSON, omitting empty optional fields.
+#[req("REQ-MED-FHIR")]
 export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
     if !validate_fhir_id(p.id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must match [A-Za-z0-9-.]{1,64}" });
@@ -169,6 +176,7 @@ export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
 }
 
 /// Serializes a validated `FhirObservation` to FHIR R4 JSON.
+#[req("REQ-MED-FHIR")]
 export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> {
     if !validate_fhir_id(o.id) {
         return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must match [A-Za-z0-9-.]{1,64}" });
@@ -211,7 +219,8 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
 }
 
 /// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.
-/// Validates that every entry is a non-empty JSON object containing a non-empty `resourceType`.
+/// Validates that every entry is valid JSON, contains a non-empty `resourceType`, and contains no `modifierExtension` (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str, FhirError> {
     if !validate_bundle_type(bundle_type) {
         return Err(FhirError { code: "E_FHIR_BUNDLE", detail: "invalid FHIR Bundle.type" });
@@ -223,8 +232,11 @@ export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str,
     let n = entries.len();
     while i < n {
         let res = strings::trim(entries[i]);
-        if !strings::starts_with(res, "{") || !strings::ends_with(res, "}") {
+        if !strings::starts_with(res, "{") || !strings::ends_with(res, "}") || !json::is_valid(res) {
             return Err(FhirError { code: "E_FHIR_ENTRY", detail: "Bundle entry must be a valid JSON object" });
+        }
+        if (strings::contains(res, "\\") || strings::contains(res, "modifier")) && contains_modifier_extension_key(res) {
+            return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
         }
         let rtype = parse_resource_type(res)?;
         if bundle_type == "transaction" || bundle_type == "batch" {
@@ -349,6 +361,7 @@ fn contains_modifier_extension_key(doc: str) -> bool {
 }
 
 /// Fail-closed check for any `modifierExtension` member anywhere in a FHIR JSON document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn has_modifier_extension(doc: str) -> bool {
     if !json::is_valid(doc) {
         return true;
@@ -357,6 +370,7 @@ export fn has_modifier_extension(doc: str) -> bool {
 }
 
 /// Extracts `resourceType` from a FHIR JSON document.
+#[req("REQ-MED-FHIR")]
 export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
     let rt = json::try_get_str(doc, "resourceType");
     match rt {
@@ -372,6 +386,7 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
 
 /// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
 /// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     if !json::is_valid(doc) {
         return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
@@ -418,6 +433,7 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
 }
 
 /// Parses and validates `status` from a FHIR R4 Observation JSON document (CL-22).
+#[req("REQ-MED-FHIR")]
 export fn parse_observation_status(doc: str) -> Result<str, FhirError> {
     if !json::is_valid(doc) {
         return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
@@ -434,4 +450,684 @@ export fn parse_observation_status(doc: str) -> Result<str, FhirError> {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid Observation.status" });
     }
     return Ok(st);
+}
+
+/// Parses a JSON decimal lexeme (`-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?`) into a finite `f64`.
+#[req("REQ-MED-FHIR")]
+export fn parse_decimal_f64(s: str) -> f64? {
+    let n = text::byte_len(s);
+    if n < 1 {
+        return None;
+    }
+    var i: i32 = 0;
+    var neg: bool = false;
+    if text::byte_at(s, i) == 45 {
+        neg = true;
+        i += 1;
+    }
+    if i >= n {
+        return None;
+    }
+    var val: f64 = 0.0;
+    var int_digits: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 48 || b > 57 {
+            break;
+        }
+        val = val * 10.0 + ((b - 48) as f64);
+        int_digits += 1;
+        i += 1;
+    }
+    if int_digits == 0 {
+        return None;
+    }
+    if i < n && text::byte_at(s, i) == 46 {
+        i += 1;
+        var frac_digits: i32 = 0;
+        var scale: f64 = 0.1;
+        while i < n {
+            let b = text::byte_at(s, i);
+            if b < 48 || b > 57 {
+                break;
+            }
+            val = val + ((b - 48) as f64) * scale;
+            scale = scale * 0.1;
+            frac_digits += 1;
+            i += 1;
+        }
+        if frac_digits == 0 {
+            return None;
+        }
+    }
+    if i < n && (text::byte_at(s, i) == 101 || text::byte_at(s, i) == 69) {
+        i += 1;
+        var exp_neg: bool = false;
+        if i < n && (text::byte_at(s, i) == 43 || text::byte_at(s, i) == 45) {
+            exp_neg = text::byte_at(s, i) == 45;
+            i += 1;
+        }
+        var exp_val: i32 = 0;
+        var exp_digits: i32 = 0;
+        while i < n {
+            let b = text::byte_at(s, i);
+            if b < 48 || b > 57 {
+                return None;
+            }
+            if exp_val < 1000 {
+                exp_val = exp_val * 10 + (b - 48);
+            }
+            exp_digits += 1;
+            i += 1;
+        }
+        if exp_digits == 0 || exp_val > 308 {
+            return None;
+        }
+        var k: i32 = 0;
+        while k < exp_val {
+            val = if exp_neg {
+                val * 0.1
+            } else {
+                val * 10.0
+            };
+            k += 1;
+        }
+    }
+    if i != n || !val.is_finite() {
+        return None;
+    }
+    return Some(if neg {
+        -val
+    } else {
+        val
+    });
+}
+
+struct JsonMember {
+    key: str;
+    raw_key: str;
+    raw_value: str;
+}
+
+fn is_json_ws(b: i32) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn skip_json_ws(doc: str, start: i32, n: i32) -> i32 {
+    var i: i32 = start;
+    while i < n && is_json_ws(text::byte_at(doc, i)) {
+        i += 1;
+    }
+    return i;
+}
+
+fn scan_json_string_end(doc: str, open_quote: i32, n: i32) -> i32 {
+    if open_quote < 0 || open_quote >= n || text::byte_at(doc, open_quote) != 34 {
+        return -1;
+    }
+    var i: i32 = open_quote + 1;
+    while i < n {
+        let b = text::byte_at(doc, i);
+        if b == 34 {
+            return i + 1;
+        }
+        if b == 92 {
+            if i + 1 >= n {
+                return -1;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    return -1;
+}
+
+fn scan_json_value_end(doc: str, start: i32, n: i32) -> i32 {
+    if start < 0 || start >= n {
+        return -1;
+    }
+    let first = text::byte_at(doc, start);
+    if first == 34 {
+        return scan_json_string_end(doc, start, n);
+    }
+    if first == 123 || first == 91 {
+        var depth: i32 = 0;
+        var i: i32 = start;
+        while i < n {
+            let b = text::byte_at(doc, i);
+            if b == 34 {
+                let end_q = scan_json_string_end(doc, i, n);
+                if end_q < 0 {
+                    return -1;
+                }
+                i = end_q;
+                continue;
+            }
+            if b == 123 || b == 91 {
+                depth += 1;
+            } else if b == 125 || b == 93 {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            i += 1;
+        }
+        return -1;
+    }
+    var i: i32 = start;
+    while i < n {
+        let b = text::byte_at(doc, i);
+        if is_json_ws(b) || b == 44 || b == 125 || b == 93 {
+            return i;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+fn unquote_simple_json_key(raw_key: str) -> str {
+    let rk = text::byte_len(raw_key);
+    if rk < 2 {
+        return "";
+    }
+    let inner = text::slice(raw_key, 1, rk - 1);
+    if !strings::contains(inner, "\\") {
+        return inner;
+    }
+    let w = f"{{\"k\":{raw_key}}}";
+    return json::try_get_str(w, "k").unwrap_or("");
+}
+
+fn parse_json_object_members(obj: str) -> Vec<JsonMember>? {
+    let n = text::byte_len(obj);
+    var i = skip_json_ws(obj, 0, n);
+    if i >= n || text::byte_at(obj, i) != 123 {
+        return None;
+    }
+    i = skip_json_ws(obj, i + 1, n);
+    var out: Vec<JsonMember> = Vec::<JsonMember>::new();
+    if i < n && text::byte_at(obj, i) == 125 {
+        return Some(out);
+    }
+    while i < n {
+        if text::byte_at(obj, i) != 34 {
+            return None;
+        }
+        let key_end = scan_json_string_end(obj, i, n);
+        if key_end < 0 {
+            return None;
+        }
+        let raw_key = text::slice(obj, i, key_end);
+        let key = unquote_simple_json_key(raw_key);
+        i = skip_json_ws(obj, key_end, n);
+        if i >= n || text::byte_at(obj, i) != 58 {
+            return None;
+        }
+        i = skip_json_ws(obj, i + 1, n);
+        let val_end = scan_json_value_end(obj, i, n);
+        if val_end <= i {
+            return None;
+        }
+        let raw_val = strings::trim(text::slice(obj, i, val_end));
+        out.push(JsonMember { key: key, raw_key: raw_key, raw_value: raw_val });
+        i = skip_json_ws(obj, val_end, n);
+        if i >= n {
+            return None;
+        }
+        let sep = text::byte_at(obj, i);
+        if sep == 44 {
+            i = skip_json_ws(obj, i + 1, n);
+            continue;
+        }
+        if sep == 125 {
+            return Some(out);
+        }
+        return None;
+    }
+    return None;
+}
+
+fn find_json_member_raw(members: &Vec<JsonMember>, want_key: str) -> str {
+    var i: i32 = 0;
+    let n = members.len();
+    while i < n {
+        if members[i].key == want_key {
+            return members[i].raw_value;
+        }
+        i += 1;
+    }
+    return "";
+}
+
+/// Parses a FHIR R4 Observation JSON document into `FhirObservation` (CL-22).
+#[req("REQ-MED-FHIR")]
+export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    let rt = parse_resource_type(doc)?;
+    if rt != "Observation" {
+        return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Observation" });
+    }
+    let id = json::try_get_str(doc, "id").unwrap_or("");
+    if !validate_fhir_id(id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "missing or invalid Observation.id" });
+    }
+    let status = json::try_get_str(doc, "status").unwrap_or("");
+    if !validate_observation_status(status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid Observation.status" });
+    }
+    let loinc_code = json::try_get_str(doc, "code.coding.0.code").unwrap_or("");
+    let code_text = json::try_get_str(doc, "code.text").unwrap_or("");
+    let display = json::try_get_str(doc, "code.coding.0.display").unwrap_or(code_text);
+    if strings::is_empty(loinc_code) && strings::is_empty(code_text) {
+        return Err(FhirError { code: "E_FHIR_CODE", detail: "missing Observation.code coding or text" });
+    }
+    var value_num: f64 = 0.0;
+    if json::has_path(doc, "valueQuantity") {
+        let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
+        let parsed_val = parse_decimal_f64(num_raw);
+        match parsed_val {
+            Some(v) => {
+                value_num = v;
+            },
+            None => {
+                return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid or non-numeric Observation.valueQuantity.value" });
+            },
+        }
+    }
+    let unit = json::try_get_str(doc, "valueQuantity.unit").unwrap_or(
+        json::try_get_str(doc, "valueQuantity.code").unwrap_or("")
+    );
+    let subject_ref = json::try_get_str(doc, "subject.reference").unwrap_or("");
+    return Ok(FhirObservation {
+        id: id,
+        status: status,
+        loinc_code: loinc_code,
+        display: display,
+        value_num: value_num,
+        unit: unit,
+        subject_ref: subject_ref,
+    });
+}
+
+/// Lossless Patient representation preserving `active`, `extension`, `_birthDate`, and extra JSON members (CL-52).
+export struct FhirPatientDoc {
+    export id: str;
+    export active_present: bool;
+    export active: bool;
+    export family: str;
+    export given: str;
+    export birth_date: str;
+    export birth_date_ext_json: str;
+    export gender: str;
+    export extension_json: str;
+    export extra_json_kv: Vec<str>;
+}
+
+/// Lossless Observation representation preserving `code.text`, exact decimal lexeme (e.g. `1.50`), and extensions (CL-52).
+export struct FhirObservationDoc {
+    export id: str;
+    export status: str;
+    export loinc_code: str;
+    export display: str;
+    export code_text: str;
+    export code_raw_json: str;
+    export value_num: f64;
+    export value_decimal_raw: str;
+    export unit: str;
+    export value_system: str;
+    export value_code: str;
+    export subject_ref: str;
+    export extension_json: str;
+    export extra_json_kv: Vec<str>;
+}
+
+/// Validates FHIR R4 ImagingStudy.status ValueSet.
+#[req("REQ-MED-FHIR")]
+export fn validate_imaging_study_status(status: str) -> bool {
+    status == "registered" || status == "available" || status == "cancelled" ||
+    status == "entered-in-error" || status == "unknown"
+}
+
+/// Lossless ImagingStudy representation preserving identifiers, status, subject, and extensions (CL-52).
+export struct FhirImagingStudy {
+    export id: str;
+    export status: str;
+    export identifier_system: str;
+    export identifier_value: str;
+    export identifier_raw_json: str;
+    export subject_ref: str;
+    export extension_json: str;
+    export extra_json_kv: Vec<str>;
+}
+
+/// Parses a FHIR R4 Patient document into `FhirPatientDoc` without dropping `active`, `extension`, or `_birthDate` (CL-52).
+#[req("REQ-MED-FHIR")]
+export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
+    let base = parse_patient(doc)?;
+    let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
+    var active_present: bool = false;
+    var active: bool = false;
+    var birth_date_ext_json: str = "";
+    var extension_json: str = "";
+    var extra: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    let n = members.len();
+    while i < n {
+        let k = members[i].key;
+        let rv = members[i].raw_value;
+        if k == "active" {
+            if rv != "true" && rv != "false" {
+                return Err(FhirError { code: "E_FHIR_JSON", detail: "Patient.active must be boolean" });
+            }
+            active_present = true;
+            active = rv == "true";
+        } else if k == "extension" {
+            extension_json = rv;
+        } else if k == "_birthDate" {
+            birth_date_ext_json = rv;
+        } else if k != "resourceType" && k != "id" && k != "name" && k != "gender" && k != "birthDate" {
+            extra.push(f"{members[i].raw_key}:{rv}");
+        }
+        i += 1;
+    }
+    return Ok(FhirPatientDoc {
+        id: base.id,
+        active_present: active_present,
+        active: active,
+        family: base.family,
+        given: base.given,
+        birth_date: base.birth_date,
+        birth_date_ext_json: birth_date_ext_json,
+        gender: base.gender,
+        extension_json: extension_json,
+        extra_json_kv: extra,
+    });
+}
+
+fn check_fragment_safe(fragment_json: str) -> Result<i32, FhirError> {
+    let wrapped = f"{{\"x\":{fragment_json}}}";
+    if !json::is_valid(wrapped) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid embedded FHIR JSON fragment" });
+    }
+    if contains_modifier_extension_key(wrapped) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    return Ok(0);
+}
+
+fn append_extra_members_checked(base_open_json: str, extra: &Vec<str>) -> Result<str, FhirError> {
+    var out = base_open_json;
+    var i: i32 = 0;
+    let en = extra.len();
+    while i < en {
+        let kv = extra[i];
+        let wrapped = f"{{{kv}}}";
+        if !json::is_valid(wrapped) {
+            return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid extra JSON member" });
+        }
+        if (strings::contains(wrapped, "\\") || strings::contains(wrapped, "modifier")) &&
+        contains_modifier_extension_key(wrapped) {
+            return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+        }
+        out = f"{out},{kv}";
+        i += 1;
+    }
+    return Ok(out);
+}
+
+/// Serializes a `FhirPatientDoc` preserving `active`, `extension`, `_birthDate`, and extra fields (CL-52).
+#[req("REQ-MED-FHIR")]
+export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
+    let base_res = FhirPatient {
+        id: p.id,
+        family: p.family,
+        given: p.given,
+        birth_date: p.birth_date,
+        gender: p.gender,
+    };
+    let base_json = build_patient_json(&base_res)?;
+    var out = text::slice(base_json, 0, text::byte_len(base_json) - 1);
+    if p.active_present {
+        let act_kv = json::kv_bool("active", p.active);
+        out = f"{out},{act_kv}";
+    }
+    if !strings::is_empty(p.birth_date_ext_json) {
+        let _ok = check_fragment_safe(p.birth_date_ext_json)?;
+        out = f"{out},\"_birthDate\":{p.birth_date_ext_json}";
+    }
+    if !strings::is_empty(p.extension_json) {
+        let _ok = check_fragment_safe(p.extension_json)?;
+        out = f"{out},\"extension\":{p.extension_json}";
+    }
+    out = append_extra_members_checked(out, &p.extra_json_kv)?;
+    return Ok(f"{out}}}");
+}
+
+/// Parses a FHIR R4 Observation into `FhirObservationDoc` preserving exact decimal formatting (e.g. `1.50`) (CL-52).
+#[req("REQ-MED-FHIR")]
+export fn parse_observation_doc(doc: str) -> Result<FhirObservationDoc, FhirError> {
+    let base = parse_observation(doc)?;
+    let code_text = json::try_get_str(doc, "code.text").unwrap_or("");
+    let value_system = json::try_get_str(doc, "valueQuantity.system").unwrap_or("");
+    let value_code = json::try_get_str(doc, "valueQuantity.code").unwrap_or("");
+    let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
+    let code_raw_json = find_json_member_raw(&members, "code");
+    let vq_raw = find_json_member_raw(&members, "valueQuantity");
+    var value_decimal_raw: str = "";
+    if !strings::is_empty(vq_raw) {
+        let vq_members = parse_json_object_members(vq_raw).unwrap_or(Vec::<JsonMember>::new());
+        value_decimal_raw = find_json_member_raw(&vq_members, "value");
+    }
+    let extension_json = find_json_member_raw(&members, "extension");
+    var extra: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    let n = members.len();
+    while i < n {
+        let k = members[i].key;
+        if k != "resourceType" && k != "id" && k != "status" && k != "code" &&
+        k != "subject" && k != "valueQuantity" && k != "extension" {
+            extra.push(f"{members[i].raw_key}:{members[i].raw_value}");
+        }
+        i += 1;
+    }
+    return Ok(FhirObservationDoc {
+        id: base.id,
+        status: base.status,
+        loinc_code: base.loinc_code,
+        display: base.display,
+        code_text: code_text,
+        code_raw_json: code_raw_json,
+        value_num: base.value_num,
+        value_decimal_raw: value_decimal_raw,
+        unit: base.unit,
+        value_system: value_system,
+        value_code: value_code,
+        subject_ref: base.subject_ref,
+        extension_json: extension_json,
+        extra_json_kv: extra,
+    });
+}
+
+/// Serializes `FhirObservationDoc` preserving `code.text` and exact `value_decimal_raw` lexemes (CL-52).
+#[req("REQ-MED-FHIR")]
+export fn build_observation_doc_json(o: &FhirObservationDoc) -> Result<str, FhirError> {
+    if !validate_fhir_id(o.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must match [A-Za-z0-9-.]{1,64}" });
+    }
+    if !validate_observation_status(o.status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
+    }
+    if !o.value_num.is_finite() {
+        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
+    }
+    let val_tok = if !strings::is_empty(o.value_decimal_raw) {
+        match parse_decimal_f64(o.value_decimal_raw) {
+            Some(v) => {
+                if !v.is_finite() {
+                    return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" });
+                }
+                o.value_decimal_raw
+            },
+            None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" }),
+        }
+    } else {
+        f"{o.value_num}"
+    };
+    let rt = json::kv_str("resourceType", "Observation");
+    let id_kv = json::kv_str("id", o.id);
+    let st_kv = json::kv_str("status", o.status);
+    var code_member = "";
+    if !strings::is_empty(o.code_raw_json) {
+        let _ok = check_fragment_safe(o.code_raw_json)?;
+        code_member = f"\"code\":{o.code_raw_json}";
+    } else if !strings::is_empty(o.loinc_code) {
+        let sys_kv = json::kv_str("system", "http://loinc.org");
+        let code_kv = json::kv_str("code", o.loinc_code);
+        let coding_inner = if strings::is_empty(o.display) {
+            f"{sys_kv},{code_kv}"
+        } else {
+            let disp_kv = json::kv_str("display", o.display);
+            f"{sys_kv},{code_kv},{disp_kv}"
+        };
+        code_member = if strings::is_empty(o.code_text) {
+            f"\"code\":{{\"coding\":[{{{coding_inner}}}]}}"
+        } else {
+            let txt_kv = json::kv_str("text", o.code_text);
+            f"\"code\":{{\"coding\":[{{{coding_inner}}}],{txt_kv}}}"
+        };
+    } else if !strings::is_empty(o.code_text) {
+        let txt_kv = json::kv_str("text", o.code_text);
+        code_member = f"\"code\":{{{txt_kv}}}";
+    } else {
+        return Err(FhirError { code: "E_FHIR_CODE", detail: "Observation.code must not be empty" });
+    }
+    var out = f"{{{rt},{id_kv},{st_kv},{code_member}";
+    if !strings::is_empty(o.subject_ref) {
+        let subj_kv = json::kv_str("reference", o.subject_ref);
+        out = f"{out},\"subject\":{{{subj_kv}}}";
+    }
+    var vq_inner = f"\"value\":{val_tok}";
+    if !strings::is_empty(o.unit) {
+        let u_kv = json::kv_str("unit", o.unit);
+        vq_inner = f"{vq_inner},{u_kv}";
+    }
+    let vsys = if strings::is_empty(o.value_system) && !strings::is_empty(o.unit) {
+        "http://unitsofmeasure.org"
+    } else {
+        o.value_system
+    };
+    if !strings::is_empty(vsys) {
+        let vs_kv = json::kv_str("system", vsys);
+        vq_inner = f"{vq_inner},{vs_kv}";
+    }
+    let vcode = if strings::is_empty(o.value_code) && !strings::is_empty(o.unit) {
+        o.unit
+    } else {
+        o.value_code
+    };
+    if !strings::is_empty(vcode) {
+        let vc_kv = json::kv_str("code", vcode);
+        vq_inner = f"{vq_inner},{vc_kv}";
+    }
+    out = f"{out},\"valueQuantity\":{{{vq_inner}}}";
+    if !strings::is_empty(o.extension_json) {
+        let _ok = check_fragment_safe(o.extension_json)?;
+        out = f"{out},\"extension\":{o.extension_json}";
+    }
+    out = append_extra_members_checked(out, &o.extra_json_kv)?;
+    return Ok(f"{out}}}");
+}
+
+/// Parses a FHIR R4 ImagingStudy JSON document (CL-22, CL-52).
+#[req("REQ-MED-FHIR")]
+export fn parse_imaging_study(doc: str) -> Result<FhirImagingStudy, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    let rt = parse_resource_type(doc)?;
+    if rt != "ImagingStudy" {
+        return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType ImagingStudy" });
+    }
+    let id = json::try_get_str(doc, "id").unwrap_or("");
+    if !validate_fhir_id(id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "missing or invalid ImagingStudy.id" });
+    }
+    let status = json::try_get_str(doc, "status").unwrap_or("");
+    if !validate_imaging_study_status(status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid ImagingStudy.status" });
+    }
+    let id_sys = json::try_get_str(doc, "identifier.0.system").unwrap_or("");
+    let id_val = json::try_get_str(doc, "identifier.0.value").unwrap_or("");
+    let subj = json::try_get_str(doc, "subject.reference").unwrap_or("");
+    let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
+    let id_raw = find_json_member_raw(&members, "identifier");
+    let ext_raw = find_json_member_raw(&members, "extension");
+    var extra: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    let n = members.len();
+    while i < n {
+        let k = members[i].key;
+        if k != "resourceType" && k != "id" && k != "identifier" && k != "status" &&
+        k != "subject" && k != "extension" {
+            extra.push(f"{members[i].raw_key}:{members[i].raw_value}");
+        }
+        i += 1;
+    }
+    return Ok(FhirImagingStudy {
+        id: id,
+        status: status,
+        identifier_system: id_sys,
+        identifier_value: id_val,
+        identifier_raw_json: id_raw,
+        subject_ref: subj,
+        extension_json: ext_raw,
+        extra_json_kv: extra,
+    });
+}
+
+/// Serializes `FhirImagingStudy` to valid FHIR R4 JSON preserving identifiers, status, subject, and extensions (CL-52).
+#[req("REQ-MED-FHIR")]
+export fn build_imaging_study_json(s: &FhirImagingStudy) -> Result<str, FhirError> {
+    if !validate_fhir_id(s.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "ImagingStudy.id must match [A-Za-z0-9-.]{1,64}" });
+    }
+    if !validate_imaging_study_status(s.status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR ImagingStudy.status" });
+    }
+    let rt = json::kv_str("resourceType", "ImagingStudy");
+    let id_kv = json::kv_str("id", s.id);
+    let st_kv = json::kv_str("status", s.status);
+    var out = f"{{{rt},{id_kv},{st_kv}";
+    if !strings::is_empty(s.identifier_raw_json) {
+        let _ok = check_fragment_safe(s.identifier_raw_json)?;
+        out = f"{out},\"identifier\":{s.identifier_raw_json}";
+    } else if !strings::is_empty(s.identifier_value) {
+        let v_kv = json::kv_str("value", s.identifier_value);
+        if !strings::is_empty(s.identifier_system) {
+            let sys_kv = json::kv_str("system", s.identifier_system);
+            out = f"{out},\"identifier\":[{{{sys_kv},{v_kv}}}]";
+        } else {
+            out = f"{out},\"identifier\":[{{{v_kv}}}]";
+        }
+    }
+    if !strings::is_empty(s.subject_ref) {
+        let subj_kv = json::kv_str("reference", s.subject_ref);
+        out = f"{out},\"subject\":{{{subj_kv}}}";
+    }
+    if !strings::is_empty(s.extension_json) {
+        let _ok = check_fragment_safe(s.extension_json)?;
+        out = f"{out},\"extension\":{s.extension_json}";
+    }
+    out = append_extra_members_checked(out, &s.extra_json_kv)?;
+    return Ok(f"{out}}}");
 }

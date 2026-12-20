@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.pool;
 
 extern "C" {
@@ -5,15 +6,20 @@ extern "C" {
     fn salus_rt_pool_create(workers: i32) -> i32;
     fn salus_rt_pool_run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> i32;
     fn salus_rt_pool_cancel_pending(handle: i32) -> i32;
+    fn salus_rt_pool_queued_count(handle: i32) -> i32;
     fn salus_rt_pool_peak_active(handle: i32) -> i32;
     fn salus_rt_pool_claims(handle: i32) -> i64;
     fn salus_rt_pool_destroy(handle: i32) -> i32;
 }
 
+#[req("REQ-STD-POOL")]
 export fn prio_high() -> i32 { 0 }
+#[req("REQ-STD-POOL")]
 export fn prio_normal() -> i32 { 1 }
+#[req("REQ-STD-POOL")]
 export fn prio_low() -> i32 { 2 }
 
+#[req("REQ-STD-POOL")]
 export fn backend_name() -> str {
     #[safety("salus_rt_pool_backend_name returns static immutable C string")]
     unsafe {
@@ -21,6 +27,7 @@ export fn backend_name() -> str {
     }
 }
 
+#[req("REQ-STD-POOL")]
 export fn create(workers: i32) -> i32 {
     #[safety("salus_rt_pool_create validates worker count 1..64 and manages opaque handle table")]
     unsafe {
@@ -28,6 +35,9 @@ export fn create(workers: i32) -> i32 {
     }
 }
 
+/// Deprecated: deterministic smoke/benchmark helper; prefer `task_scope` /
+/// `spawn_parallel` for general Salus parallel computation.
+#[req("REQ-STD-POOL")]
 export fn run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> i32 {
     #[safety("salus_rt_pool_run_i32 validates handle, priority, and bounded iteration count")]
     unsafe {
@@ -35,6 +45,7 @@ export fn run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> 
     }
 }
 
+#[req("REQ-STD-POOL")]
 export fn cancel_pending(handle: i32) -> i32 {
     #[safety("salus_rt_pool_cancel_pending safely transitions pool to closed state")]
     unsafe {
@@ -42,6 +53,15 @@ export fn cancel_pending(handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-POOL")]
+export fn queued_count(handle: i32) -> i32 {
+    #[safety("salus_rt_pool_queued_count validates handle before reading queued job count")]
+    unsafe {
+        salus_rt_pool_queued_count(handle)
+    }
+}
+
+#[req("REQ-STD-POOL")]
 export fn peak_active(handle: i32) -> i32 {
     #[safety("salus_rt_pool_peak_active validates handle before reading atomic watermark")]
     unsafe {
@@ -49,6 +69,7 @@ export fn peak_active(handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-POOL")]
 export fn claims(handle: i32) -> i64 {
     #[safety("salus_rt_pool_claims validates handle before reading atomic counter")]
     unsafe {
@@ -56,6 +77,7 @@ export fn claims(handle: i32) -> i64 {
     }
 }
 
+#[req("REQ-STD-POOL")]
 export fn destroy(handle: i32) -> i32 {
     #[safety("salus_rt_pool_destroy cancels pending work and releases handle slot")]
     unsafe {
@@ -78,13 +100,21 @@ export struct WorkerPool {
         }
     }
 
+    #[req("REQ-STD-POOL")]
     export fn raw_handle(&self) -> i32 { self.handle }
 
+    #[req("REQ-STD-POOL")]
+    export fn queued_count(&self) -> i32 {
+        queued_count(self.handle)
+    }
+
+    #[req("REQ-STD-POOL")]
     export fn run_i32(&mut self, priority: i32, payload: i32, work_iters: i32) -> i32 {
         run_i32(self.handle, priority, payload, work_iters)
     }
 }
 
+#[req("REQ-STD-POOL")]
 export fn create_raii(workers: i32) -> Result<WorkerPool, PoolError> {
     let h = create(workers);
     if h <= 0 { return Err(PoolError { code: h, op: "create" }); }

@@ -9,28 +9,28 @@
 
 #ifdef _WIN32
 
-// 이 프로토타입이 사용하는 POSIX 링커 드라이버를 제공하지 않는 호스트에서도
-// 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
+// POSIX-only v0.x/v1 platform policy (see docs/adr/adr-013-posix-v1-platform-policy.md).
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
                   const NativeRecording*, bool, const std::string&, const std::string&,
                   const std::vector<std::string>&, const BuildBackendOptions&, const std::string&) {
-    throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
+    throw std::runtime_error("native build targets POSIX hosts only (see ADR-013; use WSL2 or Linux Docker)");
 }
-bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view) {
-    throw std::runtime_error("release comparison requires the POSIX Salus linker driver");
+bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view,
+                          const BuildBackendOptions&) {
+    throw std::runtime_error("release comparison targets POSIX hosts only (see ADR-013)");
 }
 int run_native_exec(const Module&, const std::string&, const std::string&, bool, const RunOptions&,
                     const std::vector<std::string>&, const std::optional<std::string>&,
                     const BuildBackendOptions&) {
-    throw std::runtime_error("native run requires the POSIX Salus linker driver");
+    throw std::runtime_error("native run targets POSIX hosts only (see ADR-013)");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&, bool) {
-    throw std::runtime_error("native tests require the POSIX Salus linker driver");
+    throw std::runtime_error("native tests target POSIX hosts only (see ADR-013)");
 }
 NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
                                      NewObject, DropObject, bool, bool) {
-    throw std::runtime_error("native REPL is supported on macOS and Linux");
+    throw std::runtime_error("native REPL targets POSIX hosts only (macOS arm64 and Linux; see ADR-013)");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
 void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, NativeReplValue*) const {
@@ -275,16 +275,6 @@ public:
     posix_spawn_file_actions_t actions;
 };
 
-bool is_valid_target_triple(std::string_view triple) {
-    if (triple.empty() || triple.find("..") != std::string_view::npos) return false;
-    for (const char ch : triple) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
-        if (!ok) return false;
-    }
-    return true;
-}
-
 bool target_is_apple(std::string_view target_triple) {
     if (!target_triple.empty()) {
         return target_triple.find("apple") != std::string_view::npos ||
@@ -330,7 +320,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                    "-fno-omit-frame-pointer"});
     } else if (release) {
-        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+        words.insert(words.end(), {"-O3", "-fPIE", "-fstack-protector-strong"});
         if (target_is_apple(target_triple)) {
             // 링크 뒤 strip만 하면 임시 오브젝트 경로·시각이 LC_UUID와 서명에 남을 수 있다.
             words.insert(words.end(), {"-Wl,-dead_strip", "-Wl,-S"});
@@ -379,7 +369,7 @@ void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize,
         words.insert(words.end(), {"-O1", "-g", "-fsanitize=address,undefined",
                                    "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"});
     } else if (release) {
-        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+        words.insert(words.end(), {"-O3", "-fPIE", "-fstack-protector-strong"});
     } else {
         words.push_back("-O2");
     }
@@ -433,7 +423,7 @@ void write_all(int fd, const std::string& data) {
 
 std::string read_all(int fd) {
     std::string data;
-    char buffer[1 << 16];
+    char buffer[4096];
     for (;;) {
         const ssize_t n = pread(fd, buffer, sizeof buffer, static_cast<off_t>(data.size()));
         if (n == 0) return data;
@@ -587,7 +577,8 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     std::vector<std::string> words{configured && *configured ? configured : "clang"};
     if (!target_triple.empty()) words.push_back("--target=" + target_triple);
     if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
-    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : "-O2",
+    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : (release ? "-O3" : "-O2"),
+                               sanitize ? "-Wframe-larger-than=16384" : "-Wframe-larger-than=8192",
                                "-I" + (repo_root / "runtime" / "abi").string(),
                                "-I" + repo_root.string()});
     if (sanitize) {
@@ -668,7 +659,7 @@ const KcenonAdapterSpec* find_kcenon_adapter_spec(std::string_view name) {
             {{"libsalus_pacs_dimse.a", "libsalus_pacs_bridge_hl7.a", "libpacs_encoding.a",
               "libpacs_core.a", "libcontainer_system.a", "libthread_system.a", nullptr, nullptr}},
             6,
-            false, false, false, false, true,
+            false, false, true, false, true,
         },
     }};
     for (const auto& spec : specs) {
@@ -962,6 +953,11 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
             }
             append_archive_link_flags(flags, *dep_a, false, target_triple);
         }
+        if (adapter_name == "pool" || adapter_name == "observability" || adapter_name == "pacs") {
+            if (const auto simdutf_a = find_archive_in_prefix(prefix, "libsimdutf.a")) {
+                append_archive_link_flags(flags, *simdutf_a, false, target_triple);
+            }
+        }
 
         if (spec->sqlite_link) flags.emplace_back("-lsqlite3");
         if (spec->openssl_link || spec->crypto_link) {
@@ -1003,8 +999,7 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::string& cache_dir_override) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
-    if (!target_triple.empty() && !is_valid_target_triple(target_triple))
-        throw std::runtime_error("invalid target triple: " + target_triple);
+    validate_target_triple(target_triple);
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
@@ -1053,7 +1048,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         fs::path(custom_cxx).filename() == "clang++";
     const std::string mod_key_material =
         ir_text + "|" + effective_cxx_id + "|" + target_triple + "|" + sysroot + "|" +
-        (release ? "R" : "D") + "|" + (sanitize_native ? "S" : "N");
+        (release ? "R3" : "D") + "|" + (sanitize_native ? "S" : "N");
     const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
     const fs::path cached_mod_obj = obj_cache_dir / ("mod-" + mod_key + ".o");
     fs::path mod_input = ll;
@@ -1086,6 +1081,10 @@ void build_native(const Module& module, const std::string& source, const std::st
     if (backend.backend == "kcenon") {
         const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
         std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
+        if (backend.kcenon_adapters.empty() && module.tasks &&
+            std::find(adapters.begin(), adapters.end(), "pool") == adapters.end()) {
+            adapters.emplace_back("pool");
+        }
         if (adapters.empty()) adapters.emplace_back("pool");
         const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
@@ -1105,7 +1104,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
             std::string key_material = std::string(shim_name) + "|" + effective_cc_id + "|" + target_triple + "|" +
-                                       sysroot + "|" + (release ? "R" : "D") + "|" +
+                                       sysroot + "|" + (release ? "R3" : "D") + "|" +
                                        (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
                                        abi_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {
@@ -1143,7 +1142,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         maybe_add_shim("observability", "observability_shim", "obs_shim", "libsalus_rt_kcenon_observability", "observability_shim.o", false, false);
         maybe_add_shim("database", "sqlite_shim", nullptr, "libsalus_rt_kcenon_db", "sqlite_shim.o", true, false);
         maybe_add_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net", "tls_http_shim.o", false, true);
-        maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, false);
+        maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, true);
     }
     link(mod_input, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
 #if defined(__APPLE__)
@@ -1171,11 +1170,11 @@ void build_native(const Module& module, const std::string& source, const std::st
 }
 
 bool matches_host_release(const Module& module, const std::string& source, const std::string& driver,
-                          std::string_view bytes) {
+                          std::string_view bytes, const BuildBackendOptions& backend) {
     BuildDirectory tmp(fs::temp_directory_path());
     const auto output = (tmp.path / "release").string();
     build_native(module, source, output, driver, false, {}, false, nullptr, true,
-                 {}, {}, {}, {}, (tmp.path / "obj-cache").string());
+                 {}, {}, {}, backend, (tmp.path / "obj-cache").string());
     const auto rebuilt = cli::read_file(output);
     if (!rebuilt || rebuilt->empty()) throw std::runtime_error("cannot read rebuilt host release");
     return *rebuilt == bytes;
@@ -1324,7 +1323,8 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_array_for_write),
                                 NewObject, decltype(&salus_owned_cell), decltype(&salus_owned_tag),
                                 DropObject, CheckCall, decltype(&salus_vector_len), decltype(&salus_vector_append),
-                                decltype(&salus_vector_erase), decltype(&salus_vector_retain_keep),
+                                decltype(&salus_vector_erase), decltype(&salus_vector_swap_erase),
+                                decltype(&salus_vector_retain_keep),
                                 decltype(&salus_vector_retain_reject), decltype(&salus_vector_retain_finish),
                                 decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
@@ -1354,7 +1354,7 @@ __attribute__((destructor)) static void unregister_globals() {
                 salus_hypot3, salus_array_new, salus_array_at,
                 salus_array_retain, salus_array_release, salus_array_for_write, new_object, salus_owned_cell, salus_owned_tag,
                 drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase,
-                salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
+                salus_vector_swap_erase, salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
                 salus_arc_wrap, salus_arc_clone, salus_arc_borrow);
     handle_ = candidate.release();
 #else

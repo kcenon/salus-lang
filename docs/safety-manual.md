@@ -6,8 +6,8 @@
 
 ## 1. Target Scope and Safety Classes
 
-- **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer.
-- **Out of Scope**: IEC 62304 Class C / hard real-time / allocation-free embedded targets, wasm32 web viewers, 3D rendering, and GUI frameworks.
+- **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer. Supported prototype/v1 POSIX toolchain targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `aarch64-apple-darwin` ([ADR-013](adr/adr-013-posix-v1-platform-policy.md)).
+- **Out of Scope**: Native Windows hosts and target triples (`*-windows-*`, MSVC, MinGW, Cygwin — explicitly rejected fail-closed per `ADR-013`, deferred to `#89`; use WSL2 or Linux Docker), IEC 62304 Class C / hard real-time / allocation-free embedded targets, wasm32 web viewers, 3D rendering, and GUI frameworks.
 
 ## 2. Trusted Computing Base (TCB) and Profile Enforcement
 
@@ -15,12 +15,13 @@
 
 - **TCB boundary**: The Salus compiler front-end/type-checker/MIR-to-LLVM backend (`compiler/prototype/`), external `clang++`/`clang` (`LLVM 16+`) driver and linker, standard library modules (`stdlib/salus/*.sal`), auto-compiled standalone C99 runtime shims (`stdlib/salus/*_shim.c`), opt-in `runtime/adapters/` C++20/C++23 adapters, the native runtime archive (`libsalus_rt.a`), and declared SOUP components tracked in `sbom.cdx.json`.
 - **Static profile rules (`#![safety_class(A|B)]`)**:
-  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`[E_PROFILE]`, referencing `CL-13` — note `CL-13` remains `Design only` in `spec/claims.md` while mixed-class linking lint warnings remain unimplemented).
+  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`[E_PROFILE]`, referencing `CL-13` — 22/23 `stdlib/salus/` modules carry `#![safety_class(B)]` with `salus.net` at Class A; `salus lint` emits `W_MED_MIXED_SAFETY_CLASS` (`[CL-13]`) when linking mixed safety classes, while `CL-13` remains `Design only` in `spec/claims.md` pending full qualification/evidence sign-off).
   - **IEC 62304 §5.3.5 non-segregation warning**: Static module-import rules restrict compile-time symbol direction only and do **not** provide runtime memory, CPU, or fault segregation (`docs/07-regulatory.md`); co-located software items share the process failure domain unless isolated at the OS/process boundary.
   - Class B forbids `.unwrap()`, `.expect()`, and explicit `panic(...)` across functions, nested functions, and `~T()` destructors (`[E_PROFILE]`).
   - Exported non-test Class B functions must carry `#[req("...")]` traceability (`[E_PROFILE]`).
   - Any `#[allow(plaintext, ...)]` annotation in Class B requires a non-empty `reason = "..."` (`[E_TYPE]`).
 - **`unsafe` audit**: Every `unsafe { ... }` block (including inside `~T()` destructors) must carry a non-empty `#[safety("...")]` justification audited in `unsafe-audit.json` (`CL-42`).
+- **Protected PHI disclosure (`Phi.reveal(reason)`)**: `Phi.reveal(reason)` rejects empty or whitespace-only reasons at compile time for string literals (`[E_PHI]`) and at runtime across AST, MIR VM, and LLVM native (`[E_RUNTIME]`, `[CL-10]`), and emits an `audit:` line. **Prototype ceiling (`CL-10`)**: in this prototype, the emitted audit line writes to the process audit stream (`stderr` / runtime audit sink) rather than enforcing a tamper-evident cryptographic external store at the type level.
 
 ## 3. Known Limitations and Residual Usability Risks
 

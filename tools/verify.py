@@ -42,14 +42,16 @@ CLANG_STAGES = (
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
-    "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "qualification-kit", "g4-review-dossier",
+    "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "sbom-sealed-integrity", "cvd-drill",
+    "qualification-kit", "g4-review-dossier",
+    "dicom-echo", "dicom-store", "dicom-query-retrieve",
     "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance",
     "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance",
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
-    "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+    "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
     "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
-    "stdlib-path-cli", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
+    "stdlib-path-cli", "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
     "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
 )
 CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
@@ -76,12 +78,7 @@ STAGE_PREREQUISITES = {
 }
 # tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
 # 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
-DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
-              "CI 정의(prototype-units)와 docs/prereg/dicom-network.md의 명령으로 따로 실행한다.")
 UNSTAGED_SUITES = {
-    "tests/dicom/test_echo.py": DICOM_PEER,
-    "tests/dicom/test_query_retrieve.py": DICOM_PEER,
-    "tests/dicom/test_store.py": DICOM_PEER,
     "review/gateway-model/test_gwmodel.py": ("9.14 게이트웨이 검토 기록에 딸린 모델 도구의 회귀다. 처리계 시험이 아니며 "
                                              "`python3 -I -m unittest discover -s review/gateway-model`로 돌리며, 자기 디렉터리를 `-s`로 지정해야 가져오기가 된다."),
     "review/p1a-semantics/test_model.py": ("§8.5 축소 입력 검토 기록의 모델 시험이다. 자기 디렉터리를 "
@@ -110,7 +107,7 @@ class Broad(NamedTuple):
 
 ALWAYS = "always"
 PROCESSOR = "compiler/prototype/"
-FULL_RUN_PATHS = ("tools/verify.py", "compiler/prototype/Makefile", "review/prototype-rust/Cargo.toml",
+FULL_RUN_PATHS = ("tools/verify.py", "VERSION", "compiler/prototype/Makefile", "review/prototype-rust/Cargo.toml",
                   "review/prototype-rust/Cargo.lock", "editors/vscode/package.json", "editors/vscode/package-lock.json")
 _PROTO_TESTS = "tests/prototype/"
 _EXAMPLES = Broad("examples/")
@@ -139,7 +136,9 @@ _EDITOR = (PROCESSOR, "editors/vscode/", _PROTO_TESTS, _EXAMPLES, "review/g2-cov
 # 별도 명령줄 인자 없이 실행하는 회귀 시험이다. 첫 경로가 실행 파일이며 나머지는 단계 선택에 쓰는 입력이다.
 REGRESSION_SUITES = {
     "c99-vs-kcenon-parity": ("tests/backends/test_c99_vs_kcenon_parity.py",
-        PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_tls_http_abi.py"),
+        PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py",
+        "review/m1-dicom/corpus/", "tests/prototype/test_rt_tls_http_abi.py",
+        "tests/prototype/test_rt_pacs_bridge_abi.py"),
     "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
         PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/"),
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
@@ -175,7 +174,8 @@ REGRESSION_SUITES = {
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
     "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
     "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
-    "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/"),
+    "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/", "review/m1-fhir/corpus/", "review/m1-dicom/corpus/"),
+    "sync-collections": ("tests/prototype/test_sync_and_collections.py", PROCESSOR, "stdlib/", "runtime/"),
     "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
     "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),
 }
@@ -192,7 +192,7 @@ STAGE_INPUTS = {
     # examples/ 아래 모든 파일의 목록을 대조하고, README.md의 링크, docs/usage.md의 문구와 줄·바이트 수치, 위해 시험
     # 픽스처(tests/run·tests/ui의 p0-*.sal)를 읽는다.
     "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
-    "examples-e2e": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "runtime/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
+    "examples-e2e": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "runtime/", "review/m1-dicom/corpus/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
     "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
@@ -236,13 +236,23 @@ STAGE_INPUTS = {
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
     "compiler-audit-allow": (PROCESSOR, "tests/prototype/test_compiler_audit_and_allow.py"),
     "phi-generic": (PROCESSOR, "tests/prototype/test_phi_generic.py"),
-    "cli-lint-safety-class": (PROCESSOR, "tests/prototype/test_cli_lint_and_safety_class.py"),
+    "cli-lint-safety-class": (
+        PROCESSOR,
+        "VERSION",
+        "Dockerfile",
+        "editors/vscode/package.json",
+        "tools/qualification_kit.py",
+        "tests/prototype/test_cli_lint_and_safety_class.py",
+    ),
     "cli-pkg-lock": (PROCESSOR, "tests/prototype/test_cli_pkg_lock.py"),
     "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
     "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
     "cli-sbom-provenance": (
         PROCESSOR,
+        "VERSION",
+        "stdlib/",
+        "runtime/",
         "tests/prototype/test_cli_sbom_provenance.py",
         "runtime/adapters/kcenon.lock.json",
     ),
@@ -256,14 +266,24 @@ STAGE_INPUTS = {
         "tools/salus_sbom_provenance.py",
         "tests/prototype/test_cli_seal_diagnostics.py",
     ),
-    "cli-evidence-coverage": (PROCESSOR, "tests/prototype/test_cli_evidence_coverage.py"),
+    "cli-evidence-coverage": (
+        PROCESSOR,
+        "runtime/adapters/kcenon.lock.json",
+        "tests/prototype/test_cli_evidence_coverage.py",
+    ),
     "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
     "p3-runtime-hardening": ("tools/med_hl7_fhir.py", "tests/prototype/test_p3_runtime_hardening.py"),
     "p3b-p4-e2e-hardening": ("tools/p4_pacs.py", "tests/prototype/test_p3b_p4_e2e_hardening.py"),
     "multiplatform-docker": ("Dockerfile", ".dockerignore", ".github/workflows/docker-multiarch.yml", "docs/container.md", "tests/prototype/test_multiplatform_docker.py"),
     "devcontainer-contract": (".devcontainer/devcontainer.json", "Dockerfile", "docs/container.md", "tests/prototype/test_devcontainer_contract.py"),
-    "cli-cross-target": (PROCESSOR, ".github/workflows/release-multiplatform.yml", "tests/prototype/test_cli_cross_target.py"),
+    "cli-cross-target": (
+        PROCESSOR,
+        ".github/workflows/release-multiplatform.yml",
+        "docs/adr/adr-013-posix-v1-platform-policy.md",
+        "runtime/adapters/CMakeLists.txt",
+        "tests/prototype/test_cli_cross_target.py",
+    ),
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
     "native-runtime": (PROCESSOR,),
@@ -290,19 +310,22 @@ STAGE_INPUTS = {
     ),
     "m4-gateway-differential": ("review/m4-gateway/", "tools/gateway_journal.py", "tools/quarantine_cli.py", "tests/prototype/test_m4_gateway_differential.py"),
     "g3b-dicom-defensive-fuzz": ("tools/med_dicom.py", "tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_dicom_defensive_fuzz.py"),
-    "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
+    "sbom-sealed-integrity": (PROCESSOR, "tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
     "m5-evidence": ("tools/salus_evidence.py", "usability/reconciliation-cli-handoff.json",
                     "tests/prototype/test_m5_and_evidence.py"),
-    "cvd-drill": ("SECURITY.md", "spec/soup-inventory.md", "docs/prereg/g4-decision-package.md",
+    "cvd-drill": (PROCESSOR, "SECURITY.md", "spec/soup-inventory.md", "docs/prereg/g4-decision-package.md",
+                  "runtime/adapters/kcenon.lock.json", "stdlib/", "runtime/",
                   "tools/cvd_drill.py", "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
                   "tests/prototype/test_cvd_drill.py"),
-    "qualification-kit": (PROCESSOR, "docs/safety-manual.md", "SECURITY.md",
+    "qualification-kit": (PROCESSOR, "VERSION", "docs/safety-manual.md", "SECURITY.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",
                           "tools/qualification_kit.py", "tools/salus_evidence.py",
                           "tests/prototype/test_qualification_kit.py"),
-    "g4-review-dossier": (PROCESSOR, "SECURITY.md", "docs/safety-manual.md",
+    "g4-review-dossier": (PROCESSOR, "VERSION", "SECURITY.md", "docs/safety-manual.md",
                           "spec/soup-inventory.md", "runtime/adapters/kcenon.lock.json",
+                          "stdlib/", "runtime/",
                           "usability/reconciliation-cli-handoff.json",
                           "review/g4-llm-proxy/",
                           "docs/prereg/g4-decision-package.md",
@@ -316,6 +339,12 @@ STAGE_INPUTS = {
                           "examples/hospital_gateway/",
                           "tests/prototype/test_g4_review_dossier.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
+    "dicom-echo": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/requirements.txt"),
+    "dicom-store": (PROCESSOR, "examples/dicom/", "review/m1-dicom/", "tests/dicom/test_echo.py",
+                    "tests/dicom/test_store.py", "tests/dicom/requirements.txt"),
+    "dicom-query-retrieve": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/test_store.py",
+                             "tests/dicom/test_query_retrieve.py", "tests/dicom/captures/",
+                             "tests/dicom/requirements.txt"),
     "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
     "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "tests/prototype/test_fhir_ig_acceptance.py"),
@@ -332,12 +361,13 @@ STAGE_INPUTS = {
     "general-net-and-stdlib": (PROCESSOR, "stdlib/", "tests/prototype/test_general_net_and_stdlib.py"),
     "sqlite-and-gateway-live": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_sqlite_and_gateway_live.py"),
     "rt-pool-abi": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_pool_abi.py"),
+    "rt-exec-abi": (PROCESSOR, "runtime/", "tests/prototype/test_rt_exec_abi.py"),
     "rt-tls-http-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_tls_http_abi.py"),
     "rt-framing-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_framing_abi.py"),
     "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
-    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
-    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_kcenon_live_link.py"),
+    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
+    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "review/m1-dicom/corpus/", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py"),
     "build-autolink": (PROCESSOR, "stdlib/", "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_build_autolink.py"),
     "i64-arithmetic": (PROCESSOR, "tests/prototype/test_i64_arithmetic.py"),
     "pkg-lock-imports": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_pkg_lock_imports.py"),
@@ -397,7 +427,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "g2-prototype", "g2-linux-evidence-contract", "claims-evidence", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier",
-               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 CI_PROFILES = {
     "safety-pr": (
@@ -409,17 +439,16 @@ CI_PROFILES = {
         "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
         "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen",
         "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage",
-        "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening",
+        "units-display-entry", "scoped-async-borrow",
         "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
         "release-security", "native-runtime",
-        "net-audit-plaintext", "med-core", "m2-a08-a40", "dicom-gateway",
-        "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
-        "g4-review-dossier", "p4-pacs",
+        "qualification-kit",
+        "g4-review-dossier",
         "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
-        "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+        "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports",
         "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
@@ -429,9 +458,26 @@ CI_PROFILES = {
         "lang-ergonomics-and-combinators", "local-and-disjoint-borrows", "multi-param-generics",
         "mut-borrow-params", "nll-and-cross-feature", "opus55-compiler-soundness",
         "opus55-runtime-systems", "opus55-stdlib-pure", "ref-returns-and-concept-check",
-        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules",
+        "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "sync-collections",
         "three-engine-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
+    ),
+    "model-sim": (
+        "p3-runtime-hardening",
+        "p3b-p4-e2e-hardening",
+        "net-audit-plaintext",
+        "med-core",
+        "hl7-fhir-g3",
+        "g3-defensive-fuzz",
+        "m2-a08-a40",
+        "dicom-gateway",
+        "g3b-reconcile-hu",
+        "m4-gateway-differential",
+        "g3b-dicom-defensive-fuzz",
+        "sbom-sealed-integrity",
+        "m5-evidence",
+        "cvd-drill",
+        "p4-pacs",
     ),
     "safety-pr-sanitizers": (
         "native-runtime",
@@ -1201,10 +1247,13 @@ def full_stages(binary):
     yield "g3b-dicom-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3b_dicom_defensive_fuzz.py"], None
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
-    yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
+    yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], binary
     yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], binary
     yield "g4-review-dossier", "unittest", py + ["tests/prototype/test_g4_review_dossier.py"], binary
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
+    yield "dicom-echo", "unittest", py + ["tests/dicom/test_echo.py", str(binary)], None
+    yield "dicom-store", "unittest", py + ["tests/dicom/test_store.py", str(binary)], None
+    yield "dicom-query-retrieve", "unittest", py + ["tests/dicom/test_query_retrieve.py", str(binary)], None
     yield "dicom-mwl-acceptance", "unittest", py + ["tests/dicom/test_mwl_acceptance.py", str(binary)], None
     yield "dicom-stgcmt-acceptance", "unittest", py + ["tests/dicom/test_stgcmt_acceptance.py", str(binary)], None
     yield "fhir-ig-acceptance", "unittest", py + ["tests/prototype/test_fhir_ig_acceptance.py", str(binary)], None
@@ -1221,6 +1270,7 @@ def full_stages(binary):
     yield "general-net-and-stdlib", "unittest", py + ["tests/prototype/test_general_net_and_stdlib.py", str(binary)], None
     yield "sqlite-and-gateway-live", "unittest", py + ["tests/prototype/test_sqlite_and_gateway_live.py", str(binary)], None
     yield "rt-pool-abi", "unittest", py + ["tests/prototype/test_rt_pool_abi.py", str(binary)], None
+    yield "rt-exec-abi", "unittest", py + ["tests/prototype/test_rt_exec_abi.py", str(binary)], None
     yield "rt-tls-http-abi", "unittest", py + ["tests/prototype/test_rt_tls_http_abi.py", str(binary)], None
     yield "rt-framing-abi", "unittest", py + ["tests/prototype/test_rt_framing_abi.py", str(binary)], None
     yield "rt-db-crash-recovery", "unittest", py + ["tests/prototype/test_rt_db_crash_recovery.py", str(binary)], None

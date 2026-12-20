@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.framing;
 
 extern "C" {
@@ -13,93 +14,191 @@ extern "C" {
     fn salus_rt_bytes_dicom_pdu_payload_len(handle: i32) -> i32;
     fn salus_rt_bytes_dicom_pdu_payload_str(handle: i32) -> str;
     fn salus_rt_bytes_truncate(handle: i32, new_len: i32) -> i32;
+    fn salus_rt_bytes_clear(handle: i32) -> i32;
+    fn salus_rt_bytes_append_hex(handle: i32, hex_chunk: str) -> i32;
+    fn salus_rt_bytes_append_str(handle: i32, chunk: str) -> i32;
+    fn salus_rt_bytes_mllp_pop_status(handle: i32) -> i32;
+    fn salus_rt_bytes_mllp_pop_payload(handle: i32) -> str;
 }
 
-export fn pdu_associate_rq() -> i32 { 1 }
-export fn pdu_associate_ac() -> i32 { 2 }
-export fn pdu_p_data_tf() -> i32 { 4 }
-export fn pdu_release_rq() -> i32 { 5 }
+#[req("REQ-STD-FRAMING")]
+export fn pdu_associate_rq() -> i32 {
+    1
+}
 
+#[req("REQ-STD-FRAMING")]
+export fn pdu_associate_ac() -> i32 {
+    2
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn pdu_p_data_tf() -> i32 {
+    4
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn pdu_release_rq() -> i32 {
+    5
+}
+
+#[req("REQ-STD-FRAMING")]
 export fn backend_name() -> str {
     #[safety("salus_rt_bytes_backend_name returns static immutable C string")]
-    unsafe { salus_rt_bytes_backend_name() }
+    unsafe {
+        salus_rt_bytes_backend_name()
+    }
 }
 
+#[req("REQ-STD-FRAMING")]
 export fn new_buf(max_bytes: i32) -> i32 {
     #[safety("salus_rt_bytes_new enforces bounded capacity 1..16 MiB and manages handle table")]
-    unsafe { salus_rt_bytes_new(max_bytes) }
+    unsafe {
+        salus_rt_bytes_new(max_bytes)
+    }
 }
 
+#[req("REQ-STD-FRAMING")]
 export fn len(handle: i32) -> i32 {
     #[safety("salus_rt_bytes_len validates handle before reading length")]
-    unsafe { salus_rt_bytes_len(handle) }
+    unsafe {
+        salus_rt_bytes_len(handle)
+    }
 }
 
+#[req("REQ-STD-FRAMING")]
 export fn free_buf(handle: i32) -> i32 {
     #[safety("salus_rt_bytes_free releases buffer memory and handle slot")]
-    unsafe { salus_rt_bytes_free(handle) }
-}
-
-fn framing_has_nul(s: str) -> bool {
-    let n = text::byte_len(s);
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(s, i) == 0 { return true; }
-        i += 1;
+    unsafe {
+        salus_rt_bytes_free(handle)
     }
-    return false;
-}
-
-export fn mllp_encode(handle: i32, hl7_payload: str) -> i32 {
-    if framing_has_nul(hl7_payload) { return -7; }
-    #[safety("salus_rt_bytes_mllp_encode validates control bytes and buffer capacity")]
-    unsafe { salus_rt_bytes_mllp_encode(handle, hl7_payload) }
-}
-
-export fn mllp_validate(handle: i32) -> i32 {
-    #[safety("salus_rt_bytes_mllp_validate checks 0x0B..0x1C 0x0D envelope bounds")]
-    unsafe { salus_rt_bytes_mllp_validate(handle) }
-}
-
-export fn mllp_decode(handle: i32) -> str {
-    #[safety("salus_rt_bytes_mllp_decode validates frame before returning owned C string")]
-    unsafe { salus_rt_bytes_mllp_decode(handle) }
-}
-
-export fn dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32 {
-    if framing_has_nul(payload) { return -7; }
-    #[safety("salus_rt_bytes_dicom_pdu_encode validates PDU type 1..7 and capacity")]
-    unsafe { salus_rt_bytes_dicom_pdu_encode(handle, pdu_type, payload) }
-}
-
-export fn dicom_pdu_type(handle: i32) -> i32 {
-    #[safety("salus_rt_bytes_dicom_pdu_type validates 6-byte big-endian PDU header and length")]
-    unsafe { salus_rt_bytes_dicom_pdu_type(handle) }
-}
-
-export fn dicom_pdu_payload_len(handle: i32) -> i32 {
-    #[safety("salus_rt_bytes_dicom_pdu_payload_len validates PDU header before reading length")]
-    unsafe { salus_rt_bytes_dicom_pdu_payload_len(handle) }
-}
-
-export fn dicom_pdu_payload_str(handle: i32) -> str {
-    #[safety("salus_rt_bytes_dicom_pdu_payload_str validates PDU before returning owned copy")]
-    unsafe { salus_rt_bytes_dicom_pdu_payload_str(handle) }
-}
-
-export fn truncate(handle: i32, new_len: i32) -> i32 {
-    #[safety("salus_rt_bytes_truncate checks bounds 0..current_len")]
-    unsafe { salus_rt_bytes_truncate(handle, new_len) }
 }
 
 fn has_nul(s: str) -> bool {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
-        if text::byte_at(s, i) == 0 { return true; }
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
         i += 1;
     }
     return false;
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn mllp_encode(handle: i32, hl7_payload: str) -> i32 {
+    if has_nul(hl7_payload) {
+        return -7;
+    }
+    #[safety("salus_rt_bytes_mllp_encode validates control bytes and buffer capacity")]
+    unsafe {
+        salus_rt_bytes_mllp_encode(handle, hl7_payload)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn mllp_validate(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_mllp_validate checks 0x0B..0x1C 0x0D envelope bounds")]
+    unsafe {
+        salus_rt_bytes_mllp_validate(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn mllp_decode(handle: i32) -> str {
+    #[safety("salus_rt_bytes_mllp_decode validates frame before returning owned C string")]
+    unsafe {
+        salus_rt_bytes_mllp_decode(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32 {
+    if has_nul(payload) {
+        return -7;
+    }
+    #[safety("salus_rt_bytes_dicom_pdu_encode validates PDU type 1..7 and capacity")]
+    unsafe {
+        salus_rt_bytes_dicom_pdu_encode(handle, pdu_type, payload)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn dicom_pdu_type(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_dicom_pdu_type validates 6-byte big-endian PDU header and length")]
+    unsafe {
+        salus_rt_bytes_dicom_pdu_type(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn dicom_pdu_payload_len(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_dicom_pdu_payload_len validates PDU header before reading length")]
+    unsafe {
+        salus_rt_bytes_dicom_pdu_payload_len(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn dicom_pdu_payload_str(handle: i32) -> str {
+    #[safety("salus_rt_bytes_dicom_pdu_payload_str validates PDU before returning owned copy")]
+    unsafe {
+        salus_rt_bytes_dicom_pdu_payload_str(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn truncate(handle: i32, new_len: i32) -> i32 {
+    #[safety("salus_rt_bytes_truncate checks bounds 0..current_len")]
+    unsafe {
+        salus_rt_bytes_truncate(handle, new_len)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn clear(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_clear resets buffered length on validated handle")]
+    unsafe {
+        salus_rt_bytes_clear(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn append_hex(handle: i32, hex_chunk: str) -> i32 {
+    if has_nul(hex_chunk) {
+        return -7;
+    }
+    #[safety("salus_rt_bytes_append_hex validates hex bytes and buffer capacity before appending")]
+    unsafe {
+        salus_rt_bytes_append_hex(handle, hex_chunk)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn append_str(handle: i32, chunk: str) -> i32 {
+    if has_nul(chunk) {
+        return -7;
+    }
+    #[safety("salus_rt_bytes_append_str checks buffer capacity before appending chunk bytes")]
+    unsafe {
+        salus_rt_bytes_append_str(handle, chunk)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn mllp_pop_status(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_mllp_pop_status extracts complete MLLP frame from buffer front")]
+    unsafe {
+        salus_rt_bytes_mllp_pop_status(handle)
+    }
+}
+
+#[req("REQ-STD-FRAMING")]
+export fn mllp_pop_payload(handle: i32) -> str {
+    #[safety("salus_rt_bytes_mllp_pop_payload returns cached payload from last successful pop")]
+    unsafe {
+        salus_rt_bytes_mllp_pop_payload(handle)
+    }
 }
 
 export struct FramingError {
@@ -108,6 +207,7 @@ export struct FramingError {
 }
 
 /// Pure-Salus MLLP envelope wrapper (`0x0B + payload + 0x1C 0x0D`) that rejects embedded MLLP control bytes or NUL.
+#[req("REQ-STD-FRAMING")]
 export fn mllp_wrap_str(payload: str) -> Result<str, FramingError> {
     let n = text::byte_len(payload);
     var i: i32 = 0;
@@ -123,6 +223,7 @@ export fn mllp_wrap_str(payload: str) -> Result<str, FramingError> {
 
 /// Pure-Salus MLLP envelope unwrapper validating leading `0x0B`, trailing `0x1C 0x0D`,
 /// and rejecting embedded `0x0B` (VT) or `0x1C` (FS) bytes inside the payload.
+#[req("REQ-STD-FRAMING")]
 export fn mllp_unwrap_str(frame: str) -> Result<str, FramingError> {
     let n = text::byte_len(frame);
     if n < 3 {
@@ -152,17 +253,29 @@ export struct FrameBuf {
         }
     }
 
-    export fn raw_handle(&self) -> i32 { self.handle }
+    #[req("REQ-STD-FRAMING")]
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
 
-    export fn len(&self) -> i32 { len(self.handle) }
+    #[req("REQ-STD-FRAMING")]
+    export fn len(&self) -> i32 {
+        len(self.handle)
+    }
 
+    #[req("REQ-STD-FRAMING")]
     export fn encode_mllp(&mut self, payload: str) -> Result<i32, FramingError> {
-        if has_nul(payload) { return Err(FramingError { code: -7, op: "mllp_encode_nul" }); }
+        if has_nul(payload) {
+            return Err(FramingError { code: -7, op: "mllp_encode_nul" });
+        }
         let rc = mllp_encode(self.handle, payload);
-        if rc < 0 { return Err(FramingError { code: rc, op: "mllp_encode" }); }
+        if rc < 0 {
+            return Err(FramingError { code: rc, op: "mllp_encode" });
+        }
         return Ok(rc);
     }
 
+    #[req("REQ-STD-FRAMING")]
     export fn decode_mllp(&self) -> Result<str, FramingError> {
         if mllp_validate(self.handle) != 0 {
             return Err(FramingError { code: -4, op: "mllp_validate" });
@@ -170,16 +283,69 @@ export struct FrameBuf {
         return Ok(mllp_decode(self.handle));
     }
 
+    #[req("REQ-STD-FRAMING")]
     export fn encode_dicom_pdu(&mut self, pdu_type: i32, payload: str) -> Result<i32, FramingError> {
-        if has_nul(payload) { return Err(FramingError { code: -7, op: "dicom_pdu_encode_nul" }); }
+        if has_nul(payload) {
+            return Err(FramingError { code: -7, op: "dicom_pdu_encode_nul" });
+        }
         let rc = dicom_pdu_encode(self.handle, pdu_type, payload);
-        if rc < 0 { return Err(FramingError { code: rc, op: "dicom_pdu_encode" }); }
+        if rc < 0 {
+            return Err(FramingError { code: rc, op: "dicom_pdu_encode" });
+        }
         return Ok(rc);
+    }
+
+    #[req("REQ-STD-FRAMING")]
+    export fn clear(&mut self) -> Result<i32, FramingError> {
+        let rc = clear(self.handle);
+        if rc != 0 {
+            return Err(FramingError { code: rc, op: "clear" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-FRAMING")]
+    export fn push_chunk_str(&mut self, chunk: str) -> Result<i32, FramingError> {
+        if has_nul(chunk) {
+            return Err(FramingError { code: -7, op: "push_chunk_str_nul" });
+        }
+        let rc = append_str(self.handle, chunk);
+        if rc < 0 {
+            return Err(FramingError { code: rc, op: "append_str" });
+        }
+        return Ok(rc);
+    }
+
+    #[req("REQ-STD-FRAMING")]
+    export fn push_chunk_hex(&mut self, hex_chunk: str) -> Result<i32, FramingError> {
+        if has_nul(hex_chunk) {
+            return Err(FramingError { code: -7, op: "push_chunk_hex_nul" });
+        }
+        let rc = append_hex(self.handle, hex_chunk);
+        if rc < 0 {
+            return Err(FramingError { code: rc, op: "append_hex" });
+        }
+        return Ok(rc);
+    }
+
+    #[req("REQ-STD-FRAMING")]
+    export fn pop_mllp(&mut self) -> Result<str?, FramingError> {
+        let rc = mllp_pop_status(self.handle);
+        if rc >= 0 {
+            return Ok(Some(mllp_pop_payload(self.handle)));
+        }
+        if rc == -3 {
+            return Ok(None);
+        }
+        return Err(FramingError { code: rc, op: "mllp_pop" });
     }
 }
 
+#[req("REQ-STD-FRAMING")]
 export fn new_buf_raii(max_bytes: i32) -> Result<FrameBuf, FramingError> {
     let h = new_buf(max_bytes);
-    if h <= 0 { return Err(FramingError { code: h, op: "new_buf" }); }
+    if h <= 0 {
+        return Err(FramingError { code: h, op: "new_buf" });
+    }
     return Ok(FrameBuf { handle: h });
 }

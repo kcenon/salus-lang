@@ -12,7 +12,8 @@
 #include "scalar_io.hpp"
 #include "units.hpp"
 #include "spatial.hpp"
-#include "task_runtime.hpp"
+#include "sync_storage.hpp"
+#include "scheduler.hpp"
 #include "trace_hit.hpp"
 
 #include <algorithm>
@@ -60,7 +61,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, void*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -78,6 +79,94 @@ struct Object {
     std::unique_ptr<live_io::Resource> resource;
     VectorRetainGap retain_gap{};
     std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
+    std::unique_ptr<salus::SyncResource> sync_resource;
+};
+
+struct VmSyncResource : salus::SyncResource {
+    virtual bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept {
+        (void)out_payload;
+        on_drop(is_unwinding);
+        return false;
+    }
+};
+
+struct VmGuardResource : VmSyncResource {
+    virtual Value get_payload() const = 0;
+    virtual Value swap_payload(Value&& next) = 0;
+};
+
+struct VmMutexObjResource final : VmSyncResource {
+    explicit VmMutexObjResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return std::holds_alternative<ObjectHandle>(out_payload);
+        }
+        return false;
+    }
+    std::shared_ptr<salus::MutexState<Value>> state;
+};
+
+struct VmMutexGuardResource final : VmGuardResource {
+    explicit VmMutexGuardResource(std::shared_ptr<salus::MutexState<Value>> s) : state(std::move(s)) {}
+    ~VmMutexGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::MutexState<Value>> state;
+    bool released = false;
+};
+
+struct VmRwLockObjResource final : VmSyncResource {
+    explicit VmRwLockObjResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    bool take_on_drop(bool is_unwinding, Value& out_payload) noexcept override {
+        (void)is_unwinding;
+        if (state.use_count() == 1) {
+            std::lock_guard<std::mutex> lk(state->mu);
+            out_payload = std::exchange(state->payload, Value{});
+            return std::holds_alternative<ObjectHandle>(out_payload);
+        }
+        return false;
+    }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+};
+
+struct VmRwLockReadGuardResource final : VmGuardResource {
+    explicit VmRwLockReadGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~VmRwLockReadGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        (void)is_unwinding;
+        if (!released) {
+            released = true;
+            state->unlock_read();
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&&) override { return Value{}; }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
+};
+
+struct VmRwLockWriteGuardResource final : VmGuardResource {
+    explicit VmRwLockWriteGuardResource(std::shared_ptr<salus::RwLockState<Value>> s) : state(std::move(s)) {}
+    ~VmRwLockWriteGuardResource() override { on_drop(false); }
+    void on_drop(bool is_unwinding) noexcept override {
+        if (!released) {
+            released = true;
+            state->unlock_write(is_unwinding);
+        }
+    }
+    Value get_payload() const override { return state->payload; }
+    Value swap_payload(Value&& next) override { return std::exchange(state->payload, std::move(next)); }
+    std::shared_ptr<salus::RwLockState<Value>> state;
+    bool released = false;
 };
 
 struct Frame {
@@ -115,18 +204,133 @@ void write_hit(const Module& module, std::ostream& out, std::ostream& hits, std:
     hits.flush();
 }
 
+class Machine;
+
+enum class FastOp : std::uint8_t {
+    Fallback,
+    ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
+    CopyScalar,
+    AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
+    AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
+    LtI32, LeI32, GtI32, GeI32, EqI32, NeI32,
+    LtU16, LeU16, GtU16, GeU16, EqU16, NeU16,
+    LtF64, LeF64, GtF64, GeF64, EqF64, NeF64,
+    NotBool, EqBool, NeBool,
+    TextParseIntOk, TextParseIntValue,
+    FieldRead, GuardCheck,
+    BranchBool, Jump,
+    RangeHasNext, RangeTake,
+    CallSimple,
+    ReturnSimple,
+};
+
+struct FastInst {
+    FastOp op = FastOp::Fallback;
+    std::uint8_t argc = 0;
+    std::uint16_t flags = 0;
+    Index dst = none;
+    Index a = none;
+    Index b = none;
+    union {
+        std::int64_t i64;
+        double f64;
+    } imm{0};
+};
+
+using FastInstCache = std::unordered_map<const Function*, std::vector<FastInst>>;
+
+struct MirTaskSession {
+    const Module& module;
+    const RunOptions& options;
+    std::ostream& out;
+    std::ostream& audit;
+    std::ostream* hits;
+    Debugger* debugger;
+    const std::function<void()>* before_input;
+    std::map<std::int32_t, std::shared_ptr<coop::Channel>> channels;
+    std::map<std::int32_t, std::shared_ptr<coop::Group>> groups;
+    std::map<std::int32_t, coop::AtomicI32> atomics;
+    std::int32_t next_handle = 0;
+    FastInstCache fast_cache;
+    // Destroy scheduler tasks BEFORE channels/groups/atomics/fast_cache (TaskGuard reads them on unwind).
+    coop::Scheduler scheduler;
+
+    MirTaskSession(const Module& mod, const RunOptions& opts, coop::TaskHit observe,
+                   std::ostream& o, std::ostream& a, std::ostream* h, Debugger* dbg,
+                   const std::function<void()>* before)
+        : module(mod), options(opts), out(o), audit(a), hits(h), debugger(dbg), before_input(before),
+          scheduler(opts, std::move(observe)) {}
+
+    std::int32_t alloc_handle() {
+        if (next_handle == std::numeric_limits<std::int32_t>::max())
+            throw std::overflow_error("task handle space exhausted");
+        return ++next_handle;
+    }
+};
+
 class Machine {
 public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
             Debugger* debugger, const std::function<void()>* before_input = nullptr,
-            std::shared_ptr<const CodeRevision> job_image = {})
+            std::shared_ptr<const CodeRevision> job_image = {}, MirTaskSession* session = nullptr)
         : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
-          before_input_(before_input), job_image_(std::move(job_image)) {}
+          before_input_(before_input), job_image_(std::move(job_image)), session_(session),
+          fast_cache_ptr_(session ? &session->fast_cache : &local_fast_cache_) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
     Value run_task(Index function_index, std::vector<Value> arguments,
                    std::shared_ptr<const CodeRevision> local_image = {});
     int run_entry();
+
+    coop::Routine<int> run_frames_async(std::size_t base);
+
+    void finish_task_scopes() {
+        unwind_scopes_to(0);
+    }
+
+    void unwind_scopes_to(std::size_t target_depth) {
+        if (!session_) return;
+        while (opened_scopes_.size() > target_depth) {
+            const std::int32_t id = opened_scopes_.back();
+            opened_scopes_.pop_back();
+            auto git = session_->groups.find(id);
+            if (git != session_->groups.end()) {
+                session_->scheduler.leave_scope(git->second);
+                session_->groups.erase(git);
+            }
+        }
+    }
+
+    const std::shared_ptr<coop::Group>& cancellation() const noexcept { return cancellation_; }
+    void push_root_frame(const Module& origin, Index index, std::shared_ptr<const CodeRevision> local_image) {
+        push_frame(origin, index, none, std::move(local_image));
+    }
+    Frame& back_frame() { return frames_.back(); }
+    Value& final_result_ref() { return final_result_; }
+    void start_debug_task(const std::function<void()>& register_panic) {
+        if (!debugger_) return;
+        task_ = debugger_->task_started();
+        register_panic();
+    }
+    void finish_debug_task() const noexcept {
+        if (debugger_) debugger_->task_finished(task_);
+    }
+    void debug_panic(const char* kind, Position pos) { panic(kind, pos); }
+    void drop_entry_value(Value v) { drop_value(std::move(v)); }
+    void drain_session_channels() {
+        if (!session_) return;
+        for (auto& entry : session_->channels) {
+            auto& ch = entry.second;
+            while (!ch->buffer.empty()) {
+                auto item = std::move(ch->buffer.front());
+                ch->buffer.pop_front();
+                if (item.boxed) {
+                    auto val = std::static_pointer_cast<Value>(item.boxed);
+                    drop_value(std::move(*val));
+                }
+            }
+        }
+    }
 
 private:
     const Module& module_;
@@ -136,6 +340,7 @@ private:
     Debugger* debugger_;       // 디버그 세션 밖에서는 null이다.
     const std::function<void()>* before_input_;
     std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
+    MirTaskSession* session_ = nullptr;
     std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
     std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
     std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
@@ -144,58 +349,14 @@ private:
     int unwinding_ = 0;
     std::function<void()> panic_notifier_;
     int in_destructor_ = 0;
-
-    enum class FastOp : std::uint8_t {
-        Fallback,
-        ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
-        CopyScalar,
-        AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
-        AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
-        LtI32, LeI32, GtI32, GeI32, EqI32, NeI32,
-        LtU16, LeU16, GtU16, GeU16, EqU16, NeU16,
-        LtF64, LeF64, GtF64, GeF64, EqF64, NeF64,
-        NotBool, EqBool, NeBool,
-        TextParseIntOk, TextParseIntValue,
-        FieldRead, GuardCheck,
-        BranchBool, Jump,
-        RangeHasNext, RangeTake,
-        CallSimple,
-        ReturnSimple,
-    };
-
-    struct FastInst {
-        FastOp op = FastOp::Fallback;
-        std::uint8_t argc = 0;
-        std::uint16_t flags = 0;
-        Index dst = none;
-        Index a = none;
-        Index b = none;
-        union {
-            std::int64_t i64;
-            double f64;
-        } imm{0};
-    };
-
-    std::unordered_map<const Function*, std::vector<FastInst>> fast_cache_;
-
-    static void set_i32(Value& slot, std::int32_t v) noexcept {
-        if (auto* p = std::get_if<std::int32_t>(&slot)) *p = v;
-        else slot.emplace<std::int32_t>(v);
-    }
-
-    static void set_f64(Value& slot, double v) noexcept {
-        if (auto* p = std::get_if<double>(&slot)) *p = v;
-        else slot.emplace<double>(v);
-    }
-
-    static void set_bool(Value& slot, bool v) noexcept {
-        if (auto* p = std::get_if<bool>(&slot)) *p = v;
-        else slot.emplace<bool>(v);
-    }
+    std::shared_ptr<coop::Group> cancellation_;
+    std::vector<std::int32_t> opened_scopes_;
+    FastInstCache local_fast_cache_;
+    FastInstCache* fast_cache_ptr_;
 
     const std::vector<FastInst>& get_fast_code(const Module& image, const Function& fn) {
-        auto it = fast_cache_.find(&fn);
-        if (it != fast_cache_.end()) return it->second;
+        auto it = fast_cache_ptr_->find(&fn);
+        if (it != fast_cache_ptr_->end()) return it->second;
         std::vector<FastInst> out;
         out.resize(fn.code.size());
         const auto slot_is = [&](Index idx, Type::Kind k) {
@@ -401,7 +562,43 @@ private:
                 break;
             }
         }
-        return fast_cache_.emplace(&fn, std::move(out)).first->second;
+        return fast_cache_ptr_->emplace(&fn, std::move(out)).first->second;
+    }
+
+    static void set_i32(Value& slot, std::int32_t v) noexcept {
+        if (auto* p = std::get_if<std::int32_t>(&slot)) *p = v;
+        else slot.emplace<std::int32_t>(v);
+    }
+
+    static void set_f64(Value& slot, double v) noexcept {
+        if (auto* p = std::get_if<double>(&slot)) *p = v;
+        else slot.emplace<double>(v);
+    }
+
+    static void set_bool(Value& slot, bool v) noexcept {
+        if (auto* p = std::get_if<bool>(&slot)) *p = v;
+        else slot.emplace<bool>(v);
+    }
+
+    std::istream& input_stream() const {
+        return (session_ && session_->options.input) ? *session_->options.input : std::cin;
+    }
+
+    void store_live_io_result(Frame& frame, const Instruction& inst, live_io::Result result) {
+        if (result.resource) {
+            auto object = std::make_shared<Object>();
+            object->origin = frame.image;
+            object->type = frame.function->slots.at(inst.dst);
+            object->created = inst.pos;
+            object->resource = std::move(result.resource);
+            store(frame, inst.dst, std::move(object));
+        } else if (result.text) {
+            store(frame, inst.dst, std::move(*result.text));
+        } else if (result.has_i64) {
+            if (inst.dst != none) store(frame, inst.dst, result.integer64);
+        } else if (inst.dst != none) {
+            store(frame, inst.dst, result.integer);
+        }
     }
 
     // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
@@ -665,6 +862,8 @@ private:
                 handle->origin = nullptr;
                 handle->released = false;
                 handle->retain_gap = {};
+                handle->arc.reset();
+                handle->sync_resource.reset();
                 object_pool_.push_back(std::move(handle));
             }
         }
@@ -679,6 +878,17 @@ private:
         }
         object->released = true;
         object->resource.reset();
+        if (object->sync_resource) {
+            Value dead_payload;
+            bool has_dead = false;
+            if (auto* vm_res = dynamic_cast<VmSyncResource*>(object->sync_resource.get())) {
+                has_dead = vm_res->take_on_drop(unwinding_ > 0, dead_payload);
+            } else {
+                object->sync_resource->on_drop(unwinding_ > 0);
+            }
+            object->sync_resource.reset();
+            if (has_dead) drop_value(std::move(dead_payload));
+        }
         if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
@@ -743,7 +953,7 @@ private:
         }
     }
 
-    void run_fast(std::size_t base) {
+    bool run_fast(std::size_t base, bool stop_on_fallback = false) {
         constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
         constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
         while (frames_.size() > base) {
@@ -1001,6 +1211,7 @@ private:
                         ++pc; continue;
                     }
                     frame->pc = pc;
+                    if (stop_on_fallback) return false;
                     step();
                     break;
                 case FastOp::BranchBool:
@@ -1044,19 +1255,21 @@ private:
                     pop_frame();
                     if (frames_.empty()) {
                         final_result_ = std::move(ret);
-                        return;
+                        return true;
                     }
                     if (result_slot != none) frames_.back().slots[result_slot] = std::move(ret);
                     break;
                 }
                 case FastOp::Fallback:
                     frame->pc = pc;
+                    if (stop_on_fallback) return false;
                     step();
                     break;
                 }
                 break; // reload frame pointers after CallSimple / ReturnSimple / Fallback
             }
         }
+        return true;
     }
 
     // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
@@ -1156,6 +1369,10 @@ private:
                 return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
             if (const auto* a = std::get_if<std::int64_t>(&left))
                 return eval_i64_bit(op, *a, as<std::int64_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint8_t>(&left))
+                return eval_u8_bit(op, *a, as<std::uint8_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint16_t>(&left))
+                return eval_u16_bit(op, *a, as<std::uint16_t>(right), pos);
             if (const auto* a = std::get_if<std::uint32_t>(&left))
                 return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
             if (const auto* a = std::get_if<std::uint64_t>(&left))
@@ -1164,7 +1381,7 @@ private:
             hit("panic.integer-overflow", pos);
             throw;
         }
-        throw std::logic_error("mir::run: bitwise op requires i32, i64, u32, or u64 operands");
+        throw std::logic_error("mir::run: bitwise op requires i32, i64, u8, u16, u32, or u64 operands");
     }
 
     Value unary(const Instruction& inst, const Value& operand) {
@@ -1174,6 +1391,8 @@ private:
         if (inst.text == "~") {
             if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
             if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
+            if (const auto* u8 = std::get_if<std::uint8_t>(&operand)) return static_cast<std::uint8_t>(~*u8);
+            if (const auto* u16 = std::get_if<std::uint16_t>(&operand)) return static_cast<std::uint16_t>(~*u16);
             if (const auto* u = std::get_if<std::uint32_t>(&operand)) return ~*u;
             if (const auto* u64 = std::get_if<std::uint64_t>(&operand)) return ~*u64;
             throw std::logic_error("mir::run: unary ~ on unsupported operand");
@@ -1527,49 +1746,8 @@ private:
 
     // -- 태스크 ---------------------------------------------------------------
 
-    // 자식의 인수를 왼쪽에서 오른쪽으로 즉시 캡처한 뒤 새 태스크
-    // Machine을 스케줄러에 넘긴다. 자식 본문은 실행 전체에 걸친
-    // 객체(모듈과 스트림)만 참조하며, 이 Machine이나 프레임은 절대 참조하지 않는다.
-    void spawn(Frame& frame, const Instruction& inst) {
-        if (inst.args.empty()) {
-            throw std::logic_error("mir::run: spawn lacks a scope operand");
-        }
-        if (inst.target >= frame.image->functions.size()) {
-            throw std::logic_error("mir::run: spawn target out of range");
-        }
-        const Function& callee = frame.image->functions[inst.target];
-        const bool job = inst.op == Op::SpawnJob;
-        if (inst.args.size() != 1 + callee.parameters + job || callee.parameters > callee.slots.size()) {
-            throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
-        }
-        const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
-        std::vector<Value> captured;
-        captured.reserve(callee.parameters);
-        for (std::size_t i = 1; i <= callee.parameters; ++i) {
-            captured.push_back(transfer(frame, inst.args[i]));
-        }
-        const Module& module = *frame.image;
-        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.pos.file, callee.name) : nullptr;
-        std::ostream& out = out_;
-        std::ostream& audit = audit_;
-        std::ostream* hits = hits_;
-        Debugger* debugger = debugger_;
-        const Index target = inst.target;
-        // 지역 태스크의 진입점은 제출하는 프레임의 판에 고정하고, 모듈 호출은 리로드를 따른다.
-        // CPU 잡은 진입점부터 하위 호출까지 제출하는 프레임의 이미지에서 실행한다.
-        auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
-                     local = inst.local_closure_call,
-                     retained = frame.retained,
-                     lease = std::move(lease), arguments = std::move(captured)]() mutable {
-            (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
-            Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
-            Value result = child.run_task(target, std::move(arguments), local ? retained : nullptr);
-            return job ? std::get<std::int32_t>(result) : 0;
-        };
-        if (job) {
-            const auto priority = as<std::int32_t>(arg(frame, inst, inst.args.size() - 1));
-            coop::StackTasks::spawn_job(scope, std::move(body), inst.pos, static_cast<JobPriority>(priority));
-        } else coop::StackTasks::spawn(scope, std::move(body), inst.pos);
+    void spawn(Frame&, const Instruction&) {
+        throw std::logic_error("mir::run: spawn executed outside cooperative task");
     }
 
     void step();
@@ -1793,7 +1971,8 @@ void Machine::step() {
         drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
         break;
     }
-    case Op::VecRemove: {
+    case Op::VecRemove:
+    case Op::VecSwapRemove: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
         auto& entries = vector.children;
         vector.retain_gap.finish(entries);
@@ -1802,9 +1981,13 @@ void Machine::step() {
             hit("panic.index", inst.pos);
             fail("index", inst.pos, std::string(vector_index_error));
         }
-        const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
-        Value value = std::move(*entry);
-        entries.erase(entry);
+        Value value = std::move(entries[index]);
+        if (inst.op == Op::VecSwapRemove) {
+            if (index + 1 < entries.size()) entries[index] = std::move(entries.back());
+            entries.pop_back();
+        } else {
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+        }
         store(frame, inst.dst, std::move(value));
         break;
     }
@@ -1837,74 +2020,234 @@ void Machine::step() {
         cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
         break;
     case Op::ChannelNew: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
         const std::int32_t capacity = as<std::int32_t>(arg(frame, inst, 0));
-        store(frame, inst.dst, coop::StackTasks::channel(capacity, inst.pos));
+        if (capacity <= 0) session_->scheduler.fail("channel", inst.pos, "channel capacity must be positive");
+        const std::int32_t handle = session_->alloc_handle();
+        session_->channels.emplace(handle, std::make_shared<coop::Channel>(capacity));
+        store(frame, inst.dst, handle);
         break;
     }
-    case Op::Send: {
-        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
-        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
-        coop::StackTasks::send(channel, value, inst.pos);
-        break;
-    }
-    case Op::Receive: {
-        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
-        const std::int32_t value = coop::StackTasks::receive(channel, inst.pos);
-        store(frame, inst.dst, value);
-        break;
-    }
-    case Op::ScopeOpen:
-        store(frame, inst.dst, coop::StackTasks::open(inst.pos));
-        break;
-    case Op::TimedOpen: {
-        const std::int32_t deadline = as<std::int32_t>(arg(frame, inst, 0));
-        store(frame, inst.dst, coop::StackTasks::timed_open(deadline, inst.pos));
-        break;
-    }
+    case Op::Send:
+    case Op::Receive:
     case Op::ScopeJoin:
-        coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
-        break;
     case Op::NextJob:
-        store(frame, inst.dst, coop::StackTasks::next_job(as<std::int32_t>(arg(frame, inst, 0)), inst.pos));
+    case Op::ScopeClose:
+    case Op::SleepUntil:
+        throw std::logic_error("mir::run: suspending task operation in synchronous step");
+    case Op::ScopeOpen: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
+        const std::int32_t handle = session_->alloc_handle();
+        session_->groups.emplace(handle, session_->scheduler.open_scope(std::nullopt, inst.pos));
+        opened_scopes_.push_back(handle);
+        store(frame, inst.dst, handle);
         break;
-    case Op::ScopeClose: {
-        const bool completed = coop::StackTasks::close(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
-        store(frame, inst.dst, completed);
+    }
+    case Op::TimedOpen: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
+        const std::int32_t deadline = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t handle = session_->alloc_handle();
+        session_->groups.emplace(handle, session_->scheduler.open_scope(deadline, inst.pos));
+        opened_scopes_.push_back(handle);
+        store(frame, inst.dst, handle);
         break;
     }
     case Op::ClockNow:
-        store(frame, inst.dst, coop::StackTasks::now());
-        break;
-    case Op::SleepUntil:
-        coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
+        store(frame, inst.dst, session_->scheduler.now());
         break;
     case Op::CellAddress: {
         auto& source = frame.slots.at(inst.args.front());
         auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
-        store(frame, inst.dst, &std::get<std::int32_t>(cell));
+        store(frame, inst.dst, static_cast<void*>(&cell));
         break;
     }
     case Op::CellRead:
-        store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
+        store(frame, inst.dst, *static_cast<Value*>(as<void*>(arg(frame, inst, 0))));
         break;
-    case Op::CellWrite:
-        *as<std::int32_t*>(arg(frame, inst, 0)) = as<std::int32_t>(arg(frame, inst, 1));
+    case Op::CellWrite: {
+        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value next = transfer(frame, inst.args.at(1));
+        drop_value(std::exchange(*cell, std::move(next)));
         break;
+    }
+    case Op::CellSwap: {
+        Value* cell = static_cast<Value*>(as<void*>(arg(frame, inst, 0)));
+        Value next = transfer(frame, inst.args.at(1));
+        Value old = std::exchange(*cell, std::move(next));
+        store(frame, inst.dst, std::move(old));
+        break;
+    }
+    case Op::MutexNew: {
+        Value payload = transfer(frame, inst.args.at(0));
+        auto state = std::make_shared<salus::MutexState<Value>>();
+        state->payload = std::move(payload);
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        handle->sync_resource = std::make_unique<VmMutexObjResource>(std::move(state));
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::RwLockNew: {
+        Value payload = transfer(frame, inst.args.at(0));
+        auto state = std::make_shared<salus::RwLockState<Value>>();
+        state->payload = std::move(payload);
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        handle->sync_resource = std::make_unique<VmRwLockObjResource>(std::move(state));
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::MutexIsPoisoned: {
+        const auto& mtx = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmMutexObjResource*>(mtx->sync_resource.get())->state;
+        store(frame, inst.dst, state->is_poisoned());
+        break;
+    }
+    case Op::MutexClearPoison: {
+        const auto& mtx = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmMutexObjResource*>(mtx->sync_resource.get())->state;
+        state->clear_poison();
+        break;
+    }
+    case Op::RwLockIsPoisoned: {
+        const auto& rw = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmRwLockObjResource*>(rw->sync_resource.get())->state;
+        store(frame, inst.dst, state->is_poisoned());
+        break;
+    }
+    case Op::RwLockClearPoison: {
+        const auto& rw = as<ObjectHandle>(arg(frame, inst, 0));
+        auto& state = static_cast<VmRwLockObjResource*>(rw->sync_resource.get())->state;
+        state->clear_poison();
+        break;
+    }
+    case Op::MutexLock:
+    case Op::MutexTryLock:
+    case Op::MutexIntoInner:
+    case Op::RwLockRead:
+    case Op::RwLockTryRead:
+    case Op::RwLockWrite:
+    case Op::RwLockTryWrite:
+    case Op::RwLockIntoInner: {
+        const Type res_type = frame.function->slots.at(inst.dst);
+        const auto& res_shape = frame.image->structures.at(res_type.shape);
+        const Type ok_type = res_shape.variants.at(0).at(1);
+        const Type err_type = res_shape.variants.at(1).at(1);
+        const bool is_into = inst.op == Op::MutexIntoInner || inst.op == Op::RwLockIntoInner;
+        Value consumed_lock;
+        if (is_into) consumed_lock = take(frame, inst.args.at(0));
+        const ObjectHandle& lock_obj =
+            is_into ? as<ObjectHandle>(consumed_lock) : as<ObjectHandle>(arg(frame, inst, 0));
+        salus::LockStatus st = salus::LockStatus::Ok;
+        Value ok_val;
+        if (inst.op == Op::MutexLock || inst.op == Op::MutexTryLock) {
+            auto state = static_cast<VmMutexObjResource*>(lock_obj->sync_resource.get())->state;
+            st = inst.op == Op::MutexTryLock ? state->try_lock() : state->lock();
+            if (st == salus::LockStatus::Deadlock)
+                fail("sync", inst.pos, "Mutex re-entrant lock deadlock on current thread");
+            if (st == salus::LockStatus::Ok) {
+                auto guard = std::make_shared<Object>();
+                guard->origin = frame.image;
+                guard->retained = frame.retained;
+                guard->type = ok_type;
+                guard->created = inst.pos;
+                guard->sync_resource = std::make_unique<VmMutexGuardResource>(std::move(state));
+                ok_val = std::move(guard);
+            }
+        } else if (inst.op == Op::MutexIntoInner) {
+            auto state = static_cast<VmMutexObjResource*>(lock_obj->sync_resource.get())->state;
+            st = state->take_if_unpoisoned(ok_val);
+            drop_value(std::move(consumed_lock));
+        } else if (inst.op == Op::RwLockIntoInner) {
+            auto state = static_cast<VmRwLockObjResource*>(lock_obj->sync_resource.get())->state;
+            st = state->take_if_unpoisoned(ok_val);
+            drop_value(std::move(consumed_lock));
+        } else {
+            auto state = static_cast<VmRwLockObjResource*>(lock_obj->sync_resource.get())->state;
+            const bool write = inst.op == Op::RwLockWrite || inst.op == Op::RwLockTryWrite;
+            if (inst.op == Op::RwLockRead) st = state->read();
+            else if (inst.op == Op::RwLockTryRead) st = state->try_read();
+            else if (inst.op == Op::RwLockWrite) st = state->write();
+            else st = state->try_write();
+            if (st == salus::LockStatus::Deadlock)
+                fail("sync", inst.pos, "RwLock re-entrant deadlock while write lock held on current thread");
+            if (st == salus::LockStatus::Ok) {
+                auto guard = std::make_shared<Object>();
+                guard->origin = frame.image;
+                guard->retained = frame.retained;
+                guard->type = ok_type;
+                guard->created = inst.pos;
+                if (write) guard->sync_resource = std::make_unique<VmRwLockWriteGuardResource>(std::move(state));
+                else guard->sync_resource = std::make_unique<VmRwLockReadGuardResource>(std::move(state));
+                ok_val = std::move(guard);
+            }
+        }
+        auto res_obj = std::make_shared<Object>();
+        res_obj->origin = frame.image;
+        res_obj->retained = frame.retained;
+        res_obj->type = res_type;
+        res_obj->created = inst.pos;
+        if (st == salus::LockStatus::Ok) {
+            res_obj->children = {static_cast<std::int32_t>(0), std::move(ok_val)};
+        } else {
+            auto err_obj = std::make_shared<Object>();
+            err_obj->origin = frame.image;
+            err_obj->retained = frame.retained;
+            err_obj->type = err_type;
+            err_obj->created = inst.pos;
+            err_obj->children = {static_cast<std::int32_t>(st == salus::LockStatus::Poisoned ? 0 : 1)};
+            res_obj->children = {static_cast<std::int32_t>(1), std::move(err_obj)};
+        }
+        store(frame, inst.dst, std::move(res_obj));
+        break;
+    }
+    case Op::GuardGet: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        store(frame, inst.dst, res->get_payload());
+        break;
+    }
+    case Op::GuardSet: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        Value next = transfer(frame, inst.args.at(1));
+        drop_value(res->swap_payload(std::move(next)));
+        break;
+    }
+    case Op::GuardReplace: {
+        const auto& guard = as<ObjectHandle>(arg(frame, inst, 0));
+        auto* res = static_cast<VmGuardResource*>(guard->sync_resource.get());
+        Value next = transfer(frame, inst.args.at(1));
+        store(frame, inst.dst, res->swap_payload(std::move(next)));
+        break;
+    }
     case Op::AtomicNew: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
         const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
-        store(frame, inst.dst, coop::StackTasks::atomic(initial, inst.pos));
+        const std::int32_t handle = session_->alloc_handle();
+        session_->atomics.try_emplace(handle, initial);
+        store(frame, inst.dst, handle);
         break;
     }
     case Op::AtomicLoad: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
         const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
-        store(frame, inst.dst, coop::StackTasks::load(cell, inst.pos));
+        store(frame, inst.dst, session_->scheduler.load(session_->atomics.at(cell), inst.pos, true).sync());
         break;
     }
     case Op::AtomicStore: {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
         const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
         const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
         std::optional<std::int32_t> previous;
-        coop::StackTasks::store(cell, value, inst.pos, debugger_ ? &previous : nullptr);
+        session_->scheduler.store(session_->atomics.at(cell), value, inst.pos, true, debugger_ ? &previous : nullptr).sync();
         if (previous && *previous != value) {
             const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
                                debugger_->stop_started()};
@@ -1913,12 +2256,13 @@ void Machine::step() {
         break;
     }
     case Op::JumpExpired:
-        if (coop::StackTasks::expired(as<std::int32_t>(arg(frame, inst, 0)))) {
+        if (!session_) throw std::logic_error("mir::run: task operation outside scheduler");
+        if (session_->groups.at(as<std::int32_t>(arg(frame, inst, 0)))->expired) {
             next = inst.target;
         }
         break;
     case Op::JumpCancelled:
-        if (coop::StackTasks::cancelled()) {
+        if (cancellation_) {
             next = inst.target;
         }
         break;
@@ -1938,7 +2282,33 @@ void Machine::step() {
         const Index fail_idx = inst.secondary_target;
         const Index dst = inst.dst;
         std::vector<Value> child_args;
-        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(slot(frame, inst.args[i]));
+        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+        struct SuperviseArgsGuard {
+            Machine& vm;
+            std::vector<Value>& args;
+            ~SuperviseArgsGuard() {
+                for (Value& v : args) vm.drop_value(std::move(v));
+            }
+        } sup_guard{*this, child_args};
+        const auto clone_args = [&]() {
+            std::vector<Value> out;
+            out.reserve(child_args.size());
+            for (const Value& v : child_args) {
+                if (const auto* obj = std::get_if<ObjectHandle>(&v); obj && *obj && (*obj)->arc) {
+                    auto copy = std::make_shared<Object>();
+                    copy->origin = (*obj)->origin;
+                    copy->retained = (*obj)->retained;
+                    copy->type = (*obj)->type;
+                    copy->created = (*obj)->created;
+                    copy->arc = (*obj)->arc;
+                    copy->arc->retain();
+                    out.push_back(std::move(copy));
+                } else {
+                    out.push_back(v);
+                }
+            }
+            return out;
+        };
 
         std::deque<std::int32_t> failures;
         std::int32_t attempt = 0;
@@ -1955,8 +2325,10 @@ void Machine::step() {
                 run_frames(notify_base);
             };
             try {
+                auto attempt_args = clone_args();
                 push_frame(origin, child_idx, none);
-                for (std::size_t i = 0; i < child_args.size(); ++i) frames_.back().slots[i] = child_args[i];
+                for (std::size_t i = 0; i < attempt_args.size(); ++i)
+                    frames_.back().slots[i] = std::move(attempt_args[i]);
                 run_frames(base);
                 succeeded = true;
             } catch (const Diagnostic&) {
@@ -1964,7 +2336,7 @@ void Machine::step() {
             }
             panic_notifier_ = std::move(prev_notifier);
             if (!failed) break;
-            const std::int32_t now = coop::StackTasks::now();
+            const std::int32_t now = session_ ? session_->scheduler.now() : 0;
             failures.push_back(now);
             while (!failures.empty() && (now - failures.front()) > within_ticks) failures.pop_front();
             if (max_restarts == 0 || static_cast<std::int32_t>(failures.size()) > max_restarts) {
@@ -1976,8 +2348,13 @@ void Machine::step() {
         store(frames_.back(), dst, succeeded);
         break;
     }
-    case Op::ExternCall:
-        fail("ffi", inst.pos, "extern \"C\" calls require native compilation (salus build)");
+    case Op::ExternCall: {
+        const std::string callee_name =
+            inst.target < frame.image->externs.size() ? frame.image->externs[inst.target].name : "";
+        fail("ffi", inst.pos,
+             "extern \"C\" call `" + callee_name +
+             "` requires native compilation (salus build); AST/MIR interpreters do not execute C FFI");
+    }
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= frame.image->functions.size()) {
@@ -2040,11 +2417,16 @@ void Machine::step() {
         store(frame, inst.dst, d);
         break;
     }
-    case Op::Audit:
+    case Op::Audit: {
+        const std::string& reason = as<std::string>(arg(frame, inst, 0));
+        if (inst.text == "phi_reveal" && reason.find_first_not_of(" \t\r\n") == std::string::npos) {
+            fail("panic", inst.pos, "Phi.reveal() requires a non-empty audit reason [CL-10]");
+        }
         out_.flush();
-        audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
+        audit_ << salus::audit_line(reason);
         audit_.flush();
         break;
+    }
     case Op::DevBreakpointIf:
         if (as<bool>(arg(frame, inst, 0))) hit("dev.breakpoint", inst.pos);
         break;
@@ -2071,20 +2453,7 @@ void Machine::step() {
         if (live_io::may_block(op)) out_.flush();
         try {
             auto result = live_io::call(op, scalars, resources, text, extra);
-            if (result.resource) {
-                auto object = std::make_shared<Object>();
-                object->origin = frame.image;
-                object->type = frame.function->slots.at(inst.dst);
-                object->created = inst.pos;
-                object->resource = std::move(result.resource);
-                store(frame, inst.dst, std::move(object));
-            } else if (result.text) {
-                store(frame, inst.dst, std::move(*result.text));
-            } else if (result.has_i64) {
-                if (inst.dst != none) store(frame, inst.dst, result.integer64);
-            } else if (inst.dst != none) {
-                store(frame, inst.dst, result.integer);
-            }
+            store_live_io_result(frame, inst, std::move(result));
         } catch (const live_io::Error& error) {
             fail("binary_io", inst.pos, error.what());
         } catch (const std::bad_alloc&) {
@@ -2109,8 +2478,8 @@ void Machine::step() {
             };
             debugger_->reading(&at, &stack);
             const Reading scope{*debugger_};
-            read = salus::read_text_line(coop::StackTasks::input(), line);
-        } else read = salus::read_text_line(coop::StackTasks::input(), line);
+            read = salus::read_text_line(input_stream(), line);
+        } else read = salus::read_text_line(input_stream(), line);
         if (!read) {
             fail("input", inst.pos, "cannot read a UTF-8 input line");
         }
@@ -2305,9 +2674,6 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments,
     };
     if (debugger_) {
         task_ = debugger_->task_started();
-        if (module_.tasks || debugger_->live) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
-            panic(kind, pos); // 조정자가 프레임을 검사하는 동안 이 워커는 대기한다.
-        });
     }
     const Finish finish{debugger_, task_};
     push_frame(module_, function_index, none, std::move(local_image));
@@ -2322,11 +2688,409 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments,
     return std::move(final_result_);
 }
 
+coop::Routine<int> run_mir_task(
+    MirTaskSession* session,
+    const Module* origin,
+    Index function_index,
+    std::vector<Value> arguments,
+    std::shared_ptr<const CodeRevision> local_image,
+    std::shared_ptr<const CodeRevision> job_image,
+    std::shared_ptr<int> lease,
+    bool is_job,
+    bool is_entry) {
+    (void)lease;
+    Machine machine(session->module, session->out, session->audit, session->hits,
+                    session->debugger, session->before_input, std::move(job_image), session);
+    struct TaskGuard {
+        Machine& machine;
+        bool started_debug = false;
+        ~TaskGuard() {
+            machine.finish_task_scopes();
+            if (started_debug) machine.finish_debug_task();
+        }
+    } guard{machine, false};
+    if (session->debugger) {
+        machine.start_debug_task([&] {
+            guard.started_debug = true;
+            if (session->module.tasks || session->debugger->live) {
+                session->scheduler.observe_panics([&machine](const char* kind, Position pos) {
+                    machine.debug_panic(kind, pos);
+                });
+            }
+        });
+    }
+    machine.push_root_frame(*origin, function_index, std::move(local_image));
+    Frame& root = machine.back_frame();
+    if (arguments.size() != root.function->parameters) {
+        throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
+    }
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        root.slots[i] = std::move(arguments[i]);
+    }
+    co_await machine.run_frames_async(0);
+    if (machine.cancellation()) throw coop::Cancelled{machine.cancellation()};
+    Value value = std::move(machine.final_result_ref());
+    if (is_entry) {
+        if (session->module.result_main) {
+            const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
+            machine.drop_entry_value(std::move(value));
+            machine.drain_session_channels();
+            co_return tag;
+        }
+        const int code = session->module.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+        machine.drain_session_channels();
+        co_return code;
+    }
+    co_return is_job ? std::get<std::int32_t>(value) : 0;
+}
+
+coop::Routine<int> Machine::run_frames_async(std::size_t base) {
+    try {
+        while (frames_.size() > base) {
+            if (!hits_ && !debugger_) {
+                if (run_fast(base, true)) break;
+                if (frames_.size() <= base) break;
+            }
+            Frame& frame = frames_.back();
+            const auto& code = frame.function->code;
+            if (frame.pc >= code.size()) {
+                throw std::logic_error("mir::run: control fell off the end of `" + frame.function->name + "`");
+            }
+            const Instruction& inst = code[frame.pc];
+            if (debugger_) frame.debug_pc = frame.pc;
+            const Index pc = frame.pc;
+            const Index next = pc + 1;
+
+            switch (inst.op) {
+            case Op::Send: {
+                const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+                Value payload = transfer(frame, inst.args.at(1));
+                auto boxed = std::make_shared<Value>(std::move(payload));
+                try {
+                    co_await session_->scheduler.send_payload(session_->channels.at(channel), {0, boxed}, inst.pos);
+                } catch (const coop::Cancelled& cancel) {
+                    drop_value(std::move(*boxed));
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::Receive: {
+                const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+                const Index dst = inst.dst;
+                try {
+                    auto raw = co_await session_->scheduler.receive_payload(
+                        session_->channels.at(channel), inst.pos);
+                    store(frames_.back(), dst, std::move(*std::static_pointer_cast<Value>(raw.boxed)));
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::ScopeJoin: {
+                const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+                try {
+                    co_await session_->scheduler.join(session_->groups.at(scope), inst.pos);
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::ScopeClose: {
+                const std::int32_t id = as<std::int32_t>(arg(frame, inst, 0));
+                const Index dst = inst.dst;
+                const Position pos = inst.pos;
+                if (opened_scopes_.empty() || opened_scopes_.back() != id) {
+                    throw std::logic_error("invalid scope close order");
+                }
+                auto group = session_->groups.at(id);
+                session_->scheduler.leave_scope(group);
+                opened_scopes_.pop_back();
+                session_->groups.erase(id);
+                bool completed = false;
+                if (!cancellation_ || cancellation_ == group) {
+                    cancellation_.reset();
+                    try {
+                        if (group->expired) co_await session_->scheduler.join(group, pos);
+                        completed = !group->expired;
+                    } catch (const coop::Cancelled& cancel) {
+                        cancellation_ = cancel.group;
+                    }
+                }
+                store(frames_.back(), dst, completed);
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::NextJob: {
+                const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+                const Index dst = inst.dst;
+                try {
+                    const std::int32_t val = co_await session_->scheduler.next_job(
+                        session_->groups.at(scope), inst.pos);
+                    store(frames_.back(), dst, val);
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::SleepUntil: {
+                const std::int32_t tick = as<std::int32_t>(arg(frame, inst, 0));
+                try {
+                    co_await session_->scheduler.sleep_until(tick, inst.pos);
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::AtomicLoad: {
+                const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+                const Index dst = inst.dst;
+                try {
+                    const std::int32_t val = co_await session_->scheduler.load(
+                        session_->atomics.at(cell), inst.pos, in_destructor_ > 0);
+                    store(frames_.back(), dst, val);
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::AtomicStore: {
+                const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+                const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+                const Position pos = inst.pos;
+                const Instruction* inst_ptr = &inst;
+                std::optional<std::int32_t> previous;
+                try {
+                    co_await session_->scheduler.store(
+                        session_->atomics.at(cell), value, pos, in_destructor_ > 0,
+                        debugger_ ? &previous : nullptr);
+                } catch (const coop::Cancelled& cancel) {
+                    cancellation_ = cancel.group;
+                }
+                if (previous && *previous != value) {
+                    Frame& cur = frames_.back();
+                    const DebugSite at{task_, cur.debug_id, frames_.size(), pos, false, inst_ptr, cur.revision,
+                                       debugger_->stop_started()};
+                    debugger_->data_change(at, cell, *previous, value, [this, pos] { return debug_stack(pos); });
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::Spawn:
+            case Op::SpawnJob: {
+                if (inst.args.empty()) throw std::logic_error("mir::run: spawn lacks a scope operand");
+                if (inst.target >= frame.image->functions.size()) {
+                    throw std::logic_error("mir::run: spawn target out of range");
+                }
+                const Function& callee = frame.image->functions[inst.target];
+                const bool job = inst.op == Op::SpawnJob;
+                if (inst.args.size() != 1 + callee.parameters + job || callee.parameters > callee.slots.size()) {
+                    throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
+                }
+                const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+                std::vector<Value> captured;
+                captured.reserve(callee.parameters);
+                for (std::size_t i = 1; i <= callee.parameters; ++i) {
+                    captured.push_back(transfer(frame, inst.args[i]));
+                }
+                auto lease = debugger_ && debugger_->live
+                    ? debugger_->live->retain_async(callee.pos.file, callee.name)
+                    : nullptr;
+                const Position pos = inst.pos;
+                if (job) {
+                    const auto priority = as<std::int32_t>(arg(frame, inst, inst.args.size() - 1));
+                    if (session_->options.job_workers != 0) {
+                        const Module& child_mod = *frame.image;
+                        std::function<int()> kernel = [&child_mod, out = &out_, audit = &audit_, hits = hits_,
+                                                       dbg = debugger_, bi = before_input_, target = inst.target,
+                                                       retained = frame.retained, lease = std::move(lease),
+                                                       arguments = std::move(captured)]() mutable -> int {
+                            (void)lease;
+                            Machine child(child_mod, *out, *audit, hits, dbg, bi, retained, nullptr);
+                            Value result = child.run_task(target, std::move(arguments), nullptr);
+                            return std::get<std::int32_t>(result);
+                        };
+                        try {
+                            co_await session_->scheduler.spawn_job(
+                                session_->groups.at(scope), {}, pos, static_cast<JobPriority>(priority),
+                                0, std::move(kernel), false);
+                        } catch (const coop::Cancelled& cancel) {
+                            cancellation_ = cancel.group;
+                        }
+                    } else {
+                        auto child = run_mir_task(
+                            session_, frame.image, inst.target, std::move(captured),
+                            inst.local_closure_call ? frame.retained : nullptr, frame.retained,
+                            std::move(lease), true, false);
+                        try {
+                            co_await session_->scheduler.spawn_job(
+                                session_->groups.at(scope), std::move(child), pos,
+                                static_cast<JobPriority>(priority), 0, {}, false);
+                        } catch (const coop::Cancelled& cancel) {
+                            cancellation_ = cancel.group;
+                        }
+                    }
+                } else {
+                    auto child = run_mir_task(
+                        session_, frame.image, inst.target, std::move(captured),
+                        inst.local_closure_call ? frame.retained : nullptr, nullptr,
+                        std::move(lease), false, false);
+                    try {
+                        co_await session_->scheduler.spawn(session_->groups.at(scope), std::move(child), pos);
+                    } catch (const coop::Cancelled& cancel) {
+                        cancellation_ = cancel.group;
+                    }
+                }
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::Supervise: {
+                const std::int32_t max_restarts = as<std::int32_t>(arg(frame, inst, 0));
+                const std::int32_t within_ticks = as<std::int32_t>(arg(frame, inst, 1));
+                if (max_restarts < 0) fail("supervisor", inst.pos, "supervisor max_restarts must be non-negative");
+                if (within_ticks < 0) fail("supervisor", inst.pos, "supervisor within_ticks must be non-negative");
+                if (inst.target >= frame.image->functions.size() ||
+                    inst.secondary_target >= frame.image->functions.size()) {
+                    throw std::logic_error("mir::run: supervise target out of range");
+                }
+                const Module& origin = *frame.image;
+                const Index child_idx = inst.target;
+                const Index fail_idx = inst.secondary_target;
+                const Index dst = inst.dst;
+                std::vector<Value> child_args;
+                for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(transfer(frame, inst.args[i]));
+                struct SuperviseArgsGuard {
+                    Machine& vm;
+                    std::vector<Value>& args;
+                    ~SuperviseArgsGuard() {
+                        for (Value& v : args) vm.drop_value(std::move(v));
+                    }
+                } sup_guard{*this, child_args};
+                const auto clone_args = [&]() {
+                    std::vector<Value> out;
+                    out.reserve(child_args.size());
+                    for (const Value& v : child_args) {
+                        if (const auto* obj = std::get_if<ObjectHandle>(&v); obj && *obj && (*obj)->arc) {
+                            auto copy = std::make_shared<Object>();
+                            copy->origin = (*obj)->origin;
+                            copy->retained = (*obj)->retained;
+                            copy->type = (*obj)->type;
+                            copy->created = (*obj)->created;
+                            copy->arc = (*obj)->arc;
+                            copy->arc->retain();
+                            out.push_back(std::move(copy));
+                        } else {
+                            out.push_back(v);
+                        }
+                    }
+                    return out;
+                };
+
+                std::deque<std::int32_t> failures;
+                std::int32_t attempt = 0;
+                bool succeeded = false;
+                const std::size_t child_base = frames_.size();
+                const std::size_t saved_scopes = opened_scopes_.size();
+                while (true) {
+                    ++attempt;
+                    bool failed = false;
+                    auto prev_notifier = std::move(panic_notifier_);
+                    panic_notifier_ = [this, &origin, fail_idx, attempt]() {
+                        const std::size_t notify_base = frames_.size();
+                        push_frame(origin, fail_idx, none);
+                        frames_.back().slots[0] = Value{attempt};
+                        run_frames(notify_base);
+                    };
+                    try {
+                        auto attempt_args = clone_args();
+                        push_frame(origin, child_idx, none);
+                        for (std::size_t i = 0; i < attempt_args.size(); ++i)
+                            frames_.back().slots[i] = std::move(attempt_args[i]);
+                        co_await run_frames_async(child_base);
+                        succeeded = true;
+                    } catch (const Diagnostic&) {
+                        unwind_scopes_to(saved_scopes);
+                        if (session_->scheduler.is_aborting()) {
+                            panic_notifier_ = std::move(prev_notifier);
+                            throw;
+                        }
+                        failed = true;
+                    }
+                    panic_notifier_ = std::move(prev_notifier);
+                    if (!failed) break;
+                    const std::int32_t now = session_->scheduler.now();
+                    failures.push_back(now);
+                    while (!failures.empty() && (now - failures.front()) > within_ticks) failures.pop_front();
+                    if (max_restarts == 0 || static_cast<std::int32_t>(failures.size()) > max_restarts) {
+                        succeeded = false;
+                        break;
+                    }
+                }
+                store(frames_.back(), dst, succeeded);
+                frames_.back().pc = next;
+                break;
+            }
+            case Op::LiveIo: {
+                const auto op = static_cast<live_io::Op>(inst.integer);
+                if (live_io::is_async_socket_op(op) && in_destructor_ == 0) {
+                    live_io::Scalars scalars{};
+                    live_io::Resources resources{};
+                    std::string text;
+                    std::string extra;
+                    bool has_text = false;
+                    for (std::size_t i = 0; i < inst.args.size(); ++i) {
+                        const Value& val = arg(frame, inst, i);
+                        if (const auto* scalar = std::get_if<std::int32_t>(&val)) scalars[i] = *scalar;
+                        else if (const auto* object = std::get_if<ObjectHandle>(&val)) {
+                            resources[i] = (*object)->resource.get();
+                        } else {
+                            if (!has_text) { text = as<std::string>(val); has_text = true; }
+                            else extra = as<std::string>(val);
+                        }
+                    }
+                    out_.flush();
+                    const Position pos = inst.pos;
+                    const Instruction* inst_ptr = &inst;
+                    try {
+                        auto result = co_await session_->scheduler.live_io_call(
+                            op, scalars, resources, std::move(text), std::move(extra));
+                        store_live_io_result(frames_.back(), *inst_ptr, std::move(result));
+                    } catch (const live_io::Error& error) {
+                        fail("binary_io", pos, error.what());
+                    } catch (const std::bad_alloc&) {
+                        fail("binary_io", pos, "binary I/O allocation failed");
+                    }
+                    frames_.back().pc = next;
+                    break;
+                }
+                step();
+                break;
+            }
+            default:
+                step();
+                break;
+            }
+        }
+    } catch (const Diagnostic& d) {
+        if (unwinding_ > 0) {
+            halt(d);
+        }
+        unwind_frames(base);
+        throw;
+    }
+    co_return 0;
+}
+
 } // namespace
 
 int Machine::run_entry() {
     Value value = run_task(module_.entry, {});
-    if (coop::StackTasks::cancelled()) return 0;
+    if (cancellation_) return 0;
     if (module_.result_main) {
         const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
         drop_value(std::move(value));
@@ -2340,19 +3104,20 @@ EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
     const auto& entry = module.functions.at(module.entry);
     if (module.live_io && (options.tape || options.choices || debugger))
         throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
-    auto main = [&] {
-        Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
-        return machine.run_entry();
-    };
     int value;
     try {
         if (module.tasks || options.choices || options.input || (debugger && debugger->live)) {
             coop::TaskHit observe;
             // 스케줄러가 고른 대기자·타이머·취소·원자 연산의 위치는 그 연산의 원래 파일을 유지한다.
             if (hits) observe = [&](const char* name, Position pos) { write_hit(module, out, *hits, name, pos); };
-            value = coop::StackTasks::run(options, std::move(observe), entry.pos, main);
+            MirTaskSession session(module, options, std::move(observe), out, audit, hits, debugger,
+                                   options.before_input ? &options.before_input : nullptr);
+            value = session.scheduler.run(
+                run_mir_task(&session, &module, module.entry, {}, nullptr, nullptr, nullptr, false, true),
+                entry.pos);
         } else {
-            value = main();
+            Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
+            value = machine.run_entry();
         }
     } catch (const coop::Halt& halted) {
         throw halted.diagnostic;

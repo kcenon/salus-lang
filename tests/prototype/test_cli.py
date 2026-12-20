@@ -3715,7 +3715,7 @@ struct Record {
 }
 fn own(payload: Arc<Record>) {}
 fn job(payload: (i32, Arc<Record>)) -> i32 { 0 }
-async fn child(payload: Arc<Record>) {}
+async fn child(payload: (i32, Arc<Record>)) {}
 '''
         for fragment, code, message in (
             ("let duplicate = original; original.get(0);", "E_MOVE", "moved"),
@@ -3726,7 +3726,7 @@ async fn child(payload: Arc<Record>) {}
             ("let closure = move || { own(original); };", "E_BORROW", "shared"),
             ('let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL")); io::println(hidden);', "E_PHI", "protected"),
             ('let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL")); io::println(f"{hidden}");', "E_PHI", "protected"),
-            ("task::scope(async |s| { s.spawn(child(original)); }).await;", "E_MOVE", "spawned task"),
+            ("task::scope(async |s| { s.spawn(child((1, original))); }).await;", "E_MOVE", "spawned task"),
             ("task::scope(async |s| { s.spawn_parallel(job((1, original))); }).await;", "E_MOVE", "CPU job"),
             ("let n = original.get({ original = Arc::new(Record { code: 5 }); 0 });", "E_MOVE", "shared"),
         ):
@@ -8168,7 +8168,7 @@ fn main() { io::println("ready"); }
         compiled = invoke("emit-llvm", self.source)
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
         self.assertRegex(compiled.stdout, r"call i32 @salus\.fn\.\d+\(i32 %t\d+, ptr %t\d+, i32 %t\d+\)")
-        self.assertIn("call ptr @salus_owned_cell", compiled.stdout)
+        self.assertIn("getelementptr inbounds", compiled.stdout)
         self.assert_engines((0, "ready\n", ""))
 
     def test_patient_id_shared_arguments_do_not_escape_or_weaken_phi(self):

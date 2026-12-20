@@ -14,11 +14,11 @@ export fn cockcroft_gault(
     scr_mg_dl: f64,
     is_female: i32,
 ) -> f64[mL/min]
-pre(age_yr >= 18.0 && age_yr <= 120.0)
-pre(weight >= 25.0[kg] && weight <= 250.0[kg])
-pre(scr_mg_dl >= 0.2 && scr_mg_dl <= 15.0)
-pre(is_female == 0 || is_female == 1)
-post(r: r > 0.0[mL/min])
+    pre(age_yr >= 18.0 && age_yr <= 120.0)
+    pre(weight >= 25.0[kg] && weight <= 250.0[kg])
+    pre(scr_mg_dl >= 0.2 && scr_mg_dl <= 15.0)
+    pre(is_female == 0 || is_female == 1)
+    post(r: r > 0.0[mL/min])
 {
     let w_val = weight / 1.0[kg];
     let raw = (((140.0 - age_yr) * w_val) / (72.0 * scr_mg_dl)) * 1.0[mL/min];
@@ -32,8 +32,8 @@ post(r: r > 0.0[mL/min])
 // 신기능 등급 코드(0=정상 >=60, 1=경도/중등도 저하 30..60, 2=중증 저하 <30)를 반환한다.
 #[req("REQ-PK-002")]
 export fn renal_tier(crcl: f64[mL/min]) -> i32
-pre(crcl > 0.0[mL/min])
-post(r: r >= 0 && r <= 2)
+    pre(crcl > 0.0[mL/min])
+    post(r: r >= 0 && r <= 2)
 {
     if crcl >= 60.0[mL/min] {
         0

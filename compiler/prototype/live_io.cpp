@@ -1,4 +1,5 @@
 #include "live_io.hpp"
+#include "io_reactor.hpp"
 #include "scalar_io.hpp"
 
 #include <algorithm>
@@ -84,6 +85,13 @@ public:
     explicit Fd(int value) : value_(value) {}
     ~Fd() { if (value_ >= 0) ::close(value_); }
     Fd(Fd&& other) noexcept : value_(std::exchange(other.value_, -1)) {}
+    Fd& operator=(Fd&& other) noexcept {
+        if (this != &other) {
+            if (value_ >= 0) ::close(value_);
+            value_ = std::exchange(other.value_, -1);
+        }
+        return *this;
+    }
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
     int get() const { return value_; }
@@ -110,15 +118,24 @@ Deadline deadline(std::int32_t milliseconds) {
 }
 
 std::int32_t wait_for(int fd, short events, Deadline at) {
-    for (;;) {
-        const auto left = std::chrono::ceil<std::chrono::milliseconds>(at - Clock::now()).count();
-        if (left <= 0) return io_timeout;
-        pollfd descriptor{fd, events, 0};
-        const int ready = ::poll(&descriptor, 1, static_cast<int>(left));
-        if (ready > 0) return (descriptor.revents & POLLNVAL) ? io_error : 0;
-        if (ready == 0) return io_timeout;
-        if (errno != EINTR) return io_error;
-    }
+    const auto interest = (events & POLLOUT) ? salus::coop::IoInterest::Write : salus::coop::IoInterest::Read;
+    return salus::coop::IoReactor::wait_fd(fd, interest, at);
+}
+
+std::unique_ptr<Resource> make_failed_socket(std::int32_t status) {
+    // 실패 값도 같은 소유권 규칙을 따르며 열린 디스크립터를 갖지 않는다.
+    auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+    stream->failed = true;
+    stream->connect_status = status;
+    return stream;
+}
+
+std::int32_t check_so_error(int fd) noexcept {
+    int status = 0;
+    socklen_t length = sizeof(status);
+    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &status, &length) < 0) return io_error;
+    if (status == ETIMEDOUT) return io_timeout;
+    return status != 0 ? io_error : 0;
 }
 
 bool retryable(int error) { return error == EINTR || error == EAGAIN || error == EWOULDBLOCK; }
@@ -407,7 +424,7 @@ std::int32_t compare_existing(int directory, const std::string& name, const Buff
     if (::fstat(current.get(), &info) < 0) return io_error;
     if (!S_ISREG(info.st_mode) || info.st_size != static_cast<off_t>(expected.data.size())) return file_conflict;
 
-    std::array<std::uint8_t, 8192> chunk{};
+    std::array<std::uint8_t, 4096> chunk{};
     std::size_t checked = 0;
     for (;;) {
         const auto count = ::read(current.get(), chunk.data(), chunk.size());
@@ -1012,6 +1029,250 @@ ProgramArgsState& program_args_state() {
     return *state;
 }
 
+#ifndef _WIN32
+class AcceptAsyncOp final : public AsyncOp {
+public:
+    AcceptAsyncOp(Socket& listener, std::int32_t timeout)
+        : listener_(listener), end_(deadline(timeout)) {}
+
+    PollStep advance(std::int32_t io_status) override {
+        if (io_status != 0) {
+            throw Error(io_status == io_timeout ? "loopback TCP accept timed out" : "loopback TCP accept failed");
+        }
+        for (;;) {
+            const int fd = ::accept(listener_.descriptor.get(), nullptr, nullptr);
+            if (fd >= 0) {
+                return {true, {0, std::make_unique<Socket>(Kind::Stream, configure(Fd(fd)))}, -1, false, {}};
+            }
+            if (errno == EINTR) continue;
+            if (retryable(errno)) {
+                return {false, {}, listener_.descriptor.get(), false, end_};
+            }
+            if (errno != ECONNABORTED
+#ifdef EPROTO
+                && errno != EPROTO
+#endif
+            ) {
+                throw Error("loopback TCP accept failed");
+            }
+            if (Clock::now() >= end_) throw Error("loopback TCP accept timed out");
+            return {false, {}, listener_.descriptor.get(), false, end_};
+        }
+    }
+
+private:
+    Socket& listener_;
+    Deadline end_;
+};
+
+class ConnectAsyncOp final : public AsyncOp {
+public:
+    ConnectAsyncOp(std::int32_t port, std::int32_t timeout, bool recover)
+        : recover_(recover), address_(loopback(port)), end_(deadline(timeout)),
+          fd_(configure(Fd(::socket(AF_INET, SOCK_STREAM, 0)))) {
+        if (port == 0) throw Error("TCP connect requires a nonzero port");
+    }
+
+    PollStep advance(std::int32_t io_status) override {
+        auto fail_or_recover = [&](std::int32_t status, const char* msg) -> PollStep {
+            if (!recover_) throw Error(msg);
+            return {true, {0, make_failed_socket(status)}, -1, false, {}};
+        };
+        if (connecting_) {
+            if (io_status == io_timeout) return fail_or_recover(io_timeout, "loopback TCP connect timed out");
+            if (io_status != 0) return fail_or_recover(io_error, "loopback TCP connect failed");
+            const auto err = check_so_error(fd_.get());
+            if (err != 0) return fail_or_recover(err, "loopback TCP connect failed");
+            return {true, {0, std::make_unique<Socket>(Kind::Stream, std::move(fd_))}, -1, false, {}};
+        }
+        if (::connect(fd_.get(), reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)) < 0) {
+            if (errno == ETIMEDOUT) return fail_or_recover(io_timeout, "loopback TCP connect failed");
+            if (errno != EINPROGRESS && errno != EINTR) {
+                return fail_or_recover(io_error, "loopback TCP connect failed");
+            }
+            connecting_ = true;
+            return {false, {}, fd_.get(), true, end_};
+        }
+        return {true, {0, std::make_unique<Socket>(Kind::Stream, std::move(fd_))}, -1, false, {}};
+    }
+
+private:
+    bool recover_;
+    sockaddr_in address_;
+    Deadline end_;
+    Fd fd_;
+    bool connecting_ = false;
+};
+
+class ConnectAddrAsyncOp final : public AsyncOp {
+public:
+    ConnectAddrAsyncOp(std::string_view host, std::int32_t port, std::int32_t timeout, bool recover)
+        : recover_(recover), end_(deadline(timeout)) {
+        if (port <= 0 || port > 65535) throw Error("TCP connect requires a port in 1..65535");
+        if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
+            throw Error("TCP connect host is invalid");
+        addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        const std::string host_str(host);
+        const std::string port_str = std::to_string(port);
+        if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &addrs_) != 0 || !addrs_) {
+            resolve_failed_ = true;
+        } else {
+            cur_ai_ = addrs_;
+        }
+    }
+
+    ~ConnectAddrAsyncOp() override {
+        if (addrs_) ::freeaddrinfo(addrs_);
+    }
+
+    PollStep advance(std::int32_t io_status) override {
+        if (resolve_failed_) {
+            if (!recover_) throw Error("cannot resolve TCP host");
+            return {true, {0, make_failed_socket(io_error)}, -1, false, {}};
+        }
+        if (connecting_) {
+            connecting_ = false;
+            if (io_status == io_timeout) {
+                last_status_ = io_timeout;
+                cur_fd_ = Fd(-1);
+                cur_ai_ = nullptr; // Do not try more addresses after timeout, matching connect_addr.
+            } else if (io_status != 0) {
+                last_status_ = io_error;
+                cur_fd_ = Fd(-1);
+                cur_ai_ = cur_ai_ ? cur_ai_->ai_next : nullptr;
+            } else {
+                const auto err = check_so_error(cur_fd_.get());
+                if (err != 0) {
+                    last_status_ = err;
+                    cur_fd_ = Fd(-1);
+                    cur_ai_ = cur_ai_ ? cur_ai_->ai_next : nullptr;
+                } else {
+                    return {true, {0, std::make_unique<Socket>(Kind::Stream, std::move(cur_fd_))}, -1, false, {}};
+                }
+            }
+        }
+        while (cur_ai_ != nullptr) {
+            int raw = ::socket(cur_ai_->ai_family, cur_ai_->ai_socktype, cur_ai_->ai_protocol);
+            if (raw < 0) {
+                cur_ai_ = cur_ai_->ai_next;
+                continue;
+            }
+            cur_fd_ = configure(Fd(raw));
+            if (::connect(cur_fd_.get(), cur_ai_->ai_addr, cur_ai_->ai_addrlen) < 0) {
+                if (errno == ETIMEDOUT) {
+                    last_status_ = io_timeout;
+                    cur_fd_ = Fd(-1);
+                    cur_ai_ = cur_ai_->ai_next;
+                    continue;
+                }
+                if (errno != EINPROGRESS && errno != EINTR) {
+                    last_status_ = io_error;
+                    cur_fd_ = Fd(-1);
+                    cur_ai_ = cur_ai_->ai_next;
+                    continue;
+                }
+                connecting_ = true;
+                return {false, {}, cur_fd_.get(), true, end_};
+            }
+            return {true, {0, std::make_unique<Socket>(Kind::Stream, std::move(cur_fd_))}, -1, false, {}};
+        }
+        if (!recover_) throw Error(last_status_ == io_timeout ? "TCP connect timed out" : "TCP connect failed");
+        return {true, {0, make_failed_socket(last_status_)}, -1, false, {}};
+    }
+
+private:
+    bool recover_;
+    Deadline end_;
+    addrinfo* addrs_ = nullptr;
+    addrinfo* cur_ai_ = nullptr;
+    Fd cur_fd_{-1};
+    bool resolve_failed_ = false;
+    bool connecting_ = false;
+    std::int32_t last_status_ = io_error;
+};
+
+class ReadAsyncOp final : public AsyncOp {
+public:
+    ReadAsyncOp(Socket& stream, Buffer& buffer, std::int32_t count, std::int32_t timeout)
+        : stream_(stream), buffer_(buffer), count_(count), end_(deadline(timeout)) {
+        if (count_ <= 0) throw Error("TCP read count must be positive");
+    }
+
+    PollStep advance(std::int32_t io_status) override {
+        if (count_ > buffer_.remaining()) return {true, {no_capacity, {}}, -1, false, {}};
+        if (stream_.failed) return {true, {io_error, {}}, -1, false, {}};
+        if (io_status != 0) return {true, {io_status, {}}, -1, false, {}};
+        const auto before = buffer_.data.size();
+        buffer_.data.resize(before + static_cast<std::size_t>(count_));
+        for (;;) {
+            const auto got = ::recv(stream_.descriptor.get(), buffer_.data.data() + before, count_, 0);
+            if (got >= 0) {
+                buffer_.data.resize(before + static_cast<std::size_t>(got));
+                return {true, {static_cast<std::int32_t>(got), {}}, -1, false, {}};
+            }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                buffer_.data.resize(before);
+                return {false, {}, stream_.descriptor.get(), false, end_};
+            }
+            buffer_.data.resize(before);
+            return {true, {io_error, {}}, -1, false, {}};
+        }
+    }
+
+private:
+    Socket& stream_;
+    Buffer& buffer_;
+    std::int32_t count_;
+    Deadline end_;
+};
+
+class WriteAsyncOp final : public AsyncOp {
+public:
+    WriteAsyncOp(Socket& stream, const Buffer& buffer, std::int32_t timeout)
+        : stream_(stream), buffer_(buffer), end_(deadline(timeout)) {}
+
+    PollStep advance(std::int32_t io_status) override {
+        if (stream_.failed) return {true, {io_error, {}}, -1, false, {}};
+        if (io_status != 0) {
+            if (sent_ > 0 || io_status == io_error) stream_.failed = true;
+            return {true, {io_status, {}}, -1, false, {}};
+        }
+        while (sent_ < buffer_.data.size()) {
+#ifdef MSG_NOSIGNAL
+            constexpr int flags = MSG_NOSIGNAL;
+#else
+            constexpr int flags = 0;
+#endif
+            const auto count = ::send(
+                stream_.descriptor.get(), buffer_.data.data() + sent_, buffer_.data.size() - sent_, flags);
+            if (count > 0) {
+                sent_ += static_cast<std::size_t>(count);
+            } else if (count == 0) {
+                stream_.failed = true;
+                return {true, {io_error, {}}, -1, false, {}};
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return {false, {}, stream_.descriptor.get(), true, end_};
+            } else {
+                stream_.failed = true;
+                return {true, {io_error, {}}, -1, false, {}};
+            }
+        }
+        return {true, {static_cast<std::int32_t>(sent_), {}}, -1, false, {}};
+    }
+
+private:
+    Socket& stream_;
+    const Buffer& buffer_;
+    Deadline end_;
+    std::size_t sent_ = 0;
+};
+#endif // _WIN32
+
 } // namespace
 
 void set_program_args(std::vector<std::string> args) {
@@ -1244,6 +1505,38 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
 #endif
     }
     throw std::logic_error("unknown binary I/O operation");
+}
+
+std::unique_ptr<AsyncOp> start_async(Op op, const Scalars& ints, const Resources& objects,
+                                     std::string_view text, std::string_view extra) {
+#ifndef _WIN32
+    (void)extra;
+    switch (op) {
+    case Op::Accept:
+        return std::make_unique<AcceptAsyncOp>(resource<Socket>(objects[0], Kind::Listener), ints[1]);
+    case Op::Connect:
+    case Op::TryConnect:
+        return std::make_unique<ConnectAsyncOp>(ints[0], ints[1], op == Op::TryConnect);
+    case Op::ConnectAddr:
+    case Op::TryConnectAddr:
+        return std::make_unique<ConnectAddrAsyncOp>(text, ints[1], ints[2], op == Op::TryConnectAddr);
+    case Op::Read:
+        return std::make_unique<ReadAsyncOp>(
+            resource<Socket>(objects[0], Kind::Stream), resource<Buffer>(objects[1], Kind::Bytes), ints[2], ints[3]);
+    case Op::Write:
+        return std::make_unique<WriteAsyncOp>(
+            resource<Socket>(objects[0], Kind::Stream), resource<Buffer>(objects[1], Kind::Bytes), ints[2]);
+    default:
+        throw std::logic_error("operation is not an async socket op");
+    }
+#else
+    (void)op;
+    (void)ints;
+    (void)objects;
+    (void)text;
+    (void)extra;
+    throw Error("loopback TCP and terminal I/O are supported on macOS and Linux");
+#endif
 }
 
 std::optional<bool> json_get_bool(std::string_view text, std::string_view path) {

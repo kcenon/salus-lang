@@ -51,6 +51,15 @@ Salus 프로토타입은 `stdlib/salus/` 아래 23개 표준 라이브러리 모
 | `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단 `-7`), 키 없는 비암호 64비트 FNV-1a 해시 체인 감사 로그 핸들 API(우발적 손상·단순 변조 검출용이며 키 기반 암호화 MAC 아님) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단 `-7`), 분리된 운영 로그 및 상한이 있는(bounded) 메트릭(`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
+## 실행 엔진 호환성 매트릭스 (3-엔진 14종 vs. 네이티브 FFI 9종)
+
+3-엔진 동등성 검증(`salus test --engines=both`) 기준으로 `stdlib/salus/`의 23개 모듈은 다음 두 실행 클래스로 정확히 나뉩니다:
+
+| 구분 | 모듈 수 | 대상 모듈 | AST / MIR 인터프리터 동작 |
+|---|---|---|---|
+| **3-엔진 지원 (순수 Salus + 내장 `LiveIo`)** | **14종** | **순수 Salus (10종)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**내장 런타임 / `LiveIo` (4종)**: `cli`, `env`, `fs`, `net` | AST(`salus run`), MIR VM(`salus run --engine mir`), LLVM 네이티브(`salus build`)에서 모두 동일하게 실행됩니다. |
+| **네이티브 FFI (`extern "C"`) 기반** | **9종** | `audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | `salus build`(독립 C99 shim 또는 `--backend kcenon`)가 필요합니다. AST/MIR 인터프리터에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단으로 fail-closed 종료합니다. 단 `framing`(`mllp_wrap_str`/`mllp_unwrap_str`)과 `http`(`parse_body_framed`/`parse_header`/`format_response`)의 순수 Salus 헬퍼는 3개 엔진에서 모두 동작합니다. |
+
 ## 더 읽을거리
 
 - [언어 둘러보기](language.ko.md) · [현재 상태](status.ko.md) · [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)

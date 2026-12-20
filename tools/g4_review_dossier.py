@@ -111,6 +111,22 @@ def verify_kcenon_lock_offline(lock_path: Path = KCENON_LOCK_PATH) -> dict[str, 
         if not _HEX64_RE.match(str(entry.get("tree_sha256", ""))):
             issues.append(f"{name}: invalid tree_sha256")
 
+    transitive = data.get("transitive_soup")
+    if not isinstance(transitive, dict) or not isinstance(transitive.get("simdutf"), dict):
+        issues.append("missing transitive_soup.simdutf entry")
+        simdutf_entry: dict[str, Any] = {}
+    else:
+        simdutf_entry = transitive["simdutf"]
+        for field in ("version", "ref", "repo", "license"):
+            if not str(simdutf_entry.get(field, "")).strip():
+                issues.append(f"simdutf: missing {field}")
+        if not _HEX40_RE.match(str(simdutf_entry.get("commit_sha", ""))):
+            issues.append("simdutf: invalid commit_sha")
+        if not _HEX40_RE.match(str(simdutf_entry.get("tree_sha", ""))):
+            issues.append("simdutf: invalid tree_sha")
+        if not _HEX64_RE.match(str(simdutf_entry.get("tree_sha256", ""))):
+            issues.append("simdutf: invalid tree_sha256")
+
     return {
         "path": "runtime/adapters/kcenon.lock.json",
         "schema": data.get("schema"),
@@ -118,6 +134,7 @@ def verify_kcenon_lock_offline(lock_path: Path = KCENON_LOCK_PATH) -> dict[str, 
         "release_ref": data.get("release_ref"),
         "repository_count": len(repos),
         "repositories": sorted(repos.keys()),
+        "transitive_soup": sorted(transitive.keys()) if isinstance(transitive, dict) else [],
         "verified": len(issues) == 0,
         "issues": issues,
     }
@@ -141,8 +158,18 @@ def load_llm_proxy_reviews() -> dict[str, dict[str, Any]]:
             raise ValueError(f"E_LLM_PROXY_HUMAN: independent_human_reviewers must be 0 in {rel}")
         if data.get("clinical_clearance") is not False:
             raise ValueError(f"E_LLM_PROXY_CLEARANCE: clinical_clearance must be false in {rel}")
-        if data.get("personal_milestone_ready") is not True or data.get("status") != "verified":
-            raise ValueError(f"E_LLM_PROXY_STATUS: {rel} is not verified")
+        status = data.get("status")
+        pmr = data.get("personal_milestone_ready")
+        if not isinstance(pmr, bool):
+            raise ValueError(f"E_LLM_PROXY_STATUS: personal_milestone_ready must be bool in {rel}")
+        if status == "verified":
+            if pmr is not True:
+                raise ValueError(f"E_LLM_PROXY_STATUS: verified {rel} must set personal_milestone_ready=true")
+        elif status == "remediation_required":
+            if pmr is not False:
+                raise ValueError(f"E_LLM_PROXY_STATUS: remediation_required {rel} must set personal_milestone_ready=false")
+        else:
+            raise ValueError(f"E_LLM_PROXY_STATUS: unexpected status {status!r} in {rel}")
 
         findings = data.get("findings")
         if not isinstance(findings, list) or not findings:
@@ -155,10 +182,10 @@ def load_llm_proxy_reviews() -> dict[str, dict[str, Any]]:
             "decision_ref": data["decision_ref"],
             "issue": data.get("issue"),
             "review_type": data.get("review_type"),
-            "status": data["status"],
+            "status": status,
             "independent_human_reviewers": data["independent_human_reviewers"],
             "clinical_clearance": data["clinical_clearance"],
-            "personal_milestone_ready": data["personal_milestone_ready"],
+            "personal_milestone_ready": pmr,
             "finding_count": len(findings),
         }
         if key == "ra_review_71":
@@ -167,23 +194,36 @@ def load_llm_proxy_reviews() -> dict[str, dict[str, Any]]:
                 raise ValueError("E_LLM_PROXY_RA: missing RA-F01..RA-F12 entries")
             if any(f.get("disposition") != "remediated" for f in findings):
                 raise ValueError("E_LLM_PROXY_RA: un-remediated RA finding")
-            if not _is_exact_int(data.get("blocking_findings"), 0) or data.get("issue") != "#71":
+            if status != "verified" or not _is_exact_int(data.get("blocking_findings"), 0) or data.get("issue") != "#71":
                 raise ValueError("E_LLM_PROXY_RA: invalid RA gate counters")
             summary["blocking_findings"] = data["blocking_findings"]
         elif key == "pentest_73":
             expected_ids = {f"PT-F{i:02d}" for i in range(1, 23)}
             if {f.get("id") for f in findings} != expected_ids:
                 raise ValueError("E_LLM_PROXY_PT: missing PT-F01..PT-F22 entries")
-            if any(f.get("disposition") != "remediated" for f in findings):
-                raise ValueError("E_LLM_PROXY_PT: un-remediated PT finding")
+            dispositions = {f.get("disposition") for f in findings}
+            if not dispositions <= {"remediated", "reopened"}:
+                raise ValueError(f"E_LLM_PROXY_PT: unexpected PT dispositions {sorted(dispositions)}")
+            reopened_ch = sum(
+                1
+                for f in findings
+                if f.get("disposition") == "reopened" and f.get("severity") in {"Critical", "High"}
+            )
+            reopened_any = sum(1 for f in findings if f.get("disposition") == "reopened")
+            uch = data.get("unresolved_critical_high")
             if (
                 data.get("issue") != "#73"
                 or data.get("attack_surfaces") != list(PENTEST_SURFACES)
-                or not _is_exact_int(data.get("unresolved_critical_high"), 0)
+                or not isinstance(uch, int)
+                or isinstance(uch, bool)
+                or uch != reopened_ch
             ):
                 raise ValueError("E_LLM_PROXY_PT: invalid pentest counters")
+            if (reopened_ch > 0 or reopened_any > 0) and (status != "remediation_required" or pmr is not False):
+                raise ValueError("E_LLM_PROXY_PT: reopened PT finding requires remediation_required & personal_milestone_ready=false")
             summary["attack_surfaces"] = list(data["attack_surfaces"])
-            summary["unresolved_critical_high"] = data["unresolved_critical_high"]
+            summary["unresolved_critical_high"] = uch
+            summary["reopened_findings"] = [f["id"] for f in findings if f.get("disposition") == "reopened"]
         elif key == "medical_domain_73":
             expected_ids = {f"MED-F{i:02d}" for i in range(1, 18)}
             if {f.get("id") for f in findings} != expected_ids:
@@ -291,7 +331,7 @@ def build_dossier(compiler: Path = DEFAULT_COMPILER) -> dict[str, Any]:
     """Run all automated G4 prerequisite checks and assemble the external review dossier."""
     resolved_compiler = Path(compiler).resolve()
     tqk_report = qualification_kit.run_qualification_kit(compiler=resolved_compiler)
-    cvd_report = cvd_drill.run_simulated_drill()
+    cvd_report = cvd_drill.run_simulated_drill(salus_path=resolved_compiler)
     sealed_report = sealed_diag_drill.run_field_failure_drill(salus_path=resolved_compiler)
     walkthrough_report = g3b_reconcile_walkthrough.run_walkthrough()
     lock_check = verify_kcenon_lock_offline()

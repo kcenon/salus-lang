@@ -22,19 +22,18 @@ void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
 }
 
 Object* salus_arc_wrap(Object* box) {
-    auto handle = std::make_unique<Object>();
-    handle->arc = std::make_shared<salus::ArcStorage<Object*>>(box);
-    return handle.release();
+    if (!box) return nullptr;
+    box->shared_refs.store(1, std::memory_order_relaxed);
+    return box;
 }
 
 Object* salus_arc_clone(Object* source) {
-    auto handle = std::make_unique<Object>();
-    handle->arc = source->arc;
-    handle->arc->retain();
-    return handle.release();
+    if (!source) return nullptr;
+    source->shared_refs.fetch_add(1, std::memory_order_relaxed);
+    return source;
 }
 
-Object* salus_arc_borrow(Object* source) { return source->arc->box; }
+Object* salus_arc_borrow(Object* source) { return source; }
 
 std::int32_t salus_vector_len(Object* object) {
     object->retain_gap.finish(object->members);
@@ -55,6 +54,12 @@ void* salus_vector_append(Object* object, std::int32_t kind) {
 // 호출자가 범위를 검사하고 셀의 값을 가져간 뒤에만 호출한다.
 void salus_vector_erase(Object* object, std::int32_t index) {
     object->members.erase(object->members.begin() + index);
+}
+
+void salus_vector_swap_erase(Object* object, std::int32_t index) {
+    const auto i = static_cast<std::size_t>(index);
+    if (i + 1 < object->members.size()) object->members[i] = object->members.back();
+    object->members.pop_back();
 }
 
 void salus_vector_retain_keep(Object* object, std::int32_t index) {

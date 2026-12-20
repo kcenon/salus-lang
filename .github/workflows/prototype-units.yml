@@ -1,10 +1,9 @@
 name: prototype-units
 
-# 비공개 저장소의 Actions 사용 시간을 아끼려고 main으로 가는 pull request에서만 돈다.
-# 그 밖의 변경은 올리기 전에 로컬에서 같은 검사를 돌린다(docs/usage.md).
+# main PR과 야간 일정은 전체 상호운용성·새니타이저 스위트를 실행하고, develop PR은 핵심 sanitizer-cli 및 DICOM pynetdicom 상호운용성 검사를 실행한다.
 on:
   pull_request:
-    branches: [main]
+    branches: [develop, main]
   schedule:
     - cron: "30 4 * * *"
   workflow_dispatch:
@@ -22,28 +21,96 @@ jobs:
     timeout-minutes: 5
     outputs:
       compiler: ${{ steps.filter.outputs.compiler }}
+      dicom: ${{ steps.filter.outputs.dicom }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Detect compiler/stdlib/runtime changes
+      - name: Detect compiler/stdlib/runtime and DICOM changes
         id: filter
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "compiler=true" >> "$GITHUB_OUTPUT"
+            echo "dicom=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/)'; then
+          changed="$(git diff --name-only "$BASE_SHA...HEAD")"
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|tests/prototype/test_cli\.py|examples/|\.github/workflows/prototype-units\.yml)'; then
             echo "compiler=true" >> "$GITHUB_OUTPUT"
           else
             echo "compiler=false" >> "$GITHUB_OUTPUT"
           fi
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|examples/dicom/|tests/dicom/|tests/m1/test_dicom_corpus\.py|\.github/workflows/prototype-units\.yml)'; then
+            echo "dicom=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dicom=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  sanitizer-cli:
+    name: sanitizer-cli (ASan/UBSan)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || github.base_ref == 'main' || needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native Clang toolchain and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 openssl libssl-dev libsqlite3-dev
+
+      - name: Build Salus CLI and sanitized runtime with ASan/UBSan
+        env:
+          CXX: clang++
+        run: |
+          make -C compiler/prototype -j"$(nproc)" BUILD_DIR=build-sanitize \
+            CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' \
+            all sanitized-runtime
+
+      - name: Run full PrototypeCLI suite under ASan/UBSan
+        env:
+          CXX: clang++
+          SALUS_CLANGXX: clang++
+        run: python3 -IB tests/prototype/test_cli.py compiler/prototype/build-sanitize/salus
+
+  dicom-pynetdicom-interop:
+    name: DICOM pynetdicom Interop (Echo/Store/QR)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || github.base_ref == 'main' || needs.changes.outputs.dicom == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain, Python venv, and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 python3-venv openssl libssl-dev libsqlite3-dev
+
+      - name: Build Salus compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)" all
+
+      - name: Compare Salus and pynetdicom Verification, Storage, and Q/R peers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dicom-venv"
+          "$RUNNER_TEMP/dicom-venv/bin/python" -m pip install -r tests/dicom/requirements.txt
+          "$RUNNER_TEMP/dicom-venv/bin/python" -IB -m unittest discover -s tests/dicom -v
+          SALUS_DICOM_CORPUS_DECODE=1 "$RUNNER_TEMP/dicom-venv/bin/python" \
+            -IB -m unittest discover -s tests/m1 -p test_dicom_corpus.py
 
   conversions:
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -107,6 +174,7 @@ jobs:
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native
 
   dcmtk-interop:
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -135,6 +203,7 @@ jobs:
 
   native-repl-sanitizers:
     name: native-repl-sanitizers (linux-x86-64)
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -161,7 +230,7 @@ jobs:
   native-repl-sanitizers-macos:
     name: native-repl-sanitizers (macos-arm64 dyld)
     needs: [changes]
-    if: github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true'
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true')
     runs-on: macos-latest
     timeout-minutes: 25
     env:

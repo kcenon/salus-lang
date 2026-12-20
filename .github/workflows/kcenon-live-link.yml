@@ -102,7 +102,7 @@ jobs:
         run: bash scripts/ci/install_openssl35.sh "$OPENSSL_ROOT_DIR"
 
       - name: Build Salus prototype compiler and runtime
-        run: make -C compiler/prototype -j"$(nproc)"
+        run: make -C compiler/prototype -j"$(nproc)" all sanitized-runtime
 
       - name: Fetch kcenon ecosystem repositories
         env:
@@ -142,7 +142,7 @@ jobs:
         run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
 
       - name: Build Salus prototype compiler and runtime
-        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
+        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)" all sanitized-runtime
 
       - name: Fetch kcenon ecosystem repositories
         env:

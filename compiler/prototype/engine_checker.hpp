@@ -485,7 +485,8 @@ private:
         const Type& leaf = leaf_type(payload);
         return leaf.kind != Kind::Void && leaf.kind != Kind::Never && leaf.kind != Kind::CellRef &&
             leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope && !leaf.text_view &&
-            !leaf.shared_structure && !leaf.exclusive_structure && !unresolved_result(leaf);
+            !leaf.shared_structure && !leaf.exclusive_structure && !is_sync_guard(leaf) &&
+            !unresolved_result(leaf);
     }
 
     const StructInfo& option_type(const Type& payload, Position pos) const;
@@ -494,6 +495,11 @@ private:
     const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
+    const StructInfo& mutex_type(const Type& payload, Position pos) const;
+    const StructInfo& mutex_guard_type(const Type& payload, Position pos) const;
+    const StructInfo& rwlock_type(const Type& payload, Position pos) const;
+    const StructInfo& rwlock_read_guard_type(const Type& payload, Position pos) const;
+    const StructInfo& rwlock_write_guard_type(const Type& payload, Position pos) const;
 
     std::vector<GenericEnumKey> generic_args_key(const std::vector<Type>& arguments) const {
         std::vector<GenericEnumKey> out;
@@ -546,8 +552,9 @@ private:
     // 소멸자 호출 가능성을 셀 때는 배열의 원소 타입까지 내려간다. 길이가 0인 배열에는 실제로 해제할 원소가 없다.
     const std::vector<const Function*>* destructors_of(const Type& type) const {
         const Type* t = &type;
-        while (t->kind == Kind::Array) {
-            if (t->length == 0) return nullptr;
+        while (t->kind == Kind::Array ||
+               ((t->kind == Kind::Cell || t->kind == Kind::Channel || t->kind == Kind::Phi) && t->element)) {
+            if (t->kind == Kind::Array && t->length == 0) return nullptr;
             t = t->element.get();
         }
         return t->kind == Kind::Struct ? &t->structure->destructors : nullptr;
@@ -568,7 +575,8 @@ private:
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode"
+            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode",
+            "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"
         };
         if (builtin_names.contains(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
@@ -593,6 +601,13 @@ private:
     void declare_local_structure(const Statement& statement, LocalTypes& scope);
 
     void collect_signatures();
+    static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
+    void check_cloneable_type(const Type& t, Position pos);
+    bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
+                              std::vector<Type>& matched_out) const;
+    std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
+        const ImplDecl& impl_decl, const MethodTypeBinding* target_binding,
+        const StructInfo* self_struct, Position call_pos) const;
 
     // 서명은 호출 이름이 아니라 선언 주소에 연결한다. 블록마다 이름이 같거나 모듈 함수를
     // 가리는 함수도 각 선언 위치에서 해석한 매개변수 타입과 Result 추론 상태를 유지한다.
@@ -789,10 +804,7 @@ private:
 
     Type binding_type(const Statement& st, const Scope& scope, bool want_i32);
 
-    static Type cell_reference_type(const TypeRef& ref) {
-        if (ref.name != "&Cell<i32>") fail(ref.pos, "E_TYPE", "only &Cell<i32> is supported");
-        return simple_type(Kind::CellRef);
-    }
+    Type cell_reference_type(const TypeRef& ref) const;
 
     static bool cell_address(const Expr& e) {
         return e.kind == Expr::Kind::Unary && e.text == "&";
@@ -1748,6 +1760,9 @@ private:
 
     Type check_channel_method(const Expr& e, const Scope& scope);
 
+    Type check_sync_method(const Expr& e, const Scope& scope, const Type& receiver,
+                           const Type& target_type, bool shared_owner);
+
     Type check_scope_method(const Expr& e, const Scope& scope, const Type& binder);
 
     Type check_integer_unit_convert(const Expr& e, const Scope& scope, const Type& receiver);
@@ -1878,6 +1893,8 @@ private:
     mutable const LocalTypes* local_types_ = nullptr;
     const LocalFunctions* local_functions_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
+    std::vector<std::unique_ptr<Structure>> probe_dummy_decls_;
+    std::vector<std::unique_ptr<StructInfo>> probe_dummy_infos_;
     std::unordered_map<const Function*, Inference> inference_;
     std::unordered_map<const Function*, bool> text_bodies_;
     Analysis& analysis_;

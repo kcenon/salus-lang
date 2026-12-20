@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -13,6 +14,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -50,6 +52,8 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom/find_scu.sal",
     "examples/dicom/move_scu.sal",
     "examples/dicom/get_scu.sal",
+    "examples/dicom/pacs_scp.sal",
+    "examples/dicom/pacs_scu.sal",
     "examples/dicom_deid/deid_cli.sal",
     "examples/dicom_stgcmt/journal_cli.sal",
     "examples/hospital_gateway/gateway_server.sal",
@@ -138,9 +142,10 @@ class ExamplesEndToEnd(unittest.TestCase):
         )
         return proc.returncode, proc.stdout.decode("utf-8"), (proc.stderr or b"").decode("utf-8")
 
-    def _start_ready_server(self, exe: Path, stdin_text: str = "", timeout: float = 15.0) -> tuple[subprocess.Popen[bytes], int]:
+    def _start_ready_server(self, exe: Path, stdin_text: str = "", timeout: float = 15.0,
+                            args: tuple[str, ...] = ()) -> tuple[subprocess.Popen[bytes], int]:
         proc = subprocess.Popen(
-            [str(exe)], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            [str(exe), *args], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env=self.env,
         )
         try:
@@ -289,7 +294,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 78)
+        self.assertEqual(len(covered_runs | covered_net), 80)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -347,7 +352,7 @@ class ExamplesEndToEnd(unittest.TestCase):
     def _read_mllp_frame(sock: socket.socket) -> str:
         buf = bytearray()
         while len(buf) < 8192:
-            chunk = sock.recv(4096)
+            chunk = sock.recv(1)
             if not chunk:
                 raise AssertionError(f"unexpected EOF reading MLLP frame: {bytes(buf)!r}")
             buf.extend(chunk)
@@ -509,6 +514,55 @@ class ExamplesEndToEnd(unittest.TestCase):
                     srv_res = self._finish_server(srv_proc)
                     self.assertEqual(reply, "MSA|AE|UNKNOWN|BAD_FRAME")
                     self.assertEqual(srv_res, (0, "served MSA|AE|UNKNOWN|BAD_FRAME\n", ""))
+
+        with self.subTest("bounded-multi-connection-daemon"):
+            m_phi1 = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ADT^A01|MSG-M3-1|P|2.5.1\r"
+                b"PID|1||MRN-M3-999||KIM^MINJAE"
+            )
+            m_orm2 = b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORM^O01|MSG-M3-2|P|2.5.1"
+            m_oru3 = b"MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210||ORU^R01|MSG-M3-3|P|2.5.1"
+            srv_proc, port = self._start_ready_server(srv_exe, args=("3",))
+            replies_1: list[str] = []
+            try:
+                # Conn 1: fragmented 3-byte chunks carrying two pipelined frames
+                pipelined = b"\x0b" + m_phi1 + b"\x1c\x0d\x0b" + m_orm2 + b"\x1c\x0d"
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s1:
+                    s1.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    for idx in range(0, len(pipelined), 3):
+                        s1.sendall(pipelined[idx:idx + 3])
+                        time.sleep(0.002)
+                    replies_1.append(self._read_mllp_frame(s1))
+                    replies_1.append(self._read_mllp_frame(s1))
+
+                # Conn 2: smuggled 0x0B triggers BAD_FRAME without stopping the daemon
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s2:
+                    s2.sendall(b"\x0bMSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|BAD\x0bSMUG\x1c\x0d")
+                    reply_2 = self._read_mllp_frame(s2)
+
+                # Conn 3: subsequent clean connection still served normally
+                with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s3:
+                    s3.sendall(b"\x0b" + m_oru3 + b"\x1c\x0d")
+                    reply_3 = self._read_mllp_frame(s3)
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+            self.assertEqual(replies_1, ["MSA|AA|MSG-M3-1|ACCEPTED:ADT^A01", "MSA|AA|MSG-M3-2|ACCEPTED:ORM^O01"])
+            self.assertEqual(reply_2, "MSA|AE|UNKNOWN|BAD_FRAME")
+            self.assertEqual(reply_3, "MSA|AA|MSG-M3-3|ACCEPTED:ORU^R01")
+            self.assertEqual(srv_res[0], 0, srv_res)
+            self.assertEqual(
+                srv_res[1],
+                "served MSA|AA|MSG-M3-1|ACCEPTED:ADT^A01\n"
+                "served MSA|AA|MSG-M3-2|ACCEPTED:ORM^O01\n"
+                "served MSA|AE|UNKNOWN|BAD_FRAME\n"
+                "served MSA|AA|MSG-M3-3|ACCEPTED:ORU^R01\n",
+            )
+            for phi in ("MRN-M3-999", "KIM", "MINJAE"):
+                self.assertNotIn(phi, "".join(replies_1))
+                self.assertNotIn(phi, srv_res[1])
+                self.assertNotIn(phi, srv_res[2])
 
     def test_report_vault_cli_e2e(self):
         vault_dir = self.dir / "vault"
@@ -1067,6 +1121,155 @@ class ExamplesEndToEnd(unittest.TestCase):
                     f"recover state=done done=1 pending=0 sha256={digest} chain=tampered chain_rc=-4\n",
                 )
 
+        with self.subTest("multi-request-bearer-checkpoint-pending-recovery"):
+            work = self.dir / "hospital_gw_multi"
+            certs = self._generate_mtls_certs(work / "certs")
+            if certs is None:
+                self.skipTest("openssl CLI required for mTLS E2E")
+            db_path = work / "gateway.db"
+            audit_path = work / "gateway.audit"
+            ckpt_path = work / "gateway.ckpt"
+            port_file = work / "port.txt"
+            bearer = "tok-gw-alpha-503"
+            hmac_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            hl7_2 = (
+                "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261220090000||ORM^O01|MSG-GW-E2E-2|P|2.5.1\r"
+                "PID|1||MRN-SECRET-9002||LEE^SUJIN||19900105|F"
+            )
+            phi_all = phi_tokens + ("MRN-SECRET-9002", "LEE", "SUJIN")
+
+            srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=True)
+            cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=True)
+
+            srv_proc = subprocess.Popen(
+                [
+                    str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                    str(db_path), str(audit_path), str(port_file),
+                    "5", bearer, str(ckpt_path), hmac_key,
+                ],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=self.env,
+            )
+            try:
+                port = self._wait_port_file(port_file, srv_proc)
+                res_health = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], "@health", "-"),
+                )
+                res_unauth = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "-"),
+                )
+                res_ok1 = self._run_exe(
+                    cli_exe,
+                    args=(
+                        str(port), certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"],
+                        hl7_payload, bearer,
+                    ),
+                )
+                res_dup = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, bearer),
+                )
+                res_ok2 = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_2, bearer),
+                )
+            except Exception:
+                self._abort_proc(srv_proc)
+                raise
+            srv_res = self._finish_server(srv_proc)
+
+            self.assertEqual(res_health[0], 0, res_health)
+            self.assertIn('client-health status=200 body={"status":"ok"}\n', res_health[1])
+            self.assertEqual(res_unauth, (0, "client-err bad-response status=401\n", ""))
+            self.assertIn("tls-rejected\n", res_ok1[1])
+            m1 = re.search(
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                res_ok1[1],
+            )
+            self.assertIsNotNone(m1, res_ok1[1])
+            digest1 = m1.group(1)
+            self.assertEqual(digest1, m1.group(3))
+            self.assertEqual(res_dup, (0, "client-err bad-response status=409\n", ""))
+            self.assertEqual(res_ok2[0], 0, res_ok2)
+            m2 = re.search(
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                res_ok2[1],
+            )
+            self.assertIsNotNone(m2, res_ok2[1])
+            self.assertEqual(srv_res[0], 0, srv_res)
+            self.assertIn("server-health-ok\n", srv_res[1])
+            self.assertIn("server-auth-rejected\n", srv_res[1])
+            self.assertIn("server-err duplicate-idempotency-key\n", srv_res[1])
+            self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m1.group(2)} sha256={digest1}\n", srv_res[1])
+            self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m2.group(2)} sha256={m2.group(1)}\n", srv_res[1])
+
+            audit_bytes = audit_path.read_bytes()
+            db_bytes = db_path.read_bytes()
+            wal_path = Path(str(db_path) + "-wal")
+            wal_bytes = wal_path.read_bytes() if wal_path.is_file() else b""
+            ckpt_bytes = ckpt_path.read_bytes()
+            for tok in phi_all:
+                self.assertNotIn(tok, srv_res[1])
+                self.assertNotIn(tok, srv_res[2])
+                self.assertNotIn(tok.encode("utf-8"), audit_bytes)
+                self.assertNotIn(tok.encode("utf-8"), db_bytes)
+                self.assertNotIn(tok.encode("utf-8"), wal_bytes)
+                self.assertNotIn(tok.encode("utf-8"), ckpt_bytes)
+
+            rec_ckpt_ok = self._run_exe(
+                srv_exe,
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+            )
+            self.assertEqual(
+                rec_ckpt_ok,
+                (0, f"recover state=done done=2 pending=0 sha256={digest1} chain=ok chain_rc=0\n", ""),
+            )
+
+            # CL-54 pre-checkpoint tail truncation detection: keep magic header + line 1 while checkpoint covers lines 1..2
+            lines = audit_path.read_text(encoding="utf-8").splitlines(keepends=True)
+            self.assertEqual(len(lines), 3)
+            audit_path.write_text("".join(lines[:2]), encoding="utf-8")
+            rec_trunc = self._run_exe(
+                srv_exe,
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+            )
+            self.assertEqual(rec_trunc[0], 0, rec_trunc)
+            self.assertIn("chain=tampered ", rec_trunc[1])
+            audit_path.write_bytes(audit_bytes)
+
+            # Seed an unknown-key crash-interrupted PENDING row directly into workflow_journal and recover it
+            seed_key = "3:HIS|7:ADT^A04|11:MSG-CRASH-1"
+            seed_payload = '{"resourceType":"Patient","id":"pat-crash-1"}'
+            seed_sha = hashlib.sha256(seed_payload.encode("utf-8")).hexdigest()
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES (?, ?, 1, ?);",
+                    (seed_key, seed_payload, 1734600000000),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            pend_rec = self._run_exe(
+                srv_exe,
+                args=("recover-pending", str(db_path), str(audit_path), str(ckpt_path), hmac_key),
+            )
+            self.assertEqual(
+                pend_rec,
+                (0, "recover-pending recovered=1 done=3 pending=0 chain=ok chain_rc=0\n", ""),
+            )
+            rec_seeded = self._run_exe(
+                srv_exe,
+                args=("recover", str(db_path), str(audit_path), seed_key, str(ckpt_path), hmac_key),
+            )
+            self.assertEqual(
+                rec_seeded,
+                (0, f"recover state=done done=3 pending=0 sha256={seed_sha} chain=ok chain_rc=0\n", ""),
+            )
+
     def test_dicom_deid_part10_cli_e2e(self):
         work = self.dir / "dicom_deid_cli"
         work.mkdir(exist_ok=True)
@@ -1139,6 +1342,167 @@ class ExamplesEndToEnd(unittest.TestCase):
                         "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.950.2 committed=2 failed=1\n",
                     ),
                 )
+
+    @staticmethod
+    def _dcm_elem_evr(group: int, elem: int, vr: bytes, value: bytes) -> bytes:
+        long_vrs = (b"OB", b"OD", b"OF", b"OL", b"OW", b"SQ", b"UC", b"UN", b"UR", b"UT")
+        pad = b"\x00" if vr in (b"UI", b"OB") else b" "
+        if len(value) % 2 == 1:
+            value = value + pad
+        if vr in long_vrs:
+            return struct.pack("<HH2sHI", group, elem, vr, 0, len(value)) + value
+        return struct.pack("<HH2sH", group, elem, vr, len(value)) + value
+
+    def _build_large_sq_ct_dcm(self, path: Path, sop_uid: str, pixel_bytes: bytes) -> None:
+        ct_sop_class = b"1.2.840.10008.5.1.4.1.1.2"
+        evr_ts = b"1.2.840.10008.1.2.1"
+        meta_body = b"".join([
+            self._dcm_elem_evr(0x0002, 0x0002, b"UI", ct_sop_class),
+            self._dcm_elem_evr(0x0002, 0x0003, b"UI", sop_uid.encode("ascii")),
+            self._dcm_elem_evr(0x0002, 0x0010, b"UI", evr_ts),
+        ])
+        meta_hdr = (
+            b"\x00" * 128
+            + b"DICM"
+            + struct.pack("<HH2sHI", 0x0002, 0x0000, b"UL", 4, len(meta_body))
+            + meta_body
+        )
+
+        safe_sq_item_body = b"".join([
+            self._dcm_elem_evr(0x0008, 0x1155, b"UI", sop_uid.encode("ascii")),
+            self._dcm_elem_evr(0x0010, 0x0010, b"PN", b"INNER^SQ^PHI"),
+        ])
+        safe_sq_item = struct.pack("<HHI", 0xFFFE, 0xE000, len(safe_sq_item_body)) + safe_sq_item_body
+
+        drop_sq_item_body = self._dcm_elem_evr(0x0040, 0x0006, b"PN", b"DROPPED^SQ^PHI")
+        drop_sq_item = struct.pack("<HHI", 0xFFFE, 0xE000, len(drop_sq_item_body)) + drop_sq_item_body
+
+        ds_elems = [
+            self._dcm_elem_evr(0x0008, 0x0016, b"UI", ct_sop_class),
+            self._dcm_elem_evr(0x0008, 0x0018, b"UI", sop_uid.encode("ascii")),
+            self._dcm_elem_evr(0x0008, 0x0020, b"DA", b"20261220"),
+            self._dcm_elem_evr(0x0008, 0x0060, b"CS", b"CT"),
+            self._dcm_elem_evr(0x0008, 0x1115, b"SQ", safe_sq_item),
+            self._dcm_elem_evr(0x0010, 0x0010, b"PN", b"SECRET^PATIENT^ZERO"),
+            self._dcm_elem_evr(0x0010, 0x0020, b"LO", b"PHI-MRN-998877"),
+            self._dcm_elem_evr(0x0020, 0x000D, b"UI", b"2.25.8801.1"),
+            self._dcm_elem_evr(0x0020, 0x000E, b"UI", b"2.25.8801.2"),
+            self._dcm_elem_evr(0x0028, 0x0010, b"US", struct.pack("<H", 1028)),
+            self._dcm_elem_evr(0x0028, 0x0011, b"US", struct.pack("<H", 1024)),
+            self._dcm_elem_evr(0x0028, 0x0100, b"US", struct.pack("<H", 16)),
+            self._dcm_elem_evr(0x0028, 0x0301, b"CS", b"NO"),
+            self._dcm_elem_evr(0x0040, 0x0100, b"SQ", drop_sq_item),
+            self._dcm_elem_evr(0x7FE0, 0x0010, b"OW", pixel_bytes),
+        ]
+        path.write_bytes(meta_hdr + b"".join(ds_elems))
+
+    def test_dicom_pacs_tls_multirequest_e2e(self):
+        pixel_bytes = bytes(((i * 31 + 7) & 0xFF) for i in range(1028 * 1024 * 2))
+        pixel_sha = hashlib.sha256(pixel_bytes).hexdigest()
+        large_uid = "2.25.8801.99"
+        corpus_dir = ROOT / "review/m1-dicom/corpus"
+        iso_corpus = corpus_dir / "ct-iso2022-implicit.dcm"
+        utf8_corpus = corpus_dir / "ct-utf8-explicit.dcm"
+
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(mode=tag):
+                work = self.dir / f"dicom_pacs_tls_{tag}"
+                certs = self._generate_mtls_certs(work / "certs")
+                if certs is None:
+                    self.skipTest("openssl CLI required for DICOM TLS E2E")
+                store_dir = work / "stored"
+                store_dir.mkdir(parents=True, exist_ok=True)
+                port_file = work / "scp.port"
+                large_dcm = work / "large_sq_ct.dcm"
+                self._build_large_sq_ct_dcm(large_dcm, large_uid, pixel_bytes)
+
+                scp_exe = self._exe("examples/dicom/pacs_scp.sal", release=release)
+                scu_exe = self._exe("examples/dicom/pacs_scu.sal", release=release)
+
+                scp_proc = subprocess.Popen(
+                    [
+                        str(scp_exe), "tls", "SALUS", str(store_dir), str(port_file), "3",
+                        certs["server_cert"], certs["server_key"], certs["ca"],
+                    ],
+                    cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=self.env,
+                )
+                try:
+                    port = self._wait_port_file(port_file, scp_proc)
+                    bad_echo = self._run_exe(
+                        scu_exe,
+                        args=("echo-tls", str(port), "SCU_T", "SALUS", certs["bad_ca"], certs["client_cert"], certs["client_key"]),
+                    )
+                    self.assertEqual(bad_echo[0], 0, bad_echo)
+                    self.assertIn("pacs-echo-err code=", bad_echo[1])
+
+                    ok_echo = self._run_exe(
+                        scu_exe,
+                        args=("echo-tls", str(port), "SCU_T", "SALUS", certs["ca"], certs["client_cert"], certs["client_key"]),
+                    )
+                    self.assertEqual(ok_echo, (0, "pacs-echo-ok status=0\n", ""))
+
+                    s1 = self._run_exe(
+                        scu_exe,
+                        args=(
+                            "store-tls", str(port), "SCU_T", "SALUS", str(large_dcm), "1",
+                            certs["ca"], certs["client_cert"], certs["client_key"],
+                        ),
+                    )
+                    self.assertEqual(
+                        s1,
+                        (0, f"pacs-scu-ok mode=tls status=0 modality=CT pixel_len={len(pixel_bytes)} pixel_sha256={pixel_sha}\n", ""),
+                    )
+
+                    s2 = self._run_exe(
+                        scu_exe,
+                        args=(
+                            "store-tls", str(port), "SCU_T", "SALUS", str(iso_corpus), "1",
+                            certs["ca"], certs["client_cert"], certs["client_key"],
+                        ),
+                    )
+                    self.assertEqual(s2[0], 0, s2)
+                    self.assertIn("pacs-scu-ok mode=tls status=0 modality=CT ", s2[1])
+
+                    s3 = self._run_exe(
+                        scu_exe,
+                        args=(
+                            "store-tls", str(port), "SCU_T", "SALUS", str(utf8_corpus), "0",
+                            certs["ca"], certs["client_cert"], certs["client_key"],
+                        ),
+                    )
+                    self.assertEqual(s3[0], 0, s3)
+                    self.assertIn("pacs-scu-ok mode=tls status=0 modality=CT ", s3[1])
+
+                    assert scp_proc.stdin is not None
+                    scp_proc.stdin.write(b"count\nstop\n")
+                    scp_proc.stdin.flush()
+                    scp_proc.stdin.close()
+                    scp_proc.stdin = None
+                except Exception:
+                    self._abort_proc(scp_proc)
+                    raise
+                scp_res = self._finish_server(scp_proc)
+                self.assertEqual(scp_res, (0, "received 3\npacs-scp-ok mode=tls ae=SALUS received=3\n", ""))
+
+                stored_files = sorted(store_dir.glob("*.dcm"))
+                self.assertEqual(len(stored_files), 3)
+                large_stored = max(stored_files, key=lambda p: p.stat().st_size)
+                raw_large = large_stored.read_bytes()
+                self.assertGreater(len(raw_large), len(pixel_bytes))
+                self.assertEqual(raw_large[-len(pixel_bytes):], pixel_bytes)
+                for phi_tok in (b"SECRET^PATIENT^ZERO", b"PHI-MRN-998877", b"INNER^SQ^PHI", b"DROPPED^SQ^PHI"):
+                    self.assertNotIn(phi_tok, raw_large)
+                self.assertIn(b"ANONYMIZED", raw_large)
+                self.assertIn(b"PS3.15-Basic-Profile", raw_large)
+
+                # Both de-identified files and the unmasked UTF-8 fixture (...560) are persisted distinctly
+                iso_raw_name = "가람".encode("euc-kr")
+                for sf in stored_files:
+                    raw_sf = sf.read_bytes()
+                    if "2.25.251823734814795433188356063467571808560" not in sf.name:
+                        self.assertNotIn(iso_raw_name, raw_sf)
 
 
 if __name__ == "__main__":

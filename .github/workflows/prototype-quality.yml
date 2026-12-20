@@ -14,6 +14,7 @@ on:
       - "tests/verify/test_quality_tool.py"
       - "tests/verify/test_suite_registry.py"
       - "tools/coverage.py"
+      - "tools/suite_runner.py"
       - "tools/mutate.py"
       - "tests/g2/test_engine_parity.py"
       - "tests/fuzz/differential/**"
@@ -56,7 +57,7 @@ jobs:
       - name: Run 3-engine hazard acceptance scenarios (test_acceptance.py)
         run: python3 -IB tests/acceptance/test_acceptance.py compiler/prototype/build/salus -v
 
-      - name: Collect LLVM source coverage via tools/coverage.py (default 8 suites)
+      - name: Collect LLVM source coverage via tools/coverage.py (13 suites)
         env:
           CXX: clang++
           SALUS_CLANGXX: clang++
@@ -64,6 +65,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt
@@ -75,8 +77,8 @@ jobs:
           mkdir -p /tmp/salus-quality
           python3 -IB tools/quality.py --gate \
             --coverage-json /tmp/salus-cov/coverage-default.json \
-            --min-line-coverage 58 \
-            --min-branch-coverage 48 \
+            --min-line-coverage 66 \
+            --min-branch-coverage 52 \
             --format text \
             --json /tmp/salus-quality/quality.json \
             --markdown /tmp/salus-quality/quality.md

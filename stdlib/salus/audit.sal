@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.audit;
 
 extern "C" {
@@ -5,45 +6,94 @@ extern "C" {
     fn salus_rt_audit_open(path: str) -> i32;
     fn salus_rt_audit_append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32;
     fn salus_rt_audit_verify_chain(path: str) -> i32;
+    fn salus_rt_audit_write_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32;
+    fn salus_rt_audit_verify_with_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32;
     fn salus_rt_audit_close(handle: i32) -> i32;
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn backend_name() -> str {
     #[safety("salus_rt_obs_backend_name returns static immutable C string")]
-    unsafe { salus_rt_obs_backend_name() }
+    unsafe {
+        salus_rt_obs_backend_name()
+    }
 }
 
 fn has_nul(s: str) -> bool {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
-        if text::byte_at(s, i) == 0 { return true; }
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
         i += 1;
     }
     return false;
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn open(path: str) -> i32 {
-    if has_nul(path) { return -7; }
+    if has_nul(path) {
+        return -7;
+    }
     #[safety("salus_rt_audit_open validates path and prevents collision with operational logs")]
-    unsafe { salus_rt_audit_open(path) }
+    unsafe {
+        salus_rt_audit_open(path)
+    }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32 {
-    if has_nul(actor) || has_nul(action) || has_nul(resource_id) { return -7; }
+    if has_nul(actor) || has_nul(action) || has_nul(resource_id) {
+        return -7;
+    }
     #[safety("salus_rt_audit_append writes fsynced hash-chained audit record")]
-    unsafe { salus_rt_audit_append(handle, actor, action, resource_id, ts_ms) }
+    unsafe {
+        salus_rt_audit_append(handle, actor, action, resource_id, ts_ms)
+    }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn verify_chain(path: str) -> i32 {
-    if has_nul(path) { return -7; }
+    if has_nul(path) {
+        return -7;
+    }
     #[safety("salus_rt_audit_verify_chain recomputes rolling hash chain across audit log")]
-    unsafe { salus_rt_audit_verify_chain(path) }
+    unsafe {
+        salus_rt_audit_verify_chain(path)
+    }
 }
 
+/// Anchors an external HMAC-SHA256 checkpoint for `audit_path` at `checkpoint_path` (CL-54).
+#[req("REQ-STD-AUDIT")]
+export fn write_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32 {
+    if has_nul(audit_path) || has_nul(checkpoint_path) || has_nul(hmac_key_hex) {
+        return -7;
+    }
+    #[safety("salus_rt_audit_write_checkpoint validates paths, channel separation, chain integrity, and writes HMAC-signed checkpoint")]
+    unsafe {
+        salus_rt_audit_write_checkpoint(audit_path, checkpoint_path, hmac_key_hex)
+    }
+}
+
+/// Verifies `audit_path` chain integrity and detects prefix replacement or tail truncation prior to `checkpoint_path`.
+#[req("REQ-STD-AUDIT")]
+export fn verify_with_checkpoint(audit_path: str, checkpoint_path: str, hmac_key_hex: str) -> i32 {
+    if has_nul(audit_path) || has_nul(checkpoint_path) || has_nul(hmac_key_hex) {
+        return -7;
+    }
+    #[safety("salus_rt_audit_verify_with_checkpoint verifies HMAC-signed checkpoint and audit chain prefix/continuity")]
+    unsafe {
+        salus_rt_audit_verify_with_checkpoint(audit_path, checkpoint_path, hmac_key_hex)
+    }
+}
+
+#[req("REQ-STD-AUDIT")]
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_audit_close closes file descriptor and releases audit handle slot")]
-    unsafe { salus_rt_audit_close(handle) }
+    unsafe {
+        salus_rt_audit_close(handle)
+    }
 }
 
 export struct AuditError {
@@ -61,18 +111,29 @@ export struct AuditLog {
         }
     }
 
-    export fn raw_handle(&self) -> i32 { self.handle }
+    #[req("REQ-STD-AUDIT")]
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
 
+    #[req("REQ-STD-AUDIT")]
     export fn append(&mut self, actor: str, action: str, resource_id: str, ts_ms: i64) -> Result<i32, AuditError> {
         let rc = append(self.handle, actor, action, resource_id, ts_ms);
-        if rc != 0 { return Err(AuditError { code: rc, op: "append" }); }
+        if rc != 0 {
+            return Err(AuditError { code: rc, op: "append" });
+        }
         return Ok(0);
     }
 }
 
+#[req("REQ-STD-AUDIT")]
 export fn open_raii(path: str) -> Result<AuditLog, AuditError> {
-    if has_nul(path) { return Err(AuditError { code: -7, op: "open_nul" }); }
+    if has_nul(path) {
+        return Err(AuditError { code: -7, op: "open_nul" });
+    }
     let h = open(path);
-    if h <= 0 { return Err(AuditError { code: h, op: "open" }); }
+    if h <= 0 {
+        return Err(AuditError { code: h, op: "open" });
+    }
     return Ok(AuditLog { handle: h });
 }

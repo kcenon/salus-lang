@@ -1,6 +1,7 @@
-// stdlib/salus 통합 병원 게이트웨이 라이브 mTLS 1.3 + SQLite WAL + 해시 체인 감사 서버다.
-// 모드 1: serve <cert> <key> <ca> <db_path> <audit_path> <port_file>
-// 모드 2: recover <db_path> <audit_path> <idem_key>
+// stdlib/salus 통합 병원 게이트웨이 라이브 mTLS 1.3 + SQLite WAL + 해시 체인 감사 + 외부 체크포인트 서버다.
+// 모드 1: serve <cert> <key> <ca> <db_path> <audit_path> <port_file> [max_requests] [bearer_token] [checkpoint_path] [hmac_key_hex]
+// 모드 2: recover <db_path> <audit_path> <idem_key> [checkpoint_path] [hmac_key_hex]
+// 모드 3: recover-pending <db_path> <audit_path> [checkpoint_path] [hmac_key_hex]
 module hospital_gateway.server;
 
 import salus.tls;
@@ -14,6 +15,37 @@ import salus.json;
 import gw.ingest;
 import gw.policy;
 
+struct HttpRead {
+    ok: bool;
+    raw_req: str;
+    body: str;
+}
+
+fn opt_arg(idx: i32) -> str {
+    if idx < 0 || idx >= env::arg_count() {
+        return "";
+    }
+    let val = env::arg(idx);
+    if val == "-" {
+        return "";
+    }
+    val
+}
+
+fn parse_max_requests(raw: str) -> i32 {
+    if raw == "" {
+        return 1;
+    }
+    let parsed = text::parse_i32(raw);
+    if parsed < 1 {
+        return 1;
+    }
+    if parsed > 64 {
+        return 64;
+    }
+    parsed
+}
+
 fn journal_state_label(code: i32) -> str {
     if code == db::journal_done() {
         return "done";
@@ -22,6 +54,13 @@ fn journal_state_label(code: i32) -> str {
         return "pending";
     }
     "missing"
+}
+
+fn verify_audit_mode(audit_path: str, ckpt_path: str, hmac_key: str) -> i32 {
+    if ckpt_path != "" && hmac_key != "" {
+        return audit::verify_with_checkpoint(audit_path, ckpt_path, hmac_key);
+    }
+    audit::verify_chain(audit_path)
 }
 
 fn persist_ingest_and_audit(
@@ -33,74 +72,244 @@ fn persist_ingest_and_audit(
     audit_res_id: str,
 ) -> i32 {
     let now_ms = time::now_unix_ms();
+    var rc: i32 = 0;
     match db::open_wal_raii(db_path) {
         Err(de) => {
             io::println(f"server-err db op={de.op} code={de.code}");
-            return 21;
+            rc = 21;
         },
         Ok(h) => {
             var dbh = h;
             let raw_h = dbh.raw_handle();
             if db::begin(raw_h) != 0 {
                 io::println("server-err db-begin");
-                return 21;
-            }
-            match dbh.journal_append(idem_key, fhir_json, now_ms) {
-                Err(je) => {
-                    let _ = db::rollback(raw_h);
-                    io::println(f"server-err journal op={je.op} code={je.code}");
-                    return 22;
-                },
-                Ok(inserted) => {
-                    if inserted == 0 {
+                rc = 21;
+            } else {
+                var tx_ok = true;
+                match dbh.journal_append(idem_key, fhir_json, now_ms) {
+                    Err(je) => {
                         let _ = db::rollback(raw_h);
-                        io::println("server-err duplicate-idempotency-key");
-                        return 27;
-                    }
-                },
-            }
-            match dbh.put(idem_key, digest, now_ms) {
-                Err(pe) => {
-                    let _ = db::rollback(raw_h);
-                    io::println(f"server-err put op={pe.op} code={pe.code}");
-                    return 23;
-                },
-                Ok(_) => {},
-            }
-            match dbh.journal_mark_done(idem_key) {
-                Err(me) => {
-                    let _ = db::rollback(raw_h);
-                    io::println(f"server-err mark-done op={me.op} code={me.code}");
-                    return 24;
-                },
-                Ok(_) => {},
-            }
-            match audit::open_raii(audit_path) {
-                Err(ae) => {
-                    let _ = db::rollback(raw_h);
-                    io::println(f"server-err audit-open op={ae.op} code={ae.code}");
-                    return 25;
-                },
-                Ok(a) => {
-                    var alog = a;
-                    match alog.append("hospital-gateway", "INGEST_FHIR", audit_res_id, now_ms) {
-                        Err(awe) => {
+                        io::println(f"server-err journal op={je.op} code={je.code}");
+                        rc = 22;
+                        tx_ok = false;
+                    },
+                    Ok(inserted) => {
+                        if inserted == 0 {
                             let _ = db::rollback(raw_h);
-                            io::println(f"server-err audit-append op={awe.op} code={awe.code}");
-                            return 26;
+                            io::println("server-err duplicate-idempotency-key");
+                            rc = 27;
+                            tx_ok = false;
+                        }
+                    },
+                }
+                if tx_ok {
+                    match dbh.put(idem_key, digest, now_ms) {
+                        Err(pe) => {
+                            let _ = db::rollback(raw_h);
+                            io::println(f"server-err put op={pe.op} code={pe.code}");
+                            rc = 23;
+                            tx_ok = false;
                         },
                         Ok(_) => {},
                     }
-                },
-            }
-            if db::commit(raw_h) != 0 {
-                let _ = db::rollback(raw_h);
-                io::println("server-err db-commit");
-                return 28;
+                }
+                if tx_ok {
+                    match dbh.journal_mark_done(idem_key) {
+                        Err(me) => {
+                            let _ = db::rollback(raw_h);
+                            io::println(f"server-err mark-done op={me.op} code={me.code}");
+                            rc = 24;
+                            tx_ok = false;
+                        },
+                        Ok(_) => {},
+                    }
+                }
+                if tx_ok {
+                    match audit::open_raii(audit_path) {
+                        Err(ae) => {
+                            let _ = db::rollback(raw_h);
+                            io::println(f"server-err audit-open op={ae.op} code={ae.code}");
+                            rc = 25;
+                            tx_ok = false;
+                        },
+                        Ok(a) => {
+                            var alog = a;
+                            match alog.append("hospital-gateway", "INGEST_FHIR", audit_res_id, now_ms) {
+                                Err(awe) => {
+                                    let _ = db::rollback(raw_h);
+                                    io::println(f"server-err audit-append op={awe.op} code={awe.code}");
+                                    rc = 26;
+                                    tx_ok = false;
+                                },
+                                Ok(_) => {},
+                            }
+                        },
+                    }
+                }
+                if tx_ok && db::commit(raw_h) != 0 {
+                    let _ = db::rollback(raw_h);
+                    io::println("server-err db-commit");
+                    rc = 28;
+                }
             }
         },
     }
-    0
+    rc
+}
+
+fn read_http_request(stream: &mut tls::TlsStream) -> HttpRead {
+    var raw_req = "";
+    var body = "";
+    var body_ok = false;
+    var reads: i32 = 0;
+    while reads < 64 {
+        let chunk = stream.read(4096, 5000);
+        if text::byte_len(chunk) == 0 {
+            break;
+        }
+        raw_req = f"{raw_req}{chunk}";
+        if text::contains(raw_req, "\r\n\r\n") {
+            match http::parse_body_framed_strict(raw_req) {
+                Ok(parsed_body) => {
+                    body = parsed_body;
+                    body_ok = true;
+                    break;
+                },
+                Err(http::HttpFrameError::TruncatedBody) => {
+                    reads += 1;
+                },
+                Err(_) => {
+                    break;
+                },
+            }
+        } else {
+            reads += 1;
+        }
+    }
+    HttpRead { ok: body_ok, raw_req: raw_req, body: body }
+}
+
+fn handle_accepted_conn(
+    sh: tls::TlsStream,
+    db_path: str,
+    audit_path: str,
+    bearer_token: str,
+    ckpt_path: str,
+    hmac_key: str,
+    single_shot: bool,
+) -> i32 {
+    var stream = sh;
+    let proto = stream.protocol();
+    if proto != "TLSv1.3" {
+        io::println(f"server-err proto={proto}");
+        return 14;
+    }
+
+    let rd = read_http_request(&mut stream);
+    if !rd.ok {
+        let _ = http::send_tls_response(stream.raw_handle(), 400, "text/plain", "bad-http-frame", 5000);
+        io::println("server-err bad-http-frame");
+        if single_shot {
+            return 15;
+        }
+        return 0;
+    }
+
+    let method = http::parse_method(rd.raw_req);
+    let path = http::parse_path(rd.raw_req);
+    if method == "GET" && path == "/fhir/health" {
+        let h_sent = http::send_tls_response_ex(
+            stream.raw_handle(), 200, "application/json", "", "{\"status\":\"ok\"}", false, 5000,
+        );
+        if h_sent < 1 {
+            io::println(f"server-err send code={h_sent}");
+            return 18;
+        }
+        io::println("server-health-ok");
+        return 0;
+    }
+
+    if method != "POST" || path != "/fhir/ingest" {
+        let _ = http::send_tls_response(stream.raw_handle(), 404, "text/plain", "not-found", 5000);
+        io::println("server-err bad-route");
+        if single_shot {
+            return 16;
+        }
+        return 0;
+    }
+
+    if bearer_token != "" {
+        let auth = http::parse_header(rd.raw_req, "Authorization");
+        let expected_auth = f"Bearer {bearer_token}";
+        if auth != expected_auth {
+            let _ = http::send_tls_response_ex(
+                stream.raw_handle(),
+                401,
+                "text/plain",
+                "WWW-Authenticate: Bearer realm=\"salus-gateway\"\r\n",
+                "unauthorized",
+                false,
+                5000,
+            );
+            io::println("server-auth-rejected");
+            if single_shot {
+                return 17;
+            }
+            return 0;
+        }
+    }
+
+    match ingest::ingest_hl7_to_fhir(rd.body) {
+        Err(ie) => {
+            let _ = http::send_tls_response(stream.raw_handle(), 422, "text/plain", ie.code, 5000);
+            io::println(f"server-err ingest code={ie.code}");
+            if single_shot {
+                return 17;
+            }
+            return 0;
+        },
+        Ok(rec) => {
+            let digest = crypto::sha256_hex(rec.fhir_json);
+            let idem_key = policy::delivery_idempotency_key(rec.source_app, rec.control_id, rec.msg_type);
+            let audit_res = ingest::audit_resource_id(rec.fhir_id);
+            let prc = persist_ingest_and_audit(
+                db_path, audit_path, idem_key, rec.fhir_json, digest, audit_res,
+            );
+            if prc == 27 {
+                let _ = http::send_tls_response(stream.raw_handle(), 409, "text/plain", "duplicate-idempotency-key", 5000);
+                // Preserve exit 0 on handled 409 conflicts in both single-request and daemon modes.
+                return 0;
+            }
+            if prc != 0 {
+                let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "persist-error", 5000);
+                return prc;
+            }
+            if ckpt_path != "" && hmac_key != "" {
+                let ck_rc = audit::write_checkpoint(audit_path, ckpt_path, hmac_key);
+                if ck_rc != 0 {
+                    let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "checkpoint-error", 5000);
+                    io::println(f"server-err checkpoint code={ck_rc}");
+                    return 29;
+                }
+            }
+
+            let resp_json = json::object3(
+                json::kv_str("status", "accepted"),
+                json::kv_str("fhir_id", rec.fhir_id),
+                json::kv_str("sha256", digest),
+            );
+            let extra_hdrs = f"Location: /fhir/Patient/{rec.fhir_id}\r\nETag: W/\"{digest}\"\r\n";
+            let sent = http::send_tls_response_ex(
+                stream.raw_handle(), 201, "application/fhir+json", extra_hdrs, resp_json, false, 5000,
+            );
+            if sent < 1 {
+                io::println(f"server-err send code={sent}");
+                return 18;
+            }
+            io::println(f"server-ok proto={proto} fhir_id={rec.fhir_id} sha256={digest}");
+            return 0;
+        },
+    }
 }
 
 fn run_serve() -> i32 {
@@ -110,138 +319,75 @@ fn run_serve() -> i32 {
     let db_path = env::arg(4);
     let audit_path = env::arg(5);
     let port_file = env::arg(6);
+    let max_requests = parse_max_requests(opt_arg(7));
+    let bearer_token = opt_arg(8);
+    let ckpt_path = opt_arg(9);
+    let hmac_key = opt_arg(10);
+    let single_shot = max_requests == 1;
+    let max_failures = max_requests * 2 + 6;
+    var rc: i32 = 0;
 
     match tls::listen_raii("127.0.0.1", 0, cert, key, ca, tls::profile_tls13()) {
         Err(le) => {
             io::println(f"server-err listen op={le.op} code={le.code}");
-            return 10;
+            rc = 10;
         },
         Ok(lh) => {
             var listener = lh;
             let port = listener.port();
             if port < 1 {
                 io::println("server-err invalid-port");
-                return 11;
-            }
-            if fs::write_text(port_file, f"{port}") < 0 {
+                rc = 11;
+            } else if fs::write_text(port_file, f"{port}") < 0 {
                 io::println("server-err write-port-file");
-                return 12;
-            }
-
-            var attempts: i32 = 0;
-            while attempts < 4 {
-                match listener.accept(8000) {
-                    Err(ae) => {
-                        if ae.code == -2 {
-                            io::println(f"server-err accept-timeout code={ae.code}");
-                            return 13;
-                        }
-                        attempts += 1;
-                    },
-                    Ok(sh) => {
-                        var stream = sh;
-                        let proto = stream.protocol();
-                        if proto != "TLSv1.3" {
-                            io::println(f"server-err proto={proto}");
-                            return 14;
-                        }
-
-                        var raw_req = "";
-                        var body = "";
-                        var body_ok = false;
-                        var reads: i32 = 0;
-                        while reads < 64 {
-                            let chunk = stream.read(4096, 5000);
-                            if text::byte_len(chunk) == 0 {
+                rc = 12;
+            } else {
+                var handled: i32 = 0;
+                var failed_handshakes: i32 = 0;
+                while handled < max_requests && failed_handshakes < max_failures {
+                    match listener.accept(8000) {
+                        Err(ae) => {
+                            if ae.code == -2 {
+                                io::println(f"server-err accept-timeout code={ae.code}");
+                                rc = 13;
                                 break;
                             }
-                            raw_req = f"{raw_req}{chunk}";
-                            if text::contains(raw_req, "\r\n\r\n") {
-                                match http::parse_body_framed_strict(raw_req) {
-                                    Ok(parsed_body) => {
-                                        body = parsed_body;
-                                        body_ok = true;
-                                        break;
-                                    },
-                                    Err(http::HttpFrameError::TruncatedBody) => {
-                                        reads += 1;
-                                    },
-                                    Err(_) => {
-                                        break;
-                                    },
-                                }
-                            } else {
-                                reads += 1;
+                            failed_handshakes += 1;
+                        },
+                        Ok(sh) => {
+                            let conn_rc = handle_accepted_conn(
+                                sh, db_path, audit_path, bearer_token, ckpt_path, hmac_key, single_shot,
+                            );
+                            if conn_rc != 0 {
+                                rc = conn_rc;
+                                break;
                             }
-                        }
-
-                        if !body_ok {
-                            let _ = http::send_tls_response(stream.raw_handle(), 400, "text/plain", "bad-http-frame", 5000);
-                            io::println("server-err bad-http-frame");
-                            return 15;
-                        }
-                        if http::parse_method(raw_req) != "POST" || http::parse_path(raw_req) != "/fhir/ingest" {
-                            let _ = http::send_tls_response(stream.raw_handle(), 404, "text/plain", "not-found", 5000);
-                            io::println("server-err bad-route");
-                            return 16;
-                        }
-
-                        match ingest::ingest_hl7_to_fhir(body) {
-                            Err(ie) => {
-                                let _ = http::send_tls_response(stream.raw_handle(), 422, "text/plain", ie.code, 5000);
-                                io::println(f"server-err ingest code={ie.code}");
-                                return 17;
-                            },
-                            Ok(rec) => {
-                                let digest = crypto::sha256_hex(rec.fhir_json);
-                                let idem_key = policy::delivery_idempotency_key(rec.source_app, rec.control_id, rec.msg_type);
-                                let audit_res = ingest::audit_resource_id(rec.fhir_id);
-                                let prc = persist_ingest_and_audit(
-                                    db_path, audit_path, idem_key, rec.fhir_json, digest, audit_res,
-                                );
-                                if prc == 27 {
-                                    let _ = http::send_tls_response(stream.raw_handle(), 409, "text/plain", "duplicate-idempotency-key", 5000);
-                                    return prc;
-                                }
-                                if prc != 0 {
-                                    let _ = http::send_tls_response(stream.raw_handle(), 500, "text/plain", "persist-error", 5000);
-                                    return prc;
-                                }
-
-                                let resp_json = json::object3(
-                                    json::kv_str("status", "accepted"),
-                                    json::kv_str("fhir_id", rec.fhir_id),
-                                    json::kv_str("sha256", digest),
-                                );
-                                let sent = http::send_tls_response(
-                                    stream.raw_handle(), 201, "application/fhir+json", resp_json, 5000,
-                                );
-                                if sent < 1 {
-                                    io::println(f"server-err send code={sent}");
-                                    return 18;
-                                }
-                                io::println(f"server-ok proto={proto} fhir_id={rec.fhir_id} sha256={digest}");
-                                return 0;
-                            },
-                        }
-                    },
+                            handled += 1;
+                        },
+                    }
+                }
+                if handled < max_requests && rc == 0 {
+                    io::println("server-err too-many-handshake-failures");
+                    rc = 19;
                 }
             }
-            io::println("server-err too-many-handshake-failures");
-            return 19;
         },
     }
+    rc
 }
 
 fn run_recover() -> i32 {
     let db_path = env::arg(1);
     let audit_path = env::arg(2);
     let idem_key = env::arg(3);
+    let ckpt_path = opt_arg(4);
+    let hmac_key = opt_arg(5);
+    var rc: i32 = 0;
 
     match db::open_wal_raii(db_path) {
         Err(de) => {
             io::println(f"recover-err db op={de.op} code={de.code}");
-            return 30;
+            rc = 30;
         },
         Ok(h) => {
             let dbh = h;
@@ -249,9 +395,20 @@ fn run_recover() -> i32 {
             let jstate = db::journal_state(raw_h, idem_key);
             let done_n = db::journal_done_count(raw_h);
             let pend_n = db::journal_pending_count(raw_h);
-            let stored_sha = dbh.get(idem_key).unwrap_or("MISSING");
+            var stored_sha = "MISSING";
+            match dbh.get_checked(idem_key) {
+                Ok(Some(v)) => {
+                    stored_sha = v;
+                },
+                Ok(None) => {
+                    stored_sha = "MISSING";
+                },
+                Err(_) => {
+                    stored_sha = "ERROR";
+                },
+            }
             let state_str = journal_state_label(jstate);
-            let chain_rc = audit::verify_chain(audit_path);
+            let chain_rc = verify_audit_mode(audit_path, ckpt_path, hmac_key);
             let chain_str = if chain_rc == 0 {
                 "ok"
             } else {
@@ -261,11 +418,135 @@ fn run_recover() -> i32 {
                 f"recover state={state_str} done={done_n} pending={pend_n} sha256={stored_sha} chain={chain_str} chain_rc={chain_rc}",
             );
             if chain_rc != 0 {
-                return 2;
+                rc = 2;
             }
-            0
         },
     }
+    rc
+}
+
+fn run_recover_pending() -> i32 {
+    let db_path = env::arg(1);
+    let audit_path = env::arg(2);
+    let ckpt_path = opt_arg(3);
+    let hmac_key = opt_arg(4);
+    var rc: i32 = 0;
+
+    match db::open_wal_raii(db_path) {
+        Err(de) => {
+            io::println(f"recover-pending-err db op={de.op} code={de.code}");
+            rc = 30;
+        },
+        Ok(h) => {
+            var dbh = h;
+            let raw_h = dbh.raw_handle();
+            var recovered: i32 = 0;
+            match dbh.journal_list_pending() {
+                Err(le) => {
+                    io::println(f"recover-pending-err list op={le.op} code={le.code}");
+                    rc = 31;
+                },
+                Ok(entries) => {
+                    let count = entries.len();
+                    var idx: i32 = 0;
+                    while idx < count {
+                        let ek = entries[idx].key;
+                        let ep = entries[idx].payload;
+                        let digest = crypto::sha256_hex(ep);
+                        let key_sha = crypto::sha256_hex(ek);
+                        let audit_res = f"Pending/{key_sha}";
+                        let now_ms = time::now_unix_ms();
+
+                        if db::begin(raw_h) != 0 {
+                            io::println("recover-pending-err db-begin");
+                            rc = 32;
+                            break;
+                        }
+                        var step_ok = true;
+                        match dbh.put(ek, digest, now_ms) {
+                            Err(pe) => {
+                                let _ = db::rollback(raw_h);
+                                io::println(f"recover-pending-err put op={pe.op} code={pe.code}");
+                                rc = 33;
+                                step_ok = false;
+                            },
+                            Ok(_) => {},
+                        }
+                        if step_ok {
+                            match dbh.journal_mark_done(ek) {
+                                Err(me) => {
+                                    let _ = db::rollback(raw_h);
+                                    io::println(f"recover-pending-err mark-done op={me.op} code={me.code}");
+                                    rc = 34;
+                                    step_ok = false;
+                                },
+                                Ok(_) => {},
+                            }
+                        }
+                        if step_ok {
+                            match audit::open_raii(audit_path) {
+                                Err(ae) => {
+                                    let _ = db::rollback(raw_h);
+                                    io::println(f"recover-pending-err audit-open op={ae.op} code={ae.code}");
+                                    rc = 35;
+                                    step_ok = false;
+                                },
+                                Ok(a) => {
+                                    var alog = a;
+                                    match alog.append("hospital-gateway", "RECOVER_PENDING", audit_res, now_ms) {
+                                        Err(awe) => {
+                                            let _ = db::rollback(raw_h);
+                                            io::println(f"recover-pending-err audit-append op={awe.op} code={awe.code}");
+                                            rc = 36;
+                                            step_ok = false;
+                                        },
+                                        Ok(_) => {},
+                                    }
+                                },
+                            }
+                        }
+                        if !step_ok {
+                            break;
+                        }
+                        if db::commit(raw_h) != 0 {
+                            let _ = db::rollback(raw_h);
+                            io::println("recover-pending-err db-commit");
+                            rc = 37;
+                            break;
+                        }
+                        recovered += 1;
+                        idx += 1;
+                    }
+                },
+            }
+            if rc == 0 {
+                if recovered > 0 && ckpt_path != "" && hmac_key != "" {
+                    let ck_rc = audit::write_checkpoint(audit_path, ckpt_path, hmac_key);
+                    if ck_rc != 0 {
+                        io::println(f"recover-pending-err checkpoint code={ck_rc}");
+                        rc = 38;
+                    }
+                }
+            }
+            if rc == 0 {
+                let done_n = db::journal_done_count(raw_h);
+                let pend_n = db::journal_pending_count(raw_h);
+                let chain_rc = verify_audit_mode(audit_path, ckpt_path, hmac_key);
+                let chain_str = if chain_rc == 0 {
+                    "ok"
+                } else {
+                    "tampered"
+                };
+                io::println(
+                    f"recover-pending recovered={recovered} done={done_n} pending={pend_n} chain={chain_str} chain_rc={chain_rc}",
+                );
+                if chain_rc != 0 {
+                    rc = 2;
+                }
+            }
+        },
+    }
+    rc
 }
 
 fn main() -> i32 {
@@ -280,6 +561,9 @@ fn main() -> i32 {
     }
     if mode == "recover" && argc >= 4 {
         return run_recover();
+    }
+    if mode == "recover-pending" && argc >= 3 {
+        return run_recover_pending();
     }
     io::println("server-err usage");
     2

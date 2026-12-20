@@ -14,6 +14,8 @@
 #include <ostream>
 #include <string>
 
+#include "io_reactor.hpp"
+#include "live_io.hpp"
 #include "routine.hpp"
 #include "syntax.hpp"
 
@@ -25,6 +27,7 @@ struct Halt {
 };
 
 struct Waiter;       // 대기 중인 말단 연산(scheduler.cpp에 정의됨)
+struct IoWaiter;     // 비동기 소켓 I/O 대기자(scheduler.cpp에 정의됨)
 struct YieldAwaiter; // 자식 우선 spawn 양보
 class CpuJobPool;
 void poll_pool_job(); // 논리적 차례에 결코 도달하지 못할 수도 있는 커널의 네이티브 루프 백엣지다.
@@ -38,11 +41,16 @@ private:
     std::atomic<std::int32_t> value_;
 };
 
+struct ChannelPayload {
+    std::int32_t scalar = 0;
+    std::shared_ptr<void> boxed{};
+};
+
 // 유한 FIFO 채널이다. 불변식: 수신자 대기 => 버퍼 비어 있음; 송신자 대기 => 버퍼 가득 참.
 struct Channel {
     explicit Channel(std::int32_t positive_capacity);
     std::int32_t capacity;
-    std::deque<std::int32_t> buffer;
+    std::deque<ChannelPayload> buffer;
     std::deque<Waiter*> senders;   // 소유하지 않는다. 각 Waiter는 파괴될 때 스스로 연결을 끊는다
     std::deque<Waiter*> receivers;
 };
@@ -100,6 +108,8 @@ struct Scheduler {
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
+    Routine<int> send_payload(std::shared_ptr<Channel> channel, ChannelPayload value, Position pos);
+    Routine<ChannelPayload> receive_payload(std::shared_ptr<Channel> channel, Position pos);
     Routine<int> load(AtomicI32& cell, Position pos, bool synchronous = false);
     Routine<int> store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous = false,
                        std::optional<std::int32_t>* previous = nullptr);
@@ -112,11 +122,17 @@ struct Scheduler {
     // 현재 태스크의 디버거 훅이다. 교착 상태는 스케줄러가 태스크를 깨우기 시작하기 전에
     // 선택된 대기 연산에서 보고된다.
     void observe_panics(TaskPanic observer);
+    bool in_task() const noexcept { return current_ != nullptr; }
+    bool is_aborting() const noexcept { return aborting_; }
+    Routine<live_io::Result> live_io_call(live_io::Op op, live_io::Scalars scalars,
+                                          live_io::Resources resources,
+                                          std::string text, std::string extra);
     [[noreturn]] void fail(const char* kind, Position pos, const char* message);
     [[noreturn]] void fail_host(const char* kind, Position pos, const char* message); // 워커 풀의 한계다(note_host_limit 뒤의 fail).
 
 private:
     friend struct Waiter;
+    friend struct IoWaiter;
     friend struct YieldAwaiter;
     struct Task;
     using TaskId = std::uint64_t;
@@ -189,6 +205,7 @@ private:
     std::int32_t now_ = 0;
     std::uint64_t timer_seq_ = 0;
     std::map<TimerKey, Timer> timers_;
+    std::unique_ptr<IoReactor> io_reactor_;
 };
 
 } // namespace salus::coop

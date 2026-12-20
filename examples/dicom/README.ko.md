@@ -161,6 +161,16 @@ printf '%s\nSALUS\n%s\nSERIES\n2.25.902.1\n2.25.903.1\n' 12345 "$work/received" 
 - `peer-eof`는 새 PDU가 시작되기 전의 EOF이고, `truncated-pdu`는 프레임 중간의 EOF입니다. 형식 위반 시에는 A-ABORT를 전송하고 `protocol-error`를 출력합니다. 피어가 A-ABORT를 보내면 `peer-abort`를 출력하고 연결을 닫습니다. 예제는 연결 수립을 위해 10초간 대기하며, 연결 후에는 요청별 읽기·쓰기에 3초 타임아웃을 적용합니다.
 - 프로토콜 구현은 [바이트 경계](dicom/wire.sal), [Association과 문맥 협상](dicom/ul.sal), [Command Set과 PDV](dicom/dimse.sal), [Verification 흐름](dicom/verification.sal)의 Salus 모듈로 분리되어 있습니다.
 
+## 다중 Association TLS 1.3 PACS 데몬 (`pacs_scp.sal` / `pacs_scu.sal`)
+
+위 순수 Salus 단일 Association 예제와 별도로 [pacs_scp.sal](pacs_scp.sal)과 [pacs_scu.sal](pacs_scu.sal)은 `salus.dicom` 네이티브 FFI를 연결해 대용량(`> 2 MiB` PixelData)·중첩 `SQ`·Implicit/Explicit VR LE·한국어 문자셋 DICOM Part 10 데이터셋을 처리하는 다중 Association TCP 및 TLS 1.3 mTLS C-ECHO/C-STORE를 시연합니다:
+
+```sh
+compiler/prototype/build/salus build -o /tmp/pacs_scp examples/dicom/pacs_scp.sal
+compiler/prototype/build/salus build -o /tmp/pacs_scu examples/dicom/pacs_scu.sal
+/tmp/pacs_scp tls SALUS /tmp/received /tmp/scp.port 3 server.pem server.key ca.pem
+```
+
 ## 독립 피어와 양방향 검증
 
 별도의 Python 가상 환경을 구성해 pynetdicom의 Verification, CT Image Storage, Study Root Query/Retrieve SCU·SCP를 Salus의 3개 실행 엔진과 대조합니다. 테스트에서는 반환된 Message ID와 상태, 정상 release, 분할된 TCP 헤더와 다중 PDV, 문맥 거부와 잘못된 길이 처리, 파일 보관 및 동일·충돌 재전송 동작을 검증합니다. 또한 pydicom으로 보관된 파일의 UID, 전송 구문, 영상 위치, 픽셀 바이트를 확인합니다.

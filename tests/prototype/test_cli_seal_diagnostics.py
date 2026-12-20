@@ -59,12 +59,15 @@ class TestCliSealDiagnostics(unittest.TestCase):
             )
             self.assertEqual(r_seal.returncode, 0, r_seal.stderr)
             meta = json.loads(r_seal.stdout)
+            self.assertEqual(meta["schema"], "salus.sealed_diag.v3")
             self.assertEqual(meta["consent"], "CONSENT-2026-01")
             self.assertEqual(meta["retention_days"], 14)
             self.assertEqual(meta["channel"], "diag")
+            self.assertEqual(meta["kdf"], {"alg": "argon2id", "m_kib": 19456, "t": 3, "p": 1})
 
             # Ciphertext does not contain plaintext or cleartext input_digest oracle, and mode is 0600
             raw_bytes = bundle.read_bytes()
+            self.assertTrue(raw_bytes.startswith(b"SALDIAG3"))
             self.assertNotIn(b"crash_sig=0xdeadbeef", raw_bytes)
             self.assertNotIn(b"input_digest", raw_bytes)
             self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
@@ -81,6 +84,24 @@ class TestCliSealDiagnostics(unittest.TestCase):
             r_wrong = run_salus("unseal", "--key", "wrong-key", str(bundle))
             self.assertEqual(r_wrong.returncode, 1)
             self.assertIn("authentication failed", r_wrong.stderr)
+
+            # Legacy SALDIAG2 (weak Argon2i) magic rejected fail-closed
+            legacy_magic = td / "legacy.saldiag"
+            legacy_magic.write_bytes(b"SALDIAG2" + raw_bytes[8:])
+            r_legacy = run_salus("unseal", "--key", "k-secret-1", str(legacy_magic))
+            self.assertEqual(r_legacy.returncode, 1)
+            self.assertIn("invalid sealed diagnostic bundle header", r_legacy.stderr)
+
+            # Tampered authenticated KDF header metadata rejected before decryption output
+            tampered_hdr = bytearray(raw_bytes)
+            hdr_pos = tampered_hdr.find(b'"m_kib":19456')
+            self.assertNotEqual(hdr_pos, -1)
+            tampered_hdr[hdr_pos + 8 : hdr_pos + 13] = b"01024"
+            hdr_tampered = td / "hdr_tampered.saldiag"
+            hdr_tampered.write_bytes(bytes(tampered_hdr))
+            r_hdr_tamp = run_salus("unseal", "--key", "k-secret-1", str(hdr_tampered))
+            self.assertEqual(r_hdr_tamp.returncode, 1)
+            self.assertIn("authentication failed", r_hdr_tamp.stderr)
 
             # Tampered ciphertext rejected
             tampered = bytearray(raw_bytes)

@@ -19,7 +19,7 @@ export fn max_eval_depth() -> i64 {
 #[req("REQ-FP-03")]
 #[req("RC-FP-FAIL-CLOSED")]
 export fn check_operator(op_name: str) -> OpCheckResult
-post(r: r.diag_code != "")
+    post(r: r.diag_code != "")
 {
     if op_name == "exists" || op_name == "empty" || op_name == "count" || op_name == "hasValue"
     || op_name == "and" || op_name == "or" || op_name == "xor" || op_name == "implies"
@@ -68,7 +68,7 @@ post(r: r.diag_code != "")
 #[req("REQ-FP-04")]
 #[req("RC-FP-BOUNDED-DEPTH")]
 export fn check_depth(depth: i64) -> OpCheckResult
-post(r: r.supported == (depth > 0 && depth <= 16))
+    post(r: r.supported == (depth > 0 && depth <= 16))
 {
     if depth <= 0 {
         return OpCheckResult {

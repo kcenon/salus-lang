@@ -1,11 +1,12 @@
 #pragma once
 
-#include "arc_storage.hpp"
 #include "native_cell.hpp"
 #include "live_io.hpp"
+#include "sync_storage.hpp"
 #include "syntax.hpp"
 #include "vector_retain.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -33,20 +34,24 @@ struct Object {
     DropHit hit;
     Position created;
     std::unique_ptr<live_io::Resource> resource{};
+    std::unique_ptr<salus::SyncResource> sync_resource{};
 
     std::unique_ptr<DestructorIdentity> repl_destructor{};
     VectorRetainGap retain_gap{};
-    std::shared_ptr<ArcStorage<Object*>> arc{};
+    std::atomic<std::size_t> shared_refs{0}; // 0: unique owner, >=1: intrusive Arc<T> refcount.
 
-    template<class Drop>
-    void drop_children(std::size_t& remaining, Drop drop) {
-        if (auto shared = std::exchange(arc, {}); shared && shared->release()) drop(shared->box);
-        while (remaining > 0) {
-            const Member& field = members[--remaining];
-            if (field.kind == OwnedChild::Owned) drop(static_cast<Object*>(field.cell.handle()));
-            if (field.kind == OwnedChild::SharedArray) salus_array_release(static_cast<Array*>(field.cell.handle()));
-            if (field.kind == OwnedChild::SharedText) salus_text_release(static_cast<Text*>(field.cell.handle()));
+    // Enqueues Owned children in forward order so a LIFO worklist destroys them from last field to first.
+    template<class PushOwned>
+    void release_children(PushOwned push_owned) {
+        for (const Member& field : members) {
+            if (field.kind == OwnedChild::Owned && field.cell.handle())
+                push_owned(static_cast<Object*>(field.cell.handle()));
+            else if (field.kind == OwnedChild::SharedArray)
+                salus_array_release(static_cast<Array*>(field.cell.handle()));
+            else if (field.kind == OwnedChild::SharedText)
+                salus_text_release(static_cast<Text*>(field.cell.handle()));
         }
+        members.clear();
     }
 };
 
@@ -62,6 +67,7 @@ extern "C" salus::native::Object* salus_arc_borrow(salus::native::Object* source
 extern "C" std::int32_t salus_vector_len(salus::native::Object* object);
 extern "C" void* salus_vector_append(salus::native::Object* object, std::int32_t kind);
 extern "C" void salus_vector_erase(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_swap_erase(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_keep(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_reject(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_finish(salus::native::Object* object);

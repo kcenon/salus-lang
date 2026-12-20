@@ -172,12 +172,45 @@ std::string plural_arguments(std::size_t count) {
 // 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
 bool split_generic(const std::string& spelling, std::string& base,
                    std::vector<std::string>& params, std::string& rest) {
+    if (spelling.empty() || spelling.front() == '(' || spelling.front() == '[' ||
+        spelling.front() == '*' || spelling.front() == '&') {
+        return false;
+    }
     const auto open = spelling.find('<');
     if (open == std::string::npos) {
         return false;
     }
-    const auto close = spelling.find('>', open);
-    if (close == std::string::npos) {
+    for (std::size_t i = 0; i < open; ++i) {
+        if (spelling[i] == '(' || spelling[i] == '[') {
+            return false;
+        }
+    }
+    int angle_depth = 0;
+    int paren_depth = 0;
+    int bracket_depth = 0;
+    std::size_t close = std::string::npos;
+    for (std::size_t i = open; i < spelling.size(); ++i) {
+        const char ch = spelling[i];
+        if (ch == '(') {
+            ++paren_depth;
+        } else if (ch == ')') {
+            if (--paren_depth < 0) return false;
+        } else if (ch == '[') {
+            ++bracket_depth;
+        } else if (ch == ']') {
+            if (--bracket_depth < 0) return false;
+        } else if (paren_depth == 0 && bracket_depth == 0) {
+            if (ch == '<') {
+                ++angle_depth;
+            } else if (ch == '>') {
+                if (--angle_depth == 0) {
+                    close = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (close == std::string::npos || paren_depth != 0 || bracket_depth != 0) {
         return false;
     }
     base = spelling.substr(0, open);
@@ -185,17 +218,30 @@ bool split_generic(const std::string& spelling, std::string& base,
         base.erase(base.size() - 2);
     }
     params.clear();
-    const std::string inside = spelling.substr(open + 1, close - open - 1);
+    const std::string_view inside = std::string_view(spelling).substr(open + 1, close - open - 1);
+    const auto trim_ws = [](std::string_view sv) {
+        while (!sv.empty() && is_space(sv.front())) sv.remove_prefix(1);
+        while (!sv.empty() && is_space(sv.back())) sv.remove_suffix(1);
+        return std::string(sv);
+    };
+    int a_depth = 0;
+    int p_depth = 0;
+    int b_depth = 0;
     std::size_t start = 0;
-    while (true) {
-        const auto comma = inside.find(',', start);
-        params.push_back(inside.substr(start, comma == std::string::npos ? std::string::npos
-                                                                          : comma - start));
-        if (comma == std::string::npos) {
-            break;
+    for (std::size_t i = 0; i < inside.size(); ++i) {
+        const char ch = inside[i];
+        if (ch == '<') ++a_depth;
+        else if (ch == '>' && a_depth > 0) --a_depth;
+        else if (ch == '(') ++p_depth;
+        else if (ch == ')' && p_depth > 0) --p_depth;
+        else if (ch == '[') ++b_depth;
+        else if (ch == ']' && b_depth > 0) --b_depth;
+        else if (ch == ',' && a_depth == 0 && p_depth == 0 && b_depth == 0) {
+            params.push_back(trim_ws(inside.substr(start, i - start)));
+            start = i + 1;
         }
-        start = comma + 1;
     }
+    params.push_back(trim_ws(inside.substr(start)));
     rest = spelling.substr(close + 1);
     return true;
 }
@@ -225,6 +271,68 @@ const Type& arc_receiver_type(const Type& receiver) {
     return *type;
 }
 
+bool is_mutex(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->sync_kind == StructInfo::SyncKind::Mutex;
+}
+
+bool is_rwlock(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->sync_kind == StructInfo::SyncKind::RwLock;
+}
+
+bool is_sync_guard(const Type& type) {
+    if (type.kind != Kind::Struct) return false;
+    const auto kind = type.structure->sync_kind;
+    return kind == StructInfo::SyncKind::MutexGuard ||
+           kind == StructInfo::SyncKind::RwLockReadGuard ||
+           kind == StructInfo::SyncKind::RwLockWriteGuard;
+}
+
+const Type& sync_payload(const Type& type) {
+    return *type.structure->sync_payload;
+}
+
+Type channel_type(Type element) {
+    Type t = simple_type(Kind::Channel);
+    if (element.kind != Kind::Int32 || element.quantity || !element.unit.symbols.empty())
+        t.element = std::make_shared<const Type>(std::move(element));
+    return t;
+}
+
+Type channel_element(const Type& channel) {
+    return channel.element ? *channel.element : simple_type(Kind::Int32);
+}
+
+Type cell_type(Type element) {
+    Type t = simple_type(Kind::Cell);
+    if (element.kind != Kind::Int32 || element.quantity || !element.unit.symbols.empty())
+        t.element = std::make_shared<const Type>(std::move(element));
+    return t;
+}
+
+Type cell_ref_type(Type element) {
+    Type t = simple_type(Kind::CellRef);
+    if (element.kind != Kind::Int32 || element.quantity || !element.unit.symbols.empty())
+        t.element = std::make_shared<const Type>(std::move(element));
+    return t;
+}
+
+Type cell_element(const Type& cell) {
+    return cell.element ? *cell.element : simple_type(Kind::Int32);
+}
+
+bool is_storable_element(const Type& type) {
+    const Type& leaf = leaf_type(type);
+    if (leaf.kind == Kind::Void || leaf.kind == Kind::Never ||
+        leaf.kind == Kind::TaskScope || leaf.kind == Kind::CellRef ||
+        leaf.kind == Kind::Closure || leaf.text_view ||
+        leaf.shared_structure || leaf.exclusive_structure ||
+        is_sync_guard(leaf)) {
+        return false;
+    }
+    if (leaf.kind == Kind::Phi) return !leaf.element || is_storable_element(*leaf.element);
+    return true;
+}
+
 const Type& leaf_type(const Type& type) {
     const Type* t = &type;
     while (t->kind == Kind::Array) t = t->element.get();
@@ -249,6 +357,14 @@ bool is_owned(const Type& type) {
     if (leaf.kind == Kind::Phi && leaf.element) return is_owned(*leaf.element);
     return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
         is_live_handle(leaf.kind);
+}
+
+Type raw_ptr_type(Type pointee, bool is_mut) {
+    Type t;
+    t.kind = Kind::RawPtr;
+    t.mutable_ptr = is_mut;
+    t.element = std::make_shared<const Type>(std::move(pointee));
+    return t;
 }
 
 Type phi_type(Type inner) {
@@ -343,7 +459,7 @@ bool equatable(const Type& type) {
     if (is_unit_enum(type)) return true;
     return ordered_scalar(type.kind) || type.kind == Kind::Bool ||
         type.kind == Kind::Text || is_terminology_code(type.kind) || type.kind == Kind::JobPriority ||
-        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue;
+        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue || type.kind == Kind::RawPtr;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -371,6 +487,7 @@ const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
         is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
+        t.kind == Kind::Channel || t.kind == Kind::Cell || is_mutex(t) || is_rwlock(t) ||
         t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
 
@@ -391,6 +508,21 @@ bool same_type(const Type& a, const Type& b) {
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::Phi:
         return same_type(phi_inner(a), phi_inner(b));
+    case Kind::Channel: {
+        const Type ea = channel_element(a);
+        const Type eb = channel_element(b);
+        return same_type(ea, eb) && leaf_type(ea).quantity == leaf_type(eb).quantity &&
+            leaf_type(ea).owned_text == leaf_type(eb).owned_text;
+    }
+    case Kind::Cell:
+    case Kind::CellRef: {
+        const Type ea = cell_element(a);
+        const Type eb = cell_element(b);
+        return same_type(ea, eb) && leaf_type(ea).quantity == leaf_type(eb).quantity &&
+            leaf_type(ea).owned_text == leaf_type(eb).owned_text;
+    }
+    case Kind::RawPtr:
+        return a.mutable_ptr == b.mutable_ptr && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:
@@ -440,6 +572,9 @@ Type join_types(Type a, const Type& b) {
 
 bool is_protected(const Type& t) {
     const Type& leaf = leaf_type(t);
+    if (leaf.kind == Kind::RawPtr && leaf.element) return is_protected(*leaf.element);
+    if ((leaf.kind == Kind::Cell || leaf.kind == Kind::CellRef || leaf.kind == Kind::Channel) && leaf.element)
+        return is_protected(*leaf.element);
     if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
     return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
 }
@@ -482,8 +617,8 @@ std::string type_text(const Type& t) {
     case Kind::UInt16: return "u16";
     case Kind::UInt32: return "u32";
     case Kind::UInt64: return "u64";
-    case Kind::Cell: return "Cell<i32>";
-    case Kind::CellRef: return "&Cell<i32>";
+    case Kind::Cell: return "Cell<" + payload_spelling(cell_element(t)) + ">";
+    case Kind::CellRef: return "&Cell<" + payload_spelling(cell_element(t)) + ">";
     case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
@@ -514,6 +649,9 @@ std::string type_text(const Type& t) {
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
         return "Phi<" + (t.element ? type_text(*t.element) : std::string("str")) + ">";
+    case Kind::RawPtr:
+        return std::string(t.mutable_ptr ? "*mut " : "*const ") +
+            (t.element ? type_text(*t.element) : std::string("void"));
     case Kind::PatientId:
         return t.shared_structure ? "&PatientId" : "PatientId";
     case Kind::Array:
@@ -538,7 +676,7 @@ std::string type_text(const Type& t) {
         return spelling;
     }
     case Kind::Channel:
-        return "Channel<i32>";
+        return "Channel<" + payload_spelling(channel_element(t)) + ">";
     case Kind::TaskScope:
         return "task scope";
     case Kind::Atomic:
@@ -623,12 +761,13 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
 
     if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
-        const std::size_t prefix = raw.starts_with("*const ") ? 7 : 5;
-        const Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
+        const bool is_mut = raw.starts_with("*mut ");
+        const std::size_t prefix = is_mut ? 5 : 7;
+        Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
         if (is_protected(pointee)) {
             fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
         }
-        return simple_type(Kind::Int64);
+        return raw_ptr_type(std::move(pointee), is_mut);
     }
 
     if (is_shared_cell_reference(raw))
@@ -678,9 +817,18 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
     if (s == "u64") return simple_type(Kind::UInt64);
-    if (s.starts_with("Cell<")) {
-        if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
-        return simple_type(Kind::Cell);
+    if (s.starts_with("Cell<") && s.ends_with('>')) {
+        const auto open = raw.find('<');
+        const auto close = raw.rfind('>');
+        if (open == raw.npos || close == raw.npos || close <= open)
+            fail(pos, "E_TYPE", "`Cell` needs its element type; write Cell<i32>");
+        Type element = parse_type(raw.substr(open + 1, close - open - 1), pos, named, binding, rank);
+        if (!is_storable_element(element))
+            fail(pos, "E_TYPE", "unsupported cell type `" + s + "`; Cell requires a storable value type");
+        return cell_type(std::move(element));
+    }
+    if (s == "Cell" || s.starts_with("Cell<")) {
+        fail(pos, "E_TYPE", "`Cell` needs its element type; write Cell<i32>");
     }
     if (const auto kind = live_handle_type(s)) return simple_type(*kind);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
@@ -700,12 +848,16 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         return simple_type(Kind::PatientId);
     }
     if (s.starts_with("Channel<") && s.ends_with('>')) {
-        const std::string element = s.substr(8, s.size() - 9);
-        if (element == "i32") return simple_type(Kind::Channel);
-        fail(pos, "E_TYPE",
-             "unsupported channel type `" + s + "`; channels carry only i32, write Channel<i32>");
+        const auto open = raw.find('<');
+        const auto close = raw.rfind('>');
+        if (open == raw.npos || close == raw.npos || close <= open)
+            fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
+        Type element = parse_type(raw.substr(open + 1, close - open - 1), pos, named, binding, rank);
+        if (!is_storable_element(element))
+            fail(pos, "E_TYPE", "unsupported channel type `" + s + "`; Channel requires a storable value type");
+        return channel_type(std::move(element));
     }
-    if (s == "Channel") {
+    if (s == "Channel" || s.starts_with("Channel<")) {
         fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
     }
     if (s == atomic_name) {

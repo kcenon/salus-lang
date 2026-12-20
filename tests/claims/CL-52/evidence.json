@@ -1,0 +1,14 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-52",
+  "status": "tested",
+  "scope": "prototype-tested (stdlib/salus/fhir FhirPatientDoc/FhirObservationDoc/FhirImagingStudy missing-required rejection, decimal precision, unknown extensions, and _birthDate primitive extension round-trip; full StructureDefinition codegen and IG conformance out of scope)",
+  "ci_workflows": [
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/prototype/test_stdlib_medical_modules.py"
+  ],
+  "verified_at": "2026-12-20",
+  "approved_by": "kcenon"
+}

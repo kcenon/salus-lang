@@ -150,3 +150,102 @@ jobs:
           SALUS_CLANGXX: clang++
         run: |
           SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr-sanitizers
+
+  prototype-model-sim:
+    name: Linux x86-64 Python Reference Model & Drill Simulations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 openssl libssl-dev libsqlite3-dev
+
+      - name: Run Python reference model and CVD/evidence simulation profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile model-sim
+
+  prototype-suites-macos:
+    name: macOS arm64 Prototype & Stdlib Regression
+    runs-on: macos-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned OpenSSL 3 dependency
+        run: |
+          bash scripts/ci/pin_brew.sh openssl@3
+          openssl_root="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=${openssl_root}" >> "$GITHUB_ENV"
+          echo "${openssl_root}/bin" >> "$GITHUB_PATH"
+
+      - name: Build Salus compiler and runtime
+        run: make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
+
+      - name: Run C++ static lint (-Werror)
+        run: python3 -IB tools/lint.py
+
+      - name: Run declarative .sal UI and 3-engine run fixtures
+        run: |
+          compiler/prototype/build/salus test --engines=both tests/ui/declarative
+          compiler/prototype/build/salus test --engines=both tests/run/declarative
+
+      - name: Check structural performance guarantees in emitted IR and native code
+        run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
+
+      - name: Run registry-driven safety-pr regression profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(sysctl -n hw.ncpu)" python3 -IB tools/verify.py --ci-profile safety-pr
+
+      - name: Verify stage selection, prerequisites and compiler binding
+        run: |
+          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
+            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
+            VerificationCLI.test_full_mode_registers_every_stage_in_order \
+            VerificationCLI.test_ci_profile_runs_only_selected_stages_and_matches_workflow
+
+  prototype-cli-macos:
+    name: macOS arm64 CLI & C99 Shim ASan/UBSan
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned OpenSSL 3 dependency
+        run: |
+          bash scripts/ci/pin_brew.sh openssl@3
+          openssl_root="$(brew --prefix openssl@3)"
+          echo "OPENSSL_ROOT_DIR=${openssl_root}" >> "$GITHUB_ENV"
+          echo "${openssl_root}/bin" >> "$GITHUB_PATH"
+
+      - name: Build Salus compiler and sanitized runtime with Clang
+        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
+
+      - name: Build and run standalone C shims under ASan/UBSan and -Werror
+        run: |
+          set -euo pipefail
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -Iruntime/abi \
+            -I"${OPENSSL_ROOT_DIR}/include" -L"${OPENSSL_ROOT_DIR}/lib" \
+            tests/prototype/shim_sanitizer_harness.c \
+            stdlib/salus/framing_shim.c \
+            stdlib/salus/observability_shim.c \
+            stdlib/salus/pacs_bridge_shim.c \
+            stdlib/salus/tls_http_shim.c \
+            stdlib/salus/sqlite_shim.c \
+            -lssl -lcrypto -lsqlite3 -lpthread \
+            -o "${RUNNER_TEMP}/shim_san_harness"
+          SAN_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SAN_TMP" "${RUNNER_TEMP}/shim_san_harness"' EXIT
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            "${RUNNER_TEMP}/shim_san_harness" "$SAN_TMP"
+
+      - name: Run full PrototypeCLI regression suite (test_cli.py)
+        run: python3 -IB tests/prototype/test_cli.py

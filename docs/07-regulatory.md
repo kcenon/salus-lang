@@ -189,13 +189,12 @@ Below is an example of SOUP metadata to be collected in the release package desi
 The safety class is determined from the dependency graph by checking the class of items that use the SOUP.
 
 - `salus sbom --format cyclonedx|spdx`
-  - Includes Salus packages, native C/C++ dependencies, and the compiler and runtime in the SBOM. [CL-64]
-  - Salus SBOMs embed each component's support level and end-of-support date. FDA guidance notes this information may be submitted either in the SBOM or as separate documentation such as an appendix (7.1). [CL-64]
+  - Emits CycloneDX 1.5 (default) or SPDX 2.3 JSON covering linked Salus packages, compiler binary (`salus`), runtime (`libsalus_rt`), active C99 shims (`stdlib/salus/*_shim.c`), bundled C/C++ SOUP, and pinned `kcenon.lock.json` entries (including transitive `simdutf`). [CL-64]
+  - Salus SBOMs embed each component's support level and end-of-support date (`salus:support_status`, `salus:eol_date`). FDA guidance notes this information may be submitted either in the SBOM or as separate documentation such as an appendix (7.1). [CL-64]
   - Domestic product organizations can use the SBOM for supply-chain checks and security evidence. When retaining or sharing an SBOM, protect its contents (7.1). Product-specific security measures and verification materials are authored by the product organization.
 - `salus audit`
-  - Cross-checks against vulnerability databases (OSV, etc.).
-  - Checks licenses, including licenses and editions of terminology systems (SNOMED CT, etc.).
-  - Lists packages using `unsafe`/FFI and all plaintext communication channels.
+  - Prototype implementation (`compiler/prototype/main.cpp`) inventories `#[allow(plaintext, ...)]` exceptions, `unsafe` blocks, `extern` functions, non-`unsafe` `LiveIo` capability calls (`network`, `filesystem`, `env`, `terminal`, `json`, `map`, `bytes`, `time`, `io`), and active `runtime_backend` (`standalone` vs `kcenon`).
+  - Planned v1 / CI release pipeline scope: cross-checking SBOM components against vulnerability databases (OSV, etc.) and auditing external clinical terminology licenses and editions (SNOMED CT, etc.).
 - **The SOUP list document** is generated from this metadata, including anomaly list URLs and verification methods.
 
 ## 7.5 Reproducible Builds, Signing, and Provenance

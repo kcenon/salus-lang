@@ -8,6 +8,7 @@
 
 #include "../../runtime/abi/salus_rt_bytes.h"
 
+#include <ctype.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -25,7 +26,9 @@ typedef struct {
     uint8_t* data;
     size_t len;
     size_t cap;
-    char* decoded;
+    char* popped;
+    size_t popped_len;
+    int has_popped;
 } FrameSlot;
 
 static FrameSlot g_frames[MAX_FRAME_SLOTS];
@@ -65,7 +68,9 @@ int32_t salus_rt_bytes_new(int32_t max_bytes) {
             g_frames[i].data = buf;
             g_frames[i].len = 0;
             g_frames[i].cap = (size_t)max_bytes;
-            g_frames[i].decoded = NULL;
+            g_frames[i].popped = NULL;
+            g_frames[i].popped_len = 0;
+            g_frames[i].has_popped = 0;
             int32_t h = encode_frame_handle(i, next_gen);
             pthread_mutex_unlock(&g_frames_mu);
             return h;
@@ -92,7 +97,7 @@ int32_t salus_rt_bytes_free(int32_t handle) {
     }
     uint32_t prev_gen = s->gen;
     free(s->data);
-    free(s->decoded);
+    free(s->popped);
     memset(s, 0, sizeof(*s));
     s->gen = prev_gen;
     pthread_mutex_unlock(&g_frames_mu);
@@ -104,6 +109,11 @@ static int32_t mllp_validate_locked(const FrameSlot* s) {
     if (s->data[0] != 0x0B) return SALUS_BYTES_ERR_BAD_MAGIC;
     if (s->data[s->len - 2] != 0x1C || s->data[s->len - 1] != 0x0D) {
         return SALUS_BYTES_ERR_TRUNCATED;
+    }
+    for (size_t i = 1; i + 2 < s->len; ++i) {
+        if (s->data[i] == 0x0B || s->data[i] == 0x1C) {
+            return SALUS_BYTES_ERR_BAD_MAGIC;
+        }
     }
     return SALUS_BYTES_OK;
 }
@@ -206,6 +216,153 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         return "";
     }
     const char* out = copy_to_tls_decoded(s->data + 1, plen);
+    pthread_mutex_unlock(&g_frames_mu);
+    return out;
+}
+
+static int hex_nibble_val(unsigned char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static void clear_popped_locked(FrameSlot* s) {
+    free(s->popped);
+    s->popped = NULL;
+    s->popped_len = 0;
+    s->has_popped = 0;
+}
+
+int32_t salus_rt_bytes_clear(int32_t handle) {
+    pthread_mutex_lock(&g_frames_mu);
+    FrameSlot* s = get_slot_locked(handle);
+    if (!s) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_NOT_FOUND;
+    }
+    s->len = 0;
+    clear_popped_locked(s);
+    pthread_mutex_unlock(&g_frames_mu);
+    return SALUS_BYTES_OK;
+}
+
+int32_t salus_rt_bytes_append_hex(int32_t handle, const char* hex_chunk) {
+    if (!hex_chunk) return SALUS_BYTES_ERR_INVALID;
+    size_t hlen = strlen(hex_chunk);
+    if ((hlen % 2u) != 0u) return SALUS_BYTES_ERR_INVALID;
+    for (size_t i = 0; i < hlen; ++i) {
+        if (hex_nibble_val((unsigned char)hex_chunk[i]) < 0) return SALUS_BYTES_ERR_INVALID;
+    }
+    size_t nbytes = hlen / 2u;
+    pthread_mutex_lock(&g_frames_mu);
+    FrameSlot* s = get_slot_locked(handle);
+    if (!s) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_NOT_FOUND;
+    }
+    if (nbytes > s->cap - s->len) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_TOO_LARGE;
+    }
+    for (size_t i = 0; i < nbytes; ++i) {
+        int hi = hex_nibble_val((unsigned char)hex_chunk[i * 2u]);
+        int lo = hex_nibble_val((unsigned char)hex_chunk[i * 2u + 1u]);
+        s->data[s->len + i] = (uint8_t)((hi << 4) | lo);
+    }
+    s->len += nbytes;
+    int32_t new_len = (int32_t)s->len;
+    pthread_mutex_unlock(&g_frames_mu);
+    return new_len;
+}
+
+int32_t salus_rt_bytes_append_str(int32_t handle, const char* chunk) {
+    if (!chunk) return SALUS_BYTES_ERR_INVALID;
+    size_t nbytes = strlen(chunk);
+    pthread_mutex_lock(&g_frames_mu);
+    FrameSlot* s = get_slot_locked(handle);
+    if (!s) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_NOT_FOUND;
+    }
+    if (nbytes > s->cap - s->len) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_TOO_LARGE;
+    }
+    if (nbytes > 0) {
+        memcpy(s->data + s->len, chunk, nbytes);
+        s->len += nbytes;
+    }
+    int32_t new_len = (int32_t)s->len;
+    pthread_mutex_unlock(&g_frames_mu);
+    return new_len;
+}
+
+int32_t salus_rt_bytes_mllp_pop_status(int32_t handle) {
+    pthread_mutex_lock(&g_frames_mu);
+    FrameSlot* s = get_slot_locked(handle);
+    if (!s) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_NOT_FOUND;
+    }
+    clear_popped_locked(s);
+    if (s->len == 0) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_TRUNCATED;
+    }
+    if (s->data[0] != 0x0B) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return SALUS_BYTES_ERR_BAD_MAGIC;
+    }
+    for (size_t i = 1; i < s->len; ++i) {
+        if (s->data[i] == 0x0B) {
+            pthread_mutex_unlock(&g_frames_mu);
+            return SALUS_BYTES_ERR_BAD_MAGIC;
+        }
+        if (s->data[i] == 0x1C) {
+            if (i + 1 >= s->len) {
+                pthread_mutex_unlock(&g_frames_mu);
+                return SALUS_BYTES_ERR_TRUNCATED;
+            }
+            if (s->data[i + 1] != 0x0D) {
+                pthread_mutex_unlock(&g_frames_mu);
+                return SALUS_BYTES_ERR_BAD_MAGIC;
+            }
+            size_t plen = i - 1;
+            if (!is_valid_utf8_no_nul(s->data + 1, plen)) {
+                pthread_mutex_unlock(&g_frames_mu);
+                return SALUS_BYTES_ERR_INVALID;
+            }
+            char* copy = (char*)malloc(plen + 1u);
+            if (!copy) {
+                pthread_mutex_unlock(&g_frames_mu);
+                return SALUS_BYTES_ERR_TOO_LARGE;
+            }
+            if (plen > 0) memcpy(copy, s->data + 1, plen);
+            copy[plen] = '\0';
+            s->popped = copy;
+            s->popped_len = plen;
+            s->has_popped = 1;
+            size_t consumed = i + 2;
+            size_t rem = s->len - consumed;
+            if (rem > 0) memmove(s->data, s->data + consumed, rem);
+            s->len = rem;
+            pthread_mutex_unlock(&g_frames_mu);
+            return (int32_t)plen;
+        }
+    }
+    pthread_mutex_unlock(&g_frames_mu);
+    return SALUS_BYTES_ERR_TRUNCATED;
+}
+
+const char* salus_rt_bytes_mllp_pop_payload(int32_t handle) {
+    pthread_mutex_lock(&g_frames_mu);
+    FrameSlot* s = get_slot_locked(handle);
+    if (!s || !s->has_popped || !s->popped) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return "";
+    }
+    const char* out = copy_to_tls_decoded((const uint8_t*)s->popped, s->popped_len);
     pthread_mutex_unlock(&g_frames_mu);
     return out;
 }

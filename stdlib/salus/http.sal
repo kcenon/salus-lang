@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.http;
 import salus.strings;
 
@@ -23,8 +24,37 @@ extern "C" {
         client_key_pem: str,
         timeout_ms: i32
     ) -> i32;
+    fn salus_rt_http_request_ex(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        extra_headers_crlf: str,
+        body_or_hex: str,
+        binary_body: i32,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_https_request_ex(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        extra_headers_crlf: str,
+        body_or_hex: str,
+        binary_body: i32,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        timeout_ms: i32
+    ) -> i32;
     fn salus_rt_http_response_status(resp_handle: i32) -> i32;
     fn salus_rt_http_response_body(resp_handle: i32) -> str;
+    fn salus_rt_http_response_header(resp_handle: i32, name: str) -> str;
+    fn salus_rt_http_response_headers(resp_handle: i32) -> str;
+    fn salus_rt_http_response_body_len(resp_handle: i32) -> i32;
+    fn salus_rt_http_response_body_hex(resp_handle: i32) -> str;
     fn salus_rt_http_response_close(resp_handle: i32) -> i32;
     fn salus_rt_http_send_response(
         tls_stream_handle: i32,
@@ -33,8 +63,18 @@ extern "C" {
         body: str,
         timeout_ms: i32
     ) -> i32;
+    fn salus_rt_http_send_response_ex(
+        tls_stream_handle: i32,
+        status_code: i32,
+        content_type: str,
+        extra_headers_crlf: str,
+        body_or_hex: str,
+        binary_body: i32,
+        timeout_ms: i32
+    ) -> i32;
 }
 
+#[req("REQ-STD-HTTP")]
 export fn err_nul() -> i32 {
     -10
 }
@@ -67,6 +107,7 @@ fn has_ctl_or_ws(s: str, forbid_space: bool) -> bool {
     return false;
 }
 
+#[req("REQ-STD-HTTP")]
 export fn request(
     method: str,
     host: str,
@@ -91,6 +132,7 @@ export fn request(
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn https_request(
     method: str,
     host: str,
@@ -123,6 +165,7 @@ export fn https_request(
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_status(resp_handle: i32) -> i32 {
     #[safety("salus_rt_http_response_status validates handle before returning HTTP status")]
     unsafe {
@@ -130,6 +173,7 @@ export fn response_status(resp_handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_body(resp_handle: i32) -> str {
     #[safety("salus_rt_http_response_body returns null-terminated body owned by handle slot")]
     unsafe {
@@ -137,6 +181,7 @@ export fn response_body(resp_handle: i32) -> str {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn response_close(resp_handle: i32) -> i32 {
     #[safety("salus_rt_http_response_close frees response buffer and handle slot")]
     unsafe {
@@ -144,6 +189,7 @@ export fn response_close(resp_handle: i32) -> i32 {
     }
 }
 
+#[req("REQ-STD-HTTP")]
 export fn send_tls_response(
     tls_stream_handle: i32,
     status_code: i32,
@@ -161,6 +207,147 @@ export fn send_tls_response(
     #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
     unsafe {
         salus_rt_http_send_response(tls_stream_handle, status_code, content_type, body, timeout_ms)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn request_ex(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    timeout_ms: i32
+) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) ||
+    has_nul(extra_headers_crlf) || has_nul(body_or_hex) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+    port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+    has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+    has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
+    let bin_flag: i32 = if binary_body {
+        1
+    } else {
+        0
+    };
+    #[safety("salus_rt_http_request_ex validates custom headers, optional hex body, and enforces CL-09 timeout")]
+    unsafe {
+        salus_rt_http_request_ex(
+            method, host, port, path, content_type, extra_headers_crlf, body_or_hex, bin_flag, timeout_ms
+        )
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn https_request_ex(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) ||
+    has_nul(extra_headers_crlf) || has_nul(body_or_hex) || has_nul(ca_pem) ||
+    has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+    text::byte_len(ca_pem) == 0 ||
+    port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+    has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+    has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
+    let bin_flag: i32 = if binary_body {
+        1
+    } else {
+        0
+    };
+    #[safety("salus_rt_https_request_ex validates headers/body, enforces TLS 1.3 peer verification, and enforces CL-09 timeout")]
+    unsafe {
+        salus_rt_https_request_ex(
+            method, host, port, path, content_type, extra_headers_crlf, body_or_hex, bin_flag,
+            ca_pem, client_cert_pem, client_key_pem, timeout_ms
+        )
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn response_header(resp_handle: i32, name: str) -> str {
+    if has_nul(name) {
+        return "";
+    }
+    #[safety("salus_rt_http_response_header looks up response header case-insensitively on validated handle")]
+    unsafe {
+        salus_rt_http_response_header(resp_handle, name)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn response_headers(resp_handle: i32) -> str {
+    #[safety("salus_rt_http_response_headers formats validated response headers into a thread-local CRLF string")]
+    unsafe {
+        salus_rt_http_response_headers(resp_handle)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn response_body_len(resp_handle: i32) -> i32 {
+    #[safety("salus_rt_http_response_body_len returns exact raw byte length of stored response body")]
+    unsafe {
+        salus_rt_http_response_body_len(resp_handle)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn response_body_hex(resp_handle: i32) -> str {
+    #[safety("salus_rt_http_response_body_hex encodes raw response body bytes as lowercase ASCII hex")]
+    unsafe {
+        salus_rt_http_response_body_hex(resp_handle)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn send_tls_response_ex(
+    tls_stream_handle: i32,
+    status_code: i32,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    timeout_ms: i32
+) -> i32 {
+    if has_nul(content_type) || has_nul(extra_headers_crlf) || has_nul(body_or_hex) {
+        return -10;
+    }
+    if status_code < 100 || status_code > 599 || timeout_ms < 1 || timeout_ms > 300000 ||
+    has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
+    let bin_flag: i32 = if binary_body {
+        1
+    } else {
+        0
+    };
+    #[safety("salus_rt_http_send_response_ex validates headers/binary body and transmits full frame on TLS stream")]
+    unsafe {
+        salus_rt_http_send_response_ex(
+            tls_stream_handle, status_code, content_type, extra_headers_crlf, body_or_hex, bin_flag, timeout_ms
+        )
     }
 }
 
@@ -232,6 +419,7 @@ fn valid_request_line(raw_request: str) -> str {
 
 /// Extracts the HTTP method (e.g. `"GET"`, `"POST"`) from a raw HTTP/1.1 request.
 /// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn parse_method(raw_request: str) -> str {
     let line = valid_request_line(raw_request);
     if text::byte_len(line) == 0 {
@@ -246,6 +434,7 @@ export fn parse_method(raw_request: str) -> str {
 
 /// Extracts the request target path (e.g. `"/fhir/Patient/1"`) from a raw HTTP/1.1 request.
 /// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn parse_path(raw_request: str) -> str {
     let line = valid_request_line(raw_request);
     if text::byte_len(line) == 0 {
@@ -343,6 +532,7 @@ fn header_block_valid(lines: &Vec<str>) -> bool {
 /// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
 /// Requires a strict CRLF-delimited header block terminated by `\r\n\r\n` with no bare CR/NUL/CTL/obs-fold;
 /// returns `""` if missing or malformed.
+#[req("REQ-STD-HTTP")]
 export fn parse_header(raw_request: str, header_name: str) -> str {
     if text::byte_len(header_name) == 0 {
         return "";
@@ -372,6 +562,7 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
 
 /// Extracts the body payload after a strict CRLF-delimited `\r\n\r\n` header block.
 /// Returns `""` if the header block is incomplete or contains bare LF/CR/NUL/CTL/obs-fold (consistent with `parse_header`).
+#[req("REQ-STD-HTTP")]
 export fn parse_body(raw_request: str) -> str {
     let n = text::byte_len(raw_request);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
@@ -674,11 +865,13 @@ fn parse_body_framed_impl(raw_request: str, reject_trailing: bool) -> Result<str
 /// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
 /// `Transfer-Encoding: chunked`, while rejecting malformed request lines, invalid tchar header names,
 /// CL+TE, duplicate CL/TE, framing trailers, bare CR/LF, and obs-fold smuggling.
+#[req("REQ-STD-HTTP")]
 export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     parse_body_framed_impl(raw_request, false)
 }
 
 /// Strict variant of `parse_body_framed` that also rejects trailing bytes after the framed message body.
+#[req("REQ-STD-HTTP")]
 export fn parse_body_framed_strict(raw_request: str) -> Result<str, HttpFrameError> {
     parse_body_framed_impl(raw_request, true)
 }
@@ -686,6 +879,7 @@ export fn parse_body_framed_strict(raw_request: str) -> Result<str, HttpFrameErr
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
 /// Returns `""` if `status_code` is outside `100..599`, if a `1xx`/`204`/`304` response has a non-empty body
 /// (RFC 9110 §15), or if `reason`/`content_type` contains NUL, CR, LF, or CTL bytes.
+#[req("REQ-STD-HTTP")]
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
     if status_code < 100 || status_code > 599 ||
     has_ctl_or_ws(reason, false) || has_ctl_or_ws(content_type, false) {

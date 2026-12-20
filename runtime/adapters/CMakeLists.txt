@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(salus_kcenon_adapters LANGUAGES C CXX)
 
+if(WIN32)
+    message(FATAL_ERROR
+        "Salus kcenon runtime adapters target POSIX hosts only (x86_64-unknown-linux-gnu, "
+        "aarch64-unknown-linux-gnu, aarch64-apple-darwin). Windows builds are unsupported "
+        "(see docs/adr/adr-013-posix-v1-platform-policy.md; use WSL2 or Linux Docker).")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -16,6 +23,12 @@ set(BUILD_INTEGRATION_TESTS OFF CACHE BOOL "" FORCE)
 set(SALUS_ABI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../abi")
 set(SALUS_KCENON_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.salus-build/kcenon"
     CACHE PATH "Directory containing checked-out kcenon repositories")
+option(SALUS_ALLOW_FETCHCONTENT "Allow CMake FetchContent network downloads (disabled by default for pinned builds)" OFF)
+option(SALUS_ALLOW_SYSTEM_SIMDUTF "Allow host-installed simdutf instead of pinned lock checkout" OFF)
+if(NOT SALUS_ALLOW_FETCHCONTENT)
+    set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "" FORCE)
+    set(UNIFIED_ALLOW_FETCHCONTENT OFF CACHE BOOL "" FORCE)
+endif()
 
 option(SALUS_USE_KCENON_THREAD "Build kcenon::thread pool C ABI adapter" OFF)
 option(SALUS_USE_KCENON_CONTAINER "Build kcenon::container framing C ABI adapter" OFF)
@@ -24,6 +37,11 @@ option(SALUS_USE_KCENON_DB "Build kcenon::database transactional C ABI adapter" 
 option(SALUS_USE_KCENON_NETWORK "Build kcenon::network TLS/HTTP C ABI adapter" OFF)
 option(SALUS_USE_KCENON_PACS "Build kcenon::pacs + pacs_bridge DICOM/MWL C ABI adapter" OFF)
 option(SALUS_ENABLE_SANITIZERS "Build Salus kcenon C ABI adapters with ASan and UBSan" OFF)
+option(SALUS_ENABLE_FUZZER "Build Salus kcenon C ABI adapters and deps with libFuzzer coverage instrumentation" OFF)
+
+if(SALUS_ENABLE_FUZZER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 
 function(salus_apply_adapter_sanitizers target_name)
     if(SALUS_ENABLE_SANITIZERS)
@@ -32,6 +50,10 @@ function(salus_apply_adapter_sanitizers target_name)
             -fsanitize=address,undefined -fno-sanitize-recover=all)
         target_link_options(${target_name} PUBLIC
             -fsanitize=address,undefined)
+    endif()
+    if(SALUS_ENABLE_FUZZER AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${target_name} PRIVATE -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link)
+        target_link_options(${target_name} PUBLIC -fsanitize=fuzzer-no-link)
     endif()
 endfunction()
 
@@ -48,6 +70,37 @@ elseif(EXISTS "${_COMMON_DIR}/include/kcenon/common/patterns/result.h")
 endif()
 
 if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER OR SALUS_USE_KCENON_PACS)
+    set(_SIMDUTF_DIR "${SALUS_KCENON_SRC_DIR}/simdutf")
+    if(EXISTS "${_SIMDUTF_DIR}/CMakeLists.txt")
+        set(_SALUS_SAVED_CXX_STANDARD ${CMAKE_CXX_STANDARD})
+        set(_SALUS_SAVED_CXX_STANDARD_REQUIRED ${CMAKE_CXX_STANDARD_REQUIRED})
+        set(_SALUS_SAVED_CXX_EXTENSIONS ${CMAKE_CXX_EXTENSIONS})
+        set(SIMDUTF_TESTS OFF CACHE BOOL "" FORCE)
+        set(SIMDUTF_BENCHMARKS OFF CACHE BOOL "" FORCE)
+        set(SIMDUTF_TOOLS OFF CACHE BOOL "" FORCE)
+        add_subdirectory("${_SIMDUTF_DIR}" "${CMAKE_BINARY_DIR}/deps/simdutf" EXCLUDE_FROM_ALL)
+        set(CMAKE_CXX_STANDARD ${_SALUS_SAVED_CXX_STANDARD})
+        set(CMAKE_CXX_STANDARD_REQUIRED ${_SALUS_SAVED_CXX_STANDARD_REQUIRED})
+        set(CMAKE_CXX_EXTENSIONS ${_SALUS_SAVED_CXX_EXTENSIONS})
+        # Prevent downstream thread_system find_package(simdutf) from overriding the pinned checkout with host versions.
+        set(CMAKE_DISABLE_FIND_PACKAGE_simdutf ON CACHE BOOL "Prevent host simdutf from overriding pinned checkout" FORCE)
+        set(simdutf_VERSION "5.2.5" CACHE STRING "Pinned simdutf version from kcenon.lock.json" FORCE)
+    elseif(SALUS_ALLOW_SYSTEM_SIMDUTF)
+        if(APPLE)
+            if(EXISTS "/opt/homebrew/opt/simdutf")
+                list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/simdutf")
+            elseif(EXISTS "/usr/local/opt/simdutf")
+                list(APPEND CMAKE_PREFIX_PATH "/usr/local/opt/simdutf")
+            endif()
+        endif()
+        find_package(simdutf 5.2.5 EXACT CONFIG QUIET)
+    endif()
+    if(NOT TARGET simdutf::simdutf AND NOT SALUS_ALLOW_FETCHCONTENT)
+        message(FATAL_ERROR
+            "Pinned simdutf 5.2.5 not found at ${_SIMDUTF_DIR} (SALUS_ALLOW_SYSTEM_SIMDUTF=${SALUS_ALLOW_SYSTEM_SIMDUTF}), "
+            "and FetchContent network fallback is disabled (SALUS_ALLOW_FETCHCONTENT=OFF). "
+            "Run tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json first.")
+    endif()
     set(_THREAD_DIR "${SALUS_KCENON_SRC_DIR}/thread_system")
     if(NOT EXISTS "${_THREAD_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "thread_system not found at ${_THREAD_DIR}. Run tools/kcenon_deps.py --fetch first.")
@@ -167,9 +220,16 @@ if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
     set(KCENON_NETWORK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(KCENON_NETWORK_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(KCENON_NETWORK_STRICT_DEPS OFF CACHE BOOL "" FORCE)
-    if(SALUS_USE_KCENON_NETWORK)
-        set(KCENON_NETWORK_ENABLE_TLS ON CACHE BOOL "" FORCE)
-        if(NOT OPENSSL_ROOT_DIR AND DEFINED ENV{OPENSSL_ROOT_DIR} AND NOT "$ENV{OPENSSL_ROOT_DIR}" STREQUAL "")
+    if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
+        if(SALUS_USE_KCENON_NETWORK)
+            set(KCENON_NETWORK_ENABLE_TLS ON CACHE BOOL "" FORCE)
+        else()
+            set(KCENON_NETWORK_ENABLE_TLS OFF CACHE BOOL "" FORCE)
+        endif()
+        if(NOT OPENSSL_ROOT_DIR
+           AND DEFINED ENV{OPENSSL_ROOT_DIR}
+           AND NOT "$ENV{OPENSSL_ROOT_DIR}" STREQUAL ""
+           AND EXISTS "$ENV{OPENSSL_ROOT_DIR}")
             set(OPENSSL_ROOT_DIR "$ENV{OPENSSL_ROOT_DIR}" CACHE PATH "" FORCE)
         endif()
         if(APPLE AND NOT OPENSSL_ROOT_DIR)
@@ -185,7 +245,11 @@ if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
            AND NOT EXISTS "${OPENSSL_ROOT_DIR}/lib/libssl.dylib")
             set(OPENSSL_USE_STATIC_LIBS ON)
         endif()
-        find_package(OpenSSL 3.5 REQUIRED)
+        if(SALUS_USE_KCENON_NETWORK)
+            find_package(OpenSSL 3.5 REQUIRED)
+        else()
+            find_package(OpenSSL 3.0 REQUIRED)
+        endif()
     else()
         set(KCENON_NETWORK_ENABLE_TLS OFF CACHE BOOL "" FORCE)
     endif()
@@ -198,6 +262,10 @@ if(SALUS_USE_KCENON_NETWORK)
     )
     target_compile_definitions(salus_rt_kcenon_net PRIVATE SALUS_USE_KCENON_NETWORK=1)
     target_include_directories(salus_rt_kcenon_net PRIVATE "${SALUS_ABI_DIR}")
+    if(SALUS_ENABLE_FUZZER)
+        target_compile_definitions(salus_rt_kcenon_net PRIVATE SALUS_ENABLE_NET_FUZZ_HOOKS=1)
+        target_include_directories(salus_rt_kcenon_net PRIVATE "${_NET_DIR}/src")
+    endif()
     target_link_libraries(salus_rt_kcenon_net PUBLIC kcenon_network_facade kcenon_network_tls OpenSSL::SSL OpenSSL::Crypto)
     salus_apply_adapter_sanitizers(salus_rt_kcenon_net)
 endif()
@@ -245,8 +313,9 @@ if(SALUS_USE_KCENON_PACS)
         "${_PACS_DIR}/src/services/verification_scp.cpp"
         "${_PACS_DIR}/src/integration/thread_pool_adapter.cpp"
     )
+    target_compile_definitions(salus_pacs_dimse PUBLIC PACS_WITH_TLS=1)
     target_include_directories(salus_pacs_dimse PUBLIC "${_PACS_DIR}/include")
-    target_link_libraries(salus_pacs_dimse PUBLIC pacs_core pacs_encoding thread_system)
+    target_link_libraries(salus_pacs_dimse PUBLIC pacs_core pacs_encoding thread_system OpenSSL::SSL OpenSSL::Crypto)
 
     add_library(salus_pacs_bridge_hl7 STATIC
         "${_BRIDGE_DIR}/src/protocol/hl7/hl7_types.cpp"
@@ -268,13 +337,15 @@ if(SALUS_USE_KCENON_PACS)
         "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_pacs_bridge_adapter.cpp"
     )
     target_compile_features(salus_rt_kcenon_pacs PRIVATE cxx_std_23)
-    target_compile_definitions(salus_rt_kcenon_pacs PRIVATE SALUS_USE_KCENON_PACS=1)
+    target_compile_definitions(salus_rt_kcenon_pacs PRIVATE SALUS_USE_KCENON_PACS=1 PACS_WITH_TLS=1)
     target_include_directories(salus_rt_kcenon_pacs PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_pacs PUBLIC
         pacs_core
         pacs_encoding
         salus_pacs_dimse
         salus_pacs_bridge_hl7
+        OpenSSL::SSL
+        OpenSSL::Crypto
     )
     salus_apply_adapter_sanitizers(salus_rt_kcenon_pacs)
 endif()

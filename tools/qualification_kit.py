@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a selected Salus toolchain on a synthetic Class B fixture (#71, #27)."""
+"""Exercise a selected Salus toolchain on Class B fixtures with stdlib imports, UCUM units, Phi<T>, unsafe boundaries, and native runtime linkage (#71, #27, #485)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,12 @@ sys.path.insert(0, str(HERE))
 import salus_evidence  # noqa: E402
 
 
-def _build_traceability_from_matrix(matrix: dict, observed_sites_by_fn: dict[str, int]) -> list[dict]:
+def _build_traceability_from_matrix(
+    matrix: dict,
+    observed_sites_by_fn: dict[str, int],
+    *,
+    include_ids: set[str] | None = None,
+) -> list[dict]:
     req_impls: dict[str, list[str]] = {}
     req_tests: dict[str, list[str]] = {}
     mir_total_by_fn: dict[str, int] = {}
@@ -31,8 +36,13 @@ def _build_traceability_from_matrix(matrix: dict, observed_sites_by_fn: dict[str
         fn_name = fn["name"]
         mir_total_by_fn[fn_name] = int(fn["mir_decision_points"])
         for row in (*fn["requirements"], *fn["risk_controls"]):
-            req_impls.setdefault(row["id"], []).append(fn_name)
+            rid = row["id"]
+            if include_ids is not None and rid not in include_ids:
+                continue
+            req_impls.setdefault(rid, []).append(fn_name)
         for vid in fn["verifies"]:
+            if include_ids is not None and vid not in include_ids:
+                continue
             req_tests.setdefault(vid, []).append(fn_name)
 
     rows = []
@@ -53,35 +63,152 @@ def _build_traceability_from_matrix(matrix: dict, observed_sites_by_fn: dict[str
         })
     return rows
 
+
+def _collect_entry_branch_outcomes(trace_stderr: str, source_name: str) -> dict[int, set[str]]:
+    """Parse MIR branch trace events for the entry source file, supporting both JSON and legacy lines."""
+    outcomes_by_line: dict[int, set[str]] = {}
+    for line in trace_stderr.splitlines():
+        if not line.startswith("hit "):
+            continue
+        payload = line[4:].strip()
+        if payload.startswith("{"):
+            try:
+                evt = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            point = str(evt.get("point", ""))
+            if point not in ("mir.branch.true", "mir.branch.false"):
+                continue
+            evt_file = evt.get("file")
+            evt_path = str(evt.get("path", ""))
+            if evt_file == 0 or Path(evt_path).name == source_name:
+                line_no = int(evt["line"])
+                outcomes_by_line.setdefault(line_no, set()).add(point.rsplit(".", 1)[1])
+            continue
+        match = re.match(r"^mir\.branch\.(true|false) (\d+):\d+$", payload)
+        if match:
+            edge, line_str = match.groups()
+            outcomes_by_line.setdefault(int(line_str), set()).add(edge)
+    return outcomes_by_line
+
+
 DEFAULT_COMPILER = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
-TOOL_VERSION = "0.1.6"
-SAMPLE_CLASS_B_SOURCE = """#![safety_class(B)]
+TOOL_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+SAMPLE_CLASS_B_SOURCE = r"""#![safety_class(B)]
 module sample_infusion_guard;
+
+import salus.math;
+import salus.hl7;
 
 #[req("REQ-INF-01")]
 #[risk_control("RC-DOSE-LIMIT", hazard = "H-SAMPLE-01")]
-fn check_rate(rate_ml_h: i32) -> bool {
-    if rate_ml_h <= 0 { false } else { rate_ml_h <= 500 }
+fn check_rate(volume: f64[mL], duration: f64[h]) -> bool {
+    if duration <= 0.0[h] {
+        return false;
+    }
+    if volume <= 0.0[mL] {
+        return false;
+    }
+    let raw_rate: f64[mL/h] = volume / duration;
+    let ratio: f64 = math::clamp_f64(raw_rate / 1.0[mL/h], 0.0, 1000.0);
+    let bounded: f64[mL/h] = ratio * 1.0[mL/h];
+    if bounded <= 500.0[mL/h] { true } else { false }
+}
+
+#[req("REQ-INF-02")]
+#[risk_control("RC-PHI-ISOLATION", hazard = "H-SAMPLE-02")]
+fn extract_order_control_id(raw_hl7: str) -> str {
+    match hl7::parse(raw_hl7) {
+        Err(_) => "INVALID_HL7",
+        Ok(msg) => {
+            let mrn: Phi<str> = Phi::new(msg.patient_id().unwrap_or(""));
+            let mrn_raw: str = mrn.reveal("qual-kit-mrn-check");
+            if text::byte_len(mrn_raw) == 0 {
+                return "MISSING_MRN";
+            }
+            msg.control_id()
+        },
+    }
 }
 
 #[test]
 #[verifies("REQ-INF-01", "RC-DOSE-LIMIT")]
 fn test_check_rate() {
-    assert(!check_rate(0));
-    assert(check_rate(1));
-    assert(check_rate(500));
-    assert(!check_rate(501));
+    assert(!check_rate(100.0[mL], 0.0[h]));
+    assert(!check_rate(0.0[mL], 1.0[h]));
+    assert(check_rate(500.0[mL], 1.0[h]));
+    assert(!check_rate(501.0[mL], 1.0[h]));
+}
+
+#[test]
+#[verifies("REQ-INF-02", "RC-PHI-ISOLATION")]
+fn test_extract_order_control_id() {
+    let bad = extract_order_control_id("BAD");
+    assert(bad == "INVALID_HL7");
+    let no_pid = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ORM^O01|ORD-0|P|2.5.1";
+    let missing_pid = extract_order_control_id(no_pid);
+    assert(missing_pid == "MISSING_MRN");
+    let valid = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ORM^O01|ORD-42|P|2.5.1\rPID|1||SYN-MRN-9001";
+    let ok = extract_order_control_id(valid);
+    assert(ok == "ORD-42");
 }
 
 fn main() {
-    assert(!check_rate(0));
-    assert(check_rate(1));
-    assert(check_rate(500));
-    assert(!check_rate(501));
+    assert(!check_rate(100.0[mL], 0.0[h]));
+    assert(!check_rate(0.0[mL], 1.0[h]));
+    assert(check_rate(250.0[mL], 1.0[h]));
+    assert(!check_rate(600.0[mL], 1.0[h]));
+    let bad = extract_order_control_id("BAD");
+    assert(bad == "INVALID_HL7");
+    let no_pid = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ORM^O01|ORD-0|P|2.5.1";
+    let missing_pid = extract_order_control_id(no_pid);
+    assert(missing_pid == "MISSING_MRN");
+    let valid = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ORM^O01|ORD-42|P|2.5.1\rPID|1||SYN-MRN-9001";
+    let ok = extract_order_control_id(valid);
+    assert(ok == "ORD-42");
     io::println("sample passed");
 }
 """
-EXPECTED_IDS = {"REQ-INF-01", "RC-DOSE-LIMIT"}
+SAMPLE_NATIVE_BOUNDARY_SOURCE = r"""#![safety_class(B)]
+module sample_native_runtime_boundary;
+
+import salus.audit;
+import salus.crypto;
+import salus.env;
+
+#[req("REQ-INF-03")]
+#[risk_control("RC-AUDIT-BOUNDARY", hazard = "H-SAMPLE-03")]
+export fn audited_checksum_tag(label: str) -> str {
+    let raw_sum: i32 = #[safety("qualification kit audited unsafe scalar calibration offset")] unsafe { 7 + 35 };
+    let digest = crypto::sha256_hex(f"{label}:{raw_sum}");
+    digest
+}
+
+fn main() {
+    let argc = env::arg_count();
+    assert(argc >= 1);
+    let audit_path = env::arg(0);
+    let ap_len = text::byte_len(audit_path);
+    assert(ap_len > 0);
+    let phi_mrn: Phi<str> = Phi::new("SYN-MRN-9002");
+    let _ = phi_mrn.reveal("qual-kit-boundary-check");
+    let digest = audited_checksum_tag("qual-kit-payload");
+    match audit::open_raii(audit_path) {
+        Err(_) => assert(false),
+        Ok(h) => {
+            var ah = h;
+            match ah.append("qual-kit", "QUAL_CHECK", digest, 1700000000000) {
+                Err(_) => assert(false),
+                Ok(_) => {},
+            }
+        },
+    }
+    let vrc = audit::verify_chain(audit_path);
+    assert(vrc == 0);
+    io::println(f"boundary passed sha256={digest}");
+}
+"""
+EXPECTED_IDS = {"REQ-INF-01", "RC-DOSE-LIMIT", "REQ-INF-02", "RC-PHI-ISOLATION"}
 
 
 def _git_head() -> str:
@@ -130,7 +257,8 @@ def _exercise(compiler: Path, work: Path) -> dict:
     source_hash = _sha256(source)
     salus("check", source.name)
 
-    # Class B negative controls: missing #[req], Class A import, missing allow(plaintext) reason, unmarked unsafe.
+    # Class B negative controls: missing #[req], Class A import, missing allow(plaintext) reason,
+    # unmarked unsafe, UCUM unit mismatch, raw Phi<T> channel output.
     invalid = work / "missing_req.sal"
     invalid.write_text("#![safety_class(B)]\nmodule negative;\nexport fn api() {}\nfn main() {}\n", encoding="utf-8")
     diagnostic = salus("check", invalid.name, expected=1).stderr
@@ -165,6 +293,22 @@ def _exercise(compiler: Path, work: Path) -> dict:
     diag_unsafe = salus("check", unmarked_unsafe.name, expected=1).stderr
     _require("[E_TYPE]" in diag_unsafe and '#[safety("' in diag_unsafe, "Unmarked unsafe block not rejected")
 
+    unit_mismatch = work / "ucum_unit_mismatch.sal"
+    unit_mismatch.write_text(
+        "#![safety_class(B)]\nmodule bad_unit;\nfn main() { let x = 10.0[mg] + 5.0[mL]; io::println(x); }\n",
+        encoding="utf-8",
+    )
+    diag_unit = salus("check", unit_mismatch.name, expected=1).stderr
+    _require("[E_UNIT]" in diag_unit, "UCUM unit mismatch negative control not rejected")
+
+    phi_leak = work / "phi_raw_channel.sal"
+    phi_leak.write_text(
+        '#![safety_class(B)]\nmodule bad_phi;\nfn main() { let p: Phi<str> = Phi::new("SYN-MRN-9001"); io::println(f"{p}"); }\n',
+        encoding="utf-8",
+    )
+    diag_phi = salus("check", phi_leak.name, expected=1).stderr
+    _require("[E_PHI]" in diag_phi, "Raw Phi<T> channel negative control not rejected")
+
     audit = json.loads(salus("audit", "--safety-class", "B", "--json", source.name).stdout)
     unsafe_inv = audit.get("unsafe_blocks")
     plaintext_allows = audit.get("plaintext_allows")
@@ -179,43 +323,90 @@ def _exercise(compiler: Path, work: Path) -> dict:
     profile_errors: list[str] = []
     _require(
         not unsafe_violations and not plaintext_allows and not extern_functions,
-        "unexpected unsafe, plaintext, or extern usage in Class B sample",
+        "unexpected unsafe, plaintext, or extern usage in pure Class B infusion sample",
     )
 
     tests = json.loads(salus("test", "--engines=both", "--json", source.name).stdout)
-    case, = tests["cases"]
-    _require(tests["engines"] == "both" and not tests["errors"] and case["status"] == "passed"
-             and case["name"] == "test_check_rate" and set(case["verifies"]) == EXPECTED_IDS,
-             "expected the three-engine boundary test to pass")
+    _require(tests["engines"] == "both" and not tests["errors"] and len(tests["cases"]) == 2,
+             "expected two three-engine verification tests")
+    by_test = {c["name"]: c for c in tests["cases"]}
+    _require(
+        by_test.get("test_check_rate", {}).get("status") == "passed"
+        and set(by_test["test_check_rate"]["verifies"]) == {"REQ-INF-01", "RC-DOSE-LIMIT"}
+        and by_test.get("test_extract_order_control_id", {}).get("status") == "passed"
+        and set(by_test["test_extract_order_control_id"]["verifies"]) == {"REQ-INF-02", "RC-PHI-ISOLATION"},
+        "expected Class B unit + PHI tests to pass",
+    )
 
     matrix = json.loads(salus("coverage-matrix", "--json", source.name).stdout)
-    guard, = (fn for fn in matrix["functions"] if fn["name"] == "check_rate")
-    links = guard["requirements"] + guard["risk_controls"]
-    _require(guard["mir_decision_points"] == matrix["total_decision_points"] == 1
-             and {row["id"] for row in links if row["verified"] is True} == EXPECTED_IDS,
-             "unexpected MIR decisions or requirement links")
+    by_fn = {fn["name"]: fn for fn in matrix["functions"]}
+    guard = by_fn.get("check_rate")
+    extractor = by_fn.get("extract_order_control_id")
+    _require(guard is not None and extractor is not None, "missing sample Class B functions in coverage-matrix")
+    links = guard["requirements"] + guard["risk_controls"] + extractor["requirements"] + extractor["risk_controls"]
+    _require(
+        guard["mir_decision_points"] == 3
+        and extractor["mir_decision_points"] == 3
+        and {row["id"] for row in links if row["verified"] is True} == EXPECTED_IDS,
+        "unexpected MIR decisions or requirement links",
+    )
+
     traced = salus("run", "--engine", "mir", "--trace-mir", source.name)
-    # The sample has a single conditional. Require both edges at that source location.
-    line, = (i for i, text in enumerate(SAMPLE_CLASS_B_SOURCE.splitlines(), 1) if text.startswith("    if "))
-    hits = re.findall(r"^hit mir\.branch\.(true|false) (\d+:\d+)$", traced.stderr, re.MULTILINE)
-    _require(set(hits) == {("true", f"{line}:5"), ("false", f"{line}:5")}, "missing MIR branch outcome")
-    trace = _build_traceability_from_matrix(matrix, {"check_rate": len({site for _, site in hits})})
-    _require(len(trace) == 2 and {row["id"] for row in trace if row["complete"]} == EXPECTED_IDS,
+    outcomes_by_line = _collect_entry_branch_outcomes(traced.stderr, source.name)
+    src_lines = SAMPLE_CLASS_B_SOURCE.splitlines()
+    check_rate_lines = [
+        i for i, text in enumerate(src_lines, 1)
+        if 9 <= i <= 20 and text.lstrip().startswith("if ")
+    ]
+    extract_lines = [
+        i for i, text in enumerate(src_lines, 1)
+        if 24 <= i <= 36 and (
+            text.lstrip().startswith(("Err(", "if ")) or ".unwrap_or(" in text
+        )
+    ]
+    _require(len(check_rate_lines) == 3 and len(extract_lines) == 3, "unexpected Class B sample structure")
+    for line_no in check_rate_lines + extract_lines:
+        _require(
+            outcomes_by_line.get(line_no) == {"true", "false"},
+            f"missing MIR branch outcome at line {line_no}",
+        )
+
+    trace = _build_traceability_from_matrix(
+        matrix,
+        {
+            "check_rate": len(check_rate_lines),
+            "extract_order_control_id": len(extract_lines),
+        },
+        include_ids=EXPECTED_IDS,
+    )
+    _require(len(trace) == 4 and {row["id"] for row in trace if row["complete"]} == EXPECTED_IDS,
              "incomplete requirement traceability")
 
     artifact = work / "sample_infusion_guard.bin"
     salus("build", "--release", "-o", artifact.name, source.name)
     artifact_hash = _sha256(artifact)
-    _require(run(str(artifact)).stdout == traced.stdout == "sample passed\n", "unexpected sample output")
-    prov = json.loads(salus("provenance", "-b", artifact.name, "--json", source.name).stdout)
-    _require(prov["profile"] == "release" and prov["reproducible"] is True and prov["host_release_comparison"] == "match"
-             and prov["source_digest"] == source_hash and prov["binary_digest"] == artifact_hash,
-             "release rebuild or digest mismatch")
-    commit = _git_head()
-    import subprocess as _subprocess
+    artifact_run = run(str(artifact))
+    _require(artifact_run.stdout == traced.stdout == "sample passed\n", "unexpected sample output")
+    _require("audit:qual-kit-mrn-check" in artifact_run.stderr, "missing Phi.reveal audit event in native run")
+    _require(
+        "SYN-MRN-9001" not in artifact_run.stdout and "SYN-MRN-9001" not in artifact_run.stderr,
+        "synthetic PHI leaked in infusion guard output",
+    )
 
+    prov = json.loads(salus("provenance", "-b", artifact.name, "--json", source.name).stdout)
+    linked_source_digest = str(prov.get("source_digest", ""))
+    _require(
+        prov["profile"] == "release"
+        and prov["reproducible"] is True
+        and prov["host_release_comparison"] == "match"
+        and len(linked_source_digest) == 64
+        and linked_source_digest != source_hash
+        and prov["binary_digest"] == artifact_hash,
+        "release rebuild or digest mismatch",
+    )
+    commit = _git_head()
     git_dirty = bool(
-        _subprocess.run(
+        subprocess.run(
             ["git", "-C", str(ROOT), "status", "--porcelain"],
             check=True,
             text=True,
@@ -251,11 +442,74 @@ def _exercise(compiler: Path, work: Path) -> dict:
     sbom = json.loads(salus("sbom", "--json", source.name).stdout)
     by_name = {c["name"]: c for c in sbom["components"]}
     component = by_name[source.name]
-    _require(sbom["bomFormat"] == "CycloneDX" and sbom.get("specVersion") == "1.5"
-             and component["hashes"] == [{"alg": "SHA-256", "content": source_hash}]
-             and "monocypher" in by_name and "picosha2" in by_name
-             and all(c.get("scope") in ("required", "optional", "excluded") for c in sbom["components"]),
-             "sample SBOM mismatch")
+    linked_sal_components = [c for c in sbom["components"] if c["name"].endswith(".sal")]
+    framed_sources = bytearray(b"salus-linked-sources-v1\n")
+    for sal_comp in linked_sal_components:
+        comp_path = work / sal_comp["name"] if sal_comp["name"] == source.name else ROOT / sal_comp["name"]
+        comp_bytes = comp_path.read_bytes()
+        _require(
+            sal_comp["hashes"] == [{"alg": "SHA-256", "content": hashlib.sha256(comp_bytes).hexdigest()}],
+            f"SBOM file hash mismatch for {sal_comp['name']}",
+        )
+        framed_sources.extend(f"{len(comp_bytes)}:".encode("ascii"))
+        framed_sources.extend(comp_bytes)
+    _require(
+        hashlib.sha256(bytes(framed_sources)).hexdigest() == linked_source_digest,
+        "linked source digest mismatch between SBOM files and provenance",
+    )
+    _require(
+        sbom["bomFormat"] == "CycloneDX"
+        and sbom.get("specVersion") == "1.5"
+        and component["hashes"] == [{"alg": "SHA-256", "content": source_hash}]
+        and "stdlib/salus/math.sal" in by_name
+        and "stdlib/salus/hl7.sal" in by_name
+        and "libsalus_rt" in by_name
+        and "monocypher" in by_name
+        and "picosha2" in by_name
+        and all(c.get("scope") in ("required", "optional", "excluded") for c in sbom["components"]),
+        "sample SBOM mismatch",
+    )
+
+    # Secondary fixture: verify audited #[safety("...")] unsafe block + native libsalus_rt.a linkage.
+    boundary_src = work / "sample_native_runtime_boundary.sal"
+    boundary_src.write_text(SAMPLE_NATIVE_BOUNDARY_SOURCE, encoding="utf-8")
+    salus("check", boundary_src.name)
+    boundary_audit = json.loads(salus("audit", "--safety-class", "B", "--json", boundary_src.name).stdout)
+    boundary_unsafes = boundary_audit.get("unsafe_blocks", [])
+    boundary_externs = boundary_audit.get("extern_functions", [])
+    _require(
+        len(boundary_unsafes) >= 1
+        and any(u.get("function") == "audited_checksum_tag" for u in boundary_unsafes)
+        and all(bool(str(u.get("rationale", "")).strip()) for u in boundary_unsafes)
+        and len(boundary_externs) >= 2,
+        "native boundary audit failed to record audited unsafe block and extern FFI boundary",
+    )
+    boundary_bin = work / "sample_native_runtime_boundary.bin"
+    salus("build", "--release", "-o", boundary_bin.name, boundary_src.name)
+    boundary_audit_log = work / "qual_audit.log"
+    boundary_run = run(str(boundary_bin), str(boundary_audit_log))
+    _require(
+        "boundary passed sha256=" in boundary_run.stdout
+        and "audit:qual-kit-boundary-check" in boundary_run.stderr
+        and "SYN-MRN-9002" not in boundary_run.stdout
+        and "SYN-MRN-9002" not in boundary_run.stderr
+        and boundary_audit_log.is_file(),
+        "native boundary executable failed runtime verification",
+    )
+    audit_log_text = boundary_audit_log.read_text(encoding="utf-8")
+    _require(
+        "QUAL_CHECK" in audit_log_text and "SYN-MRN-9002" not in audit_log_text,
+        "native boundary audit log check failed",
+    )
+    boundary_prov = json.loads(salus("provenance", "-b", boundary_bin.name, "--json", boundary_src.name).stdout)
+    _require(
+        boundary_prov.get("reproducible") is True and boundary_prov.get("host_release_comparison") == "match",
+        "native boundary provenance mismatch",
+    )
+    boundary_sbom = json.loads(salus("sbom", "--json", boundary_src.name).stdout)
+    boundary_comps = {c["name"]: c for c in boundary_sbom.get("components", [])}
+    for req_comp in ("stdlib/salus/audit.sal", "stdlib/salus/crypto.sal", "libsalus_rt", "monocypher", "picosha2"):
+        _require(req_comp in boundary_comps, f"native boundary SBOM missing {req_comp}")
 
     def evidence(binary: str, output: str, expected: int):
         return salus("evidence", "--binary", binary, "--safety-class", "B", "-o", output, source.name, expected=expected)
@@ -267,7 +521,7 @@ def _exercise(compiler: Path, work: Path) -> dict:
     evidence(artifact.name, "cli", 0)
     cli_manifest = json.loads((work / "cli/manifest.json").read_text(encoding="utf-8"))
     _require(cli_manifest["release_only"] is True and cli_manifest["safety_class"] == "B"
-             and cli_manifest["source_digest"] == source_hash and cli_manifest["binary_digest"] == artifact_hash
+             and cli_manifest["source_digest"] == linked_source_digest and cli_manifest["binary_digest"] == artifact_hash
              and cli_manifest["mir_decision_points"] == matrix["total_decision_points"]
              and cli_manifest.get("mir_digest") == mir_digest, "CLI evidence mismatch")
     _require((_sha256(compiler), _sha256(runtime), _sha256(source), _sha256(artifact)) ==
@@ -331,7 +585,12 @@ def _exercise(compiler: Path, work: Path) -> dict:
         import_a,
         pt_no_reason,
         unmarked_unsafe,
+        unit_mismatch,
+        phi_leak,
         tampered_artifact,
+        boundary_src,
+        boundary_bin,
+        boundary_audit_log,
     ):
         tmp_path.unlink()
     return {
@@ -365,11 +624,33 @@ def _exercise(compiler: Path, work: Path) -> dict:
         },
         "profile_errors": profile_errors,
         "unsafe_violations": unsafe_violations,
+        "stdlib_imports_verified": [
+            "stdlib/salus/math.sal",
+            "stdlib/salus/hl7.sal",
+            "stdlib/salus/audit.sal",
+            "stdlib/salus/crypto.sal",
+            "stdlib/salus/env.sal",
+        ],
+        "features_verified": [
+            "class_b_stdlib_imports",
+            "ucum_physical_units",
+            "phi_generic_reveal",
+            "audited_unsafe_boundary",
+            "native_runtime_linkage",
+            "reproducible_release_provenance",
+        ],
+        "native_boundary_check": {
+            "audited_unsafe_blocks": len(boundary_unsafes),
+            "extern_functions": len(boundary_externs),
+            "binary_sha256": boundary_prov["binary_digest"],
+        },
         "negative_controls_verified": [
             "missing_req",
             "class_b_import_a",
             "plaintext_no_reason",
             "unmarked_unsafe",
+            "ucum_unit_mismatch",
+            "phi_raw_channel",
             "salus_evidence_debug_profile",
             "verify_binary_tampered",
         ],

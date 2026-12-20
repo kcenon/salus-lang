@@ -12,8 +12,8 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20 어댑터 (`--backend kcenon`) |
 |---|---|---|
-| **정적 아카이브** | `libsalus_rt.a` (`stdlib/salus/*_shim.c`) | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`) |
-| **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL 3 / SQLite3 C 라이브러리만 사용) | `kcenon` 8개 저장소 (`thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
+| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 21개 + `stdlib/salus/*_shim.c` 5종) | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`) |
+| **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL 3 / SQLite3 C 라이브러리만 사용) | `kcenon` 9개 저장소 (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
 | **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
 

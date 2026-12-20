@@ -213,6 +213,40 @@ bool is_bitwise_op(std::string_view op) {
     return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
 }
 
+std::uint8_t eval_u8_bit(std::string_view op, std::uint8_t left, std::uint8_t right, Position pos) {
+    if (op == "&") return static_cast<std::uint8_t>(left & right);
+    if (op == "|") return static_cast<std::uint8_t>(left | right);
+    if (op == "^") return static_cast<std::uint8_t>(left ^ right);
+    if (op == "<<") {
+        if (right >= 8)
+            throw Diagnostic{pos, "E_RUNTIME", "u8 shift count out of range [0, 7]"};
+        return static_cast<std::uint8_t>(left << right);
+    }
+    if (op == ">>") {
+        if (right >= 8)
+            throw Diagnostic{pos, "E_RUNTIME", "u8 shift count out of range [0, 7]"};
+        return static_cast<std::uint8_t>(left >> right);
+    }
+    throw std::logic_error("eval_u8_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::uint16_t eval_u16_bit(std::string_view op, std::uint16_t left, std::uint16_t right, Position pos) {
+    if (op == "&") return static_cast<std::uint16_t>(left & right);
+    if (op == "|") return static_cast<std::uint16_t>(left | right);
+    if (op == "^") return static_cast<std::uint16_t>(left ^ right);
+    if (op == "<<") {
+        if (right >= 16)
+            throw Diagnostic{pos, "E_RUNTIME", "u16 shift count out of range [0, 15]"};
+        return static_cast<std::uint16_t>(left << right);
+    }
+    if (op == ">>") {
+        if (right >= 16)
+            throw Diagnostic{pos, "E_RUNTIME", "u16 shift count out of range [0, 15]"};
+        return static_cast<std::uint16_t>(left >> right);
+    }
+    throw std::logic_error("eval_u16_bit: unsupported operator '" + std::string(op) + "'");
+}
+
 std::int32_t eval_i32_bit(std::string_view op, std::int32_t left, std::int32_t right, Position pos) {
     if (op == "&") return left & right;
     if (op == "|") return left | right;

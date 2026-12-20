@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.db;
 
 extern "C" {
@@ -16,15 +17,34 @@ extern "C" {
     fn salus_rt_db_journal_state(handle: i32, idempotency_key: str) -> i32;
     fn salus_rt_db_journal_pending_count(handle: i32) -> i32;
     fn salus_rt_db_journal_done_count(handle: i32) -> i32;
+    fn salus_rt_db_kv_fetch(handle: i32, key: str) -> i32;
+    fn salus_rt_db_kv_last_value(handle: i32) -> str;
+    fn salus_rt_db_journal_snapshot_pending(handle: i32) -> i32;
+    fn salus_rt_db_journal_snapshot_key(handle: i32, index: i32) -> str;
+    fn salus_rt_db_journal_snapshot_payload(handle: i32, index: i32) -> str;
 }
 
-export fn journal_missing() -> i32 { 0 }
-export fn journal_pending() -> i32 { 1 }
-export fn journal_done() -> i32 { 2 }
+#[req("REQ-STD-DB")]
+export fn journal_missing() -> i32 {
+    0
+}
 
+#[req("REQ-STD-DB")]
+export fn journal_pending() -> i32 {
+    1
+}
+
+#[req("REQ-STD-DB")]
+export fn journal_done() -> i32 {
+    2
+}
+
+#[req("REQ-STD-DB")]
 export fn backend_name() -> str {
     #[safety("salus_rt_db_backend_name returns static immutable C string")]
-    unsafe { salus_rt_db_backend_name() }
+    unsafe {
+        salus_rt_db_backend_name()
+    }
 }
 
 fn db_has_nul(s: str) -> bool {
@@ -39,85 +59,229 @@ fn db_has_nul(s: str) -> bool {
     return false;
 }
 
+#[req("REQ-STD-DB")]
 export fn open_wal(path: str) -> i32 {
-    if db_has_nul(path) { return -7; }
+    if db_has_nul(path) {
+        return -7;
+    }
     #[safety("sqlite_shim validates path and manages opaque integer DB handle table")]
-    unsafe { salus_sqlite_open_wal(path) }
+    unsafe {
+        salus_sqlite_open_wal(path)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn put(handle: i32, key: str, val: str, ts: i64) -> i32 {
-    if db_has_nul(key) || db_has_nul(val) { return -7; }
+    if db_has_nul(key) || db_has_nul(val) {
+        return -7;
+    }
     #[safety("sqlite_shim uses parameterized sqlite3_bind_text statements")]
-    unsafe { salus_sqlite_put(handle, key, val, ts) }
+    unsafe {
+        salus_sqlite_put(handle, key, val, ts)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn get(handle: i32, key: str) -> str {
-    if db_has_nul(key) { return ""; }
+    if db_has_nul(key) {
+        return "";
+    }
     #[safety("sqlite_shim returns a null-terminated copy owned by the handle slot")]
-    unsafe { salus_sqlite_get(handle, key) }
+    unsafe {
+        salus_sqlite_get(handle, key)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn count(handle: i32) -> i32 {
     #[safety("sqlite_shim validates handle before querying row count")]
-    unsafe { salus_sqlite_count(handle) }
+    unsafe {
+        salus_sqlite_count(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn close(handle: i32) -> i32 {
     #[safety("sqlite_shim releases handle slot and closes sqlite3 connection")]
-    unsafe { salus_sqlite_close(handle) }
+    unsafe {
+        salus_sqlite_close(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn version() -> str {
     #[safety("sqlite3_libversion returns static immutable version string")]
-    unsafe { salus_sqlite_version() }
+    unsafe {
+        salus_sqlite_version()
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn begin(handle: i32) -> i32 {
     #[safety("salus_rt_db_begin starts an IMMEDIATE WAL transaction on validated handle")]
-    unsafe { salus_rt_db_begin(handle) }
+    unsafe {
+        salus_rt_db_begin(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn commit(handle: i32) -> i32 {
     #[safety("salus_rt_db_commit commits the active WAL transaction with synchronous=FULL")]
-    unsafe { salus_rt_db_commit(handle) }
+    unsafe {
+        salus_rt_db_commit(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn rollback(handle: i32) -> i32 {
     #[safety("salus_rt_db_rollback rolls back the active WAL transaction")]
-    unsafe { salus_rt_db_rollback(handle) }
+    unsafe {
+        salus_rt_db_rollback(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn journal_append(handle: i32, idempotency_key: str, payload: str, ts: i64) -> i32 {
-    if db_has_nul(idempotency_key) || db_has_nul(payload) { return -7; }
+    if db_has_nul(idempotency_key) || db_has_nul(payload) {
+        return -7;
+    }
     #[safety("salus_rt_db_journal_append uses parameterized INSERT OR IGNORE for CL-29 idempotency")]
-    unsafe { salus_rt_db_journal_append(handle, idempotency_key, payload, ts) }
+    unsafe {
+        salus_rt_db_journal_append(handle, idempotency_key, payload, ts)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn journal_mark_done(handle: i32, idempotency_key: str) -> i32 {
-    if db_has_nul(idempotency_key) { return -7; }
+    if db_has_nul(idempotency_key) {
+        return -7;
+    }
     #[safety("salus_rt_db_journal_mark_done transitions journal entry state to DONE")]
-    unsafe { salus_rt_db_journal_mark_done(handle, idempotency_key) }
+    unsafe {
+        salus_rt_db_journal_mark_done(handle, idempotency_key)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn journal_state(handle: i32, idempotency_key: str) -> i32 {
-    if db_has_nul(idempotency_key) { return -7; }
+    if db_has_nul(idempotency_key) {
+        return -7;
+    }
     #[safety("salus_rt_db_journal_state queries parameterized workflow_journal state")]
-    unsafe { salus_rt_db_journal_state(handle, idempotency_key) }
+    unsafe {
+        salus_rt_db_journal_state(handle, idempotency_key)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn journal_pending_count(handle: i32) -> i32 {
     #[safety("salus_rt_db_journal_pending_count counts PENDING entries on validated handle")]
-    unsafe { salus_rt_db_journal_pending_count(handle) }
+    unsafe {
+        salus_rt_db_journal_pending_count(handle)
+    }
 }
 
+#[req("REQ-STD-DB")]
 export fn journal_done_count(handle: i32) -> i32 {
     #[safety("salus_rt_db_journal_done_count counts DONE entries on validated handle")]
-    unsafe { salus_rt_db_journal_done_count(handle) }
+    unsafe {
+        salus_rt_db_journal_done_count(handle)
+    }
 }
 
 export struct DbError {
     export code: i32;
     export op: str;
+}
+
+export struct PendingJournalEntry {
+    export key: str;
+    export payload: str;
+}
+
+fn call_kv_fetch(handle: i32, key: str) -> i32 {
+    #[safety("salus_rt_db_kv_fetch validates handle and key under slot mutex")]
+    unsafe {
+        salus_rt_db_kv_fetch(handle, key)
+    }
+}
+
+fn call_kv_last_value(handle: i32) -> str {
+    #[safety("salus_rt_db_kv_last_value returns a valid UTF-8 copy for the most recent fetch on handle")]
+    unsafe {
+        salus_rt_db_kv_last_value(handle)
+    }
+}
+
+fn call_journal_snapshot_pending(handle: i32) -> i32 {
+    #[safety("salus_rt_db_journal_snapshot_pending snapshots pending rows under DB mutex with bounds")]
+    unsafe {
+        salus_rt_db_journal_snapshot_pending(handle)
+    }
+}
+
+fn call_journal_snapshot_key(handle: i32, idx: i32) -> str {
+    #[safety("idx is bounded to [0, count) from the active snapshot on handle")]
+    unsafe {
+        salus_rt_db_journal_snapshot_key(handle, idx)
+    }
+}
+
+fn call_journal_snapshot_payload(handle: i32, idx: i32) -> str {
+    #[safety("idx is bounded to [0, count) from the active snapshot on handle")]
+    unsafe {
+        salus_rt_db_journal_snapshot_payload(handle, idx)
+    }
+}
+
+/// Explicitly looks up `key`, distinguishing present values (including `""`), missing rows (`Ok(None)`),
+/// and database or UTF-8/NUL errors (`Err(DbError)`).
+#[req("REQ-STD-DB")]
+export fn get_checked(handle: i32, key: str) -> Result<str?, DbError> {
+    if db_has_nul(key) {
+        return Err(DbError { code: -7, op: "get_checked_nul" });
+    }
+    let rc: i32 = call_kv_fetch(handle, key);
+    if rc == -5 {
+        return Ok(None);
+    }
+    if rc != 0 {
+        return Err(DbError { code: rc, op: "get_checked" });
+    }
+    let val: str = call_kv_last_value(handle);
+    Ok(Some(val))
+}
+
+/// Returns all PENDING workflow journal entries ordered by `(ts ASC, idempotency_key ASC)`.
+#[req("REQ-STD-DB")]
+export fn journal_list_pending(handle: i32) -> Result<Vec<PendingJournalEntry>, DbError> {
+    let count: i32 = call_journal_snapshot_pending(handle);
+    if count < 0 {
+        return Err(DbError { code: count, op: "journal_list_pending" });
+    }
+    var entries = Vec::<PendingJournalEntry>::new();
+    var idx: i32 = 0;
+    while idx < count {
+        let k: str = call_journal_snapshot_key(handle, idx);
+        let p: str = call_journal_snapshot_payload(handle, idx);
+        entries.push(PendingJournalEntry { key: k, payload: p });
+        idx += 1;
+    }
+    Ok(entries)
+}
+
+/// Returns all PENDING workflow journal keys ordered by `(ts ASC, idempotency_key ASC)`.
+#[req("REQ-STD-DB")]
+export fn journal_list_pending_keys(handle: i32) -> Result<Vec<str>, DbError> {
+    let entries = journal_list_pending(handle)?;
+    var keys = Vec::<str>::new();
+    var i: i32 = 0;
+    let n: i32 = entries.len();
+    while i < n {
+        keys.push(entries[i].key);
+        i += 1;
+    }
+    Ok(keys)
 }
 
 /// RAII-managed SQLite WAL database handle that automatically closes on drop.
@@ -130,40 +294,77 @@ export struct DbHandle {
         }
     }
 
-    export fn raw_handle(&self) -> i32 { self.handle }
+    #[req("REQ-STD-DB")]
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
 
+    #[req("REQ-STD-DB")]
     export fn put(&mut self, key: str, val: str, ts: i64) -> Result<i32, DbError> {
         if db_has_nul(key) || db_has_nul(val) {
             return Err(DbError { code: -7, op: "put_nul" });
         }
         let rc = put(self.handle, key, val, ts);
-        if rc != 0 { return Err(DbError { code: rc, op: "put" }); }
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "put" });
+        }
         return Ok(0);
     }
 
+    #[req("REQ-STD-DB")]
     export fn get(&self, key: str) -> str? {
-        if db_has_nul(key) { return None; }
+        if db_has_nul(key) {
+            return None;
+        }
         let val = get(self.handle, key);
-        if text::byte_len(val) == 0 { return None; }
+        if text::byte_len(val) == 0 {
+            return None;
+        }
         return Some(val);
     }
 
+    #[req("REQ-STD-DB")]
+    export fn get_checked(&self, key: str) -> Result<str?, DbError> {
+        get_checked(self.handle, key)
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn journal_list_pending(&self) -> Result<Vec<PendingJournalEntry>, DbError> {
+        journal_list_pending(self.handle)
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn journal_list_pending_keys(&self) -> Result<Vec<str>, DbError> {
+        journal_list_pending_keys(self.handle)
+    }
+
+    #[req("REQ-STD-DB")]
     export fn journal_append(&mut self, key: str, payload: str, ts: i64) -> Result<i32, DbError> {
         let rc = journal_append(self.handle, key, payload, ts);
-        if rc < 0 { return Err(DbError { code: rc, op: "journal_append" }); }
+        if rc < 0 {
+            return Err(DbError { code: rc, op: "journal_append" });
+        }
         return Ok(rc);
     }
 
+    #[req("REQ-STD-DB")]
     export fn journal_mark_done(&mut self, key: str) -> Result<i32, DbError> {
         let rc = journal_mark_done(self.handle, key);
-        if rc != 0 { return Err(DbError { code: rc, op: "journal_mark_done" }); }
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "journal_mark_done" });
+        }
         return Ok(0);
     }
 }
 
+#[req("REQ-STD-DB")]
 export fn open_wal_raii(path: str) -> Result<DbHandle, DbError> {
-    if db_has_nul(path) { return Err(DbError { code: -7, op: "open_wal_nul" }); }
+    if db_has_nul(path) {
+        return Err(DbError { code: -7, op: "open_wal_nul" });
+    }
     let h = open_wal(path);
-    if h <= 0 { return Err(DbError { code: h, op: "open_wal" }); }
+    if h <= 0 {
+        return Err(DbError { code: h, op: "open_wal" });
+    }
     return Ok(DbHandle { handle: h });
 }

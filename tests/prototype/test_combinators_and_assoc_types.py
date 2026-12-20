@@ -238,6 +238,70 @@ class CombinatorsAndAssocTypesTests(unittest.TestCase):
                 "eager-default\n10\ntrue\nerr-default\n99\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\n7\nhi\nfb\n",
             )
 
+    def test_assoc_types_in_bodies_nested_blocks_generic_impl_and_cycles(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "assoc_bodies.sal",
+                "module demo.assoc_bodies;\n"
+                "concept Producer {\n"
+                "    type Item;\n"
+                "    fn produce(&self, flag: bool) -> Self::Item;\n"
+                "}\n"
+                "struct Box<U> { value: U; }\n"
+                "impl<U> Producer for Box<U> {\n"
+                "    type Item = U;\n"
+                "    fn produce(&self, flag: bool) -> Self::Item {\n"
+                "        var list: Vec<Self::Item> = Vec::<Self::Item>::new();\n"
+                "        if flag {\n"
+                "            let local_val: Self::Item = self.value.clone();\n"
+                "            list.push(local_val);\n"
+                "        } else {\n"
+                "            var i: i32 = 0;\n"
+                "            while i < 1 {\n"
+                "                let step_val: Self::Item = self.value.clone();\n"
+                "                list.push(step_val);\n"
+                "                i = i + 1;\n"
+                "            }\n"
+                "        }\n"
+                "        list.remove(0)\n"
+                "    }\n"
+                "}\n"
+                "fn run_producer<T: Producer>(p: &T, flag: bool) -> T::Item {\n"
+                "    var out_list: Vec<T::Item> = Vec::<T::Item>::new();\n"
+                "    let v: T::Item = p.produce(flag);\n"
+                "    out_list.push(v);\n"
+                "    out_list.remove(0)\n"
+                "}\n"
+                "fn main() {\n"
+                "    let b = Box::<String> { value: String::from(\"salus-assoc\") };\n"
+                "    let s1 = run_producer(&b, true);\n"
+                "    let s2 = run_producer(&b, false);\n"
+                "    io::println(f\"{s1}:{s2}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "salus-assoc:salus-assoc\n")
+
+            for name, body in (
+                ("nested_self_cycle", "impl Bad for Node { type A = Vec<Self::A>; }"),
+                ("mutual_cycle", "impl Mutual for Node { type A = Self::B; type B = Self::A; }"),
+            ):
+                with self.subTest(case=name):
+                    concept_decl = (
+                        "concept Bad { type A; }\n"
+                        if name == "nested_self_cycle"
+                        else "concept Mutual { type A; type B; }\n"
+                    )
+                    bad_src = self.write_case(
+                        Path(td),
+                        f"{name}.sal",
+                        f"module m;\nstruct Node {{ v: i32; }}\n{concept_decl}{body}\nfn main() {{}}\n",
+                    )
+                    r = self.run_salus("check", str(bad_src))
+                    self.assertEqual(r.returncode, 1, r.stderr)
+                    self.assertIn("[E_TYPE]", r.stderr)
+                    self.assertIn("cyclic associated type", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

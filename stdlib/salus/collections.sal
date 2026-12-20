@@ -1,3 +1,4 @@
+#![safety_class(B)]
 module salus.collections;
 
 /// Bounded FIFO buffer with explicit capacity for deterministic workloads.
@@ -10,23 +11,28 @@ export struct RingBuffer<T> {
     back: Vec<T>;
     cap: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.front.len() + self.back.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn capacity(&self) -> i32 {
         self.cap
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.front.is_empty() && self.back.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_full(&self) -> bool {
         self.front.len() + self.back.len() >= self.cap
     }
 
     /// Pushes `value` if below capacity (strict O(1)). Returns `false` if full.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn try_push(&mut self, value: T) -> bool {
         if self.front.len() + self.back.len() >= self.cap {
             return false;
@@ -36,6 +42,7 @@ export struct RingBuffer<T> {
     }
 
     /// Removes and returns the oldest element, or `None` if empty (amortized O(1)).
+    #[req("REQ-STD-COLLECTIONS")]
     export fn pop_front(&mut self) -> T? {
         if self.front.is_empty() {
             while !self.back.is_empty() {
@@ -49,6 +56,7 @@ export struct RingBuffer<T> {
     }
 
     /// Pushes `value`, immediately evicting and dropping the oldest element when at capacity (amortized O(1)).
+    #[req("REQ-STD-COLLECTIONS")]
     export fn push_overwrite(&mut self, value: T) {
         if self.cap <= 0 {
             return;
@@ -68,310 +76,747 @@ export struct RingBuffer<T> {
     }
 
     /// Clears all buffered elements.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.front.clear();
         self.back.clear();
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn ring_buffer_new<T>(cap: i32) -> RingBuffer<T> {
-    let safe_cap: i32 = if cap < 0 { 0 } else { cap };
+    let safe_cap: i32 = if cap < 0 {
+        0
+    } else {
+        cap
+    };
     RingBuffer::<T> { front: Vec::<T>::new(), back: Vec::<T>::new(), cap: safe_cap }
 }
 
-/// Associative map keyed by `str` with deterministic insertion order.
-/// Complexity: O(n) lookup/insert/remove (linear scan; designed for deterministic bounded tables).
-/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`.
+fn table_needs_rehash(used: i32, cap: i32) -> bool {
+    if cap <= 0 {
+        return true;
+    }
+    used + 1 >= (cap / 4) * 3
+}
+
+fn next_table_cap(live: i32, current_cap: i32) -> i32 {
+    if current_cap <= 0 {
+        return 16;
+    }
+    if live <= 536870911 && live + 1 >= (current_cap / 4) * 3 {
+        if current_cap <= 536870911 {
+            return current_cap * 2;
+        }
+    }
+    return current_cap;
+}
+
+fn hash_str(s: str) -> i32 {
+    let n = text::byte_len(s);
+    var h: i32 = (2166136 + (n % 33554393)) % 33554393;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        h = (h * 53 + b + 1) % 33554393;
+        i += 1;
+    }
+    return h;
+}
+
+fn hash_i32(key: i32) -> i32 {
+    var k: i32 = key;
+    var sign: i32 = 1;
+    if k < 0 {
+        sign = 2;
+        if k == -2147483647 - 1 {
+            k = 2147483647;
+            sign = 3;
+        } else {
+            k = 0 - k;
+        }
+    }
+    let hi: i32 = k / 65536;
+    let lo: i32 = k % 65536;
+    var h: i32 = (hi * 131 + lo + sign) % 33554393;
+    h = (h * 53 + hi + 7) % 33554393;
+    h = (h * 53 + lo + 13) % 33554393;
+    h = (h * 53 + (h % 997) + 1) % 33554393;
+    return h;
+}
+
+fn make_empty_buckets(cap: i32) -> Vec<i32> {
+    var out: Vec<i32> = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < cap {
+        out.push(-1);
+        i += 1;
+    }
+    return out;
+}
+
+fn find_str_slot(keys: &Vec<str>, buckets: &Vec<i32>, key: str) -> i32 {
+    let cap = buckets.len();
+    if cap == 0 {
+        return -1;
+    }
+    var slot: i32 = hash_str(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        let entry = buckets[slot];
+        if entry == -1 {
+            return -1;
+        }
+        if entry >= 0 && keys[entry] == key {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return -1;
+}
+
+fn find_str_insert_slot(buckets: &Vec<i32>, key: str) -> i32 {
+    let cap = buckets.len();
+    var slot: i32 = hash_str(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        let entry = buckets[slot];
+        if entry < 0 {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return 0;
+}
+
+fn find_str_entry_slot(buckets: &Vec<i32>, key: str, target_entry: i32) -> i32 {
+    let cap = buckets.len();
+    var slot: i32 = hash_str(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        if buckets[slot] == target_entry {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return -1;
+}
+
+fn rehash_str_buckets(keys: &Vec<str>, new_cap: i32) -> Vec<i32> {
+    var out = make_empty_buckets(new_cap);
+    var idx: i32 = 0;
+    let n = keys.len();
+    while idx < n {
+        let slot = find_str_insert_slot(&out, keys[idx]);
+        out[slot] = idx;
+        idx += 1;
+    }
+    return out;
+}
+
+fn find_i32_slot(keys: &Vec<i32>, buckets: &Vec<i32>, key: i32) -> i32 {
+    let cap = buckets.len();
+    if cap == 0 {
+        return -1;
+    }
+    var slot: i32 = hash_i32(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        let entry = buckets[slot];
+        if entry == -1 {
+            return -1;
+        }
+        if entry >= 0 && keys[entry] == key {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return -1;
+}
+
+fn find_i32_insert_slot(buckets: &Vec<i32>, key: i32) -> i32 {
+    let cap = buckets.len();
+    var slot: i32 = hash_i32(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        let entry = buckets[slot];
+        if entry < 0 {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return 0;
+}
+
+fn find_i32_entry_slot(buckets: &Vec<i32>, key: i32, target_entry: i32) -> i32 {
+    let cap = buckets.len();
+    var slot: i32 = hash_i32(key) % cap;
+    var probed: i32 = 0;
+    while probed < cap {
+        if buckets[slot] == target_entry {
+            return slot;
+        }
+        slot += 1;
+        if slot >= cap {
+            slot = 0;
+        }
+        probed += 1;
+    }
+    return -1;
+}
+
+fn rehash_i32_buckets(keys: &Vec<i32>, new_cap: i32) -> Vec<i32> {
+    var out = make_empty_buckets(new_cap);
+    var idx: i32 = 0;
+    let n = keys.len();
+    while idx < n {
+        let slot = find_i32_insert_slot(&out, keys[idx]);
+        out[slot] = idx;
+        idx += 1;
+    }
+    return out;
+}
+
+/// Associative map keyed by `str` backed by an open-addressing hash table.
+/// Complexity: expected O(1) lookup/insert/replace/remove (`swap_remove` + tombstones).
+/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`;
+/// `insert()`, `replace()`, and `remove()` work for both Copy and non-Copy owned `V`.
 export struct StringMap<V> {
     keys: Vec<str>;
     values: Vec<V>;
+    buckets: Vec<i32>;
+    tombstones: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.keys.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, key: str) -> bool {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                return true;
-            }
-            i += 1;
-        }
-        return false;
+        find_str_slot(&self.keys, &self.buckets, key) >= 0
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn get(&self, key: str) -> V? {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                return Some(self.values[i]);
-            }
-            i += 1;
+        let slot = find_str_slot(&self.keys, &self.buckets, key);
+        if slot < 0 {
+            return None;
         }
-        return None;
+        return Some(self.values[self.buckets[slot]]);
     }
 
     /// Inserts or updates `key`. Returns `true` if a new entry was inserted, `false` if updated.
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, key: str, value: V) -> bool {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                self.values[i] = value;
-                return false;
-            }
-            i += 1;
+        let slot = find_str_slot(&self.keys, &self.buckets, key);
+        if slot >= 0 {
+            self.values[self.buckets[slot]] = value;
+            return false;
         }
+        let cap = self.buckets.len();
+        if table_needs_rehash(self.keys.len() + self.tombstones, cap) {
+            let new_cap = next_table_cap(self.keys.len(), cap);
+            self.buckets = rehash_str_buckets(&self.keys, new_cap);
+            self.tombstones = 0;
+        }
+        let ins_slot = find_str_insert_slot(&self.buckets, key);
+        let idx = self.keys.len();
         self.keys.push(key);
         self.values.push(value);
+        if self.buckets[ins_slot] == -2 {
+            self.tombstones -= 1;
+        }
+        self.buckets[ins_slot] = idx;
         return true;
     }
 
-    /// Removes `key` and returns its previous value, or `None` if absent.
-    export fn remove(&mut self, key: str) -> V? {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                let _ = self.keys.remove(i);
-                return Some(self.values.remove(i));
+    /// Inserts or replaces `key`, returning the previous value without copying (works for non-Copy `V`).
+    #[req("REQ-STD-COLLECTIONS")]
+    export fn replace(&mut self, key: str, value: V) -> V? {
+        let slot = find_str_slot(&self.keys, &self.buckets, key);
+        if slot >= 0 {
+            let idx = self.buckets[slot];
+            let last = self.keys.len() - 1;
+            if idx == last {
+                let old = self.values.pop();
+                self.values.push(value);
+                return old;
             }
-            i += 1;
+            let moved_slot = find_str_entry_slot(&self.buckets, self.keys[last], last);
+            let old = self.values.swap_remove(idx);
+            let _ = self.keys.swap_remove(idx);
+            self.keys.push(key);
+            self.values.push(value);
+            self.buckets[moved_slot] = idx;
+            self.buckets[slot] = last;
+            return Some(old);
         }
+        let _ = self.insert(key, value);
         return None;
     }
 
+    /// Removes `key` in expected O(1) time and returns its previous value, or `None` if absent.
+    #[req("REQ-STD-COLLECTIONS")]
+    export fn remove(&mut self, key: str) -> V? {
+        let slot = find_str_slot(&self.keys, &self.buckets, key);
+        if slot < 0 {
+            return None;
+        }
+        let idx = self.buckets[slot];
+        self.buckets[slot] = -2;
+        self.tombstones += 1;
+        let last = self.keys.len() - 1;
+        let _ = self.keys.swap_remove(idx);
+        let old = self.values.swap_remove(idx);
+        if idx < last {
+            let moved_slot = find_str_entry_slot(&self.buckets, self.keys[idx], last);
+            self.buckets[moved_slot] = idx;
+        }
+        return Some(old);
+    }
+
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.keys.clear();
         self.values.clear();
+        self.buckets.clear();
+        self.tombstones = 0;
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn string_map_new<V>() -> StringMap<V> {
-    StringMap::<V> { keys: Vec::<str>::new(), values: Vec::<V>::new() }
+    StringMap::<V> {
+        keys: Vec::<str>::new(),
+        values: Vec::<V>::new(),
+        buckets: Vec::<i32>::new(),
+        tombstones: 0,
+    }
 }
 
-/// Associative map keyed by `i32` with deterministic insertion order.
-/// Complexity: O(n) lookup/insert/remove (linear scan; designed for deterministic bounded tables).
-/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`.
+/// Associative map keyed by `i32` backed by an open-addressing hash table.
+/// Complexity: expected O(1) lookup/insert/replace/remove (`swap_remove` + tombstones).
+/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`;
+/// `insert()`, `replace()`, and `remove()` work for both Copy and non-Copy owned `V`.
 export struct IntMap<V> {
     keys: Vec<i32>;
     values: Vec<V>;
+    buckets: Vec<i32>;
+    tombstones: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.keys.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, key: i32) -> bool {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                return true;
-            }
-            i += 1;
-        }
-        return false;
+        find_i32_slot(&self.keys, &self.buckets, key) >= 0
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn get(&self, key: i32) -> V? {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                return Some(self.values[i]);
-            }
-            i += 1;
+        let slot = find_i32_slot(&self.keys, &self.buckets, key);
+        if slot < 0 {
+            return None;
         }
-        return None;
+        return Some(self.values[self.buckets[slot]]);
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, key: i32, value: V) -> bool {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                self.values[i] = value;
-                return false;
-            }
-            i += 1;
+        let slot = find_i32_slot(&self.keys, &self.buckets, key);
+        if slot >= 0 {
+            self.values[self.buckets[slot]] = value;
+            return false;
         }
+        let cap = self.buckets.len();
+        if table_needs_rehash(self.keys.len() + self.tombstones, cap) {
+            let new_cap = next_table_cap(self.keys.len(), cap);
+            self.buckets = rehash_i32_buckets(&self.keys, new_cap);
+            self.tombstones = 0;
+        }
+        let ins_slot = find_i32_insert_slot(&self.buckets, key);
+        let idx = self.keys.len();
         self.keys.push(key);
         self.values.push(value);
+        if self.buckets[ins_slot] == -2 {
+            self.tombstones -= 1;
+        }
+        self.buckets[ins_slot] = idx;
         return true;
     }
 
-    export fn remove(&mut self, key: i32) -> V? {
-        var i: i32 = 0;
-        let n = self.keys.len();
-        while i < n {
-            if self.keys[i] == key {
-                let _ = self.keys.remove(i);
-                return Some(self.values.remove(i));
+    #[req("REQ-STD-COLLECTIONS")]
+    export fn replace(&mut self, key: i32, value: V) -> V? {
+        let slot = find_i32_slot(&self.keys, &self.buckets, key);
+        if slot >= 0 {
+            let idx = self.buckets[slot];
+            let last = self.keys.len() - 1;
+            if idx == last {
+                let old = self.values.pop();
+                self.values.push(value);
+                return old;
             }
-            i += 1;
+            let moved_slot = find_i32_entry_slot(&self.buckets, self.keys[last], last);
+            let old = self.values.swap_remove(idx);
+            let _ = self.keys.swap_remove(idx);
+            self.keys.push(key);
+            self.values.push(value);
+            self.buckets[moved_slot] = idx;
+            self.buckets[slot] = last;
+            return Some(old);
         }
+        let _ = self.insert(key, value);
         return None;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
+    export fn remove(&mut self, key: i32) -> V? {
+        let slot = find_i32_slot(&self.keys, &self.buckets, key);
+        if slot < 0 {
+            return None;
+        }
+        let idx = self.buckets[slot];
+        self.buckets[slot] = -2;
+        self.tombstones += 1;
+        let last = self.keys.len() - 1;
+        let _ = self.keys.swap_remove(idx);
+        let old = self.values.swap_remove(idx);
+        if idx < last {
+            let moved_slot = find_i32_entry_slot(&self.buckets, self.keys[idx], last);
+            self.buckets[moved_slot] = idx;
+        }
+        return Some(old);
+    }
+
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.keys.clear();
         self.values.clear();
+        self.buckets.clear();
+        self.tombstones = 0;
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn int_map_new<V>() -> IntMap<V> {
-    IntMap::<V> { keys: Vec::<i32>::new(), values: Vec::<V>::new() }
+    IntMap::<V> {
+        keys: Vec::<i32>::new(),
+        values: Vec::<V>::new(),
+        buckets: Vec::<i32>::new(),
+        tombstones: 0,
+    }
 }
 
-/// String set preserving deterministic insertion order (O(n) linear scan).
+/// String set backed by an open-addressing hash table (expected O(1) ops).
 export struct StrSet {
     items: Vec<str>;
+    buckets: Vec<i32>;
+    tombstones: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.items.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, value: str) -> bool {
-        var i: i32 = 0;
-        let n = self.items.len();
-        while i < n {
-            if self.items[i] == value {
-                return true;
-            }
-            i += 1;
-        }
-        return false;
+        find_str_slot(&self.items, &self.buckets, value) >= 0
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, value: str) -> bool {
-        if self.contains(value) {
+        if find_str_slot(&self.items, &self.buckets, value) >= 0 {
             return false;
         }
+        let cap = self.buckets.len();
+        if table_needs_rehash(self.items.len() + self.tombstones, cap) {
+            let new_cap = next_table_cap(self.items.len(), cap);
+            self.buckets = rehash_str_buckets(&self.items, new_cap);
+            self.tombstones = 0;
+        }
+        let ins_slot = find_str_insert_slot(&self.buckets, value);
+        let idx = self.items.len();
         self.items.push(value);
+        if self.buckets[ins_slot] == -2 {
+            self.tombstones -= 1;
+        }
+        self.buckets[ins_slot] = idx;
         return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, value: str) -> bool {
-        var i: i32 = 0;
-        let n = self.items.len();
-        while i < n {
-            if self.items[i] == value {
-                let _ = self.items.remove(i);
-                return true;
-            }
-            i += 1;
+        let slot = find_str_slot(&self.items, &self.buckets, value);
+        if slot < 0 {
+            return false;
         }
-        return false;
+        let idx = self.buckets[slot];
+        self.buckets[slot] = -2;
+        self.tombstones += 1;
+        let last = self.items.len() - 1;
+        let _ = self.items.swap_remove(idx);
+        if idx < last {
+            let moved_slot = find_str_entry_slot(&self.buckets, self.items[idx], last);
+            self.buckets[moved_slot] = idx;
+        }
+        return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.items.clear();
+        self.buckets.clear();
+        self.tombstones = 0;
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn str_set_new() -> StrSet {
-    StrSet { items: Vec::<str>::new() }
+    StrSet { items: Vec::<str>::new(), buckets: Vec::<i32>::new(), tombstones: 0 }
 }
 
-/// Integer (`i32`) set preserving deterministic insertion order (O(n) linear scan).
+/// Integer (`i32`) set backed by an open-addressing hash table (expected O(1) ops).
 export struct IntSet {
     items: Vec<i32>;
+    buckets: Vec<i32>;
+    tombstones: i32;
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn len(&self) -> i32 {
         self.items.len()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn contains(&self, value: i32) -> bool {
-        var i: i32 = 0;
-        let n = self.items.len();
-        while i < n {
-            if self.items[i] == value {
-                return true;
-            }
-            i += 1;
-        }
-        return false;
+        find_i32_slot(&self.items, &self.buckets, value) >= 0
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn insert(&mut self, value: i32) -> bool {
-        if self.contains(value) {
+        if find_i32_slot(&self.items, &self.buckets, value) >= 0 {
             return false;
         }
+        let cap = self.buckets.len();
+        if table_needs_rehash(self.items.len() + self.tombstones, cap) {
+            let new_cap = next_table_cap(self.items.len(), cap);
+            self.buckets = rehash_i32_buckets(&self.items, new_cap);
+            self.tombstones = 0;
+        }
+        let ins_slot = find_i32_insert_slot(&self.buckets, value);
+        let idx = self.items.len();
         self.items.push(value);
+        if self.buckets[ins_slot] == -2 {
+            self.tombstones -= 1;
+        }
+        self.buckets[ins_slot] = idx;
         return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn remove(&mut self, value: i32) -> bool {
-        var i: i32 = 0;
-        let n = self.items.len();
-        while i < n {
-            if self.items[i] == value {
-                let _ = self.items.remove(i);
-                return true;
-            }
-            i += 1;
+        let slot = find_i32_slot(&self.items, &self.buckets, value);
+        if slot < 0 {
+            return false;
         }
-        return false;
+        let idx = self.buckets[slot];
+        self.buckets[slot] = -2;
+        self.tombstones += 1;
+        let last = self.items.len() - 1;
+        let _ = self.items.swap_remove(idx);
+        if idx < last {
+            let moved_slot = find_i32_entry_slot(&self.buckets, self.items[idx], last);
+            self.buckets[moved_slot] = idx;
+        }
+        return true;
     }
 
+    #[req("REQ-STD-COLLECTIONS")]
     export fn clear(&mut self) {
         self.items.clear();
+        self.buckets.clear();
+        self.tombstones = 0;
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn int_set_new() -> IntSet {
-    IntSet { items: Vec::<i32>::new() }
+    IntSet { items: Vec::<i32>::new(), buckets: Vec::<i32>::new(), tombstones: 0 }
 }
 
-/// Stable, iterative insertion sort for `Vec<i32>` (no recursion, Class B/C friendly).
+/// Stable, iterative O(n log n) bottom-up merge sort for `Vec<i32>` (Class B/C friendly).
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_i32(v: &mut Vec<i32>) {
     let n = v.len();
-    var i: i32 = 1;
-    while i < n {
-        let key = v[i];
-        var j: i32 = i - 1;
-        while j >= 0 && v[j] > key {
-            v[j + 1] = v[j];
-            j -= 1;
+    if n <= 1 {
+        return;
+    }
+    var tmp: Vec<i32> = Vec::<i32>::new();
+    var init_i: i32 = 0;
+    while init_i < n {
+        tmp.push(v[init_i]);
+        init_i += 1;
+    }
+    var width: i32 = 1;
+    while width < n {
+        var left: i32 = 0;
+        while left < n {
+            let rem = n - left;
+            if rem <= width {
+                break;
+            }
+            let mid = left + width;
+            var right: i32 = mid;
+            if width >= n - mid {
+                right = n;
+            } else {
+                right = mid + width;
+            }
+            if v[mid - 1] > v[mid] {
+                var i: i32 = left;
+                var j: i32 = mid;
+                var k: i32 = left;
+                while i < mid && j < right {
+                    if v[i] <= v[j] {
+                        tmp[k] = v[i];
+                        i += 1;
+                    } else {
+                        tmp[k] = v[j];
+                        j += 1;
+                    }
+                    k += 1;
+                }
+                while i < mid {
+                    tmp[k] = v[i];
+                    i += 1;
+                    k += 1;
+                }
+                while j < right {
+                    tmp[k] = v[j];
+                    j += 1;
+                    k += 1;
+                }
+                var c: i32 = left;
+                while c < right {
+                    v[c] = tmp[c];
+                    c += 1;
+                }
+            }
+            left = right;
         }
-        v[j + 1] = key;
-        i += 1;
+        if width >= n - width {
+            break;
+        }
+        width *= 2;
     }
 }
 
-/// Stable, iterative insertion sort for `Vec<i64>`.
+/// Stable, iterative O(n log n) bottom-up merge sort for `Vec<i64>`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_i64(v: &mut Vec<i64>) {
     let n = v.len();
-    var i: i32 = 1;
-    while i < n {
-        let key = v[i];
-        var j: i32 = i - 1;
-        while j >= 0 && v[j] > key {
-            v[j + 1] = v[j];
-            j -= 1;
+    if n <= 1 {
+        return;
+    }
+    var tmp: Vec<i64> = Vec::<i64>::new();
+    var init_i: i32 = 0;
+    while init_i < n {
+        tmp.push(v[init_i]);
+        init_i += 1;
+    }
+    var width: i32 = 1;
+    while width < n {
+        var left: i32 = 0;
+        while left < n {
+            let rem = n - left;
+            if rem <= width {
+                break;
+            }
+            let mid = left + width;
+            var right: i32 = mid;
+            if width >= n - mid {
+                right = n;
+            } else {
+                right = mid + width;
+            }
+            if v[mid - 1] > v[mid] {
+                var i: i32 = left;
+                var j: i32 = mid;
+                var k: i32 = left;
+                while i < mid && j < right {
+                    if v[i] <= v[j] {
+                        tmp[k] = v[i];
+                        i += 1;
+                    } else {
+                        tmp[k] = v[j];
+                        j += 1;
+                    }
+                    k += 1;
+                }
+                while i < mid {
+                    tmp[k] = v[i];
+                    i += 1;
+                    k += 1;
+                }
+                while j < right {
+                    tmp[k] = v[j];
+                    j += 1;
+                    k += 1;
+                }
+                var c: i32 = left;
+                while c < right {
+                    v[c] = tmp[c];
+                    c += 1;
+                }
+            }
+            left = right;
         }
-        v[j + 1] = key;
-        i += 1;
+        if width >= n - width {
+            break;
+        }
+        width *= 2;
     }
 }
 
@@ -386,23 +831,75 @@ fn f64_gt_total(a: f64, b: f64) -> bool {
     return a > b;
 }
 
-/// Stable, iterative, NaN-safe insertion sort for `Vec<f64>`.
+/// Stable, iterative, NaN-safe O(n log n) bottom-up merge sort for `Vec<f64>`.
 /// Uses a deterministic total order that places any NaN elements at the end.
+#[req("REQ-STD-COLLECTIONS")]
 export fn sort_f64(v: &mut Vec<f64>) {
     let n = v.len();
-    var i: i32 = 1;
-    while i < n {
-        let key = v[i];
-        var j: i32 = i - 1;
-        while j >= 0 && f64_gt_total(v[j], key) {
-            v[j + 1] = v[j];
-            j -= 1;
+    if n <= 1 {
+        return;
+    }
+    var tmp: Vec<f64> = Vec::<f64>::new();
+    var init_i: i32 = 0;
+    while init_i < n {
+        tmp.push(v[init_i]);
+        init_i += 1;
+    }
+    var width: i32 = 1;
+    while width < n {
+        var left: i32 = 0;
+        while left < n {
+            let rem = n - left;
+            if rem <= width {
+                break;
+            }
+            let mid = left + width;
+            var right: i32 = mid;
+            if width >= n - mid {
+                right = n;
+            } else {
+                right = mid + width;
+            }
+            if f64_gt_total(v[mid - 1], v[mid]) {
+                var i: i32 = left;
+                var j: i32 = mid;
+                var k: i32 = left;
+                while i < mid && j < right {
+                    if !f64_gt_total(v[i], v[j]) {
+                        tmp[k] = v[i];
+                        i += 1;
+                    } else {
+                        tmp[k] = v[j];
+                        j += 1;
+                    }
+                    k += 1;
+                }
+                while i < mid {
+                    tmp[k] = v[i];
+                    i += 1;
+                    k += 1;
+                }
+                while j < right {
+                    tmp[k] = v[j];
+                    j += 1;
+                    k += 1;
+                }
+                var c: i32 = left;
+                while c < right {
+                    v[c] = tmp[c];
+                    c += 1;
+                }
+            }
+            left = right;
         }
-        v[j + 1] = key;
-        i += 1;
+        if width >= n - width {
+            break;
+        }
+        width *= 2;
     }
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_i32(v: &Vec<i32>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -415,6 +912,7 @@ export fn is_sorted_i32(v: &Vec<i32>) -> bool {
     return true;
 }
 
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_i64(v: &Vec<i64>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -428,6 +926,7 @@ export fn is_sorted_i64(v: &Vec<i64>) -> bool {
 }
 
 /// Checks whether `v` is sorted under the same NaN-aware total order as `sort_f64`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn is_sorted_f64(v: &Vec<f64>) -> bool {
     let n = v.len();
     var i: i32 = 1;
@@ -441,6 +940,7 @@ export fn is_sorted_f64(v: &Vec<f64>) -> bool {
 }
 
 /// Binary search on a sorted `Vec<i32>`. Returns the index if found, or `None`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn binary_search_i32(v: &Vec<i32>, target: i32) -> i32? {
     var lo: i32 = 0;
     var hi: i32 = v.len() - 1;
@@ -460,6 +960,7 @@ export fn binary_search_i32(v: &Vec<i32>, target: i32) -> i32? {
 }
 
 /// Binary search on a sorted `Vec<i64>`. Returns the index if found, or `None`.
+#[req("REQ-STD-COLLECTIONS")]
 export fn binary_search_i64(v: &Vec<i64>, target: i64) -> i32? {
     var lo: i32 = 0;
     var hi: i32 = v.len() - 1;

@@ -43,6 +43,19 @@ int32_t salus_rt_audit_append(
     const char* resource_id,
     int64_t ts_ms);
 int32_t salus_rt_audit_verify_chain(const char* path);
+/* External HMAC-SHA256-signed audit chain checkpoint anchored in separate storage (CL-54).
+ * Writes `#SALUS_AUDIT_CHECKPOINT_V1\n<seq>|<head_hash_64>|<hmac_sha256_64>\n` (mode 0600, O_NOFOLLOW).
+ * hmac_key_hex must be 32..256 even-length hex chars (16..128 bytes).
+ * Returns SALUS_OBS_ERR_CHANNEL_COLLISION (-3) on path/(dev,ino) collision with audit/log channels,
+ * SALUS_OBS_ERR_TAMPERED (-4) on MAC/format/prefix/tail-truncation failure, or SALUS_OBS_OK (0). */
+int32_t salus_rt_audit_write_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex);
+int32_t salus_rt_audit_verify_with_checkpoint(
+    const char* audit_path,
+    const char* checkpoint_path,
+    const char* hmac_key_hex);
 int32_t salus_rt_audit_close(int32_t handle);
 
 /* Structured operational log channel with automatic PHI/token redaction (CL-04, CL-10). */

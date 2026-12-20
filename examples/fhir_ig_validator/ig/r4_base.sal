@@ -53,7 +53,7 @@ export fn is_valid_r4_obs_status(status: str) -> bool {
 #[req("REQ-IG-MODEXT")]
 #[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
 export fn validate_patient_base_r4(p: &PatientResource) -> str
-post(r: r != "" && (!p.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
+    post(r: r != "" && (!p.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
 {
     if p.has_unknown_modifier_ext {
         return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";
@@ -72,7 +72,7 @@ post(r: r != "" && (!p.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_
 #[req("REQ-IG-MODEXT")]
 #[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
 export fn validate_observation_base_r4(o: &ObservationResource) -> str
-post(r: r != "" && (!o.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
+    post(r: r != "" && (!o.has_unknown_modifier_ext || r == "ERR_MODIFIER_EXTENSION_UNSUPPORTED"))
 {
     if o.has_unknown_modifier_ext {
         return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";

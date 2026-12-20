@@ -66,6 +66,18 @@ struct StructShape {
     Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
     std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
     std::optional<Type> vector_element{}; // Vec의 길이는 프레임 타입이 아닌 객체에 있다.
+    bool opaque_resource = false;
+    bool is_arc = false;
+    bool repr_c = false;
+    enum class SyncKind : std::uint8_t {
+        None,
+        Mutex,
+        MutexGuard,
+        RwLock,
+        RwLockReadGuard,
+        RwLockWriteGuard
+    } sync_kind = SyncKind::None;
+    std::optional<Type> sync_payload{};
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
@@ -85,8 +97,11 @@ enum class Op {
     TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
     IntUnitConvertOk, IntUnitConvertValue,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, CellSwap, WidenUnsigned, WidenSigned, NarrowI32U8,
+    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecSwapRemove, VecRetainKeep, VecRetainReject, VecRetainFinish,
+    MutexNew, MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
+    RwLockNew, RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite, RwLockIsPoisoned, RwLockClearPoison, RwLockIntoInner,
+    GuardGet, GuardSet, GuardReplace
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -204,6 +219,8 @@ struct Function {
     bool block_local = false;
     bool method_specialization = false;
     bool phi_map_body = false;
+    bool result_borrowed = false;
+    bool is_async = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -303,6 +320,7 @@ struct Module {
     struct ExternDecl {
         std::string name;
         std::vector<Type> params;
+        std::vector<bool> param_borrowed;
         Type result = Type::Unit;
     };
     std::vector<ExternDecl> externs{};
@@ -463,6 +481,8 @@ class NoSalusRuntime : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+void validate_target_triple(std::string_view target_triple);
+
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr,
@@ -535,7 +555,7 @@ void build_native(const Module& module, const std::string& source, const std::st
 
 // 주어진 바이트를 실행하지 않고, 비어 있는 전용 캐시로 다시 만든 호스트 릴리스와 비교한다.
 bool matches_host_release(const Module& module, const std::string& source, const std::string& driver,
-                          std::string_view bytes);
+                          std::string_view bytes, const BuildBackendOptions& backend = {});
 
 int run_native_exec(const Module& module, const std::string& source, const std::string& driver,
                     bool hits, const RunOptions& options,

@@ -50,11 +50,11 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 1. **Dimensional & Clinical Types (Layer 1 — Zero Runtime Cost)**:
    - **UCUM Units** (`f64[mg]`, `f64[mL/h]`): Incompatible dimensions or implicit scale coercion (`mg` ↔ `g`) fail with `E_UNIT`; hazardous `cc` notation is rejected (`CL-03`, `CL-17`).
    - **Coordinate Frames** (`Point3<Lps>` vs. `Point3<Ras>`): Mixing DICOM LPS and NIfTI/3D RAS frames triggers `E_SPACE`; conversion requires explicit `Affine::<Ras, Lps>` transforms (`CL-11`).
-   - **PHI Isolation (`Phi<T>` & `Secret<T>`)**: Plaintext logging or network sinks trigger `E_PHI`; pure transformations (`Phi::map`) preserve protection, while explicit `reveal` emits mandatory audit entries (`CL-04`, `CL-10`).
+   - **PHI Isolation (`Phi<T>`)**: Plaintext logging or network sinks trigger `E_PHI`; pure transformations (`Phi::map`) preserve protection, while explicit `reveal(reason)` requires a non-empty reason and emits mandatory audit entries (`CL-04`, `CL-10`, see prototype ceiling in [safety-manual.md](safety-manual.md)). (Design-only `Secret<T>` zero-on-drop is tracked in `CL-43` and is not yet implemented.)
    - **Nominal Ranges & Terminologies**: `HeartRate`, `loinc!`, `snomed!`, and `kcd!` enforce value domains and distinct code-system types at compile time (`CL-12`).
 2. **Ownership, NLL Borrowing & Deterministic Unwind (Layers 1–4)**:
    - Single ownership with non-lexical lifetimes (`&T` / `&mut T`) and disjoint struct field borrows prevent aliasing bugs and data races (`CL-05`, `CL-07`).
-   - On normal scope exit or catchable task panic, destructors (`~T()`) execute in reverse order (zeroizing `Secret<T>` buffers) after notifying supervisors first (`CL-34`, `CL-76`).
+   - On normal scope exit or catchable task panic, destructors (`~T()`) execute in reverse order after notifying supervisors first (`CL-34`, `CL-76`; `Secret<T>` buffer zeroization remains `Design only`).
 
 ![PHI Information Flow & Ownership Destruction Lifecycle](images/diagrams/phi-ownership-flow.svg)
 
@@ -62,7 +62,7 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 
 ## 4. Standard Library & Flat C ABI Runtime Bridge
 
-The 23 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so pure computation stays 100% portable across AST, MIR, and LLVM AOT while external systems I/O crosses an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`):
+The 23 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **14 3-engine modules** (10 pure-Salus computation/protocol modules + 4 built-in `LiveIo` modules: `cli`, `env`, `fs`, `net`) run identically across AST, MIR, and LLVM AOT, while **9 native-FFI modules** (`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-14-3-engine-vs-9-native-ffi-modules)):
 
 ![Standard Library Architecture (23 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 
@@ -71,7 +71,7 @@ Below the six C ABI headers, callers select between two ABI-compatible native li
 ![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20](images/diagrams/runtime-abi-layers.svg)
 
 - **Default Standalone C99 Shims (`libsalus_rt.a`)**: Self-contained C99 shims (`stdlib/salus/*_shim.c`) for OpenSSL 3 TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 de-identification, and separated audit/log channels — zero external C++ dependencies and offline CI reproducibility.
-- **Opt-In `kcenon` C++20 Adapters (`--backend kcenon`)**: Optional static-link adapters (`runtime/adapters/kcenon_*.cpp`) spanning `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge`, resolved natively in C++20 without invoking Python (see [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md)).
+- **Opt-In `kcenon` C++20 Adapters (`--backend kcenon`)**: Optional static-link adapters (`runtime/adapters/kcenon_*.cpp`) spanning 9 `kcenon` repositories (`common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge`), resolved natively in C++20 without invoking Python (see [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md)).
 
 ---
 

@@ -143,6 +143,124 @@ class GenericEnumsAndImplsTests(unittest.TestCase):
             )
             self.assert_three_engines(src, "dose\nalarm\n")
 
+    def test_derive_clone_containers_nested_and_generic_three_engines(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "derive_clone_full.sal",
+                "module demo.derive_clone_full;\n"
+                "#[derive(Clone)]\n"
+                "struct Leaf {\n"
+                "    label: String;\n"
+                "    count: i32;\n"
+                "}\n"
+                "#[derive(Clone)]\n"
+                "struct Bag<T> {\n"
+                "    items: Vec<T>;\n"
+                "    note: Option<String>;\n"
+                "    shared: Arc<String>;\n"
+                "    inner: Leaf;\n"
+                "}\n"
+                "fn main() {\n"
+                "    var v1: Vec<String> = Vec::<String>::new();\n"
+                "    v1.push(String::from(\"alpha\"));\n"
+                "    let v2 = v1.clone();\n"
+                "    v1.push(String::from(\"beta\"));\n"
+                "    let b1 = Bag::<String> {\n"
+                "        items: v2,\n"
+                "        note: Some(String::from(\"ok\")),\n"
+                "        shared: Arc::new(String::from(\"arc-v\")),\n"
+                "        inner: Leaf { label: String::from(\"leaf\"), count: 7 },\n"
+                "    };\n"
+                "    let b2 = b1.clone();\n"
+                "    let o1: Option<String> = Some(String::from(\"opt\"));\n"
+                "    let o2 = o1.clone();\n"
+                "    io::println(f\"{v1.len()}:{b1.items.len()}:{b2.items[0]}:{b2.inner.label}:{b2.inner.count}:{b2.note ?? String::from(\"none\")}:{o2 ?? String::from(\"no\")}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "2:1:alpha:leaf:7:ok:opt\n")
+
+            bad = self.write_case(
+                Path(td),
+                "non_clone_vec.sal",
+                "module m;\n"
+                "struct NonClone { c: Cell<i32>; }\n"
+                "fn main() {\n"
+                "    var xs: Vec<NonClone> = Vec::<NonClone>::new();\n"
+                "    xs.push(NonClone { c: Cell::new(1) });\n"
+                "    let _y = xs.clone();\n"
+                "}\n",
+            )
+            res = self.run_salus("check", str(bad))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("[E_MOVE]", res.stderr)
+
+    def test_concrete_partial_swapped_and_cross_file_impls(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            self.write_case(
+                td_path,
+                "ext_target.sal",
+                "module ext_target;\n"
+                "export struct RemoteBox {\n"
+                "    export val: i32;\n"
+                "}\n",
+            )
+            src = self.write_case(
+                td_path,
+                "impl_variants.sal",
+                "module demo.impl_variants;\n"
+                "import ext_target;\n"
+                "concept Show {\n"
+                "    fn show(&self) -> str;\n"
+                "}\n"
+                "struct Box<T> {\n"
+                "    v: T;\n"
+                "}\n"
+                "impl Show for Box<i32> {\n"
+                "    fn show(&self) -> str { \"box-i32\" }\n"
+                "}\n"
+                "impl Show for Box<String> {\n"
+                "    fn show(&self) -> str { \"box-str\" }\n"
+                "}\n"
+                "struct Pair<X, Y> {\n"
+                "    left: X;\n"
+                "    right: Y;\n"
+                "}\n"
+                "impl<A, B> Show for Pair<B, A> {\n"
+                "    fn show(&self) -> str { \"pair-swapped\" }\n"
+                "}\n"
+                "impl Show for ext_target::RemoteBox {\n"
+                "    fn show(&self) -> str { \"remote\" }\n"
+                "}\n"
+                "fn render<T: Show>(item: &T) -> str { item.show() }\n"
+                "fn main() {\n"
+                "    let bi = Box::<i32> { v: 1 };\n"
+                "    let bs = Box::<String> { v: String::from(\"s\") };\n"
+                "    let pr = Pair::<i32, bool> { left: 2, right: true };\n"
+                "    let rb = ext_target::RemoteBox { val: 9 };\n"
+                "    io::println(f\"{render(&bi)}:{render(&bs)}:{render(&pr)}:{render(&rb)}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "box-i32:box-str:pair-swapped:remote\n")
+
+            partial_bad = self.write_case(
+                td_path,
+                "partial_mismatch.sal",
+                "module m;\n"
+                "concept OnlyI32Right { fn ok(&self) -> i32; }\n"
+                "struct Pair<X, Y> { a: X; b: Y; }\n"
+                "impl<T> OnlyI32Right for Pair<T, i32> { fn ok(&self) -> i32 { self.b } }\n"
+                "fn check<P: OnlyI32Right>(p: &P) -> i32 { p.ok() }\n"
+                "fn main() {\n"
+                "    let bad = Pair::<bool, String> { a: true, b: String::from(\"no\") };\n"
+                "    io::println(check(&bad));\n"
+                "}\n",
+            )
+            r_bad = self.run_salus("check", str(partial_bad))
+            self.assertEqual(r_bad.returncode, 1, r_bad.stderr)
+            self.assertIn("[E_TYPE]", r_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

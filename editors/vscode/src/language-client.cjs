@@ -3,7 +3,7 @@ const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 const { resolveCompiler } = require("./compiler.cjs");
 
 function activateNavigation(context) {
-  let client, starting;
+  let client, starting, stopped = false;
   const selector = ["file", "untitled", "vscode-remote"].map(scheme => ({ scheme, language: "salus" }));
   const insertModule = "salus.insertModuleDeclaration";
   // 빠른 수정에 사용할 위치는 열린 문서의 버전과 함께 조회한다. 그사이 내용을 고친 버퍼에 과거 위치의 삽입을 적용하지 않기 위해서다.
@@ -18,25 +18,8 @@ function activateNavigation(context) {
     if (document.validatePosition(at).isEqual(at)) return at;
   }
 
-  async function start() {
-    if (!vscode.workspace.isTrusted || client) return;
-    const lspMode = vscode.workspace.getConfiguration("salus").get("lsp.mode", "legacy");
-    if (lspMode === "native") {
-      const sampleDoc = vscode.workspace.textDocuments.find(d => d.languageId === "salus");
-      const executable = await resolveCompiler(sampleDoc, context);
-      if (executable) {
-        client = new LanguageClient(
-          "salusNavigation",
-          "Salus Language Server (native)",
-          { command: executable, args: ["lsp"] },
-          { documentSelector: selector }
-        );
-        starting = client.start().catch(() => {
-          vscode.window.showErrorMessage("Salus 네이티브 언어 서버(salus lsp)를 시작하지 못했습니다.");
-        });
-        return;
-      }
-    }
+  function startLegacy() {
+    if (stopped || !vscode.workspace.isTrusted || client) return;
     const command = { module: context.asAbsolutePath("src/language-server.cjs"), transport: TransportKind.stdio };
     client = new LanguageClient("salusNavigation", "Salus Language Server", command, {
       documentSelector: selector,
@@ -51,8 +34,39 @@ function activateNavigation(context) {
       if (doc.isUntitled || !["file", "vscode-remote"].includes(doc.uri.scheme)) return { executable };
       return { executable, name: doc.uri.fsPath, workspace: vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath };
     });
-    starting = client.start().catch(() => {
+    return client.start().catch(() => {
       vscode.window.showErrorMessage("Salus 언어 서버를 시작하지 못했습니다. 출력 패널의 Salus Language Server를 확인하세요.");
+    });
+  }
+
+  function start() {
+    if (stopped || !vscode.workspace.isTrusted || client || starting) return;
+    const lspMode = vscode.workspace.getConfiguration("salus").get("lsp.mode", "native");
+    const run = lspMode === "native" ? async () => {
+      let executable;
+      try {
+        const sampleDoc = vscode.workspace.textDocuments.find(d => d.languageId === "salus");
+        executable = await resolveCompiler(sampleDoc, context);
+      } catch {
+        executable = undefined;
+      }
+      if (stopped || !vscode.workspace.isTrusted || client) return;
+      if (executable) {
+        client = new LanguageClient(
+          "salusNavigation",
+          "Salus Language Server (native)",
+          { command: executable, args: ["lsp"] },
+          { documentSelector: selector }
+        );
+        await client.start().catch(() => {
+          vscode.window.showErrorMessage("Salus 네이티브 언어 서버(salus lsp)를 시작하지 못했습니다.");
+        });
+        return;
+      }
+      await startLegacy();
+    } : () => startLegacy();
+    starting = Promise.resolve(run()).finally(() => {
+      if (!client) starting = undefined;
     });
   }
   function invalidate() {
@@ -61,7 +75,7 @@ function activateNavigation(context) {
   context.subscriptions.push(
     vscode.languages.registerCodeActionsProvider(selector, {
       async provideCodeActions(document, range, context, token) {
-        const errors = context.diagnostics.filter(d => d.source === "Salus" && d.code === "E_SYNTAX");
+        const errors = context.diagnostics.filter(d => (d.source === "Salus" || d.source === "salus") && d.code === "E_SYNTAX");
         if (!errors.length) return [];
         const version = document.version;
         const at = await modulePosition(document, version, token);
@@ -102,6 +116,7 @@ function activateNavigation(context) {
   );
   start();
   return async () => {
+    stopped = true;
     await starting;
     if (client?.isRunning()) await client.stop();
   };

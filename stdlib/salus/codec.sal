@@ -1,5 +1,7 @@
+#![safety_class(B)]
 module salus.codec;
 
+#[req("REQ-STD-CODEC")]
 export fn hex_nibble(n: u32) -> str {
     let v: u32 = n & 15;
     if v == 0 { return "0"; }
@@ -20,12 +22,14 @@ export fn hex_nibble(n: u32) -> str {
     return "f";
 }
 
+#[req("REQ-STD-CODEC")]
 export fn hex_encode_byte(b: u32) -> str {
     let hi: str = hex_nibble((b >> 4) & 15);
     let lo: str = hex_nibble(b & 15);
     return f"{hi}{lo}";
 }
 
+#[req("REQ-STD-CODEC")]
 export fn hex_encode_u32(v: u32) -> str {
     let b0: str = hex_encode_byte((v >> 24) & 255);
     let b1: str = hex_encode_byte((v >> 16) & 255);
@@ -63,6 +67,7 @@ fn codec_concat_chunks(chunks: &Vec<str>) -> str {
     return cur[0];
 }
 
+#[req("REQ-STD-CODEC")]
 export fn hex_encode_bytes(bytes: &Vec<u32>) -> str {
     var chunks: Vec<str> = Vec::<str>::new();
     var batch: str = "";
@@ -83,6 +88,7 @@ export fn hex_encode_bytes(bytes: &Vec<u32>) -> str {
     return codec_concat_chunks(&chunks);
 }
 
+#[req("REQ-STD-CODEC")]
 export fn base64_char(idx: u32) -> str {
     let c: u32 = idx & 63;
     if c == 0 { return "A"; }
@@ -151,6 +157,7 @@ export fn base64_char(idx: u32) -> str {
     return "/";
 }
 
+#[req("REQ-STD-CODEC")]
 export fn base64_encode_bytes(bytes: &Vec<u32>) -> str {
     var chunks: Vec<str> = Vec::<str>::new();
     var batch: str = "";
@@ -180,10 +187,12 @@ export fn base64_encode_bytes(bytes: &Vec<u32>) -> str {
     return codec_concat_chunks(&chunks);
 }
 
+#[req("REQ-STD-CODEC")]
 export fn pack_be32(b0: u32, b1: u32, b2: u32, b3: u32) -> u32 {
     return ((b0 & 255) << 24) | ((b1 & 255) << 16) | ((b2 & 255) << 8) | (b3 & 255);
 }
 
+#[req("REQ-STD-CODEC")]
 export fn crc32_bytes(bytes: &Vec<u32>) -> u32 {
     var crc: u32 = 0xFFFFFFFF;
     var i: i32 = 0;
@@ -213,6 +222,7 @@ fn hex_val(b: i32) -> i32 {
 
 /// Lenient hex decoder (stops at first invalid character or odd trailing nibble).
 /// Prefer `hex_decode_bytes_strict` when strict input validation is required.
+#[req("REQ-STD-CODEC")]
 export fn hex_decode_bytes(hex: str) -> Vec<i32> {
     var out = Vec::<i32>::new();
     let n: i32 = text::byte_len(hex);
@@ -229,6 +239,7 @@ export fn hex_decode_bytes(hex: str) -> Vec<i32> {
 }
 
 /// Strict hex decoder: returns `None` on odd-length input or any non-hex character.
+#[req("REQ-STD-CODEC")]
 export fn hex_decode_bytes_strict(hex: str) -> Vec<i32>? {
     let n: i32 = text::byte_len(hex);
     if n % 2 != 0 {
@@ -259,6 +270,7 @@ fn b64_val(b: i32) -> i32 {
 
 /// Lenient Base64 decoder (processes complete 4-char blocks and stops at invalid characters).
 /// Prefer `base64_decode_bytes_strict` when strict RFC 4648 length/padding validation is required.
+#[req("REQ-STD-CODEC")]
 export fn base64_decode_bytes(b64: str) -> Vec<i32> {
     var out = Vec::<i32>::new();
     let n: i32 = text::byte_len(b64);
@@ -288,6 +300,7 @@ export fn base64_decode_bytes(b64: str) -> Vec<i32> {
 
 /// Strict Base64 decoder: returns `None` if length is not a multiple of 4, if padding appears
 /// outside the final block, or if any character is invalid.
+#[req("REQ-STD-CODEC")]
 export fn base64_decode_bytes_strict(b64: str) -> Vec<i32>? {
     let n: i32 = text::byte_len(b64);
     if n % 4 != 0 {

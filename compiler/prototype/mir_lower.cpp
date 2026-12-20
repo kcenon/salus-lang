@@ -43,12 +43,18 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: case Kind::Cell: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: return Type::I32;
+        case Kind::Cell: {
+            detail::Type i32_type;
+            i32_type.kind = Kind::Int32;
+            return lower(type.element ? *type.element : i32_type, pos);
+        }
         case Kind::CellRef: return Type::CellRef;
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
         case Kind::UInt64: return Type::U64;
+        case Kind::RawPtr:
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {
@@ -62,7 +68,11 @@ public:
         case Kind::Terminal:
         case Kind::StrMap: {
             const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
-            if (added) module_.structures.emplace_back();
+            if (added) {
+                StructShape shape;
+                shape.opaque_resource = true;
+                module_.structures.push_back(std::move(shape));
+            }
             return {Type::Struct, it->second};
         }
         case Kind::Bool: return Type::Bool;
@@ -124,6 +134,23 @@ public:
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
+                layout.is_arc = info.arc;
+                layout.repr_c = info.repr_c;
+                switch (info.sync_kind) {
+                case detail::StructInfo::SyncKind::None: layout.sync_kind = StructShape::SyncKind::None; break;
+                case detail::StructInfo::SyncKind::Mutex: layout.sync_kind = StructShape::SyncKind::Mutex; break;
+                case detail::StructInfo::SyncKind::MutexGuard:
+                    layout.sync_kind = StructShape::SyncKind::MutexGuard;
+                    break;
+                case detail::StructInfo::SyncKind::RwLock: layout.sync_kind = StructShape::SyncKind::RwLock; break;
+                case detail::StructInfo::SyncKind::RwLockReadGuard:
+                    layout.sync_kind = StructShape::SyncKind::RwLockReadGuard;
+                    break;
+                case detail::StructInfo::SyncKind::RwLockWriteGuard:
+                    layout.sync_kind = StructShape::SyncKind::RwLockWriteGuard;
+                    break;
+                }
+                if (info.sync_payload) layout.sync_payload = lower(*info.sync_payload, pos);
                 if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
@@ -985,6 +1012,105 @@ private:
         fn_.code[append(Op::Jump, e.pos)].target = head;
         fn_.code[test].otherwise = fn_.code.size();
         return out_vec;
+    }
+
+    static bool is_owned_detail(const detail::Type& type) {
+        const detail::Type* cur = &type;
+        while (cur->kind == detail::Kind::Array && cur->element) cur = cur->element.get();
+        if (cur->kind == detail::Kind::Phi && cur->element) return is_owned_detail(*cur->element);
+        return cur->owned_text || cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
+               cur->kind == detail::Kind::Closure || cur->kind == detail::Kind::Bytes ||
+               cur->kind == detail::Kind::TcpListener || cur->kind == detail::Kind::TcpStream ||
+               cur->kind == detail::Kind::Terminal || cur->kind == detail::Kind::StrMap;
+    }
+
+    Index emit_clone_value(Index src_slot, const detail::Type& type, Position pos) {
+        if (!is_owned_detail(type) || (type.kind == detail::Kind::Text && type.owned_text)) {
+            const Index out = slot(types_.lower(type, pos));
+            copy(out, src_slot, pos);
+            return out;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->arc) {
+            const Index out = slot(types_.lower(type, pos));
+            append(Op::ArcClone, pos, out, {src_slot});
+            return out;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure && type.structure->vector_element) {
+            const Type vec_type = types_.lower(type, pos);
+            const Index out_vec = slot(vec_type);
+            append(Op::MakeStruct, pos, out_vec, {});
+            const auto& elem_type = *type.structure->vector_element;
+            const Type elem_mir = types_.lower(elem_type, pos);
+            const Index index = slot(Type::I32);
+            const Index one = slot(Type::I32);
+            const Index end = slot(Type::I32);
+            fn_.code[append(Op::Integer, pos, index)].integer = 0;
+            fn_.code[append(Op::Integer, pos, one)].integer = 1;
+            append(Op::VecLen, pos, end, {src_slot});
+
+            const Index head = fn_.code.size();
+            const Index more = slot(Type::Bool);
+            fn_.code[append(Op::Binary, pos, more, {index, end})].text = "<";
+            const Index test = append(Op::Branch, pos, none, {more});
+            fn_.code[test].target = fn_.code.size();
+            const Index iter_mark = active_.size();
+            const Index item = slot(elem_mir, true);
+            append(Op::VecElement, pos, item, {src_slot, index});
+            const Index cloned_item = emit_clone_value(item, elem_type, pos);
+            append(Op::VecPush, pos, none, {out_vec, cloned_item});
+            close(iter_mark, pos);
+
+            fn_.code[append(Op::Binary, pos, index, {index, one})].text = "+";
+            fn_.code[append(Op::Jump, pos)].target = head;
+            fn_.code[test].otherwise = fn_.code.size();
+            return out_vec;
+        }
+        if (detail::is_option(type)) {
+            const Type opt_type = types_.lower(type, pos);
+            const Index result = slot(opt_type);
+            const Index tag = pattern_tag(type, src_slot, pos);
+            const Index some = integer(Type::I32, 0, pos);
+            const Index test = compare_branch(tag, some, pos, "==");
+
+            fn_.code[test].target = fn_.code.size();
+            const Index some_mark = active_.size();
+            const detail::Type& payload_type = type.structure->variants.front().fields.front();
+            const Index payload = slot(types_.lower(payload_type, pos), true);
+            auto& ext = fn_.code[append(Op::Field, pos, payload, {src_slot})];
+            ext.target = 1;
+            ext.integer = 0;
+            const Index cloned_payload = emit_clone_value(payload, payload_type, pos);
+            const Index wrapped = make_variant(opt_type, 0, {cloned_payload}, pos);
+            copy(result, wrapped, pos);
+            close(some_mark, pos);
+            const Index skip = append(Op::Jump, pos);
+
+            fn_.code[test].otherwise = fn_.code.size();
+            const Index none_mark = active_.size();
+            const Index none_val = make_variant(opt_type, 1, {}, pos);
+            copy(result, none_val, pos);
+            close(none_mark, pos);
+
+            fn_.code[skip].target = fn_.code.size();
+            live_ = true;
+            return result;
+        }
+        if (type.kind == detail::Kind::Struct && type.structure) {
+            if (const auto it = analysis_.element_clone_methods.find(type.structure);
+                it != analysis_.element_clone_methods.end()) {
+                const Index out = slot(types_.lower(type, pos));
+                auto& call = fn_.code[append(Op::Call, pos, out, {src_slot})];
+                call.target = ids_.at(it->second);
+                return out;
+            }
+        }
+        unsupported(pos, "cloning this value");
+    }
+
+    Index cloned_receiver(const Expr& e, Scope& scope) {
+        const Index receiver = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        return emit_clone_value(receiver, analysis_.exprs.at(&e.args.front()).type, e.pos);
     }
 
     Index vector_filter(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
@@ -2405,7 +2531,7 @@ private:
         // get의 정수 사본은 다음 인자의 set과 독립적이다.
         if (meta.method == detail::Method::CellGet) {
             const Index receiver = *scope.find(e.args.front().text);
-            const Index result = slot(Type::I32);
+            const Index result = slot(type);
             if (fn_.slots.at(receiver) == Type::CellRef) append(Op::CellRead, e.pos, result, {receiver});
             else copy(result, receiver, e.pos);
             return result;
@@ -2414,12 +2540,35 @@ private:
             const Index receiver = *scope.find(e.args.front().text);
             const Index value = expression(e.args[1], scope);
             if (live_) {
-                if (fn_.slots.at(receiver) == Type::CellRef)
+                if (fn_.slots.at(receiver) == Type::CellRef) {
                     append(Op::CellWrite, e.pos, none, {receiver, value});
-                else
+                } else {
+                    if (types_.owns(fn_.slots.at(receiver))) {
+                        append(Op::Drop, e.pos, none, {receiver});
+                    }
                     append(Op::Bind, e.pos, receiver, {value});
+                }
             }
             return none;
+        }
+        if (meta.method == detail::Method::CellReplace) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index value = expression(e.args[1], scope);
+            if (!live_) return none;
+            const Index result = slot(type);
+            if (fn_.slots.at(receiver) == Type::CellRef) {
+                append(Op::CellSwap, e.pos, result, {receiver, value});
+            } else {
+                copy(result, receiver, e.pos);
+                append(Op::Bind, e.pos, receiver, {value});
+            }
+            return result;
+        }
+        if (meta.method == detail::Method::CellIntoInner) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index result = slot(type);
+            copy(result, receiver, e.pos);
+            return result;
         }
         if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
         if (meta.method == detail::Method::PhiMap) return phi_map(e, scope, meta);
@@ -2437,6 +2586,8 @@ private:
         if (meta.method == detail::Method::ResultMapErr) return result_map_err(e, scope, meta);
         if (meta.method == detail::Method::VecMap) return vector_map(e, scope, meta);
         if (meta.method == detail::Method::VecFilter) return vector_filter(e, scope, meta);
+        if (meta.method == detail::Method::VecClone || meta.method == detail::Method::OptionClone)
+            return cloned_receiver(e, scope);
         if (meta.method == detail::Method::VecIsEmpty) return vector_is_empty(e, scope);
         if (meta.method == detail::Method::VecPop) return vector_pop(e, scope, meta);
         if (meta.method == detail::Method::VecClear) return vector_clear(e, scope);
@@ -2515,6 +2666,10 @@ private:
         args.resize(hidden + e.args.size() + meta.default_arguments.size());
         const bool projection = e.kind == K::Field || e.kind == K::Index;
         const bool borrowed_method = e.kind == K::Method &&
+            !(meta.method == detail::Method::PhiReveal &&
+              is_owned_detail(analysis_.exprs.at(&e.args.front()).type)) &&
+            meta.method != detail::Method::MutexIntoInner &&
+            meta.method != detail::Method::RwLockIntoInner &&
             (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
             if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
@@ -2620,6 +2775,8 @@ private:
             case detail::Method::ResultMapErr:
             case detail::Method::VecMap:
             case detail::Method::VecFilter:
+            case detail::Method::VecClone:
+            case detail::Method::OptionClone:
             case detail::Method::VecIsEmpty:
             case detail::Method::VecPop:
             case detail::Method::VecClear:
@@ -2629,7 +2786,7 @@ private:
             case detail::Method::CheckedConvert:
             case detail::Method::RoundConvert: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {
-                append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
+                fn_.code[append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)})].text = "phi_reveal";
                 if (fn_.slots.at(args.front()) == Type::Phi) {
                     const Index out = slot(Type::Text);
                     append(Op::Reveal, e.pos, out, {args.front()});
@@ -2661,6 +2818,22 @@ private:
             case detail::Method::VecLen: op = Op::VecLen; break;
             case detail::Method::VecPush: op = Op::VecPush; break;
             case detail::Method::VecRemove: op = Op::VecRemove; break;
+            case detail::Method::VecSwapRemove: op = Op::VecSwapRemove; break;
+            case detail::Method::MutexLock: op = Op::MutexLock; break;
+            case detail::Method::MutexTryLock: op = Op::MutexTryLock; break;
+            case detail::Method::MutexIsPoisoned: op = Op::MutexIsPoisoned; break;
+            case detail::Method::MutexClearPoison: op = Op::MutexClearPoison; break;
+            case detail::Method::MutexIntoInner: op = Op::MutexIntoInner; break;
+            case detail::Method::RwLockRead: op = Op::RwLockRead; break;
+            case detail::Method::RwLockTryRead: op = Op::RwLockTryRead; break;
+            case detail::Method::RwLockWrite: op = Op::RwLockWrite; break;
+            case detail::Method::RwLockTryWrite: op = Op::RwLockTryWrite; break;
+            case detail::Method::RwLockIsPoisoned: op = Op::RwLockIsPoisoned; break;
+            case detail::Method::RwLockClearPoison: op = Op::RwLockClearPoison; break;
+            case detail::Method::RwLockIntoInner: op = Op::RwLockIntoInner; break;
+            case detail::Method::GuardGet: op = Op::GuardGet; break;
+            case detail::Method::GuardSet: op = Op::GuardSet; break;
+            case detail::Method::GuardReplace: op = Op::GuardReplace; break;
             default: unsupported(e.pos, "this method");
             }
         } else {
@@ -2670,6 +2843,8 @@ private:
                 op = Op::DurationFromSeconds;
                 break;
             case B::VecNew: op = Op::MakeStruct; break;
+            case B::MutexNew: op = Op::MutexNew; break;
+            case B::RwLockNew: op = Op::RwLockNew; break;
             case B::ArcNew: {
                 const Index box = slot(type);
                 append(Op::MakeStruct, e.pos, box, std::move(args));
@@ -2831,7 +3006,10 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     for (const auto& [name, sig] : analysis.extern_functions) {
         Module::ExternDecl decl;
         decl.name = name;
-        for (const auto& p : sig.params) decl.params.push_back(types.lower(p, Position{}));
+        for (const auto& p : sig.params) {
+            decl.params.push_back(types.lower(p, Position{}));
+            decl.param_borrowed.push_back(p.shared_structure);
+        }
         decl.result = types.lower(sig.result, Position{});
         module.externs.push_back(std::move(decl));
     }
@@ -2862,6 +3040,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
+        fn.result_borrowed = sig.result.shared_structure;
+        fn.is_async = f.is_async;
         fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
             return c->is_phi_map && &c->body == &f;
         });
@@ -2901,6 +3081,8 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
         fn.method_specialization = decl->type_parameter.has_value();
+        fn.result_borrowed = signature.result.shared_structure;
+        fn.is_async = decl->is_async;
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
         // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.

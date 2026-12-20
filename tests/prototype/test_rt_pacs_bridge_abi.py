@@ -32,6 +32,64 @@ def find_cxx():
     return None
 
 
+def find_openssl_flags():
+    for prefix in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"):
+        inc = Path(prefix) / "include" / "openssl" / "ssl.h"
+        if inc.is_file():
+            return [f"-I{prefix}/include"], [f"-L{prefix}/lib", "-lssl", "-lcrypto"]
+    pkg = shutil.which("pkg-config")
+    if pkg:
+        c = subprocess.run([pkg, "--cflags", "openssl"], capture_output=True, text=True)
+        l = subprocess.run([pkg, "--libs", "openssl"], capture_output=True, text=True)
+        if c.returncode == 0 and l.returncode == 0:
+            return c.stdout.split(), l.stdout.split()
+    if Path("/usr/include/openssl/ssl.h").is_file():
+        return [], ["-lssl", "-lcrypto"]
+    return None
+
+
+def generate_mtls_certs(tmpdir: Path):
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return None
+    (tmpdir / "server_ext.cnf").write_text(
+        "[v3_req]\nsubjectAltName = IP:127.0.0.1,IP:::1,DNS:localhost\nextendedKeyUsage = serverAuth\n",
+        encoding="utf-8",
+    )
+    (tmpdir / "client_ext.cnf").write_text(
+        "[v3_req]\nextendedKeyUsage = clientAuth\n",
+        encoding="utf-8",
+    )
+
+    def run_ossl(*args):
+        res = subprocess.run([openssl, *args], cwd=tmpdir, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            raise RuntimeError(f"openssl {' '.join(args)} failed:\n{res.stderr}")
+
+    run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=SalusPacsTestCA", "-keyout", "ca.key", "-out", "ca.pem")
+    run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=SalusUntrustedCA", "-keyout", "bad_ca.key", "-out", "bad_ca.pem")
+    run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+             "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
+    run_ossl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-out", "server.pem", "-days", "1",
+             "-extfile", str(tmpdir / "server_ext.cnf"), "-extensions", "v3_req")
+    run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+             "-subj", "/CN=SalusPacsClient", "-keyout", "client.key", "-out", "client.csr")
+    run_ossl("x509", "-req", "-in", "client.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-out", "client.pem", "-days", "1",
+             "-extfile", str(tmpdir / "client_ext.cnf"), "-extensions", "v3_req")
+    return {
+        "ca": str(tmpdir / "ca.pem"),
+        "bad_ca": str(tmpdir / "bad_ca.pem"),
+        "server_cert": str(tmpdir / "server.pem"),
+        "server_key": str(tmpdir / "server.key"),
+        "client_cert": str(tmpdir / "client.pem"),
+        "client_key": str(tmpdir / "client.key"),
+    }
+
+
 PACS_PROGRAM = """
 module pacs_bridge_test;
 import salus.dicom;
@@ -199,11 +257,16 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
         cc = find_cc()
         if not cc:
             self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
             shim_obj = tmpdir / "pacs_bridge_shim.o"
             comp = subprocess.run(
-                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
                 capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(comp.returncode, 0, f"pacs shim compile failed:\n{comp.stderr}")
@@ -211,8 +274,12 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
             src = tmpdir / "pacs_app.sal"
             out = tmpdir / "pacs_app"
             src.write_text(PACS_PROGRAM, encoding="utf-8")
+            build_cmd = [str(BINARY), "build", "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                build_cmd.extend(["--link-arg", flag])
+            build_cmd.extend(["-o", str(out), str(src)])
             build = subprocess.run(
-                [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(out), str(src)],
+                build_cmd,
                 capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
@@ -257,6 +324,248 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(res.returncode, 0, f"pacs/bridge adapter syntax check failed:\n{res.stderr}")
+
+    def test_corpus_fixtures_charset_sq_numeric_pixel_and_dimse_tls(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
+
+        ext_program = """
+module pacs_wave5a_ext;
+import salus.dicom;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    let corpus_dir: str = env::arg(0);
+    let tmp_dir: str = env::arg(1);
+    let expected_px_sha: str = env::arg(2);
+    let euckr_orm_hex: str = env::arg(3);
+    let ca_pem: str = env::arg(4);
+    let bad_ca_pem: str = env::arg(5);
+    let srv_cert: str = env::arg(6);
+    let srv_key: str = env::arg(7);
+    let cli_cert: str = env::arg(8);
+    let cli_key: str = env::arg(9);
+
+    // 1. All 4 real DICOM corpus fixtures (UTF-8 & ISO 2022 IR 149 x Explicit & Implicit VR LE)
+    match dicom::open_part10(f"{corpus_dir}/ct-utf8-explicit.dcm") {
+        Ok(d) => {
+            if d.get_raw("00100010") != "Han^CaseU=\u97d3^\u6f22\u5b57=\ud55c^\ud7a3" { return 10; }
+            if dicom::tag_state(d.raw_handle(), "00100010") != 2 { return 11; }
+        },
+        Err(_) => return 12,
+    }
+    match dicom::open_part10(f"{corpus_dir}/ct-utf8-implicit.dcm") {
+        Ok(d) => {
+            if d.get_raw("00100010") != "Han^CaseU=\u97d3^\u6f22\u5b57=\ud55c^\ud7a3" { return 13; }
+        },
+        Err(_) => return 14,
+    }
+    match dicom::open_part10(f"{corpus_dir}/ct-iso2022-explicit.dcm") {
+        Ok(d) => {
+            if d.get_raw("00100010") != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 15; }
+        },
+        Err(_) => return 16,
+    }
+    match dicom::open_part10(f"{corpus_dir}/ct-iso2022-implicit.dcm") {
+        Ok(d) => {
+            if d.get_raw("00100010") != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 17; }
+            match d.attr("00100010") {
+                Ok(dicom::AttrValue::Value(v)) => {
+                    if v != "Han^CaseA=\u97d3^\u6f22\u5b57=\ud55c^\uac00\ub78c" { return 18; }
+                },
+                _ => return 19,
+            }
+            match d.patient_name_phi() {
+                Ok(Some(_)) => {},
+                _ => return 210,
+            }
+            match d.patient_id_phi() {
+                Ok(Some(_)) => {},
+                _ => return 211,
+            }
+        },
+        Err(_) => return 20,
+    }
+
+    // 2. Malformed Latin-1 C1 byte must fail closed with -4
+    match dicom::open_part10(f"{tmp_dir}/bad_latin1.dcm") {
+        Ok(db) => {
+            if db.get_raw("00100010") != "" { return 21; }
+            if dicom::get_tag_str_status(db.raw_handle(), "00100010") != -4 { return 22; }
+            match db.patient_name_phi() {
+                Err(pe) => { if pe.code != -4 { return 212; } },
+                _ => return 213,
+            }
+        },
+        Err(_) => return 23,
+    }
+
+    // 3. CL-56 Absent vs Empty, numeric/binary VRs, Implicit VR LE round-trip, SQ PS3.15, >2 MiB PixelData SHA-256
+    match dicom::open_new() {
+        Ok(ds_in) => {
+            var ds = ds_in;
+            if ds.set("00081030", "LO", "").is_err() { return 24; }
+            match ds.attr("00081030") { Ok(dicom::AttrValue::Empty) => {}, _ => return 25, }
+            match ds.attr("00089998") { Ok(dicom::AttrValue::Absent) => {}, _ => return 26, }
+            if ds.set_u16("00280010", 512).is_err() { return 27; }
+            if dicom::get_tag_str_status(ds.raw_handle(), "00280010") != -1 { return 28; }
+            if ds.set_u32("00280002", 1).is_err() { return 29; }
+            if ds.set_i16("00280120", -1024).is_err() { return 30; }
+            if ds.set_i32("00200013", -9).is_err() { return 31; }
+            if ds.set_f32("00180050", 1.25).is_err() { return 32; }
+            if ds.set_f64("00181160", 120.5).is_err() { return 33; }
+            if ds.set_at("00280009", "00200013").is_err() { return 34; }
+            if ds.get_i64("00280120") != -1024 { return 35; }
+            if ds.get_i64("00200013") != -9 { return 36; }
+            if ds.get_f64("00181160") < 120.4 || ds.get_f64("00181160") > 120.6 { return 37; }
+            if ds.get_at("00280009") != "00200013" { return 38; }
+
+            let sq1 = ds.seq_add_item("00081115").unwrap_or(-1);
+            if sq1 != 0 { return 39; }
+            if ds.seq_set("00081115", 0, "00081150", "UI", "1.2.840.10008.5.1.4.1.1.2").is_err() { return 40; }
+            if ds.seq_set("00081115", 0, "00081155", "UI", "1.2.840.99.77").is_err() { return 41; }
+            if ds.seq_set("00081115", 0, "00100010", "PN", "SECRET^PATIENT").is_err() { return 42; }
+            if ds.seq_add_item("00400275").unwrap_or(-1) != 0 { return 43; }
+            if ds.seq_set("00400275", 0, "00400007", "LO", "PHI-ORDER").is_err() { return 44; }
+            if ds.set_bytes_from_file("7FE00010", "OW", f"{tmp_dir}/pixel_2m.raw").is_err() { return 45; }
+            if ds.get_sha256("7FE00010") != expected_px_sha { return 46; }
+            if ds.set("00100010", "PN", "Lee^Sun").is_err() { return 47; }
+            if ds.set("00100020", "LO", "MRN-EXT-1").is_err() { return 48; }
+            if ds.set("00280301", "CS", "NO").is_err() { return 49; }
+
+            if ds.deidentify().is_err() { return 50; }
+            if ds.get_sha256("7FE00010") != expected_px_sha { return 51; }
+            if ds.get_u16("00280010").unwrap_or(0) != 512 { return 52; }
+            if ds.seq_get("00081115", 0, "00081150") != "1.2.840.10008.5.1.4.1.1.2" { return 53; }
+            if ds.seq_get("00081115", 0, "00100010") != "" { return 54; }
+            let remapped_sq_uid = ds.seq_get("00081115", 0, "00081155");
+            if remapped_sq_uid == "" || remapped_sq_uid == "1.2.840.99.77" { return 55; }
+            if ds.seq_count("00400275").unwrap_or(-1) != 0 { return 56; }
+
+            let imp_dcm = f"{tmp_dir}/imp_out.dcm";
+            if ds.write_with_ts(imp_dcm, dicom::ts_implicit_vr_le()).is_err() { return 57; }
+            match dicom::open_part10(imp_dcm) {
+                Ok(ds_imp) => {
+                    if ds_imp.get_u16("00280010").unwrap_or(0) != 512 { return 58; }
+                    if ds_imp.get_sha256("7FE00010") != expected_px_sha { return 59; }
+                },
+                Err(_) => return 60,
+            }
+
+            // Live TCP C-ECHO & C-STORE SCP/SCU
+            let tcp_srv = dicom::store_scp_start("SALUS_TCP_SCP", 0, f"{tmp_dir}/tcp_store");
+            if tcp_srv < 1 { return 61; }
+            let tcp_port = dicom::scp_port(tcp_srv);
+            if tcp_port < 1 { return 62; }
+            if dicom::c_echo("127.0.0.1", tcp_port, "SCU_A", "SALUS_TCP_SCP", 5000) != 0 { return 63; }
+            if ds.c_store("127.0.0.1", tcp_port, "SCU_A", "SALUS_TCP_SCP", 10000).is_err() { return 64; }
+            if dicom::scp_received_count(tcp_srv) != 1 { return 65; }
+            if dicom::scp_stop(tcp_srv) != 0 { return 66; }
+
+            // Live TLS 1.3 mTLS C-ECHO & C-STORE + untrusted CA negative check
+            if text::byte_len(ca_pem) > 0 {
+                let tls_srv = dicom::store_scp_start_tls("SALUS_TLS_SCP", 0, f"{tmp_dir}/tls_store", srv_cert, srv_key, ca_pem);
+                if tls_srv < 1 { return 67; }
+                let tls_port = dicom::scp_port(tls_srv);
+                if tls_port < 1 { return 68; }
+                if dicom::c_echo_tls("127.0.0.1", tls_port, "SCU_T", "SALUS_TLS_SCP", bad_ca_pem, cli_cert, cli_key, 5000) >= 0 {
+                    return 69;
+                }
+                if dicom::c_echo_tls("127.0.0.1", tls_port, "SCU_T", "SALUS_TLS_SCP", ca_pem, cli_cert, cli_key, 5000) != 0 {
+                    return 70;
+                }
+                if ds.c_store_tls("127.0.0.1", tls_port, "SCU_T", "SALUS_TLS_SCP", ca_pem, cli_cert, cli_key, 10000).is_err() {
+                    return 71;
+                }
+                if dicom::scp_received_count(tls_srv) != 1 { return 72; }
+                if dicom::scp_stop(tls_srv) != 0 { return 73; }
+            }
+        },
+        Err(_) => return 74,
+    }
+
+    // 4. Raw-hex EUC-KR ORM -> MWL transcoding to UTF-8 ISO_IR 192
+    match dicom::open_new() {
+        Ok(ds_kr) => {
+            if dicom::bridge_hl7_orm_hex_to_mwl(euckr_orm_hex, ds_kr.raw_handle()) != 0 { return 75; }
+            if ds_kr.get_raw("00080005") != "ISO_IR 192" { return 76; }
+            if ds_kr.get_raw("00100010") != "\ud64d\uae38\ub3d9^Hong" { return 77; }
+        },
+        Err(_) => return 78,
+    }
+
+    io::println("SALUS_PACS_EXT_OK");
+    return 0;
+}
+"""
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            (tmpdir / "tcp_store").mkdir()
+            (tmpdir / "tls_store").mkdir()
+            px_bytes = bytes(((i * 29 + 3) & 0xFF) for i in range(2100000))
+            (tmpdir / "pixel_2m.raw").write_bytes(px_bytes)
+            px_sha = hashlib.sha256(px_bytes).hexdigest()
+
+            ts_uid = b"1.2.840.10008.1.2.1\x00"
+            bad_cs_bytes = (
+                b"\x00" * 128 + b"DICM"
+                + b"\x02\x00\x10\x00UI" + len(ts_uid).to_bytes(2, "little") + ts_uid
+                + b"\x08\x00\x05\x00CS\x0a\x00ISO_IR 100"
+                + b"\x10\x00\x10\x00PN\x02\x00\x80X"
+            )
+            (tmpdir / "bad_latin1.dcm").write_bytes(bad_cs_bytes)
+
+            euckr_raw = (
+                b"MSH|^~\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M-KR|P|2.5||||||EUC-KR\r"
+                b"PID|1||PAT-KR-HEX||" + "홍길동".encode("euc-kr") + b"^Hong\r"
+                b"OBR|1||ACC-KR-1|STUDY^DESC||||||||||||||||||||CT\r"
+            ).hex()
+
+            certs = generate_mtls_certs(tmpdir) if ossl else None
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            src = tmpdir / "pacs_ext.sal"
+            out = tmpdir / "pacs_ext"
+            src.write_text(ext_program, encoding="utf-8")
+            build_cmd = [str(BINARY), "build", "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                build_cmd.extend(["--link-arg", flag])
+            build_cmd.extend(["-o", str(out), str(src)])
+            build = subprocess.run(build_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(build.returncode, 0, build.stderr)
+
+            args = [
+                str(ROOT / "review/m1-dicom/corpus"),
+                str(tmpdir),
+                px_sha,
+                euckr_raw,
+                certs["ca"] if certs else "",
+                certs["bad_ca"] if certs else "",
+                certs["server_cert"] if certs else "",
+                certs["server_key"] if certs else "",
+                certs["client_cert"] if certs else "",
+                certs["client_key"] if certs else "",
+            ]
+            run = subprocess.run([str(out), *args], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"ext failed rc={run.returncode} stderr={run.stderr}")
+            self.assertIn("SALUS_PACS_EXT_OK", run.stdout)
+            stored_tcp = list((tmpdir / "tcp_store").glob("*.dcm"))
+            self.assertEqual(len(stored_tcp), 1)
+            if certs:
+                stored_tls = list((tmpdir / "tls_store").glob("*.dcm"))
+                self.assertEqual(len(stored_tls), 1)
 
 
 if __name__ == "__main__":

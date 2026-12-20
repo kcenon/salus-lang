@@ -35,7 +35,7 @@ export fn triage_weight(event_type: str, severity: str) -> i32 {
 #[req("REQ-HL7-SLA")]
 #[risk_control("RC-HL7-SLA", hazard = "HZ-HL7-LATE-ACK")]
 export fn meets_ack_sla(elapsed: Duration) -> bool
-pre(elapsed >= 0[ns])
+    pre(elapsed >= 0[ns])
 {
     elapsed <= ACK_SLA_BUDGET
 }
