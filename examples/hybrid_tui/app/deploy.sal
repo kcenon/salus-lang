@@ -1,0 +1,373 @@
+// Pure-Salus hybrid deploy state, layout renderer, and headless driver for examples/hybrid_tui.
+module app.deploy;
+
+import salus.tui;
+
+export struct DeployOutcome {
+    export completed: bool;
+    export cancelled: bool;
+    export target: str;
+    export note: str;
+    export frames_rendered: i32;
+    export last_diff_cells: i32;
+    export min_incremental_diff: i32;
+    export last_screen_text: str;
+    export summary_line: str;
+}
+
+#[req("REQ-HYBRID-TUI-002")]
+export fn target_name(index: i32) -> str {
+    if index == 1 {
+        return "production";
+    }
+    if index == 2 {
+        return "preview";
+    }
+    "staging"
+}
+
+fn target_badge(index: i32) -> str {
+    if index == 1 {
+        return "[WARN] PRODUCTION-GATE";
+    }
+    if index == 2 {
+        return "[OK] PREVIEW-SANDBOX";
+    }
+    "[OK] STAGING-READY"
+}
+
+fn target_trend(index: i32) -> Vec<i32> {
+    var series: Vec<i32> = Vec::<i32>::new();
+    if index == 1 {
+        series.push(30);
+        series.push(35);
+        series.push(33);
+        series.push(42);
+        series.push(40);
+        series.push(48);
+        return series;
+    }
+    if index == 2 {
+        series.push(8);
+        series.push(12);
+        series.push(9);
+        series.push(15);
+        series.push(11);
+        series.push(14);
+        return series;
+    }
+    series.push(10);
+    series.push(14);
+    series.push(18);
+    series.push(22);
+    series.push(19);
+    series.push(25);
+    series
+}
+
+fn target_list_items() -> Vec<str> {
+    var items: Vec<str> = Vec::<str>::new();
+    items.push("staging");
+    items.push("production");
+    items.push("preview");
+    items
+}
+
+fn deploy_key_hints(focus_pane: i32) -> Vec<tui::KeyHint> {
+    var hints: Vec<tui::KeyHint> = Vec::<tui::KeyHint>::new();
+    if focus_pane == 0 {
+        hints.push(tui::key_hint("Up/Down", "Target"));
+        hints.push(tui::key_hint("Tab", "Note"));
+        hints.push(tui::key_hint("Enter", "Deploy"));
+        hints.push(tui::key_hint("Esc/q", "Cancel"));
+    } else {
+        hints.push(tui::key_hint("Type", "Note"));
+        hints.push(tui::key_hint("Bksp", "Del"));
+        hints.push(tui::key_hint("Tab", "Target"));
+        hints.push(tui::key_hint("Enter", "Deploy"));
+        hints.push(tui::key_hint("Esc", "Cancel"));
+    }
+    hints
+}
+
+#[req("REQ-HYBRID-TUI-001")]
+export fn resolve_note(raw: str) -> str {
+    if raw == "" {
+        return "default";
+    }
+    raw
+}
+
+#[req("REQ-HYBRID-TUI-001")]
+export fn format_result(target: str, note: str, mode_label: str) -> str {
+    f"deploy target={target} note={note} mode={mode_label}"
+}
+
+#[req("REQ-HYBRID-TUI-001")]
+export fn format_cancelled(mode_label: str) -> str {
+    f"deploy cancelled mode={mode_label}"
+}
+
+fn draw_box_for_focus(
+    b: &mut tui::Buffer,
+    r: &tui::Rect,
+    title: str,
+    focused: bool,
+    caps: &tui::TerminalCaps,
+) -> tui::Rect {
+    let normal_border = tui::style_fg(tui::color_white());
+    let focus_border = tui::style_bold(tui::color_cyan());
+    let normal_title = tui::style_bold(tui::color_white());
+    let focus_title = tui::style_bold(tui::color_cyan());
+    let border = tui::border_for_caps(tui::BorderStyle::Round, caps);
+    if focused {
+        return tui::draw_box(b, r, border, title, &focus_border, &focus_title);
+    }
+    tui::draw_box(b, r, border, title, &normal_border, &normal_title)
+}
+
+#[req("REQ-HYBRID-TUI-002")]
+#[req("REQ-HYBRID-TUI-003")]
+export fn render_deploy(
+    scr: &mut tui::Screen,
+    list: &tui::ListState,
+    input: &tui::TextInputState,
+    focus: &tui::FocusRing,
+) {
+    tui::screen_clear(scr);
+    let cols = scr.cols;
+    let rows = scr.rows;
+    let full = tui::rect_new(0, 0, cols, rows);
+    let chrome = tui::split_chrome(&full, 1, 2);
+
+    let pane_label: str = if focus.active == 0 {
+        "Target"
+    } else {
+        "Note"
+    };
+    let hdr_style = tui::style_highlight(tui::color_white(), tui::color_blue());
+    tui::draw_status_bar(
+        &mut scr.back,
+        &chrome.header,
+        "SALUS HYBRID DEPLOY TUI",
+        f"{cols}x{rows} pane={pane_label}",
+        &hdr_style,
+    );
+
+    let panes = tui::split_responsive(&chrome.body, 40, 56);
+    let left_inner = draw_box_for_focus(
+        &mut scr.back,
+        &panes.first,
+        "Deploy Target",
+        tui::focus_is(focus, 0),
+        &scr.caps,
+    );
+    let right_inner = draw_box_for_focus(
+        &mut scr.back,
+        &panes.second,
+        "Release Summary & Note",
+        tui::focus_is(focus, 1),
+        &scr.caps,
+    );
+
+    let items = target_list_items();
+    let plain = tui::style_plain();
+    let sel_style = tui::style_highlight(tui::color_black(), tui::color_cyan());
+    tui::draw_picker(&mut scr.back, &left_inner, &items, list, &plain, &sel_style, "> ");
+
+    if right_inner.width > 0 && right_inner.height >= 4 {
+        let tgt = target_name(list.selected);
+        let badge = target_badge(list.selected);
+        let note_shown = resolve_note(input.value);
+        let bold_green = tui::style_bold(tui::color_green());
+        let bold_yellow = tui::style_bold(tui::color_yellow());
+        tui::buffer_draw_text(
+            &mut scr.back,
+            right_inner.x,
+            right_inner.y,
+            f"Target : {tgt}",
+            &plain,
+            right_inner.width,
+        );
+        if list.selected == 1 {
+            tui::buffer_draw_text(
+                &mut scr.back,
+                right_inner.x,
+                right_inner.y + 1,
+                badge,
+                &bold_yellow,
+                right_inner.width,
+            );
+        } else {
+            tui::buffer_draw_text(
+                &mut scr.back,
+                right_inner.x,
+                right_inner.y + 1,
+                badge,
+                &bold_green,
+                right_inner.width,
+            );
+        }
+        let field_rect = tui::rect_new(right_inner.x, right_inner.y + 2, right_inner.width, 1);
+        let dim = tui::style_dim();
+        let input_focus = tui::style_bold(tui::color_cyan());
+        tui::draw_text_input(&mut scr.back, &field_rect, input, &plain, &input_focus, &dim);
+
+        if right_inner.height >= 5 {
+            let ready_steps: i32 = if input.value == "" {
+                1
+            } else {
+                2
+            };
+            let gauge_rect = tui::rect_new(right_inner.x, right_inner.y + 4, right_inner.width, 1);
+            tui::draw_gauge(
+                &mut scr.back,
+                &gauge_rect,
+                ready_steps,
+                2,
+                f"note={note_shown}",
+                &bold_green,
+                &dim,
+                scr.caps.unicode_box,
+            );
+            if right_inner.height >= 6 {
+                let trend = target_trend(list.selected);
+                let trend_rect = tui::rect_new(
+                    right_inner.x,
+                    right_inner.y + 5,
+                    right_inner.width,
+                    1,
+                );
+                let trend_style = tui::style_fg(tui::color_cyan());
+                tui::draw_sparkline(
+                    &mut scr.back,
+                    &trend_rect,
+                    &trend,
+                    &trend_style,
+                    scr.caps.unicode_box,
+                );
+            }
+        }
+    }
+
+    let ftr_split = tui::split_vertical(&chrome.footer, 1);
+    let tgt_now = target_name(list.selected);
+    let cmd_preview = format_result(tgt_now, resolve_note(input.value), "tui");
+    let sub_style = tui::style_fg(tui::color_cyan());
+    tui::draw_status_bar(&mut scr.back, &ftr_split.first, cmd_preview, "READY", &sub_style);
+
+    let hints = deploy_key_hints(focus.active);
+    let k_style = tui::style_bold(tui::color_yellow());
+    let d_style = tui::style_plain();
+    tui::draw_keymap_bar(&mut scr.back, &ftr_split.second, &hints, &k_style, &d_style);
+}
+
+/// Applies one event to `list`, `input`, and `focus`.
+/// Returns `0` to keep running, `1` on Enter confirmation, `-1` on cancellation.
+#[req("REQ-HYBRID-TUI-002")]
+export fn step_deploy(
+    list: &mut tui::ListState,
+    input: &mut tui::TextInputState,
+    focus: &mut tui::FocusRing,
+    ev: &tui::Event,
+) -> i32 {
+    if tui::is_cancel(ev) {
+        return -1;
+    }
+    if focus.active == 0 && tui::is_quit(ev) {
+        return -1;
+    }
+    if tui::focus_handle_tab(focus, ev) {
+        input.focused = tui::focus_is(focus, 1);
+        return 0;
+    }
+    if focus.active == 0 {
+        if tui::list_handle_event(list, ev, 3) {
+            return 1;
+        }
+        return 0;
+    }
+    if tui::input_handle_event(input, ev) {
+        return 1;
+    }
+    0
+}
+
+/// Runs the hybrid deploy UI loop cleanly without an interactive TTY using explicit `caps`.
+#[req("REQ-HYBRID-TUI-001")]
+#[req("REQ-HYBRID-TUI-003")]
+export fn run_headless_with_caps(
+    input_q: &mut tui::TestInput,
+    cols: i32,
+    rows: i32,
+    caps: &tui::TerminalCaps,
+) -> DeployOutcome {
+    var scr = tui::screen_new_with_caps(cols, rows, caps);
+    var list = tui::list_new(3);
+    var note_input = tui::input_new("", "release-note", 24, false);
+    var focus = tui::focus_new(2);
+
+    render_deploy(&mut scr, &list, &note_input, &focus);
+    let _ = tui::screen_commit(&mut scr);
+
+    var min_inc: i32 = 999999;
+    var done: bool = false;
+    var cancelled: bool = false;
+
+    while !done && !cancelled {
+        let ev = tui::test_next_event(input_q);
+        if ev.raw == 0 {
+            continue;
+        }
+        match tui::event_kind(&ev) {
+            tui::EventKind::Resize(new_c, new_r) => {
+                tui::screen_resize(&mut scr, new_c, new_r);
+                render_deploy(&mut scr, &list, &note_input, &focus);
+                let _ = tui::screen_commit(&mut scr);
+                continue;
+            },
+            _ => {},
+        }
+        let res = step_deploy(&mut list, &mut note_input, &mut focus, &ev);
+        if res == 1 {
+            done = true;
+            break;
+        }
+        if res == -1 {
+            cancelled = true;
+            break;
+        }
+        render_deploy(&mut scr, &list, &note_input, &focus);
+        let _ = tui::screen_commit(&mut scr);
+        if scr.last_diff_cells > 0 && scr.last_diff_cells < min_inc {
+            min_inc = scr.last_diff_cells;
+        }
+    }
+
+    let tgt = target_name(list.selected);
+    let note = resolve_note(note_input.value);
+    let summary: str = if cancelled {
+        format_cancelled("tui")
+    } else {
+        format_result(tgt, note, "tui")
+    };
+    DeployOutcome {
+        completed: done,
+        cancelled: cancelled,
+        target: tgt,
+        note: note,
+        frames_rendered: scr.frame_count,
+        last_diff_cells: scr.last_diff_cells,
+        min_incremental_diff: min_inc,
+        last_screen_text: tui::screen_plain_text(&scr),
+        summary_line: summary,
+    }
+}
+
+/// Runs the hybrid deploy UI loop cleanly without an interactive TTY using `tui::TestInput`.
+#[req("REQ-HYBRID-TUI-001")]
+#[req("REQ-HYBRID-TUI-003")]
+export fn run_headless(input_q: &mut tui::TestInput, cols: i32, rows: i32) -> DeployOutcome {
+    let caps = tui::caps_default();
+    run_headless_with_caps(input_q, cols, rows, &caps)
+}

@@ -22,7 +22,7 @@ python3 -IB tools/verify.py --full                                           # �
 | **1. 단일 파일 실습** | `salus test --engines=both <파일.sal>` | 기본 문법, 계약, RAII 해제 순서, 비동기 채널, CPU job, 추적성 |
 | **2. 의료 `.salproj` 프로젝트 (11종)** | `salus verify <프로젝트.salproj>` | 다중 모듈 UCUM 단위, `Lps`/`Ras` 좌표, `Phi<T>`, 코드 검증, `task::supervise`, `stdlib/salus/` |
 | **3. 아키텍처 패턴 예제 (6종)** | `salus verify` / `emit-llvm --no-salus-runtime` | 런타임 없는 임베디드, 순수 라이브러리, 리플레이 CLI, MLLP 브리지, 원자적 파일 보관소, 배치 엔진 |
-| **4. Tier-0 TUI 앱 (3종)** | `salus verify <tui.salproj>` | 터미널 드라이버와 분리된 결정론적 프레임버퍼 UI (`ADR-011`) |
+| **4. TUI 및 하이브리드 CLI/TUI 앱 (4종)** | `salus verify <tui.salproj>` | 결정론적 프레임버퍼 UI (`ADR-011`) 및 순수 Salus [`salus.tui`](../stdlib/salus/tui.sal) 셀 차이 렌더링·하이브리드 CLI+TUI |
 | **5. DICOM 및 v1.1/v1.2 스위트** | `salus verify` / `tests/dicom/` | 루프백 DIMSE C-ECHO/C-STORE/Q-R과 MWL·StgCmt·MPPS·FHIR IG/R5·3D 볼륨 |
 | **6. 제품 설계 예시 (3종)** | `python3 -B tools/doccheck/check.py --syntax` | 미래 제품 목표 문법 예시(실행 대상 아님) |
 
@@ -75,9 +75,10 @@ python3 -IB tools/verify.py --full                                           # �
 
 | 프로젝트 | 주요 내용 |
 |---|---|
-| [med_ops_tui/](med_ops_tui/README.ko.md) | `Phi<str>` 대체 식별자, 좌우 대조 확인 단계, 유휴 잠금을 갖춘 격리 조정 TUI |
-| [icu_dashboard_tui/](icu_dashboard_tui/README.ko.md) | 경보 우선순위, CJK 표시 폭 계산, ANSI/텍스트 배지를 갖춘 ICU 다병상 모니터 |
-| [viewer_state_tui/](viewer_state_tui/README.ko.md) | `Lps`/`Ras` 변환, W/L 프리셋, 환자 전환 마스킹을 갖춘 4패널 뷰어 상태 모델 |
+| [med_ops_tui/](med_ops_tui/README.ko.md) | `Phi<str>` 대체 식별자, 좌우 대조 확인 단계, 유휴 잠금과 `salus.tui` 라이브 셀 차이 UI를 갖춘 격리 조정 TUI |
+| [icu_dashboard_tui/](icu_dashboard_tui/README.ko.md) | 경보 우선순위, CJK 표시 폭 계산, ANSI/텍스트 배지와 `salus.tui` 라이브 UI를 갖춘 ICU 다병상 모니터 |
+| [viewer_state_tui/](viewer_state_tui/README.ko.md) | `Lps`/`Ras` 변환, W/L 프리셋, 환자 전환 마스킹과 `salus.tui` 라이브 UI를 갖춘 4패널 뷰어 상태 모델 |
+| [hybrid_tui/](hybrid_tui/README.ko.md) | 스크립트 CLI와 대화형 셀 차이 TUI를 자동 전환하는 순수 Salus 하이브리드 배포 피커 (`salus.tui` + `salus.cli`) |
 
 ## 5. DICOM 루프백 및 v1.1/v1.2 수용 예제
 

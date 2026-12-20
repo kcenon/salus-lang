@@ -109,7 +109,7 @@ The `med.ops` reconciliation CLI rules in [08 §8.14](08-roadmap.md#814-gui-supp
 
 ## 7. Full-Screen Fixed-Layout TUI Screenshots
 
-These full-screen TUI screenshots were captured from an actual virtual terminal (`80x24` PTY) updated in place on single-key input using `term::open()` (alternate screen + raw mode) and `term::write()` (`\x1b[H` in-place redraw).
+These full-screen TUI screenshots were captured from actual virtual PTY sessions rendered in place through the [`salus.tui`](../stdlib/salus/tui.sal) double-buffered cell-diff engine (`tui::Screen` / `tui::present`) on top of `term::open()` (alternate screen + raw mode).
 
 ### 7.1 `med.ops` Quarantined Imaging & Alarm Reconciliation TUI ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
 
@@ -122,3 +122,29 @@ These full-screen TUI screenshots were captured from an actual virtual terminal 
 ### 7.3 4-Panel Imaging Viewer Deterministic State Model TUI ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
 
 ![viewer_state_tui full-screen TUI screenshot](images/tui/viewer_state_tui.svg)
+
+### 7.4 Hybrid CLI + TUI Deploy Example ([examples/hybrid_tui](../examples/hybrid_tui/README.md))
+
+![hybrid_tui full-screen TUI screenshot](images/tui/hybrid_tui.svg)
+
+## 8. Pure-Salus TUI Standard Library (`stdlib/salus/tui.sal`) & Hybrid CLI/TUI Pattern
+
+Building directly on the seven built-in `term::*` primitives without adding external terminal dependencies, C/C++ shims, or FFI calls, [`salus.tui`](../stdlib/salus/tui.sal) provides a complete pure-Salus TUI toolkit verified across all three engines:
+
+![salus.tui capability probing, TrueColor widgets, and compact ASCII fallback](images/tui/salus_tui_capabilities.svg)
+
+| Capability | Pure-Salus API in `salus.tui` | Guarantee |
+|---|---|---|
+| **Hybrid CLI vs TUI Resolution** | `UiMode`, `select_mode`, `resolve_mode(has_cli_override)` | Runs one-shot scriptable CLI when positional args, `--no-tui`/`--cli`, or non-TTY pipes/CI are active; launches interactive TUI only on real TTYs. |
+| **Terminal Capability Probing** | `TerminalCaps`, `caps_default`, `caps_from_env`, `detect_caps`, `border_for_caps` | Probes `NO_COLOR`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TMUX`, and `SSH_TTY` conservatively (`dumb`/`vt100` -> `BorderStyle::Ascii`, `TMUX` disables direct sync/hyperlinks). |
+| **4-Tier Color & SGR Styling** | `color_rgb`, `color_256`, `rgb_to_256`, `rgb_to_ansi16`, `downsample_color`, `Style` (`italic`, `strikethrough`), `sgr_for_style` | Downsamples TrueColor/256-color to `TrueColor`/`256`/`16`/`Mono` and omits color SGR sequences completely when `NO_COLOR` or `Mono` is active. |
+| **Double-Buffered Cell-Diff Screen & Sync Output** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | Compares `front` and `back` cell grids (`cols * rows`), wraps non-empty frames in `DECSET 2026` (`\x1b[?2026h`..`\x1b[?2026l`) when supported, and emits only changed cells. |
+| **Typed Events, Titles & Hyperlinks** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | Decodes keys, arrows, PageUp/Down, Ctrl-C, and `SIGWINCH` resize cleanly via `&Event`, strips control bytes in `OSC 0` titles and `OSC 8` hyperlinks, and degrades links to plain labels when unsupported. |
+| **UTF-8 / CJK Display Width** | `display_width`, `truncate_width`, `utf8_char_width` | Treats box-drawing (`0xE2`) and block elements (`▁..█`, `░`) as width 1 and CJK/Hangul (`0xE3..0xED`, 4-byte) as width 2, maintaining wide-char cell invariants on overwrite. |
+| **Responsive Layout & Widgets** | `LayoutBreakpoint`, `split_chrome`, `split_responsive`, `centered_rect`, `BorderStyle::Ascii`, `draw_box`, `ListState`/`draw_picker`, `TextInputState`, `FocusRing`, `KeyHint`/`draw_keymap_bar`, `draw_status_bar`, `draw_gauge`, `draw_sparkline`, `draw_paragraph`, `draw_tabs`, `draw_table`, `draw_dialog`, `draw_scrollbar` | Switches side-by-side splits to vertical stacking on compact terminals (`SIGWINCH`), displays keyboard shortcuts on screen, filters control characters, and falls back to ASCII gauges/sparklines/scrollbars/borders when Unicode box drawing is unavailable. |
+| **Headless 3-Engine UI Testing** | `TestInput`, `push_*`, `test_next_event`, `screen_plain_text`, `screen_contains` | Tests navigation, `Tab` focus changes, text editing, resize reflow, capability degradation, and cancellation deterministically across AST, MIR, and LLVM Native without a TTY. |
+
+> **Scope Boundary (Pure-Salus Stdlib)**: Input decoding is constrained to the normalized key and `SIGWINCH` integers returned by runtime `term::read_event`. Mouse tracking (`SGR 1006`), bracketed paste (`DECSET 2004`), Kitty keyboard protocol sequences, and terminal image protocols (`Sixel`/Kitty graphics) remain out of scope until corresponding `term::*` runtime primitives are introduced.
+
+See [examples/hybrid_tui](../examples/hybrid_tui/README.md) for the canonical hybrid `deploy` CLI + TUI example and [tests/prototype/test_stdlib_tui.py](../tests/prototype/test_stdlib_tui.py) for the 3-engine stdlib suite.
+

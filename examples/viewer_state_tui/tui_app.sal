@@ -1,75 +1,170 @@
-// ADR-011 Phase 2/3: term::* 선형 리소스 기반 풀스크린 4패널 영상 뷰어 상태 모델 TUI 진입점이다.
-// 실행: compiler/prototype/build/salus run --engine mir examples/viewer_state_tui/tui_app.sal
+// ADR-011 / Hybrid CLI+TUI: pure-Salus salus.tui cell-diff TUI + non-TTY/CLI fallback for 4-panel viewer.
+// Run live TTY: compiler/prototype/build/salus run --engine mir examples/viewer_state_tui/tui_app.sal
+// Run CLI mode: compiler/prototype/build/salus run examples/viewer_state_tui/tui_app.sal -- --no-tui
 module viewer_state_tui.tui_app;
 
 import view.viewport;
 import view.display_list;
+import salus.tui;
 
-fn write_frame(t: &mut Terminal, frame: str) {
-    let size = text::byte_len(frame);
-    let buf = bytes::from_text(frame, size);
-    let _ = term::write(t, buf);
-    bytes::drop(buf);
+fn viewer_hints() -> Vec<tui::KeyHint> {
+    var hints: Vec<tui::KeyHint> = Vec::<tui::KeyHint>::new();
+    hints.push(tui::key_hint("1-4", "Preset"));
+    hints.push(tui::key_hint("Up/Dn", "Z+-"));
+    hints.push(tui::key_hint("s", "Switch"));
+    hints.push(tui::key_hint("v", "Verify"));
+    hints.push(tui::key_hint("q", "Quit"));
+    hints
 }
 
-fn event_to_cmd(ev: i32) -> str {
-    if ev == 49 { // '1'
-        return "soft";
+fn draw_viewer(scr: &mut tui::Screen, s: &viewport::ViewerState) {
+    tui::screen_clear(scr);
+    let cols = scr.cols;
+    let rows = scr.rows;
+    let full = tui::rect_new(0, 0, cols, rows);
+    let chrome = tui::split_chrome(&full, 1, 2);
+
+    let hdr_st = tui::style_highlight(tui::color_white(), tui::color_blue());
+    tui::draw_status_bar(
+        &mut scr.back,
+        &chrome.header,
+        f"SALUS 4-PANEL VIEWER TUI  |  CTX={s.context_id}",
+        f"Preset={s.preset_name}  {cols}x{rows}",
+        &hdr_st,
+    );
+
+    let plain = tui::style_plain();
+    let cyan_b = tui::style_bold(tui::color_cyan());
+    let green_b = tui::style_bold(tui::color_green());
+    let red_b = tui::style_bold(tui::color_red());
+    let yellow_b = tui::style_bold(tui::color_yellow());
+
+    if !s.context_verified {
+        let blanked = tui::draw_box(
+            &mut scr.back,
+            &chrome.body,
+            tui::BorderStyle::Round,
+            "Clinical Viewports Blanked",
+            &red_b,
+            &red_b,
+        );
+        if blanked.width > 0 && blanked.height >= 2 {
+            tui::buffer_draw_text(
+                &mut scr.back,
+                blanked.x,
+                blanked.y,
+                f"[BLANKED] PATIENT CONTEXT UNVERIFIED ({s.context_id})",
+                &red_b,
+                blanked.width,
+            );
+            tui::buffer_draw_text(
+                &mut scr.back,
+                blanked.x,
+                blanked.y + 1,
+                "ALL 4 CLINICAL PANELS HIDDEN - Press [v] to verify",
+                &plain,
+                blanked.width,
+            );
+        }
+    } else {
+        let halves = tui::split_vertical_pct(&chrome.body, 50);
+        let top_row = tui::split_horizontal_pct(&halves.first, 50);
+        let bot_row = tui::split_horizontal_pct(&halves.second, 50);
+
+        let p1 = tui::draw_box(&mut scr.back, &top_row.first, tui::BorderStyle::Round, "1: AXIAL MPR", &cyan_b, &cyan_b);
+        let p2 = tui::draw_box(&mut scr.back, &top_row.second, tui::BorderStyle::Round, "2: SAGITTAL MPR", &cyan_b, &cyan_b);
+        let p3 = tui::draw_box(&mut scr.back, &bot_row.first, tui::BorderStyle::Round, "3: CORONAL MPR", &cyan_b, &cyan_b);
+        let p4 = tui::draw_box(&mut scr.back, &bot_row.second, tui::BorderStyle::Round, "4: 3D VOLUME", &cyan_b, &cyan_b);
+
+        if p1.width > 0 && p1.height >= 2 {
+            tui::buffer_draw_text(&mut scr.back, p1.x, p1.y, f"Z = {s.z_mm}", &plain, p1.width);
+            tui::buffer_draw_text(
+                &mut scr.back,
+                p1.x,
+                p1.y + 1,
+                f"W/L: {s.preset_name} ({s.window_w}/{s.window_l})",
+                &green_b,
+                p1.width,
+            );
+        }
+        if p2.width > 0 && p2.height >= 2 {
+            tui::buffer_draw_text(&mut scr.back, p2.x, p2.y, f"X = {s.x_mm}", &plain, p2.width);
+            tui::buffer_draw_text(&mut scr.back, p2.x, p2.y + 1, "Orientation: LPS -> RAS", &plain, p2.width);
+        }
+        if p3.width > 0 && p3.height >= 2 {
+            tui::buffer_draw_text(&mut scr.back, p3.x, p3.y, f"Y = {s.y_mm}", &plain, p3.width);
+            tui::buffer_draw_text(&mut scr.back, p3.x, p3.y + 1, "Crosshair: SYNCED", &plain, p3.width);
+        }
+        if p4.width > 0 && p4.height >= 2 {
+            tui::buffer_draw_text(&mut scr.back, p4.x, p4.y, f"Preset={s.preset_name}", &green_b, p4.width);
+            tui::buffer_draw_text(&mut scr.back, p4.x, p4.y + 1, "Context: VERIFIED (Non-PHI)", &plain, p4.width);
+        }
     }
-    if ev == 50 { // '2'
-        return "lung";
+
+    let ftr = tui::split_vertical(&chrome.footer, 1);
+    let summary = display_list::render_display_list(s);
+    if s.context_verified {
+        tui::draw_status_bar(&mut scr.back, &ftr.first, summary, f"CTX={s.context_id}", &green_b);
+    } else {
+        tui::draw_status_bar(&mut scr.back, &ftr.first, summary, f"CTX={s.context_id}", &red_b);
     }
-    if ev == 51 { // '3'
-        return "bone";
+    let hints = viewer_hints();
+    tui::draw_keymap_bar(&mut scr.back, &ftr.second, &hints, &yellow_b, &plain);
+}
+
+fn event_to_cmd(ev: &tui::Event) -> str {
+    match tui::event_kind(ev) {
+        tui::EventKind::Char(49) => "soft",
+        tui::EventKind::Char(50) => "lung",
+        tui::EventKind::Char(51) => "bone",
+        tui::EventKind::Char(52) => "brain",
+        tui::EventKind::Up => "z+",
+        tui::EventKind::Down => "z-",
+        tui::EventKind::Char(115) => "switch",
+        tui::EventKind::Char(118) => "verify",
+        tui::EventKind::Enter => "verify",
+        _ => "",
     }
-    if ev == 52 { // '4'
-        return "brain";
-    }
-    if ev == 1010 { // Up
-        return "z+";
-    }
-    if ev == 1011 { // Down
-        return "z-";
-    }
-    if ev == 115 { // 's' (switch patient context -> blank)
-        return "switch";
-    }
-    if ev == 118 || ev == 1001 { // 'v' or Enter (verify context)
-        return "verify";
-    }
-    ""
 }
 
 fn main() {
-    if term::is_tty() == 0 {
-        io::println("viewer_state_tui/tui_app.sal requires an interactive TTY");
-        return;
+    var state = viewport::initial_state();
+    match tui::resolve_mode(false) {
+        tui::UiMode::Cli => {
+            io::println(display_list::render_display_list(&state));
+            return;
+        },
+        tui::UiMode::Tui => {},
     }
 
     let term = term::open();
-    var state = viewport::initial_state();
-    var cols = term::cols(term);
-    var rows = term::rows(term);
-    write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
+    let _ = tui::set_title(term, "salus 4-panel viewer");
+    var scr = tui::screen_new(term::cols(term), term::rows(term));
+    draw_viewer(&mut scr, &state);
+    let _ = tui::present(term, &mut scr);
 
     while true {
-        let ev = term::read_event(term, 500);
-        if ev == -1 || ev == 113 || ev == 1099 { // EOF, 'q', Ctrl-C
+        let ev = tui::poll_event(term, 500);
+        if tui::is_quit(&ev) {
             break;
         }
-        if ev == 0 {
+        if ev.raw == 0 {
             continue;
         }
-        if ev == 2000 {
-            cols = term::cols(term);
-            rows = term::rows(term);
-            write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
-            continue;
+        match tui::event_kind(&ev) {
+            tui::EventKind::Resize(new_c, new_r) => {
+                tui::screen_resize(&mut scr, new_c, new_r);
+                draw_viewer(&mut scr, &state);
+                let _ = tui::present(term, &mut scr);
+                continue;
+            },
+            _ => {},
         }
-        let cmd = event_to_cmd(ev);
+        let cmd = event_to_cmd(&ev);
         if cmd != "" {
             state = viewport::apply_event(&state, cmd);
-            write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
+            draw_viewer(&mut scr, &state);
+            let _ = tui::present(term, &mut scr);
         }
     }
 

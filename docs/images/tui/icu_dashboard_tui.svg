@@ -1,24 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="347" viewBox="0 0 640 347">
-  <rect x="0.5" y="0.5" width="639" height="346" rx="10" fill="#141821" stroke="#2f3647"/>
-  <path d="M 1 10 Q 1 1 10 1 L 630 1 Q 639 1 639 10 L 639 36 L 1 36 Z" fill="#1f2430"/>
-  <line x1="1" y1="36" x2="639" y2="36" stroke="#2f3647"/>
-  <circle cx="20" cy="18" r="6" fill="#ef4444"/>
-  <circle cx="40" cy="18" r="6" fill="#eab308"/>
-  <circle cx="60" cy="18" r="6" fill="#22c55e"/>
-  <text x="320" y="23" text-anchor="middle" fill="#8b97b1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600">salus run --engine mir examples/icu_dashboard_tui/tui_app.sal</text>
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">
-    <text x="18" y="65" xml:space="preserve"><tspan fill="#e2e8f0">+==========================================================================+</tspan></text>
-    <text x="18" y="86" xml:space="preserve"><tspan fill="#e2e8f0">| </tspan><tspan fill="#38bdf8" font-weight="700">SALUS ICU MULTI-BED MONITOR</tspan><tspan fill="#e2e8f0">   |  </tspan><tspan fill="#f87171" font-weight="700">UNACKED CRITICAL: 1</tspan><tspan fill="#e2e8f0">   |  80x24          |</tspan></text>
-    <text x="18" y="107" xml:space="preserve"><tspan fill="#e2e8f0">+--------------------------------------------------------------------------+</tspan></text>
-    <text x="18" y="128" xml:space="preserve"><tspan fill="#e2e8f0">| BED    SEVERITY STATE   VITALS (HR / SpO2 / SBP)                         |</tspan></text>
-    <text x="18" y="149" xml:space="preserve"><tspan fill="#e2e8f0">+--------------------------------------------------------------------------+</tspan></text>
-    <text x="18" y="170" xml:space="preserve"><tspan fill="#e2e8f0">|   BED-01 </tspan><tspan fill="#4ade80" font-weight="700">[OK]  </tspan><tspan fill="#e2e8f0"> (-) HR=76 SpO2=98% SBP=122                               |</tspan></text>
-    <text x="18" y="191" xml:space="preserve"><tspan fill="#e2e8f0">| &gt; BED-02 </tspan><tspan fill="#f87171" font-weight="700">[CRIT]</tspan><tspan fill="#e2e8f0"> (NEW) HR=138 SpO2=88% SBP=84                             |</tspan></text>
-    <text x="18" y="212" xml:space="preserve"><tspan fill="#e2e8f0">|   BED-03 </tspan><tspan fill="#f87171" font-weight="700">[CRIT]</tspan><tspan fill="#e2e8f0"> (ACK) HR=136 SpO2=89% SBP=86                             |</tspan></text>
-    <text x="18" y="233" xml:space="preserve"><tspan fill="#e2e8f0">+--------------------------------------------------------------------------+</tspan></text>
-    <text x="18" y="254" xml:space="preserve"><tspan fill="#e2e8f0">| FOCUS: BED-02  |  Re-alarm policy: new deterioration resets ACK flag     |</tspan></text>
-    <text x="18" y="275" xml:space="preserve"><tspan fill="#e2e8f0">+--------------------------------------------------------------------------+</tspan></text>
-    <text x="18" y="296" xml:space="preserve"><tspan fill="#e2e8f0">| KEYS: [1/2/3] Select Bed   [a] Ack Alarm   [w] Worsen BED-02   [q] Quit  |</tspan></text>
-    <text x="18" y="317" xml:space="preserve"><tspan fill="#e2e8f0">+==========================================================================+</tspan></text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 632 257" width="100%" role="img" aria-label="icu_dashboard_tui live TTY screen rendered via salus.tui">
+  <rect x="0.5" y="0.5" width="631.0" height="256.0" rx="10" fill="#141821" stroke="#2f3647"/>
+  <path d="M 1.0 10.5 Q 1.0 1.0 10.5 1.0 L 621.5 1.0 Q 631.0 1.0 631.0 10.5 L 631.0 34.5 L 1.0 34.5 Z" fill="#1f2430"/>
+  <line x1="1.0" y1="34.5" x2="631.0" y2="34.5" stroke="#2f3647"/>
+  <circle cx="18.5" cy="17.5" r="5.5" fill="#ef4444"/>
+  <circle cx="36.5" cy="17.5" r="5.5" fill="#eab308"/>
+  <circle cx="54.5" cy="17.5" r="5.5" fill="#22c55e"/>
+  <text x="316.0" y="22.0" text-anchor="middle" fill="#8b97b1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">salus run --engine mir examples/icu_dashboard_tui/tui_app.sal</text>
+  <g>
+    <rect x="6.50" y="44.50" width="619.00" height="20.00" rx="2" fill="#b91c1c"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">
+    <text x="16.50" y="57.62" xml:space="preserve"><tspan fill="#e2e8f0" font-weight="700">SALUS ICU MULTI-BED MONITOR  |  UNACKED CRITICAL: 1                        80x10</tspan></text>
+    <text x="16.50" y="77.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">╭─ BED VITALS (HR / SpO2 / SBP) ───────────────────────────────────────────────╮</tspan></text>
+    <text x="16.50" y="97.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#94a3b8" opacity="0.72">SEL BED    SEVERITY ACK STATE   VITALS</tspan><tspan fill="#e2e8f0">                                        </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="117.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#4ade80" font-weight="700">  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122</tspan><tspan fill="#e2e8f0">                                    </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="137.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#fbbf24" font-weight="700">  BED-02 [WARN] (NEW) HR=118 SpO2=94% SBP=106</tspan><tspan fill="#e2e8f0">                                 </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="157.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#f87171" font-weight="700">&gt; BED-03 [CRIT] (NEW) HR=136 SpO2=89% SBP=86</tspan><tspan fill="#e2e8f0">                                  </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="177.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">                                                                              </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="197.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">╰──────────────────────────────────────────────────────────────────────────────╯</tspan></text>
+    <text x="16.50" y="217.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">FOCUS: BED-03  |  Re-alarm resets ACK on new deterioration   UNACKED CRITICAL: 1</tspan></text>
+    <text x="16.50" y="237.62" xml:space="preserve"><tspan fill="#fbbf24" font-weight="700">[1/2/3]</tspan><tspan fill="#e2e8f0"> Bed  </tspan><tspan fill="#fbbf24" font-weight="700">[a]</tspan><tspan fill="#e2e8f0"> Ack  </tspan><tspan fill="#fbbf24" font-weight="700">[w]</tspan><tspan fill="#e2e8f0"> Worsen  </tspan><tspan fill="#fbbf24" font-weight="700">[q]</tspan><tspan fill="#e2e8f0"> Quit</tspan></text>
   </g>
 </svg>

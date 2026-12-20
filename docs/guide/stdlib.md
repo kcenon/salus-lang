@@ -2,14 +2,14 @@
 
 > **Language**: **English** | [한국어](stdlib.ko.md)
 
-The Salus prototype ships 23 standard library modules under `stdlib/salus/`, importable with `import salus.<module>;`. Pure-Salus modules run identically across all three execution engines (AST, MIR, Native LLVM AOT); runtime-backed modules link against either the standalone C99 shims (`stdlib/salus/*_shim.c`) or optional `kcenon` C++20 adapters (`runtime/adapters/kcenon_*.cpp`).
+The Salus prototype ships 24 standard library modules under `stdlib/salus/`, importable with `import salus.<module>;`. Pure-Salus modules run identically across all three execution engines (AST, MIR, Native LLVM AOT); runtime-backed modules link against either the standalone C99 shims (`stdlib/salus/*_shim.c`) or optional `kcenon` C++20 adapters (`runtime/adapters/kcenon_*.cpp`).
 
 > [!IMPORTANT]
 > Medical domain modules (`salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`) are **prototype libraries for synthetic data and integration testing only**. They are not clinically certified product libraries.
 
 ## Architecture Overview
 
-![Standard Library Architecture (23 Modules Across 3 Tiers)](../images/diagrams/stdlib-module-architecture.svg)
+![Standard Library Architecture (24 Modules Across 3 Tiers)](../images/diagrams/stdlib-module-architecture.svg)
 
 See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the six `runtime/abi/salus_rt_*.h` headers swap cleanly between default standalone C99 shims and opt-in `kcenon` C++20 static adapters.
 
@@ -25,6 +25,7 @@ See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the
 | `salus.json` | `is_valid` (rejects duplicate keys, unpaired UTF-16 surrogates, `\u0000`), `get_str`/`get_i64`, `try_get_str`/`try_get_i64`/`try_get_num_str`, `is_str`/`is_i64`, `array_len` (single-pass native), `get_str_at`/`get_i64_at`, `escape`, `quote`, `kv_*`, `object1`/`object2`/`object3` | Single-pass native JSON extraction and serialization helpers. |
 | `salus.path` | `is_absolute`, `join`, `basename`, `dirname`, `extension`, `stem`, `normalize` | POSIX path manipulation (`stem`/`extension` consistent on trailing dots). |
 | `salus.cli` | `has_flag`, `get_option`, `positional_count`, `positional_at`, `*_with_opts` | Command-line flag and option parsing. |
+| `salus.tui` | `UiMode`/`resolve_mode`, `TerminalCaps`/`detect_caps`/`caps_from_env`, 4-tier color downsampling (`Mono`/`16`/`256`/`TrueColor`, `italic`/`strikethrough`), `Event`/`EventKind`/`poll_event`, `Buffer`, `Screen`/`screen_commit`/`present` (cell-diff, `DECSET 2026`), `format_hyperlink` (`OSC 8`), `Rect`/`split_chrome`/`split_responsive`/`centered_rect`, `BorderStyle::Ascii`/`border_for_caps`, `draw_box`/`draw_picker`/`draw_text_input`/`draw_keymap_bar`/`draw_status_bar`/`draw_gauge`/`draw_sparkline`/`draw_paragraph`/`draw_tabs`/`draw_table`/`draw_dialog`/`draw_scrollbar`, `TestInput` | Pure-Salus cell-diff TUI, capability probing, hybrid CLI/TUI mode resolver, and headless UI testing built on built-in `term::*`, `env::*`, `salus.cli`, and `salus.strings`. |
 
 ## Medical Domain & Clinical Gateway (Prototype — Synthetic Data Only)
 
@@ -51,13 +52,13 @@ See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the
 | `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded `-7`), plus unkeyed 64-bit FNV-1a hash-chained audit log handle API (accidental corruption / casual tamper detection; not a keyed cryptographic MAC) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded `-7`), plus separated operational logging & bounded metrics (`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
-## Execution Engine Compatibility Matrix (14 3-Engine vs. 9 Native-FFI Modules)
+## Execution Engine Compatibility Matrix (15 3-Engine vs. 9 Native-FFI Modules)
 
-When evaluating cross-engine parity (`salus test --engines=both`), the 23 modules in `stdlib/salus/` divide into two exact runtime compatibility classes:
+When evaluating cross-engine parity (`salus test --engines=both`), the 24 modules in `stdlib/salus/` divide into two exact runtime compatibility classes:
 
 | Class | Count | Modules | Behavior in AST / MIR Interpreters |
 |---|---|---|---|
-| **3-Engine Verified (Pure Salus + Built-in `LiveIo`)** | **14** | **Pure Salus (10)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**Built-in Runtime / `LiveIo` (4)**: `cli`, `env`, `fs`, `net` | Supported identically across AST (`salus run`), MIR VM (`salus run --engine mir`), and LLVM native (`salus build`). |
+| **3-Engine Verified (Pure Salus + Built-in `LiveIo`)** | **15** | **Pure Salus (10)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**Built-in Runtime / `LiveIo` (5)**: `cli`, `env`, `fs`, `net`, `tui` | Supported identically across AST (`salus run`), MIR VM (`salus run --engine mir`), and LLVM native (`salus build`). |
 | **Native-FFI (`extern "C"`) Backed** | **9** | `audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | Require `salus build` (standalone C99 shim or `--backend kcenon`). Calling an `extern "C"` entry point under `salus run` / `--engine mir` fails closed at runtime with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` after evaluating arguments. Pure-Salus protocol helpers inside `framing` (`mllp_wrap_str`/`mllp_unwrap_str`) and `http` (`parse_body_framed`/`parse_header`/`format_response`) run on all 3 engines. |
 
 ## Further Reading

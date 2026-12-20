@@ -1,23 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="326" viewBox="0 0 640 326">
-  <rect x="0.5" y="0.5" width="639" height="325" rx="10" fill="#141821" stroke="#2f3647"/>
-  <path d="M 1 10 Q 1 1 10 1 L 630 1 Q 639 1 639 10 L 639 36 L 1 36 Z" fill="#1f2430"/>
-  <line x1="1" y1="36" x2="639" y2="36" stroke="#2f3647"/>
-  <circle cx="20" cy="18" r="6" fill="#ef4444"/>
-  <circle cx="40" cy="18" r="6" fill="#eab308"/>
-  <circle cx="60" cy="18" r="6" fill="#22c55e"/>
-  <text x="320" y="23" text-anchor="middle" fill="#8b97b1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600">salus run --engine mir examples/med_ops_tui/tui_app.sal</text>
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">
-    <text x="18" y="65" xml:space="preserve"><tspan fill="#e2e8f0">+==========================================================================+</tspan></text>
-    <text x="18" y="86" xml:space="preserve"><tspan fill="#e2e8f0">| </tspan><tspan fill="#38bdf8" font-weight="700">SALUS MED.OPS TUI</tspan><tspan fill="#e2e8f0">  |  Quarantine Reconciliation  |  CASE-PROXY-01  80x24 |</tspan></text>
-    <text x="18" y="107" xml:space="preserve"><tspan fill="#e2e8f0">+====================================+=====================================+</tspan></text>
-    <text x="18" y="128" xml:space="preserve"><tspan fill="#e2e8f0">| [IMAGE SIDE (PACS QUARANTINE)]     | [ORDER SIDE (HIS WORKLIST)]         |</tspan></text>
-    <text x="18" y="149" xml:space="preserve"><tspan fill="#e2e8f0">| &gt; 0: IMG-ACC-101(CT) </tspan><tspan fill="#f87171" font-weight="700">[WARN]</tspan><tspan fill="#e2e8f0">        | &gt; 0: ORD-ACC-101(CT) [MATCHED]      |</tspan></text>
-    <text x="18" y="170" xml:space="preserve"><tspan fill="#e2e8f0">|   1: IMG-ACC-102(MR) </tspan><tspan fill="#f87171" font-weight="700">[WARN]</tspan><tspan fill="#e2e8f0">        |   1: ORD-ACC-102(MR) [MATCHED]      |</tspan></text>
-    <text x="18" y="191" xml:space="preserve"><tspan fill="#e2e8f0">+------------------------------------+-------------------------------------+</tspan></text>
-    <text x="18" y="212" xml:space="preserve"><tspan fill="#e2e8f0">| STATUS: </tspan><tspan fill="#fbbf24" font-weight="700">[CONFIRM y/n]</tspan><tspan fill="#e2e8f0"> Assign IMG-ACC-101(CT) -&gt; ORD-ACC-101(CT)?         |</tspan></text>
-    <text x="18" y="233" xml:space="preserve"><tspan fill="#e2e8f0">| AUDIT : Non-PHI proxy ID only (raw patient isolated in Phi&lt;str&gt;)         |</tspan></text>
-    <text x="18" y="254" xml:space="preserve"><tspan fill="#e2e8f0">+--------------------------------------------------------------------------+</tspan></text>
-    <text x="18" y="275" xml:space="preserve"><tspan fill="#e2e8f0">| KEYS: [Up/Down/j/k] Select  [a] Assign  [y/n] Confirm  [l] Lock  [q] Quit|</tspan></text>
-    <text x="18" y="296" xml:space="preserve"><tspan fill="#e2e8f0">+==========================================================================+</tspan></text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 632 257" width="100%" role="img" aria-label="med_ops_tui live TTY screen rendered via salus.tui">
+  <rect x="0.5" y="0.5" width="631.0" height="256.0" rx="10" fill="#141821" stroke="#2f3647"/>
+  <path d="M 1.0 10.5 Q 1.0 1.0 10.5 1.0 L 621.5 1.0 Q 631.0 1.0 631.0 10.5 L 631.0 34.5 L 1.0 34.5 Z" fill="#1f2430"/>
+  <line x1="1.0" y1="34.5" x2="631.0" y2="34.5" stroke="#2f3647"/>
+  <circle cx="18.5" cy="17.5" r="5.5" fill="#ef4444"/>
+  <circle cx="36.5" cy="17.5" r="5.5" fill="#eab308"/>
+  <circle cx="54.5" cy="17.5" r="5.5" fill="#22c55e"/>
+  <text x="316.0" y="22.0" text-anchor="middle" fill="#8b97b1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">salus run --engine mir examples/med_ops_tui/tui_app.sal</text>
+  <g>
+    <rect x="6.50" y="44.50" width="619.00" height="20.00" rx="2" fill="#1d4ed8"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">
+    <text x="16.50" y="57.62" xml:space="preserve"><tspan fill="#e2e8f0" font-weight="700">SALUS MED.OPS TUI  |  CASE-PROXY-01             Quarantine Reconciliation  80x10</tspan></text>
+    <text x="16.50" y="77.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">╭─ IMAGE SIDE (PACS QUARANTINE) ───────╮╭─ ORDER SIDE (HIS WORKLIST) ──────────╮</tspan></text>
+    <text x="16.50" y="97.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#f87171" font-weight="700">&gt; 0: IMG-ACC-101(CT) [WARN]</tspan><tspan fill="#e2e8f0">           </tspan><tspan fill="#38bdf8" font-weight="700">││</tspan><tspan fill="#e2e8f0">&gt; 0: ORD-ACC-101(CT) [MATCHED]        </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="117.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#f87171" font-weight="700">  1: IMG-ACC-102(MR) [WARN]</tspan><tspan fill="#e2e8f0">           </tspan><tspan fill="#38bdf8" font-weight="700">││</tspan><tspan fill="#e2e8f0">  1: ORD-ACC-102(MR) [MATCHED]        </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="137.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">                                      </tspan><tspan fill="#38bdf8" font-weight="700">││</tspan><tspan fill="#e2e8f0">                                      </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="157.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">                                      </tspan><tspan fill="#38bdf8" font-weight="700">││</tspan><tspan fill="#e2e8f0">AUDIT: Non-PHI proxy ID only          </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="177.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">                                      </tspan><tspan fill="#38bdf8" font-weight="700">││</tspan><tspan fill="#e2e8f0">                                      </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="197.62" xml:space="preserve"><tspan fill="#38bdf8" font-weight="700">╰──────────────────────────────────────╯╰──────────────────────────────────────╯</tspan></text>
+    <text x="16.50" y="217.62" xml:space="preserve"><tspan fill="#fbbf24" font-weight="700">STATUS: [CONFIRM y/n] Assign IMG-ACC-101(CT) -&gt; ORD-ACC-101 notice=AWAIT_CONFIRM</tspan></text>
+    <text x="16.50" y="237.62" xml:space="preserve"><tspan fill="#fbbf24" font-weight="700">[Up/Dn]</tspan><tspan fill="#e2e8f0"> Select  </tspan><tspan fill="#fbbf24" font-weight="700">[a]</tspan><tspan fill="#e2e8f0"> Assign  </tspan><tspan fill="#fbbf24" font-weight="700">[y/n]</tspan><tspan fill="#e2e8f0"> Confirm  </tspan><tspan fill="#fbbf24" font-weight="700">[l/u]</tspan><tspan fill="#e2e8f0"> Lock/Unlock  </tspan><tspan fill="#fbbf24" font-weight="700">[q]</tspan><tspan fill="#e2e8f0"> Quit</tspan></text>
   </g>
 </svg>

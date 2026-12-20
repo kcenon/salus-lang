@@ -1,66 +1,167 @@
-// ADR-011 Phase 2/3: term::* 선형 리소스 기반 풀스크린 고정 레이아웃 ICU 바이탈 모니터 TUI 진입점이다.
-// 실행: compiler/prototype/build/salus run --engine mir examples/icu_dashboard_tui/tui_app.sal
+// ADR-011 / Hybrid CLI+TUI: pure-Salus salus.tui cell-diff TUI + non-TTY/CLI fallback for ICU monitor.
+// Run live TTY: compiler/prototype/build/salus run --engine mir examples/icu_dashboard_tui/tui_app.sal
+// Run CLI mode: compiler/prototype/build/salus run examples/icu_dashboard_tui/tui_app.sal -- --no-tui
 module icu_dashboard_tui.tui_app;
 
 import dash.beds;
 import dash.layout;
+import salus.tui;
 
-fn write_frame(t: &mut Terminal, frame: str) {
-    let size = text::byte_len(frame);
-    let buf = bytes::from_text(frame, size);
-    let _ = term::write(t, buf);
-    bytes::drop(buf);
+fn icu_hints() -> Vec<tui::KeyHint> {
+    var hints: Vec<tui::KeyHint> = Vec::<tui::KeyHint>::new();
+    hints.push(tui::key_hint("1/2/3", "Bed"));
+    hints.push(tui::key_hint("a", "Ack"));
+    hints.push(tui::key_hint("w", "Worsen"));
+    hints.push(tui::key_hint("q", "Quit"));
+    hints
 }
 
-fn event_to_cmd(ev: i32) -> str {
-    if ev == 49 { // '1'
-        return "1";
+fn draw_bed_styled(
+    b: &mut tui::Buffer,
+    x: i32,
+    y: i32,
+    max_w: i32,
+    bed: &beds::BedVitals,
+    selected: bool,
+) {
+    let row = layout::render_bed_row(bed, selected, false);
+    let sev = beds::severity_level(bed);
+    let green = tui::style_bold(tui::color_green());
+    let yellow = tui::style_bold(tui::color_yellow());
+    let red = tui::style_bold(tui::color_red());
+    if sev == 2 {
+        tui::buffer_draw_text(b, x, y, row, &red, max_w);
+    } else if sev == 1 {
+        tui::buffer_draw_text(b, x, y, row, &yellow, max_w);
+    } else {
+        tui::buffer_draw_text(b, x, y, row, &green, max_w);
     }
-    if ev == 50 { // '2'
-        return "2";
+}
+
+fn draw_icu(scr: &mut tui::Screen, d: &beds::Dashboard) {
+    tui::screen_clear(scr);
+    let cols = scr.cols;
+    let rows = scr.rows;
+    let full = tui::rect_new(0, 0, cols, rows);
+    let chrome = tui::split_chrome(&full, 1, 2);
+
+    let unacked = beds::unacked_critical_count(d);
+    let alarm_badge: str = if unacked > 0 {
+        f"UNACKED CRITICAL: {unacked}"
+    } else {
+        "ALL CRITICALS ACKED"
+    };
+    let red_bg = tui::style_highlight(tui::color_white(), tui::color_red());
+    let blue_bg = tui::style_highlight(tui::color_white(), tui::color_blue());
+    if unacked > 0 {
+        tui::draw_status_bar(
+            &mut scr.back,
+            &chrome.header,
+            f"SALUS ICU MULTI-BED MONITOR  |  {alarm_badge}",
+            f"{cols}x{rows}",
+            &red_bg,
+        );
+    } else {
+        tui::draw_status_bar(
+            &mut scr.back,
+            &chrome.header,
+            f"SALUS ICU MULTI-BED MONITOR  |  {alarm_badge}",
+            f"{cols}x{rows}",
+            &blue_bg,
+        );
     }
-    if ev == 51 { // '3'
-        return "3";
+
+    let cyan_b = tui::style_bold(tui::color_cyan());
+    let plain = tui::style_plain();
+    let dim = tui::style_dim();
+    let inner = tui::draw_box(
+        &mut scr.back,
+        &chrome.body,
+        tui::BorderStyle::Round,
+        "BED VITALS (HR / SpO2 / SBP)",
+        &cyan_b,
+        &cyan_b,
+    );
+    if inner.width > 0 && inner.height >= 4 {
+        tui::buffer_draw_text(
+            &mut scr.back,
+            inner.x,
+            inner.y,
+            "SEL BED    SEVERITY ACK STATE   VITALS",
+            &dim,
+            inner.width,
+        );
+        draw_bed_styled(&mut scr.back, inner.x, inner.y + 1, inner.width, &d.b1, d.selected == 1);
+        draw_bed_styled(&mut scr.back, inner.x, inner.y + 2, inner.width, &d.b2, d.selected == 2);
+        draw_bed_styled(&mut scr.back, inner.x, inner.y + 3, inner.width, &d.b3, d.selected == 3);
     }
-    if ev == 97 || ev == 1001 { // 'a' or Enter
-        return "ack";
+
+    let ftr = tui::split_vertical(&chrome.footer, 1);
+    tui::draw_status_bar(
+        &mut scr.back,
+        &ftr.first,
+        f"FOCUS: BED-0{d.selected}  |  Re-alarm resets ACK on new deterioration",
+        alarm_badge,
+        &cyan_b,
+    );
+    let yellow_b = tui::style_bold(tui::color_yellow());
+    let hints = icu_hints();
+    tui::draw_keymap_bar(&mut scr.back, &ftr.second, &hints, &yellow_b, &plain);
+}
+
+fn event_to_cmd(ev: &tui::Event) -> str {
+    match tui::event_kind(ev) {
+        tui::EventKind::Char(49) => "1",
+        tui::EventKind::Char(50) => "2",
+        tui::EventKind::Char(51) => "3",
+        tui::EventKind::Char(97) => "ack",
+        tui::EventKind::Enter => "ack",
+        tui::EventKind::Char(119) => "worsen",
+        _ => "",
     }
-    if ev == 119 { // 'w'
-        return "worsen";
-    }
-    ""
 }
 
 fn main() {
-    if term::is_tty() == 0 {
-        io::println("icu_dashboard_tui/tui_app.sal requires an interactive TTY");
-        return;
+    var dash = beds::initial_dashboard();
+    match tui::resolve_mode(false) {
+        tui::UiMode::Cli => {
+            io::println(layout::render_header(&dash));
+            io::println(layout::render_bed_row(&dash.b1, dash.selected == 1, false));
+            io::println(layout::render_bed_row(&dash.b2, dash.selected == 2, false));
+            io::println(layout::render_bed_row(&dash.b3, dash.selected == 3, false));
+            return;
+        },
+        tui::UiMode::Tui => {},
     }
 
     let term = term::open();
-    var dash = beds::initial_dashboard();
-    var cols = term::cols(term);
-    var rows = term::rows(term);
-    write_frame(term, layout::render_fullscreen(&dash, cols, rows, true));
+    let _ = tui::set_title(term, "salus icu monitor");
+    var scr = tui::screen_new(term::cols(term), term::rows(term));
+    draw_icu(&mut scr, &dash);
+    let _ = tui::present(term, &mut scr);
 
     while true {
-        let ev = term::read_event(term, 500);
-        if ev == -1 || ev == 113 || ev == 1099 { // EOF, 'q', Ctrl-C
+        let ev = tui::poll_event(term, 500);
+        if tui::is_quit(&ev) {
             break;
         }
-        if ev == 0 {
+        if ev.raw == 0 {
             continue;
         }
-        if ev == 2000 {
-            cols = term::cols(term);
-            rows = term::rows(term);
-            write_frame(term, layout::render_fullscreen(&dash, cols, rows, true));
-            continue;
+        match tui::event_kind(&ev) {
+            tui::EventKind::Resize(new_c, new_r) => {
+                tui::screen_resize(&mut scr, new_c, new_r);
+                draw_icu(&mut scr, &dash);
+                let _ = tui::present(term, &mut scr);
+                continue;
+            },
+            _ => {},
         }
-        let cmd = event_to_cmd(ev);
+        let cmd = event_to_cmd(&ev);
         if cmd != "" {
             dash = beds::apply_action(&dash, cmd);
-            write_frame(term, layout::render_fullscreen(&dash, cols, rows, true));
+            draw_icu(&mut scr, &dash);
+            let _ = tui::present(term, &mut scr);
         }
     }
 
