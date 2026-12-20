@@ -347,7 +347,7 @@ STAGE_INPUTS = {
                              "tests/dicom/requirements.txt"),
     "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
-    "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "tests/prototype/test_fhir_ig_acceptance.py"),
+    "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "review/m1-fhir/", "tests/prototype/test_fhir_ig_acceptance.py"),
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
     "target-approval-contract": (
         "VERSION",
