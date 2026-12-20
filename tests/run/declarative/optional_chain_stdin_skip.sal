@@ -1,0 +1,38 @@
+// engines: both
+// stdin: first
+// stdin: second
+// stdin: untouched
+// expect-exit: 0
+// expect-stdout: 10
+// expect-stdout: 20
+// expect-stdout: first
+// expect-stdout:
+// expect-stdout: 7
+// expect-stdout: second
+// expect-stdout:
+// expect-stdout: 8
+// expect-stdout: nested
+// expect-stdout: untouched
+// expect-stdout:
+module demo;
+
+struct Item {
+    values: [i32; 1];
+    fn at(&self, index: i32) -> i32 { self.values[index] }
+}
+
+struct Holder { item: Item?; }
+
+fn read_index() -> i32 { io::println(io::read_line()); 0 }
+fn rows(value: Holder?) -> i32? { value?.item?.values[read_index()] }
+fn call(value: Holder?) -> i32? { value?.item?.at(read_index()) }
+fn preserve(value: Holder?) -> Item?? { value?.item }
+
+fn main() {
+    io::println(rows(None) ?? 10);
+    io::println(call(Some(Holder { item: None })) ?? 20);
+    io::println(rows(Some(Holder { item: Some(Item { values: [7] }) })) ?? 30);
+    io::println(call(Some(Holder { item: Some(Item { values: [8] }) })) ?? 40);
+    if let Some(None) = preserve(Some(Holder { item: None })) { io::println("nested"); }
+    io::println(io::read_line());
+}

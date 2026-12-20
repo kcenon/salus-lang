@@ -1,0 +1,72 @@
+// forbid-output: PRIVATE-SENTINEL
+module shared;
+
+struct Record {
+    code: i32;
+    fn get(&self, extra: i32) -> i32 { self.code + extra }
+    fn take(self) -> i32 { self.code }
+    fn change(&mut self) { self.code = 7; }
+    async fn wait(&self) -> i32 { time::sleep_until(1).await; self.code }
+}
+
+fn own(payload: Arc<Record>) {}
+fn job(payload: (i32, Arc<Record>)) -> i32 { 0 }
+async fn child(payload: (i32, Arc<Record>)) {}
+
+async fn case_move() {
+    let original = Arc::new(Record { code: 3 });
+    let duplicate = original;
+    let _ = original.get(0); // expect-error: E_MOVE moved
+}
+
+async fn case_take() {
+    let original = Arc::new(Record { code: 3 });
+    let _ = original.take(); // expect-error: E_BORROW only shared receiver methods
+}
+
+async fn case_mut_method() {
+    let original = Arc::new(Record { code: 3 });
+    original.change(); // expect-error: E_BORROW only shared receiver methods
+}
+
+async fn case_field() {
+    let original = Arc::new(Record { code: 3 });
+    let _ = original.code; // expect-error: E_NAME has no field
+}
+
+async fn case_unpolled_wait() {
+    let original = Arc::new(Record { code: 3 });
+    let _ = original.wait(); // expect-error: E_TYPE await the call directly
+}
+
+async fn case_closure_capture() {
+    let original = Arc::new(Record { code: 3 });
+    let _closure = move || { own(original); }; // expect-error: E_BORROW shared
+}
+
+fn case_phi_print() {
+    let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL"));
+    io::println(hidden); // expect-error: E_PHI protected
+}
+
+fn case_phi_interp() {
+    let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL"));
+    io::println(f"{hidden}"); // expect-error: E_PHI protected
+}
+
+async fn case_spawn_move() {
+    let original = Arc::new(Record { code: 3 });
+    task::scope(async |s| { s.spawn(child((1, original))); }).await; // expect-error: E_MOVE spawned task
+}
+
+async fn case_parallel_move() {
+    let original = Arc::new(Record { code: 3 });
+    task::scope(async |s| { s.spawn_parallel(job((1, original))); }).await; // expect-error: E_MOVE CPU job
+}
+
+fn case_overlap_reassign() {
+    var original = Arc::new(Record { code: 3 });
+    let _ = original.get({ original = Arc::new(Record { code: 5 }); 0 }); // expect-error: E_MOVE shared
+}
+
+fn main() {}

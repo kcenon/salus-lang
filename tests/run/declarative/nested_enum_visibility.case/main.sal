@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: 7
+module m;
+
+import lib.item as data;
+
+fn main() {
+    let o = data::make();
+    match o {
+        data::Outer::Public(data::Visible::A(n)) => io::println(n),
+        _ => {}
+    }
+}

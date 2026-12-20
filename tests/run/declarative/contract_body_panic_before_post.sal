@@ -1,0 +1,7 @@
+// engines: both
+// expect-exit: 1
+// expect-stderr: contract_body_panic_before_post.sal:6:38: [E_RUNTIME] i32 division by zero
+module m;
+
+fn f() post(false) { let _x: i32 = 1 / 0; }
+fn main() { f(); }

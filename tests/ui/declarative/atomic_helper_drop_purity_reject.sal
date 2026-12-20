@@ -1,0 +1,5 @@
+module ax;
+struct G { c: AtomicI32; ~G() { self.c.store(2); } }
+fn active(c: AtomicI32) -> bool { let _g = G { c }; true }
+fn test_fn(c: AtomicI32) pre(active(c)) {} // expect-error: E_TYPE
+fn main() {}

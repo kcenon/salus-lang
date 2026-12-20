@@ -1,0 +1,16 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: early
+module logic_reject;
+
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn take(g: Guard) -> bool { true }
+
+fn c1() { let _ = true || 7; } // expect-error: E_TYPE
+fn c2() { let _ = 1 && false; } // expect-error: E_TYPE
+fn c3() { let _ = false && missing; } // expect-error: E_NAME
+fn c4() { let _ = true || Phi::new("PRIVATE-SENTINEL"); } // expect-error: E_PHI
+fn c5() { let _ = false && 1[mg] < 2[s]; } // expect-error: E_UNIT
+fn c6() { let _ = false & & true; } // expect-error: E_TYPE
+fn c7(b: bool, g: Guard) { let _t = b && take(g); io::println(g.label); } // expect-error: E_MOVE
+fn c8(b: bool, g: Guard) { let _t = b || take(g); io::println(g.label); } // expect-error: E_MOVE
+fn main() { io::println("early"); }

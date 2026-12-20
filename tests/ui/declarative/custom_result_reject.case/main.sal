@@ -1,0 +1,17 @@
+module sample;
+import left;
+import right;
+
+struct Protected { id: Phi<str>; }
+
+fn c01() -> Result<void, left::Fault> { Result::Err(right::Fault::Bad(2)) } // expect-error: E_TYPE right::Fault
+fn c02(x: Result<void, left::Fault>) -> Result<void, right::Fault> { x } // expect-error: E_TYPE Result<void, left::Fault>
+fn c03() -> Result<void, right::Fault> { let _ = left::failed()?; Ok() } // expect-error: E_TYPE `?` error type
+fn c04() -> Result<_> { left::failed() } // expect-error: E_TYPE inferred Result error type
+fn c05() -> Result<void, left::Fault> { let _ = u8::try_from(300)?; Ok() } // expect-error: E_TYPE `?` error type
+fn c06() { let _ = left::hidden(); } // expect-error: E_MODULE_PRIVATE the result of `left::hidden`
+fn c07() { left::accept(Result::Ok()); } // expect-error: E_MODULE_PRIVATE parameter `value`
+fn c09(x: Result<u8, left::Fault>) { match x { Result::Ok(_) => {}, Result::Err(right::Fault::Bad(_)) => {} }; } // expect-error: E_TYPE expected a variant of `left::Fault`
+fn c11() { let issue: Result<void, Protected> = Result::Ok(); io::println(issue); } // expect-error: E_PHI would output protected Result<void, Protected>
+fn c12() { left::failed(); } // expect-error: E_TYPE unused Result
+fn main() {}

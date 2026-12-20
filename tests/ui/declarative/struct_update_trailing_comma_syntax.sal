@@ -1,0 +1,5 @@
+module proof;
+struct Token { value: i32; }
+struct Pair { token: Token; copy: i32; }
+fn demo(base: Pair) { let _r = Pair { ..base, }; } // expect-error: E_SYNTAX struct update base
+fn main() {}

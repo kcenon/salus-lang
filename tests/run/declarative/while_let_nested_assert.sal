@@ -1,0 +1,21 @@
+// engines: both
+// expect-stdout: 7
+module while_ok;
+
+fn choose() -> i32 {
+    let seven: i32 = 7;
+    while let n = seven {
+        return n;
+    }
+}
+
+fn main() {
+    while true {
+        assert({
+            while true { break; }
+            true
+        });
+        break;
+    }
+    io::println(choose());
+}

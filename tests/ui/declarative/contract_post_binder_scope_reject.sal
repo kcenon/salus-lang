@@ -1,0 +1,2 @@
+module c; fn f(n: i32) -> i32 post(r: true) post(r > 0) { n } // expect-error: E_NAME
+fn main() {}

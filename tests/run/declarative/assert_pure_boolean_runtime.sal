@@ -1,0 +1,13 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: after
+// expect-stderr: assert_pure_boolean_runtime.sal:11:5: [E_RUNTIME] assertion failed
+// forbid-output: late
+module assert_runtime;
+
+fn main() {
+    assert(2[mg] > 1[mg]);
+    io::println("after");
+    assert(false);
+    io::println("late");
+}

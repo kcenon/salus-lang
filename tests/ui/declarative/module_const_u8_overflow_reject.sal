@@ -1,0 +1,3 @@
+module experiment;
+const N: u8 = 200 + 60; // expect-error: E_TYPE const expression is out of range
+fn main() {}

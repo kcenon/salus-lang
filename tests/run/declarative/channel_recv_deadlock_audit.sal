@@ -1,0 +1,17 @@
+// engines: both
+// expect-audit: main
+// expect-exit: 1
+// expect-stderr-contains: audit:main
+// expect-stderr-contains: channel_recv_deadlock_audit.sal:15:8: [E_RUNTIME] task deadlock
+// forbid-output: late
+module ch;
+
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+
+async fn main() {
+    let ch = channel::bounded(1);
+    let _g = make("main");
+    ch.recv().await;
+    io::println("late");
+}

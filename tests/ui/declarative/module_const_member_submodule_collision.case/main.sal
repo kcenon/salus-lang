@@ -1,0 +1,3 @@
+module experiment;
+import lib.values.Public; // expect-error: E_NAME both a member and a submodule
+fn main() {}

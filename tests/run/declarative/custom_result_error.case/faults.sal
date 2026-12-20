@@ -1,0 +1,12 @@
+module faults;
+
+export struct Detail {
+    export code: i32;
+    ~Detail() { trace::audit("detail"); }
+}
+
+export enum Problem { Refused(Detail), Empty }
+
+export fn read(ok: bool) -> Result<u8, Problem> {
+    if ok { Result::Ok(7) } else { Result::Err(Problem::Refused(Detail { code: 22 })) }
+}

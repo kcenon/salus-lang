@@ -1,0 +1,16 @@
+// forbid-output: PRIVATE-SENTINEL
+module while_reject;
+
+fn c01() { break; } // expect-error: E_TYPE enclosing loop
+fn c02() { continue; } // expect-error: E_TYPE enclosing loop
+fn c03() { while 1 {} } // expect-error: E_TYPE condition
+fn c04() { while false { 3 } } // expect-error: E_TYPE loop body
+fn c05() { while false { unknown; } } // expect-error: E_NAME unknown
+fn c06() { while false { break 1; } } // expect-error: E_TYPE only allowed inside `loop`
+fn c07() { while let 1 = false {} } // expect-error: E_TYPE bool pattern
+fn c08() { while let "secret" = Phi::new("PRIVATE-SENTINEL") {} } // expect-error: E_PHI protected
+fn c09() { while true { assert({ break; true }); } } // expect-error: E_TYPE enclosing loop
+fn c10() { while let value = 1 { break; } io::println(value); } // expect-error: E_NAME value
+async fn c11() { while true { task::scope(async |s| { continue; }).await; } } // expect-error: E_TYPE
+fn c12(b: bool) -> i32 { while b { return 7; } } // expect-error: E_TYPE
+fn main() {}

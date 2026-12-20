@@ -1,0 +1,2 @@
+module lib.bridge;
+export import lib.alpha.{Data as Renamed};

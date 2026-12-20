@@ -1,0 +1,1 @@
+module t_syn_2; fn main() { io::println(3[[degF ]]); } // expect-error: E_SYNTAX

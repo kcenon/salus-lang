@@ -1,0 +1,10 @@
+module proof;
+
+struct Box {
+    fn evaluate<Duration>(&self, input: Duration) -> i32 {
+        constexpr fn convert(x: f64) -> i32 { let _c = x as Duration; 1 } // expect-error: E_TYPE only integer unit casts
+        convert(0.5)
+    }
+}
+
+fn main() { let b = Box {}; let _ = b.evaluate::<f64>(0.5); }

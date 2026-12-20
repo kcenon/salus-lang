@@ -1,0 +1,25 @@
+// engines: both
+// expect-stdout: test
+// expect-stdout: then
+// expect-stdout: 1
+// expect-stdout: test
+// expect-stdout: else
+// expect-stdout: 3
+module branches;
+
+fn cond(b: bool) -> bool {
+    io::println("test");
+    b
+}
+
+fn value(b: bool) -> i32 {
+    let _n = if cond(b) { io::println("then"); 4 } else { io::println("else"); 6 };
+    if b { return 1; }
+    let x: i32 = if b { 1 / 0 } else { 7 / 2 };
+    return x;
+}
+
+fn main() {
+    io::println(value(true));
+    io::println(value(false));
+}

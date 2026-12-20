@@ -1,0 +1,12 @@
+// engines: both
+// forbid-output: PRIVATE-SENTINEL
+// expect-stdout: handled
+module x;
+
+fn identity(p: Phi<str>) -> Phi<str> { p.clone() }
+
+fn main() {
+    let a = Phi::new("PRIVATE-SENTINEL");
+    let _b = identity(a);
+    log::info("handled");
+}

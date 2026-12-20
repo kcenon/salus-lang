@@ -1,0 +1,24 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: early
+module i32_reject;
+
+fn c01() { let _n: i32 = 2147483648; } // expect-error: E_TYPE
+fn c02() { let _n: i32 = -2147483649; } // expect-error: E_TYPE
+fn c03() { let _n: i32 = 999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999; } // expect-error: E_TYPE
+fn c04() { let _n: i32 = 1.0; } // expect-error: E_TYPE
+fn c05() { let _n: i32 = 1e0; } // expect-error: E_TYPE
+fn c06() { let _n: i32 = 1[mg]; } // expect-error: E_TYPE
+fn c07() { let _n: i32 = 1[1]; } // expect-error: E_TYPE
+fn c08() { let f = 3; let _n: i32 = f; } // expect-error: E_TYPE
+fn c09() { let f = 3; let _n = f as i32; } // expect-error: E_TYPE
+fn c10() { let _n = 1.0 as i32; } // expect-error: E_TYPE
+fn c11() { let _n = 1[1] as i32; } // expect-error: E_TYPE
+fn c12() { let n: i32 = 1; let _f: f64 = n; } // expect-error: E_TYPE
+fn c13() { let n: i32 = 1; let f = 2; let _s = f + n; } // expect-error: E_TYPE
+fn c14() { let n: i32 = 1; let _s = n + 2.0; } // expect-error: E_TYPE
+fn c15() { let n: i32 = 1; let _s = 2[mg] * n; } // expect-error: E_TYPE
+fn c16() { let n: i32 = 1; let _m = (n as f64[1]) as f64[kg]; } // expect-error: E_UNIT
+fn c17() { let _m: i32[mg] = 1; } // expect-error: E_UNIT expects i32[mg] but receives i32
+fn c18() { let n: i32 = 1; let s = Phi::new("PRIVATE-SENTINEL"); let _sum = n + s; } // expect-error: E_PHI
+fn unused() -> i32 { 1.0 } // expect-error: E_TYPE
+fn main() { io::println("early"); }

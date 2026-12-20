@@ -1,0 +1,5 @@
+module experiment;
+const N: i32 = 1;
+fn c1() { N = 2; } // expect-error: E_TYPE cannot assign to constant
+fn c2() { N(); } // expect-error: E_NAME cannot be called
+fn main() {}

@@ -1,0 +1,16 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: too early
+module check_all_fns;
+
+fn main() {
+    io::println("too early");
+}
+
+fn unused(p: PatientId) {
+    log::info(p); // expect-error: E_PHI
+}
+
+fn dead_after_return() {
+    return;
+    log::info(Phi::new("PRIVATE-SENTINEL")); // expect-error: E_PHI
+}

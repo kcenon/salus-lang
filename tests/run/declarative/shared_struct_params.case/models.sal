@@ -1,0 +1,20 @@
+module models;
+
+export struct Metadata { export id: i32; }
+export struct Series {
+    export label: String;
+    export meta: Metadata;
+    export values: [i32; 2];
+    ~Series() { io::println(self.meta.id); }
+}
+
+export struct Volume {
+    export dims: i32;
+    export fn load(series: &Series, add: i32 = 1) -> Result<Volume> {
+        Result::Ok(Volume { dims: observe(series, series) + add })
+    }
+}
+
+fn observe(left: &Series, right: &Series) -> i32 {
+    left.values[1] + right.meta.id + text::byte_len(left.label)
+}

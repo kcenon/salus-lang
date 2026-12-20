@@ -1,0 +1,17 @@
+// engines: both
+// expect-stdout: 5
+// expect-stdout: -2..=3
+module named;
+
+struct Range { id: i32; }
+
+fn show(r: Range, span: Range<i32>) {
+    io::println(r.id);
+    io::println(span);
+}
+
+fn main() {
+    var r = 1..2;
+    r = -2..=1 + 2;
+    show(Range { id: 5 }, r as Range<i32,>);
+}

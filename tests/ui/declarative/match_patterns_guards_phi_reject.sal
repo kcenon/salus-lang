@@ -1,0 +1,19 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: early
+module match_reject;
+
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn take(g: Guard) -> bool { true }
+
+fn c01() { let _ = match 0 { true => 0, _ => 1 }; } // expect-error: E_TYPE
+fn c02() { let _ = match false { 0 => 0, _ => 1 }; } // expect-error: E_TYPE
+fn c03() { let _ = match 1.0 { _ => 1 }; } // expect-error: E_TYPE
+fn c04() { let _ = match 1[mg] { _ => 1 }; } // expect-error: E_TYPE
+fn c07() { let _ = match 0 { 0 if 2 => 1, _ => 2 }; } // expect-error: E_TYPE
+fn c08() { let _ = match 0 { 0 => true, _ => 2 }; } // expect-error: E_TYPE
+fn c09() { let _ = match 0 { 0 => 1[mg], _ => 1[s] }; } // expect-error: E_UNIT
+fn c10() { let _ = match Phi::new("PRIVATE-SENTINEL") { _ => 1 }; } // expect-error: E_PHI
+fn c11() { let _ = match 0 { 0 => "plain", _ => Phi::new("PRIVATE-SENTINEL") }; } // expect-error: E_PHI
+fn c12() { let _ = match 0 { 0 => 1, _ => unknown }; } // expect-error: E_NAME
+fn c13(n: i32, g: Guard) { match n { 1 if take(g) => {}, _ => { io::println(g.label); } } } // expect-error: E_MOVE
+fn main() { io::println("early"); }

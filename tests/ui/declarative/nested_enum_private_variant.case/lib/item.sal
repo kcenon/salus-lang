@@ -1,0 +1,7 @@
+module lib.item;
+
+export enum Visible { A(i32), B }
+enum Hidden { H(i32) }
+export enum Outer { Public(Visible), Private(Hidden) }
+
+export fn make() -> Outer { Outer::Public(Visible::A(7)) }

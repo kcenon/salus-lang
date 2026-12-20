@@ -1,0 +1,3 @@
+module proof;
+const BAD: f32 = 1e39; // expect-error: E_TYPE non-finite f32 value
+fn main() {}

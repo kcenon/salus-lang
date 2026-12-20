@@ -1,0 +1,13 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr: array_oob_max.sal:11:16: [E_RUNTIME] array index out of bounds
+// forbid-output: after
+module array_oob;
+
+fn main() {
+    let xs = [3, 7];
+    io::println("before");
+    let _x = xs[2147483647];
+    io::println("after");
+}

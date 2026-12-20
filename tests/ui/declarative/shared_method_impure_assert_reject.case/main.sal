@@ -1,0 +1,4 @@
+module work;
+import assets;
+
+fn main() { let vol = assets::Volume::new(); assert(vol.noisy()); } // expect-error: E_TYPE can write output

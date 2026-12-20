@@ -1,0 +1,15 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: left
+// expect-stdout: right
+// expect-stderr: i32_overflow_operand_order.sal:13:25: [E_RUNTIME] i32 overflow in `+`
+// forbid-output: after
+module effects;
+
+fn left() -> i32 { io::println("left"); 2147483647 }
+fn right() -> i32 { io::println("right"); 1 }
+
+fn main() {
+    let _value = left() + right();
+    io::println("after");
+}

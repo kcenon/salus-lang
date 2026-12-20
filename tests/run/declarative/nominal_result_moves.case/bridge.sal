@@ -1,0 +1,2 @@
+module bridge;
+export import assets.{Volume as Picked, Outcome};

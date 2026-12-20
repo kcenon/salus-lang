@@ -1,0 +1,8 @@
+// engines: both
+// expect-stdout: 1
+module str_pat;
+
+fn main() {
+    let "x" | _ = "";
+    io::println(match "" { "" if false => 0, "" => 1, "" | "z" => 2, _ => 3 });
+}

@@ -1,0 +1,3 @@
+module frames.hidden;
+struct Secret;
+export fn point() -> [Point3<Secret>; 1] { [Point3::<Secret>::new(0[mm], 0[mm], 0[mm])] }

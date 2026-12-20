@@ -1,0 +1,12 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: OUTPUT-SENTINEL
+module if_reject;
+
+fn c1() { if 1 {} } // expect-error: E_TYPE
+fn c2() { let _v = if true { 1 } else { false }; } // expect-error: E_TYPE
+fn c3() { if true { 1 } } // expect-error: E_TYPE
+fn c4() { if false { io::println(unknown); } } // expect-error: E_NAME
+fn c5() { if false { io::println(2[mg] < 1[s]); } } // expect-error: E_UNIT
+fn c6() { if false { log::info(Phi::new("PRIVATE-SENTINEL")); } } // expect-error: E_PHI
+fn c7() { if Phi::new("PRIVATE-SENTINEL") {} } // expect-error: E_PHI
+fn main() { io::println("OUTPUT-SENTINEL"); }

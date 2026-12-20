@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: 500000000 ns
+// expect-stdout: 500000000 ns
+module proof;
+
+import policy;
+
+fn main() {
+    let d: Duration = 500[ms];
+    let _local: policy::Duration = policy::Duration {};
+    io::println(d);
+    io::println(Duration::from_secs_f64(0.5, round: Nearest));
+}

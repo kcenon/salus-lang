@@ -1,0 +1,4 @@
+module geometry;
+import frames.names;
+fn f2(p: Ras) {} // expect-error: E_NAME names::Ras
+fn main() {}

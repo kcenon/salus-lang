@@ -1,0 +1,3 @@
+module proof;
+struct Option<T>; // expect-error: E_NAME conflicts with a built-in type
+fn main() {}

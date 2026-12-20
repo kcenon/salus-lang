@@ -1,0 +1,7 @@
+module m;
+import lib.item as data;
+
+fn main() {
+    let o = data::make();
+    match o { data::Outer::Private(data::Hidden::H(n)) => io::println(n), _ => {} } // expect-error: E_MODULE_PRIVATE `lib.item::Hidden`
+}

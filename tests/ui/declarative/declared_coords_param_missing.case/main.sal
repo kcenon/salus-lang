@@ -1,0 +1,4 @@
+module geometry;
+import frames.names;
+fn f1(p: Lps) {} // expect-error: E_NAME names::Lps
+fn main() {}

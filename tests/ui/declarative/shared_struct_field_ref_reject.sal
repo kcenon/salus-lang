@@ -1,0 +1,4 @@
+module sample;
+struct Series { id: i32; label: String; }
+struct Holder { view: &Series; } // expect-error: E_TYPE only allowed as a function or method parameter
+fn main() {}

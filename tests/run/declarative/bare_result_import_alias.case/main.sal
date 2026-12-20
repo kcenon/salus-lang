@@ -1,0 +1,27 @@
+// engines: both
+// expect-stdout: 9
+// expect-stdout: 10
+// expect-stdout: 11
+// expect-stdout: 12
+module sample;
+
+import actors as Result;
+
+fn choose(flag: bool) -> Result<_> {
+    if flag { Ok(9) } else { Result::Ok(10) }
+}
+
+fn select(flag: bool) -> Result<_> {
+    match flag { true => Ok(11), false => Result::Ok(12) }
+}
+
+fn report(value: Result<u8>) {
+    match value { Result::Ok(n) => io::println(n), Result::Err(_) => assert(false) };
+}
+
+fn main() {
+    report(choose(true));
+    report(choose(false));
+    report(select(true));
+    report(select(false));
+}

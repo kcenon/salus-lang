@@ -1,0 +1,5 @@
+module geometry;
+import frames.hidden;
+fn c1() { let _ = hidden::point(); } // expect-error: E_MODULE_PRIVATE private to its module
+fn c2() { let _ = Point3::<hidden::Secret>::new(0[mm], 0[mm], 0[mm]); } // expect-error: E_MODULE_PRIVATE private to module
+fn main() {}

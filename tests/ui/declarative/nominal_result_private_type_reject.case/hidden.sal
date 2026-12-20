@@ -1,0 +1,2 @@
+module hidden;
+struct Volume { id: i32; }

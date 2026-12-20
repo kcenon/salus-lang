@@ -1,0 +1,5 @@
+module pred;
+fn f() post(via()) {} // expect-error: E_TYPE
+fn via() -> bool { reads() }
+fn reads() -> bool { io::read_line() == "" }
+fn main() {}

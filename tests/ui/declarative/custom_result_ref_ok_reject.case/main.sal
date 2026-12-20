@@ -1,0 +1,4 @@
+module sample;
+import left;
+fn c() -> Result<&str, left::Fault> { Result::Err(left::Fault::Bad(2)) } // expect-error: E_TYPE storable value
+fn main() {}

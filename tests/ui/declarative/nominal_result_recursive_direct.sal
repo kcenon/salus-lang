@@ -1,0 +1,3 @@
+module sample;
+struct Loop { value: Result<Loop>; } // expect-error: E_TYPE recursive by-value field
+fn main() {}

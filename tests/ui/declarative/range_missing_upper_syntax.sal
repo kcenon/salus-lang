@@ -1,0 +1,1 @@
+module r_syn_2; fn main() { let _r = 0..=; } // expect-error: E_SYNTAX upper bound

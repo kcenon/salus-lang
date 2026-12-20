@@ -1,0 +1,22 @@
+module proof;
+import lib.alpha;
+import lib.beta;
+
+struct Token { value: i32; }
+struct Pair { token: Token; copy: i32; }
+struct Guard { token: Token; copy: i32; ~Guard() {} }
+struct Share { handle: AtomicI32; copy: i32; }
+enum Variant { Data { value: i32 } }
+
+fn d01(base: beta::Data) { let _r = alpha::Data { value: 1, ..base }; } // expect-error: E_TYPE struct update base
+fn d02(base: alpha::Secret) { let _r = alpha::Secret { value: 1, ..base }; } // expect-error: E_MODULE_PRIVATE private_value
+fn d03(base: Variant) { let _r = Variant::Data { ..base }; } // expect-error: E_TYPE enum variant
+fn d04(base: Pair) { let _r = Pair { copy: 1, copy: 2, ..base }; } // expect-error: E_NAME initialized twice
+fn d05(base: Pair) { let _r = Pair { absent: 1, ..base }; } // expect-error: E_NAME no field
+fn d06(base: Pair) { let _t = base.token; let _r = Pair { ..base }; } // expect-error: E_MOVE base.token
+fn d07(base: Pair) { let _t = base; let _r = Pair { token: Token { value: 0 }, copy: 1, ..base }; } // expect-error: E_MOVE moved value
+fn d08(base: &Pair) { let _r = Pair { ..base }; } // expect-error: E_MOVE only borrowed here
+fn d09(base: &Share) { let _r = Share { ..base }; } // expect-error: E_BORROW mutable shared handle
+fn d10(base: Guard) { let _r = Guard { copy: 1, ..base }; } // expect-error: E_MOVE has a destructor
+fn d11(base: [Pair; 1]) { let _r = Pair { ..base[0] }; } // expect-error: E_MOVE indexed array element
+fn main() {}

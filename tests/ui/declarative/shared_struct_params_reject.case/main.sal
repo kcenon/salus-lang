@@ -1,0 +1,21 @@
+module sample;
+import foreign as f;
+
+struct Series { id: i32; label: String; }
+fn make() -> Series { Series { id: 1, label: String::from("owned") } }
+fn read(first: &Series, second: i32) -> i32 { first.id + second }
+fn consume(s: Series) -> i32 { s.id }
+
+fn c01() { let s = make(); let _ = read(&s, consume(s)); } // expect-error: E_MOVE shared structure reference is live
+fn c02() { let s = make(); let _ = read(second: consume(s), first: &s); } // expect-error: E_MOVE use of moved value
+fn c03() { var s = make(); let _ = read(&s, { s = make(); 0 }); } // expect-error: E_MOVE shared structure reference is live
+fn c04() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; } // expect-error: E_BORROW while it is borrowed
+fn c05(s: &Series) -> Series { s } // expect-error: E_BORROW can only be read
+fn c06(s: &Series) -> String { s.label } // expect-error: E_MOVE only borrowed here
+fn c07(s: &Series) { s.id = 9; } // expect-error: E_BORROW cannot change
+async fn c08(s: &Series) -> Series { s } // expect-error: E_BORROW can only be read
+fn c09() { let _ = read(&make(), 0); } // expect-error: E_BORROW needs &owner
+fn c10(s: &f::Series) -> i32 { read(s, 2) } // expect-error: E_TYPE receives &foreign::Series
+fn c11(s: &f::Series) -> i32 { s.secret } // expect-error: E_MODULE_PRIVATE private to its module
+fn c12() { f::private_input(&make()); } // expect-error: E_MODULE_PRIVATE private to its module
+fn main() {}

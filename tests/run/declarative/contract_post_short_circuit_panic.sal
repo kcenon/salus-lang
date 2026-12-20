@@ -1,0 +1,7 @@
+// engines: both
+// expect-exit: 1
+// expect-stderr: contract_post_short_circuit_panic.sal:6:8: [E_RUNTIME] postcondition failed in `f`
+module m;
+
+fn f() post(false) post(1 / 0 > 2) {}
+fn main() { f(); }

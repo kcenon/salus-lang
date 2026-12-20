@@ -1,0 +1,2 @@
+module custom;
+export struct Measurement;

@@ -1,0 +1,5 @@
+// forbid-output: PRIVATE-SENTINEL
+module assert_impure;
+
+fn helper() -> bool { io::println("PRIVATE-SENTINEL"); true }
+fn main() { assert(helper()); } // expect-error: E_TYPE
