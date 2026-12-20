@@ -599,10 +599,29 @@ std::string list_dir(std::string_view path) {
     return out;
 }
 
+constexpr std::int32_t kUnicodeCharBase = 16777216;
 std::atomic<bool> term_resized{false};
+std::atomic<bool> term_session_active{false};
+std::atomic<int> term_winch_write_fd{-1};
 
 void handle_sigwinch(int) {
-    term_resized.store(true, std::memory_order_relaxed);
+    const int saved_errno = errno;
+    term_resized.store(true, std::memory_order_release);
+    const int fd = term_winch_write_fd.load(std::memory_order_acquire);
+    if (fd >= 0) {
+        const char wake = 1;
+        const auto ignored = ::write(fd, &wake, 1);
+        (void)ignored;
+    }
+    errno = saved_errno;
+}
+
+bool configure_nonblocking_cloexec_fd(int fd) noexcept {
+    const int fd_flags = ::fcntl(fd, F_GETFD);
+    if (fd_flags < 0 || ::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) != 0) return false;
+    const int fl_flags = ::fcntl(fd, F_GETFL);
+    if (fl_flags < 0 || ::fcntl(fd, F_SETFL, fl_flags | O_NONBLOCK) != 0) return false;
+    return true;
 }
 
 bool write_raw_stdout(const char* data, std::size_t size) {
@@ -617,10 +636,33 @@ bool write_raw_stdout(const char* data, std::size_t size) {
 
 struct TerminalSession : Resource {
     TerminalSession() : Resource(Kind::Terminal) {
+        bool expected = false;
+        if (!term_session_active.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+            throw Error("term::open failed: a terminal session is already active");
+
+        struct InitGuard {
+            TerminalSession& self;
+            bool armed = true;
+            bool raw_entered = false;
+            ~InitGuard() noexcept {
+                if (!armed) return;
+                if (self.has_winch_) {
+                    (void)::sigaction(SIGWINCH, &self.prev_winch_, nullptr);
+                    self.has_winch_ = false;
+                }
+                term_winch_write_fd.store(-1, std::memory_order_release);
+                self.close_winch_pipe();
+                if (raw_entered) (void)::tcsetattr(STDIN_FILENO, TCSAFLUSH, &self.saved_);
+                term_resized.store(false, std::memory_order_release);
+                term_session_active.store(false, std::memory_order_release);
+            }
+        } guard{*this};
+
         if (!::isatty(STDIN_FILENO) || !::isatty(STDOUT_FILENO))
             throw Error("term::open requires an interactive TTY on stdin and stdout");
         if (::tcgetattr(STDIN_FILENO, &saved_) != 0)
             throw Error("term::open failed to read terminal attributes");
+
         struct termios raw = saved_;
         raw.c_iflag &= ~static_cast<tcflag_t>(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
         raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
@@ -630,28 +672,49 @@ struct TerminalSession : Resource {
         raw.c_cc[VTIME] = 0;
         if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0)
             throw Error("term::open failed to enter raw mode");
+        guard.raw_entered = true;
+
+        int pipe_fds[2]{-1, -1};
+        if (::pipe(pipe_fds) != 0)
+            throw Error("term::open failed to create signal wake pipe");
+        winch_read_fd_ = pipe_fds[0];
+        winch_write_fd_ = pipe_fds[1];
+        if (!configure_nonblocking_cloexec_fd(winch_read_fd_) ||
+            !configure_nonblocking_cloexec_fd(winch_write_fd_))
+            throw Error("term::open failed to configure signal wake pipe");
+
+        term_resized.store(false, std::memory_order_release);
+        term_winch_write_fd.store(winch_write_fd_, std::memory_order_release);
 
         struct sigaction sa{};
         sa.sa_handler = handle_sigwinch;
         sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
         if (::sigaction(SIGWINCH, &sa, &prev_winch_) == 0) has_winch_ = true;
-        term_resized.store(false, std::memory_order_relaxed);
 
         // 대체 화면 진입 + 커서 숨김 + 화면 소거 + 커서 홈
         static constexpr std::string_view enter_seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
         write_raw_stdout(enter_seq.data(), enter_seq.size());
         active_ = true;
+        guard.armed = false;
     }
 
     ~TerminalSession() override { restore(); }
 
     void restore() noexcept {
         if (!active_) return;
+        if (has_winch_) {
+            (void)::sigaction(SIGWINCH, &prev_winch_, nullptr);
+            has_winch_ = false;
+        }
+        term_winch_write_fd.store(-1, std::memory_order_release);
+        close_winch_pipe();
         static constexpr std::string_view leave_seq = "\x1b[0m\x1b[?25h\x1b[?1049l";
         write_raw_stdout(leave_seq.data(), leave_seq.size());
         (void)::tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_);
-        if (has_winch_) (void)::sigaction(SIGWINCH, &prev_winch_, nullptr);
+        term_resized.store(false, std::memory_order_release);
         active_ = false;
+        term_session_active.store(false, std::memory_order_release);
     }
 
     std::int32_t cols() const {
@@ -674,53 +737,276 @@ struct TerminalSession : Resource {
         return ok ? static_cast<std::int32_t>(buffer.data.size()) : -1;
     }
 
-    std::int32_t read_event(std::int32_t timeout_ms) const {
-        if (term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
-        const int clamped = std::clamp<std::int32_t>(timeout_ms, 0, 60000);
-        struct pollfd pfd{STDIN_FILENO, POLLIN, 0};
-        const int ready = ::poll(&pfd, 1, clamped);
-        if (ready < 0) {
-            if (errno == EINTR && term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
-            return 0;
-        }
-        if (ready == 0) return 0;
+    std::int32_t read_event(std::int32_t timeout_ms) {
+        if (consume_winch()) return 2000;
 
         unsigned char first = 0;
-        const auto got = ::read(STDIN_FILENO, &first, 1);
-        if (got <= 0) return -1;
+        if (pending_byte_ >= 0) {
+            first = static_cast<unsigned char>(pending_byte_);
+            pending_byte_ = -1;
+        } else {
+            const std::int32_t clamped = std::clamp<std::int32_t>(timeout_ms, 0, 60000);
+            const auto deadline_at = Clock::now() + std::chrono::milliseconds(clamped);
+            for (;;) {
+                int wait_ms = 0;
+                if (clamped > 0) {
+                    const auto now = Clock::now();
+                    if (now < deadline_at) {
+                        wait_ms = static_cast<int>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(deadline_at - now).count());
+                        if (wait_ms == 0) wait_ms = 1;
+                    }
+                }
+                struct pollfd pfds[2]{};
+                pfds[0].fd = STDIN_FILENO;
+                pfds[0].events = POLLIN;
+                const nfds_t nfds = winch_read_fd_ >= 0 ? 2 : 1;
+                if (nfds == 2) {
+                    pfds[1].fd = winch_read_fd_;
+                    pfds[1].events = POLLIN;
+                }
+                const int ready = ::poll(pfds, nfds, wait_ms);
+                if (ready < 0) {
+                    if (errno == EINTR) {
+                        if (consume_winch()) return 2000;
+                        if (Clock::now() < deadline_at) continue;
+                        return 0;
+                    }
+                    return -1;
+                }
+                if (ready == 0) {
+                    if (consume_winch()) return 2000;
+                    return 0;
+                }
+                if ((nfds == 2 && (pfds[1].revents & POLLIN) != 0) ||
+                    term_resized.load(std::memory_order_acquire)) {
+                    if (consume_winch()) return 2000;
+                }
+                if ((pfds[0].revents & POLLIN) != 0) {
+                    const auto got = ::read(STDIN_FILENO, &first, 1);
+                    if (got == 1) break;
+                    if (got < 0 && errno == EINTR) {
+                        if (consume_winch()) return 2000;
+                        if (Clock::now() < deadline_at) continue;
+                        return 0;
+                    }
+                    return -1;
+                }
+                if ((pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) return -1;
+                if (Clock::now() >= deadline_at) return 0;
+            }
+        }
 
         if (first == 0x03) return 1099; // Ctrl-C
         if (first == 0x0d || first == 0x0a) return 1001; // Enter
         if (first == 0x09) return 1003; // Tab
         if (first == 0x7f || first == 0x08) return 1004; // Backspace
-        if (first == 0x1b) {
-            struct pollfd esc_pfd{STDIN_FILENO, POLLIN, 0};
-            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002; // standalone Esc
-            unsigned char b1 = 0;
-            if (::read(STDIN_FILENO, &b1, 1) <= 0 || b1 != '[') return 1002;
-            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002;
-            unsigned char b2 = 0;
-            if (::read(STDIN_FILENO, &b2, 1) <= 0) return 1002;
-            if (b2 == 'A') return 1010; // Up
-            if (b2 == 'B') return 1011; // Down
-            if (b2 == 'D') return 1012; // Left
-            if (b2 == 'C') return 1013; // Right
-            if ((b2 == '5' || b2 == '6') && ::poll(&esc_pfd, 1, 25) > 0) {
-                unsigned char b3 = 0;
-                if (::read(STDIN_FILENO, &b3, 1) > 0 && b3 == '~')
-                    return b2 == '5' ? 1020 : 1021; // PgUp / PgDn
-            }
-            return 1002;
-        }
         if (first >= 32 && first <= 126) return static_cast<std::int32_t>(first);
+        if (first == 0x1b) return read_escape_sequence();
+        if (first >= 0xc2 && first <= 0xf4) return read_utf8_scalar(first);
         return 0;
     }
 
 private:
+    void close_winch_pipe() noexcept {
+        if (winch_read_fd_ >= 0) {
+            (void)::close(winch_read_fd_);
+            winch_read_fd_ = -1;
+        }
+        if (winch_write_fd_ >= 0) {
+            (void)::close(winch_write_fd_);
+            winch_write_fd_ = -1;
+        }
+    }
+
+    bool consume_winch() noexcept {
+        bool drained = false;
+        if (winch_read_fd_ >= 0) {
+            char buf[64]{};
+            for (;;) {
+                const auto n = ::read(winch_read_fd_, buf, sizeof(buf));
+                if (n > 0) {
+                    drained = true;
+                } else if (n < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    break;
+                }
+            }
+        }
+        const bool flag = term_resized.exchange(false, std::memory_order_acq_rel);
+        return drained || flag;
+    }
+
+    int read_stdin_byte_timed(int timeout_ms, unsigned char& out) {
+        if (pending_byte_ >= 0) {
+            out = static_cast<unsigned char>(pending_byte_);
+            pending_byte_ = -1;
+            return 1;
+        }
+        const auto deadline_at = Clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
+        for (;;) {
+            int wait_ms = 0;
+            if (timeout_ms > 0) {
+                const auto now = Clock::now();
+                if (now < deadline_at) {
+                    wait_ms = static_cast<int>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(deadline_at - now).count());
+                    if (wait_ms == 0) wait_ms = 1;
+                }
+            }
+            struct pollfd pfd{};
+            pfd.fd = STDIN_FILENO;
+            pfd.events = POLLIN;
+            const int ready = ::poll(&pfd, 1, wait_ms);
+            if (ready < 0) {
+                if (errno == EINTR && Clock::now() < deadline_at) continue;
+                return errno == EINTR ? 0 : -1;
+            }
+            if (ready == 0) return 0;
+            if ((pfd.revents & POLLIN) != 0) {
+                const auto n = ::read(STDIN_FILENO, &out, 1);
+                if (n == 1) return 1;
+                if (n < 0 && errno == EINTR) continue;
+                return -1;
+            }
+            if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) return -1;
+            return 0;
+        }
+    }
+
+    std::int32_t read_escape_sequence() {
+        unsigned char b1 = 0;
+        if (read_stdin_byte_timed(25, b1) <= 0) return 1002; // standalone Esc
+
+        if (b1 == '[') {
+            char params[64]{};
+            std::size_t param_len = 0;
+            bool overflow = false;
+            unsigned char final_b = 0;
+            bool have_final = false;
+            for (int count = 0; count < 128; ++count) {
+                unsigned char ch = 0;
+                if (read_stdin_byte_timed(25, ch) <= 0) return 0;
+                if (ch >= 0x40 && ch <= 0x7e) {
+                    final_b = ch;
+                    have_final = true;
+                    break;
+                }
+                if (ch < 0x20 || ch >= 0x7f) {
+                    pending_byte_ = static_cast<int>(ch);
+                    return 0;
+                }
+                if (param_len < sizeof(params) - 1) params[param_len++] = static_cast<char>(ch);
+                else overflow = true;
+            }
+            if (!have_final || overflow) return 0;
+            const std::string_view p(params, param_len);
+            if (p.empty()) {
+                if (final_b == 'A') return 1010; // Up
+                if (final_b == 'B') return 1011; // Down
+                if (final_b == 'D') return 1012; // Left
+                if (final_b == 'C') return 1013; // Right
+                if (final_b == 'H') return 1022; // Home
+                if (final_b == 'F') return 1023; // End
+                return 0;
+            }
+            if (final_b == '~') {
+                if (p == "1" || p == "7") return 1022; // Home
+                if (p == "3") return 1005;              // Delete
+                if (p == "4" || p == "8") return 1023; // End
+                if (p == "5") return 1020;              // PgUp
+                if (p == "6") return 1021;              // PgDn
+            }
+            return 0;
+        }
+
+        if (b1 == 'O') {
+            std::size_t param_len = 0;
+            unsigned char final_b = 0;
+            bool have_final = false;
+            for (int count = 0; count < 16; ++count) {
+                unsigned char ch = 0;
+                if (read_stdin_byte_timed(25, ch) <= 0) return 0;
+                if (ch >= 0x40 && ch <= 0x7e) {
+                    final_b = ch;
+                    have_final = true;
+                    break;
+                }
+                if (ch < 0x30 || ch > 0x3f) {
+                    pending_byte_ = static_cast<int>(ch);
+                    return 0;
+                }
+                ++param_len;
+            }
+            if (!have_final || param_len > 0) return 0;
+            if (final_b == 'A') return 1010; // Up
+            if (final_b == 'B') return 1011; // Down
+            if (final_b == 'D') return 1012; // Left
+            if (final_b == 'C') return 1013; // Right
+            if (final_b == 'H') return 1022; // Home
+            if (final_b == 'F') return 1023; // End
+            return 0;
+        }
+
+        if (b1 == ']' || b1 == 'P' || b1 == '_' || b1 == '^') {
+            bool prev_esc = false;
+            for (int count = 0; count < 256; ++count) {
+                unsigned char ch = 0;
+                if (read_stdin_byte_timed(25, ch) <= 0) break;
+                if (b1 == ']' && ch == 0x07) break;
+                if (prev_esc && ch == '\\') break;
+                prev_esc = (ch == 0x1b);
+            }
+            return 0;
+        }
+
+        if (b1 == 0x1b || b1 == 0x03) {
+            pending_byte_ = static_cast<int>(b1);
+            return 1002;
+        }
+
+        if (b1 >= 0xc2 && b1 <= 0xf4) {
+            const int cont_len = b1 < 0xe0 ? 1 : (b1 < 0xf0 ? 2 : 3);
+            for (int k = 0; k < cont_len; ++k) {
+                unsigned char ch = 0;
+                if (read_stdin_byte_timed(25, ch) <= 0) break;
+                if ((ch & 0xc0) != 0x80) {
+                    pending_byte_ = static_cast<int>(ch);
+                    break;
+                }
+            }
+        }
+        return 0;
+    }
+
+    std::int32_t read_utf8_scalar(unsigned char first) {
+        const int expected_cont = first < 0xe0 ? 1 : (first < 0xf0 ? 2 : 3);
+        std::uint32_t cp = first < 0xe0 ? static_cast<std::uint32_t>(first & 0x1f)
+                           : (first < 0xf0 ? static_cast<std::uint32_t>(first & 0x0f)
+                                           : static_cast<std::uint32_t>(first & 0x07));
+        for (int i = 0; i < expected_cont; ++i) {
+            unsigned char cont = 0;
+            if (read_stdin_byte_timed(25, cont) <= 0) return 0;
+            if ((cont & 0xc0) != 0x80) {
+                pending_byte_ = static_cast<int>(cont);
+                return 0;
+            }
+            cp = (cp << 6) | static_cast<std::uint32_t>(cont & 0x3f);
+        }
+        const std::uint32_t min_cp = expected_cont == 1 ? 0x80u : (expected_cont == 2 ? 0x800u : 0x10000u);
+        if (cp < min_cp || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu)) return 0;
+        if (cp >= 0x80u && cp <= 0x9fu) return 0;
+        return kUnicodeCharBase + static_cast<std::int32_t>(cp);
+    }
+
     struct termios saved_{};
     struct sigaction prev_winch_{};
     bool has_winch_ = false;
     bool active_ = false;
+    int winch_read_fd_ = -1;
+    int winch_write_fd_ = -1;
+    int pending_byte_ = -1;
 };
 
 std::unique_ptr<Resource> open_terminal() {

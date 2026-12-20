@@ -43,7 +43,7 @@ fn draw_med_ops(scr: &mut tui::Screen, s: &model::OpsState) {
         let locked_box = tui::draw_box(
             &mut scr.back,
             &chrome.body,
-            tui::BorderStyle::Round,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
             "Session Locked",
             &red_b,
             &red_b,
@@ -71,7 +71,7 @@ fn draw_med_ops(scr: &mut tui::Screen, s: &model::OpsState) {
         let left_in = tui::draw_box(
             &mut scr.back,
             &panes.first,
-            tui::BorderStyle::Round,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
             "IMAGE SIDE (PACS QUARANTINE)",
             &cyan_b,
             &cyan_b,
@@ -79,7 +79,7 @@ fn draw_med_ops(scr: &mut tui::Screen, s: &model::OpsState) {
         let right_in = tui::draw_box(
             &mut scr.back,
             &panes.second,
-            tui::BorderStyle::Round,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
             "ORDER SIDE (HIS WORKLIST)",
             &cyan_b,
             &cyan_b,
@@ -236,7 +236,8 @@ fn main() {
 
     let term = term::open();
     let _ = tui::set_title(term, "salus med.ops");
-    var scr = tui::screen_new(term::cols(term), term::rows(term));
+    let caps = tui::detect_caps();
+    var scr = tui::screen_new_with_caps(term::cols(term), term::rows(term), &caps);
     draw_med_ops(&mut scr, &state);
     let _ = tui::present(term, &mut scr);
 

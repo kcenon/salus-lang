@@ -890,6 +890,8 @@ class ExamplesEndToEnd(unittest.TestCase):
                     (b"l", ("IDLE SESSION LOCKED", "notice=IDLE_LOCKED")),
                     (b"u", ("notice=UNLOCKED",)),
                 ),
+                (),
+                ("+- IMAGE SIDE (PACS QUARANTINE) -", "+- ORDER SIDE (HIS WORKLIST) -"),
             ),
             (
                 "examples/icu_dashboard_tui/tui_app.sal",
@@ -904,6 +906,8 @@ class ExamplesEndToEnd(unittest.TestCase):
                     (b"a", ("ALL CRITICALS ACKED", "(ACK)")),
                     (b"w", ("BED-02", "UNACKED CRITICAL: 1")),
                 ),
+                (),
+                ("+- BED VITALS (HR / SpO2 / SBP) -",),
             ),
             (
                 "examples/viewer_state_tui/tui_app.sal",
@@ -914,17 +918,48 @@ class ExamplesEndToEnd(unittest.TestCase):
                     (b"s", ("[BLANKED] PATIENT CONTEXT UNVERIFIED", "CTX-PT-502")),
                     (b"v", ("CTX=CTX-PT-502", "Preset=SOFT")),
                 ),
+                ((b"s", ("[BLANKED] PATIENT CONTEXT UNVERIFIED", "CTX-PT-502")),),
+                ("+- Clinical Viewports Blanked -", "+- 1: AXIAL MPR -", "+- 4: 3D VOLUME -"),
             ),
         )
-        for target, non_tty_msg, init_markers, pty_steps in cases:
+        base_env = {
+            k: v for k, v in self.env.items()
+            if k not in ("NO_COLOR", "TERM", "COLORTERM", "TERM_PROGRAM", "TMUX", "SSH_TTY")
+        }
+        for target, non_tty_msg, init_markers, pty_steps, dumb_steps, dumb_markers in cases:
             for release in (False, True):
                 with self.subTest(target=target, release=release, kind="non-tty"):
                     self.assertEqual(
                         self._run_exe(self._exe(target, release=release)),
                         (0, non_tty_msg, ""),
                     )
+            exe = self._exe(target, release=True)
             with self.subTest(target=target, kind="pty"):
-                self._run_pty_tui(self._exe(target, release=True), init_markers, pty_steps)
+                self._run_pty_tui(exe, init_markers, pty_steps)
+            with self.subTest(target=target, kind="pty-no-color"):
+                raw, _, _ = self._run_pty_tui(
+                    exe,
+                    init_markers,
+                    (),
+                    quit_bytes=b"q",
+                    env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "NO_COLOR": "1"},
+                )
+                alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+                self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+            with self.subTest(target=target, kind="pty-term-dumb-ascii"):
+                raw, _, _ = self._run_pty_tui(
+                    exe,
+                    init_markers,
+                    dumb_steps,
+                    quit_bytes=b"q",
+                    env={**base_env, "TERM": "dumb"},
+                )
+                alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+                self.assertNotIn(b"\x1b[?2026h", raw)
+                self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+                self.assertNotIn(b"\xe2\x95\xad", alt_body)
+                for dm in dumb_markers:
+                    self.assertIn(dm.encode("utf-8"), alt_body)
         with self.subTest(target="examples/med_ops_tui/tui_app.sal", kind="pty-ctrl-c"):
             self._run_pty_tui(
                 self._exe("examples/med_ops_tui/tui_app.sal", release=True),
@@ -983,9 +1018,11 @@ class ExamplesEndToEnd(unittest.TestCase):
                 exe,
                 ("SALUS HYBRID DEPLOY TUI", "> staging", "pane=Target", "[Tab] Note"),
                 (
+                    (b"\x1b[F", ("> preview", "Target : preview")),
+                    (b"\x1b[H", ("> staging", "Target : staging")),
                     (b"\x1b[B", ("> production", "Target : production")),
                     (b"\t", ("pane=Note", "[Type] Note")),
-                    (b"v2", ("note=v2", "100% note=v2")),
+                    (b"\x1b[3~\x1b[15~\x1b[1;5Cv2", ("note=v2", "100% note=v2")),
                     ((28, 92), ("92x28", "deploy target=production note=v2 mode=tui")),
                 ),
                 quit_bytes=b"\r",
@@ -993,6 +1030,18 @@ class ExamplesEndToEnd(unittest.TestCase):
             self.assertIn("salus deploy", titles)
             self.assertIn("deploy target=production note=v2 mode=tui", normal.replace("\r\n", "\n"))
             self.assertIn(b"\x1b[?1049l", raw)
+
+        with self.subTest(kind="pty-utf8-hangul-note"):
+            _, normal, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging", "pane=Target"),
+                (
+                    (b"\t", ("pane=Note", "[Type] Note")),
+                    ("한".encode("utf-8") + b"1", ("note=한1", "100% note=한1", "deploy target=staging note=한1 mode=tui")),
+                ),
+                quit_bytes=b"\r",
+            )
+            self.assertIn("deploy target=staging note=한1 mode=tui", normal.replace("\r\n", "\n"))
 
         for cancel_name, cancel_key in (("esc", b"\x1b"), ("ctrl-c", b"\x03")):
             with self.subTest(kind=f"pty-cancel-{cancel_name}"):

@@ -77,6 +77,9 @@ export enum EventKind {
     Esc,
     Tab,
     Backspace,
+    Delete,
+    Home,
+    End,
     Up,
     Down,
     Left,
@@ -87,14 +90,24 @@ export enum EventKind {
     Resize(i32, i32),
 }
 
+fn is_printable_non_ascii_scalar(cp: i32) -> bool {
+    cp >= 0x00a0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+}
+
 fn is_valid_event_code(raw: i32) -> bool {
     if raw == -1 || raw == 0 || raw == 1099 || raw == 2000 {
         return true;
     }
-    if (raw >= 1001 && raw <= 1004) || (raw >= 1010 && raw <= 1013) || raw == 1020 || raw == 1021 {
+    if (raw >= 1001 && raw <= 1005) || (raw >= 1010 && raw <= 1013) || (raw >= 1020 && raw <= 1023) {
         return true;
     }
-    raw >= 32 && raw <= 126
+    if raw >= 32 && raw <= 126 {
+        return true;
+    }
+    if raw >= 16777216 {
+        return is_printable_non_ascii_scalar(raw - 16777216);
+    }
+    false
 }
 
 /// Decodes a raw `term::read_event` integer and terminal dimensions into `Event`.
@@ -131,6 +144,9 @@ export fn event_kind(ev: &Event) -> EventKind {
     if raw == 1004 {
         return EventKind::Backspace;
     }
+    if raw == 1005 {
+        return EventKind::Delete;
+    }
     if raw == 1010 {
         return EventKind::Up;
     }
@@ -149,6 +165,12 @@ export fn event_kind(ev: &Event) -> EventKind {
     if raw == 1021 {
         return EventKind::PageDown;
     }
+    if raw == 1022 {
+        return EventKind::Home;
+    }
+    if raw == 1023 {
+        return EventKind::End;
+    }
     if raw == 1099 {
         return EventKind::CtrlC;
     }
@@ -157,6 +179,12 @@ export fn event_kind(ev: &Event) -> EventKind {
     }
     if raw >= 32 && raw <= 126 {
         return EventKind::Char(raw);
+    }
+    if raw >= 16777216 {
+        let cp = raw - 16777216;
+        if is_printable_non_ascii_scalar(cp) {
+            return EventKind::Char(cp);
+        }
     }
     EventKind::None
 }
@@ -186,10 +214,16 @@ export fn is_cancel(ev: &Event) -> bool {
     ev.raw == -1 || ev.raw == 1099 || ev.raw == 1002
 }
 
-/// Returns true when `ev` represents printable ASCII character `code`.
+/// Returns true when `ev` represents printable Unicode character `code`.
 #[req("REQ-STD-TUI")]
 export fn is_char(ev: &Event, code: i32) -> bool {
-    code >= 32 && code <= 126 && ev.raw == code
+    if code >= 32 && code <= 126 {
+        return ev.raw == code;
+    }
+    if is_printable_non_ascii_scalar(code) {
+        return ev.raw == 16777216 + code;
+    }
+    false
 }
 
 /// Returns a deterministic diagnostic label for an `Event`.
@@ -204,6 +238,9 @@ export fn event_name(ev: &Event) -> str {
         EventKind::Esc => "Esc",
         EventKind::Tab => "Tab",
         EventKind::Backspace => "Backspace",
+        EventKind::Delete => "Delete",
+        EventKind::Home => "Home",
+        EventKind::End => "End",
         EventKind::Up => "Up",
         EventKind::Down => "Down",
         EventKind::Left => "Left",
@@ -691,17 +728,46 @@ export fn pack_style(s: &Style) -> i32 {
     fg + bg * 16 + b + d + u + r
 }
 
-fn byte_str(code: i32) -> str {
-    let b = bytes::new(1);
-    bytes::push(b, code);
-    let out = bytes::to_text(b);
-    bytes::drop(b);
-    out
+fn esc_seq(suffix: str) -> str {
+    f"\u{001b}{suffix}"
 }
 
-fn esc_seq(suffix: str) -> str {
-    let esc = byte_str(27);
-    f"{esc}{suffix}"
+fn scalar_to_utf8(cp: i32) -> str {
+    if cp >= 0 && cp < 0x80 {
+        let b = bytes::new(1);
+        bytes::push(b, cp);
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x80 && cp < 0x0800 {
+        let b = bytes::new(2);
+        bytes::push(b, 192 + (cp / 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x0800 && cp <= 0xffff && (cp < 0xd800 || cp > 0xdfff) {
+        let b = bytes::new(3);
+        bytes::push(b, 224 + (cp / 4096));
+        bytes::push(b, 128 + ((cp / 64) % 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x10000 && cp <= 0x10ffff {
+        let b = bytes::new(4);
+        bytes::push(b, 240 + (cp / 262144));
+        bytes::push(b, 128 + ((cp / 4096) % 64));
+        bytes::push(b, 128 + ((cp / 64) % 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    ""
 }
 
 fn strip_control_bytes(s: str) -> str {
@@ -780,7 +846,7 @@ export fn sgr_for_cell(fg: i32, bg: i32, attr: i32, depth: i32) -> str {
     let dfg = downsample_color(fg, depth);
     let dbg = downsample_color(bg, depth);
     if dfg == 0 && dbg == 0 && attr <= 0 {
-        return esc_seq("[0m");
+        return "\u{001b}[0m";
     }
     var parts: Vec<str> = Vec::<str>::new();
     parts.push("0");
@@ -823,7 +889,7 @@ export fn sgr_for_style(s: &Style, caps: &TerminalCaps) -> str {
 #[req("REQ-STD-TUI")]
 export fn sgr_for_packed(packed: i32) -> str {
     if packed <= 0 {
-        return esc_seq("[0m");
+        return "\u{001b}[0m";
     }
     let fg = packed % 16;
     let bg = (packed / 16) % 16;
@@ -875,9 +941,160 @@ export fn utf8_char_len(lead: i32) -> i32 {
     1
 }
 
-/// Returns terminal display column width (`0`, `1`, or `2`) from a UTF-8 leading byte.
-/// Box-drawing characters (`0xE2`, e.g. rounded/single/double corners) are width `1`;
-/// CJK/Hangul (`0xE3..0xED`, `0xEF`) and 4-byte scalars (`0xF0..0xF7`) are width `2`.
+/// Decodes one UTF-8 scalar code point starting at byte offset `pos` in `text`.
+/// Returns `-1` on out-of-bounds, truncated, overlong, surrogate, or invalid sequences.
+#[req("REQ-STD-TUI")]
+export fn decode_utf8_scalar(text: str, pos: i32) -> i32 {
+    let n = text::byte_len(text);
+    if pos < 0 || pos >= n {
+        return -1;
+    }
+    let b0 = text::byte_at(text, pos);
+    if b0 < 0 {
+        return -1;
+    }
+    if b0 < 128 {
+        return b0;
+    }
+    if b0 >= 194 && b0 < 224 {
+        if pos + 1 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        if b1 < 128 || b1 > 191 {
+            return -1;
+        }
+        return (b0 - 192) * 64 + (b1 - 128);
+    }
+    if b0 >= 224 && b0 < 240 {
+        if pos + 2 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        let b2 = text::byte_at(text, pos + 2);
+        if b1 < 128 || b1 > 191 || b2 < 128 || b2 > 191 {
+            return -1;
+        }
+        let cp = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+        if cp < 0x0800 || (cp >= 0xd800 && cp <= 0xdfff) {
+            return -1;
+        }
+        return cp;
+    }
+    if b0 >= 240 && b0 < 245 {
+        if pos + 3 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        let b2 = text::byte_at(text, pos + 2);
+        let b3 = text::byte_at(text, pos + 3);
+        if b1 < 128 || b1 > 191 || b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 {
+            return -1;
+        }
+        let cp = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128);
+        if cp < 0x10000 || cp > 0x10ffff {
+            return -1;
+        }
+        return cp;
+    }
+    return -1;
+}
+
+fn is_zero_width_cp(cp: i32) -> bool {
+    if (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x0483 && cp <= 0x0489) {
+        return true;
+    }
+    if (cp >= 0x0591 && cp <= 0x05bd) || cp == 0x05bf || (cp >= 0x05c1 && cp <= 0x05c2) || (cp >= 0x05c4 && cp <= 0x05c5) || cp == 0x05c7 {
+        return true;
+    }
+    if (cp >= 0x0610 && cp <= 0x061a) || (cp >= 0x064b && cp <= 0x065f) || cp == 0x0670 || (cp >= 0x06d6 && cp <= 0x06dc) || (cp >= 0x06df && cp <= 0x06e4) || (cp >= 0x06e7 && cp <= 0x06e8) || (cp >= 0x06ea && cp <= 0x06ed) {
+        return true;
+    }
+    if cp == 0x0711 || (cp >= 0x0730 && cp <= 0x074a) || (cp >= 0x07a6 && cp <= 0x07b0) || (cp >= 0x07eb && cp <= 0x07f3) || cp == 0x07fd {
+        return true;
+    }
+    if (cp >= 0x0816 && cp <= 0x0819) || (cp >= 0x081b && cp <= 0x0823) || (cp >= 0x0825 && cp <= 0x0827) || (cp >= 0x0829 && cp <= 0x082d) || (cp >= 0x0859 && cp <= 0x085b) || (cp >= 0x08d3 && cp <= 0x0902) {
+        return true;
+    }
+    if cp == 0x093c || (cp >= 0x0941 && cp <= 0x0948) || cp == 0x094d || (cp >= 0x0951 && cp <= 0x0957) || (cp >= 0x0962 && cp <= 0x0963) {
+        return true;
+    }
+    if (cp >= 0x1160 && cp <= 0x11ff) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) {
+        return true;
+    }
+    if (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || (cp >= 0x20d0 && cp <= 0x20ff) {
+        return true;
+    }
+    if (cp >= 0x302a && cp <= 0x302d) || (cp >= 0x3099 && cp <= 0x309a) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xfe20 && cp <= 0xfe2f) || cp == 0xfeff {
+        return true;
+    }
+    cp >= 0xe0100 && cp <= 0xe01ef
+}
+
+fn is_wide_emoji_or_symbol_cp(cp: i32) -> bool {
+    if (cp >= 0x231a && cp <= 0x231b) || (cp >= 0x2329 && cp <= 0x232a) || (cp >= 0x23e9 && cp <= 0x23ec) || cp == 0x23f0 || cp == 0x23f3 {
+        return true;
+    }
+    if (cp >= 0x25fd && cp <= 0x25fe) || (cp >= 0x2614 && cp <= 0x2615) || (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267f || cp == 0x2693 || cp == 0x26a1 {
+        return true;
+    }
+    if (cp >= 0x26aa && cp <= 0x26ab) || (cp >= 0x26bd && cp <= 0x26be) || (cp >= 0x26c4 && cp <= 0x26c5) || cp == 0x26ce || cp == 0x26d4 || cp == 0x26ea {
+        return true;
+    }
+    if (cp >= 0x26f2 && cp <= 0x26f3) || cp == 0x26f5 || cp == 0x26fa || cp == 0x26fd || cp == 0x2705 || (cp >= 0x270a && cp <= 0x270b) || cp == 0x2728 {
+        return true;
+    }
+    if cp == 0x274c || cp == 0x274e || (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27b0 || cp == 0x27bf {
+        return true;
+    }
+    (cp >= 0x2b1b && cp <= 0x2b1c) || cp == 0x2b50 || cp == 0x2b55
+}
+
+fn is_wide_cp(cp: i32) -> bool {
+    if cp >= 0x1100 && cp <= 0x115f {
+        return true;
+    }
+    if is_wide_emoji_or_symbol_cp(cp) {
+        return true;
+    }
+    if (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x33ff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa4cf) {
+        return true;
+    }
+    if (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) {
+        return true;
+    }
+    if (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) {
+        return true;
+    }
+    if (cp >= 0x16fe0 && cp <= 0x16fe4) || (cp >= 0x16ff0 && cp <= 0x16ff1) || (cp >= 0x17000 && cp <= 0x187f7) || (cp >= 0x18800 && cp <= 0x18cd5) || (cp >= 0x18d00 && cp <= 0x18d08) || (cp >= 0x1aff0 && cp <= 0x1b2fb) {
+        return true;
+    }
+    if cp == 0x1f004 || cp == 0x1f0cf || cp == 0x1f18e || (cp >= 0x1f191 && cp <= 0x1f19a) || (cp >= 0x1f200 && cp <= 0x1f251) {
+        return true;
+    }
+    (cp >= 0x1f300 && cp <= 0x1f64f) || (cp >= 0x1f680 && cp <= 0x1f6ff) || (cp >= 0x1f900 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x2fffd) || (cp >= 0x30000 && cp <= 0x3fffd)
+}
+
+/// Returns terminal display column width (`0`, `1`, or `2`) for Unicode code point `cp`.
+#[req("REQ-STD-TUI")]
+export fn codepoint_width(cp: i32) -> i32 {
+    if cp < 0x20 || (cp >= 0x7f && cp < 0xa0) {
+        return 0;
+    }
+    if cp < 0x7f {
+        return 1;
+    }
+    if is_zero_width_cp(cp) {
+        return 0;
+    }
+    if is_wide_cp(cp) {
+        return 2;
+    }
+    1
+}
+
+/// Returns coarse UTF-8 display column width (`0`, `1`, or `2`) from a leading byte.
+/// Prefer `codepoint_width(decode_utf8_scalar(text, pos))` or `display_width(text)` for exact scalar widths.
 #[req("REQ-STD-TUI")]
 export fn utf8_char_width(lead: i32) -> i32 {
     if lead < 32 || lead == 127 {
@@ -905,12 +1122,14 @@ export fn utf8_char_width(lead: i32) -> i32 {
 }
 
 fn scalar_width(text: str, pos: i32, byte_len: i32) -> i32 {
-    let lead = text::byte_at(text, pos);
-    // Treat UTF-8 replacement character U+FFFD (EF BF BD) as width 1.
-    if lead == 239 && pos + 2 < byte_len && text::byte_at(text, pos + 1) == 191 && text::byte_at(text, pos + 2) == 189 {
-        return 1;
+    if pos < 0 || pos >= byte_len {
+        return 0;
     }
-    utf8_char_width(lead)
+    let cp = decode_utf8_scalar(text, pos);
+    if cp < 0 {
+        return 0;
+    }
+    codepoint_width(cp)
 }
 
 /// Calculates terminal display column width of `text`.
@@ -1498,12 +1717,12 @@ fn glyph_display_width(g: str) -> i32 {
 
 #[req("REQ-STD-TUI")]
 export fn sync_begin() -> str {
-    esc_seq("[?2026h")
+    "\u{001b}[?2026h"
 }
 
 #[req("REQ-STD-TUI")]
 export fn sync_end() -> str {
-    esc_seq("[?2026l")
+    "\u{001b}[?2026l"
 }
 
 /// Renders the entire `Buffer` into an ANSI stream shaped by `caps` (color downsampling, `NO_COLOR`, `DECSET 2026`).
@@ -1516,10 +1735,10 @@ export fn render_full_ansi_caps(buf: &Buffer, caps: &TerminalCaps) -> str {
     };
     var chunks: Vec<str> = Vec::<str>::new();
     if caps.sync_output {
-        chunks.push(sync_begin());
+        chunks.push("\u{001b}[?2026h");
     }
-    chunks.push(esc_seq("[2J"));
-    chunks.push(esc_seq("[H"));
+    chunks.push("\u{001b}[2J");
+    chunks.push("\u{001b}[H");
 
     var cur_fg: i32 = 0;
     var cur_bg: i32 = 0;
@@ -1552,10 +1771,10 @@ export fn render_full_ansi_caps(buf: &Buffer, caps: &TerminalCaps) -> str {
         y += 1;
     }
     if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
-        chunks.push(esc_seq("[0m"));
+        chunks.push("\u{001b}[0m");
     }
     if caps.sync_output {
-        chunks.push(sync_end());
+        chunks.push("\u{001b}[?2026l");
     }
     strings::join(&chunks, "")
 }
@@ -1580,9 +1799,6 @@ export fn render_diff_ansi_caps(prev: &Buffer, next: &Buffer, caps: &TerminalCap
         caps.color_depth
     };
     var chunks: Vec<str> = Vec::<str>::new();
-    if caps.sync_output {
-        chunks.push(sync_begin());
-    }
     var cur_x: i32 = -1;
     var cur_y: i32 = -1;
     var cur_fg: i32 = 0;
@@ -1617,6 +1833,12 @@ export fn render_diff_ansi_caps(prev: &Buffer, next: &Buffer, caps: &TerminalCap
                 x += 1;
                 continue;
             }
+            if !emitted {
+                if caps.sync_output {
+                    chunks.push("\u{001b}[?2026h");
+                }
+                emitted = true;
+            }
             if cur_y != y || cur_x != x {
                 let row1 = y + 1;
                 let col1 = x + 1;
@@ -1635,7 +1857,6 @@ export fn render_diff_ansi_caps(prev: &Buffer, next: &Buffer, caps: &TerminalCap
                 }
             }
             chunks.push(ng);
-            emitted = true;
             cur_x += glyph_display_width(ng);
             x += 1;
         }
@@ -1646,10 +1867,10 @@ export fn render_diff_ansi_caps(prev: &Buffer, next: &Buffer, caps: &TerminalCap
         return "";
     }
     if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
-        chunks.push(esc_seq("[0m"));
+        chunks.push("\u{001b}[0m");
     }
     if caps.sync_output {
-        chunks.push(sync_end());
+        chunks.push("\u{001b}[?2026l");
     }
     strings::join(&chunks, "")
 }
@@ -1737,17 +1958,104 @@ export fn screen_clear(s: &mut Screen) {
 /// Commits `s.back` to `s.front` and returns the minimal ANSI byte payload honoring `s.caps`.
 #[req("REQ-STD-TUI")]
 export fn screen_commit(s: &mut Screen) -> str {
-    var ansi = "";
-    var diff_count: i32 = 0;
-    if !s.has_painted || s.front.cols != s.back.cols || s.front.rows != s.back.rows {
-        ansi = render_full_ansi_caps(&s.back, &s.caps);
-        diff_count = s.cols * s.rows;
+    let total = s.back.cols * s.back.rows;
+    if !s.has_painted || s.front.cols != s.back.cols || s.front.rows != s.back.rows || s.front.glyphs.len() != total {
+        let ansi = render_full_ansi_caps(&s.back, &s.caps);
+        buffer_copy_from(&mut s.front, &s.back);
         s.has_painted = true;
-    } else {
-        diff_count = buffer_diff_count(&s.front, &s.back);
-        ansi = render_diff_ansi_caps(&s.front, &s.back, &s.caps);
+        s.last_diff_cells = s.cols * s.rows;
+        s.last_ansi_bytes = text::byte_len(ansi);
+        s.frame_count += 1;
+        return ansi;
     }
-    buffer_copy_from(&mut s.front, &s.back);
+
+    let eff_depth: i32 = if s.caps.no_color {
+        0
+    } else {
+        s.caps.color_depth
+    };
+    var chunks: Vec<str> = Vec::<str>::new();
+    var cur_x: i32 = -1;
+    var cur_y: i32 = -1;
+    var cur_fg: i32 = 0;
+    var cur_bg: i32 = 0;
+    var cur_attr: i32 = 0;
+    var emitted: bool = false;
+    var diff_count: i32 = 0;
+
+    var y: i32 = 0;
+    while y < s.back.rows {
+        let base = y * s.back.cols;
+        var x: i32 = 0;
+        while x < s.back.cols {
+            let idx = base + x;
+            let ng = s.back.glyphs[idx];
+            let nfg = s.back.fgs[idx];
+            let nbg = s.back.bgs[idx];
+            let na = s.back.attrs[idx];
+            let pg = s.front.glyphs[idx];
+            let pfg = s.front.fgs[idx];
+            let pbg = s.front.bgs[idx];
+            let pa = s.front.attrs[idx];
+            let cell_diff = pg != ng || pfg != nfg || pbg != nbg || pa != na;
+            if cell_diff {
+                diff_count += 1;
+            }
+            if ng != "" {
+                let right_ok: bool = if x + 1 >= s.back.cols || s.back.glyphs[idx + 1] != "" {
+                    true
+                } else {
+                    s.front.glyphs[idx + 1] == "" && s.front.fgs[idx + 1] == nfg && s.front.bgs[idx + 1] == nbg && s.front.attrs[idx + 1] == na
+                };
+                if cell_diff || !right_ok {
+                    if !emitted {
+                        if s.caps.sync_output {
+                            chunks.push("\u{001b}[?2026h");
+                        }
+                        emitted = true;
+                    }
+                    if cur_y != y || cur_x != x {
+                        let row1 = y + 1;
+                        let col1 = x + 1;
+                        chunks.push(esc_seq(f"[{row1};{col1}H"));
+                        cur_y = y;
+                        cur_x = x;
+                    }
+                    if eff_depth > 0 {
+                        let dfg = downsample_color(nfg, eff_depth);
+                        let dbg = downsample_color(nbg, eff_depth);
+                        if dfg != cur_fg || dbg != cur_bg || na != cur_attr {
+                            chunks.push(sgr_for_cell(dfg, dbg, na, eff_depth));
+                            cur_fg = dfg;
+                            cur_bg = dbg;
+                            cur_attr = na;
+                        }
+                    }
+                    chunks.push(ng);
+                    cur_x += glyph_display_width(ng);
+                }
+            }
+            if cell_diff {
+                s.front.glyphs[idx] = ng;
+                s.front.fgs[idx] = nfg;
+                s.front.bgs[idx] = nbg;
+                s.front.attrs[idx] = na;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+
+    var ansi = "";
+    if emitted {
+        if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
+            chunks.push("\u{001b}[0m");
+        }
+        if s.caps.sync_output {
+            chunks.push("\u{001b}[?2026l");
+        }
+        ansi = strings::join(&chunks, "");
+    }
     s.last_diff_cells = diff_count;
     s.last_ansi_bytes = text::byte_len(ansi);
     s.frame_count += 1;
@@ -1764,9 +2072,8 @@ export fn format_hyperlink(url: str, label: str, caps: &TerminalCaps) -> str {
     if clean_url == "" {
         return label;
     }
-    let bel = byte_str(7);
-    let open = esc_seq(f"]8;;{clean_url}{bel}");
-    let close = esc_seq(f"]8;;{bel}");
+    let open = f"\u{001b}]8;;{clean_url}\u{0007}";
+    let close = "\u{001b}]8;;\u{0007}";
     f"{open}{label}{close}"
 }
 
@@ -1805,8 +2112,7 @@ export fn write_raw(t: &mut Terminal, payload: str) -> i32 {
 #[req("REQ-STD-TUI")]
 export fn set_title(t: &mut Terminal, title: str) -> i32 {
     let clean = strip_control_bytes(title);
-    let bel = byte_str(7);
-    let payload = esc_seq(f"]0;{clean}{bel}");
+    let payload = f"\u{001b}]0;{clean}\u{0007}";
     write_raw(t, payload)
 }
 
@@ -2010,11 +2316,11 @@ export fn draw_box(
         y += 1;
     }
 
-    if text::byte_len(title) > 0 && r.width > 4 {
-        let max_t = r.width - 4;
+    if text::byte_len(title) > 0 && r.width > 5 {
+        let max_t = r.width - 5;
         let clipped = truncate_width(title, max_t);
         if text::byte_len(clipped) > 0 {
-            buffer_draw_text(b, x0 + 2, y0, f" {clipped} ", title_style, r.width - 2);
+            buffer_draw_text(b, x0 + 2, y0, f" {clipped} ", title_style, r.width - 3);
         }
     }
 
@@ -2116,7 +2422,7 @@ export fn list_page_down(state: &mut ListState, page_size: i32) {
     sync_list_scroll(state, page_size);
 }
 
-/// Applies `Up`/`'k'`, `Down`/`'j'`, `PageUp`, `PageDown`, and `Enter` to `state`.
+/// Applies `Up`/`'k'`, `Down`/`'j'`, `Home`, `End`, `PageUp`, `PageDown`, and `Enter` to `state`.
 /// Returns `true` when `ev` is `Enter`.
 #[req("REQ-STD-TUI")]
 export fn list_handle_event(state: &mut ListState, ev: &Event, page_size: i32) -> bool {
@@ -2135,6 +2441,20 @@ export fn list_handle_event(state: &mut ListState, ev: &Event, page_size: i32) -
         },
         EventKind::Char(106) => {
             list_move_down(state, page_size);
+            false
+        },
+        EventKind::Home => {
+            if state.item_count > 0 {
+                state.selected = 0;
+                sync_list_scroll(state, page_size);
+            }
+            false
+        },
+        EventKind::End => {
+            if state.item_count > 0 {
+                state.selected = state.item_count - 1;
+                sync_list_scroll(state, page_size);
+            }
             false
         },
         EventKind::PageUp => {
@@ -2194,7 +2514,7 @@ export fn draw_picker(
     }
 }
 
-/// Editable single-line ASCII text field state.
+/// Editable single-line UTF-8 text field state.
 export struct TextInputState {
     export value: str;
     export placeholder: str;
@@ -2238,7 +2558,7 @@ fn pop_last_ascii_or_char(s: str) -> str {
     text::slice(s, 0, prev_pos)
 }
 
-/// Handles printable `Char` append and `Backspace` when `state.focused` is true.
+/// Handles printable UTF-8 `Char` append and `Backspace` when `state.focused` is true.
 /// Returns `true` on `Enter`.
 #[req("REQ-STD-TUI")]
 export fn input_handle_event(state: &mut TextInputState, ev: &Event) -> bool {
@@ -2251,10 +2571,13 @@ export fn input_handle_event(state: &mut TextInputState, ev: &Event) -> bool {
             false
         },
         EventKind::Char(code) => {
-            if code >= 32 && code <= 126 && text::byte_len(state.value) < state.max_len {
-                let ch = byte_str(code);
-                let cur = state.value;
-                state.value = f"{cur}{ch}";
+            if (code >= 32 && code <= 126) || is_printable_non_ascii_scalar(code) {
+                let ch = scalar_to_utf8(code);
+                let clen = text::byte_len(ch);
+                if clen > 0 && text::byte_len(state.value) + clen <= state.max_len {
+                    let cur = state.value;
+                    state.value = f"{cur}{ch}";
+                }
             }
             false
         },
@@ -2959,6 +3282,21 @@ export fn push_backspace(q: &mut TestInput) {
 }
 
 #[req("REQ-STD-TUI")]
+export fn push_delete(q: &mut TestInput) {
+    q.codes.push(1005);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_home(q: &mut TestInput) {
+    q.codes.push(1022);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_end(q: &mut TestInput) {
+    q.codes.push(1023);
+}
+
+#[req("REQ-STD-TUI")]
 export fn push_page_up(q: &mut TestInput) {
     q.codes.push(1020);
 }
@@ -2982,6 +3320,10 @@ export fn push_tick(q: &mut TestInput) {
 export fn push_char(q: &mut TestInput, code: i32) {
     if code >= 32 && code <= 126 {
         q.codes.push(code);
+        return;
+    }
+    if is_printable_non_ascii_scalar(code) {
+        q.codes.push(16777216 + code);
     }
 }
 
@@ -2990,11 +3332,18 @@ export fn push_text(q: &mut TestInput, s: str) {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
-        let b = text::byte_at(s, i);
-        if b >= 32 && b <= 126 {
-            q.codes.push(b);
+        let lead = text::byte_at(s, i);
+        let clen = utf8_char_len(lead);
+        if i + clen > n {
+            break;
         }
-        i += 1;
+        let cp = decode_utf8_scalar(s, i);
+        if cp >= 32 && cp <= 126 {
+            q.codes.push(cp);
+        } else if is_printable_non_ascii_scalar(cp) {
+            q.codes.push(16777216 + cp);
+        }
+        i += clen;
     }
 }
 
