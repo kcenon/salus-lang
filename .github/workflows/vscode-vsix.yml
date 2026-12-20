@@ -60,6 +60,8 @@ jobs:
           print("Verified VSIX package.json version:", pkg["version"])
           EOF
           test -f "$check_dir/extension/bin/libsalus_rt.a"
+          test -f "$check_dir/extension/share/salus/stdlib/salus/json.sal"
+          test -f "$check_dir/extension/share/salus/runtime/abi/salus_rt_pacs.h"
           test -f "$check_dir/extension/images/icon.png"
           test -f "$check_dir/extension/THIRD-PARTY-NOTICES.txt"
           chmod +x "$check_dir/extension/bin/salus"

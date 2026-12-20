@@ -68,7 +68,7 @@ Any C++20 compiler (`clang++` or `g++`) can build the `salus` prototype itself. 
 
 ### Are there installers or packages?
 
-No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using in VS Code](getting-started.md#using-vs-code)
+No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using VS Code and Antigravity](getting-started.md#using-vs-code-and-antigravity)
 
 ### How do I verify my installation works?
 

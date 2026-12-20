@@ -1,0 +1,97 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Salus: Debug Active File (MIR)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "mir",
+      "stopOnEntry": false,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Debug Active File (Stop on Entry)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "mir",
+      "stopOnEntry": true,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Run Active File (AST)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "ast"
+    },
+    {
+      "name": "Salus: Build & Run Active File (Native)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "native"
+    },
+    {
+      "name": "Salus: Debug Prototype Example",
+      "type": "salus",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/prototype.sal",
+      "runMode": "mir",
+      "stopOnEntry": false,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Debug Hospital Gateway Example",
+      "type": "salus",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/hospital_gateway/main.sal",
+      "runMode": "mir",
+      "stopOnEntry": false,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Debug Infusion Project (.salproj)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/modules/infusion.salproj",
+      "runMode": "mir",
+      "stopOnEntry": false,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus Extension: Launch Extension Host",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}/editors/vscode",
+        "${workspaceFolder}"
+      ],
+      "preLaunchTask": "salus: build compiler"
+    },
+    {
+      "name": "C++ Compiler: Debug salus CLI (LLDB)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/compiler/prototype/build/salus",
+      "args": [
+        "run",
+        "--engine",
+        "mir",
+        "${workspaceFolder}/examples/prototype.sal"
+      ],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "salus: build compiler (debug)"
+    },
+    {
+      "name": "Python: Debug Active Test File",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

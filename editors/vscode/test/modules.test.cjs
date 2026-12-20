@@ -1756,8 +1756,12 @@ test("package.json은 한글 원문 없이 %key% NLS 키만 두고 package.nls*.
   const rawPkg = fs.readFileSync(path.join(extRoot, "package.json"), "utf8");
   assert.doesNotMatch(rawPkg, /[\uAC00-\uD7A3]/);
   assert.equal(manifest.contributes.configuration.properties["salus.lsp.mode"].default, "native");
-  for (const nls of ["package.nls.json", "package.nls.ko.json"]) {
-    assert.ok(manifest.files.includes(nls), `manifest.files missing ${nls}`);
+  for (const entry of ["package.nls.json", "package.nls.ko.json", "share/"]) {
+    assert.ok(manifest.files.includes(entry), `manifest.files missing ${entry}`);
+  }
+  const pkgScript = fs.readFileSync(path.join(extRoot, "scripts", "package.cjs"), "utf8");
+  for (const token of ["SALUS_PREBUILT_BUILD_DIR", "SALUS_VSIX_OUT_DIR", "share/salus/stdlib/salus", "share/salus/runtime/abi"]) {
+    assert.ok(pkgScript.includes(token), `package.cjs missing ${token}`);
   }
   const en = JSON.parse(fs.readFileSync(path.join(extRoot, "package.nls.json"), "utf8"));
   const ko = JSON.parse(fs.readFileSync(path.join(extRoot, "package.nls.ko.json"), "utf8"));

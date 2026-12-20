@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "salus-lang.salus",
+    "llvm-vs-code-extensions.vscode-clangd",
+    "vadimcn.vscode-lldb",
+    "ms-python.python",
+    "ms-python.debugpy"
+  ]
+}
