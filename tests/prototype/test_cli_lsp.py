@@ -920,6 +920,157 @@ class NativeLspTests(unittest.TestCase):
             class_c_diags = [p["diagnostics"] for p in diags if p["uri"] == class_c_uri]
             self.assertTrue(any(d and d[0]["code"] == "E_PROFILE" for d in class_c_diags))
 
+    def test_lsp_formatting_honors_tab_size_and_insert_spaces(self) -> None:
+        uri = "file:///tmp/salus_lsp_fmt_opts.sal"
+        src = "module nav;\nstruct Dose {\nmg: f64[mg];\n}\n"
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/formatting",
+                "params": {"textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": True}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/formatting",
+                "params": {"textDocument": {"uri": uri}, "options": {"tabSize": 8, "insertSpaces": False}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/formatting",
+                "params": {"textDocument": {"uri": uri}, "options": {"tabSize": 0, "insertSpaces": True}},
+            },
+            {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None},
+            {"jsonrpc": "2.0", "method": "exit", "params": None},
+        ]
+        proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        by_id = {m["id"]: m["result"] for m in _read_messages(proc.stdout) if "id" in m}
+        self.assertIn("struct Dose {\n  mg: f64[mg];\n}", by_id[2][0]["newText"])
+        self.assertIn("struct Dose {\n\tmg: f64[mg];\n}", by_id[3][0]["newText"])
+        self.assertIn("struct Dose {\n    mg: f64[mg];\n}", by_id[4][0]["newText"])
+
+    def test_lsp_imported_definitions_digest_and_utf16_columns(self) -> None:
+        def u16_len(s: str) -> int:
+            return len(s.encode("utf-16-le")) // 2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp).resolve() / "정의 # 100%"
+            (directory / "ward").mkdir(parents=True, exist_ok=True)
+            origin = directory / "source.sal"
+            target = directory / "ward" / "rate.sal"
+            library = (
+                "module ward.rate; /* 😀 */ export fn get() -> Dose { Dose { value: 6 } }\r\n"
+                "export struct Dose { /* 😀 */ export value: i32; }\r\n"
+            )
+            source = (
+                "module client; import ward.rate as clinic;\n"
+                "fn main() { let d: clinic::Dose = clinic::get(); io::println(d.value); }\n"
+            )
+            origin.write_text(source, encoding="utf-8")
+            target.write_bytes(("\ufeff" + library).encode("utf-8"))
+            origin_uri = origin.as_uri()
+            target_uri = target.as_uri()
+            line1 = source.splitlines()[1]
+            rows = library.split("\r\n")
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": directory.as_uri(), "capabilities": {}}},
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": origin_uri, "languageId": "salus", "version": 1, "text": source}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("get()")[0])}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("Dose")[0])}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("value);")[0])}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": target_uri, "languageId": "salus", "version": 1, "text": "\ufeff" + library}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("get()")[0])}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": target_uri, "version": 2},
+                        "contentChanges": [{
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                            "text": "/* unsaved shift */\n",
+                        }],
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("get()")[0])}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didChange",
+                    "params": {
+                        "textDocument": {"uri": target_uri, "version": 3},
+                        "contentChanges": [{
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}},
+                            "text": "",
+                        }],
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": origin_uri}, "position": {"line": 1, "character": u16_len(line1.split("get()")[0])}},
+                },
+                {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m["result"] for m in _read_messages(proc.stdout) if "id" in m}
+
+            self.assertEqual(by_id[2]["uri"], target_uri)
+            self.assertEqual(by_id[2]["range"]["start"], {"line": 0, "character": u16_len(rows[0].split("get")[0])})
+            self.assertEqual(by_id[3]["uri"], target_uri)
+            self.assertEqual(by_id[3]["range"]["start"], {"line": 1, "character": u16_len(rows[1].split("Dose")[0])})
+            self.assertEqual(by_id[4]["uri"], target_uri)
+            self.assertEqual(by_id[4]["range"]["start"], {"line": 1, "character": u16_len(rows[1].split("value")[0])})
+            self.assertEqual(by_id[5]["uri"], target_uri)
+            self.assertEqual(by_id[5]["range"]["start"], {"line": 0, "character": 1 + u16_len(rows[0].split("get")[0])})
+            self.assertIsNone(by_id[6])
+            self.assertEqual(by_id[7]["uri"], target_uri)
+            self.assertEqual(by_id[7]["range"]["start"], {"line": 0, "character": 1 + u16_len(rows[0].split("get")[0])})
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
