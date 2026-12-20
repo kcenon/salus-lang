@@ -1,0 +1,14 @@
+module resources;
+struct Guard { label: str; ~Guard() { } }
+fn make(label: str) -> Guard { Guard { label } }
+struct Pair { a: Guard; b: Guard; }
+fn take(g: Guard) {}
+
+fn c01(p: Pair, flag: bool) { while flag { take(p.a); } } // expect-error: E_MOVE p.a
+fn c02(p: Pair, flag: bool) { while flag { if flag { take(p.b); continue; } break; } } // expect-error: E_MOVE p.b
+fn c03(p: Pair, flag: bool) { while let g = p.a { take(g); } } // expect-error: E_MOVE p.a
+fn c04(p: Pair, flag: bool) { while { take(p.a); flag } {} } // expect-error: E_MOVE p.a
+fn c05(p: Pair, flag: bool) { while true { take(p.a); break; } io::println(p.a.label); } // expect-error: E_MOVE p.a
+fn c06(p: Pair, flag: bool) { while flag { take(p.a); break; } take(p.a); } // expect-error: E_MOVE p.a
+fn c07(p: Pair, flag: bool) { while flag { while true { take(p.a); break; } } } // expect-error: E_MOVE p.a
+fn main() {}

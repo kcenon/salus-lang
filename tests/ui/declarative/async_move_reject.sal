@@ -1,0 +1,20 @@
+module async_move_test;
+
+struct T1 { x: i32; }
+struct T2 {
+    x: i32;
+    fn f(&mut self) { let _ = async move { self.x }; } // expect-error: E_BORROW capture a borrow of `self`
+}
+async fn f() {}
+
+async fn c01() { let p = async move {}; p.await; p.await; } // expect-error: E_MOVE moved value
+fn c02() { async move {}; } // expect-error: E_TYPE unused owned future
+fn c03() { async move {} io::println(1); } // expect-error: E_TYPE unused owned future
+fn c04() { let value = String::from("owned"); let r = &value; let _ = async move { text::byte_len(r) }; } // expect-error: E_BORROW capture a borrow of `r`
+fn c05(value: &T1) { let _ = async move { value.x }; } // expect-error: E_BORROW capture a borrow of `value`
+fn c07(data: &mut Bytes) { let _ = async move { bytes::len(data) }; } // expect-error: E_BORROW capture a borrow of `data`
+fn c08() { let value: i32 = 3; let pending = async move { value }; io::println(pending.value); } // expect-error: E_NAME has no field
+fn c09() { let pending = if true { async move {} } else { async move {} }; } // expect-error: E_TYPE expects
+fn c10() { let pending = f(); } // expect-error: E_TYPE does not produce a storable future
+
+fn main() {}

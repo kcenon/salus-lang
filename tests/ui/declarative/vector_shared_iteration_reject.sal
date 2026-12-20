@@ -1,0 +1,14 @@
+module work;
+
+struct Bucket { values: Vec<i32>; }
+struct Token { value: i32; }
+
+fn c01(values: Vec<i32>) { for n in &values { values.push(n); } } // expect-error: E_BORROW:47 borrowed for iteration
+fn c02(bucket: Bucket) { for n in &bucket.values { let taken = bucket; } } // expect-error: E_BORROW:64 borrowed for iteration
+fn c03() { var values = Vec::<i32>::new(); for n in &values { values = Vec::<i32>::new(); } } // expect-error: E_BORROW:63 borrowed for iteration
+fn c04(values: Vec<Token>) { for token in &values { let taken = token; } } // expect-error: E_BORROW:65 shared structure
+fn c05(values: Vec<String>) -> &str { for label in &values { return label; } "" } // expect-error: E_LIFETIME:69 borrow
+async fn c06(values: Vec<i32>) { for n in &values { time::sleep_until(1).await; } } // expect-error: E_BORROW:74 live across a suspension
+fn c07() { for n in &Vec::<i32>::new() {} } // expect-error: E_BORROW:22 requires a named Vec
+
+fn main() {}

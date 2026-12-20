@@ -1,0 +1,11 @@
+module demo;
+
+fn observe(id: &PatientId, n: i32) -> i32 { n }
+async fn wait() -> i32 { time::sleep_until(1).await; 3 }
+
+async fn c01(id: PatientId) -> i32 { observe(&id, wait().await) } // expect-error: E_BORROW a shared structure call argument cannot live across a suspension
+async fn c02(id: PatientId) {
+    task::scope(async |s| { s.spawn_parallel(observe(&id, 0)); }).await; // expect-error: E_BORROW a child task cannot capture a shared structure reference
+}
+
+fn main() {}

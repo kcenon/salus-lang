@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: 2 mL/h
+// expect-stdout: 0.25
+// expect-stdout: 25 %
+module experiment;
+
+export fn main() {
+    let rate: f64[mg/h] = 2.0[mg/kg/h] * 3.0[kg];
+    let conc = 3000.0[ug/mL];
+    io::println((rate / conc) as f64[mL/h]);
+    io::println((250.0[mL] / 1.0[L]) as f64[1]);
+    io::println((250.0[mL] / 1.0[L]) as f64[%]);
+}

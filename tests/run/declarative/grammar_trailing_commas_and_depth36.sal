@@ -1,0 +1,14 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 0 mm
+// expect-stdout: 36
+module x;
+fn keep(x: f64,) -> f64 { ; x }
+fn main() {
+    ;;
+    io::println(keep(3,),);
+    let p: Point3<Ras,> = Point3::<Ras,>::new(1[mm],2[mm],3[mm],);
+    let q = Affine::<Ras,Lps,>::flip_xy() * p;
+    io::println(q.distance(q,));
+    io::println(1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1);
+}

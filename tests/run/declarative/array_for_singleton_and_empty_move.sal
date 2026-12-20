@@ -1,0 +1,12 @@
+// engines: both
+// expect-exit: 0
+module moved;
+
+struct G;
+fn take(g: G) {}
+
+fn main() {
+    let g = G {};
+    for _ in [true; 0] { take(g); }
+    for _ in [true; 1] { take(g); }
+}

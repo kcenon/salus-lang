@@ -1,0 +1,4 @@
+module m;
+enum S { X }
+struct S; // expect-error: E_NAME
+fn main() {}

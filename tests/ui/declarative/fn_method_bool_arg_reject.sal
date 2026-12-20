@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn call<F: Fn>(&self, f: F) -> i32 { f(1) } } // expect-error: E_TYPE expects bool
+fn main() { let r = Runner {}; r.call(|flag: bool| 4); }

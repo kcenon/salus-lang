@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn call<F: FnMut>(&self, f: F) {} } // expect-error: E_TYPE only the reusable Fn callback bound
+fn main() {}

@@ -1,0 +1,18 @@
+module m;
+
+fn c01() { let n = 0; n = 1; } // expect-error: E_TYPE
+fn c02() { missing = 1; } // expect-error: E_NAME
+fn c03() { var n = true; n = 1; } // expect-error: E_TYPE
+fn c04() { var n: i32 = 0; n = n = 1; } // expect-error: E_TYPE
+fn c05() { var n = 0[ms]; n += 1[kg]; } // expect-error: E_UNIT
+fn c06() { var n = 0[ms]; n *= 2[ms]; } // expect-error: E_UNIT
+fn c07() { var n = 0.0; n = 0.5[1]; } // expect-error: E_UNIT
+fn c08() { var n = [0.0]; n = [0.5[1]]; } // expect-error: E_UNIT
+fn c09() { var p = "open"; p = Phi::new("private"); } // expect-error: E_PHI
+fn c10() { let a = [1]; a[0] = 2; } // expect-error: E_TYPE
+fn c11() { var n = 0; (n + 1) = 2; } // expect-error: E_TYPE
+fn c12() { var x = true; assert({ x = false; true }); } // expect-error: E_TYPE
+fn c13() { var a = 0; var a = 1; } // expect-error: E_NAME
+fn f15(x: i32) { x = 1; } // expect-error: E_TYPE
+
+fn main() {}

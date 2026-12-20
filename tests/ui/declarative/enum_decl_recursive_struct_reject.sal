@@ -1,0 +1,4 @@
+module m;
+enum S { X(T) } // expect-error: E_TYPE
+struct T { s: S; }
+fn main() {}

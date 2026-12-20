@@ -1,0 +1,4 @@
+module proof;
+struct Kcd<T>;
+struct Code<T> {}
+fn main() { let x: Code<Kcd<i32>> = kcd!("I21.9", edition: 9); } // expect-error: E_TYPE receives Code<Kcd<9>>

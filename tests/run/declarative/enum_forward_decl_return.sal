@@ -1,0 +1,7 @@
+// engines: both
+// expect-stdout: 8
+module m;
+
+fn main() { io::println(value(E::Item(8))); }
+fn value(e: E) -> i32 { match e { E::Item(n) => n } }
+enum E { Item(i32) }

@@ -1,0 +1,10 @@
+// engines: both
+// expect-stdout: {tag} 22
+// expect-stdout: a	b
+module experiment;
+
+export fn main() {
+    /* one /* two */ */ let x = 2e1; // comment
+    io::println(f"{{tag}} {x + 2}");
+    io::println("a\tb");
+}

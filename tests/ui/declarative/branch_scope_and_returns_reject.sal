@@ -1,0 +1,8 @@
+module m;
+
+fn c01() { if true { let local = 3; } io::println(local); } // expect-error: E_NAME
+fn c02() { if true { let v = 1; let v = 2; } } // expect-error: E_NAME
+fn f03(b: bool) -> i32 { if b { return 3; } } // expect-error: E_TYPE
+fn f04() -> i32 { if false { return false; } 3 } // expect-error: E_TYPE
+
+fn main() {}

@@ -1,0 +1,25 @@
+// engines: both
+// expect-stdout: array
+// expect-stdout: 4
+// expect-stdout: 8
+// expect-stdout: index
+// expect-stdout: 8
+// expect-stdout: 0
+// expect-stdout: 0
+// expect-stdout: 7
+// expect-stdout: 2147483647
+// expect-stdout: 7
+module order;
+
+fn item(n: i32) -> i32 { io::println(n); n }
+fn array() -> [i32; 2] { io::println("array"); [item(4), item(8)] }
+fn index() -> i32 { io::println("index"); 1 }
+
+fn main() {
+    io::println(array()[index()]);
+    let empty = [item(0); 0];
+    io::println(empty.len());
+    let many = [item(7); 2147483647];
+    io::println(many.len());
+    io::println(many.clone()[2147483646]);
+}

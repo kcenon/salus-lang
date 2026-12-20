@@ -1,0 +1,8 @@
+// engines: both
+// expect-stdout: 10 mg/h
+module experiment;
+
+export fn main() {
+    let x: f64[mg / h] = 10[mg / h];
+    io::println(x);
+}

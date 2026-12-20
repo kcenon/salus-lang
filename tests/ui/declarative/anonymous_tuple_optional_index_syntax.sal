@@ -1,0 +1,5 @@
+module proof;
+
+fn main() {
+    let t = Some((true, false)); let value = t?.0; // expect-error: E_SYNTAX:49 field or method name
+}

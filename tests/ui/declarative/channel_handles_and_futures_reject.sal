@@ -1,0 +1,28 @@
+module types;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+async fn child(ch: Channel<i32>) { ch.send(1).await; }
+async fn child_g(g: Guard) {}
+async fn result() -> i32 { 2 }
+fn sync() {}
+
+async fn c01() { let ch = channel::bounded(1); task::scope(async |s| { let task = child(ch); }).await; } // expect-error: E_TYPE
+async fn c02() { let ch = channel::bounded(1); task::scope(async |s| { ch.send(7); }).await; } // expect-error: E_TYPE
+async fn c03() { let ch = channel::bounded(1); task::scope(async |s| { ch.recv(); }).await; } // expect-error: E_TYPE
+async fn c04() { task::scope(async |s| { sync().await; }).await; } // expect-error: E_TYPE
+async fn c06() { task::scope(async |s| { s.spawn(sync()); }).await; } // expect-error: E_TYPE
+async fn c07() { task::scope(async |s| { s.spawn(result()); }).await; } // expect-error: E_TYPE
+async fn c08() { task::scope(async |s| { let escaping = s; }).await; } // expect-error: E_TYPE
+async fn c09() { task::scope(async |s| { s.clone(); }).await; } // expect-error: E_TYPE
+async fn c10() { let ch = channel::bounded(1); task::scope(async |s| { io::println(ch); }).await; } // expect-error: E_TYPE
+async fn c11() { let ch = channel::bounded(1); task::scope(async |s| { ch.send(true).await; }).await; } // expect-error: E_TYPE
+async fn c12() { let ch = channel::bounded(1); task::scope(async |s| { let wrong: Channel<str> = ch; }).await; } // expect-error: E_TYPE
+async fn c13() { task::scope(async |s| { return; }).await; } // expect-error: E_TYPE
+fn t01() { result().await; } // expect-error: E_TYPE
+fn t02() { task::scope(async |s| {}).await; } // expect-error: E_TYPE
+async fn t03() { task::scope(async |s| {}); } // expect-error: E_TYPE
+async fn t04() { task::scope(async |s| {}).await; s.spawn(result()); } // expect-error: E_NAME
+async fn t05() { let ch = channel::bounded(1); assert(ch.recv().await == 7); } // expect-error: E_TYPE
+struct A { ~A() { result().await; } } // expect-error: E_TYPE
+async fn t08() { let g = make("moved"); task::scope(async |s| { s.spawn(child_g(g)); }).await; } // expect-error: E_MOVE
+fn main() {}

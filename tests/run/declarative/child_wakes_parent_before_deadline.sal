@@ -1,0 +1,17 @@
+// engines: both
+// expect-stdout: 17
+// expect-stdout: true
+// expect-stdout: false
+// expect-stdout: 4
+module reply;
+
+async fn reply(ch: Channel<i32>) { time::sleep_until(2).await; ch.send(17).await; }
+
+async fn main() {
+    let ch = channel::bounded(1);
+    let first = task::timeout_at(3, async |s| { s.spawn(reply(ch)); io::println(ch.recv().await); }).await;
+    let second = task::timeout_at(4, async |s| { ch.recv().await; }).await;
+    io::println(first);
+    io::println(second);
+    io::println(time::now());
+}

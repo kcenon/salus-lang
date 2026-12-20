@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn ret_clos<F: Fn>(&self, f: F) { let other = |item: i32| -> F { assert(false) }; } } // expect-error: E_TYPE cannot be returned from a closure
+fn main() { let r = Runner {}; r.ret_clos(|n: i32| n); }

@@ -1,0 +1,15 @@
+module sample;
+
+fn c01() { let n = None; } // expect-error: E_TYPE needs an expected Option type
+fn c02() { let n: void? = None; } // expect-error: E_TYPE Option payload must be a storable value
+fn c03() { let n: &Cell<i32>? = None; } // expect-error: E_TYPE only allowed as a local let binding or synchronous parameter
+fn c04() { let x: i32? = Some(true); } // expect-error: E_TYPE payload 1 expects i32
+fn c05() { let x: i32? = Some(value: 1); } // expect-error: E_TYPE only positional arguments
+fn c06() { let y: i32? = Some(1); match y { Some(_) => {} }; } // expect-error: E_MATCH Option<i32>::None
+fn c07() { let y: i32? = Some(1); match y { None => {}, None => {}, Some(_) => {} }; } // expect-error: E_MATCH unreachable
+fn c08() { let None = String::from("owned"); let y: i32? = Option::None; if let None = y { let moved = None; } io::println(None); } // expect-error: E_MOVE None
+fn c09() { let owner = String::from("text"); let alias = &owner; let y = Some(alias); } // expect-error: E_BORROW a borrowed string cannot be stored
+fn c10() { let None: i32 = 2; let capture = |value: i32?| -> i32 { if let None = value { None } else { 0 } }; } // expect-error: E_BORROW a non-capturing closure cannot capture `None`
+fn bad(value: i32?) -> Result<i32> { Ok(value?) } // expect-error: E_TYPE expects a Result
+
+fn main() {}

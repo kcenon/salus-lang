@@ -1,0 +1,4 @@
+module proof;
+struct Snomed;
+struct Code<T> {}
+fn main() { let _ = snomed!("22298006") as Code<Snomed>; } // expect-error: E_TYPE distinct types with the same spelling

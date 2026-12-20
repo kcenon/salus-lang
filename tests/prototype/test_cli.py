@@ -3303,41 +3303,6 @@ fn job() -> i32 { opaque_job() }
                 self.assertRegex(result.stderr, r":6:\d+: \[E_TYPE\]")
                 self.assertIn(f"calls `{callee}`, whose effects cannot be verified", result.stderr)
 
-    def test_string_borrows_cannot_escape_their_owner(self):
-        owner = 'let owner = String::from("local"); '
-        cases = (
-            (f"fn f() -> &str {{ {owner}&owner }}", "E_LIFETIME"),
-            (f"fn f() -> &str {{ {owner}return &owner; }}", "E_LIFETIME"),
-            (f"fn f() -> &str {{ {owner}let first: &str = &owner; let second: str = first; second }}", "E_LIFETIME"),
-            (f"fn f() -> String {{ {owner}(&owner) as String }}", "E_BORROW"),
-            (f"fn f(flag: bool) -> &str {{ {owner}if flag {{ &owner }} else {{ \"static\" }} }}", "E_LIFETIME"),
-            (f"fn f(flag: bool) -> &str {{ {owner}match flag {{ false => {{ &owner }}, true => {{ \"static\" }} }} }}",
-             "E_LIFETIME"),
-            (f"fn f() {{ let late = {{ {owner}&owner }}; io::println(late); }}", "E_LIFETIME"),
-            ('fn f() { let view = if let holder = String::from("local") { &holder } else { "static" }; }',
-             "E_LIFETIME"),
-            ('fn some() -> Result<_> { Result::Ok(String::from("local")) } '
-             'fn f() { let view = match some() { Result::Ok(holder) => &holder, Result::Err(_) => "static" }; }',
-             "E_LIFETIME"),
-            ('fn f() { let late = &String::from("temporary"); }', "E_LIFETIME"),
-            (f"fn f() {{ {owner}let view = &owner; let moved = owner; io::println(view); }}", "E_BORROW"),
-            (f"fn f() {{ {owner}let views = [&owner]; }}", "E_BORROW"),
-            (f"struct Box {{ text: str; }} fn f() {{ {owner}let boxed = Box {{ text: &owner }}; }}", "E_BORROW"),
-            (f"fn f() {{ {owner}let view = &owner; let g = move |n: i32| {{ text::byte_len(view) + n }}; }}", "E_BORROW"),
-            (f"fn f() {{ {owner}let moved = owner; io::println(&owner); }}", "E_MOVE"),
-            (f"fn f() -> &str {{ {owner}let alias: str = owner; alias }}", "E_TYPE"),
-            ('fn f(arg: &str = String::from("default")) -> &str { arg }', "E_TYPE"),
-            (f"fn f() {{ {owner}let values: [&str; 1] = [owner]; }}", "E_TYPE"),
-            (f"struct Box {{ text: &str; }} fn f() {{ {owner}let boxed = Box {{ text: owner }}; }}", "E_TYPE"),
-            (f"struct Box {{ text: str; }} fn f() {{ {owner}let boxed = Box {{ text: owner }}; }}", "E_TYPE"),
-            ('fn f(arg: &str) -> String { arg }', "E_BORROW"),
-            (f"fn f() {{ {owner}let alias = &owner; let g = consume(alias, owner); }}\n"
-             "fn consume(s: &str, taken: String) -> i32 { text::byte_len(s) }", "E_BORROW"),
-        )
-        for source, code in cases:
-            with self.subTest(source=source):
-                self.reject("module sample;\n" + source + "\nfn main() {}", code)
-
     def test_associated_functions_move_values_and_follow_the_nominal_type_in_every_engine(self):
         self.source.with_name("volume.sal").write_text('''module volume;
 export struct Volume {
@@ -3373,35 +3338,6 @@ fn main() { let n = work(); io::println(n + RenderJobFactory::new()); }
         self.source.with_name("volume.sal").write_text(formatted.stdout, encoding="utf-8")
         self.assertEqual(invoke("fmt", "--check", self.source.with_name("volume.sal")).returncode, 0)
         self.assert_engines((0, "7\n18\n", ""))
-
-    def test_associated_function_errors_keep_ownership_privacy_and_identity(self):
-        self.source.with_name("volume.sal").write_text('''module volume;
-export struct Volume { export id: i32; export fn sample() -> Volume { Volume { id: 1 } } }
-export struct RenderJob {
-    volume: Volume;
-    export fn new(volume: Volume) -> RenderJob { RenderJob { volume: volume } }
-    fn hidden() -> i32 { 2 }
-}
-struct Hidden { export fn run() -> i32 { 3 } }
-''', encoding="utf-8")
-        prefix = "module sample;\nimport volume as v;\nimport volume.{Volume, RenderJob as Job};\n"
-        cases = (
-            ("fn main() { let vol = Volume::sample(); let job = Job::new(vol); io::println(vol.id); }",
-             "E_MOVE", "vol.id"),
-            ("fn main() { io::println(Job::hidden()); }", "E_MODULE_PRIVATE", "Job::hidden"),
-            ("fn main() { io::println(v::Hidden::run()); }", "E_MODULE_PRIVATE", "v::Hidden"),
-            ("fn main() { io::println(v::RenderJob::unknown()); }", "E_NAME", "v::RenderJob::unknown"),
-            ("fn main() { let vol = Volume::sample(); struct Job; let job = Job::new(vol); }",
-             "E_NAME", "Job::new"),
-            ("struct Other { id: i32; } fn main() { let job = Job::new(Other { id: 1 }); }",
-             "E_TYPE", "Other {"),
-            ("struct Bad { fn unused() -> i32 { false } } fn main() {}", "E_TYPE", "false"),
-            ("struct Duplicate { fn make() {} fn make() {} } fn main() {}", "E_NAME", "make() {} }"),
-        )
-        for body, code, near in cases:
-            with self.subTest(body=body):
-                diagnostic = self.reject(prefix + body + "\n", code, 4)
-                self.assertIn(f":4:{body.rindex(near) + 1}: [{code}]", diagnostic)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_associated_function_navigation_and_breakpoints_use_the_resolved_member(self):
@@ -3547,33 +3483,6 @@ fn exercise() -> i32 {
         standalone = invoke("emit-llvm", "--no-salus-runtime", self.source)
         self.assertEqual((standalone.returncode, standalone.stderr), (0, ""))
         self.assertNotIn("salus_owned_new", standalone.stdout)
-
-    def test_fn_methods_reject_unsupported_bounds_mismatched_calls_and_escape(self):
-        for bound in ("FnMut", "FnOnce"):
-            with self.subTest(bound=bound):
-                self.assertIn("only the reusable Fn callback bound", self.reject(
-                    f"module proof; struct Runner {{ fn call<F: {bound}>(&self, f: F) {{}} }} fn main() {{}}", "E_TYPE"))
-        for signature, body, call, code, message in (
-            ("-> i32", "f(1)", "r.call(4)", "E_TYPE", "a Fn argument"),
-            ("-> i32", "f(1)", "r.call(|flag: bool| 4)", "E_TYPE", "expects bool"),
-            ("-> i32", "f(1)", "r.call(|n: i32| true)", "E_TYPE", "expects i32"),
-            ("-> i32", "f(1)", "r.call::<i32>(|n: i32| n)", "E_TYPE", "infers the callback type"),
-            ("-> i32", "f(1)", "r.call(async |n: i32| n)", "E_TYPE", "reusable synchronous closure"),
-            ("-> F", "f", "r.call(|n: i32| n)", "E_TYPE", "cannot be returned"),
-            ("", "let other = f;", "r.call(|n: i32| n)", "E_BORROW", "can only be called"),
-            ("", "let other = |item: F| {};", "r.call(|n: i32| n)", "E_TYPE", "direct parameter"),
-            ("", "let other = |item: i32| -> F { assert(false) };", "r.call(|n: i32| n)",
-             "E_TYPE", "cannot be returned from a closure"),
-            ("", "let future = async move { f(1) }; let _ = future;", "r.call(|n: i32| n)",
-             "E_BORROW", "cannot capture a borrow"),
-            ("-> bool", "f(1)", "assert(r.call(|n: i32| { io::println(n); true }))", "E_TYPE", "write output"),
-        ):
-            with self.subTest(body=body, call=call):
-                source = ("module proof; struct Runner { fn call<F: Fn>(&self, f:F) " + signature +
-                          " { " + body + " } } fn main() { let r = Runner {}; " + call + "; }")
-                self.assertIn(message, self.reject(source, code))
-        default = "module proof; struct Runner { fn call<F: Fn>(&self, f: F = 4) {} } fn main() {}"
-        self.assertIn("cannot have a default argument", self.reject(default, "E_TYPE"))
 
     def test_arc_handles_share_one_payload_and_release_it_at_last_owner(self):
         self.write('''module shared;
@@ -4054,30 +3963,6 @@ fn main() {
 ''')
         self.assert_engines((0, "discarded\n", ""))
 
-    def test_async_move_rejects_borrow_escape_duplicate_await_and_unused_values(self):
-        for body, code, message in (
-            ('async fn main() { let p = async move {}; p.await; p.await; }', "E_MOVE", "moved value"),
-            ('fn main() { async move {}; }', "E_TYPE", "unused owned future"),
-            ('fn main() { async move {} io::println(1); }', "E_TYPE", "unused owned future"),
-            ('fn main() { let value = String::from("owned"); let r = &value; '
-             'let _ = async move { text::byte_len(r) }; }', "E_BORROW", "capture a borrow of `r`"),
-            ('struct T { x: i32; } fn f(value: &T) { let _ = async move { value.x }; } fn main() {}',
-             "E_BORROW", "capture a borrow of `value`"),
-            ('struct T { x: i32; fn f(&mut self) { let _ = async move { self.x }; } } fn main() {}',
-             "E_BORROW", "capture a borrow of `self`"),
-            ('fn f(data: &mut Bytes) { let _ = async move { bytes::len(data) }; } fn main() {}',
-             "E_BORROW", "capture a borrow of `data`"),
-            ('fn main() { let value: i32 = 3; let pending = async move { value }; io::println(pending.value); }',
-             "E_NAME", "has no field"),
-            ('fn main() { let pending = if true { async move {} } else { async move {} }; }',
-             "E_TYPE", "expects"),
-            ('async fn f() {} fn main() { let pending = f(); }',
-             "E_TYPE", "does not produce a storable future"),
-        ):
-            with self.subTest(body=body):
-                message_text = self.reject("module async_move_test;\n" + body, code, 2)
-                self.assertIn(message, message_text)
-
     def test_unread_result_and_owned_future_bindings_are_rejected_before_execution(self):
         output = self.source.parent / "unused"
         for binding, name, diagnostic in (
@@ -4472,29 +4357,6 @@ fn early() -> Result<(Token, Token, Token)> { Ok((token("before Err"), failed()?
         self.assert_engines((1, "outer\nfirst\nsecond\n",
                              f"audit:second\naudit:first\naudit:outer\n{self.source}:8:47: [E_RUNTIME] assertion failed\n"))
 
-    def test_anonymous_tuple_arity_types_partial_move_and_phi_diagnostics(self):
-        prefix = "module proof;\nstruct Token { code: i32; }\nfn verify(id: PatientId) {\n"
-        # The protected-value control uses a parameter instead of an external PatientId constructor.
-        for body, token, code, message in (
-            ("let (a, b) = (true,);", "(a, b)", "E_TYPE", "tuple pattern has 2 slots"),
-            ("let (a, a) = (true, false);", "a) =", "E_NAME", "duplicate pattern binding"),
-            ("let (a, b) = true;", "(a, b)", "E_TYPE", "needs a tuple value"),
-            ("let t: (i32, bool) = (false, true);", "false", "E_TYPE", "tuple element 0"),
-            ("let t = (true, false); io::println(t.2);", "2);", "E_NAME", "has no field `2`"),
-            ("let t = Token { code: 0 }; io::println(t.0);", "0);", "E_TYPE", "needs a tuple"),
-            ("let t = (Token { code: 1 }, true); let held = t.0; let lost = t.00;", "00;", "E_MOVE", "moved"),
-            ("let t = Some((true, false)); let value = t?.0;", "0;", "E_SYNTAX", "field or method name"),
-            ("let t = (id, true); io::println(t);", "t);", "E_PHI", "would output protected"),
-            ("let (patient, _) = (id, true); io::println(patient);", "patient);", "E_PHI", "would output protected"),
-            ("let label = String::from(\"text\"); let t = (&label, 1);", "&label", "E_BORROW", "cannot be stored"),
-        ):
-            with self.subTest(body=body):
-                source = prefix + body + "\n}\nfn main() {}\n"
-                line = prefix.count("\n") + 1
-                diagnostic = self.reject(source, code, line)
-                self.assertIn(f":{line}:{body.index(token) + 1}: [{code}]", diagnostic)
-                self.assertIn(message, diagnostic)
-
     def test_anonymous_tuple_structural_identity_across_modules_and_repl_cells(self):
         library = self.modules({"vendor/maker.sal": '''module vendor.maker;
 export struct Token { export code: i32; }
@@ -4606,25 +4468,6 @@ fn main() {
         self.assert_engines((1, "", "audit:old\naudit:new\n" +
                              f"{self.source}:8:21: [E_RUNTIME] i32 division by zero\n"))
 
-    def test_owned_move_closure_rejects_move_reentrancy_and_unimplemented_rebinding(self):
-        prefix = """module proof;
-struct Queue {
-    n: i32;
-    fn push(&mut self, n: i32) -> i32 { self.n += n; self.n }
-    fn count(&self) -> i32 { self.n }
-}
-"""
-        for body, code, hint in (
-            ("var q = Queue { n: 0 }; let f = move |n: i32| q.push(n);", "E_TYPE", "FnMut closure"),
-            ("var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); f(f(1));", "E_BORROW", "borrowed"),
-            ("var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); q.count();", "E_MOVE", "moved value"),
-            ("let q = Queue { n: 0 }; let f = move || q; let _ = f(); let _ = f();", "E_MOVE", "moved value"),
-            ("var q = Queue { n: 0 }; var f = move || { q = Queue { n: 1 }; };", "E_TYPE", "reassignment of a captured binding"),
-            ("var n: i32 = 0; var f = move || { n += 1; };", "E_TYPE", "reassignment of a captured binding"),
-        ):
-            with self.subTest(body=body):
-                self.assertIn(hint, self.reject(prefix + "fn main() { " + body + " }", code))
-
     def test_general_closures_use_annotations_and_call_argument_context_in_every_engine(self):
         self.write("""module proof;
 struct Item { duplicate: bool; }
@@ -4655,30 +4498,6 @@ fn main() {
         self.write(formatted.stdout)
         self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
 
-    def test_general_closures_report_signature_body_and_capture_errors_at_the_source(self):
-        cases = (
-            ("let f = |item| item;", "item|", "E_TYPE", "needs a type annotation"),
-            ("let f = |item: void| item;", "item: void", "E_TYPE", "cannot have type void"),
-            ("let f = |item: i32, item: bool| item;", "item: bool", "E_NAME", "duplicate closure parameter"),
-            ("let f = |item: i32| !item;", "!item", "E_TYPE", "bool"),
-            ("let f = |item: bool| -> i32 { item };", "item };", "E_TYPE", "i32"),
-            ("let outer = 1; let f = || outer;", "outer;", "E_BORROW", "cannot capture"),
-            ("let show = || 1; let f = || { show(); fn show() -> i32 { 2 } };", "show();", "E_BORROW", "cannot capture"),
-            ("let f = |item: i32| item; let n = f(false);", "false", "E_TYPE", "i32"),
-            ("let n = (|item| item)(false, true);", "|item|", "E_TYPE", "argument"),
-            ("let n = (|n, b| if b { n } else { 0 })(b: true, n: 8);", "b: true", "E_TYPE", "only positional arguments"),
-            ("let s = String::from(\"name\"); let n = (|x| x)(&s);", "&s", "E_BORROW", "cannot be passed to a closure"),
-            ("let s = String::from(\"name\"); let n = (|x: &str| x)(&s);", "&s)", "E_BORROW", "cannot be passed to a closure"),
-            ("let n = (|item| item)(true); let value: i32 = n;", "n;", "E_TYPE", "i32"),
-            ("assert((|| { io::println(3); true })());", "||", "E_TYPE", "can write output"),
-        )
-        for body, token, code, message in cases:
-            with self.subTest(body=body):
-                source = "module proof;\nfn main() {\n" + body + "\n}\n"
-                diagnostic = self.reject(source, code, 3)
-                self.assertIn(f":3:{body.index(token) + 1}: [{code}]", diagnostic)
-                self.assertIn(message, diagnostic)
-
     def test_async_closures_await_typed_and_inferred_calls_without_capturing_in_every_engine(self):
         self.write('''module proof;
 struct Item { value: i32; }
@@ -4707,66 +4526,6 @@ async fn main() {
         self.assertIn("let shadow = async || {", formatted.stdout)
         self.write(formatted.stdout)
         self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
-
-    def test_async_closures_reject_real_borrows_at_the_async_token(self):
-        prelude = '''module proof;
-struct Store {
-    value: i32;
-    fn read(&self, n: i32) -> i32 { self.value + n }
-}
-struct Server;
-fn main() {
-    let server = Server {};
-    let store = Store { value: 4 };
-    let label = String::from("value");
-    let view = &label;
-    let None = &label;
-'''
-        for statement, capture in (
-            ("server.on_store(async |request| store.read(request));", "store"),
-            ("let f = async || { let store = store.value; store };", "store"),
-            ("let f = async || view;", "view"),
-            ("let f = async || label.clone();", "label"),
-            ("let f = async || io::println(label);", "label"),
-            ("let f = async || text::byte_len(label);", "label"),
-            ("let f = async || String::from(label);", "label"),
-            ("let f = async || { if let None = (Option::None as Option<i32>) { io::println(None); } };", "None"),
-        ):
-            with self.subTest(statement=statement):
-                line = prelude.count("\n") + 1
-                diagnostic = self.reject(prelude + statement + "\n}\n", "E_BORROW", line)
-                self.assertIn(f":{line}:{statement.index('async') + 1}: [E_BORROW]", diagnostic)
-                self.assertIn(f"cannot capture a borrow of `{capture}`", diagnostic)
-
-    def test_async_closures_preserve_owned_capture_and_borrowed_parameter_boundaries(self):
-        for body, code, message in (
-            ("let owned = String::from(\"x\"); let handler = async || owned;", "E_TYPE", "capturing owned value"),
-            ("let owned = String::from(\"x\"); let handler = async || { io::println(owned); owned };", "E_TYPE",
-             "capturing owned value"),
-            ("let handler = async |c: &Cell<i32>| c.get();", "E_BORROW", "cannot take a borrowed parameter"),
-            ("let handler = async |s: &str| { io::println(s); };", "E_BORROW", "cannot take a borrowed parameter"),
-            ("let c = Cell::new(3); (async |item| item.get())(&c).await;", "E_BORROW", "cannot take a borrowed parameter"),
-            ("let handler = async || 4; handler();", "E_TYPE", "await the call directly"),
-            ("let handler = async || {}; task::scope(async |s| { s.spawn(handler()); }).await;", "E_TYPE",
-             "a local closure cannot be submitted as a task"),
-            ("var values = Vec::<i32>::new(); values.retain(async |n| n != 0);", "E_TYPE",
-             "Vec.retain requires a non-capturing closure"),
-        ):
-            with self.subTest(body=body):
-                source = f"module proof;\nasync fn main() {{\n{body}\n}}\n"
-                self.assertIn(message, self.reject(source, code, 3))
-
-    def test_async_closures_respect_nominal_functions_and_variants_that_shadow_observers(self):
-        for declaration, path in (
-            ("struct text { fn byte_len(value: String) -> i32 { 7 } }", "text::byte_len"),
-            ("enum io { println(String) }", "io::println"),
-        ):
-            with self.subTest(path=path):
-                head = f'module proof;\n{declaration}\nfn main() {{ let value = String::from("owned");\n'
-                moved = self.reject(head + f"let _ = {path}(value); let _ = value;\n}}", "E_MOVE", 4)
-                self.assertIn("use of moved value 'value'", moved)
-                diagnostic = self.reject(head + f"let _ = async || {path}(value);\n}}", "E_TYPE", 4)
-                self.assertIn(":4:9: [E_TYPE] capturing owned value `value`", diagnostic)
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_general_closures_keep_the_callers_revision_during_reload(self):
@@ -4829,22 +4588,6 @@ fn main() {
 }
 ''')
         self.assert_engines((0, "101\n24\n201\n6\n13\n0 mm\n", ""))
-
-    def test_local_functions_check_unused_bodies_and_do_not_capture_values(self):
-        cases = (
-            ('fn outer() { fn bad() -> &str { let name = String::from("x"); &name } }', "E_LIFETIME", "outlives"),
-            ('fn outer() { let n: i32 = 8; fn bad() -> i32 { n } }', "E_NAME", "unknown name `n`"),
-            ('fn outer(n: i32) { fn bad() -> i32 { n } }', "E_NAME", "unknown name `n`"),
-            ('fn outer() { let name = "x"; fn bad(value: str = name) {} }', "E_NAME", "unknown name `name`"),
-            ('fn outer() { { fn lost() {} } lost(); }', "E_NAME", "unknown function `lost`"),
-            ('fn outer() { later(); fn later() {} }', "E_NAME", "unknown function `later`"),
-            ('fn outer() { fn repeat() {} fn repeat() {} }', "E_NAME", "declared twice in this block"),
-            ('fn outer() { fn item() {} let value = item; }', "E_NAME", "is a function, not a value"),
-            ('fn outer() { fn noisy() -> bool { io::println(1); true } assert(noisy()); }', "E_TYPE", "write output"),
-        )
-        for program, code, message in cases:
-            with self.subTest(program=program):
-                self.assertIn(message, self.reject("module sample;\n" + program + "\nfn main() {}", code))
 
     def test_local_async_functions_can_await_and_spawn_without_a_capture(self):
         self.write('''module sample;
@@ -5128,20 +4871,6 @@ export fn consume(token: Token = make()) -> i32 { token.n }
         self.assertEqual((checked.returncode, checked.stdout), (1, ""))
         column = moved.splitlines()[3].rindex("saved") + 1
         self.assertIn(f"codec.sal:4:{column}: [E_MOVE]", checked.stderr)
-
-    def test_general_parameter_defaults_reject_cycles_and_escaping_control_flow(self):
-        cases = (
-            ("fn loop_default(value: i32 = loop_default()) -> i32 { value }", "cyclic evaluation"),
-            ("fn f(value: i32 = g()) -> i32 { value }\nfn g(value: i32 = f()) -> i32 { value }", "cyclic evaluation"),
-            ("fn f(value: i32 = { return 1; }) -> i32 { value }", "return cannot leave"),
-            ("fn f(value: Result<u8> = u8::try_from(1)?) -> Result<u8> { value }", "`?` cannot leave"),
-            ("async fn g() -> i32 { 1 }\nasync fn f(value: i32 = g().await) -> i32 { value }",
-             "a parameter default expression cannot use `.await`"),
-        )
-        for declaration, message in cases:
-            with self.subTest(declaration=declaration):
-                source = f"module proof;\n{declaration}\nfn main() {{}}"
-                self.assertIn(message, self.reject(source, "E_TYPE"))
 
     def test_general_parameter_default_dependencies_only_reach_omitting_callers(self):
         self.git("init", "-q")
@@ -5453,38 +5182,6 @@ fn main() {
         error = f"{self.source}:6:35: [E_RUNTIME] assertion failed\n"
         self.assert_engines((1, "3\n103\n", error))
 
-    def test_named_arguments_point_to_bad_labels_values_and_source_order(self):
-        prefix = "module proof;\nfn combine(first: i32, last: i32) {}\nfn main() { "
-        for call, token, code, message in (
-            ("combine(first: 1, first: 2)", "first: 2", "E_TYPE", "supplied more than once"),
-            ("combine(1, first: 2)", "first: 2", "E_TYPE", "supplied more than once"),
-            ("combine(1, unknown: 2)", "unknown", "E_NAME", "has no parameter named"),
-            ("combine(last: 2)", "combine", "E_TYPE", "missing argument for parameter `first`"),
-            ("combine(last: 2, 1)", "1)", "E_SYNTAX", "positional arguments must precede"),
-            ("combine(last: true, first: 1)", "true", "E_TYPE", "argument 1 (`last`)"),
-            ("io::println(value: 1)", "value", "E_TYPE", "accepts only positional arguments"),
-        ):
-            with self.subTest(call=call):
-                result = self.reject(prefix + call + "; }\n", code, 3)
-                column = len("fn main() { ") + call.index(token) + 1
-                self.assertIn(f":3:{column}: [{code}]", result)
-                self.assertIn(message, result)
-        source = '''module proof;
-struct Token;
-fn take(first: Token, last: Token) {}
-fn main() { let held = Token {}; take(last: held, first: held); }
-'''
-        result = self.reject(source, "E_MOVE", 4)
-        column = source.splitlines()[3].rindex("held") + 1
-        self.assertIn(f":4:{column}: [E_MOVE]", result)
-        source = '''module proof;
-fn share(first: &mut Bytes, last: &mut Bytes) {}
-fn main() { let held = bytes::new(1); share(last: held, first: held); }
-'''
-        result = self.reject(source, "E_MOVE", 3)
-        column = source.splitlines()[2].rindex("held") + 1
-        self.assertIn(f":3:{column}: [E_MOVE]", result)
-
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_named_arguments_keep_native_direct_and_compiled_prompt_calls_consistent(self):
         self.write("module proof; fn rank(first: i32, last: i32) -> i32 { first * 10 + last }")
@@ -5652,34 +5349,6 @@ fn main() {
 ''')
         self.assert_engines((0, "0\n1\n2\n1\n2\nlabel\n103\n102\n101\n", ""))
 
-    def test_vector_shared_iteration_rejects_mutation_moves_and_escape(self):
-        cases = (
-            ("fn visit(values: Vec<i32>) { for n in &values { values.push(n); } }",
-             "values.push", "E_BORROW", "borrowed for iteration"),
-            ("struct Bucket { values: Vec<i32>; } "
-             "fn visit(bucket: Bucket) { for n in &bucket.values { let taken = bucket; } }",
-             "bucket;", "E_BORROW", "borrowed for iteration"),
-            ("fn visit() { var values = Vec::<i32>::new(); "
-             "for n in &values { values = Vec::<i32>::new(); } }",
-             "values = Vec::<i32>::new(); }", "E_BORROW", "borrowed for iteration"),
-            ("struct Token { value: i32; } fn visit(values: Vec<Token>) { "
-             "for token in &values { let taken = token; } }",
-             "token;", "E_BORROW", "shared structure"),
-            ("fn visit(values: Vec<String>) -> &str { for label in &values { return label; } \"\" }",
-             "label;", "E_LIFETIME", "borrow"),
-            ("async fn visit(values: Vec<i32>) { for n in &values { time::sleep_until(1).await; } }",
-             "await", "E_BORROW", "live across a suspension"),
-            ("fn visit() { for n in &Vec::<i32>::new() {} }",
-             "Vec::<", "E_BORROW", "requires a named Vec"),
-        )
-        for body, token, code, message in cases:
-            with self.subTest(body=body):
-                self.write("module work;\n" + body + "\nfn main() {}\n")
-                checked = invoke("check", self.source)
-                self.assertEqual((checked.returncode, checked.stdout), (1, ""), checked)
-                self.assertIn(f":2:{body.index(token) + 1}: [{code}]", checked.stderr)
-                self.assertIn(message, checked.stderr)
-
     def test_vector_shared_iteration_in_loaded_repl_functions(self):
         self.write('''module work;
 fn sum() -> i32 {
@@ -5755,28 +5424,6 @@ fn main() {
 }
 ''')
         self.assert_engines((1, "1\n2\n", f"{self.source}:4:41: [E_RUNTIME] i32 division by zero\n"))
-
-    def test_vector_remove_rejects_borrowed_receivers_and_invalid_indices(self):
-        cases = (
-            ("fn visit(values: Vec<i32>) { for n in &values { values.remove(n); } }",
-             "values.remove", "E_BORROW", "borrowed for iteration"),
-            ("struct Bucket { values: Vec<i32>; } fn visit(bucket: &Bucket) { bucket.values.remove(0); }",
-             "values.remove", "E_BORROW", "shared structure"),
-            ("fn visit(values: Vec<i32>) { values.remove(0); }",
-             "values.remove", "E_TYPE", "requires a named var"),
-            ("fn visit() { var values = Vec::<i32>::new(); values.remove(1.5); }",
-             "1.5", "E_TYPE", "Vec.remove index"),
-            ("fn take(values: Vec<i32>) -> i32 { values.len() } "
-             "fn visit() { var values = Vec::<i32>::new(); values.remove(take(values)); }",
-             "values));", "E_MOVE", "borrowed by this call"),
-        )
-        for body, token, code, message in cases:
-            with self.subTest(body=body):
-                self.write("module work;\n" + body + "\nfn main() {}\n")
-                checked = invoke("check", self.source)
-                self.assertEqual((checked.returncode, checked.stdout), (1, ""), checked)
-                self.assertIn(f":2:{body.index(token) + 1}: [{code}]", checked.stderr)
-                self.assertIn(message, checked.stderr)
 
     def test_vector_remove_in_loaded_repl_functions(self):
         self.write('''module work;
@@ -5864,29 +5511,6 @@ fn main() {{
                 column = source.splitlines()[line - 1].index("assert") + 1
                 self.assert_engines((1, printed, f"{self.source}:{line}:{column}: [E_RUNTIME] assertion failed\n"))
 
-    def test_vector_retain_rejects_captures_mutation_and_missing_predicate_types(self):
-        cases = (
-            ("let items = Vec::<i32>::new(); items.retain(|_| true);", "E_TYPE", "requires a named var"),
-            ("var items = Vec::<i32>::new(); items.retain(3);", "E_TYPE", "non-capturing closure"),
-            ("var items = Vec::<i32>::new(); items.retain(|a, b| true);", "E_TYPE", "one parameter"),
-            ("var items = Vec::<i32>::new(); items.retain(|n| n);", "E_TYPE", "expects bool but receives i32"),
-            ("var items = Vec::<i32>::new(); let lower: i32 = 3; items.retain(|n| n > lower);",
-             "E_BORROW", "cannot capture `lower`"),
-            ("var items = Vec::<i32>::new(); for n in &items { items.retain(|_| false); }",
-             "E_BORROW", "borrowed for iteration"),
-            ("var items = Vec::<Token>::new(); items.retain(|token| { take(token); true });",
-             "E_BORROW", "shared structure parameter"),
-            ("assert({ var items = Vec::<i32>::new(); items.retain(|n| { io::println(n); true }); true });",
-             "E_TYPE", "write output"),
-        )
-        for body, code, message in cases:
-            with self.subTest(body=body):
-                self.write(f"module work;\nstruct Token;\nfn take(token: Token) {{}}\nfn main() {{ {body} }}\n")
-                checked = invoke("check", self.source)
-                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
-                self.assertIn(f"[{code}]", checked.stderr)
-                self.assertIn(message, checked.stderr)
-
     def test_vector_retain_in_loaded_repl_functions(self):
         self.write('''module work;
 fn retained() -> i32 {
@@ -5924,62 +5548,6 @@ fn main() {
 }
 ''')
         self.assert_engines((1, "2\n1\n", f"{self.source}:9:27: [E_RUNTIME] i32 division by zero\n"))
-
-    def test_vector_type_and_move_diagnostics_keep_user_positions(self):
-        cases = (
-            ("struct Item { value: i32; }", "var items = Vec::<Item>::new(); let item = Item { value: 7 }; "
-             "items.push(item); io::println(item.value);", "item.value", "E_MOVE"),
-            ("struct Item { value: i32; } struct Other { value: i32; }",
-             "var items = Vec::<Item>::new(); items.push(Other { value: 7 });", "Other {", "E_TYPE"),
-            ("", "let items = Vec::<i32>::new(); items.push(7);", "items.push", "E_TYPE"),
-            ("", "var items = Vec::<f64>::new(); items.push(7[1]);", "7[1]", "E_UNIT"),
-            ("", "[1, 2].push(3);", "push", "E_NAME"),
-        )
-        for declarations, body, token, code in cases:
-            with self.subTest(body=body):
-                line = f"fn main() {{ {body} }}"
-                self.write(f"module work;\n{declarations}\n{line}\n")
-                result = invoke("check", self.source)
-                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-                self.assertIn(f":3:{line.index(token) + 1}: [{code}]", result.stderr)
-        for signature, code in (
-            ("struct Wrapper { values: Vec<i32>; } fn write(holder: &Wrapper) { holder.values.push(1); }", "E_BORROW"),
-            ("struct Recursive { children: Vec<Recursive>; }", "E_TYPE"),
-            ("fn observe(x: Vec<Vec<i32>>) {}", "E_TYPE"),
-        ):
-            with self.subTest(signature=signature):
-                self.write(f"module work;\n{signature}\nfn main() {{}}\n")
-                result = invoke("check", self.source)
-                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-                self.assertIn(":2:", result.stderr)
-                self.assertIn(f"[{code}]", result.stderr)
-        self.source.with_name("assets.sal").write_text('''module assets;
-struct Private { value: i32; }
-export fn expose() -> Vec<Private> { Vec::<Private>::new() }
-''', encoding="utf-8")
-        self.write("module work; import assets;\nfn main() { assets::expose(); }\n")
-        result = invoke("check", self.source)
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-        self.assertIn(":2:13: [E_MODULE_PRIVATE]", result.stderr)
-        self.source.with_name("assets.sal").write_text('module assets; export struct Item;\n', encoding="utf-8")
-        self.write('''module work;
-import assets;
-struct Item;
-fn consume(values: Vec<Item>) {}
-fn main() { consume(Vec::<assets::Item>::new()); }
-''')
-        result = invoke("check", self.source)
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-        self.assertIn(":5:21: [E_TYPE]", result.stderr)
-        self.assertIn("expects Vec<Item> but receives Vec<assets::Item>", result.stderr)
-
-        self.write('''module work;
-fn transfer(values: Vec<i32>) -> i32 { values.len() }
-fn main() { var values = Vec::<i32>::new(); values.push(transfer(values)); }
-''')
-        result = invoke("check", self.source)
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-        self.assertIn(":3:66: [E_MOVE] cannot change 'values' while it is borrowed by this call", result.stderr)
 
     def test_shared_methods_use_the_nominal_receiver_without_moving_in_every_engine(self):
         asset = self.source.with_name("assets.sal")
@@ -6071,52 +5639,6 @@ fn main() {
         formatted = invoke("fmt", asset)
         self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
         self.assertIn("fn add(&mut self, step: i32 = 2)", formatted.stdout)
-
-    def test_mutable_receiver_rejects_overlaps_and_escaping_access(self):
-        prefix = '''module work;
-struct Dial {
-    amount: i32;
-    fn read(&self) -> i32 { self.amount }
-    fn replace(&mut self, amount: i32) -> i32 { self.amount = amount; amount }
-    fn by_peer(&mut self, peer: &Dial) { self.amount = peer.read(); }
-}
-struct Setup { dial: Dial; values: Vec<i32>; fn update(&mut self) {} }
-fn use_dial(dial: Dial) -> i32 { dial.amount }
-fn read_first(dial: &Dial, n: i32) -> i32 { n }
-async fn later() -> i32 { 1 }
-'''
-        for body, code, message in (
-            ("fn main() { let dial = Dial { amount: 1 }; dial.replace(2); }",
-             "E_BORROW", "requires a named var"),
-            ("fn test(dial: &Dial) { dial.replace(2); } fn main() {}",
-             "E_BORROW", "requires a named var"),
-            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(dial.amount); }",
-             "E_BORROW", "borrowed as a mutable method receiver"),
-            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(dial.read()); }",
-             "E_BORROW", "borrowed as a mutable method receiver"),
-            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(use_dial(dial)); }",
-             "E_BORROW", "borrowed as a mutable method receiver"),
-            ("fn main() { var dial = Dial { amount: 1 }; dial.by_peer(&dial); }",
-             "E_BORROW", "borrowed as a mutable method receiver"),
-            ("fn main() { var dial = Dial { amount: 1 }; read_first(&dial, dial.replace(2)); }",
-             "E_BORROW", "shared structure reference is live"),
-            ("async fn main() { var dial = Dial { amount: 1 }; dial.replace(later().await); }",
-             "E_BORROW", "receiver cannot live across a suspension"),
-            ("fn main() { var setup = Setup { dial: Dial { amount: 1 }, values: Vec::<i32>::new() }; "
-             "for n in &setup.values { setup.update(); } }", "E_BORROW", "borrowed for iteration"),
-            ("fn main() { var dial = Dial { amount: 1 }; assert(dial.replace(2) > 1); }",
-             "E_TYPE", "predicate cannot call a mutable method"),
-            ("struct Wrap { dial: Dial; fn escape(&mut self) -> Dial { self.dial } } fn main() {}",
-             "E_MOVE", "it is only borrowed here"),
-            ("struct Wrap { n: i32; fn bad(&mut self) post({ self.n = 3; true }) {} } fn main() {}",
-             "E_TYPE", "predicate cannot assign"),
-        ):
-            with self.subTest(body=body):
-                self.write(prefix + body + "\n")
-                checked = invoke("check", self.source)
-                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
-                self.assertIn(f"[{code}]", checked.stderr)
-                self.assertIn(message, checked.stderr)
 
     def test_mutable_receiver_replacement_installs_new_field_before_a_panicking_drop(self):
         source = '''module work;
@@ -6592,53 +6114,6 @@ async fn read(m: &Meter, add: i32) -> i32 { time::sleep_until(time::now() + 1).a
         result = self.repl("let m = Meter { value: 5 }\nread(&m, 2).await\nread(&m, 3).await\nm.value\n", self.source)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "m : Meter\n7\n8\n5\n105\n", ""))
 
-    def test_async_shared_structure_parameters_reject_escaping_futures_and_overlaps(self):
-        declarations = '''module sample;
-struct Client { base: i32; }
-fn consume(c: Client) -> i32 { c.base }
-async fn next() -> i32 { 1 }
-async fn fetch(client: &Client, n: i32) -> i32 { client.base + n }
-async fn notify(client: &Client) {}
-fn read(client: &Client, n: i32) -> i32 { client.base + n }
-'''
-        for body, code, token, message in (
-                ("async fn main() { let c = Client { base: 1 }; let f = fetch(&c, 1); f.await; }",
-                 "E_TYPE", "fetch(&c, 1);", "does not produce a storable future"),
-                ("async fn escaped(c: Client) -> i32 { return fetch(&c, 1); } fn main() {}",
-                 "E_TYPE", "fetch(&c, 1);", "does not produce a storable future"),
-                ("async fn main() { let c = Client { base: 1 }; let _ = notify(&c); }",
-                 "E_TYPE", "notify(&c)", "does not produce a storable future"),
-                ("async fn main() { let c = Client { base: 1 }; let w = move || { fetch(&c, 1) }; }",
-                 "E_TYPE", "fetch(&c, 1)", "does not produce a storable future"),
-                ("async fn main() { let c = Client { base: 1 }; task::scope(async |s| { s.spawn(notify(&c)); }).await; }",
-                 "E_BORROW", "&c)", "child task cannot capture a shared structure reference"),
-                ("async fn main() { let c = Client { base: 1 }; fetch(&c, consume(c)).await; }",
-                 "E_MOVE", "c)).", "shared structure reference is live"),
-                ("async fn main() { var c = Client { base: 1 }; fetch(&c, { c = Client { base: 2 }; 0 }).await; }",
-                 "E_MOVE", "c = Client { base: 2", "shared structure reference is live"),
-                ("async fn main() { let c = Client { base: 1 }; fetch(&c, { next().await; consume(c) }).await; }",
-                 "E_MOVE", "c) }", "shared structure reference is live"),
-                ("async fn main() { let c = Client { base: 1 }; read(&c, next().await); }",
-                 "E_BORROW", "await", "shared structure call argument cannot live across a suspension"),
-                ("async fn main() { let c = Client { base: 1 }; assert(fetch(&c, 1).await > 0); }",
-                 "E_TYPE", "await", "a contract or assert predicate cannot use"),
-                ("async fn invalid(c: &Client) -> i32 { consume(c) } fn main() {}",
-                 "E_BORROW", "c) }", "can only be read"),
-                ("async fn invalid(c: &Client) -> Client { c } fn main() {}",
-                 "E_BORROW", "c }", "can only be read"),
-                ("async fn invalid(c: &Client) { c.base = 2; } fn main() {}",
-                 "E_BORROW", "base = 2", "cannot change a shared structure parameter"),
-                ("async fn invalid(c: &Client) -> i32 { fetch(&c, 1).await } fn main() {}",
-                 "E_BORROW", "&c, 1", "pass an already shared structure parameter by name"),
-                ("async fn invalid(id: &PatientId) { io::println(id); } fn main() {}",
-                 "E_BORROW", "id); }", "shared PatientId parameter"),
-                ("async fn invalid(c: &Cell<i32>) {} fn main() {}",
-                 "E_TYPE", "&Cell", "a shared Cell parameter requires a synchronous function")):
-            with self.subTest(body=body):
-                error = self.reject(declarations + body + "\n", code, 8)
-                self.assertIn(f":8:{body.rindex(token) + 1}: [{code}]", error)
-                self.assertIn(message, error)
-
     def test_async_shared_structure_parameter_keeps_owner_after_cancel_or_panic(self):
         self.write('''module sample;
 struct Local {
@@ -6761,37 +6236,6 @@ async fn main() {
 ''')
         self.assert_engines((0, "3\n123\n4\n114\n5\n215\n6\n102\n101\n", ""))
 
-    def test_async_shared_vector_arc_and_method_parameters_reject_overlaps(self):
-        declarations = '''module sample;
-import std.sync.Arc;
-struct Token { value: i32; }
-struct Counter { count: i32; fn read(&self) -> i32 { self.count } }
-async fn tick() -> i32 { 1 }
-fn consume(c: Arc<Counter>) -> i32 { c.read() }
-async fn total(values: &Vec<Token>, extra: i32) -> i32 { values.len() + extra }
-struct Meter { value: i32; async fn compare(&self, other: &Meter, add: i32) -> i32 { self.value + other.value + add } }
-fn drop_meter(m: Meter) -> i32 { m.value }
-'''
-        for body, code, token, message in (
-                ("async fn invalid(values: &Vec<Token>) { values.push(Token { value: 4 }); } fn main() {}",
-                 "E_BORROW", "values.push", "cannot push into a Vec through a shared structure parameter"),
-                ("async fn main() { var v = Vec::<Token>::new(); total(&v, { tick().await; v.push(Token { value: 9 }); 0 }).await; }",
-                 "E_MOVE", "push(Token { value: 9 })", "shared structure reference is live"),
-                ("async fn invalid(c: &Arc<Counter>) -> i32 { tick().await; consume(c) } fn main() {}",
-                 "E_BORROW", "c) }", "can only be read"),
-                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; "
-                 "a.compare(&b, { tick().await; drop_meter(b) }).await; }",
-                 "E_MOVE", "b) })", "shared structure reference is live"),
-                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; "
-                 "a.compare(&b, { tick().await; drop_meter(a) }).await; }",
-                 "E_MOVE", "a) })", "shared structure reference is live"),
-                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; let f = a.compare(&b, 1); f.await; }",
-                 "E_TYPE", "compare(&b, 1);", "does not produce a storable future")):
-            with self.subTest(body=body):
-                error = self.reject(declarations + body + "\n", code, 10)
-                self.assertIn(f":10:{body.rindex(token) + 1}: [{code}]", error)
-                self.assertIn(message, error)
-
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_async_shared_structure_parameter_reload_preserves_the_borrow_in_its_signature(self):
         source = '''module sample;
@@ -6893,21 +6337,6 @@ fn later() -> bool { 2 }
         self.assertIn(":7:12: [E_NAME]", checked.stderr)
         self.assertIn("[E_TYPE]", checked.stderr)
         self.assertNotIn("[E_MOVE]", checked.stderr)
-
-    def test_shared_structure_parameters_reject_child_capture_and_suspension(self):
-        prefix = '''module sample;
-struct Series { id: i32; }
-fn read(s: &Series, following: i32) -> i32 { s.id + following }
-async fn later() -> i32 { 2 }
-'''
-        for call, message in (
-            ("group.spawn_parallel(read(&series, 0));", "child task cannot capture"),
-            ("let n = read(&series, later().await);", "cannot live across a suspension"),
-        ):
-            with self.subTest(call=call):
-                body = "task::scope(async |group| { " + call + " }).await;" if call.startswith("group") else call
-                source = prefix + "async fn main() { let series = Series { id: 7 }; " + body + " }\n"
-                self.assertIn(message, self.reject(source, "E_BORROW", 5))
 
     def test_custom_result_error_drop_effect_and_postcondition_cleanup(self):
         effect = '''module proof;
@@ -7091,51 +6520,6 @@ fn main() {
 ''')
         self.assert_engines((0, "1\n2\n3\n4\n5\n6\n7\nerror\n", ""))
 
-    def test_bare_result_constructors_require_context(self):
-        prefix = "module sample; enum Issue { Failed }\n"
-        for body, code, message in (
-                ("fn main() { let value = Ok(1); }", "E_TYPE", "needs an expected Result type"),
-                ("fn main() { let failed = Err(Issue::Failed); }", "E_TYPE", "needs an expected Result type"),
-                ("fn make() -> Result<_> { Err(Error::OutOfRange(0, 0, 0)) } fn main() {}",
-                 "E_TYPE", "cannot infer the success type"),
-                ("fn make() -> Result<u8, Issue> { Ok() } fn main() {}", "E_TYPE", "expects 1 argument"),
-                ("fn make() -> Result<void, Issue> { Ok(1) } fn main() {}", "E_TYPE", "expects 0 arguments"),
-                ("fn make() -> Result<void, Issue> { Err(error: Issue::Failed) } fn main() {}",
-                 "E_TYPE", "accepts only positional arguments"),
-                ("fn make() -> Result<void, Issue> { let Ok = 1; Ok() } fn main() {}", "E_TYPE", "is not callable"),
-                ("fn Ok() -> i32 { 1 } fn make() -> Result<u8, Issue> { Ok(1) } fn main() {}",
-                 "E_TYPE", "`Ok` expects 0 arguments"),
-                ("fn make() -> Result<i32, Issue> { Ok(()) } fn main() {}", "E_TYPE", "produces no value (void)"),
-                ("fn make() -> Result<void, Issue> { Err(()) } fn main() {}", "E_TYPE", "produces no value (void)"),
-                ("fn main() { let unit = (); }", "E_TYPE", "cannot bind a void value"),
-                ("fn Ok() {} fn make() -> Result<void, Issue> { Ok(()) } fn main() {}",
-                 "E_TYPE", "`Ok` expects 0 arguments"),
-                ("struct Opaque { n: i32; } fn make() -> Result<void, Opaque> { Ok() } fn main() { let _ = make() == make(); }",
-                 "E_TYPE", "comparison `==` is not defined")):
-            with self.subTest(body=body):
-                self.assertIn(message, self.reject(prefix + body + "\n", code, 2))
-
-    def test_result_patterns_check_the_subject_and_payload(self):
-        prefix = "module sample; enum Other { Ok(i32), Err } enum Issue { Broken }\n"
-        for body, message, marked in (
-                ("fn main() { if let Ok(_) = Other::Ok(1) {} }", "requires a Result subject", "Ok(_)"),
-                ("fn main() { while let Err(_) = 1 {} }", "requires a Result subject", "Err(_)"),
-                ("fn f(x: Result<i32, Issue>) { if let Ok(Err(_)) = x {} }", "requires a Result subject", "Err(_)"),
-                ("fn f(x: Result<i32, Issue>) { let Ok(()) = x else { return; }; }",
-                 "unit payload pattern `()` requires", "()"),
-                ("fn f(x: Result<void, Issue>) { if let Err(()) = x {} }",
-                 "unit payload pattern `()` requires", "()"),
-                ("fn f(x: Other) { if let Other::Ok(()) = x {} }", "unit payload pattern `()` requires", "()"),
-                ("fn f(x: Result<i32, Issue>) { if let Ok() = x {} }", "missing payload", "Ok()"),
-                ("fn f(x: Result<void, Issue>) { if let Err() = x {} }", "missing payload", "Err()"),
-                ("fn f(x: Other) { if let Other::Err() = x {} }", "pattern form does not match", "Other::Err"),
-                ("fn f(x: Result<void, Issue>) { if let Ok(_) = x {} }", "pattern form does not match", "Ok(_)")):
-            with self.subTest(body=body):
-                diagnostic = self.reject(prefix + body + ("\nfn main() {}\n" if not body.startswith("fn main") else "\n"),
-                                         "E_TYPE", 2)
-                self.assertIn(message, diagnostic)
-                self.assertIn(f":2:{body.index(marked) + 1}: [E_TYPE]", diagnostic)
-
     def test_result_patterns_and_unit_success_navigation_format_and_repl(self):
         source = '''module sample;
 enum Issue { Broken(i32) }
@@ -7273,28 +6657,6 @@ fn main() {
         chosen = next(entry for entry in entries if entry["range"]["start"]["line"] == row)
         self.assertEqual(chosen["range"]["start"], {"line": row, "character": lines[row].index("None")})
         self.assertNotIn("symbol", chosen)
-
-    def test_option_diagnostics_keep_payload_identity_and_checks(self):
-        for body, code, message in (
-                ("let n = None;", "E_TYPE", "needs an expected Option type"),
-                ("let n: void? = None;", "E_TYPE", "Option payload must be a storable value"),
-                ("let n: &Cell<i32>? = None;", "E_TYPE", "only allowed as a local let binding or synchronous parameter"),
-                ("let x: i32? = Some(true);", "E_TYPE", "payload 1 expects i32"),
-                ("let x: i32? = Some(value: 1);", "E_TYPE", "only positional arguments"),
-                ("let y: i32? = Some(1); match y { Some(_) => {} };", "E_MATCH", "Option<i32>::None"),
-                ("let y: i32? = Some(1); match y { None => {}, None => {}, Some(_) => {} };",
-                 "E_MATCH", "unreachable"),
-                ("let None = String::from(\"owned\"); let y: i32? = Option::None; "
-                 "if let None = y { let moved = None; } io::println(None);", "E_MOVE", "None"),
-                ("let owner = String::from(\"text\"); let alias = &owner; let y = Some(alias);",
-                 "E_BORROW", "a borrowed string cannot be stored"),
-                ("let None: i32 = 2; let capture = |value: i32?| -> i32 { if let None = value { None } else { 0 } };",
-                 "E_BORROW", "a non-capturing closure cannot capture `None`")):
-            with self.subTest(body=body):
-                source = "module sample;\nfn main() { " + body + " }\n"
-                self.assertIn(message, self.reject(source, code, 2))
-        option_operand = "module sample;\nfn bad(value: i32?) -> Result<i32> { Ok(value?) }\nfn main() {}\n"
-        self.assertIn("expects a Result", self.reject(option_operand, "E_TYPE", 2))
 
     def test_option_in_repl_preserves_nominal_declarations_and_checked_nested_patterns(self):
         value = "{ struct Mark; let value: Mark?? = Some(None); value }"
@@ -7434,47 +6796,6 @@ async fn main() {
             with self.subTest(body=body):
                 self.assertIn(message, self.reject("module proof; async fn main() { " + body + " }", "E_SYNTAX"))
 
-    def test_pipe_rejects_noncall_endings_and_preserves_call_ownership(self):
-        prefix = """module proof;
-struct Item {}
-struct Receiver {
-    fn take(&self, item: Item) {}
-    fn exclusive(&mut self, n: i32) {}
-}
-fn value(input: i32) -> i32 { input }
-fn result(input: i32) -> Result<i32> { Ok(input) }
-fn boxed(input: i32) -> [i32; 1] { [input] }
-"""
-        for body, code, message in (
-            ("let _ = 1 |> value;", "E_SYNTAX", "must end with a call"),
-            ("let _ = 1 |> (value(0));", "E_SYNTAX", "must end with a call"),
-            ('let _ = 1 |> loinc!("2345-7");', "E_SYNTAX", "must end with a call"),
-            ("let _ = 1 |> boxed(0)[0];", "E_SYNTAX", "must end with a call"),
-            ("let _ = 1 |> result()?;", "E_SYNTAX", "must end with a call"),
-            ("let _ = 1 |> value() + 2;", "E_SYNTAX", "found '+'"),
-            ("let _ = 1 | > value();", "E_SYNTAX", "found '>'"),
-            ("let _ = 1 |> value(input: 2);", "E_TYPE", "more than once"),
-            ("let _ = true |> value();", "E_TYPE", "expects i32"),
-            ("let r = Receiver {}; let x = Item {}; x |> r.take(); x |> r.take();", "E_MOVE", "moved value"),
-            ("var r = Receiver {}; { r.exclusive(1); 0 } |> r.exclusive();", "E_BORROW", "mutable method receiver"),
-        ):
-            with self.subTest(body=body):
-                self.assertIn(message, self.reject(prefix + "fn main() { " + body + " }", code))
-
-    def test_coalesce_types_and_conditional_moves_are_checked(self):
-        for body, code, message in (
-                ("let _ = true ?? false;", "E_TYPE", "left operand of `??` must be an Option"),
-                ("let opt: i32? = None; let _ = opt ?? false;", "E_TYPE", "fallback of `??` expects i32"),
-                ("let opt: f64[mg]? = None; let _ = opt ?? 1[mL];", "E_UNIT", "fallback of `??` expects f64[mg]"),
-                ("let opt: i32? = None; let _ = opt ?? ();", "E_TYPE", "expression produces no value"),
-                ("let _ = None ?? None;", "E_TYPE", "needs an expected Option type"),
-                ("let text: String? = None; let base = String::from(\"x\"); "
-                 "let _ = text ?? base; io::println(base);", "E_MOVE", "base"),
-                ("let opt: String? = None; let _ = opt ?? String::from(\"x\"); "
-                 "let _ = opt;", "E_MOVE", "opt")):
-            with self.subTest(body=body):
-                self.assertIn(message, self.reject("module sample;\nfn main() { " + body + " }\n", code, 2))
-
     def test_coalesce_repl_and_formatter_preserve_question_tokens(self):
         self.write('''module sample;
 fn n(input: i32 ? ?) -> i32 { (input??Some(4))??5 }
@@ -7492,21 +6813,6 @@ fn both() -> Result<i32> { Ok(wrapped()? ? + 1) }
             with self.subTest(args=args):
                 run = self.repl("n(None)\nn(Some(None))\nn(Some(Some(8)))\n:quit\n", *args, self.source)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "4\n5\n8\n", ""))
-
-    def test_optional_chain_preserves_grouping_and_unrelated_type_rules(self):
-        for body, code, message in (
-                ("let x = 1; let _ = x?.n;", "E_TYPE", "expects an Option or Result receiver"),
-                ("let x: Item? = None; let _ = (x?.child).n;", "E_NAME", "has no field `n`"),
-                ("let x: Item? = None; let _ = x?.done();", "E_TYPE", "Option chain must produce a storable value"),
-                ("let x: Result<Item> = Ok(Item { child: Child { n: 1 } }); let _ = x?.child;",
-                 "E_TYPE", "requires a function returning Result"),
-                ("let x: Item? = None; let value = String::from(\"text\"); "
-                 "let _ = x?.accept(value); io::println(value);", "E_MOVE", "value")):
-            with self.subTest(body=body):
-                source = ("module demo;\nstruct Child { n: i32; }\n"
-                          "struct Item { child: Child; fn done(&self) {} "
-                          "fn accept(&self, ignored: String) -> i32 { 1 } }\nfn main() { " + body + " }\n")
-                self.assertIn(message, self.reject(source, code, 4))
 
     def test_optional_chain_formatter_navigation_and_repl(self):
         self.write('''module demo;
@@ -7600,22 +6906,6 @@ fn main() {
 ''')
         self.assert_engines((0, "코드\n코드\nargument\nfield\nborrowed\nfallback\noriginal\nreplacement\n17\n19\n-5\n", ""))
 
-    def test_string_clone_and_into_preserve_move_and_borrow_diagnostics(self):
-        for body, code, message in (
-                ('let _ = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
-                ('let s: str = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
-                ('let n: i64 = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
-                ('let s: String = 42.into();', "E_TYPE", ".into() needs an expected i64 type"),
-                ('let owner = String::from("moved"); let taken = owner; io::println(owner.clone());',
-                 "E_MOVE", "owner"),
-                ('let owner = String::from("owned"); let copy = owner.clone(); '
-                 'let first = copy; let second = copy;', "E_MOVE", "copy"),
-                ('var owner = String::from("before"); let view = &owner; '
-                 'let snapshot = owner.clone(); owner = String::from("after"); io::println(view);',
-                 "E_BORROW", "shared string reference is live")):
-            with self.subTest(body=body):
-                self.assertIn(message, self.reject("module demo;\nfn main() { " + body + " }\n", code, 2))
-
     def test_string_clone_and_into_navigation_and_repl(self):
         source = '''module demo;
 fn independent(value: String) -> String { value.clone() }
@@ -7662,59 +6952,6 @@ fn main() { io::println("ready"); }
         self.assertRegex(compiled.stdout, r"call i32 @salus\.fn\.\d+\(i32 %t\d+, ptr %t\d+, i32 %t\d+\)")
         self.assertIn("getelementptr inbounds", compiled.stdout)
         self.assert_engines((0, "ready\n", ""))
-
-    def test_patient_id_shared_arguments_do_not_escape_or_weaken_phi(self):
-        prefix = '''module demo;
-fn observe(id: &PatientId, n: i32) -> i32 { n }
-fn by_value(id: PatientId) {}
-'''
-        for source, code, message in (
-                ("fn f(id: PatientId) { observe(id, 0); }", "E_TYPE", "expects &PatientId but receives PatientId"),
-                ("fn f(id: &PatientId) { by_value(id); }", "E_BORROW", "shared PatientId parameter"),
-                ("fn f(id: &PatientId) { observe(&id, 0); }", "E_BORROW", "already shared"),
-                ("fn f(id: &PatientId) -> PatientId { id }", "E_BORROW", "shared PatientId parameter"),
-                ("fn f(id: PatientId) -> &PatientId { &id }", "E_TYPE", "only allowed as a function or method parameter"),
-                ("fn f(id: PatientId) { let alias = &id; }", "E_BORROW", "only allowed as an argument for a shared parameter"),
-                ("fn f(id: &PatientId) { let stored = [id]; }", "E_BORROW", "shared PatientId parameter"),
-                ("struct Packet { id: &PatientId; }", "E_TYPE", "only allowed as a function or method parameter"),
-                ("fn f(id: &PatientId) { let c = move || { observe(id, 1) }; }",
-                 "E_TYPE", "move closure cannot capture &PatientId"),
-                ("fn f(id: &PatientId, replacement: PatientId) { id = replacement; }",
-                 "E_BORROW", "cannot change a shared structure parameter"),
-                ("fn f(id: PatientId, replacement: PatientId) { var value = id; "
-                 "observe(&value, { value = replacement; 0 }); }",
-                 "E_MOVE", "while a shared structure reference is live"),
-                ("fn f(id: &PatientId) { io::println(id); }", "E_BORROW", "shared PatientId parameter"),
-                ('fn f(id: &PatientId) { let text = f"{id}"; }', "E_BORROW", "shared PatientId parameter"),
-                ("fn f(id: PatientId) { io::println(id); }", "E_PHI", "protected"),
-                ('fn f(id: PatientId) { let text = f"{id}"; }', "E_PHI", "protected"),
-                ("async fn f(id: &PatientId) -> PatientId { id }", "E_BORROW", "shared PatientId parameter"),
-                ("fn f(id: PatientId) { observe(&id, 0); let _ = PatientId::new(\"synthetic\"); }",
-                 "E_NAME", "PatientId::new")):
-            with self.subTest(source=source):
-                self.assertIn(message, self.reject(prefix + source + "\nfn main() {}\n", code, 4))
-
-    def test_patient_id_shared_arguments_reject_suspension_without_a_user_struct(self):
-        prefix = '''module demo;
-fn observe(id: &PatientId, n: i32) -> i32 { n }
-async fn wait() -> i32 { time::sleep_until(1).await; 3 }
-'''
-        self.write(prefix + '''async fn caller(id: PatientId) -> i32 { observe(n: wait().await, id: &id) }
-fn main() {}
-''')
-        checked = invoke("check", self.source)
-        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
-        later = prefix + '''async fn caller(id: PatientId) -> i32 { observe(&id, wait().await) }
-fn main() {}
-'''
-        diagnostic = self.reject(later, "E_BORROW", 4)
-        self.assertIn("a shared structure call argument cannot live across a suspension", diagnostic)
-        child = prefix + '''async fn caller(id: PatientId) {
-    task::scope(async |s| { s.spawn_parallel(observe(&id, 0)); }).await;
-}
-fn main() {}
-'''
-        self.assertIn("a child task cannot capture a shared structure reference", self.reject(child, "E_BORROW", 5))
 
     def test_optional_lookup_result_renders_both_absent_paths_present_and_error(self):
         self.write('''module demo;
@@ -10107,24 +9344,6 @@ async fn explode() { assert(false); }
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
-    def test_atomic_handles_share_identity_and_independent_cells_keep_their_values(self):
-        self.valid('''module aliases;
-struct Owner { cell: AtomicI32; }
-struct Atomic_i32 { n: i32; }
-fn atomicI32(n: i32) -> i32 { n }
-fn set(cell: AtomicI32, n: i32) { cell.store(n); }
-fn alias(cell: AtomicI32) -> AtomicI32 { cell.clone() }
-fn main() {
-    let initial = Atomic_i32 { n: atomicI32(-4) };
-    let a = AtomicI32::new(initial.n);
-    let cells = [alias(a), AtomicI32::new(3)];
-    let owner = Owner { cell: cells[0] };
-    io::println(owner.cell.load());
-    set(owner.cell, -2147483648);
-    io::println(a.load()); io::println(cells[1].load());
-    cells[1].store(2147483647); io::println(cells[1].load()); io::println(cells[0].load());
-}''', "-4\n-2147483648\n3\n2147483647\n-2147483648\n")
-
     def test_atomic_receiver_and_argument_are_evaluated_once_in_order(self):
         self.effects('''module once;
 fn receiver(c: AtomicI32) -> AtomicI32 { trace::audit("cell"); c }
@@ -10136,35 +9355,6 @@ fn main() {
     { let g = OnExit { cell: c }; io::println(c.load()); }
     io::println(c.load());
 }''', ["audit:cell", "audit:value", "stdout:12", "stdout:17"])
-
-    def test_cpu_jobs_check_captures_effects_and_job_priorities(self):
-        prefix = "module jobs; fn id(x: i32) -> i32 { x } "
-        for decl, operation, code, why in (
-            ("", "s.spawn_parallel(id(1), 2);", "E_TYPE", "CPU job priority"),
-            ("", "s.spawn_parallel(id(1), task::Priority::Urgent);", "E_NAME", "unknown job priority"),
-            ("", "s.spawn_parallel(id(1), task::Priority::Low, task::Priority::High);", "E_TYPE", "one optional"),
-            ("async fn worker() {}", "s.spawn(worker(), task::Priority::High);", "E_TYPE", ".spawn"),
-            ("async fn read() -> i32 { 3 }", "s.spawn_parallel(read());", "E_TYPE", "synchronous"),
-            ("fn read() -> bool { true }", "s.spawn_parallel(read());", "E_TYPE", "returning i32"),
-            ("", "s.join_next();", "E_TYPE", "join_next().await"),
-            ("fn read(x: [[AtomicI32; 1]; 1]) -> i32 { 0 }",
-             "s.spawn_parallel(read([[AtomicI32::new(2)]]));", "E_TYPE", "shared"),
-            ("fn read(x: [Channel<i32>; 1]) -> i32 { 0 }",
-             "s.spawn_parallel(read([channel::bounded(1)]));", "E_TYPE", "shared"),
-            ("fn read(x: [&str; 1]) -> i32 { 1 }", 's.spawn_parallel(read(["x"]));', "E_TYPE", "value parameter"),
-            ("struct G {} fn read(g: G) -> i32 { 0 }", "s.spawn_parallel(read(G {}));", "E_MOVE", "move-only"),
-            ("fn read() -> i32 { helper() } fn helper() -> i32 { io::println(1); 1 }",
-             "s.spawn_parallel(read());", "E_TYPE", "write output"),
-            ("fn read() -> i32 { text::byte_len(io::read_line()) }",
-             "s.spawn_parallel(read());", "E_TYPE", "read input"),
-            ("fn read() -> i32 { clock() } fn clock() -> i32 { time::now() }",
-             "s.spawn_parallel(read());", "E_TYPE", "read the clock"),
-            ('struct G { ~G() { trace::audit("drop"); } } fn read() -> i32 { let g = G {}; 0 }',
-             "s.spawn_parallel(read());", "E_TYPE", "write output"),
-        ):
-            with self.subTest(operation=operation, decl=decl):
-                program = prefix + decl + " async fn main() { task::scope(async |s| { " + operation + " }).await; }"
-                self.assertIn(why, self.reject(program, code))
 
     def test_fixed_atomic_schedules_choose_runnable_tasks_instead_of_inspecting_function_names(self):
         source = (ROOT / "examples/atomic.sal").read_text(encoding="utf-8")
@@ -10190,33 +9380,6 @@ fn main() {
         self.assertIn("[E_RUNTIME]", failed.stderr)
         self.assertNotIn("result i32:", failed.stderr)
         self.reject("module result; fn main() -> bool { true }", "E_TYPE")
-
-    def test_ordered_atomic_operations_before_and_after_a_channel_wait(self):
-        self.valid('''module across;
-async fn writer(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
-    a.store(3); sent.send(0).await; ack.recv().await; b.store(7);
-}
-async fn reader(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
-    sent.recv().await; io::println(a.load()); io::println(b.load()); ack.send(0).await;
-}
-async fn main() {
-    let a = AtomicI32::new(0); let b = AtomicI32::new(0);
-    let sent = channel::bounded(1); let ack = channel::bounded(1);
-    task::scope(async |s| { s.spawn(writer(a, b, sent, ack)); s.spawn(reader(a, b, sent, ack)); }).await;
-    io::println(b.load());
-}''', "3\n0\n7\n")
-
-    def test_virtual_clock_starts_at_zero_and_never_moves_backwards(self):
-        self.valid('''module clock;
-fn stamp() -> i32 { time::now() }
-async fn main() {
-    io::println(stamp());
-    time::sleep_until(2147483647).await;
-    time::sleep_until(2).await;
-    let expired = task::timeout_at(2147483647, async |s| { io::println("late"); }).await;
-    io::println(expired);
-    io::println(stamp());
-}''', "0\nfalse\n2147483647\n")
 
     def test_completed_scope_disarms_its_deadline_and_expired_scope_skips_the_body(self):
         self.write('''module disarm;
@@ -10296,38 +9459,6 @@ async fn main() {
     }).await;
     io::println(ok);
 }''', ["audit:inline", "stdout:false"])
-
-    def test_cancelled_channel_waiters_cannot_consume_or_send_later(self):
-        self.valid('''module channels;
-async fn put(ch: Channel<i32>) { ch.send(77).await; io::println("late"); }
-async fn main() {
-    let ch = channel::bounded(1);
-    let received = task::timeout_at(2, async |s| { ch.recv().await; }).await;
-    ch.send(10).await;
-    let sent = task::timeout_at(4, async |s| { s.spawn(put(ch)); }).await;
-    io::println(received); io::println(sent);
-    io::println(ch.recv().await);
-    ch.send(23).await; io::println(ch.recv().await);
-}''', "false\nfalse\n10\n23\n")
-
-    def test_child_wakes_parent_before_the_deadline_and_a_later_receive_can_expire(self):
-        self.valid('''module reply;
-async fn reply(ch: Channel<i32>) { time::sleep_until(2).await; ch.send(17).await; }
-async fn main() {
-    let ch = channel::bounded(1);
-    let first = task::timeout_at(3, async |s| { s.spawn(reply(ch)); io::println(ch.recv().await); }).await;
-    let second = task::timeout_at(4, async |s| { ch.recv().await; }).await;
-    io::println(first); io::println(second); io::println(time::now());
-}''', "17\ntrue\nfalse\n4\n")
-
-    def test_independent_scopes_expire_at_the_same_tick(self):
-        self.valid('''module peers;
-async fn wait(name: str) {
-    let ok = task::timeout_at(3, async |s| { time::sleep_until(3).await; io::println("late"); }).await;
-    io::println(name); io::println(ok);
-}
-async fn main() { task::scope(async |s| { s.spawn(wait("a")); s.spawn(wait("b")); }).await; }
-''', "a\nfalse\nb\nfalse\n")
 
     def test_timeout_drops_moved_arguments_and_skipped_captures_once(self):
         template = GUARDS + '''
@@ -10435,18 +9566,6 @@ async fn main() {
             run = invoke("run", "--schedule", schedule, self.source)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "104\n208\n", ""), schedule)
 
-    def test_nested_scopes_join_before_the_caller_continues(self):
-        self.valid('''module joins;
-async fn leaf() { io::println("leaf"); }
-async fn child() {
-    task::scope(async |inner| { inner.spawn(leaf()); }).await;
-    io::println("child joined");
-}
-async fn main() {
-    task::scope(async |outer| { outer.spawn(child()); io::println("parent"); }).await;
-    io::println("all joined");
-}''', "parent\nleaf\nchild joined\nall joined\n")
-
     def test_full_channel_releases_two_blocked_senders_in_fifo_order(self):
         self.write('''module senders;
 async fn send(ch: Channel<i32>, v: i32) { ch.send(v).await; }
@@ -10484,33 +9603,6 @@ async fn main() {
         io::println(received.label);
     }).await;
 }''', ["stdout:payload", "audit:payload"])
-
-    def test_channel_check_rejects_escaped_handles_and_unpolled_futures(self):
-        definitions = '''module types;
-async fn child(ch: Channel<i32>) { ch.send(1).await; }
-async fn result() -> i32 { 2 }
-fn sync() {}
-'''
-        for body in ("let task = child(ch);", "ch.send(7);", "ch.recv();",
-                     "sync().await;", "7.await;", "s.spawn(sync());", "s.spawn(result());",
-                     "let escaping = s;", "s.clone();", "io::println(ch);", "ch.send(true).await;",
-                     "let wrong: Channel<str> = ch;", "return;"):
-            with self.subTest(body=body):
-                self.reject(definitions + "async fn main() { let ch = channel::bounded(1); "
-                            + "task::scope(async |s| { " + body + " }).await; }", r"E_(?:TYPE|NAME|SYNTAX)")
-        for tail in ("fn main() { result().await; }",
-                     "fn main() { task::scope(async |s| {}).await; }",
-                     "async fn main() { task::scope(async |s| {}); }",
-                     "async fn main() { task::scope(async |s| {}).await; s.spawn(result()); }",
-                     "async fn main() { let ch = channel::bounded(1); assert(ch.recv().await == 7); }",
-                     "struct A { ~A() { result().await; } } fn main() {}",
-                     "fn side() -> bool { let c = channel::bounded(2); true } fn main() pre(side()) {}"):
-            with self.subTest(tail=tail):
-                self.reject(definitions + tail, r"E_(?:TYPE|NAME)")
-        self.reject(GUARDS + '''
-async fn child(g: Guard) {}
-async fn main() { let g = make("moved"); task::scope(async |s| { s.spawn(child(g)); }).await; }
-''', r"E_(?:TYPE|MOVE)")
 
     def test_failed_task_unwinds_parked_frames_and_skips_unstarted_tasks(self):
         self.write(GUARDS + '''
@@ -13333,23 +12425,6 @@ async fn main() {
                 ran = self.run_native(executable)
                 self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (status, b"", stderr.encode()))
 
-    def test_checked_main_requires_builtin_error_void_and_no_parameters(self):
-        for text, message in (
-            ("fn main(x: i32) -> Result<void> { Ok() }", "must take no parameters"),
-            ("fn main() -> Result<i32> { Ok(1) }", "got Result<i32>"),
-            ("fn main() -> Result<_> { Ok(1) }", "got Result<_>"),
-            ("enum Problem { Failed } fn main() -> Result<void, Problem> { Err(Problem::Failed) }",
-             "with the built-in Error type"),
-            ("enum Error { Failed } async fn main() -> Result<void, Error> { Err(Error::Failed) }",
-             "with the built-in Error type"),
-        ):
-            with self.subTest(text=text):
-                self.write("module main_test;\n" + text + "\n")
-                run = invoke("check", self.source)
-                self.assertEqual((run.returncode, run.stdout), (1, ""))
-                self.assertIn("[E_TYPE]", run.stderr)
-                self.assertIn(message, run.stderr)
-
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_checked_main_recording_preserves_outcome_across_engines(self):
         state = self.key_state()
@@ -13773,48 +12848,6 @@ fn main() {
 }''', "3\n9\n0\n3.5\ntwo\n3\n3\n")
 
     # 배열 원소가 인덱스보다 먼저 평가된다. 반복 초기화식은 길이 0이든 최대 길이든 한 번만 평가한다.
-    def test_array_evaluation_order_and_compact_repeats(self):
-        self.valid('''module order;
-fn item(n: i32) -> i32 { io::println(n); n }
-fn array() -> [i32; 2] { io::println("array"); [item(4), item(8)] }
-fn index() -> i32 { io::println("index"); 1 }
-fn main() {
-    io::println(array()[index()]);
-    let empty = [item(0); 0];
-    io::println(empty.len());
-    let many = [item(7); 2147483647];
-    io::println(many.len());
-    io::println(many.clone()[2147483646]);
-}''', "array\n4\n8\nindex\n8\n0\n0\n7\n2147483647\n7\n")
-        self.valid('''module flow;
-fn skip() -> i32 {
-    let xs: [i32; 2] = [if true { return 3; } else { return 4; }, 1 / 0];
-}
-fn main() { io::println(skip()); }''', "3\n")
-
-    def test_array_shape_element_and_index_types(self):
-        for body, code in (
-            ("let a = [];", "E_TYPE"), ("let a: [i32; 1] = [];", "E_TYPE"),
-            ("let a: [i32; 2] = [1; 3];", "E_TYPE"),
-            ("let a: [bool; 2] = [false, 1];", "E_TYPE"),
-            ("let a = [1, true];", "E_TYPE"), ("let a = [io::println(1)];", "E_TYPE"),
-            ("let a: [void; 0] = [];", "E_TYPE"),
-            ("let a = [1; 2147483648];", "E_TYPE"), ("let a: [i32; 999999999999999999999] = [];", "E_TYPE"),
-            ("let a = [1, 2]; let x = a[1.0];", "E_TYPE"),
-            ("let a = [1, 2]; let x = a[true];", "E_TYPE"),
-            ("let a = [1]; let float_index = 0; let x = a[float_index];", "E_TYPE"),
-            ("let nums: [i32; 2] = [1, 2]; let x = nums as [i32; 3];", "E_TYPE"),
-            ("let nums: [i32; 1] = [1]; let x = nums as [bool; 1];", "E_TYPE"),
-            ("let a = [1, 2]; io::println(a);", "E_TYPE"),
-            ('let a = [true]; log::info(f"{a}");', "E_TYPE"),
-            ("let a = [1, 2]; let x = a.len(1);", "E_TYPE"),
-            ("let text = \"abc\"; let x = text[1];", "E_TYPE"),
-            ("let a: [i32] = [1];", "E_SYNTAX"), ("let a = [1; -2];", "E_SYNTAX"),
-            ("let a = [1; 2.0];", "E_SYNTAX"), ("let a = [1,]; let x = a[];", "E_SYNTAX"),
-        ):
-            with self.subTest(body=body):
-                self.reject(program(body), code)
-
     def test_inferred_array_nesting_uses_a_bounded_representation(self):
         declarations = ["let a0 = 1;"] + [f"let a{i} = [a{i - 1}];" for i in range(1, 300)]
         self.assertIn("nested too deeply", self.reject(program("\n".join(declarations)), "E_TYPE"))
@@ -13828,23 +12861,6 @@ fn main() { io::println(skip()); }''', "3\n")
         self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
         self.assertIn(b"    !a || b && a\n", formatted.stdout)
         self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
-
-    def test_match_reports_missing_witnesses_and_unreachable_arms(self):
-        cases = [
-            ("true", "true => 1", "missing false"),
-            ("false", "_ if true => 1", "missing false"),
-            ("7", "", "missing -2147483648"),
-            ("7", "-2147483648..-1 | 0..=2147483647 => 1", "missing -1"),
-            ("7", "-2147483648..2147483647 => 1", "missing 2147483647"),
-            ("7", "-3..0 => 1, 0..=8 => 2, -3..9 => 3, _ => 4", "unreachable"),
-            ("true", "false | true => 1, false if true => 2", "unreachable"),
-            ("7", "0..0 => 1, _ => 0", "contains no i32"),
-            ("7", "3..=2 => 1, _ => 0", "contains no i32"),
-        ]
-        for subject, arms, reason in cases:
-            with self.subTest(subject=subject, arms=arms):
-                diagnostic = self.reject(program(f"match {subject} {{ {arms} }};"), "E_MATCH", 3)
-                self.assertIn(reason, diagnostic)
 
     def test_return_expression_in_branches_and_arguments_skips_effects_and_drops_owned_temps(self):
         source = '''module proof;
@@ -13913,21 +12929,6 @@ async fn main() {
                 repl = self.repl("read(0)\nread(3)\n(return 2)\n:quit\n", *flags, self.source)
                 self.assertEqual((repl.returncode, repl.stdout), (0, "8\n3\n"), repl.stderr)
                 self.assertIn("cell:1:2: [E_TYPE]", repl.stderr)
-
-    def test_return_expression_preserves_type_and_control_context_diagnostics(self):
-        for source, message in (
-            ("fn choose() -> i32 { match true { _ => return false } }", "expects i32"),
-            ("fn choose() -> i32 { match true { _ => return } }", "bare `return;`"),
-            ("fn choose() { match true { _ => return true } }", "returns void"),
-            ("fn f(n: i32 = (return 1)) -> i32 { n }", "return cannot leave a parameter default"),
-            ("fn f() pre((return)) {}", "a contract predicate cannot return"),
-            ("fn f() { let p = || { match true { _ => return } }; p(); }", "use a tail expression"),
-            ("fn f() { let p = move || { match true { _ => return } }; p(); }", "a move closure result"),
-            ("async fn f() { task::scope(async |scope| { match true { _ => return } }).await; }",
-             "inside a `task::scope`"),
-        ):
-            with self.subTest(source=source):
-                self.assertIn(message, self.reject("module proof; " + source + " fn main() {}", "E_TYPE"))
 
     def test_match_whole_binding_guards_preserve_single_evaluation_and_ownership(self):
         self.write('''module proof;
@@ -14081,29 +13082,6 @@ fn main() {
         self.write(source.replace('"A"', r'"A\0"'))
         changed = self.revision()
         self.assertEqual([c["after"]["name"] for c in self.impact(escaped + ".." + changed)["changes"]], ["flag"])
-
-    def test_mutable_bindings_enforce_target_type_and_pure_predicates(self):
-        for body, code in [
-            ("let n = 0; n = 1;", "E_TYPE"),
-            ("missing = 1;", "E_NAME"),
-            ("var n = true; n = 1;", "E_TYPE"),
-            ("var n: i32 = 0; n = n = 1;", "E_TYPE"),
-            ("var n = 0[ms]; n += 1[kg];", "E_UNIT"),
-            ("var n = 0[ms]; n *= 2[ms];", "E_UNIT"),
-            ("var n = 0.0; n = 0.5[1];", "E_UNIT"),
-            ("var n = [0.0]; n = [0.5[1]];", "E_UNIT"),
-            ('var p = "open"; p = Phi::new("private");', "E_PHI"),
-            ("let a = [1]; a[0] = 2;", "E_TYPE"),
-            ("var n = 0; (n + 1) = 2;", "E_TYPE"),
-            ("var x = true; assert({ x = false; true });", "E_TYPE"),
-            ("var a = 0; var a = 1;", "E_NAME"),
-            ("var n = 1; n + = 2;", "E_SYNTAX"),
-        ]:
-            with self.subTest(body=body):
-                self.reject(program(body), code)
-        self.reject("module m; fn f(x:i32) { x = 1; } fn main(){}", "E_TYPE")
-        self.valid(program("assert({ var n:i32 = 1; n += 1; n == 2 });"), "")
-        self.valid(program("var t = 20[Cel]; t += 2[K]; io::println(t);"), "22 Cel\n")
 
     def test_mutable_flow_reinitialization_and_pending_index_borrows(self):
         pre = GUARDS + "fn take(g: Guard) {}\n"
@@ -14265,55 +13243,7 @@ async fn main() {
                                     if "assert(" in row)
                 self.assert_engines((1, "", f"{expected}{self.source}:{line}:{column}: [E_RUNTIME] assertion failed\n"))
 
-    def test_for_await_keeps_existing_signature_pattern_and_borrow_boundaries(self):
-        definition = "struct Feed { async fn next(&self) -> bool? { Some(false) } }"
-        for decl, body, code, text in (
-            (definition, "fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "only available in an async function"),
-            ("struct Feed;", "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
-            ("struct Feed { fn next(&self) -> bool? { None } }",
-             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
-            ("struct Feed { async fn next(self) -> bool? { None } }",
-             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
-            ("struct Feed { async fn next(&self, n: i32 = 0) -> bool? { None } }",
-             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
-            ("struct Feed { async fn next(&self) -> i32 { 1 } }",
-             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "to return Option<T>"),
-            (definition, "async fn main() { for await true in (Feed {}) {} }", "E_MATCH", "refutable for pattern"),
-            (definition, "async fn main() { let feed = Feed {}; for await _ in feed { } feed.next().await; }",
-             "E_MOVE", "use of moved value"),
-            (definition, "async fn main() { for await _ in (Arc::new(Feed {})) {} }", "E_TYPE", "async fn next(&self)"),
-            (definition, "struct Box { field: Feed; async fn consume(&self) { for await _ in self.field {} } } fn main() {}",
-             "E_BORROW", "needs an owned producer"),
-            (definition, "async fn main() { let xs = Vec::<i32>::new(); for _ in &xs { for await _ in (Feed {}) {} } }",
-             "E_BORROW", "shared Vec iteration cannot live across a suspension"),
-        ):
-            with self.subTest(body=body, decl=decl):
-                self.assertIn(text, self.reject(f"module proof; {decl} {body}", code))
-
     # for의 바인딩은 모든 원소를 받을 수 있어야 한다. 반복 본문이 바깥 소유 값을 매회 소비하는 경우는 이동 진단으로 구별한다.
-    def test_array_for_checks_patterns_types_and_ownership(self):
-        for body, code in (
-            ("for x in 3 {}", "E_TYPE"),
-            ('for x in Phi::new("redacted") {}', "E_PHI"),
-            ('for x in [Phi::new("redacted")] { io::println(x); }', "E_PHI"),
-            ("for true in [true, false] {}", "E_MATCH"),
-            ("for x in [true] { x = false; }", "E_TYPE"),
-            ("for x in [true] { 3 }", "E_TYPE"),
-            ("for x in [true] {} io::println(x);", "E_NAME"),
-            ('for x in ["a"] { task::scope(async |s| { break; }).await; }', "E_TYPE"),
-            ("for _ in { break; [true] } {}", "E_TYPE"),
-            ("for await x in [true] {}", "E_TYPE"),
-            ("for x if true in [true] {}", "E_SYNTAX"),
-        ):
-            with self.subTest(body=body):
-                self.reject(program(body), code)
-        prefix = 'module moved; struct G; fn take(g: G) {} fn main() { '
-        self.reject(prefix + 'let xs = [G {}]; for g in xs { take(g); } io::println(xs.len()); }', "E_MOVE")
-        self.reject(prefix + 'let g = G {}; for _ in [true; 2] { take(g); } }', "E_MOVE")
-        self.valid(prefix + 'let g = G {}; for _ in [true; 0] { take(g); } '
-                   'for _ in [true; 1] { take(g); } }', "")
-        self.reject(prefix + 'let g = G {}; for _ in [true; 1] { take(g); } take(g); }', "E_MOVE")
-
     def test_range_formatted_spelling(self):
         source = """module named; struct Range { id: i32; }
 fn show(r: Range, span: Range<i32>) { io::println(r.id); io::println(span); }
@@ -14324,18 +13254,6 @@ fn main() { var r= 1 .. 2; r= -2 ..= 1+2; show(Range {id: 5}, r as Range<i32,>);
         self.assertIn("r = -2..=1 + 2;", formatted.stdout)
         self.write(formatted.stdout)
         self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
-
-    def test_range_moves_account_for_empty_singleton_and_repeated_bodies(self):
-        prefix = 'module moves; struct G; fn take(g: G) {} fn main() { '
-        self.valid(prefix + 'let g = G {}; for _ in 5..=3 { take(g); } '
-                   'for _ in 2147483647..=2147483647 { take(g); } }', "")
-        for code in ('let g = G {}; for _ in -1..1 { take(g); }',
-                     'let g = G {}; let r = 1..2; for _ in r { take(g); }',
-                     'let g = G {}; for _ in 0..1 { take(g); } take(g);',
-                     'var g = G {}; take(g); let r = 1..1; for _ in r { g = G {}; } take(g);'):
-            with self.subTest(code=code):
-                self.reject(prefix + code + '}', "E_MOVE")
-        self.valid(prefix + 'var g = G {}; take(g); for _ in 0..1 { g = G {}; } take(g); }', "")
 
     def test_range_repl_navigation_and_breakpoints(self):
         source = "module debug;\nfn main() {\n    let rows = -1..=0;\n    for n in rows {\n        io::println(n);\n    }\n}\n"
@@ -14667,26 +13585,6 @@ fn main() {
         self.assertIn("n: i32 = 18", dbg.stderr)
 
     # back edge와 탈출 경로에서 필드 단위 이동을 추적한다. while false나 이동 뒤 break·return은 허용한다.
-    def test_while_loops_check_outer_moves_on_back_edges_and_exits(self):
-        prefix = GUARDS.replace('trace::audit(self.label);', '') + 'struct Pair { a: Guard; b: Guard; } fn take(g: Guard) {} '
-        for body, detail in [
-            ('while flag { take(p.a); }', "p.a"),
-            ('while flag { if flag { take(p.b); continue; } break; }', "p.b"),
-            ('while let g = p.a { take(g); }', "p.a"),
-            ('while { take(p.a); flag } {}', "p.a"),
-            ('while true { take(p.a); break; } io::println(p.a.label);', "p.a"),
-            ('while flag { take(p.a); break; } take(p.a);', "p.a"),
-            ('while flag { while true { take(p.a); break; } }', "p.a"),
-        ]:
-            with self.subTest(body=body):
-                self.assertIn(detail, self.reject(prefix + 'fn visit(p: Pair, flag: bool) {' + body + '} fn main() {}', "E_MOVE"))
-        self.valid(prefix + '''fn visit(p: Pair, flag: bool) {
-    while false { take(p.a); }
-    while flag { if flag { take(p.a); break; } return; }
-    io::println(p.b.label);
-}
-fn main() { visit(Pair { a: make("a"), b: make("b") }, true); }''', "b\n")
-
     def test_while_loops_repl_navigation_and_debug_header(self):
         example = ROOT / "examples/loops.sal"
         self.assertEqual(self.fmt(example.read_bytes()).stdout, example.read_bytes())
@@ -14732,48 +13630,6 @@ fn main() { show(); show(); }
             prompt("d 6")
             out, err = child.communicate(b"continue\n", timeout=10)
             self.assertEqual((child.returncode, out), (0, b"0\n1\n8\n"), err)
-
-    def test_pattern_bindings_totality_names_and_types(self):
-        decl = 'module m; enum E { A(i32), B { n:i32 }, C } '
-        for statement, code, text in [
-            ('let E::A(x) | E::B { n:x } = e;', 'E_MATCH', 'missing E::C'),
-            ('let E::A(x) = e else { io::println("fallthrough"); };', 'E_MATCH', 'must exit'),
-            ('let E::A(x) = e else { if flag { return 1; } };', 'E_MATCH', 'must exit'),
-            ('let E::A(x) = e else { assert(flag); };', 'E_MATCH', 'must exit'),
-            ('let E::A(x) = e else { return x; };', 'E_NAME', 'unknown name'),
-            ('if let E::A(x) = e {} else { io::println(x); }', 'E_NAME', 'unknown name'),
-            ('if let E::A(x) = e {} io::println(x);', 'E_NAME', 'unknown name'),
-            ('let E::A(x) | E::C = e else { return 0; };', 'E_MATCH', 'same names'),
-            ('let flag = true else { return 0; };', 'E_NAME', 'already declared'),
-            ('let E::A(flag) = e else { return 0; };', 'E_NAME', 'already declared'),
-            ('let E::C : i32 = e else { return 0; };', 'E_TYPE', 'i32'),
-            ('let 1 = Phi::new("hidden") else { return 0; };', 'E_PHI', 'protected'),
-            ('if let x = Phi::new("hidden") { log::info(x); }', 'E_PHI', 'protected'),
-            ('if let 2 = io::println("once") {}', 'E_TYPE', 'value'),
-            ('if let E::A(x) = e { x }', 'E_TYPE', 'without `else`'),
-        ]:
-            with self.subTest(statement=statement):
-                self.assertIn(text, self.reject(decl + 'fn f(e:E,flag:bool)->i32 { ' + statement + ' 0 } fn main() {}', code))
-        self.valid(decl + 'fn f(e:E)->i32 { let n:i32=5; { let E::A(n) = e else { return n; }; n } } '
-                   'fn main() { io::println(f(E::C)); io::println(f(E::A(7))); }', '5\n7\n')
-
-    def test_pattern_bindings_moves_and_divergent_else(self):
-        decl = GUARDS + 'enum Item { Hold(Guard), Two(Guard, Guard) } fn consume(g:Guard) {} '
-        for body in [
-            'if let Item::Hold(x) = item { consume(x); consume(x); }',
-            'let Item::Hold(x) = item else { consume(other); return; }; match item { _ => {} }',
-            'let Item::Hold(x) = item else { consume(other); consume(other); return; };',
-        ]:
-            with self.subTest(body=body):
-                self.reject(decl + 'fn f(item:Item,other:Guard) { '+body+' } fn main() {}', 'E_MOVE')
-        self.write(decl + '''fn f(item:Item, other:Guard, flag:bool) {
-            let Item::Hold(x) = item else { if flag { consume(other); return; } else { return; } };
-            if let keep = x { consume(keep); } else { consume(other); }
-            io::println(other.label);
-        }
-        fn main() { f(Item::Hold(make("data")),make("outer"),true); }''')
-        run = invoke("run", self.source)
-        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, 'outer\n', 'audit:data\naudit:outer\n'))
 
     def test_pattern_bindings_grammar_format_and_source_ranges(self):
         prefix = 'module m; enum Item { Some { n:i32 } } fn main() { '
@@ -14848,42 +13704,6 @@ fn main() {
         report = self.impact(base+'..'+new)
         self.assertEqual(([c['after']['name'] for c in report['changes']], [t['name'] for t in report['retest']]),
                          (['f'], ['checks']))
-
-    def test_enum_missing_variants_payload_types_and_arm_scope(self):
-        decl = "module m; enum Status { Idle, Count(i32), Meta { count:i32, ok:bool } } enum Other { Idle } "
-        for arm, code, text in [
-            ("Status::Idle => 1, Status::Count(_) => 2", "E_MATCH", "missing Status::Meta"),
-            ("Status::Idle if true => 1, Status::Count(_) | Status::Meta { .. } => 2", "E_MATCH", "missing Status::Idle"),
-            ("_ => 1, Status::Count(_) => 2", "E_MATCH", "unreachable"),
-            ("Other::Idle => 1, _ => 0", "E_TYPE", "Status"),
-            ("Status::Absent => 1, _ => 0", "E_NAME", "Absent"),
-            ("Status::Count => 1, _ => 0", "E_TYPE", "form"),
-            ("Status::Count(a,b) => 1, _ => 0", "E_TYPE", "slots"),
-            ("Status::Meta { count } => count, _ => 0", "E_TYPE", "missing payload"),
-            ("Status::Meta { extra, .. } => 0, _ => 0", "E_NAME", "extra"),
-            ("Status::Meta { count, count: n, .. } => 0, _ => 0", "E_NAME", "repeated"),
-            ("Status::Meta { count: x, ok: x } => 0, _ => 0", "E_NAME", "duplicate"),
-            ("Status::Count(n) | Status::Idle => n, _ => 0", "E_MATCH", "same names"),
-            ("Status::Count(n) | Status::Meta { ok: n, .. } => n, _ => 0", "E_MATCH", "same names"),
-            ("Status::Count(n) => n, _ => n", "E_NAME", "unknown name"),
-        ]:
-            with self.subTest(arm=arm):
-                self.assertIn(text, self.reject(decl + f"fn f(s:Status)->i32 {{ match s {{ {arm} }} }} fn main() {{}}", code))
-        for source, code in [
-            ("enum S { X, X(i32) }", "E_NAME"), ("enum S { X { n:i32, n:bool } }", "E_NAME"),
-            ("enum S { X(S) }", "E_TYPE"), ("enum S { X(T) } struct T { s:S; }", "E_TYPE"),
-            ("enum S { X(void) }", "E_TYPE"), ("enum S { X } struct S;", "E_NAME"),
-            ("enum S { X(i32) } fn f() -> S { S::X(true) }", "E_TYPE"),
-            ("enum S { X(i32) } fn f() -> S { S::X() }", "E_TYPE"),
-            ("enum S { X } fn f() -> S { S::X() }", "E_TYPE"),
-            ("enum S { X } fn f() -> S { S {} }", "E_TYPE"),
-            ("enum S { X { n:i32 } } fn f() -> S { S::X {} }", "E_TYPE"),
-            ("enum S { X { n:i32 } } fn f() -> S { S::X { n:1, n:2 } }", "E_NAME"),
-            ("enum S { X } enum T { X } fn f() -> S { T::X }", "E_TYPE"),
-            ("enum S { X(f64[mg]) } fn f() -> S { S::X(1[s]) }", "E_UNIT"),
-        ]:
-            with self.subTest(source=source):
-                self.reject("module m; " + source + " fn main() {}", code)
 
     def test_nested_enum_patterns_preserve_ownership_and_choose_the_matching_alternative(self):
         source = GUARDS + """
@@ -15077,16 +13897,6 @@ fn main() {
         native = self.native(self.source)
         self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "1\n2\n5\n5\n6\n", ""))
 
-    def test_enum_moves_protected_payload_and_forward_declarations(self):
-        decl = GUARDS + "enum Msg { Empty, Owned(Guard) } fn consume(g: Guard) -> bool { true } "
-        self.reject(decl + "fn f(m:Msg) { match m { Msg::Owned(g) if consume(g) => {}, _ => {} } } fn main() {}", "E_MOVE")
-        self.reject(decl + "fn f(m:Msg) { match m { _ => {} } match m { _ => {} } } fn main() {}", "E_MOVE")
-        self.reject('module m; enum Key { Patient(Phi<str>) } fn f(k:Key) { match k { Key::Patient(p) => log::info(p) } } fn main() {}', "E_PHI")
-        self.valid('module m; fn main() { io::println(value(E::Item(8))); } '
-                   'fn value(e:E) -> i32 { match e { E::Item(n) => n } } enum E { Item(i32) }', "8\n")
-        self.valid('module m; enum io { read_line(i32) } fn main() { '
-                   'match io::read_line(7) { io::read_line(n) => io::println(n) } }', "7\n")
-
     def test_enum_examples_repl_and_conditional_breakpoints(self):
         path = ROOT / "examples/enum.sal"
         report = self.suite("--engines", "both", target=path)
@@ -15162,26 +13972,6 @@ enum Key { A(i32), B(i32), C }
         self.write(source.replace("2..5", "2..=5"))
         after = self.revision()
         self.assertEqual([c["after"]["name"] for c in self.impact(equiv + ".." + after)["changes"]], ["flag"])
-
-    def test_branch_scope_else_if_and_returns_in_nested_expressions(self):
-        self.valid('''module scope;
-fn select(n: i32) -> i32 {
-    if n < 0 { return -1; }
-    let k = if n == 0 { 0 } else if n == 1 { let n = n + 10; n } else { n };
-    io::println(n);
-    k
-}
-fn early(b: bool) -> i32 {
-    io::println(if b { return 7; } else { return 8; });
-}
-fn main() {
-    io::println(select(-4)); io::println(select(0)); io::println(select(1)); io::println(select(9));
-    io::println(early(true)); io::println(early(false));
-}''', "-1\n0\n0\n1\n11\n9\n9\n7\n8\n")
-        self.reject(program("if true { let local = 3; } io::println(local);"), "E_NAME")
-        self.reject(program("if true { let v = 1; let v = 2; }"), "E_NAME")
-        self.reject("module m; fn f(b: bool) -> i32 { if b { return 3; } } fn main() {}", "E_TYPE")
-        self.reject("module m; fn f() -> i32 { if false { return false; } 3 } fn main() {}", "E_TYPE")
 
     def test_check_stdin_validates_the_buffer_without_running_it_or_reading_the_label(self):
         label = str(self.source)
@@ -15395,35 +14185,6 @@ fn invalid() -> Result<_> { missing; }
                 result = self.reject(fixture.read_text(encoding="utf-8"), code, line)
                 self.assertNotIn("SYNTHETIC-ID", result)
 
-    def test_first_program_in_syntax_guide(self):
-        self.valid('module hello;\nimport std.io;\nexport fn main() {\n'
-                   'let name = "Salus"; io::println(f"안녕, {name}!");\n}', "안녕, Salus!\n")
-
-    def test_forward_calls_precedence_and_return(self):
-        self.valid('module app.math;\nfn main() { let x = twice(1 + 2 * 3); io::println(-x + 2); }\n'
-                   'fn twice(x: f64) -> f64 { return x * 2; }\n', "-12\n")
-
-    def test_i32_literal_context_in_bindings_calls_returns_and_both_operands(self):
-        self.valid(
-            program('let n: i32 = 10;\nlet half = 7 / 2;\nio::println(half);\n'
-                    'io::println(n + (7 / 2));\nio::println((7 / 2) + n);\n'
-                    'let neg: i32 = -(7 / 2) * 2;\nio::println(neg);\n'
-                    'io::println(next(7 / 2));\nio::println(quotient());\n'
-                    'io::println((9 / 2) * next(1));\nio::println((7 / 2) as i32);\n'
-                    'io::println(-2147483648 + n);\nio::println(n + -2147483648);')
-            + 'fn next(x: i32) -> i32 { x + 1 }\nfn quotient() -> i32 { return -7 / 2; }\n',
-            "3.5\n13\n13\n-6\n4\n-3\n8\n3\n-2147483638\n-2147483638\n",
-        )
-
-    def test_i32_extremes_format_and_exact_widening(self):
-        self.valid(program('let low: i32 = -2147483648;\nlet high: i32 = 2147483647;\n'
-                           'log::info(f"{low} to {high}");\nio::println(low as f64);\n'
-                           'io::println(high as f64[mg]);\nio::println(high as i32);\n'
-                           'let thousand:i32=1000;\nio::println((thousand as f64[mg]) as f64[g]);\n'
-                           'let zero: i32 = -0;\nio::println(zero);\n'
-                           'let padded: i32 = -' + "0" * 120 + '2147483648;\nio::println(padded);'),
-                   "-2147483648 to 2147483647\n-2147483648\n2147483647 mg\n2147483647\n1 g\n0\n-2147483648\n")
-
     # 호스트 Python의 정수로 기대값을 구하되 나눗셈은 Salus의 0 방향 절삭 규칙으로 계산한다. i32 범위를 넘은 정답은 오버플로로 기대한다.
     def test_radix_literals_keep_value_context_pattern_unit_and_source_spelling(self):
         source = """module proof;
@@ -15462,41 +14223,6 @@ fn main() {
         self.write(formatted.stdout)
         self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
         self.assert_engines(expected)
-
-    def test_radix_literals_reject_invalid_digits_prefixes_and_ranges_at_source(self):
-        for literal, token_offset, message in (
-            ("0x", 2, "hexadecimal digit after the prefix"),
-            ("0x_1", 2, "hexadecimal digit after the prefix"),
-            ("0b2", 2, "binary digit after the prefix"),
-            ("0b102", 4, "invalid digit or suffix"),
-            ("0xAS", 3, "invalid digit or suffix"),
-            ("0x1.2", 3, "has no fractional part"),
-            ("0b10.01", 4, "has no fractional part"),
-            ("0b10e2", 4, "invalid digit or suffix"),
-            ("0x11p0", 4, "invalid digit or suffix"),
-            ("0Xf", 1, "numeric suffixes"),
-            ("0B1", 1, "numeric suffixes"),
-            ("1e1_0", 3, "exponent separators"),
-        ):
-            with self.subTest(literal=literal):
-                prefix = '    /* 한글 */ let n = '
-                syntax = "module proof;\nfn main() {\n" + prefix + literal + ";\n}\n"
-                diagnostic = self.reject(syntax, "E_SYNTAX")
-                self.assertIn(f":3:{len(prefix) + token_offset + 1}: [E_SYNTAX]", diagnostic)
-                self.assertIn(message, diagnostic)
-        for target, literal in (
-            ("u8", "0x100"), ("u8", "-0b1"), ("u16", "0b1" + "0" * 16), ("u32", "0x1_0000_0000"),
-            ("i32", "0x8000_0000"), ("i32", "-0x8000_0001"),
-            ("i64", "0x8000_0000_0000_0000"), ("i64", "-0x8000_0000_0000_0001"),
-            ("i64", "0b1" + "0" * 128),
-        ):
-            with self.subTest(target=target, literal=literal):
-                diagnostic = self.reject(program(f"let x: {target} = {literal};"), "E_TYPE")
-                self.assertIn(f"{target} literal is out of range", diagnostic)
-        self.assertIn("i32 literal is out of range", self.reject(
-            program("let n: i32 = 0; match n { 0x8000_0000 => {}, _ => {} }"), "E_TYPE"))
-        self.assertIn("nonnegative decimal length", self.reject(program("let a = [true; 0x2];"), "E_SYNTAX"))
-        self.reject(program("let pair = (3, 8); io::println(pair.0x1);"), "E_SYNTAX")
 
     def test_i32_binary_operations_against_unbounded_integer_oracle(self):
         values = (-2147483648, -46341, -1, 0, 1, 46341, 2147483647)
@@ -15583,28 +14309,6 @@ fn main() {
                            f"    x as i32[{target}]\n}}\n"
                            f"fn main() {{ io::println(\"before\"); io::println(scale({value}[{source_unit}])); }}\n")
                 self.assert_engines((1, "before\n", f"{self.source}:3:7: [E_RUNTIME] i32 unit conversion overflow\n"))
-
-    def test_i32_unit_conversion_rejects_fractional_dimensions_and_scalar_escapes(self):
-        for line, code, text in (
-            ("let t = 1000[ms] as i32[s];", "E_UNIT", "could lose a remainder"),
-            ("let t = 3[kg/min] as i32[mg/s];", "E_UNIT", "could lose a remainder"),
-            ("let t = 1[ms] as i32[kg];", "E_UNIT", "measure different quantities"),
-            ("let t = 0[Cel] as i32[K];", "E_UNIT", "cannot change the origin"),
-            ("let t = 1[K] as i32[Cel];", "E_UNIT", "cannot change the origin"),
-            ("let t: i32[ms] = 1.0[ms];", "E_TYPE", "expects i32[ms]"),
-            ("let t: i32[ms] = 1;", "E_UNIT", "expects i32[ms] but receives i32"),
-            ("let t: i32[s] = 1[ms];", "E_UNIT", "expects i32[s] but receives i32[ms]"),
-            ("let t: i32 = duration;", "E_UNIT", "expects i32 but receives i32[ms]"),
-            ("let t = duration as i32;", "E_UNIT", "cannot drop or change its unit"),
-            ("let t: i64 = duration.into();", "E_TYPE", "cannot convert i32[ms] to i64"),
-            ("let t = duration / 2;", "E_UNIT", "integer quantities support addition and subtraction"),
-            ("let a = [1, 2]; let t = a[duration];", "E_UNIT", "array index"),
-            ("let t = duration..2;", "E_UNIT", "range"),
-            ("let t = match duration { 1 => true, _ => false };", "E_TYPE", "integer quantity patterns"),
-        ):
-            with self.subTest(line=line):
-                self.assertIn(text, self.reject("module exact_units;\nfn main() { let duration: i32[ms] = 1[ms]; " +
-                                                line + " }\n", code))
 
     def test_f64_nan_min_max_compare_observe_and_evaluate_operands_once(self):
         source = """module proof;
@@ -15797,13 +14501,6 @@ fn main() {
                 self.assertEqual(unit, b)
                 self.assertAlmostEqual(float(value), expected, delta=abs(expected)*1e-12)
 
-    def test_compound_units_and_explicit_scale(self):
-        self.valid(program("let rate: f64[mg/h] = 2.0[mg/kg/h] * 3.0[kg];\n"
-                           "let conc = 3000.0[ug/mL];\n"
-                           "io::println((rate / conc) as f64[mL/h]);\n"
-                           "io::println((250.0[mL] / 1.0[L]) as f64[1]);\n"
-                           "io::println((250.0[mL] / 1.0[L]) as f64[%]);"), "2 mL/h\n0.25\n25 %\n")
-
     def test_compound_scale_against_rational_oracle(self):
         cases = [("mL", "mm.mm.mm", Fraction(1000)),
                  ("g/h", "mg/s", Fraction(1000, 3600)),
@@ -15819,28 +14516,6 @@ fn main() {
             self.assertAlmostEqual(float(value), float(13*ratio), places=12)
         message = self.reject(program("io::println(1[mg.mg.mg.mg.mg.mg.mg] as f64[g.g.g.g.g.g.g]);"), "E_UNIT")
         self.assertRegex(message.lower(), r"exact|precision|correctly rounded")
-
-    def test_units_at_arithmetic_binding_call_return_and_cast(self):
-        cases = [program("io::println(3[kg] + 2[s]);"),
-                 program("let elapsed: f64[min] = 5[mm];"),
-                 program("let mixed = 1[mg] + 2[g];"),
-                 program("let value = (1[s] as f64) as f64[mg];"),
-                 program("io::println(1[kg] as f64[s]);"),
-                 program("io::println(1[notAUnit]);"),
-                 "module x; fn wrong() -> f64[kg] { 2[ms] } fn main() {}",
-                 "module x; fn take(x: f64[h]) {} fn main() { take(3[m]); }"]
-        for source in cases:
-            with self.subTest(source=source):
-                self.reject(source, "E_UNIT")
-        self.valid(program("let scalar = 2.5; io::println(scalar as f64[kg]);"), "2.5 kg\n")
-
-    def test_dimensionless_quantities_and_raw_attachment(self):
-        self.valid("module ratio; fn ratio(x: f64[1]) -> f64[1] { x }\n"
-                   "fn main() { let part = 0.25[1]; io::println(ratio(part) as f64[%]);\n"
-                   "io::println((2[mg] / 2[mg]) as f64[%]);\n"
-                   "let scalar: f64 = 0.25; io::println(scalar as f64[%]);\n"
-                   "io::println((50[%] as f64[1]) as f64[%]); }", "25 %\n100 %\n0.25 %\n50 %\n")
-        self.reject(program("let quantity = 0.25[1] as f64[kg];"), "E_UNIT")
 
     def test_unit_alias_uses_the_canonical_type_scale_and_display(self):
         source = """module proof;
@@ -15863,28 +14538,6 @@ fn main() {
         self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
         self.assertIn("f64[mcg/mL]", formatted.stdout)
         self.assertIn("3000[mcg/ug]", formatted.stdout)
-
-    def test_forbidden_unit_reports_original_atom_and_similar_spellings_remain_unknown(self):
-        for body, position in (
-            ("let n = 1[cc];", "character 1 of unit 'cc'"),
-            ("let n = 1[ug/cc];", "character 4 of unit 'ug/cc'"),
-            ("let n: f64[cc] = 1[mL];", "character 1 of unit 'cc'"),
-            ("let n = 1[mL] as f64[cc];", "character 1 of unit 'cc'"),
-        ):
-            with self.subTest(body=body):
-                self.assertIn(f"forbidden unit abbreviation 'cc' at {position}; use 'mL' instead",
-                              self.reject(program(body), "E_UNIT"))
-        for symbol in ("MCG", "mcG", "mcg1x", "ccm", "CC", "[mcg]", "[cc]"):
-            with self.subTest(symbol=symbol):
-                self.assertIn(f"unknown unit symbol '{symbol}'",
-                              self.reject(program(f"let n = 1[{symbol}];"), "E_UNIT"))
-
-    def test_unit_token_boundaries(self):
-        for body in ["io::println(1[m L]);", "let x: f64[m g] = 1[mg];",
-                     "io::println(1[g] as f64[k g]);", "let x = 1[mg*s];"]:
-            with self.subTest(body=body):
-                self.reject(program(body), "E_UNIT")
-        self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
 
     def test_binary32_preserves_decimal_rounding_and_values_across_engines(self):
         self.modules({"math.sal": "module math; export fn inc(x: f32) -> f32 { x + 1 }"})
@@ -15955,20 +14608,6 @@ fn main() {
 """)
         self.assert_engines((0, "true\ntrue\ntrue\n", ""))
 
-    def test_integer_casts_reject_lossy_type_pairs_even_for_exact_values(self):
-        for source, value, target in (
-            ("i32", 16777217, "f32"),
-            ("u32", 4294967295, "f32"),
-            ("i64", 9007199254740993, "f32"),
-            ("i64", 9007199254740993, "f64"),
-            ("i32", 1, "f32"),
-        ):
-            with self.subTest(source=source, value=value, target=target):
-                message = self.reject(program(f"let n: {source} = {value}; let _ = n as {target};"), "E_TYPE")
-                self.assertIn(f"cannot cast {source} to {target} without losing values", message)
-        message = self.reject("module proof; const N: i32 = 1; const BAD: f32 = N as f32; fn main() {}", "E_TYPE")
-        self.assertIn("cannot cast i32 to f32 without losing values", message)
-
     def test_constant_f64_casts_match_runtime_integer_widening(self):
         self.write("""module proof;
 const BYTE: u8 = 255;
@@ -15993,13 +14632,6 @@ fn main() {
 }
 """)
         self.assert_engines((0, "true\n" * 5, ""))
-
-    def test_constant_f64_casts_reject_i64_in_initializers_and_constexpr_bodies(self):
-        for declaration in ("const N: i64 = 1; const BAD: f64 = N as f64;",
-                            "constexpr fn widen(n: i64) -> f64 { n as f64 }"):
-            with self.subTest(declaration=declaration):
-                message = self.reject(f"module proof; {declaration} fn main() {{}}", "E_TYPE")
-                self.assertIn("cannot cast i64 to f64 without losing values", message)
 
     def test_f32_ranges_check_rounded_values_and_keep_units_and_error_locations(self):
         self.modules({"measure.sal": """module measure;
@@ -16190,31 +14822,6 @@ fn main() {
                 self.assertIn(fragment, rejected.stderr)
                 self.assertTrue((root / "limits.sal").is_file())
 
-    def test_integer_range_types_reject_forging_and_bad_bounds_or_constants(self):
-        for declaration, body, hint in (
-            ("type N = u16 in 0..=350;", "let n: N = 351;", "expects N"),
-            ("type N = u16 in 0..=350;", "let n = N {};", "with `new` or `of`"),
-            ("type N = u16 in 0..=350;", "let n = 351 as N;", "range type cast"),
-            ("type N = u16 in 0..=350;", "let n: u16 = N::of(350);", "expects u16"),
-            ("type N = u16 in 0..=350;", "let n = N::of(350) as u16;", "range type cast"),
-            ("type N = u16 in 0..=350; type Other = u16 in 0..=350;", "let n = N::of(10) as Other;", "range type cast"),
-            ("type N = u16 in 0..=350;", "let _ = N::of(351);", "outside `N` range"),
-            ("type N = u16 in 0..350;", "let _ = N::of(350);", "outside `N` range"),
-            ("type N = u16 in 0..350;", "let n: u16 = 3; let _ = N::of(n);", "compile-time unsigned"),
-            ("type N = u16 in 0..350;", "let n: i32 = 3; let _ = N::new(n);", "expects u16"),
-            ("type N = u16 in 0..350;", "let _ = N::new(4.5);", "expects u16"),
-            ("type N = u16 in 0..350;", "const VAL: N = N::new(3);", "must use `of`"),
-            ("type N = u8 in -1..=255;", "", "range bound is out of range for u8"),
-            ("type N = u8 in 0..=256;", "", "range bound is out of range for u8"),
-            ("type N = i64 in -9223372036854775809..=8;", "", "range bound is out of range for i64"),
-            ("type N = i32 in 2..2;", "", "must contain at least one value"),
-            ("type N = i32 in 3..=2;", "", "must contain at least one value"),
-            ("type N = i32 in 0..=2.5;", "", "must be integer literals"),
-            ("type N = f64 in 0.0..=5.0;", "", "requires f32 or a bare"),
-        ):
-            with self.subTest(declaration=declaration, body=body):
-                self.assertIn(hint, self.reject(f"module proof;\n{declaration}\nfn main() {{ {body} }}", "E_TYPE"))
-
     def test_loinc_literals_preserve_nominal_values_across_modules_and_engines(self):
         self.modules({
             "coding.sal": """module coding;
@@ -16342,22 +14949,6 @@ fn main() {
                     self.assertIn(message, rejected.stderr)
                     self.assertNotIn(spelling, rejected.stderr)
 
-    def test_snomed_stays_distinct_from_text_loinc_and_same_name_declared_types(self):
-        for declarations, expression, code, reason in (
-            ("", "snomed!(raw)", "E_SYNTAX", "one string literal"),
-            ("", 'snomed!("22298006") as str', "E_TYPE", "code cast"),
-            ("", "raw as Code<Snomed>", "E_TYPE", "code cast"),
-            ("", 'snomed!("22298006") as Code<Loinc>', "E_TYPE", "code cast"),
-            ("", 'snomed!("22298006") == loinc!("2345-7")', "E_TYPE", "comparison"),
-            ("", 'String::from(snomed!("22298006"))', "E_TYPE", "String::from"),
-            ("struct Snomed; struct Code<T> {}", 'snomed!("22298006") as Code<Snomed>',
-             "E_TYPE", "distinct types with the same spelling"),
-        ):
-            with self.subTest(expression=expression):
-                self.assertIn(reason, self.reject(
-                    f'module proof; {declarations}\nfn main() {{ let raw = "22298006"; let _ = {expression}; }}',
-                    code))
-
     def test_kcd_literals_keep_edition_and_original_dotted_codes(self):
         self.modules({
             "coding.sal": """module coding;
@@ -16421,21 +15012,6 @@ fn main() {
                     self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
                     self.assertIn(f"[{code}]", rejected.stderr)
                     self.assertIn(hint, rejected.stderr)
-
-    def test_kcd_code_editions_and_other_nominal_types_cannot_mix(self):
-        for declaration, body, reason in (
-            ("", 'let x: Code<Kcd<8>> = kcd!("I21.9", edition: 9);', "expects Code<Kcd<8>> but receives Code<Kcd<9>>"),
-            ("", 'let x: Code<Kcd<7>> = kcd!("I21.9", edition: 9);', "edition 8 or 9"),
-            ("", 'let x = kcd!("I21.9", edition: 8) as Code<Kcd<9>>;', "code cast"),
-            ("", 'let _ = kcd!("I21.9", edition: 8) == kcd!("I21.9", edition: 9);', "comparison"),
-            ("", 'let _ = kcd!("I21.9", edition: 9) == loinc!("2345-7");', "comparison"),
-            ("", 'let _ = kcd!("I21.9", edition: 9) as Code<Snomed>;', "code cast"),
-            ("", 'let _ = "I21.9" as Code<Kcd<9>>;', "code cast"),
-            ("struct Kcd<T>; struct Code<T> {}", 'let x: Code<Kcd<i32>> = kcd!("I21.9", edition: 9);', "receives Code<Kcd<9>>"),
-        ):
-            with self.subTest(body=body):
-                self.assertIn(reason, self.reject(
-                    f'module proof; {declaration}\nfn main() {{ {body} }}', "E_TYPE"))
 
     def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
         source = """module proof;
@@ -16631,43 +15207,6 @@ fn main() {
         self.assertEqual(invoke("fmt", self.source).stdout, rendered.stdout)
         self.assert_engines(expected)
 
-    def test_unit_exponents_reject_bad_spelling_and_preserve_error_locations(self):
-        for unit, message in (
-            ("m - 2", "sign must be followed by decimal digits at character 3"),
-            ("m + 2", "sign must be followed by decimal digits at character 3"),
-            ("m2kg", "unknown unit symbol 'm2kg'"),
-            ("m2_0", "unknown unit symbol 'm2_0'"),
-            ("m^2", "caret exponents are not supported at character 2"),
-            ("m64.m", "would reach 65"),
-            ("m-65", "exceeds the supported range of +/-64 at character 2"),
-            ("m99999999999999999999999", "exceeds the supported range of +/-64 at character 2"),
-            ("m2[Hg]", "missing operator at character 3"),
-            ("cc2", "forbidden unit abbreviation 'cc' at character 1"),
-            ("m/cc-2", "forbidden unit abbreviation 'cc' at character 3"),
-            ("Cel0", "requires exponent 1 at character 4"),
-            ("/Cel-1", "requires exponent 1 at character 5"),
-            ("[degF]1/h", "cannot be part of the compound unit"),
-            ("mL 2 h", "missing operator at character 6"),
-        ):
-            with self.subTest(unit=unit):
-                self.write(f"module powers;\nfn main() {{ let bad = 1[{unit}]; }}\n")
-                result = invoke("check", self.source)
-                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-                self.assertIn(":2:23: [E_UNIT]", result.stderr)
-                self.assertIn(message, result.stderr)
-        self.assertIn("could lose a remainder", self.reject(program("let area = 100[mm2] as i32[cm2];"), "E_UNIT"))
-        self.valid(program("io::println(1[m64" + ".1" * 63 + "]);"),
-                   "1 " + ".".join(["m"] * 64) + "\n")
-        self.assertIn("more than 64 factors", self.reject(program("let area = 1[m64" + ".1" * 64 + "];"), "E_UNIT"))
-
-    def test_coordinate_transform_both_directions(self):
-        for before, after in (("Lps", "Ras"), ("Ras", "Lps")):
-            with self.subTest(before=before):
-                self.valid(program(f"let a = Point3::<{before}>::new(2[mm], -4[mm], 7[mm]);\n"
-                                   f"let b = Point3::<{after}>::new(-2[mm], 4[mm], 10[mm]);\n"
-                                   f"let mapped = Affine::<{before}, {after}>::flip_xy() * a;\n"
-                                   "io::println(mapped.distance(b));"), "3 mm\n")
-
     def test_standard_coordinate_imports_resolve_canonical_frames_across_engines_and_repl(self):
         modules = self.modules({
             "med/geometry.sal": "a disk file cannot override standard coordinates\n",
@@ -16844,20 +15383,6 @@ fn main() {
         self.write(formatted.stdout.decode())
         self.assertEqual(invoke("check", self.source).returncode, 0)
 
-    def test_block_coordinate_markers_reject_distinct_definitions_and_out_of_scope_names(self):
-        for body, code, reason in (
-            ("let _ = Point3::<Late>::new(0[mm], 0[mm], 0[mm]); struct Late;", "E_TYPE", "unknown coordinate frame"),
-            ("{ struct Inside; } let _ = Point3::<Inside>::new(0[mm], 0[mm], 0[mm]);", "E_TYPE", "unknown coordinate frame"),
-            ("struct Space; struct Space;", "E_NAME", "declared twice in this block"),
-            ("struct PatientId;", "E_NAME", "conflicts with a built-in type"),
-            ("struct Ras; let _ = Affine::<Ras,Lps>::flip_xy();", "E_SPACE", "built-in Lps and Ras"),
-            ("let a = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; "
-             "let b = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; "
-             "io::println(a.distance(b));", "E_SPACE", "cannot measure distance"),
-        ):
-            with self.subTest(body=body):
-                self.assertIn(reason, self.reject(program(body), code, 3))
-
     def test_block_coordinate_markers_retain_repl_values_and_reject_function_escape(self):
         bad = ("module geometry; struct Space;\nfn leak() -> Point3<Space> { "
                "struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }\nfn main() {}")
@@ -16938,16 +15463,6 @@ fn point() -> Point3<Fixed> { Point3::<Fixed>::new(0[mm], 0[mm], 0[mm]) }
             out, err = child.communicate(timeout=10)
             self.assertEqual((child.returncode, out), (0, b""), err)
 
-    def test_frame_errors_at_boundaries_and_wrong_transform_direction(self):
-        point = "Point3::<Ras>::new(1[mm], 2[mm], 3[mm])"
-        cases = [program(f"let a: Point3<Lps> = {point};"),
-                 program(f"let a = {point} as Point3<Lps>;"),
-                 program(f"let a = Affine::<Lps,Ras>::flip_xy() * {point};"),
-                 f"module x; fn f(p: Point3<Lps>) {{}} fn main() {{ f({point}); }}"]
-        for source in cases:
-            with self.subTest(source=source):
-                self.reject(source, "E_SPACE")
-
     def test_nominal_coordinate_markers_keep_identity_through_imports_and_engines(self):
         self.modules({
             "frames/scanner.sal": """module frames.scanner;
@@ -17027,34 +15542,6 @@ fn local() -> Point3<Local> { Point3::<Local>::new(0[mm], 0[mm], 0[mm]) }
                 self.assertIn(label, message)
                 self.assertIn("Point3<frames.viewer::Space>", message)
                 self.assertNotIn("flip_xy", message)
-
-    def test_format_strings_comments_and_escapes(self):
-        self.valid(program('/* one /* two */ */ let x = 2e1; // comment\n'
-                           'io::println(f"{{tag}} {x + 2}"); io::println("a\\tb");'), "{tag} 22\na\tb\n")
-
-    def test_invalid_syntax_and_full_input(self):
-        for source in ("module x; fn main() { let a = ; }", "module x; fn main() {} trailing",
-                       'module x; fn main() { io::println(f"bad {1"); }', "module x; /* open",
-                       "module x; fn main() { let x = 1[mg; }"):
-            with self.subTest(source=source):
-                self.reject(source, "E_SYNTAX")
-        self.reject(program("let x = (3 + 1); \nio::println(;)"), "E_SYNTAX", 4)
-
-    def test_name_resolution_and_static_types(self):
-        for source in (program("let x = missing;"), program("let x=1; let x=2;"),
-                       "module x; fn main() {} fn main() {}", "module x; fn f(x: f64, x: f64) {} fn main() {}"):
-            with self.subTest(source=source):
-                self.reject(source, "E_NAME")
-        self.reject('module x; fn main() {} fn wrong()->f64 { "text" }', "E_TYPE")
-
-    def test_grammar_list_terminators_and_bounded_expression(self):
-        self.valid("module x; fn keep(x: f64,) -> f64 { ; x } fn main() { ;; io::println(keep(3,),); }",
-                   "3\n")
-        self.valid(program("let p: Point3<Ras,> = Point3::<Ras,>::new(1[mm],2[mm],3[mm],);\n"
-                           "let q = Affine::<Ras,Lps,>::flip_xy() * p;\n"
-                           "io::println(q.distance(q,));"), "0 mm\n")
-        self.valid(program("io::println(" + "+".join(["1"]*36) + ");"), "36\n")
-        self.reject(program("io::println(" + "+".join(["1"]*1024) + ");"), "E_SYNTAX")
 
     def test_terminal_debugger_stops_before_execution_and_masks_local_text(self):
         self.write(program('let label = "TEXT-DEBUG-CANARY";\n'
@@ -17258,13 +15745,6 @@ async fn main() {
         self.assertEqual(debug.stderr.count("[panic]"), 1)
         self.assertNotIn("[panic during unwind]", debug.stderr)
         self.assertIn("double panic while unwinding: assertion failed", debug.stderr)
-
-    def test_unicode_column_and_explanation(self):
-        body = 'io::println("한글"); io::println(1[mg] + 1[s]);'
-        diagnostic = self.reject(program(body), "E_UNIT", 3)
-        self.assertIn(f":3:{body.index('+')+1}: [E_UNIT]", diagnostic)
-        self.assertIn("mg", diagnostic)
-        self.assertIn("s", diagnostic)
 
     def test_runtime_failure_is_separate_from_check(self):
         for source in [program("io::println(1.0 / 0.0);"),

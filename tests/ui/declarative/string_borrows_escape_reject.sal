@@ -1,0 +1,30 @@
+module sample;
+
+struct BoxStr { text: str; }
+struct BoxRef { text: &str; }
+fn some() -> Result<_> { Result::Ok(String::from("local")) }
+fn consume(s: &str, taken: String) -> i32 { text::byte_len(s) }
+
+fn c01() -> &str { let owner = String::from("local"); &owner } // expect-error: E_LIFETIME
+fn c02() -> &str { let owner = String::from("local"); return &owner; } // expect-error: E_LIFETIME
+fn c03() -> &str { let owner = String::from("local"); let first: &str = &owner; let second: str = first; second } // expect-error: E_LIFETIME
+fn c04() -> String { let owner = String::from("local"); (&owner) as String } // expect-error: E_BORROW
+fn c05(flag: bool) -> &str { let owner = String::from("local"); if flag { &owner } else { "static" } } // expect-error: E_LIFETIME
+fn c06(flag: bool) -> &str { let owner = String::from("local"); match flag { false => { &owner }, true => { "static" } } } // expect-error: E_LIFETIME
+fn c07() { let late = { let owner = String::from("local"); &owner }; io::println(late); } // expect-error: E_LIFETIME
+fn c08() { let view = if let holder = String::from("local") { &holder } else { "static" }; } // expect-error: E_LIFETIME
+fn c09() { let view = match some() { Result::Ok(holder) => &holder, Result::Err(_) => "static" }; } // expect-error: E_LIFETIME
+fn c10() { let late = &String::from("temporary"); } // expect-error: E_LIFETIME
+fn c11() { let owner = String::from("local"); let view = &owner; let moved = owner; io::println(view); } // expect-error: E_BORROW
+fn c12() { let owner = String::from("local"); let views = [&owner]; } // expect-error: E_BORROW
+fn c13() { let owner = String::from("local"); let boxed = BoxStr { text: &owner }; } // expect-error: E_BORROW
+fn c14() { let owner = String::from("local"); let view = &owner; let g = move |n: i32| { text::byte_len(view) + n }; } // expect-error: E_BORROW
+fn c15() { let owner = String::from("local"); let moved = owner; io::println(&owner); } // expect-error: E_MOVE
+fn c16() -> &str { let owner = String::from("local"); let alias: str = owner; alias } // expect-error: E_TYPE
+fn c18() { let owner = String::from("local"); let values: [&str; 1] = [owner]; } // expect-error: E_TYPE
+fn c19() { let owner = String::from("local"); let boxed = BoxRef { text: owner }; } // expect-error: E_TYPE
+fn c20() { let owner = String::from("local"); let boxed = BoxStr { text: owner }; } // expect-error: E_TYPE
+fn c21(arg: &str) -> String { arg } // expect-error: E_BORROW
+fn c22() { let owner = String::from("local"); let alias = &owner; let g = consume(alias, owner); } // expect-error: E_BORROW
+
+fn main() {}

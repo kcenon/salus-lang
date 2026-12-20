@@ -1,0 +1,12 @@
+module proof;
+
+async fn c01() { let owned = String::from("x"); let handler = async || owned; } // expect-error: E_TYPE capturing owned value
+async fn c02() { let owned = String::from("x"); let handler = async || { io::println(owned); owned }; } // expect-error: E_TYPE capturing owned value
+async fn c03() { let handler = async |c: &Cell<i32>| c.get(); } // expect-error: E_BORROW cannot take a borrowed parameter
+async fn c04() { let handler = async |s: &str| { io::println(s); }; } // expect-error: E_BORROW cannot take a borrowed parameter
+async fn c05() { let c = Cell::new(3); (async |item| item.get())(&c).await; } // expect-error: E_BORROW cannot take a borrowed parameter
+async fn c06() { let handler = async || 4; handler(); } // expect-error: E_TYPE await the call directly
+async fn c07() { let handler = async || {}; task::scope(async |s| { s.spawn(handler()); }).await; } // expect-error: E_TYPE a local closure cannot be submitted as a task
+async fn c08() { var values = Vec::<i32>::new(); values.retain(async |n| n != 0); } // expect-error: E_TYPE Vec.retain requires a non-capturing closure
+
+fn main() {}

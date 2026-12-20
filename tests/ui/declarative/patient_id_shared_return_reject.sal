@@ -1,0 +1,3 @@
+module demo;
+fn f(id: PatientId) -> &PatientId { &id } // expect-error: E_TYPE only allowed as a function or method parameter
+fn main() {}

@@ -1,0 +1,23 @@
+// engines: both
+// expect-stdout: -2147483648 to 2147483647
+// expect-stdout: -2147483648
+// expect-stdout: 2147483647 mg
+// expect-stdout: 2147483647
+// expect-stdout: 1 g
+// expect-stdout: 0
+// expect-stdout: -2147483648
+module experiment;
+export fn main() {
+    let low: i32 = -2147483648;
+    let high: i32 = 2147483647;
+    log::info(f"{low} to {high}");
+    io::println(low as f64);
+    io::println(high as f64[mg]);
+    io::println(high as i32);
+    let thousand: i32 = 1000;
+    io::println((thousand as f64[mg]) as f64[g]);
+    let zero: i32 = -0;
+    io::println(zero);
+    let padded: i32 = -0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002147483648;
+    io::println(padded);
+}

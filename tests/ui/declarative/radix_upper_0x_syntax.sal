@@ -1,0 +1,4 @@
+module proof;
+fn main() {
+    /* 한글 */ let n = 0Xf; // expect-error: E_SYNTAX:23 numeric suffixes
+}

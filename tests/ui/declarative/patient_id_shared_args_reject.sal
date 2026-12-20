@@ -1,0 +1,22 @@
+module demo;
+
+fn observe(id: &PatientId, n: i32) -> i32 { n }
+fn by_value(id: PatientId) {}
+
+fn c01(id: PatientId) { observe(id, 0); } // expect-error: E_TYPE expects &PatientId but receives PatientId
+fn c02(id: &PatientId) { by_value(id); } // expect-error: E_BORROW shared PatientId parameter
+fn c03(id: &PatientId) { observe(&id, 0); } // expect-error: E_BORROW already shared
+fn c04(id: &PatientId) -> PatientId { id } // expect-error: E_BORROW shared PatientId parameter
+fn c06(id: PatientId) { let alias = &id; } // expect-error: E_BORROW only allowed as an argument for a shared parameter
+fn c07(id: &PatientId) { let stored = [id]; } // expect-error: E_BORROW shared PatientId parameter
+fn c09(id: &PatientId) { let c = move || { observe(id, 1) }; } // expect-error: E_TYPE move closure cannot capture &PatientId
+fn c10(id: &PatientId, replacement: PatientId) { id = replacement; } // expect-error: E_BORROW cannot change a shared structure parameter
+fn c11(id: PatientId, replacement: PatientId) { var value = id; observe(&value, { value = replacement; 0 }); } // expect-error: E_MOVE while a shared structure reference is live
+fn c12(id: &PatientId) { io::println(id); } // expect-error: E_BORROW shared PatientId parameter
+fn c13(id: &PatientId) { let text = f"{id}"; } // expect-error: E_BORROW shared PatientId parameter
+fn c14(id: PatientId) { io::println(id); } // expect-error: E_PHI protected
+fn c15(id: PatientId) { let text = f"{id}"; } // expect-error: E_PHI protected
+async fn c16(id: &PatientId) -> PatientId { id } // expect-error: E_BORROW shared PatientId parameter
+fn c17(id: PatientId) { observe(&id, 0); let _ = PatientId::new("synthetic"); } // expect-error: E_NAME PatientId::new
+
+fn main() {}

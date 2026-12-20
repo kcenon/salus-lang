@@ -1,0 +1,3 @@
+module work;
+struct Wrap { n: i32; fn bad(&mut self) post({ self.n = 3; true }) {} } // expect-error: E_TYPE predicate cannot assign
+fn main() {}

@@ -1,0 +1,3 @@
+module proof;
+type N = i32 in 3..=2; // expect-error: E_TYPE must contain at least one value
+fn main() {}

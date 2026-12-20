@@ -1,0 +1,9 @@
+module sample;
+
+struct Client { base: i32; }
+async fn fetch(client: &Client, n: i32) -> i32 { client.base + n }
+
+async fn main() {
+    let c = Client { base: 1 };
+    assert(fetch(&c, 1).await > 0); // expect-error: E_TYPE:25 a contract or assert predicate cannot use
+}

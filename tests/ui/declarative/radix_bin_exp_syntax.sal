@@ -1,0 +1,4 @@
+module proof;
+fn main() {
+    /* 한글 */ let n = 0b10e2; // expect-error: E_SYNTAX:26 invalid digit or suffix
+}

@@ -1,0 +1,21 @@
+module m;
+
+enum Status { Idle, Count(i32), Meta { count: i32, ok: bool } }
+enum Other { Idle }
+
+fn f01(s: Status) -> i32 { match s { Status::Idle => 1, Status::Count(_) => 2 } } // expect-error: E_MATCH missing Status::Meta
+fn f02(s: Status) -> i32 { match s { Status::Idle if true => 1, Status::Count(_) | Status::Meta { .. } => 2 } } // expect-error: E_MATCH missing Status::Idle
+fn f03(s: Status) -> i32 { match s { _ => 1, Status::Count(_) => 2 } } // expect-error: E_MATCH unreachable
+fn f04(s: Status) -> i32 { match s { Other::Idle => 1, _ => 0 } } // expect-error: E_TYPE Status
+fn f05(s: Status) -> i32 { match s { Status::Absent => 1, _ => 0 } } // expect-error: E_NAME Absent
+fn f06(s: Status) -> i32 { match s { Status::Count => 1, _ => 0 } } // expect-error: E_TYPE form
+fn f07(s: Status) -> i32 { match s { Status::Count(a, b) => 1, _ => 0 } } // expect-error: E_TYPE slots
+fn f08(s: Status) -> i32 { match s { Status::Meta { count } => count, _ => 0 } } // expect-error: E_TYPE missing payload
+fn f09(s: Status) -> i32 { match s { Status::Meta { extra, .. } => 0, _ => 0 } } // expect-error: E_NAME extra
+fn f10(s: Status) -> i32 { match s { Status::Meta { count, count: n, .. } => 0, _ => 0 } } // expect-error: E_NAME repeated
+fn f11(s: Status) -> i32 { match s { Status::Meta { count: x, ok: x } => 0, _ => 0 } } // expect-error: E_NAME duplicate
+fn f12(s: Status) -> i32 { match s { Status::Count(n) | Status::Idle => n, _ => 0 } } // expect-error: E_MATCH same names
+fn f13(s: Status) -> i32 { match s { Status::Count(n) | Status::Meta { ok: n, .. } => n, _ => 0 } } // expect-error: E_MATCH same names
+fn f14(s: Status) -> i32 { match s { Status::Count(n) => n, _ => n } } // expect-error: E_NAME unknown name
+
+fn main() {}

@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn call<F: Fn>(&self, f: F = 4) {} } // expect-error: E_TYPE cannot have a default argument
+fn main() {}

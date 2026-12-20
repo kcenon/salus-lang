@@ -1,0 +1,11 @@
+module experiment;
+fn c01() { let x: u8 = 0x100; } // expect-error: E_TYPE u8 literal is out of range
+fn c02() { let x: u8 = -0b1; } // expect-error: E_TYPE u8 literal is out of range
+fn c03() { let x: u16 = 0b10000000000000000; } // expect-error: E_TYPE u16 literal is out of range
+fn c04() { let x: u32 = 0x1_0000_0000; } // expect-error: E_TYPE u32 literal is out of range
+fn c05() { let x: i32 = 0x8000_0000; } // expect-error: E_TYPE i32 literal is out of range
+fn c06() { let x: i32 = -0x8000_0001; } // expect-error: E_TYPE i32 literal is out of range
+fn c07() { let x: i64 = 0x8000_0000_0000_0000; } // expect-error: E_TYPE i64 literal is out of range
+fn c08() { let x: i64 = -0x8000_0000_0000_0001; } // expect-error: E_TYPE i64 literal is out of range
+fn c09() { let x: i64 = 0b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000; } // expect-error: E_TYPE i64 literal is out of range
+fn main() {}

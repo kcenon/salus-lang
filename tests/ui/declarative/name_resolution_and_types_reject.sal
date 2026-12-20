@@ -1,0 +1,5 @@
+module x;
+fn c01() { let x = missing; } // expect-error: E_NAME
+fn c02() { let x = 1; let x = 2; } // expect-error: E_NAME
+fn wrong() -> f64 { "text" } // expect-error: E_TYPE
+fn main() {}

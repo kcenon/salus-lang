@@ -1,0 +1,15 @@
+module proof;
+
+struct Runner {
+    fn call<F: Fn>(&self, f: F) -> i32 { f(1) }
+    fn alias_f<F: Fn>(&self, f: F) { let other = f; } // expect-error: E_BORROW can only be called
+}
+
+fn c01() { let r = Runner {}; r.call(4); } // expect-error: E_TYPE a Fn argument
+fn c04() { let r = Runner {}; r.call::<i32>(|n: i32| n); } // expect-error: E_TYPE infers the callback type
+fn c05() { let r = Runner {}; r.call(async |n: i32| n); } // expect-error: E_TYPE reusable synchronous closure
+
+fn main() {
+    let r = Runner {};
+    r.alias_f(|n: i32| n);
+}

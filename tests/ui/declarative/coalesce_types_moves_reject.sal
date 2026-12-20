@@ -1,0 +1,11 @@
+module sample;
+
+fn c01() { let _ = true ?? false; } // expect-error: E_TYPE left operand of `??` must be an Option
+fn c02() { let opt: i32? = None; let _ = opt ?? false; } // expect-error: E_TYPE fallback of `??` expects i32
+fn c03() { let opt: f64[mg]? = None; let _ = opt ?? 1[mL]; } // expect-error: E_UNIT fallback of `??` expects f64[mg]
+fn c04() { let opt: i32? = None; let _ = opt ?? (); } // expect-error: E_TYPE expression produces no value
+fn c05() { let _ = None ?? None; } // expect-error: E_TYPE needs an expected Option type
+fn c06() { let text: String? = None; let base = String::from("x"); let _ = text ?? base; io::println(base); } // expect-error: E_MOVE base
+fn c07() { let opt: String? = None; let _ = opt ?? String::from("x"); let _ = opt; } // expect-error: E_MOVE opt
+
+fn main() {}

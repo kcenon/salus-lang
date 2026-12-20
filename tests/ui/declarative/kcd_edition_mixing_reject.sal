@@ -1,0 +1,11 @@
+module proof;
+
+fn c01() { let x: Code<Kcd<8>> = kcd!("I21.9", edition: 9); } // expect-error: E_TYPE expects Code<Kcd<8>> but receives Code<Kcd<9>>
+fn c02() { let x: Code<Kcd<7>> = kcd!("I21.9", edition: 9); } // expect-error: E_TYPE edition 8 or 9
+fn c03() { let x = kcd!("I21.9", edition: 8) as Code<Kcd<9>>; } // expect-error: E_TYPE code cast
+fn c04() { let _ = kcd!("I21.9", edition: 8) == kcd!("I21.9", edition: 9); } // expect-error: E_TYPE comparison
+fn c05() { let _ = kcd!("I21.9", edition: 9) == loinc!("2345-7"); } // expect-error: E_TYPE comparison
+fn c06() { let _ = kcd!("I21.9", edition: 9) as Code<Snomed>; } // expect-error: E_TYPE code cast
+fn c07() { let _ = "I21.9" as Code<Kcd<9>>; } // expect-error: E_TYPE code cast
+
+fn main() {}

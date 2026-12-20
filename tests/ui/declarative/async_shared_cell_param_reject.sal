@@ -1,0 +1,4 @@
+module sample;
+
+async fn invalid(c: &Cell<i32>) {} // expect-error: E_TYPE:21 a shared Cell parameter requires a synchronous function
+fn main() {}
