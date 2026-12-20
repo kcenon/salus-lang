@@ -1,0 +1,12 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: 3
+// expect-stdout: 103
+// expect-stderr: named_args_failure_drop_order.sal:11:35: [E_RUNTIME] assertion failed
+module proof;
+struct Token { n: i32; ~Token() { io::println(self.n + 100); } }
+fn make(n: i32) -> Token { io::println(n); Token { n } }
+fn take(first: Token, second: Token, third: Token) { io::println(999); }
+fn main() {
+    take(third: make(3), first: { assert(false); make(1) }, second: make(2));
+}

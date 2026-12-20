@@ -1,0 +1,14 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: fails
+// expect-audit: result
+// expect-stderr: audit:fails
+// expect-stderr: audit:result
+// expect-stderr: loop_break_destructor_panic.sal:10:97: [E_RUNTIME] assertion failed
+module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Fails { ~Fails() { let s = loop { break String::from("inner"); }; trace::audit("fails"); assert(false); } }
+fn main() {
+    let g = loop { let d = Fails {}; break Guard { label: "result" }; };
+    io::println(g.label);
+}

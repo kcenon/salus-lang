@@ -1,0 +1,4 @@
+module proof;
+import codec;
+// expect-error: E_MOVE in codec.sal:4:75
+fn main() { io::println(codec::consume()); }

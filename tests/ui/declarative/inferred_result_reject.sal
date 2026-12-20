@@ -1,0 +1,7 @@
+module proof;
+fn b1(ok: bool) -> Result<_> { if ok { return Result::Ok(1[mg]); } Result::Ok(1[mL]) } // expect-error: E_UNIT payload
+fn b2(ok: bool) -> Result<_> { if ok { Result::Ok(true) } else { Result::Ok(1) } } // expect-error: E_TYPE payload
+fn b3(ok: bool) -> Result<_> { Result::Err(Error::OutOfRange(0, 0, 0)) } // expect-error: E_TYPE cannot infer the success type
+fn b5(ok: bool) -> Result<_> { if ok { return Result::Ok(2); } u8::try_from(1) } // expect-error: E_TYPE expects Result<f64>
+fn b6(ok: bool) -> Result<_> { let value = Result::Ok(2); value } // expect-error: E_TYPE needs an expected Result type
+fn main() {}

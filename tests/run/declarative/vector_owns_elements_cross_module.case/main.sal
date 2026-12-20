@@ -1,0 +1,31 @@
+// engines: both
+// expect-stdout: 0
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stdout: 1
+// expect-stdout: 3
+// expect-stdout: 102
+// expect-stdout: 101
+module work;
+import assets.{Token, Entry};
+struct Bucket { values: Vec<Entry>; }
+fn observe(bucket: &Bucket) -> i32 { bucket.values.len() }
+fn make() -> Bucket {
+    var bucket = Bucket { values: Vec::<Entry>::new() };
+    io::println(observe(&bucket));
+    let first = Token { value: 1 };
+    bucket.values.push(Entry::Saved(first));
+    bucket.values.push(Entry::Saved(Token { value: 2 }));
+    bucket
+}
+fn main() {
+    let bucket = make();
+    io::println(observe(&bucket));
+    var numbers = Vec::<i32>::new();
+    numbers.push(3);
+    io::println(numbers.len());
+    var strings = Vec::<String>::new();
+    strings.push(String::from("hi"));
+    io::println(strings.len());
+    io::println([1, 2, 3].len());
+}

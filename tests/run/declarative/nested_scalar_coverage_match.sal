@@ -1,0 +1,34 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 5
+// expect-stdout: 5
+// expect-stdout: 6
+module m;
+enum Item { Pair(bool, i32), Text(bool, str) }
+enum Job { At(task::Priority, i32, i32) }
+fn score(item: Item) -> i32 {
+    match item {
+        Item::Pair(true, -2147483648..0) => 1,
+        Item::Pair(true, 0..=2147483647) => 2,
+        Item::Pair(false, _) => 3,
+        Item::Text(false, "x") => 4,
+        Item::Text(false, _) => 5,
+        Item::Text(true, _) => 6,
+    }
+}
+fn job(item: Job) -> i32 {
+    match item {
+        Job::At(task::Priority::Low, _, x) | Job::At(task::Priority::Normal, x, _) => x,
+        Job::At(task::Priority::High, _, _) => 0,
+    }
+}
+fn main() {
+    io::println(score(Item::Pair(true, -2147483648)));
+    io::println(score(Item::Pair(true, 2147483647)));
+    io::println(job(Job::At(task::Priority::Normal, 5, 9)));
+    io::println(score(Item::Text(false, "open")));
+    io::println(score(Item::Text(true, "x")));
+    let Item::Pair(false, n) = Item::Pair(true, 6) else { return; };
+    io::println(n);
+}

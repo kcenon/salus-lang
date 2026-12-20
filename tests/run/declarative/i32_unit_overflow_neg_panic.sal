@@ -1,0 +1,9 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr: i32_unit_overflow_neg_panic.sal:7:7: [E_RUNTIME] i32 unit conversion overflow
+module exact_units;
+fn scale(x: i32[s]) -> i32[ms] {
+    x as i32[ms]
+}
+fn main() { io::println("before"); io::println(scale(-2147484[s])); }

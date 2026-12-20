@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: 20
+// expect-stdout: 6
+// expect-stdout: 12
+// expect-stdout: 8
+// expect-stdout: 6 mg
+module proof;
+import codec as api;
+import codec.{distance as measure};
+fn triple(value: i32) -> i32 { io::println(99); value }
+fn main() {
+    io::println(api::distance());
+    io::println(measure(x: 12));
+    io::println(api::safe(8));
+    io::println(api::dose());
+}

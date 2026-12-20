@@ -1,0 +1,27 @@
+// engines: both
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+module proof;
+const BYTE: u8 = 255;
+const WIDTH: u16 = 65535;
+const BYTE_FLOAT: f32 = BYTE as f32;
+constexpr fn widen(value: u16) -> f32 { value as f32 }
+const WIDTH_FLOAT: f32 = widen(WIDTH);
+fn main() {
+    let zero: u8 = 0;
+    let byte: u8 = 255;
+    let width: u16 = 65535;
+    let low: f32 = zero as f32;
+    let high: f32 = byte as f32;
+    let wide: f32 = width as f32;
+    let expected_low: f32 = 0.0;
+    let expected_high: f32 = 255.0;
+    let expected_wide: f32 = 65535.0;
+    io::println(low == expected_low && high == expected_high && wide == expected_wide);
+    io::println(high + 0.5 == 255.5 && BYTE_FLOAT == high && WIDTH_FLOAT == wide);
+    let signed: i32 = -2147483648;
+    let unsigned: u32 = 4294967295;
+    io::println(byte as f64 == 255.0 && width as f64 == 65535.0 &&
+                signed as f64 == -2147483648.0 && unsigned as f64 == 4294967295.0);
+}

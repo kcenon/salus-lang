@@ -1,0 +1,42 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 102
+// expect-stdout: 3
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stdout: 3
+// expect-stdout: word 2
+// expect-stdout: 0
+// expect-stdout: 103
+// expect-stdout: 101
+module work;
+struct Token {
+    value: i32;
+    fn selected(&self) -> bool { io::println(self.value); self.value != 2 }
+    ~Token() { io::println(self.value + 100); }
+}
+enum Entry { Ready(Token), Empty }
+fn main() {
+    var tokens = Vec::<Entry>::new();
+    tokens.retain(|_| false);
+    tokens.push(Entry::Ready(Token { value: 1 }));
+    tokens.push(Entry::Ready(Token { value: 2 }));
+    tokens.push(Entry::Empty);
+    tokens.push(Entry::Ready(Token { value: 3 }));
+    tokens.retain(|entry| match entry {
+        Entry::Ready(token) => token.selected(),
+        Entry::Empty => false,
+    });
+    io::println(tokens.len());
+    for entry in &tokens {
+        match entry { Entry::Ready(token) => io::println(token.value), Entry::Empty => {} };
+    }
+    var words = Vec::<String>::new();
+    words.push(String::from("second"));
+    words.push(String::from(f"word {tokens.len()}"));
+    words.retain(|word: &str| word != "second");
+    for word in &words { io::println(word); }
+    words.retain(|_| false);
+    io::println(words.len());
+}

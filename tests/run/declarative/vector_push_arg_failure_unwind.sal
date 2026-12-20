@@ -1,0 +1,22 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stderr: vector_push_arg_failure_unwind.sal:14:27: [E_RUNTIME] i32 division by zero
+module work;
+struct Token {
+    value: i32;
+    ~Token() { io::println(self.value); }
+}
+fn broken() -> Token {
+    let temporary = Token { value: 2 };
+    let zero: i32 = 0;
+    let quotient: i32 = 1 / zero;
+    Token { value: quotient }
+}
+fn main() {
+    var items = Vec::<Token>::new();
+    items.push(Token { value: 1 });
+    items.push(broken());
+    io::println(items.len());
+}

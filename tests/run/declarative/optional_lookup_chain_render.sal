@@ -1,0 +1,27 @@
+// engines: both
+// expect-stdout: 미배정
+// expect-stdout: 미배정
+// expect-stdout: ward
+// expect-stdout: failed
+module demo;
+struct Ward { name: String; }
+struct Admission { ward: Ward; }
+struct Patient { admission: Admission?; }
+fn name(found: Result<Patient?>) -> Result<String?> {
+    let p = found?;
+    Ok(p?.admission?.ward.name.clone())
+}
+fn render(found: Result<Patient?>) -> Result<String> {
+    let ward = name(found)? ?? "미배정".into();
+    Ok(ward)
+}
+fn show(found: Result<Patient?>) {
+    match render(found) { Ok(ward) => io::println(ward), Err(_) => io::println("failed") };
+}
+fn main() {
+    show(Ok(None));
+    show(Ok(Some(Patient { admission: None })));
+    let ward = Ward { name: String::from("ward") };
+    show(Ok(Some(Patient { admission: Some(Admission { ward }) })));
+    show(Err(Error::OutOfRange(0, 0, 0)));
+}

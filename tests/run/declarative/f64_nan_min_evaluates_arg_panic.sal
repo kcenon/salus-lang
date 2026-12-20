@@ -1,0 +1,15 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: right
+// expect-stderr: audit:right
+// expect-stderr: f64_nan_min_evaluates_arg_panic.sal:10:5: [E_RUNTIME] assertion failed
+module proof;
+struct Guard { ~Guard() { trace::audit("right"); } }
+fn failing() -> f64 {
+    let live = Guard {};
+    assert(false);
+}
+fn main() {
+    let _ = f64::NAN.min(failing());
+    io::println("unreachable");
+}

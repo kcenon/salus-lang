@@ -1,0 +1,43 @@
+// engines: both
+// expect-stdout: 42
+// expect-stdout: 136
+// expect-stdout: 9
+// expect-stdout: 8
+// expect-stdout: 7
+// expect-stdout: 103
+// expect-stdout: 102
+// expect-stdout: 101
+// expect-audit: first dropped
+// expect-audit: counter released
+module sample;
+import std.sync.Arc;
+struct Token { value: i32; ~Token() { io::println(self.value + 100); } }
+struct Counter { count: i32; fn read(&self) -> i32 { self.count } ~Counter() { trace::audit("counter released"); } }
+async fn tick() -> i32 { time::sleep_until(time::now() + 1).await; 1 }
+async fn total(values: &Vec<Token>, extra: i32) -> i32 {
+    time::sleep_until(time::now() + 1).await;
+    var sum = extra;
+    for token in &values { sum = sum + token.value; }
+    sum * 10 + values.len()
+}
+async fn forward(values: &Vec<Token>) -> i32 { total(values, 0).await + total(values, tick().await).await }
+async fn keep(counter: &Arc<Counter>, n: i32) -> Arc<Counter> {
+    time::sleep_until(time::now() + 1).await;
+    io::println(counter.read() + n);
+    counter.clone()
+}
+async fn main() {
+    var tokens = Vec::<Token>::new();
+    tokens.push(Token { value: 1 });
+    tokens.push(Token { value: 2 });
+    io::println(total(&tokens, tick().await).await);
+    tokens.push(Token { value: 3 });
+    io::println(forward(&tokens).await);
+    let kept = {
+        let first: Arc<Counter> = Arc::new(Counter { count: 8 });
+        keep(&first, tick().await).await
+    };
+    trace::audit("first dropped");
+    io::println(kept.read());
+    io::println(time::now());
+}

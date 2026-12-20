@@ -1,0 +1,3 @@
+module proof;
+const N: i64[ns] = 5; // expect-error: E_UNIT but receives i64
+fn main() {}

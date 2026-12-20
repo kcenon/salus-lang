@@ -1,0 +1,24 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: outer
+// expect-stdout: first
+// expect-stdout: failing
+// expect-audit: failing
+// expect-audit: first
+// expect-audit: outer
+// expect-stderr: audit:failing
+// expect-stderr: audit:first
+// expect-stderr: audit:outer
+// expect-stderr: async_call_discard_arg_panic.sal:18:5: [E_RUNTIME] assertion failed
+module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { io::println(label); Guard { label } }
+fn panic_arg() -> Guard {
+    let guard = make("failing");
+    assert(false);
+}
+async fn skip(a: Guard, b: Guard, c: Guard) { io::println("body"); }
+fn main() {
+    let outer = make("outer");
+    let _ = skip(make("first"), panic_arg(), make("late"));
+}

@@ -1,0 +1,4 @@
+module m;
+enum Item { Pair(bool, i32), Text(bool, str) }
+fn f(v: Item) -> i32 { match v { Item::Pair(false, 1..1) => 1, _ => 2 } } // expect-error: E_MATCH match range contains no i32 value
+fn main() {}

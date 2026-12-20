@@ -1,0 +1,7 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr: i64_quantity_overflow_neg_panic.sal:6:38: [E_RUNTIME] i64 unit conversion overflow
+module proof;
+fn seconds(s: i64[s]) -> i64[ns] { s as i64[ns] }
+fn main() { io::println("before"); io::println(seconds(-9223372037[s])); }

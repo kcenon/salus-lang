@@ -1,0 +1,3 @@
+module proof;
+const INVALID: f64 = f64::NAN + 1.0; // expect-error: E_TYPE non-finite value in const initializer
+fn main() {}

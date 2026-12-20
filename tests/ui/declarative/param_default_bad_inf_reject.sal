@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: f64 = 1e309) {} // expect-error: E_TYPE:24 must be a finite f64
+fn compute_bool() -> bool { true }
+fn main() {}

@@ -1,0 +1,46 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 3
+// expect-stdout: 4
+// expect-stdout: 5
+// expect-stdout: 6
+// expect-stdout: 7
+// expect-stdout: error
+module sample;
+fn one() -> Result<u8> { Ok(1) }
+fn choose(flag: bool) -> Result<_> {
+    if flag { Ok(2) } else { one() }
+}
+fn scoped(flag: bool) -> Result<_> {
+    if flag { Ok(3) } else {
+        fn Ok(n: u8) -> Result<u8> { Result::Ok(n) }
+        Ok(4)
+    }
+}
+fn callable(flag: bool) -> Result<_> {
+    match flag {
+        true => Ok(5),
+        false => {
+            let Err = |n: u8| -> Result<u8> { Result::Ok(n) };
+            Err(6)
+        },
+    }
+}
+fn err_first(flag: bool) -> Result<_> {
+    let value: u8 = 7;
+    if flag { Err(Error::OutOfRange(0, 0, 0)) } else { Ok(value) }
+}
+fn report(value: Result<u8>) {
+    match value { Result::Ok(n) => io::println(n), Result::Err(_) => io::println("error") };
+}
+fn main() {
+    report(choose(false));
+    report(choose(true));
+    report(scoped(true));
+    report(scoped(false));
+    report(callable(true));
+    report(callable(false));
+    report(err_first(false));
+    report(err_first(true));
+}

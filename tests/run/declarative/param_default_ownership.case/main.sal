@@ -1,0 +1,7 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 16
+// expect-stdout: 6
+module proof;
+import codec;
+fn main() { io::println(codec::consume()); }

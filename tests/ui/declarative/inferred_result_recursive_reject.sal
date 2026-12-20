@@ -1,0 +1,3 @@
+module proof;
+fn bad(ok: bool) -> Result<_> { bad(ok) } // expect-error: E_TYPE recursive result inference
+fn main() {}

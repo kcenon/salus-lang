@@ -1,0 +1,17 @@
+module proof;
+type N = f32[%] in 0.0..=100.0;
+type Half = f32[%] in 0.0..100.0;
+type NInt = f32[%] in 0..=100;
+type OInt = f32[%] in 0..=100;
+
+fn c01() { let _ = N::new(50.0); } // expect-error: E_UNIT expects f32[%]
+fn c02() { let _ = N::of(50.0[1]); } // expect-error: E_UNIT receives f32[1]
+fn c03() { let _ = N::of(f32::NAN as f32[%]); } // expect-error: E_TYPE outside `N` range
+fn c04() { let _ = N::of(-1.401298464324817e-45[%]); } // expect-error: E_TYPE outside `N` range
+fn c05() { let _ = Half::of(100.0[%]); } // expect-error: E_TYPE outside `Half` range
+fn c06() { let _ = 50.0[%] as N; } // expect-error: E_TYPE range type cast
+fn c07() { let _ = N {}; } // expect-error: E_TYPE with `new` or `of`
+fn c08() { let _ = N::of(50.0[%]) as f32[%]; } // expect-error: E_TYPE range type cast
+fn c09() { let _ = NInt::of(50[%]) as OInt; } // expect-error: E_TYPE range type cast
+
+fn main() {}

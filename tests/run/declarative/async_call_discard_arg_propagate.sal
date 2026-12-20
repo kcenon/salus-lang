@@ -1,0 +1,18 @@
+// engines: both
+// expect-stdout: before error
+// expect-stdout: propagated
+// expect-audit: before error
+module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { io::println(label); Guard { label } }
+fn panic_arg() -> Guard {
+    let guard = make("failing");
+    assert(false);
+}
+async fn skip(a: Guard, b: Guard, c: Guard) { io::println("body"); }
+enum Fault { Down }
+fn fail() -> Result<Guard, Fault> { Err(Fault::Down) }
+fn route() -> Result<void, Fault> {
+    let _ = skip(make("before error"), fail()?, make("late"));
+}
+fn main() { io::println(match route() { Err(Fault::Down) => "propagated", Ok(()) => "wrong" }); }

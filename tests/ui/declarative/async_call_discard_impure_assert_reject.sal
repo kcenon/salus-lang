@@ -1,0 +1,4 @@
+module proof;
+async fn f(n: i32) {}
+fn noisy() -> i32 { io::println(1); 1 }
+fn main() { assert({ let _ = f(noisy()); true }); } // expect-error: E_TYPE can write output

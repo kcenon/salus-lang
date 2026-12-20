@@ -1,0 +1,8 @@
+module demo;
+fn c01() { let x: i32? = None; let _ = x < None; } // expect-error: E_TYPE expected Option type
+fn c02() { let x: i32? = None; let y: i64? = None; let _ = x == y; } // expect-error: E_TYPE comparison `==` expects
+fn c03() { let x: [i32; 1]? = None; let _ = x == None; } // expect-error: E_TYPE comparison `==` is not defined
+fn c04() { let x: Phi<str>? = None; let _ = x == None; } // expect-error: E_PHI patient data must stay opaque
+fn c05() { var x: i32? = Some(1); let _ = x == { x = Some(2); None }; } // expect-error: E_MOVE while a shared structure reference is live
+fn c06() { let x: i32? = Some(1); let _ = x == { let y = x; y }; } // expect-error: E_MOVE while a shared structure reference is live
+fn main() {}

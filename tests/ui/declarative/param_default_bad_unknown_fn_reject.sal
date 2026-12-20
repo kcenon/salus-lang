@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: i32 = missing()) {} // expect-error: E_NAME:24 unknown function
+fn compute_bool() -> bool { true }
+fn main() {}

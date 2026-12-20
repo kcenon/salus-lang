@@ -1,0 +1,16 @@
+module loops;
+struct Guard { label: str; }
+fn take(g: Guard) {}
+fn label(s: &str) -> &str { s }
+
+fn c01() { while true { break 1; } } // expect-error: E_TYPE only allowed inside `loop`
+fn c02() { for i in 0..3 { loop { break; } break i; } } // expect-error: E_TYPE only allowed inside `loop`
+fn c03() { loop { if true { break 1; } break; } } // expect-error: E_TYPE this `break` needs a value
+fn c04() { loop { if true { break; } break 1; } } // expect-error: E_TYPE every `break` of a `loop`
+fn c05() { let x = loop { if true { break 1; } break "one"; }; } // expect-error: E_TYPE `break` value
+fn c06() { let x = loop { break io::println(1); }; } // expect-error: E_TYPE needs a value
+fn c07() { let g = Guard { label: "g" }; loop { take(g); } } // expect-error: E_MOVE loop may move 'g' more than once
+fn c08() { let s = loop { let local = String::from("x"); break label(&local); }; } // expect-error: E_LIFETIME outlives
+fn c09() { let x = loop { break 1; }; let y: str = x; } // expect-error: E_TYPE f64
+
+fn main() {}

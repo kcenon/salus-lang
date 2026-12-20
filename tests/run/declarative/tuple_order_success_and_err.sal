@@ -1,0 +1,20 @@
+// engines: both
+// expect-stdout: before Err
+// expect-stdout: first
+// expect-stdout: discarded
+// expect-stdout: last
+// expect-stdout: first
+// expect-audit: before Err
+// expect-audit: discarded
+// expect-audit: last
+// expect-audit: first
+module proof;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+fn token(label: str) -> Token { io::println(label); Token { label: label } }
+fn failed() -> Result<Token> { Err(Error::OutOfRange(3, 0, 1)) }
+fn early() -> Result<(Token, Token, Token)> { Ok((token("before Err"), failed()?, token("skipped"))) }
+fn main() {
+    let _ = early();
+    let (first, _, _last) = (token("first"), token("discarded"), token("last"));
+    io::println(first.label);
+}

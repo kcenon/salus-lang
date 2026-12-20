@@ -1,0 +1,27 @@
+// engines: both
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true
+module proof;
+const BYTE: u8 = 255;
+const WIDTH: u16 = 65535;
+const UNSIGNED: u32 = 4294967295;
+const SIGNED: i32 = -2147483648;
+const BYTE_F64: f64 = BYTE as f64;
+const WIDTH_F64: f64 = WIDTH as f64;
+const UNSIGNED_F64: f64 = UNSIGNED as f64;
+const SIGNED_F64: f64 = SIGNED as f64;
+constexpr fn widen(a: u8, b: u16, c: u32, d: i32) -> f64 {
+    a as f64 + b as f64 + c as f64 + d as f64
+}
+const SUM: f64 = widen(BYTE, WIDTH, UNSIGNED, SIGNED);
+fn main() {
+    io::println(BYTE_F64 == BYTE as f64 && BYTE_F64 == 255.0);
+    io::println(WIDTH_F64 == WIDTH as f64 && WIDTH_F64 == 65535.0);
+    io::println(UNSIGNED_F64 == UNSIGNED as f64 && UNSIGNED_F64 == 4294967295.0);
+    io::println(SIGNED_F64 == SIGNED as f64 && SIGNED_F64 == -2147483648.0);
+    io::println(SUM == widen(BYTE, WIDTH, UNSIGNED, SIGNED) &&
+                SUM == BYTE_F64 + WIDTH_F64 + UNSIGNED_F64 + SIGNED_F64);
+}

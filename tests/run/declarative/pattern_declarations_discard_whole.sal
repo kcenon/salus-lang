@@ -1,0 +1,15 @@
+// engines: both
+// expect-stdout: 7
+module proof;
+fn store(raw: i32) -> Result<u8> { u8::try_from(raw) }
+fn main() {
+    let _ = store(300);
+    let _ = async move { assert(false); };
+    let _ | _ = 3;
+    let absent: Option<Result<u8>> = None;
+    let None = absent else { return; };
+    let Ok(n) = store(7) else { return; };
+    let Err(_) = store(300) else { return; };
+    let r | r = store(n as i32);
+    match r { Ok(v) => io::println(v), Err(_) => assert(false) };
+}

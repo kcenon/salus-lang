@@ -1,0 +1,21 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: field
+// expect-audit: outer
+// expect-stderr: audit:field
+// expect-stderr: audit:outer
+// expect-stderr: generic_struct_field_drop_panic.sal:19:75: [E_RUNTIME] i32 division by zero
+module proof;
+struct Box<T> { first: T; second: i32; }
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+enum Failure { Halt }
+fn denied() -> Result<i32, Failure> { Err(Failure::Halt) }
+fn cancel() -> Result<Box<Guard>, Failure> {
+    let outer = Guard { label: "outer" };
+    Ok(Box::<Guard> { first: Guard { label: "field" }, second: denied()? })
+}
+fn finish(n: i32) {
+    let outer = Guard { label: "outer" };
+    let value = Box::<Guard> { first: Guard { label: "field" }, second: 1 / n };
+}
+fn main() { finish(0); }

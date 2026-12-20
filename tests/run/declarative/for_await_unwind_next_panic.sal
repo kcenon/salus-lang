@@ -1,0 +1,34 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: poll 0
+// expect-audit: drop poll
+// expect-audit: drop feed
+// expect-stderr: audit:poll 0
+// expect-stderr: audit:drop poll
+// expect-stderr: audit:drop feed
+// expect-stderr: for_await_unwind_next_panic.sal:26:9: [E_RUNTIME] assertion failed
+module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Item {
+    n: i32;
+    ~Item() { trace::audit(f"drop item {self.n}"); }
+}
+enum Fault { Stopped }
+struct Feed {
+    start: i32;
+    mode: i32;
+    async fn next(&self) -> Option<Result<Item, Fault>> {
+        let pending = Guard { label: "drop poll" };
+        let now = time::now();
+        let n = now - self.start;
+        trace::audit(f"poll {n}");
+        time::sleep_until(now + 2).await;
+        assert(false);
+        if n == 0 { Some(Ok(Item { n })) }
+        else if self.mode == 0 { Some(Err(Fault::Stopped)) }
+        else { None }
+    }
+    ~Feed() { trace::audit("drop feed"); }
+}
+fn feed(mode: i32) -> Feed { Feed { start: time::now(), mode } }
+async fn main() { for await _ in feed(3) {} }

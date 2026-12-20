@@ -1,0 +1,23 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: iteration
+// expect-audit: iteration
+// expect-audit: result
+// expect-audit: outer
+// expect-stderr: audit:iteration
+// expect-stderr: audit:iteration
+// expect-stderr: audit:result
+// expect-stderr: audit:outer
+// expect-stderr: loop_break_iter_drop_panic.sal:13:94: [E_RUNTIME] assertion failed
+module loops;
+struct Guard { label: str; fails: bool; ~Guard() { trace::audit(self.label); if self.fails { assert(false); } } }
+fn main() {
+    let outer = Guard { label: "outer", fails: false };
+    var n: i32 = 0;
+    let kept = loop {
+        n += 1;
+        let local = Guard { label: "iteration", fails: n == 2 };
+        if n == 2 { break Guard { label: "result", fails: false }; }
+    };
+    io::println(kept.label);
+}

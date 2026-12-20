@@ -1,0 +1,18 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: old
+// expect-audit: new
+// expect-stderr: audit:old
+// expect-stderr: audit:new
+// expect-stderr: move_closure_arg_div_zero_panic.sal:15:21: [E_RUNTIME] i32 division by zero
+module proof;
+struct Guard { name: str; ~Guard() { trace::audit(self.name); } }
+struct Bag { item: Guard; }
+fn main() {
+    var bag = Bag { item: Guard { name: "old" } };
+    var update = move |value: Guard, n: i32| {
+        bag.item = value;
+        let _ = 100 / n;
+    };
+    update(Guard { name: "new" }, 0);
+}

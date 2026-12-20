@@ -1,0 +1,8 @@
+// engines: both
+// expect-stdout: done
+module proof;
+async fn noisy(n: i32) { time::sleep_until(n).await; io::println(n); }
+fn main() {
+    assert({ let _ = noisy(3); true });
+    io::println("done");
+}

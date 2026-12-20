@@ -1,0 +1,7 @@
+// engines: both
+// expect-exit: 1
+// expect-stderr-contains: [E_RUNTIME] numeric overflow: the unit conversion result is not a finite f64
+module experiment;
+export fn main() {
+    let _ = f64::NAN as f64;
+}
