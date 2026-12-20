@@ -43,14 +43,19 @@ programs=(echo_scp echo_scu ct_fixture store_scp store_scu qr_fixture qr_scp fin
 for app in "${programs[@]}"; do
     docker exec -w /salus "$namespace" "${salus[@]}" build -o "/tmp/$app" "examples/dicom/$app.sal"
 done
+docker exec -w /salus "$namespace" "${salus[@]}" build -o /tmp/mwl_scp examples/dicom_mwl/mwl_scp.sal
 
 run_program() {
     local engine=$1 app=$2
     shift 2
+    local src="examples/dicom/$app.sal"
+    if [[ $app == mwl_scp ]]; then
+        src="examples/dicom_mwl/$app.sal"
+    fi
     if [[ $engine == native ]]; then
         docker exec -i -w /salus "$namespace" "/tmp/$app" "$@"
     else
-        docker exec -i -w /salus "$namespace" "${salus[@]}" run --engine "$engine" "examples/dicom/$app.sal" "$@"
+        docker exec -i -w /salus "$namespace" "${salus[@]}" run --engine "$engine" "$src" "$@"
     fi
 }
 
@@ -322,3 +327,60 @@ status 0 released"
     printf '%s: Salus → DCMTK PACS C-FIND·C-GET·C-MOVE 성공 및 UID·픽셀 일치\n' "$engine"
 done
 stop_pacs
+
+# ---- Modality Worklist (MWL C-FIND -W) -----------------------------------------------------------
+for syntax in implicit explicit; do
+    if [[ $syntax == implicit ]]; then
+        proposal=-xi
+    else
+        proposal=-xe
+    fi
+    for engine in ast mir native; do
+        run_program "$engine" mwl_scp </dev/null >"$scratch/scp.out" 2>"$scratch/scp.err" &
+        server_pid=$!
+        port=$(await_salus_port "$server_pid")
+        dcmtk findscu -v -W "$proposal" -aet TEST_SCU -aec SALUS -to 4 -ta 4 -td 4 \
+            -k 'SpecificCharacterSet=ISO_IR 192' \
+            -k '(0040,0100)[0].Modality=CT' \
+            -k '(0040,0100)[0].ScheduledStationAETitle=CT_SCANNER_01' \
+            -k '(0040,0100)[0].ScheduledProcedureStepStartDate=20261211-20261212' \
+            -k '(0040,0100)[0].ScheduledProcedureStepID' -k PatientName -k PatientID \
+            127.0.0.1 "$port"
+        grep -F 'Find Response: 2 (Pending)' "$scratch/client.log" >/dev/null
+        if grep -F 'Find Response: 3 (Pending)' "$scratch/client.log" >/dev/null; then
+            cat "$scratch/client.log" >&2; exit 1
+        fi
+        grep -F '(0040,0009) SH [SPS-1001]' "$scratch/client.log" >/dev/null
+        grep -F '(0040,0009) SH [SPS-1002]' "$scratch/client.log" >/dev/null
+        grep -F 'Received Final Find Response (Success)' "$scratch/client.log" >/dev/null
+        check_salus_release "$server_pid"
+
+        run_program "$engine" mwl_scp </dev/null >"$scratch/scp.out" 2>"$scratch/scp.err" &
+        server_pid=$!
+        port=$(await_salus_port "$server_pid")
+        dcmtk findscu -v -W "$proposal" -aet TEST_SCU -aec SALUS -to 4 -ta 4 -td 4 \
+            -k 'SpecificCharacterSet=\ISO 2022 IR 149' \
+            -k '(0040,0100)[0].Modality=MR' \
+            -k 'PatientName=PARK^*' \
+            -k '(0040,0100)[0].ScheduledProcedureStepID' -k PatientID \
+            127.0.0.1 "$port"
+        grep -F 'Find Response: 1 (Pending)' "$scratch/client.log" >/dev/null
+        if grep -F 'Find Response: 2 (Pending)' "$scratch/client.log" >/dev/null; then
+            cat "$scratch/client.log" >&2; exit 1
+        fi
+        grep -F '(0040,0009) SH [SPS-1003]' "$scratch/client.log" >/dev/null
+        grep -F 'Received Final Find Response (Success)' "$scratch/client.log" >/dev/null
+        check_salus_release "$server_pid"
+
+        run_program "$engine" mwl_scp </dev/null >"$scratch/scp.out" 2>"$scratch/scp.err" &
+        server_pid=$!
+        port=$(await_salus_port "$server_pid")
+        docker exec "$client" findscu -v -W "$proposal" -aet TEST_SCU -aec SALUS -to 4 -ta 4 -td 4 \
+            -k '(0040,0100)[0].Modality=CT' -k 'PatientID=*' \
+            127.0.0.1 "$port" >"$scratch/client.log" 2>&1 || true
+        grep -E 'UnableToProcess|0xc001' "$scratch/client.log" >/dev/null
+        check_salus_release "$server_pid"
+
+        printf '%s: DCMTK findscu -W (%s) MWL 조회·한글·와일드카드 차단 성공\n' "$engine" "$syntax"
+    done
+done

@@ -1,0 +1,2972 @@
+// DICOM Modality Worklist (MWL, SOP Class 1.2.840.10008.5.1.4.31) 순수 Salus 와이어 스택 모듈이다.
+// PS3.8 Upper Layer(A-ASSOCIATE-RQ/AC/RJ, A-RELEASE, A-ABORT), PS3.7 DIMSE(C-FIND-RQ/RSP, P-DATA-TF),
+// PS3.5/PS3.4 (0040,0100) SPS Sequence(확정/미정 길이, Explicit/Implicit VR LE), 한국어 문자셋(ISO_IR 192, ISO 2022 IR 149)을 처리한다.
+module mwl.wire;
+
+import mwl.worklist;
+
+const MAX_ASSOCIATE_RQ: i32 = 65536;
+
+const MAX_PDU: i32 = 16384;
+
+const MAX_COMMAND: i32 = 1024;
+
+const MAX_IDENTIFIER: i32 = 16384;
+
+const TIMEOUT_MS: i32 = 3000;
+
+export struct AssociationInfo {
+    export maximum: i32;
+    export calling_title: str;
+    export called_title: str;
+}
+
+export struct AcceptedContext {
+    export context_id: i32;
+    export explicit: bool;
+    export maximum: i32;
+}
+
+export struct CFindCommand {
+    export id: i32;
+    export status: i32;
+    export has_data: bool;
+    export priority: i32;
+}
+
+export struct WireQueryInput {
+    export charset: str;
+    export accession_no: str;
+    export patient_name: str;
+    export patient_id: str;
+    export birth_date: str;
+    export study_uid: str;
+    export modality: str;
+    export station_aet: str;
+    export start_date: str;
+    export sps_id: str;
+}
+
+export struct DecodedRequest {
+    export error_code: i32; // 0 ok, 43264 (0xA900) syntax/charset, 49153 (0xC001) policy/empty
+    export unsupported_optional_key: bool;
+    export exact_pn_required: bool;
+    export exact_pn_pattern: str;
+    export sps_id_filter: str;
+    export study_uid_filter: str;
+    export birth_date_filter: i32;
+    export query: worklist::MwlQuery;
+}
+
+export struct DecodedResponse {
+    export ok: bool;
+    export entry: worklist::WorklistEntry;
+}
+
+struct Item {
+    kind: i32;
+    start: i32;
+    length: i32;
+    end: i32;
+}
+
+struct Proposal {
+    service: i32;
+    result: i32;
+}
+
+struct Fragment {
+    context_id: i32;
+    start: i32;
+    end: i32;
+    is_command: bool;
+    final: bool;
+}
+
+struct TagHeader {
+    group: i32;
+    number: i32;
+    vr: i32;
+    start: i32;
+    length: i32;
+    end: i32;
+    error: i32; // 0 ok, 1 malformed, 2 unsupported undefined length
+}
+
+struct DateRange {
+    ok: bool;
+    date_from: i32;
+    date_to: i32;
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn maximum_pdu() -> i32 {
+    MAX_PDU
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn maximum_command() -> i32 {
+    MAX_COMMAND
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn maximum_identifier() -> i32 {
+    MAX_IDENTIFIER
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn application_context() -> str {
+    "1.2.840.10008.3.1.1.1"
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn transfer_syntax(explicit: bool) -> str {
+    if explicit {
+        "1.2.840.10008.1.2.1"
+    } else {
+        "1.2.840.10008.1.2"
+    }
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn remainder(value: i32, divisor: i32) -> i32 {
+    value - (value / divisor) * divisor
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn read_int(input: &mut Bytes, start: i32, width: i32, little_endian: bool, maximum: i32) -> i32 {
+    let size = bytes::len(input);
+    if start < 0 || width < 1 || width > 4 || start > size - width || maximum < 0 {
+        return -1;
+    }
+    let high = maximum / 256;
+    let low = remainder(maximum, 256);
+    var value: i32 = 0;
+    for offset in 0..width {
+        let index = if little_endian {
+            start + width - 1 - offset
+        } else {
+            start + offset
+        };
+        let digit = bytes::get(input, index);
+        if value > high || (value == high && digit > low) {
+            return -1;
+        }
+        value = value * 256 + digit;
+    }
+    value
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn append_int(output: &mut Bytes, value: i32, width: i32, little_endian: bool) {
+    let places: [i32; 4] = [1, 256, 65536, 16777216];
+    for offset in 0..width {
+        let index = if little_endian {
+            offset
+        } else {
+            width - 1 - offset
+        };
+        bytes::push(output, remainder(value / places[index], 256));
+    }
+}
+
+fn append_slice(output: &mut Bytes, input: &mut Bytes, start: i32, count: i32) {
+    for offset in 0..count {
+        bytes::push(output, bytes::get(input, start + offset));
+    }
+}
+
+fn append_zeros(output: &mut Bytes, count: i32) {
+    for _ in 0..count {
+        bytes::push(output, 0);
+    }
+}
+
+fn equals_slice(input: &mut Bytes, start: i32, count: i32, expected: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    let other_size = bytes::len(expected);
+    if start < 0 || count < 0 || start > size - count || count != other_size {
+        return false;
+    }
+    for offset in 0..count {
+        if bytes::get(input, start + offset) != bytes::get(expected, offset) {
+            return false;
+        }
+    }
+    true
+}
+
+fn matches_text(input: &mut Bytes, start: i32, count: i32, expected: str) -> bool {
+    let cap = text::byte_len(expected);
+    if count != cap {
+        return false;
+    }
+    let reference = bytes::from_text(expected, cap);
+    let matches = equals_slice(input, start, count, reference);
+    bytes::drop(reference);
+    matches
+}
+
+fn printable_ascii(input: &mut Bytes, start: i32, end: i32) -> bool {
+    for index in start..end {
+        let digit = bytes::get(input, index);
+        if digit < 32 || digit > 126 {
+            return false;
+        }
+    }
+    true
+}
+
+fn trimmed_bytes_to_text(buf: &mut Bytes) -> str {
+    var end = bytes::len(buf);
+    while end > 0 && bytes::get(buf, end - 1) == 32 {
+        end -= 1;
+    }
+    if end == bytes::len(buf) {
+        return bytes::to_text(buf);
+    }
+    let trimmed = bytes::new(end);
+    append_slice(trimmed, buf, 0, end);
+    let text = bytes::to_text(trimmed);
+    bytes::drop(trimmed);
+    text
+}
+
+fn slice_trimmed_ascii(input: &mut Bytes, start: i32, end: i32, uid: bool) -> (bool, str) {
+    var last = end;
+    if uid && last > start && bytes::get(input, last - 1) == 0 {
+        last -= 1;
+    }
+    while !uid && last > start && bytes::get(input, last - 1) == 32 {
+        last -= 1;
+    }
+    if !printable_ascii(input, start, last) {
+        return (false, "");
+    }
+    let len = last - start;
+    if len == 0 {
+        return (true, "");
+    }
+    let out = bytes::new(len);
+    append_slice(out, input, start, len);
+    let text = bytes::to_text(out);
+    bytes::drop(out);
+    (true, text)
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn input_line() -> str {
+    let line = io::read_line();
+    text::field(text::field(line, "\r\n", 0), "\n", 0)
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn parse_decimal(line: str, maximum: i32) -> i32 {
+    let length = text::byte_len(line);
+    if length < 1 || length > 9 {
+        return -1;
+    }
+    let digits = bytes::from_text(line, length);
+    var value: i32 = 0;
+    for index in 0..length {
+        let digit = bytes::get(digits, index);
+        if digit < 48 || digit > 57 {
+            bytes::drop(digits);
+            return -1;
+        }
+        if value > (maximum - (digit - 48)) / 10 {
+            bytes::drop(digits);
+            return -1;
+        }
+        value = value * 10 + (digit - 48);
+    }
+    bytes::drop(digits);
+    if value > maximum {
+        return -1;
+    }
+    value
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn read_port() -> i32 {
+    let value = parse_decimal(input_line(), 65535);
+    if value < 1 {
+        return 0;
+    }
+    value
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn valid_ae_string(title: str) -> bool {
+    let length = text::byte_len(title);
+    if length < 1 || length > 16 {
+        return false;
+    }
+    let raw = bytes::from_text(title, length);
+    var nonspace = false;
+    for index in 0..length {
+        let b = bytes::get(raw, index);
+        if b < 32 || b > 126 || b == 92 {
+            bytes::drop(raw);
+            return false;
+        }
+        if b != 32 {
+            nonspace = true;
+        }
+    }
+    bytes::drop(raw);
+    nonspace
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn read_called_title() -> str {
+    let title = input_line();
+    if !valid_ae_string(title) {
+        return "";
+    }
+    title
+}
+
+// ---- TCP / PDU I/O ------------------------------------------------------------------------------
+
+fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
+    var received: i32 = 0;
+    while received < count {
+        let length = tcp::read(stream, output, count - received, TIMEOUT_MS);
+        if length == 0 {
+            if received == 0 {
+                return -1;
+            }
+            return -2;
+        }
+        if length == -2 {
+            return -5;
+        }
+        if length < 0 {
+            return -4;
+        }
+        received += length;
+    }
+    0
+}
+
+fn pdu_length(header: &mut Bytes, awaiting_request: bool) -> i32 {
+    let kind = bytes::get(header, 0);
+    let limit = if awaiting_request && kind == 1 {
+        MAX_ASSOCIATE_RQ
+    } else {
+        MAX_PDU
+    };
+    let length = read_int(header, 2, 4, false, limit);
+    if kind == 0 || length < 0 {
+        return -3;
+    }
+    length
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn receive_header(stream: &mut TcpStream, header: &mut Bytes, awaiting_request: bool) -> i32 {
+    bytes::clear(header);
+    let result = read_exact(stream, header, 6);
+    if result < 0 {
+        return result;
+    }
+    pdu_length(header, awaiting_request)
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn receive_body(stream: &mut TcpStream, body: &mut Bytes, length: i32) -> i32 {
+    bytes::clear(body);
+    let result = read_exact(stream, body, length);
+    if result == -1 {
+        return -2;
+    }
+    result
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn receive_pdu(stream: &mut TcpStream, body: &mut Bytes) -> i32 {
+    let length = receive_header(stream, body, false);
+    if length < 0 {
+        return length;
+    }
+    let kind = bytes::get(body, 0);
+    let result = receive_body(stream, body, length);
+    if result < 0 {
+        return result;
+    }
+    kind
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool {
+    let length = bytes::len(body);
+    let frame = bytes::new(length + 6);
+    bytes::push(frame, kind);
+    bytes::push(frame, 0);
+    append_int(frame, length, 4, false);
+    append_slice(frame, body, 0, length);
+    let sent = tcp::write(stream, frame, TIMEOUT_MS);
+    bytes::drop(frame);
+    sent == length + 6
+}
+
+// ---- Charset codecs (Korean ISO_IR 192 & ISO 2022 IR 149) ----------------------------------------
+
+#[req("REQ-MWL-CHARSET")]
+export fn normalize_charset(raw: str) -> str {
+    if raw == "ISO 2022 IR 6\\ISO 2022 IR 149" {
+        return "\\ISO 2022 IR 149";
+    }
+    raw
+}
+
+fn ksx1001_to_unicode(pair: i32) -> i32 {
+    match pair {
+        45217 => 44032, // 가 (B0A1)
+        45542 => 44600, // 길 (B1E6)
+        45544 => 44608, // 김 (B1E8)
+        46517 => 46020, // 도 (B5B5)
+        46527 => 46041, // 동 (B5BF)
+        46839 => 46988, // 람 (B6F7)
+        47566 => 48124, // 민 (B9CE)
+        47578 => 48149, // 박 (B9DA)
+        48301 => 49436, // 서 (BCAD)
+        49329 => 50980, // 윤 (C0B1)
+        49356 => 51060, // 이 (C0CC)
+        49624 => 51456, // 준 (C1D8)
+        49654 => 51648, // 지 (C1F6)
+        50134 => 52572, // 최 (C3D6)
+        51153 => 54620, // 한 (C7D1)
+        51371 => 54861, // 홍 (C8AB)
+        63955 => 28450, // 漢 (F9D3)
+        63963 => 38867, // 韓 (F9DB)
+        60846 => 23383, // 字 (EDAE)
+        _ => -1,
+    }
+}
+
+fn unicode_to_ksx1001(code: i32) -> i32 {
+    match code {
+        44032 => 45217, // 가
+        44600 => 45542, // 길
+        44608 => 45544, // 김
+        46020 => 46517, // 도
+        46041 => 46527, // 동
+        46988 => 46839, // 람
+        48124 => 47566, // 민
+        48149 => 47578, // 박
+        49436 => 48301, // 서
+        50980 => 49329, // 윤
+        51060 => 49356, // 이
+        51456 => 49624, // 준
+        51648 => 49654, // 지
+        52572 => 50134, // 최
+        54620 => 51153, // 한
+        54861 => 51371, // 홍
+        28450 => 63955, // 漢
+        38867 => 63963, // 韓
+        23383 => 60846, // 字
+        _ => -1,
+    }
+}
+
+fn append_utf8_3byte(output: &mut Bytes, code: i32) {
+    let b0 = 224 + (code / 4096);
+    let rem = remainder(code, 4096);
+    let b1 = 128 + (rem / 64);
+    let b2 = 128 + remainder(rem, 64);
+    bytes::push(output, b0);
+    bytes::push(output, b1);
+    bytes::push(output, b2);
+}
+
+#[req("REQ-MWL-WIRE")]
+#[req("REQ-MWL-CHARSET")]
+export fn encode_iso2022_kr(output: &mut Bytes, utf8_text: str) -> bool {
+    let len = text::byte_len(utf8_text);
+    if len == 0 {
+        return true;
+    }
+    let src = bytes::from_text(utf8_text, len);
+    var in_g1 = false;
+    var i: i32 = 0;
+    while i < len {
+        let b0 = bytes::get(src, i);
+        if b0 < 128 {
+            if b0 < 32 || b0 == 127 {
+                bytes::drop(src);
+                return false;
+            }
+            bytes::push(output, b0);
+            if b0 == 94 || b0 == 61 {
+                in_g1 = false;
+            }
+            i += 1;
+        } else if b0 >= 224 && b0 <= 239 {
+            if i + 2 >= len {
+                bytes::drop(src);
+                return false;
+            }
+            let b1 = bytes::get(src, i + 1);
+            let b2 = bytes::get(src, i + 2);
+            if b1 < 128 || b1 > 191 || b2 < 128 || b2 > 191 {
+                bytes::drop(src);
+                return false;
+            }
+            let scalar = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+            let pair = unicode_to_ksx1001(scalar);
+            if pair < 0 {
+                bytes::drop(src);
+                return false;
+            }
+            if !in_g1 {
+                bytes::push(output, 27);
+                bytes::push(output, 36);
+                bytes::push(output, 41);
+                bytes::push(output, 67);
+                in_g1 = true;
+            }
+            bytes::push(output, pair / 256);
+            bytes::push(output, remainder(pair, 256));
+            i += 3;
+        } else {
+            bytes::drop(src);
+            return false;
+        }
+    }
+    bytes::drop(src);
+    true
+}
+
+#[req("REQ-MWL-WIRE")]
+#[req("REQ-MWL-CHARSET")]
+export fn decode_iso2022_kr(input: &mut Bytes, start: i32, end: i32, single_valued: bool) -> (bool, str) {
+    let cap = (end - start) * 2 + 4;
+    let out = bytes::new(cap);
+    var g1_kr = single_valued;
+    var i = start;
+    while i < end {
+        let b = bytes::get(input, i);
+        if b == 27 {
+            if i + 4 <= end
+            && bytes::get(input, i + 1) == 36
+            && bytes::get(input, i + 2) == 41
+            && bytes::get(input, i + 3) == 67 {
+                g1_kr = true;
+                i += 4;
+            } else if i + 3 <= end
+            && bytes::get(input, i + 1) == 40
+            && bytes::get(input, i + 2) == 66 {
+                // ESC ( B designates G0 = ASCII without clobbering active G1 Korean state.
+                i += 3;
+            } else {
+                bytes::drop(out);
+                return (false, "");
+            }
+        } else if b >= 32 && b <= 126 {
+            bytes::push(out, b);
+            if b == 61 {
+                g1_kr = single_valued;
+            }
+            i += 1;
+        } else if b >= 161 && b <= 254 {
+            if !g1_kr || i + 1 >= end {
+                bytes::drop(out);
+                return (false, "");
+            }
+            let b2 = bytes::get(input, i + 1);
+            if b2 < 161 || b2 > 254 {
+                bytes::drop(out);
+                return (false, "");
+            }
+            let scalar = ksx1001_to_unicode(b * 256 + b2);
+            if scalar < 0 {
+                bytes::drop(out);
+                return (false, "");
+            }
+            append_utf8_3byte(out, scalar);
+            i += 2;
+        } else {
+            bytes::drop(out);
+            return (false, "");
+        }
+    }
+    let decoded = trimmed_bytes_to_text(out);
+    bytes::drop(out);
+    (true, decoded)
+}
+
+fn decode_utf8_dicom_text(input: &mut Bytes, start: i32, end: i32) -> (bool, str) {
+    var last = end;
+    while last > start && bytes::get(input, last - 1) == 32 {
+        last -= 1;
+    }
+    let len = last - start;
+    if len == 0 {
+        return (true, "");
+    }
+    let tmp = bytes::new(len);
+    for idx in start..last {
+        let b = bytes::get(input, idx);
+        if b < 32 || b == 127 {
+            bytes::drop(tmp);
+            return (false, "");
+        }
+        bytes::push(tmp, b);
+    }
+    if bytes::is_valid_utf8(tmp) != 1 {
+        bytes::drop(tmp);
+        return (false, "");
+    }
+    let text = bytes::to_text(tmp);
+    bytes::drop(tmp);
+    (true, text)
+}
+
+fn decode_text_with_charset(input: &mut Bytes, start: i32, end: i32, wire_cs: str) -> (bool, str) {
+    let norm = normalize_charset(wire_cs);
+    match worklist::classify_charset(norm) {
+        worklist::CharsetPolicy::Utf8 => decode_utf8_dicom_text(input, start, end),
+        worklist::CharsetPolicy::KoreanIso => {
+            decode_iso2022_kr(input, start, end, norm == "ISO 2022 IR 149")
+        },
+        // Unsupported charsets still check ASCII framing so valid requests reach validate_query -> 0xC001.
+        _ => slice_trimmed_ascii(input, start, end, false),
+    }
+}
+
+// ---- Upper Layer PS3.8 (A-ASSOCIATE / A-RELEASE / A-ABORT) ---------------------------------------
+
+fn item(input: &mut Bytes, offset: i32, end: i32) -> Item {
+    if end - offset < 4 {
+        return Item { kind: -1, start: offset, length: 0, end };
+    }
+    let start = offset + 4;
+    let length = read_int(input, offset + 2, 2, false, end - start);
+    if length < 0 {
+        return Item { kind: -1, start, length: 0, end };
+    }
+    let kind = bytes::get(input, offset);
+    Item { kind, start, length, end: start + length }
+}
+
+fn append_item(output: &mut Bytes, kind: i32, value: &mut Bytes) {
+    bytes::push(output, kind);
+    bytes::push(output, 0);
+    let length = bytes::len(value);
+    append_int(output, length, 2, false);
+    append_slice(output, value, 0, length);
+}
+
+fn append_text_item(output: &mut Bytes, kind: i32, value: str) {
+    let data = bytes::from_text(value, 64);
+    append_item(output, kind, data);
+    bytes::drop(data);
+}
+
+fn append_title(output: &mut Bytes, value: str) {
+    let data = bytes::from_text(value, 16);
+    let size = bytes::len(data);
+    append_slice(output, data, 0, size);
+    for _ in size..16 {
+        bytes::push(output, 32);
+    }
+    bytes::drop(data);
+}
+
+fn append_user_information(output: &mut Bytes) {
+    let data = bytes::new(128);
+    let maximum = bytes::new(4);
+    append_int(maximum, MAX_PDU, 4, false);
+    append_item(data, 81, maximum);
+    bytes::drop(maximum);
+    append_text_item(data, 82, "2.25.251823734814795433188356063467571808539");
+    append_text_item(data, 85, "SALUS_MWL_1");
+    append_item(output, 80, data);
+    bytes::drop(data);
+}
+
+fn user_information(input: &mut Bytes, start: i32, end: i32) -> i32 {
+    var offset = start;
+    var maximum: i32 = -1;
+    while offset < end {
+        let sub = item(input, offset, end);
+        if sub.kind < 0 {
+            return -1;
+        }
+        if sub.kind == 81 {
+            if maximum >= 0 || sub.length != 4 {
+                return -1;
+            }
+            maximum = read_int(input, sub.start, 4, false, 2147483647);
+            if maximum < 0 {
+                return -1;
+            }
+        }
+        offset = sub.end;
+    }
+    maximum
+}
+
+fn contains_context(contexts: &mut Bytes, id: i32) -> bool {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            return true;
+        }
+    }
+    false
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn negotiated_syntax(contexts: &mut Bytes, id: i32) -> i32 {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            let syntax = bytes::get(contexts, offset * 2 + 1);
+            if syntax < 2 {
+                return syntax;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+fn parse_proposal_item(input: &mut Bytes, start: i32, end: i32) -> Proposal {
+    let invalid = Proposal { service: 0, result: -1 };
+    var offset = start + 4;
+    var abstract_seen = false;
+    var mwl_match = false;
+    var transfer_seen = false;
+    var implicit_vr = false;
+    var explicit_vr = false;
+    while offset < end {
+        let sub = item(input, offset, end);
+        if sub.kind < 0 {
+            return invalid;
+        }
+        if sub.kind == 48 {
+            if abstract_seen || transfer_seen || sub.length < 1 || sub.length > 64 {
+                return invalid;
+            }
+            abstract_seen = true;
+            if matches_text(input, sub.start, sub.length, worklist::sop_class_uid()) {
+                mwl_match = true;
+            }
+        } else if sub.kind == 64 {
+            if !abstract_seen || sub.length < 1 || sub.length > 64 {
+                return invalid;
+            }
+            transfer_seen = true;
+            if matches_text(input, sub.start, sub.length, transfer_syntax(false)) {
+                implicit_vr = true;
+            }
+            if matches_text(input, sub.start, sub.length, transfer_syntax(true)) {
+                explicit_vr = true;
+            }
+        } else {
+            return invalid;
+        }
+        offset = sub.end;
+    }
+    if !abstract_seen || !transfer_seen {
+        return invalid;
+    }
+    let service: i32 = if mwl_match {
+        1
+    } else {
+        0
+    };
+    let result: i32 = if !mwl_match {
+        3
+    } else if explicit_vr {
+        1
+    } else if implicit_vr {
+        0
+    } else {
+        4
+    };
+    Proposal { service, result }
+}
+
+fn called_title_matches(input: &mut Bytes) -> bool {
+    var start: i32 = 4;
+    var end: i32 = 20;
+    while start < end && bytes::get(input, start) == 32 {
+        start += 1;
+    }
+    while end > start && bytes::get(input, end - 1) == 32 {
+        end -= 1;
+    }
+    matches_text(input, start, end - start, "SALUS")
+}
+
+fn extract_ae_title(data: &mut Bytes, start: i32, size: i32) -> str {
+    if size < 1 || size > 16 || !printable_ascii(data, start, start + size) {
+        return "";
+    }
+    var first = start;
+    var end = start + size;
+    while first < end && bytes::get(data, first) == 32 {
+        first += 1;
+    }
+    while end > first && bytes::get(data, end - 1) == 32 {
+        end -= 1;
+    }
+    for i in first..end {
+        if bytes::get(data, i) == 92 {
+            return "";
+        }
+    }
+    if end == first {
+        return "";
+    }
+    let out = bytes::new(end - first);
+    append_slice(out, data, first, end - first);
+    let title = bytes::to_text(out);
+    bytes::drop(out);
+    title
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn parse_mwl_associate_rq(input: &mut Bytes, contexts: &mut Bytes) -> AssociationInfo {
+    let invalid = AssociationInfo { maximum: -1, calling_title: "", called_title: "" };
+    let size = bytes::len(input);
+    if size < 68 {
+        return invalid;
+    }
+    if remainder(bytes::get(input, 1), 2) != 1 {
+        return AssociationInfo { maximum: -2, calling_title: "", called_title: "" };
+    }
+    if !called_title_matches(input) {
+        return AssociationInfo { maximum: -4, calling_title: "", called_title: "" };
+    }
+    let calling_title = extract_ae_title(input, 20, 16);
+    if calling_title == "" {
+        return AssociationInfo { maximum: -5, calling_title: "", called_title: "" };
+    }
+    let called_title = extract_ae_title(input, 4, 16);
+
+    var offset: i32 = 68;
+    var application_seen = false;
+    var maximum: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return invalid;
+        }
+        if entry.kind == 16 {
+            if application_seen {
+                return invalid;
+            }
+            if !matches_text(input, entry.start, entry.length, application_context()) {
+                return AssociationInfo { maximum: -3, calling_title: "", called_title: "" };
+            }
+            application_seen = true;
+        } else if entry.kind == 32 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return invalid;
+            }
+            let id = bytes::get(input, entry.start);
+            if id == 0 || remainder(id, 2) != 1 || contains_context(contexts, id) {
+                return invalid;
+            }
+            let proposal = parse_proposal_item(input, entry.start, entry.end);
+            if proposal.result < 0 || bytes::len(contexts) >= 256 {
+                return invalid;
+            }
+            bytes::push(contexts, id);
+            bytes::push(contexts, proposal.result);
+        } else if entry.kind == 80 {
+            if maximum >= 0 {
+                return invalid;
+            }
+            maximum = user_information(input, entry.start, entry.end);
+            if maximum < 0 {
+                return invalid;
+            }
+        } else {
+            return invalid;
+        }
+        offset = entry.end;
+    }
+    if !application_seen || bytes::len(contexts) == 0 || maximum < 0 {
+        return invalid;
+    }
+    AssociationInfo { maximum, calling_title, called_title }
+}
+
+fn append_accept_result(output: &mut Bytes, scratch: &mut Bytes, id: i32, result: i32) {
+    bytes::clear(scratch);
+    bytes::push(scratch, id);
+    bytes::push(scratch, 0);
+    let reason: i32 = if result < 2 {
+        0
+    } else {
+        result
+    };
+    bytes::push(scratch, reason);
+    bytes::push(scratch, 0);
+    append_text_item(scratch, 64, transfer_syntax(result == 1));
+    append_item(output, 33, scratch);
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn build_associate_ac(output: &mut Bytes, request: &mut Bytes, contexts: &mut Bytes) {
+    append_int(output, 1, 2, false);
+    append_zeros(output, 2);
+    append_slice(output, request, 4, 32);
+    append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let scratch = bytes::new(48);
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        let id = bytes::get(contexts, offset * 2);
+        let result = bytes::get(contexts, offset * 2 + 1);
+        append_accept_result(output, scratch, id, result);
+    }
+    bytes::drop(scratch);
+    append_user_information(output);
+}
+
+// syntax_mode: 0 = implicit only, 1 = explicit only, 2 = propose explicit + implicit in Context 1.
+#[req("REQ-MWL-WIRE")]
+export fn build_mwl_associate_rq(output: &mut Bytes, called_title: str, syntax_mode: i32) {
+    append_int(output, 1, 2, false);
+    append_zeros(output, 2);
+    append_title(output, called_title);
+    append_title(output, "SALUS_MWL_SCU");
+    append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let pres = bytes::new(160);
+    bytes::push(pres, 1);
+    append_zeros(pres, 3);
+    append_text_item(pres, 48, worklist::sop_class_uid());
+    if syntax_mode == 1 {
+        append_text_item(pres, 64, transfer_syntax(true));
+    } else if syntax_mode == 0 {
+        append_text_item(pres, 64, transfer_syntax(false));
+    } else {
+        append_text_item(pres, 64, transfer_syntax(true));
+        append_text_item(pres, 64, transfer_syntax(false));
+    }
+    append_item(output, 32, pres);
+    bytes::drop(pres);
+    append_user_information(output);
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn parse_mwl_associate_ac(input: &mut Bytes, syntax_mode: i32) -> AcceptedContext {
+    let invalid = AcceptedContext { context_id: 0, explicit: false, maximum: -1 };
+    let size = bytes::len(input);
+    if size < 68 || remainder(bytes::get(input, 1), 2) != 1 {
+        return invalid;
+    }
+    var offset: i32 = 68;
+    var application_seen = false;
+    var ctx_seen = false;
+    var explicit = false;
+    var maximum: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return invalid;
+        }
+        if entry.kind == 16 {
+            if application_seen || !matches_text(input, entry.start, entry.length, application_context()) {
+                return invalid;
+            }
+            application_seen = true;
+        } else if entry.kind == 33 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return invalid;
+            }
+            let id = bytes::get(input, entry.start);
+            let result = bytes::get(input, entry.start + 2);
+            if id != 1 || ctx_seen || result != 0 {
+                return invalid;
+            }
+            let ts = item(input, entry.start + 4, entry.end);
+            if ts.kind != 64 || ts.end != entry.end {
+                return invalid;
+            }
+            if matches_text(input, ts.start, ts.length, transfer_syntax(true)) {
+                if syntax_mode == 0 {
+                    return invalid;
+                }
+                explicit = true;
+            } else if matches_text(input, ts.start, ts.length, transfer_syntax(false)) {
+                if syntax_mode == 1 {
+                    return invalid;
+                }
+                explicit = false;
+            } else {
+                return invalid;
+            }
+            ctx_seen = true;
+        } else if entry.kind == 80 {
+            if maximum >= 0 {
+                return invalid;
+            }
+            maximum = user_information(input, entry.start, entry.end);
+            if maximum < 0 {
+                return invalid;
+            }
+        } else {
+            return invalid;
+        }
+        offset = entry.end;
+    }
+    if !application_seen || !ctx_seen || maximum < 0 {
+        return invalid;
+    }
+    AcceptedContext { context_id: 1, explicit, maximum }
+}
+
+fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i32, fourth: i32) -> bool {
+    let body = bytes::new(4);
+    bytes::push(body, 0);
+    bytes::push(body, second);
+    bytes::push(body, third);
+    bytes::push(body, fourth);
+    let sent = send_pdu(stream, kind, body);
+    bytes::drop(body);
+    sent
+}
+
+fn abort_association(stream: &mut TcpStream, reason: i32) -> str {
+    if send_control(stream, 7, 0, 2, reason) {
+        return "protocol-error";
+    }
+    "transport-error"
+}
+
+fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -1 => "peer-eof",
+        -2 => "truncated-pdu",
+        -3 => abort_association(stream, 6),
+        -5 => "timeout",
+        _ => "transport-error",
+    }
+}
+
+fn reject_association(stream: &mut TcpStream, result: i32) -> str {
+    let source: i32 = if result == -2 {
+        2
+    } else {
+        1
+    };
+    let reason: i32 = match result {
+        -2 | -3 => 2,
+        -4 => 7,
+        -5 => 3,
+        _ => 1,
+    };
+    if send_control(stream, 3, 1, source, reason) {
+        return "rejected";
+    }
+    "transport-error"
+}
+
+fn accept_release(stream: &mut TcpStream, pdu: &mut Bytes) -> str {
+    if !send_control(stream, 6, 0, 0, 0) {
+        return "transport-error";
+    }
+    bytes::clear(pdu);
+    let trailing = tcp::read(stream, pdu, 1, TIMEOUT_MS);
+    if trailing == 0 {
+        return "released";
+    }
+    if trailing == -2 {
+        return "timeout";
+    }
+    if trailing > 0 {
+        return abort_association(stream, 2);
+    }
+    "transport-error"
+}
+
+fn initiate_release(stream: &mut TcpStream, pdu: &mut Bytes) -> bool {
+    if !send_control(stream, 5, 0, 0, 0) {
+        return false;
+    }
+    let kind = receive_pdu(stream, pdu);
+    if kind == 6 && bytes::len(pdu) == 4 {
+        return true;
+    }
+    if kind == 6 {
+        abort_association(stream, 6);
+    } else if kind == -3 {
+        abort_association(stream, 6);
+    } else if kind > 0 && kind != 7 {
+        abort_association(stream, 2);
+    }
+    false
+}
+
+// ---- DIMSE C-FIND Command & P-DATA-TF PDV ---------------------------------------------------------
+
+fn append_cmd_header(output: &mut Bytes, element: i32, size: i32) {
+    append_int(output, 0, 2, true);
+    append_int(output, element, 2, true);
+    append_int(output, size, 4, true);
+}
+
+fn append_cmd_us(output: &mut Bytes, element: i32, value: i32) {
+    append_cmd_header(output, element, 2);
+    append_int(output, value, 2, true);
+}
+
+fn append_cmd_uid(output: &mut Bytes, element: i32, uid: str) {
+    let len = text::byte_len(uid);
+    let value = bytes::from_text(uid, len);
+    let pad = remainder(len, 2);
+    append_cmd_header(output, element, len + pad);
+    append_slice(output, value, 0, len);
+    append_zeros(output, pad);
+    bytes::drop(value);
+}
+
+fn append_cmd_group(output: &mut Bytes, fields: &mut Bytes) {
+    let size = bytes::len(fields);
+    append_cmd_header(output, 0, 4);
+    append_int(output, size, 4, true);
+    append_slice(output, fields, 0, size);
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn encode_cfind_request_cmd(output: &mut Bytes, id: i32) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 2, worklist::sop_class_uid());
+    append_cmd_us(fields, 256, 32); // 0x0020 C-FIND-RQ
+    append_cmd_us(fields, 272, id);
+    append_cmd_us(fields, 1792, 0); // Priority MEDIUM
+    append_cmd_us(fields, 2048, 0); // Dataset present
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn encode_cfind_response_cmd(output: &mut Bytes, id: i32, status: i32, has_data: bool) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 2, worklist::sop_class_uid());
+    append_cmd_us(fields, 256, 32800); // 0x8020 C-FIND-RSP
+    append_cmd_us(fields, 288, id);
+    let dtype: i32 = if has_data {
+        0
+    } else {
+        257
+    };
+    append_cmd_us(fields, 2048, dtype);
+    append_cmd_us(fields, 2304, status);
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+fn valid_group_header(input: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    size >= 12 && read_int(input, 0, 4, true, 0) == 0 &&
+    read_int(input, 4, 4, true, 4) == 4 &&
+    read_int(input, 8, 4, true, MAX_COMMAND) == size - 12
+}
+
+fn command_us(input: &mut Bytes, element: i32) -> i32 {
+    if !valid_group_header(input) {
+        return -1;
+    }
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    while size - offset >= 8 {
+        let group = read_int(input, offset, 2, true, 0);
+        let number = read_int(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = read_int(input, offset + 4, 4, true, size - start);
+        if group < 0 || length < 0 || number > element {
+            return -1;
+        }
+        if number == element {
+            if length == 2 {
+                return read_int(input, start, 2, true, 65535);
+            }
+            return -1;
+        }
+        offset = start + length;
+    }
+    return -1;
+}
+
+fn read_uid_slice(input: &mut Bytes, start: i32, count: i32) -> str {
+    if count < 2 || count > 64 || remainder(count, 2) != 0 {
+        return "";
+    }
+    var length = count;
+    if bytes::get(input, start + count - 1) == 0 {
+        length -= 1;
+    }
+    if length < 1 || !printable_ascii(input, start, start + length) {
+        return "";
+    }
+    let value = bytes::new(length);
+    append_slice(value, input, start, length);
+    let uid = bytes::to_text(value);
+    bytes::drop(value);
+    uid
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn parse_cfind_cmd(input: &mut Bytes, response: bool) -> CFindCommand {
+    let invalid = CFindCommand { id: -1, status: -1, has_data: false, priority: -1 };
+    if !valid_group_header(input) {
+        return invalid;
+    }
+    let expected_field: i32 = if response {
+        32800
+    } else {
+        32
+    };
+    let id_tag: i32 = if response {
+        288
+    } else {
+        272
+    };
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    var previous: i32 = 0;
+    var class_seen = false;
+    var field_seen = false;
+    var id: i32 = -1;
+    var priority: i32 = -1;
+    var dataset_type: i32 = -1;
+    var status: i32 = -1;
+    while offset < size {
+        if size - offset < 8 || read_int(input, offset, 2, true, 0) != 0 {
+            return invalid;
+        }
+        let tag = read_int(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = read_int(input, offset + 4, 4, true, size - start);
+        if tag <= previous || length < 0 || remainder(length, 2) != 0 {
+            return invalid;
+        }
+        if tag == 2 {
+            if read_uid_slice(input, start, length) != worklist::sop_class_uid() {
+                return invalid;
+            }
+            class_seen = true;
+        } else if tag == 256 || tag == id_tag || tag == 2048 ||
+        (!response && tag == 1792) || (response && tag == 2304) {
+            if length != 2 {
+                return invalid;
+            }
+            let numeric = read_int(input, start, 2, true, 65535);
+            if tag == id_tag {
+                id = numeric;
+            } else if tag == 256 {
+                field_seen = numeric == expected_field;
+            } else if tag == 1792 {
+                priority = numeric;
+            } else if tag == 2048 {
+                dataset_type = numeric;
+            } else {
+                status = numeric;
+            }
+        }
+        previous = tag;
+        offset = start + length;
+    }
+    let has_data = dataset_type != 257;
+    if !field_seen || id < 0 || dataset_type < 0 {
+        return invalid;
+    }
+    if !response && (!class_seen || !has_data || priority < 0 || priority > 2) {
+        return invalid;
+    }
+    let pending = status == 65280 || status == 65281;
+    if response && (status < 0 || has_data != pending) {
+        return invalid;
+    }
+    CFindCommand { id, status, has_data, priority }
+}
+
+fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {
+    let invalid = Fragment { context_id: -1, start: 0, end: 0, is_command: false, final: false };
+    if size - offset < 6 {
+        return invalid;
+    }
+    let length = read_int(input, offset, 4, false, size - offset - 4);
+    if length < 2 || remainder(length, 2) != 0 {
+        return invalid;
+    }
+    let id = bytes::get(input, offset + 4);
+    if remainder(id, 2) != 1 {
+        return invalid;
+    }
+    let flags = remainder(bytes::get(input, offset + 5), 4);
+    Fragment {
+        context_id: id,
+        start: offset + 6,
+        end: offset + 4 + length,
+        is_command: remainder(flags, 2) == 1,
+        final: flags >= 2,
+    }
+}
+
+fn receive_message(
+    stream: &mut TcpStream,
+    pdu: &mut Bytes,
+    contexts: &mut Bytes,
+    command: &mut Bytes,
+    data: &mut Bytes,
+) -> i32 {
+    bytes::clear(command);
+    bytes::clear(data);
+    var context: i32 = 0;
+    var command_complete = false;
+    while true {
+        let kind = receive_pdu(stream, pdu);
+        if kind < 0 {
+            return kind;
+        }
+        let size = bytes::len(pdu);
+        if kind == 7 && size == 4 {
+            return -7;
+        }
+        if kind == 5 && context == 0 && size == 4 {
+            return 0;
+        }
+        if kind != 4 || size == 0 {
+            return -6;
+        }
+        var offset: i32 = 0;
+        while offset < size {
+            let part = fragment(pdu, offset, size);
+            if part.context_id < 0 || (context != 0 && part.context_id != context) ||
+            part.is_command == command_complete {
+                return -6;
+            }
+            if context == 0 {
+                if negotiated_syntax(contexts, part.context_id) < 0 {
+                    return -6;
+                }
+                context = part.context_id;
+            }
+            let length = part.end - part.start;
+            if part.is_command {
+                let assembled = bytes::len(command);
+                if length > MAX_COMMAND - assembled {
+                    return -6;
+                }
+                append_slice(command, pdu, part.start, length);
+                if part.final {
+                    let dtype = command_us(command, 2048);
+                    if dtype < 0 {
+                        return -6;
+                    }
+                    if dtype == 257 {
+                        if part.end != size {
+                            return -6;
+                        }
+                        return context;
+                    }
+                    command_complete = true;
+                }
+            } else {
+                let assembled = bytes::len(data);
+                if length > MAX_IDENTIFIER - assembled || (part.final && part.end != size) {
+                    return -6;
+                }
+                append_slice(data, pdu, part.start, length);
+                if part.final {
+                    return context;
+                }
+            }
+            offset = part.end;
+        }
+    }
+    return -6;
+}
+
+fn send_fragments(
+    stream: &mut TcpStream,
+    data: &mut Bytes,
+    context_id: i32,
+    peer_maximum: i32,
+    is_command: bool,
+) -> bool {
+    var maximum = MAX_PDU;
+    if peer_maximum > 0 && peer_maximum < maximum {
+        maximum = peer_maximum;
+    }
+    let payload = maximum - 6;
+    let chunk = payload - remainder(payload, 2);
+    if chunk < 2 {
+        return false;
+    }
+    let size = bytes::len(data);
+    let body = bytes::new(maximum);
+    var offset: i32 = 0;
+    while offset < size {
+        var count = size - offset;
+        if count > chunk {
+            count = chunk;
+        }
+        bytes::clear(body);
+        append_int(body, count + 2, 4, false);
+        bytes::push(body, context_id);
+        let cmd_bit: i32 = if is_command {
+            1
+        } else {
+            0
+        };
+        let last_bit: i32 = if offset + count == size {
+            2
+        } else {
+            0
+        };
+        bytes::push(body, cmd_bit + last_bit);
+        append_slice(body, data, offset, count);
+        if !send_pdu(stream, 4, body) {
+            bytes::drop(body);
+            return false;
+        }
+        offset += count;
+    }
+    bytes::drop(body);
+    true
+}
+
+// ---- Dataset & (0040,0100) SPS Sequence Codec ----------------------------------------------------
+
+fn short_vr(vr: i32) -> bool {
+    match vr {
+        16709 | 16723 | 16724 | 17235 | 17473 | 17491 | 17492 |
+        17996 | 17988 | 18771 | 19535 | 19540 | 20558 | 21320 |
+        21324 | 21331 | 21332 | 21581 | 21833 | 21836 | 21843 => true,
+        _ => false,
+    }
+}
+
+fn known_implicit_sq(group: i32, number: i32) -> bool {
+    (group == 64 && number == 256) ||
+    (group == 8 && (number == 4368 || number == 4384)) ||
+    (group == 50 && number == 4196) ||
+    (group == 64 && number == 8)
+}
+
+fn undefined_length(input: &mut Bytes, start: i32) -> bool {
+    bytes::get(input, start) == 255 && bytes::get(input, start + 1) == 255 &&
+    bytes::get(input, start + 2) == 255 && bytes::get(input, start + 3) == 255
+}
+
+fn read_tag_header(input: &mut Bytes, offset: i32, limit: i32, explicit: bool, allow_sq_undef: bool) -> TagHeader {
+    let invalid = TagHeader { group: 0, number: 0, vr: 0, start: 0, length: 0, end: 0, error: 1 };
+    if limit - offset < 8 {
+        return invalid;
+    }
+    let group = read_int(input, offset, 2, true, 65535);
+    let number = read_int(input, offset + 2, 2, true, 65535);
+    if group == 65534 {
+        let start = offset + 8;
+        if undefined_length(input, offset + 4) {
+            return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 0 };
+        }
+        let len = read_int(input, offset + 4, 4, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr: 0, start, length: len, end: start + len, error: 0 };
+    }
+    if !explicit {
+        let start = offset + 8;
+        if undefined_length(input, offset + 4) {
+            if !allow_sq_undef || !known_implicit_sq(group, number) {
+                return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 2 };
+            }
+            return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 0 };
+        }
+        let len = read_int(input, offset + 4, 4, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr: 0, start, length: len, end: start + len, error: 0 };
+    }
+    let vr = read_int(input, offset + 4, 2, false, 65535);
+    let a = vr / 256;
+    let b = remainder(vr, 256);
+    if a < 65 || a > 90 || b < 65 || b > 90 {
+        return invalid;
+    }
+    if short_vr(vr) {
+        let start = offset + 8;
+        let len = read_int(input, offset + 6, 2, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr, start, length: len, end: start + len, error: 0 };
+    }
+    if limit - offset < 12 {
+        return invalid;
+    }
+    if bytes::get(input, offset + 6) != 0 || bytes::get(input, offset + 7) != 0 {
+        return invalid;
+    }
+    let start = offset + 12;
+    if undefined_length(input, offset + 8) {
+        if vr != 21329 {
+            return TagHeader { group, number, vr, start, length: -1, end: start, error: 2 };
+        }
+        return TagHeader { group, number, vr, start, length: -1, end: start, error: 0 };
+    }
+    let len = read_int(input, offset + 8, 4, true, limit - start);
+    if len < 0 || remainder(len, 2) != 0 {
+        return invalid;
+    }
+    TagHeader { group, number, vr, start, length: len, end: start + len, error: 0 }
+}
+
+fn append_element_header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
+    append_int(output, group, 2, true);
+    append_int(output, number, 2, true);
+    if !explicit {
+        append_int(output, length, 4, true);
+        return;
+    }
+    let encoding = bytes::from_text(vr, 2);
+    let code = read_int(encoding, 0, 2, false, 65535);
+    append_slice(output, encoding, 0, 2);
+    bytes::drop(encoding);
+    if short_vr(code) {
+        append_int(output, length, 2, true);
+    } else {
+        append_zeros(output, 2);
+        append_int(output, length, 4, true);
+    }
+}
+
+fn append_text_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: str) {
+    let length = text::byte_len(value);
+    let pad = remainder(length, 2);
+    append_element_header(output, explicit, group, number, vr, length + pad);
+    if length > 0 {
+        let data = bytes::from_text(value, length);
+        append_slice(output, data, 0, length);
+        bytes::drop(data);
+    }
+    if pad == 1 {
+        let pad_byte: i32 = if vr == "UI" {
+            0
+        } else {
+            32
+        };
+        bytes::push(output, pad_byte);
+    }
+}
+
+fn append_bytes_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: &mut Bytes) {
+    let length = bytes::len(value);
+    let pad = remainder(length, 2);
+    append_element_header(output, explicit, group, number, vr, length + pad);
+    append_slice(output, value, 0, length);
+    if pad == 1 {
+        bytes::push(output, 32);
+    }
+}
+
+fn append_sq_item_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, item_body: &mut Bytes) {
+    let item_len = bytes::len(item_body);
+    append_element_header(output, explicit, group, number, "SQ", 8 + item_len);
+    append_int(output, 65534, 2, true);
+    append_int(output, 57344, 2, true);
+    append_int(output, item_len, 4, true);
+    append_slice(output, item_body, 0, item_len);
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn encode_mwl_response(output: &mut Bytes, entry: &worklist::WorklistEntry, explicit: bool) -> bool {
+    let norm_cs = normalize_charset(entry.charset);
+    let use_iso2022 = norm_cs == "ISO 2022 IR 149" || norm_cs == "\\ISO 2022 IR 149";
+    let wire_cs = if use_iso2022 {
+        "\\ISO 2022 IR 149"
+    } else {
+        "ISO_IR 192"
+    };
+    let pn_len = text::byte_len(entry.patient_name);
+    if pn_len > 1024 {
+        return false;
+    }
+    let pn_bytes = bytes::new(pn_len * 3 + 16);
+    if use_iso2022 {
+        if !encode_iso2022_kr(pn_bytes, entry.patient_name) {
+            bytes::drop(pn_bytes);
+            return false;
+        }
+    } else {
+        let raw = bytes::from_text(entry.patient_name, pn_len);
+        append_slice(pn_bytes, raw, 0, pn_len);
+        bytes::drop(raw);
+    }
+
+    append_text_element(output, explicit, 8, 5, "CS", wire_cs);
+    append_text_element(output, explicit, 8, 80, "SH", entry.accession_no);
+    append_bytes_element(output, explicit, 16, 16, "PN", pn_bytes);
+    bytes::drop(pn_bytes);
+    append_text_element(output, explicit, 16, 32, "LO", entry.patient_id);
+    let dob_text = if entry.birth_date > 0 {
+        f"{entry.birth_date}"
+    } else {
+        ""
+    };
+    append_text_element(output, explicit, 16, 48, "DA", dob_text);
+    append_text_element(output, explicit, 32, 13, "UI", entry.study_uid);
+
+    let sps_item = bytes::new(256);
+    append_text_element(sps_item, explicit, 8, 96, "CS", entry.modality);
+    append_text_element(sps_item, explicit, 64, 1, "AE", entry.station_aet);
+    let start_text = if entry.start_date > 0 {
+        f"{entry.start_date}"
+    } else {
+        ""
+    };
+    append_text_element(sps_item, explicit, 64, 2, "DA", start_text);
+    append_text_element(sps_item, explicit, 64, 9, "SH", entry.sps_id);
+    append_sq_item_element(output, explicit, 64, 256, sps_item);
+    bytes::drop(sps_item);
+    true
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn encode_mwl_query(output: &mut Bytes, q: &WireQueryInput, explicit: bool) -> bool {
+    let norm_cs = normalize_charset(q.charset);
+    let use_iso2022 = norm_cs == "ISO 2022 IR 149" || norm_cs == "\\ISO 2022 IR 149";
+    if q.charset != "" {
+        append_text_element(output, explicit, 8, 5, "CS", q.charset);
+    }
+    append_text_element(output, explicit, 8, 80, "SH", q.accession_no);
+
+    let pn_len = text::byte_len(q.patient_name);
+    if pn_len > 1024 {
+        return false;
+    }
+    let pn_bytes = bytes::new(pn_len * 3 + 16);
+    if use_iso2022 {
+        if !encode_iso2022_kr(pn_bytes, q.patient_name) {
+            bytes::drop(pn_bytes);
+            return false;
+        }
+    } else {
+        let raw = bytes::from_text(q.patient_name, pn_len);
+        append_slice(pn_bytes, raw, 0, pn_len);
+        bytes::drop(raw);
+    }
+    append_bytes_element(output, explicit, 16, 16, "PN", pn_bytes);
+    bytes::drop(pn_bytes);
+
+    append_text_element(output, explicit, 16, 32, "LO", q.patient_id);
+    append_text_element(output, explicit, 16, 48, "DA", q.birth_date);
+    append_text_element(output, explicit, 32, 13, "UI", q.study_uid);
+
+    let sps_item = bytes::new(256);
+    append_text_element(sps_item, explicit, 8, 96, "CS", q.modality);
+    append_text_element(sps_item, explicit, 64, 1, "AE", q.station_aet);
+    append_text_element(sps_item, explicit, 64, 2, "DA", q.start_date);
+    append_text_element(sps_item, explicit, 64, 9, "SH", q.sps_id);
+    append_sq_item_element(output, explicit, 64, 256, sps_item);
+    bytes::drop(sps_item);
+    true
+}
+
+fn parse_yyyymmdd(s: str) -> i32 {
+    if text::byte_len(s) != 8 {
+        return -1;
+    }
+    let val = parse_decimal(s, 29991231);
+    if val < 18000101 {
+        return -1;
+    }
+    let month = remainder(val / 100, 100);
+    let day = remainder(val, 100);
+    if month < 1 || month > 12 || day < 1 || day > 31 {
+        return -1;
+    }
+    val
+}
+
+fn parse_date_range(raw: str) -> DateRange {
+    let bad = DateRange { ok: false, date_from: 0, date_to: 0 };
+    if raw == "" {
+        return DateRange { ok: true, date_from: 0, date_to: 0 };
+    }
+    let dash = text::index_of(raw, "-");
+    if dash < 0 {
+        let exact = parse_yyyymmdd(raw);
+        if exact < 0 {
+            return bad;
+        }
+        return DateRange { ok: true, date_from: exact, date_to: exact };
+    }
+    if text::field_count(raw, "-") != 2 {
+        return bad;
+    }
+    let left = text::field(raw, "-", 0);
+    let right = text::field(raw, "-", 1);
+    if left == "" && right == "" {
+        return bad;
+    }
+    var from_val: i32 = 0;
+    var to_val: i32 = 0;
+    if left != "" {
+        from_val = parse_yyyymmdd(left);
+        if from_val < 0 {
+            return bad;
+        }
+    }
+    if right != "" {
+        to_val = parse_yyyymmdd(right);
+        if to_val < 0 {
+            return bad;
+        }
+    }
+    DateRange { ok: true, date_from: from_val, date_to: to_val }
+}
+
+fn is_wildcard_only(s: str) -> bool {
+    let len = text::byte_len(s);
+    if len == 0 {
+        return false;
+    }
+    let buf = bytes::from_text(s, len);
+    var saw_wild = false;
+    for i in 0..len {
+        let b = bytes::get(buf, i);
+        if b == 42 || b == 63 {
+            saw_wild = true;
+        } else if b != 94 && b != 61 && b != 32 {
+            bytes::drop(buf);
+            return false;
+        }
+    }
+    bytes::drop(buf);
+    saw_wild
+}
+
+fn strip_trailing_wildcards(s: str) -> (bool, str) {
+    let len = text::byte_len(s);
+    if len == 0 {
+        return (false, "");
+    }
+    let buf = bytes::from_text(s, len);
+    var end = len;
+    var had_trailing = false;
+    while end > 0 && bytes::get(buf, end - 1) == 42 {
+        end -= 1;
+        had_trailing = true;
+    }
+    for i in 0..end {
+        let b = bytes::get(buf, i);
+        if b == 42 || b == 63 {
+            bytes::drop(buf);
+            return (had_trailing, s);
+        }
+    }
+    bytes::drop(buf);
+    if !had_trailing {
+        return (false, s);
+    }
+    (true, text::slice(s, 0, end))
+}
+
+fn has_wildcard_chars(s: str) -> bool {
+    text::index_of(s, "*") >= 0 || text::index_of(s, "?") >= 0
+}
+
+fn static_prefix_before_wildcard(s: str) -> str {
+    let len = text::byte_len(s);
+    let buf = bytes::from_text(s, len);
+    var cut = len;
+    for i in 0..len {
+        let b = bytes::get(buf, i);
+        if b == 42 || b == 63 {
+            cut = i;
+            break;
+        }
+    }
+    bytes::drop(buf);
+    text::slice(s, 0, cut)
+}
+
+fn skip_empty_sq(input: &mut Bytes, entry: &TagHeader, limit: i32, explicit: bool) -> (bool, i32) {
+    if entry.length == 0 {
+        return (true, entry.end);
+    }
+    let undef = entry.length < 0;
+    let sq_limit = if undef {
+        limit
+    } else {
+        entry.end
+    };
+    var pos = entry.start;
+    var items: i32 = 0;
+    while pos < sq_limit {
+        let hdr = read_tag_header(input, pos, sq_limit, explicit, false);
+        if hdr.error != 0 || hdr.group != 65534 {
+            return (false, 0);
+        }
+        if hdr.number == 57565 {
+            if !undef || hdr.length != 0 {
+                return (false, 0);
+            }
+            return (true, hdr.end);
+        }
+        if hdr.number != 57344 || items >= 1 {
+            return (false, 0);
+        }
+        items += 1;
+        if hdr.length == 0 {
+            pos = hdr.end;
+        } else if hdr.length < 0 {
+            let close_hdr = read_tag_header(input, hdr.start, sq_limit, explicit, false);
+            if close_hdr.error != 0 || close_hdr.group != 65534 || close_hdr.number != 57357 || close_hdr.length != 0 {
+                return (false, 0);
+            }
+            pos = close_hdr.end;
+        } else {
+            return (false, 0);
+        }
+    }
+    if undef {
+        return (false, 0);
+    }
+    (true, pos)
+}
+
+fn matches_expected_vr(explicit: bool, vr: i32, expected: i32) -> bool {
+    !explicit || vr == expected
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn decode_mwl_request(input: &mut Bytes, explicit: bool) -> DecodedRequest {
+    var charset = "";
+    var accession_no = "";
+    var patient_name = "";
+    var patient_id = "";
+    var birth_date_str = "";
+    var study_uid = "";
+    var modality = "";
+    var station_aet = "";
+    var start_date_str = "";
+    var sps_id = "";
+    var unsupported_opt = false;
+
+    let size = bytes::len(input);
+    let empty_q = worklist::MwlQuery {
+        modality: "", station_aet: "", date_from: 0, date_to: 0,
+        accession_no: "", patient_id: "", patient_name_prefix: "", charset: "",
+    };
+    let bad_syntax = DecodedRequest {
+        error_code: 43264,
+        unsupported_optional_key: false,
+        exact_pn_required: false,
+        exact_pn_pattern: "",
+        sps_id_filter: "",
+        study_uid_filter: "",
+        birth_date_filter: 0,
+        query: empty_q,
+    };
+
+    if size > MAX_IDENTIFIER {
+        return bad_syntax;
+    }
+
+    var offset: i32 = 0;
+    var prev_g: i32 = -1;
+    var prev_n: i32 = -1;
+    while offset < size {
+        let entry = read_tag_header(input, offset, size, explicit, true);
+        if entry.error != 0 || entry.group == 65534 {
+            return bad_syntax;
+        }
+        if entry.group < prev_g || (entry.group == prev_g && entry.number <= prev_n) {
+            return bad_syntax;
+        }
+        prev_g = entry.group;
+        prev_n = entry.number;
+
+        if entry.group == 8 && entry.number == 5 {
+            if !matches_expected_vr(explicit, entry.vr, 17235) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, false);
+            if !ok {
+                return bad_syntax;
+            }
+            charset = val;
+            offset = entry.end;
+        } else if entry.group == 8 && entry.number == 80 {
+            if !matches_expected_vr(explicit, entry.vr, 21320) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return bad_syntax;
+            }
+            accession_no = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 16 {
+            if !matches_expected_vr(explicit, entry.vr, 20558) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return bad_syntax;
+            }
+            patient_name = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 32 {
+            if !matches_expected_vr(explicit, entry.vr, 19535) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return bad_syntax;
+            }
+            patient_id = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 48 {
+            if !matches_expected_vr(explicit, entry.vr, 17473) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, false);
+            if !ok {
+                return bad_syntax;
+            }
+            birth_date_str = val;
+            offset = entry.end;
+        } else if entry.group == 32 && entry.number == 13 {
+            if !matches_expected_vr(explicit, entry.vr, 21833) || entry.length < 0 {
+                return bad_syntax;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, true);
+            if !ok {
+                return bad_syntax;
+            }
+            study_uid = val;
+            offset = entry.end;
+        } else if entry.group == 64 && entry.number == 256 {
+            if !matches_expected_vr(explicit, entry.vr, 21329) {
+                return bad_syntax;
+            }
+            let sq_undef = entry.length < 0;
+            let sq_limit = if sq_undef {
+                size
+            } else {
+                entry.end
+            };
+            var pos = entry.start;
+            var item_count: i32 = 0;
+            var sq_closed = !sq_undef;
+            while pos < sq_limit {
+                let ih = read_tag_header(input, pos, sq_limit, explicit, false);
+                if ih.error != 0 || ih.group != 65534 {
+                    return bad_syntax;
+                }
+                if ih.number == 57565 {
+                    if !sq_undef || ih.length != 0 {
+                        return bad_syntax;
+                    }
+                    pos = ih.end;
+                    sq_closed = true;
+                    break;
+                }
+                if ih.number != 57344 || item_count >= 1 {
+                    return bad_syntax;
+                }
+                item_count += 1;
+                let item_undef = ih.length < 0;
+                let item_limit = if item_undef {
+                    sq_limit
+                } else {
+                    ih.end
+                };
+                var ipos = ih.start;
+                var sprev_g: i32 = -1;
+                var sprev_n: i32 = -1;
+                var item_closed = !item_undef;
+                while ipos < item_limit {
+                    let sub = read_tag_header(input, ipos, item_limit, explicit, true);
+                    if sub.error != 0 {
+                        return bad_syntax;
+                    }
+                    if sub.group == 65534 {
+                        if !item_undef || sub.number != 57357 || sub.length != 0 {
+                            return bad_syntax;
+                        }
+                        ipos = sub.end;
+                        item_closed = true;
+                        break;
+                    }
+                    if sub.group < sprev_g || (sub.group == sprev_g && sub.number <= sprev_n) {
+                        return bad_syntax;
+                    }
+                    sprev_g = sub.group;
+                    sprev_n = sub.number;
+
+                    if sub.group == 8 && sub.number == 96 {
+                        if !matches_expected_vr(explicit, sub.vr, 17235) || sub.length < 0 {
+                            return bad_syntax;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return bad_syntax;
+                        }
+                        modality = val;
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 1 {
+                        if !matches_expected_vr(explicit, sub.vr, 16709) || sub.length < 0 {
+                            return bad_syntax;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return bad_syntax;
+                        }
+                        station_aet = val;
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 2 {
+                        if !matches_expected_vr(explicit, sub.vr, 17473) || sub.length < 0 {
+                            return bad_syntax;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return bad_syntax;
+                        }
+                        start_date_str = val;
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 9 {
+                        if !matches_expected_vr(explicit, sub.vr, 21320) || sub.length < 0 {
+                            return bad_syntax;
+                        }
+                        let (ok, val) = decode_text_with_charset(input, sub.start, sub.end, charset);
+                        if !ok {
+                            return bad_syntax;
+                        }
+                        sps_id = val;
+                        ipos = sub.end;
+                    } else if (explicit && sub.vr == 21329) || sub.length < 0 {
+                        let (sq_ok, sq_next) = skip_empty_sq(input, &sub, item_limit, explicit);
+                        if !sq_ok {
+                            return bad_syntax;
+                        }
+                        unsupported_opt = true;
+                        ipos = sq_next;
+                    } else if sub.length == 0 {
+                        unsupported_opt = true;
+                        ipos = sub.end;
+                    } else {
+                        return bad_syntax;
+                    }
+                }
+                if !item_closed || (!item_undef && ipos != item_limit) {
+                    return bad_syntax;
+                }
+                pos = ipos;
+            }
+            if !sq_closed || (!sq_undef && pos != sq_limit) {
+                return bad_syntax;
+            }
+            offset = pos;
+        } else if (explicit && entry.vr == 21329) || entry.length < 0 {
+            let (sq_ok, sq_next) = skip_empty_sq(input, &entry, size, explicit);
+            if !sq_ok {
+                return bad_syntax;
+            }
+            unsupported_opt = true;
+            offset = sq_next;
+        } else if entry.length == 0 {
+            unsupported_opt = true;
+            offset = entry.end;
+        } else {
+            return bad_syntax;
+        }
+    }
+
+    var dob_filter: i32 = 0;
+    if birth_date_str != "" {
+        dob_filter = parse_yyyymmdd(birth_date_str);
+        if dob_filter < 0 {
+            return bad_syntax;
+        }
+    }
+    let sps_dates = parse_date_range(start_date_str);
+    if !sps_dates.ok {
+        return bad_syntax;
+    }
+
+    if is_wildcard_only(accession_no) {
+        accession_no = "*";
+    } else if has_wildcard_chars(accession_no) {
+        return bad_syntax;
+    }
+    if is_wildcard_only(patient_id) {
+        patient_id = "*";
+    } else if has_wildcard_chars(patient_id) {
+        return bad_syntax;
+    }
+
+    var pn_prefix = patient_name;
+    var exact_pn_required = false;
+    var exact_pn_pattern = "";
+    if is_wildcard_only(patient_name) {
+        pn_prefix = "*";
+    } else if patient_name != "" {
+        let (had_trailing, stripped) = strip_trailing_wildcards(patient_name);
+        if has_wildcard_chars(stripped) {
+            let pfx = static_prefix_before_wildcard(stripped);
+            if pfx == "" {
+                pn_prefix = "*";
+            } else {
+                pn_prefix = pfx;
+                exact_pn_required = true;
+                exact_pn_pattern = patient_name;
+            }
+        } else if had_trailing {
+            pn_prefix = stripped;
+        } else {
+            pn_prefix = patient_name;
+            exact_pn_required = true;
+            exact_pn_pattern = patient_name;
+        }
+    }
+
+    let q = worklist::MwlQuery {
+        modality,
+        station_aet,
+        date_from: sps_dates.date_from,
+        date_to: sps_dates.date_to,
+        accession_no,
+        patient_id,
+        patient_name_prefix: pn_prefix,
+        charset: normalize_charset(charset),
+    };
+    let code: i32 = match worklist::validate_query(&q) {
+        Ok(_) => 0,
+        Err(_) => 49153,
+    };
+    DecodedRequest {
+        error_code: code,
+        unsupported_optional_key: unsupported_opt,
+        exact_pn_required,
+        exact_pn_pattern,
+        sps_id_filter: sps_id,
+        study_uid_filter: study_uid,
+        birth_date_filter: dob_filter,
+        query: q,
+    }
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn decode_mwl_response(input: &mut Bytes, explicit: bool) -> DecodedResponse {
+    var charset = "";
+    var sps_id = "";
+    var accession_no = "";
+    var modality = "";
+    var station_aet = "";
+    var start_date: i32 = 0;
+    var patient_id = "";
+    var patient_name = "";
+    var birth_date: i32 = 0;
+    var study_uid = "";
+
+    let empty_entry = worklist::WorklistEntry {
+        sps_id: "", accession_no: "", modality: "", station_aet: "",
+        start_date: 0, patient_id: "", patient_name: "", birth_date: 0,
+        study_uid: "", charset: "",
+    };
+    let invalid = DecodedResponse { ok: false, entry: empty_entry };
+    let size = bytes::len(input);
+    if size > MAX_IDENTIFIER {
+        return invalid;
+    }
+
+    var offset: i32 = 0;
+    var prev_g: i32 = -1;
+    var prev_n: i32 = -1;
+    while offset < size {
+        let entry = read_tag_header(input, offset, size, explicit, true);
+        if entry.error != 0 || entry.group == 65534 {
+            return invalid;
+        }
+        if entry.group < prev_g || (entry.group == prev_g && entry.number <= prev_n) {
+            return invalid;
+        }
+        prev_g = entry.group;
+        prev_n = entry.number;
+        if entry.group == 8 && entry.number == 5 {
+            if !matches_expected_vr(explicit, entry.vr, 17235) || entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, false);
+            if !ok {
+                return invalid;
+            }
+            let norm = normalize_charset(val);
+            match worklist::classify_charset(norm) {
+                worklist::CharsetPolicy::Unsupported => return invalid,
+                _ => {},
+            }
+            charset = norm;
+            offset = entry.end;
+        } else if entry.group == 8 && entry.number == 80 {
+            if entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return invalid;
+            }
+            accession_no = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 16 {
+            if entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return invalid;
+            }
+            patient_name = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 32 {
+            if entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = decode_text_with_charset(input, entry.start, entry.end, charset);
+            if !ok {
+                return invalid;
+            }
+            patient_id = val;
+            offset = entry.end;
+        } else if entry.group == 16 && entry.number == 48 {
+            if entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, false);
+            if !ok {
+                return invalid;
+            }
+            if val != "" {
+                let parsed = parse_yyyymmdd(val);
+                if parsed < 0 {
+                    return invalid;
+                }
+                birth_date = parsed;
+            }
+            offset = entry.end;
+        } else if entry.group == 32 && entry.number == 13 {
+            if entry.length < 0 {
+                return invalid;
+            }
+            let (ok, val) = slice_trimmed_ascii(input, entry.start, entry.end, true);
+            if !ok {
+                return invalid;
+            }
+            study_uid = val;
+            offset = entry.end;
+        } else if entry.group == 64 && entry.number == 256 {
+            if !matches_expected_vr(explicit, entry.vr, 21329) {
+                return invalid;
+            }
+            let sq_undef = entry.length < 0;
+            let sq_limit = if sq_undef {
+                size
+            } else {
+                entry.end
+            };
+            var pos = entry.start;
+            var sq_closed = !sq_undef;
+            while pos < sq_limit {
+                let ih = read_tag_header(input, pos, sq_limit, explicit, false);
+                if ih.error != 0 || ih.group != 65534 {
+                    return invalid;
+                }
+                if ih.number == 57565 {
+                    if !sq_undef || ih.length != 0 {
+                        return invalid;
+                    }
+                    pos = ih.end;
+                    sq_closed = true;
+                    break;
+                }
+                if ih.number != 57344 {
+                    return invalid;
+                }
+                let item_undef = ih.length < 0;
+                let item_limit = if item_undef {
+                    sq_limit
+                } else {
+                    ih.end
+                };
+                var ipos = ih.start;
+                var sprev_g: i32 = -1;
+                var sprev_n: i32 = -1;
+                var item_closed = !item_undef;
+                while ipos < item_limit {
+                    let sub = read_tag_header(input, ipos, item_limit, explicit, true);
+                    if sub.error != 0 {
+                        return invalid;
+                    }
+                    if sub.group == 65534 {
+                        if !item_undef || sub.number != 57357 || sub.length != 0 {
+                            return invalid;
+                        }
+                        ipos = sub.end;
+                        item_closed = true;
+                        break;
+                    }
+                    if sub.group < sprev_g || (sub.group == sprev_g && sub.number <= sprev_n) {
+                        return invalid;
+                    }
+                    sprev_g = sub.group;
+                    sprev_n = sub.number;
+                    if sub.group == 8 && sub.number == 96 {
+                        if sub.length < 0 {
+                            return invalid;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return invalid;
+                        }
+                        modality = val;
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 1 {
+                        if sub.length < 0 {
+                            return invalid;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return invalid;
+                        }
+                        station_aet = val;
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 2 {
+                        if sub.length < 0 {
+                            return invalid;
+                        }
+                        let (ok, val) = slice_trimmed_ascii(input, sub.start, sub.end, false);
+                        if !ok {
+                            return invalid;
+                        }
+                        if val != "" {
+                            let parsed = parse_yyyymmdd(val);
+                            if parsed < 0 {
+                                return invalid;
+                            }
+                            start_date = parsed;
+                        }
+                        ipos = sub.end;
+                    } else if sub.group == 64 && sub.number == 9 {
+                        if sub.length < 0 {
+                            return invalid;
+                        }
+                        let (ok, val) = decode_text_with_charset(input, sub.start, sub.end, charset);
+                        if !ok {
+                            return invalid;
+                        }
+                        sps_id = val;
+                        ipos = sub.end;
+                    } else if (explicit && sub.vr == 21329) || sub.length < 0 {
+                        let (sq_ok, sq_next) = skip_empty_sq(input, &sub, item_limit, explicit);
+                        if !sq_ok {
+                            return invalid;
+                        }
+                        ipos = sq_next;
+                    } else {
+                        ipos = sub.end;
+                    }
+                }
+                if !item_closed || (!item_undef && ipos != item_limit) {
+                    return invalid;
+                }
+                pos = ipos;
+            }
+            if !sq_closed || (!sq_undef && pos != sq_limit) {
+                return invalid;
+            }
+            offset = pos;
+        } else if (explicit && entry.vr == 21329) || entry.length < 0 {
+            let (sq_ok, sq_next) = skip_empty_sq(input, &entry, size, explicit);
+            if !sq_ok {
+                return invalid;
+            }
+            offset = sq_next;
+        } else {
+            offset = entry.end;
+        }
+    }
+    let decoded = worklist::WorklistEntry {
+        sps_id, accession_no, modality, station_aet,
+        start_date, patient_id, patient_name, birth_date,
+        study_uid, charset,
+    };
+    DecodedResponse { ok: true, entry: decoded }
+}
+
+// ---- Query Matching & Session Drivers (SCP / SCU) ------------------------------------------------
+
+fn wildcard_text(pattern: str, actual: str) -> bool {
+    let p_len = text::byte_len(pattern);
+    let a_len = text::byte_len(actual);
+    let p = bytes::from_text(pattern, p_len);
+    let a = bytes::from_text(actual, a_len);
+    var pi: i32 = 0;
+    var ai: i32 = 0;
+    var star: i32 = -1;
+    var backtrack: i32 = 0;
+    while ai < a_len {
+        if pi < p_len && (bytes::get(p, pi) == 63 || bytes::get(p, pi) == bytes::get(a, ai)) {
+            pi += 1;
+            ai += 1;
+        } else if pi < p_len && bytes::get(p, pi) == 42 {
+            star = pi;
+            backtrack = ai;
+            pi += 1;
+        } else if star >= 0 {
+            pi = star + 1;
+            backtrack += 1;
+            ai = backtrack;
+        } else {
+            bytes::drop(p);
+            bytes::drop(a);
+            return false;
+        }
+    }
+    while pi < p_len && bytes::get(p, pi) == 42 {
+        pi += 1;
+    }
+    bytes::drop(p);
+    bytes::drop(a);
+    pi == p_len
+}
+
+fn entry_matches_request(req: &DecodedRequest, entry: &worklist::WorklistEntry) -> bool {
+    if !worklist::matches_entry(&req.query, entry) {
+        return false;
+    }
+    if req.sps_id_filter != "" && req.sps_id_filter != entry.sps_id {
+        return false;
+    }
+    if req.study_uid_filter != "" && req.study_uid_filter != entry.study_uid {
+        return false;
+    }
+    if req.birth_date_filter > 0 && req.birth_date_filter != entry.birth_date {
+        return false;
+    }
+    if req.exact_pn_required {
+        let pat = req.exact_pn_pattern;
+        if has_wildcard_chars(pat) {
+            if wildcard_text(pat, entry.patient_name) {
+                return true;
+            }
+            if text::index_of(pat, "=") < 0 {
+                return wildcard_text(pat, text::field(entry.patient_name, "=", 0));
+            }
+            return false;
+        }
+        if entry.patient_name == pat {
+            return true;
+        }
+        if text::index_of(pat, "=") < 0 {
+            return text::field(entry.patient_name, "=", 0) == pat;
+        }
+        return false;
+    }
+    true
+}
+
+fn sample_entry(index: i32) -> worklist::WorklistEntry {
+    match index {
+        0 => worklist::WorklistEntry {
+            sps_id: "SPS-1001",
+            accession_no: "ACC-2026-001",
+            modality: "CT",
+            station_aet: "CT_SCANNER_01",
+            start_date: 20261211,
+            patient_id: "P-9001",
+            patient_name: "KIM^MINJUN=김^민준",
+            birth_date: 19840512,
+            study_uid: "2.25.97001.1",
+            charset: "ISO_IR 192",
+        },
+        1 => worklist::WorklistEntry {
+            sps_id: "SPS-1002",
+            accession_no: "ACC-2026-002",
+            modality: "CT",
+            station_aet: "CT_SCANNER_01",
+            start_date: 20261212,
+            patient_id: "P-9002",
+            patient_name: "KIM^MINJUN=김^민준",
+            birth_date: 19950820,
+            study_uid: "2.25.97001.2",
+            charset: "ISO_IR 192",
+        },
+        2 => worklist::WorklistEntry {
+            sps_id: "SPS-1003",
+            accession_no: "ACC-2026-003",
+            modality: "MR",
+            station_aet: "MR_SCANNER_02",
+            start_date: 20261211,
+            patient_id: "P-9003",
+            patient_name: "PARK^JIYUN=박^지윤",
+            birth_date: 19651102,
+            study_uid: "2.25.97001.3",
+            charset: "ISO 2022 IR 149",
+        },
+        _ => worklist::WorklistEntry {
+            sps_id: "SPS-1004",
+            accession_no: "ACC-2026-004",
+            modality: "CR",
+            station_aet: "CR_ER_01",
+            start_date: 20261215,
+            patient_id: "P-9004",
+            patient_name: "CHOI^DOYUN=최^도윤",
+            birth_date: 20010209,
+            study_uid: "2.25.97001.4",
+            charset: "ISO_IR 192",
+        },
+    }
+}
+
+fn receive_error(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -7 => "peer-abort",
+        -6 | 0 => abort_association(stream, 6),
+        _ => receive_failure(stream, code),
+    }
+}
+
+fn handle_cfind(
+    stream: &mut TcpStream,
+    context: i32,
+    explicit: bool,
+    peer_maximum: i32,
+    msg_id: i32,
+    identifier: &mut Bytes,
+    cmd_out: &mut Bytes,
+    reply_out: &mut Bytes,
+) -> bool {
+    let req = decode_mwl_request(identifier, explicit);
+    if req.error_code != 0 {
+        bytes::clear(cmd_out);
+        encode_cfind_response_cmd(cmd_out, msg_id, req.error_code, false);
+        return send_fragments(stream, cmd_out, context, peer_maximum, true);
+    }
+    let pending_status: i32 = if req.unsupported_optional_key {
+        65281
+    } else {
+        65280
+    };
+    for idx in 0..4 {
+        let entry = sample_entry(idx);
+        if entry_matches_request(&req, &entry) {
+            bytes::clear(reply_out);
+            if !encode_mwl_response(reply_out, &entry, explicit) {
+                bytes::clear(cmd_out);
+                encode_cfind_response_cmd(cmd_out, msg_id, 49153, false);
+                return send_fragments(stream, cmd_out, context, peer_maximum, true);
+            }
+            bytes::clear(cmd_out);
+            encode_cfind_response_cmd(cmd_out, msg_id, pending_status, true);
+            if !send_fragments(stream, cmd_out, context, peer_maximum, true) ||
+            !send_fragments(stream, reply_out, context, peer_maximum, false) {
+                return false;
+            }
+        }
+    }
+    bytes::clear(cmd_out);
+    encode_cfind_response_cmd(cmd_out, msg_id, 0, false);
+    send_fragments(stream, cmd_out, context, peer_maximum, true)
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn serve_mwl(stream: &mut TcpStream) -> str {
+    let pdu = bytes::new(MAX_PDU);
+    let contexts = bytes::new(256);
+    let len = receive_header(stream, pdu, true);
+    if len < 0 {
+        let err = receive_failure(stream, len);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return err;
+    }
+    let kind = bytes::get(pdu, 0);
+    let request = bytes::new(len);
+    let received = receive_body(stream, request, len);
+    if received < 0 {
+        let err = receive_failure(stream, received);
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return err;
+    }
+    if kind != 1 {
+        bytes::drop(request);
+        bytes::drop(contexts);
+        if kind == 7 && len == 4 {
+            bytes::drop(pdu);
+            return "peer-abort";
+        }
+        bytes::drop(pdu);
+        return abort_association(stream, 2);
+    }
+    let assoc = parse_mwl_associate_rq(request, contexts);
+    if assoc.maximum == -1 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return abort_association(stream, 6);
+    }
+    if assoc.maximum < 0 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return reject_association(stream, assoc.maximum);
+    }
+    let accept = bytes::new(MAX_PDU);
+    build_associate_ac(accept, request, contexts);
+    bytes::drop(request);
+    let sent = send_pdu(stream, 2, accept);
+    bytes::drop(accept);
+    if !sent {
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return "transport-error";
+    }
+
+    let command = bytes::new(MAX_COMMAND);
+    let identifier = bytes::new(MAX_IDENTIFIER);
+    let reply = bytes::new(MAX_IDENTIFIER);
+    var outcome = "protocol-error";
+    while true {
+        let context = receive_message(stream, pdu, contexts, command, identifier);
+        if context == 0 {
+            outcome = accept_release(stream, pdu);
+            break;
+        }
+        if context < 0 {
+            outcome = receive_error(stream, context);
+            break;
+        }
+        let cmd = parse_cfind_cmd(command, false);
+        if cmd.id < 0 {
+            outcome = abort_association(stream, 6);
+            break;
+        }
+        let explicit = negotiated_syntax(contexts, context) == 1;
+        if !handle_cfind(stream, context, explicit, assoc.maximum, cmd.id, identifier, command, reply) {
+            outcome = "transport-error";
+            break;
+        }
+    }
+    bytes::drop(reply);
+    bytes::drop(identifier);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    outcome
+}
+
+#[req("REQ-MWL-WIRE")]
+export fn send_mwl_find(
+    stream: &mut TcpStream,
+    called_title: str,
+    syntax_mode: i32,
+    raw_q: &WireQueryInput,
+) -> bool {
+    let pdu = bytes::new(MAX_PDU);
+    build_mwl_associate_rq(pdu, called_title, syntax_mode);
+    if !send_pdu(stream, 1, pdu) {
+        bytes::drop(pdu);
+        return false;
+    }
+    let kind = receive_pdu(stream, pdu);
+    if kind != 2 {
+        if kind != 3 {
+            if kind == -3 {
+                abort_association(stream, 6);
+            } else if kind > 0 && kind != 7 {
+                abort_association(stream, 2);
+            }
+        }
+        bytes::drop(pdu);
+        return false;
+    }
+    let assoc = parse_mwl_associate_ac(pdu, syntax_mode);
+    if assoc.maximum < 0 {
+        abort_association(stream, 6);
+        bytes::drop(pdu);
+        return false;
+    }
+
+    let contexts = bytes::new(4);
+    bytes::push(contexts, assoc.context_id);
+    bytes::push(
+        contexts,
+        if assoc.explicit {
+            1
+        } else {
+            0
+        },
+    );
+
+    let command = bytes::new(MAX_COMMAND);
+    let msg_id: i32 = 51966;
+    encode_cfind_request_cmd(command, msg_id);
+    let query_bytes = bytes::new(MAX_IDENTIFIER);
+    if !encode_mwl_query(query_bytes, raw_q, assoc.explicit) {
+        bytes::drop(query_bytes);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return false;
+    }
+    if !send_fragments(stream, command, assoc.context_id, assoc.maximum, true) ||
+    !send_fragments(stream, query_bytes, assoc.context_id, assoc.maximum, false) {
+        bytes::drop(query_bytes);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return false;
+    }
+    bytes::drop(query_bytes);
+
+    let data = bytes::new(MAX_IDENTIFIER);
+    var result_ok = false;
+    while true {
+        let context = receive_message(stream, pdu, contexts, command, data);
+        if context <= 0 {
+            receive_error(stream, context);
+            break;
+        }
+        let reply = parse_cfind_cmd(command, true);
+        if context != assoc.context_id || reply.id != msg_id {
+            abort_association(stream, 6);
+            break;
+        }
+        let pending = reply.status == 65280 || reply.status == 65281;
+        if pending {
+            let decoded = decode_mwl_response(data, assoc.explicit);
+            if !decoded.ok {
+                abort_association(stream, 6);
+                break;
+            }
+            let e = decoded.entry;
+            io::println(
+                f"match sps={e.sps_id} acc={e.accession_no} mod={e.modality} aet={e.station_aet} date={e.start_date} pid={e.patient_id} name={e.patient_name} dob={e.birth_date} study={e.study_uid} charset={e.charset}",
+            );
+        } else {
+            if !initiate_release(stream, pdu) {
+                break;
+            }
+            let syntax_label = if assoc.explicit {
+                "explicit"
+            } else {
+                "implicit"
+            };
+            io::println(f"status {reply.status} syntax {syntax_label} released");
+            result_ok = true;
+            break;
+        }
+    }
+    bytes::drop(data);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    result_ok
+}
+
+// ---- In-memory 3-engine unit tests ---------------------------------------------------------------
+
+#[test]
+#[verifies("REQ-MWL-WIRE")]
+fn test_mwl_wire_roundtrip_explicit_and_implicit() {
+    let rq = bytes::new(MAX_PDU);
+    let contexts = bytes::new(32);
+    let ac = bytes::new(MAX_PDU);
+    build_mwl_associate_rq(rq, "SALUS", 2);
+    let info = parse_mwl_associate_rq(rq, contexts);
+    assert(info.maximum == 16384 && info.calling_title == "SALUS_MWL_SCU");
+    let syn_ok = negotiated_syntax(contexts, 1) == 1;
+    assert(syn_ok);
+    build_associate_ac(ac, rq, contexts);
+    let accepted = parse_mwl_associate_ac(ac, 2);
+    assert(accepted.context_id == 1 && accepted.explicit && accepted.maximum == 16384);
+    bytes::drop(rq);
+    bytes::drop(contexts);
+    bytes::drop(ac);
+
+    let cmd = bytes::new(MAX_COMMAND);
+    encode_cfind_request_cmd(cmd, 42);
+    let parsed_rq = parse_cfind_cmd(cmd, false);
+    assert(parsed_rq.id == 42 && parsed_rq.has_data);
+    bytes::clear(cmd);
+    encode_cfind_response_cmd(cmd, 42, 65280, true);
+    let parsed_rsp = parse_cfind_cmd(cmd, true);
+    assert(parsed_rsp.id == 42 && parsed_rsp.status == 65280 && parsed_rsp.has_data);
+    bytes::drop(cmd);
+
+    let q_in = WireQueryInput {
+        charset: "ISO_IR 192",
+        accession_no: "",
+        patient_name: "KIM^MIN*",
+        patient_id: "",
+        birth_date: "",
+        study_uid: "",
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        start_date: "20261211-20261212",
+        sps_id: "",
+    };
+    for idx in 0..2 {
+        let explicit = idx == 1;
+        let q_wire = bytes::new(MAX_IDENTIFIER);
+        let q_enc_ok = encode_mwl_query(q_wire, &q_in, explicit);
+        let dec = decode_mwl_request(q_wire, explicit);
+        bytes::drop(q_wire);
+        assert(q_enc_ok);
+        assert(dec.error_code == 0 && dec.query.modality == "CT");
+        assert(dec.query.date_from == 20261211 && dec.query.date_to == 20261212);
+        assert(dec.query.patient_name_prefix == "KIM^MIN");
+        let e1 = sample_entry(0);
+        let matched = entry_matches_request(&dec, &e1);
+        assert(matched);
+        let rsp_wire = bytes::new(MAX_IDENTIFIER);
+        let r_enc_ok = encode_mwl_response(rsp_wire, &e1, explicit);
+        let dec_rsp = decode_mwl_response(rsp_wire, explicit);
+        bytes::drop(rsp_wire);
+        assert(r_enc_ok);
+        assert(dec_rsp.ok && dec_rsp.entry.sps_id == "SPS-1001" && dec_rsp.entry.patient_name == "KIM^MINJUN=김^민준");
+    }
+
+    // Undefined-length (0040,0100) SQ and undefined-length Item (FFFE,E000) in Implicit VR LE.
+    let undef_req = bytes::new(256);
+    append_text_element(undef_req, false, 8, 5, "CS", "ISO_IR 192");
+    append_int(undef_req, 64, 2, true);
+    append_int(undef_req, 256, 2, true);
+    for _ in 0..4 {
+        bytes::push(undef_req, 255);
+    }
+    append_int(undef_req, 65534, 2, true);
+    append_int(undef_req, 57344, 2, true);
+    for _ in 0..4 {
+        bytes::push(undef_req, 255);
+    }
+    append_text_element(undef_req, false, 8, 96, "CS", "CT");
+    append_int(undef_req, 65534, 2, true);
+    append_int(undef_req, 57357, 2, true);
+    append_int(undef_req, 0, 4, true);
+    append_int(undef_req, 65534, 2, true);
+    append_int(undef_req, 57565, 2, true);
+    append_int(undef_req, 0, 4, true);
+    let dec_undef = decode_mwl_request(undef_req, false);
+    bytes::drop(undef_req);
+    assert(dec_undef.error_code == 0 && dec_undef.query.modality == "CT");
+}
+
+#[test]
+#[verifies("REQ-MWL-WIRE")]
+#[verifies("REQ-MWL-CHARSET")]
+fn test_mwl_wire_korean_iso2022_and_utf8_roundtrip() {
+    let kr_entry = sample_entry(2);
+    let encoded_wire = bytes::new(MAX_IDENTIFIER);
+    let enc_ok = encode_mwl_response(encoded_wire, &kr_entry, true);
+    let decoded_entry = decode_mwl_response(encoded_wire, true);
+    bytes::drop(encoded_wire);
+    assert(enc_ok && decoded_entry.ok && decoded_entry.entry.patient_name == "PARK^JIYUN=박^지윤");
+    assert(decoded_entry.entry.charset == "\\ISO 2022 IR 149");
+
+    // Accept pydicom-style single ESC $)C at group start across '^' component delimiter.
+    let single_esc = bytes::new(64);
+    let ascii_prefix = bytes::from_text("PARK^JIYUN=", 16);
+    let ascii_len = bytes::len(ascii_prefix);
+    append_slice(single_esc, ascii_prefix, 0, ascii_len);
+    bytes::drop(ascii_prefix);
+    bytes::push(single_esc, 27);
+    bytes::push(single_esc, 36);
+    bytes::push(single_esc, 41);
+    bytes::push(single_esc, 67);
+    bytes::push(single_esc, 185);
+    bytes::push(single_esc, 218);
+    bytes::push(single_esc, 94);
+    bytes::push(single_esc, 193);
+    bytes::push(single_esc, 246);
+    bytes::push(single_esc, 192);
+    bytes::push(single_esc, 177);
+    bytes::push(single_esc, 32);
+    let single_len = bytes::len(single_esc);
+    let (py_ok, py_pn) = decode_iso2022_kr(single_esc, 0, single_len, false);
+    bytes::drop(single_esc);
+    assert(py_ok && py_pn == "PARK^JIYUN=박^지윤");
+
+    // Reject JIS ESC $ B in Korean ISO-2022 mode.
+    let bad_esc = bytes::new(16);
+    bytes::push(bad_esc, 27);
+    bytes::push(bad_esc, 36);
+    bytes::push(bad_esc, 66);
+    let bad_len = bytes::len(bad_esc);
+    let (esc_ok, _) = decode_iso2022_kr(bad_esc, 0, bad_len, false);
+    bytes::drop(bad_esc);
+    assert(!esc_ok);
+
+    // Reject invalid UTF-8 bytes in ISO_IR 192 mode.
+    let bad_utf8 = bytes::new(4);
+    bytes::push(bad_utf8, 255);
+    bytes::push(bad_utf8, 254);
+    let (u_ok, _) = decode_utf8_dicom_text(bad_utf8, 0, 2);
+    bytes::drop(bad_utf8);
+    assert(!u_ok);
+}
+
+#[test]
+#[verifies("REQ-MWL-WIRE")]
+#[verifies("REQ-MWL-WILDCARD")]
+fn test_mwl_wire_rejects_malformed_sq_and_wildcard() {
+    // Unbounded wildcard must yield 0xC001 (49153).
+    let wild_q = WireQueryInput {
+        charset: "ISO_IR 192",
+        accession_no: "",
+        patient_name: "*",
+        patient_id: "",
+        birth_date: "",
+        study_uid: "",
+        modality: "CT",
+        station_aet: "",
+        start_date: "",
+        sps_id: "",
+    };
+    let wild_buf = bytes::new(MAX_IDENTIFIER);
+    let wild_enc_ok = encode_mwl_query(wild_buf, &wild_q, true);
+    let wild_dec = decode_mwl_request(wild_buf, true);
+    bytes::drop(wild_buf);
+    assert(wild_enc_ok && wild_dec.error_code == 49153);
+
+    // Non-SQ VR on (0040,0100) must yield 0xA900 (43264).
+    let wrong_vr = bytes::new(64);
+    append_text_element(wrong_vr, true, 64, 256, "LO", "BADVR!");
+    let wrong_dec = decode_mwl_request(wrong_vr, true);
+    bytes::drop(wrong_vr);
+    assert(wrong_dec.error_code == 43264);
+
+    // Unterminated undefined-length SQ must yield 0xA900 (43264).
+    let unterminated = bytes::new(64);
+    append_int(unterminated, 64, 2, true);
+    append_int(unterminated, 256, 2, true);
+    for _ in 0..4 {
+        bytes::push(unterminated, 255);
+    }
+    let unterm_dec = decode_mwl_request(unterminated, false);
+    bytes::drop(unterminated);
+    assert(unterm_dec.error_code == 43264);
+}

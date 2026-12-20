@@ -1,0 +1,18 @@
+// DICOM Modality Worklist (MWL) SCP 네트워크 데몬이다.
+// 루프백 임시 포트에 바인드하여 ready <port>를 출력한 뒤,
+// 단일 Association으로 C-FIND-RQ 요청을 처리하고 A-RELEASE로 종료한다.
+// 실행: compiler/prototype/build/salus run --engine mir examples/dicom_mwl/mwl_scp.sal
+module mwl_scp;
+
+import mwl.wire;
+
+fn main() {
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+    let outcome = wire::serve_mwl(stream);
+    tcp::close_stream(stream);
+    io::println(outcome);
+}

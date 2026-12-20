@@ -256,8 +256,11 @@ INVENTORY = {
     "dicom_mwl/dicom_mwl.salproj": "project",
     "dicom_mwl/dicom_mwl.requirements.txt": "requirements",
     "dicom_mwl/main.sal": "run",
+    "dicom_mwl/mwl_scp.sal": "network",
+    "dicom_mwl/mwl_scu.sal": "network",
     "dicom_mwl/mwl/worklist.sal": "library",
     "dicom_mwl/mwl/reconcile.sal": "library",
+    "dicom_mwl/mwl/wire.sal": "library",
     "dicom_stgcmt/README.md": "docs",
     "dicom_stgcmt/dicom_stgcmt.salproj": "project",
     "dicom_stgcmt/dicom_stgcmt.requirements.txt": "requirements",
@@ -310,6 +313,7 @@ NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal
                    "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
                    "examples/dicom/store_scu.sal",
                    "examples/dicom_deid/deid_cli.sal",
+                   "examples/dicom_mwl/mwl_scp.sal", "examples/dicom_mwl/mwl_scu.sal",
                    "examples/dicom_stgcmt/journal_cli.sal",
                    "examples/hospital_gateway/gateway_server.sal", "examples/hospital_gateway/gateway_client.sal",
                    "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
@@ -1218,6 +1222,11 @@ LIBRARIES = (
     Library("dicom-mwl-reconcile", "DICOM MWL 환자 대조 모듈을 프로젝트 뿌리로 검사한다",
             "examples/dicom_mwl/README.md", "examples/dicom_mwl/mwl/reconcile.sal", DICOM_MWL,
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_mwl/mwl/reconcile.sal",
+                                                               "mwl.worklist",
+                                                               "examples/dicom_mwl/mwl/mwl/worklist.sal"))),
+    Library("dicom-mwl-wire", "DICOM MWL 와이어 스택 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_mwl/README.md", "examples/dicom_mwl/mwl/wire.sal", DICOM_MWL,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_mwl/mwl/wire.sal",
                                                                "mwl.worklist",
                                                                "examples/dicom_mwl/mwl/mwl/worklist.sal"))),
     Library("dicom-stgcmt-protocol", "DICOM Storage Commitment 영속 판정 모듈을 프로젝트 뿌리로 검사한다",
@@ -2400,7 +2409,11 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
                 "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:181:4 test_rejects_unbounded_wildcard_and_empty_query\n"
                 "REQ-MWL-CHARSET [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:417:11 normalize_charset\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:486:11 encode_iso2022_kr\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:544:11 decode_iso2022_kr\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:23:11 classify_charset\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/wire.sal:2881:4 test_mwl_wire_korean_iso2022_and_utf8_roundtrip\n"
                 "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:160:4 test_charset_classification\n"
                 "REQ-MWL-KEYS [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:8:11 sop_class_uid\n"
@@ -2414,14 +2427,55 @@ PROJECT_COMMANDS = (
                 "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:164:4 test_missing_accession_and_duplicate_order_are_quarantined\n"
                 "REQ-MWL-WILDCARD [requirement]\n"
                 "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/wire.sal:2935:4 test_mwl_wire_rejects_malformed_sq_and_wildcard\n"
                 "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:181:4 test_rejects_unbounded_wildcard_and_empty_query\n"
-                "7 IDs, 0 issues (static links)\n"
+                "REQ-MWL-WIRE [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:103:11 maximum_pdu\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:108:11 maximum_command\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:113:11 maximum_identifier\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:118:11 application_context\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:123:11 transfer_syntax\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:132:11 remainder\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:137:11 read_int\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:161:11 append_int\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:258:11 input_line\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:264:11 parse_decimal\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:291:11 read_port\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:300:11 valid_ae_string\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:322:11 read_called_title\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:368:11 receive_header\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:378:11 receive_body\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:388:11 receive_pdu\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:402:11 send_pdu\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:486:11 encode_iso2022_kr\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:544:11 decode_iso2022_kr\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:723:11 negotiated_syntax\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:834:11 parse_mwl_associate_rq\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:917:11 build_associate_ac\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:937:11 build_mwl_associate_rq\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:963:11 parse_mwl_associate_ac\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1143:11 encode_cfind_request_cmd\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1155:11 encode_cfind_response_cmd\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1222:11 parse_cfind_cmd\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1590:11 encode_mwl_response\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1643:11 encode_mwl_query\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:1852:11 decode_mwl_request\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:2171:11 decode_mwl_response\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:2594:11 serve_mwl\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/wire.sal:2682:11 send_mwl_find\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/wire.sal:2794:4 test_mwl_wire_roundtrip_explicit_and_implicit\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/wire.sal:2881:4 test_mwl_wire_korean_iso2022_and_utf8_roundtrip\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/wire.sal:2935:4 test_mwl_wire_rejects_malformed_sq_and_wildcard\n"
+                "8 IDs, 0 issues (static links)\n"
                 "passed test_homonym_different_dob_is_rejected ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:138)\n"
                 "passed test_missing_accession_and_duplicate_order_are_quarantined ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:164)\n"
+                "passed test_mwl_wire_roundtrip_explicit_and_implicit ($ROOT/examples/dicom_mwl/mwl/wire.sal:2794)\n"
+                "passed test_mwl_wire_korean_iso2022_and_utf8_roundtrip ($ROOT/examples/dicom_mwl/mwl/wire.sal:2881)\n"
+                "passed test_mwl_wire_rejects_malformed_sq_and_wildcard ($ROOT/examples/dicom_mwl/mwl/wire.sal:2935)\n"
                 "passed test_charset_classification ($ROOT/examples/dicom_mwl/mwl/worklist.sal:160)\n"
                 "passed test_rejects_unbounded_wildcard_and_empty_query ($ROOT/examples/dicom_mwl/mwl/worklist.sal:181)\n"
                 "passed test_date_range_and_korean_prefix_matching ($ROOT/examples/dicom_mwl/mwl/worklist.sal:217)\n"
-                "5 passed, 0 failed, 0 errors\n", "")),
+                "8 passed, 0 failed, 0 errors\n", "")),
     Command("project-dicom-stgcmt", "dicom_stgcmt.salproj의 경로를 JSON으로 푼다",
             "examples/dicom_stgcmt/dicom_stgcmt.salproj", ("project", DICOM_STGCMT),
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_stgcmt/main.sal",'
@@ -2803,7 +2857,8 @@ CANONICAL = (
     "med_ops_tui/main.sal", "med_ops_tui/tui_app.sal", "med_ops_tui/tui/model.sal", "med_ops_tui/tui/render.sal",
     "icu_dashboard_tui/main.sal", "icu_dashboard_tui/tui_app.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
-    "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
+    "dicom_mwl/main.sal", "dicom_mwl/mwl_scp.sal", "dicom_mwl/mwl_scu.sal",
+    "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal", "dicom_mwl/mwl/wire.sal",
     "dicom_stgcmt/main.sal", "dicom_stgcmt/journal_cli.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",

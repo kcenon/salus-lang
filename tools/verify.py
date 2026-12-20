@@ -352,7 +352,7 @@ STAGE_INPUTS = {
     "dicom-query-retrieve": (PROCESSOR, "examples/dicom/", "tests/dicom/test_echo.py", "tests/dicom/test_store.py",
                              "tests/dicom/test_query_retrieve.py", "tests/dicom/captures/",
                              "tests/dicom/requirements.txt"),
-    "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
+    "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py", "tests/dicom/requirements.txt"),
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "stdlib/", "runtime/", "tests/dicom/test_stgcmt_acceptance.py"),
     "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "stdlib/", "review/m1-fhir/", "tests/prototype/test_fhir_ig_acceptance.py"),
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
