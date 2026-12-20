@@ -49,7 +49,10 @@ class QualificationKitTests(unittest.TestCase):
             artifact = output / "sample_infusion_guard.bin"
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
             self.assertEqual(report["binary_sha256"], digest)
-            self.assertEqual(json.loads((output / "cli/manifest.json").read_bytes())["binary_digest"], digest)
+            cli_manifest = json.loads((output / "evidence/manifest.json").read_bytes())
+            self.assertEqual(cli_manifest["binary_digest"], digest)
+            self.assertEqual(cli_manifest["usability_handoff"], "usability/handoff.json")
+            self.assertEqual(cli_manifest["usability_handoff_sha256"], report["usability_handoff_sha256"])
             provenance = json.loads((output / "evidence/provenance.json").read_bytes())
             self.assertEqual(provenance["binary_digest"], digest)
             self.assertEqual(provenance["kit_repository_head"], report["kit_repository_head"])
@@ -128,7 +131,7 @@ class QualificationKitTests(unittest.TestCase):
         self.assertGreaterEqual(report["native_boundary_check"]["extern_functions"], 2)
         self.assertEqual(len(report["native_boundary_check"]["binary_sha256"]), 64)
         self.assertEqual(len(report["kit_sha256"]), 64)
-        self.assertEqual(len(report["evidence_tool_sha256"]), 64)
+        self.assertEqual(len(report["evidence_manifest_sha256"]), 64)
         self.assertEqual(report["usability_handoff"], "usability/reconciliation-cli-handoff.json")
         self.assertEqual(len(report["usability_handoff_sha256"]), 64)
         self.assertEqual(len(report["mir_digest"]), 64)
@@ -141,12 +144,14 @@ class QualificationKitTests(unittest.TestCase):
                 "unmarked_unsafe",
                 "ucum_unit_mismatch",
                 "phi_raw_channel",
-                "salus_evidence_debug_profile",
+                "native_evidence_debug_profile",
+                "native_evidence_invalid_usability",
                 "verify_binary_tampered",
             },
         )
         self.assertEqual(report["traceability_rows"], 4)
         self.assertTrue(report["non_release_refused"])
+        self.assertIn("manifest.json", report["evidence_files"])
         self.assertIn("provenance.json", report["evidence_files"])
         self.assertIn("sbom.cdx.json", report["evidence_files"])
         self.assertIn("traceability.json", report["evidence_files"])

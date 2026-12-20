@@ -1,36 +1,36 @@
 #!/usr/bin/env python3
-"""Tests for Stage 7-B & #482: native CLI delegation in tools/salus_sbom_provenance.py
+"""Tests for #530 & #482: native CLI SBOM, provenance, verify-binary, and sealed diagnostics
 (CycloneDX 1.5 / SPDX 2.3 SBOM, salus.provenance.v1, SALDIAG3 Argon2id AEAD sealed diag)."""
+
+from __future__ import annotations
 
 import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-import salus_sbom_provenance as ssp  # noqa: E402
+SALUS = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus")).resolve()
+
+
+def _run_salus(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(SALUS), *args],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 class SbomSealedIntegrityTests(unittest.TestCase):
-    def test_python_wrapper_has_no_custom_xor_or_duplicate_schemas(self) -> None:
-        src = (ROOT / "tools/salus_sbom_provenance.py").read_text(encoding="utf-8")
-        for forbidden in (
-            "_ctr_xor_keystream",
-            "_derive_sealed_subkeys",
-            "salus-sealed-diag-v2",
-            "salus-provenance-v1",
-            "import hmac",
-            '"bomFormat": "CycloneDX"',
-        ):
-            self.assertNotIn(forbidden, src)
+    def test_retired_python_wrapper_is_removed(self) -> None:
+        self.assertFalse((ROOT / "tools/salus_sbom_provenance.py").exists())
 
     def test_reproducible_provenance_sbom_and_integrity_halt(self) -> None:
-        salus = ssp.resolve_salus_binary()
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             src = td_path / "main.sal"
@@ -38,17 +38,16 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             a = td_path / "a.bin"
             b = td_path / "b.bin"
             for idx, out in enumerate((a, b)):
-                res = subprocess.run(
-                    [str(salus), "build", "--release", "-o", str(out), str(src)],
+                res = _run_salus(
+                    "build", "--release", "-o", str(out), str(src),
                     env={**os.environ, "SALUS_CACHE_DIR": str(td_path / f"cache-{idx}")},
-                    text=True,
-                    capture_output=True,
-                    check=True,
                 )
-                self.assertEqual(res.returncode, 0)
-            self.assertTrue(ssp.verify_reproducible(a, b))
+                self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
 
-            cdx = ssp.run_salus_sbom(src, fmt="cyclonedx", salus_path=salus)
+            r_cdx = _run_salus("sbom", "--json", "--format", "cyclonedx", str(src))
+            self.assertEqual(r_cdx.returncode, 0, r_cdx.stderr)
+            cdx = json.loads(r_cdx.stdout)
             self.assertEqual(cdx["bomFormat"], "CycloneDX")
             self.assertEqual(cdx["specVersion"], "1.5")
             by_name = {c["name"]: c for c in cdx["components"]}
@@ -56,50 +55,102 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             self.assertEqual(by_name["monocypher"]["licenses"], [{"expression": "BSD-2-Clause OR CC0-1.0"}])
             self.assertEqual(by_name["libsalus_rt"]["licenses"], [{"expression": "Apache-2.0 WITH LLVM-exception"}])
 
-            spdx = ssp.run_salus_sbom(src, fmt="spdx", salus_path=salus)
+            r_spdx = _run_salus("sbom", "--json", "--format", "spdx", str(src))
+            self.assertEqual(r_spdx.returncode, 0, r_spdx.stderr)
+            spdx = json.loads(r_spdx.stdout)
             self.assertEqual(spdx["spdxVersion"], "SPDX-2.3")
             self.assertEqual(spdx["dataLicense"], "CC0-1.0")
             self.assertEqual(spdx["SPDXID"], "SPDXRef-DOCUMENT")
             spdx_names = {p["name"] for p in spdx["packages"]}
             self.assertEqual(spdx_names, set(by_name))
 
-            prov = ssp.run_salus_provenance(a, src, salus_path=salus)
+            r_prov = _run_salus("provenance", "-b", str(a), "--json", str(src))
+            self.assertEqual(r_prov.returncode, 0, r_prov.stderr)
+            prov = json.loads(r_prov.stdout)
             self.assertEqual(prov["schema"], "salus.provenance.v1")
             self.assertEqual(prov["profile"], "release")
             self.assertTrue(prov["reproducible"])
             self.assertEqual(prov["binary_digest"], hashlib.sha256(a.read_bytes()).hexdigest())
-            self.assertEqual(ssp.check_deployment_integrity(b, prov, salus_path=salus), "OK")
+            prov_file = td_path / "app.prov.json"
+            prov_file.write_text(r_prov.stdout, encoding="utf-8")
 
-            # Tampering triggers fail-closed HALT_AND_QUARANTINE (#70)
+            r_ok = _run_salus("verify-binary", "--provenance", str(prov_file), str(b))
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertEqual(json.loads(r_ok.stdout)["status"], "verified")
+
+            # Tampering triggers fail-closed nonzero exit (#70)
             b.write_bytes(b.read_bytes() + b"\x00")
-            self.assertEqual(ssp.check_deployment_integrity(b, prov, salus_path=salus), "HALT_AND_QUARANTINE")
+            r_tamper = _run_salus("verify-binary", "--provenance", str(prov_file), str(b))
+            self.assertEqual(r_tamper.returncode, 1)
 
     def test_sealed_diagnostic_consent_aead_and_retention(self) -> None:
-        key = "test-32-byte-sealed-diag-key-000"
-        with self.assertRaises(PermissionError):
-            ssp.seal_diagnostic(b"trace-data", consent="   ", key=key, retention_days=14, now_unix=1000000)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            raw = td_path / "diag.log"
+            raw.write_text("trace-data", encoding="utf-8")
+            key_file = td_path / "seal.key"
+            key_file.write_text("test-32-byte-sealed-diag-key-000\n", encoding="utf-8")
+            key_file.chmod(0o600)
+            wrong_key_file = td_path / "wrong.key"
+            wrong_key_file.write_text("wrong-key\n", encoding="utf-8")
+            wrong_key_file.chmod(0o600)
 
-        env, meta = ssp.seal_diagnostic(b"trace-data", consent="C-01", key=key, retention_days=14, now_unix=1000000)
-        env2, _ = ssp.seal_diagnostic(b"trace-data", consent="C-01", key=key, retention_days=14, now_unix=1000000)
-        self.assertTrue(env.startswith(b"SALDIAG3"))
-        self.assertEqual(meta["schema"], "salus.sealed_diag.v3")
-        self.assertEqual(meta["kdf"], {"alg": "argon2id", "m_kib": 19456, "t": 3, "p": 1})
-        self.assertNotEqual(env, env2)
-        self.assertEqual(ssp.unseal_diagnostic(env, key=key, now_unix=1000000 + 10 * 86400), b"trace-data")
+            denied = td_path / "denied.saldiag"
+            r_denied = _run_salus(
+                "seal", "--consent", "   ", "--key-file", str(key_file),
+                "--retention", "14", "--now-unix", "1000000", "-o", str(denied), str(raw),
+            )
+            self.assertEqual(r_denied.returncode, 1)
+            self.assertFalse(denied.exists())
 
-        # Expired retention rejected
-        with self.assertRaises(PermissionError):
-            ssp.unseal_diagnostic(env, key=key, now_unix=1000000 + 15 * 86400)
+            b1 = td_path / "b1.saldiag"
+            b2 = td_path / "b2.saldiag"
+            r_s1 = _run_salus(
+                "seal", "--consent", "C-01", "--key-file", str(key_file),
+                "--retention", "14", "--now-unix", "1000000", "-o", str(b1), str(raw),
+            )
+            r_s2 = _run_salus(
+                "seal", "--consent", "C-01", "--key-file", str(key_file),
+                "--retention", "14", "--now-unix", "1000000", "-o", str(b2), str(raw),
+            )
+            self.assertEqual(r_s1.returncode, 0, r_s1.stderr)
+            self.assertEqual(r_s2.returncode, 0, r_s2.stderr)
+            meta = json.loads(r_s1.stdout)
+            env = b1.read_bytes()
+            env2 = b2.read_bytes()
+            self.assertTrue(env.startswith(b"SALDIAG3"))
+            self.assertEqual(meta["schema"], "salus.sealed_diag.v3")
+            self.assertEqual(meta["kdf"], {"alg": "argon2id", "m_kib": 19456, "t": 3, "p": 1})
+            self.assertNotEqual(env, env2)
 
-        # Wrong key rejected
-        with self.assertRaises(ValueError):
-            ssp.unseal_diagnostic(env, key="wrong-key", now_unix=1000000 + 10 * 86400)
+            r_open = _run_salus(
+                "unseal", "--key-file", str(key_file), "--now-unix", str(1000000 + 10 * 86400), str(b1),
+            )
+            self.assertEqual(r_open.returncode, 0, r_open.stderr)
+            self.assertEqual(r_open.stdout, "trace-data")
 
-        # Tampered ciphertext rejected
-        tampered = bytearray(env)
-        tampered[-1] ^= 0xFF
-        with self.assertRaises(ValueError):
-            ssp.unseal_diagnostic(bytes(tampered), key=key, now_unix=1000000 + 10 * 86400)
+            # Expired retention rejected
+            r_exp = _run_salus(
+                "unseal", "--key-file", str(key_file), "--now-unix", str(1000000 + 15 * 86400), str(b1),
+            )
+            self.assertEqual(r_exp.returncode, 1)
+            self.assertIn("E_SEALED_EXPIRED", r_exp.stderr)
+
+            # Wrong key rejected
+            r_wrong = _run_salus(
+                "unseal", "--key-file", str(wrong_key_file), "--now-unix", str(1000000 + 10 * 86400), str(b1),
+            )
+            self.assertEqual(r_wrong.returncode, 1)
+
+            # Tampered ciphertext rejected
+            tampered = td_path / "tampered.saldiag"
+            buf = bytearray(env)
+            buf[-1] ^= 0xFF
+            tampered.write_bytes(bytes(buf))
+            r_tampered = _run_salus(
+                "unseal", "--key-file", str(key_file), "--now-unix", str(1000000 + 10 * 86400), str(tampered),
+            )
+            self.assertEqual(r_tampered.returncode, 1)
 
 
 if __name__ == "__main__":

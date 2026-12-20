@@ -416,7 +416,7 @@ P2에서는 공개 JPEG-LS 무손실 프레임으로 Salus와 원본 typed 풀�
 | P0 | driver(salus CLI)의 기본 명령, 생성기 문법, 손으로 쓴 파서(CST 보존), 트리 순회 인터프리터, `tests/doc`의 파싱 검사(블록 감싸기, 생략 표시, 문서 서두, 8.6), 파서 퍼저(`tests/fuzz`) |
 | P1a | sema(타입·단위·좌표계·PHI 흐름), MIR, borrow 검사 1차, MIR 인터프리터, 매크로·derive 샌드박스([02](02-syntax.ko.md) 2.11), `tests/ui`·`tests/run`, 문서 타입 검사와 API 스텁, 진단 메시지 목록 |
 | P1b | REPL, DAP, 트레이서, 기록/재생, 핫 리로드([04](04-dual-execution.ko.md) 4.4.3), async 실행기(인터프리터), 결정적 스케줄러·가상 시계·스케줄 탐색, Supervisor, lsp·fmt의 기본 기능 |
-| P2 | codegen(LLVM), 네이티브 런타임(패닉·스택 unwinding, 할당자, async 실행기), 보안 강화(hardening), 교차 검증(differential testing) 하네스, 릴리스 바이너리 검사 도구, 크래시 서명·`release-symbols`, 릴리스 서명(07 7.5) |
+| P2 | codegen(LLVM), 네이티브 런타임(패닉·스택 unwinding, 할당자, async 실행기), 보안 강화(hardening), 교차 검증(differential testing) 하네스, 릴리스 바이너리 검사 도구, 크래시 서명·`release-symbols` *(프로토타입 미구현·기능 동결 이후 연기, `#530`)*, 릴리스 증명(GitHub OIDC/Sigstore 산출물 증명 `#519`; 오프라인 키 서명 설계 07 7.5) |
 | P3 | `std.net`·TLS(SOUP)·C ABI 바인딩 생성기, `med.units`(표시·입력 정책), `med.phi`, `med.coding`, `med.audit`·보안 이벤트·`diag`·`log`, `med.alert`, `med.hl7`(v2, MLLP, ACK), `med.fhir`(R4 클라이언트), `med.ops`의 운영자 경계 API, 설정 검증, 패키지 관리(매니페스트·권한 검사([02](02-syntax.ko.md) 2.12), 패키지 서명과 `salus.lock`([03](03-safety.ko.md) 3.8)), 기본 린트, borrow 검사 2차. 조건부: 바이트코드 단계(MVP 기준 1을 맞추지 못할 때, 8.7) |
 | P3b | `med.dicom` 코어(classic CT 저장값·HU 선형 환산 포함), C-ECHO·C-STORE SCP, 영상 게이트웨이 구성 요소(`med.workflow`: 워크플로 DB와 재시작 복구, 격리, 아웃박스, 감사 아웃박스, 오더 대장·환자 대장과 판, 검사 반영 기록, ADT 수신과 다시 결정, 정정 과업), `med.ops`의 조정 API·CLI와 검토용 내보내기, G3b ③·⑪의 장애 주입 하네스(상태 경계의 강제 종료, 오더 변경 끼워 넣기, 응답 유실과 늦은 도착), 전이표의 소형 모델(P3b 시작 전, 8.6) |
 | P5 | 안전 등급 프로파일(A/B), trace·sbom·evidence(프로필 검사 포함)·audit, 재현 가능 빌드와 출처 증명, 커버리지 측정, 봉인 진단·봉인 입력 캡처, 무결성 자가 검증(선택), 안전 매뉴얼·적격성 검증 키트, CVD·패치 절차 |

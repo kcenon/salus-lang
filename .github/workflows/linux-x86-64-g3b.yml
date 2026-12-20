@@ -28,7 +28,6 @@ on:
       - "tools/quarantine_cli.py"
       - "tools/med_dicom.py"
       - "tools/g3b_reconcile_walkthrough.py"
-      - "tools/salus_evidence.py"
       - ".github/workflows/linux-x86-64-g3b.yml"
   pull_request:
     branches: [develop, main]
@@ -57,7 +56,6 @@ on:
       - "tools/quarantine_cli.py"
       - "tools/med_dicom.py"
       - "tools/g3b_reconcile_walkthrough.py"
-      - "tools/salus_evidence.py"
       - ".github/workflows/linux-x86-64-g3b.yml"
   workflow_dispatch:
 

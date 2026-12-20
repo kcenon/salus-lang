@@ -5,7 +5,6 @@ on:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
-      - "tools/salus_sbom_provenance.py"
       - "tests/prototype/test_sbom_sealed_integrity.py"
       - ".github/workflows/reproducible-build.yml"
   schedule:
@@ -41,62 +40,45 @@ jobs:
           make -C compiler/prototype BUILD_DIR=build-repro-a CXX=clang++ CXXFLAGS="-O2" -j"$(nproc)" all
           make -C compiler/prototype BUILD_DIR=build-repro-b CXX=clang++ CXXFLAGS="-O2" -j"$(nproc)" all
 
-          python3 -B - <<'EOF'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          import sys
-          import tempfile
-          sys.path.insert(0, "tools")
-          import salus_sbom_provenance as prov
+          a_bin="compiler/prototype/build-repro-a/salus"
+          b_bin="compiler/prototype/build-repro-b/salus"
+          a_rt="compiler/prototype/build-repro-a/libsalus_rt.a"
+          b_rt="compiler/prototype/build-repro-b/libsalus_rt.a"
 
-          a_bin = Path("compiler/prototype/build-repro-a/salus")
-          b_bin = Path("compiler/prototype/build-repro-b/salus")
-          a_rt = Path("compiler/prototype/build-repro-a/libsalus_rt.a")
-          b_rt = Path("compiler/prototype/build-repro-b/libsalus_rt.a")
+          cmp -s "$a_bin" "$b_bin"
+          cmp -s "$a_rt" "$b_rt"
 
-          assert prov.verify_reproducible(a_bin, b_bin), "salus binaries are not byte-identical!"
-          assert prov.verify_reproducible(a_rt, b_rt), "libsalus_rt.a archives are not byte-identical!"
+          td="$(mktemp -d "${RUNNER_TEMP:-/tmp}/salus-repro-app-XXXXXX")"
+          trap 'rm -rf "$td"' EXIT
+          printf 'module repro_check;\nfn main() -> i32 { 0 }\n' > "$td/main.sal"
+          SALUS_CACHE_DIR="$td/cache-0" "$a_bin" build --release -o "$td/app_a" "$td/main.sal"
+          SALUS_CACHE_DIR="$td/cache-1" "$b_bin" build --release -o "$td/app_b" "$td/main.sal"
+          cmp -s "$td/app_a" "$td/app_b"
 
-          with tempfile.TemporaryDirectory(prefix="salus-repro-app-") as td_str:
-              td = Path(td_str)
-              src = td / "main.sal"
-              src.write_text("module repro_check;\nfn main() -> i32 { 0 }\n", encoding="utf-8")
-              app_a = td / "app_a"
-              app_b = td / "app_b"
-              for idx, (compiler, out_bin) in enumerate(((a_bin, app_a), (b_bin, app_b))):
-                  res = subprocess.run(
-                      [str(compiler), "build", "--release", "-o", str(out_bin), str(src)],
-                      env={**os.environ, "SALUS_CACHE_DIR": str(td / f"cache-{idx}")},
-                      text=True,
-                      capture_output=True,
-                      check=False,
-                  )
-                  assert res.returncode == 0, res.stderr
-              assert prov.verify_reproducible(app_a, app_b), "compiled .sal outputs are not byte-identical!"
-              app_prov = prov.run_salus_provenance(app_a, src, backend="standalone", salus_path=a_bin)
-              assert app_prov.get("reproducible") is True, app_prov
-              assert prov.check_deployment_integrity(app_b, app_prov, salus_path=b_bin) == "OK"
+          "$a_bin" provenance -b "$td/app_a" --json --backend standalone "$td/main.sal" > "$td/app.prov.json"
+          tr -d ' \n\r\t' < "$td/app.prov.json" | grep -q '"reproducible":true'
+          "$b_bin" verify-binary --provenance "$td/app.prov.json" "$td/app_b" > "$td/verify.json"
+          tr -d ' \n\r\t' < "$td/verify.json" | grep -q '"status":"verified"'
 
-          salus_sha = prov.sha256_bytes(a_bin.read_bytes())
-          rt_sha = prov.sha256_bytes(a_rt.read_bytes())
-          rec = {
-              "schema": "salus.reproducible_build.v1",
-              "artifact": a_bin.name,
-              "sha256": salus_sha,
-              "runtime_archive": a_rt.name,
-              "runtime_sha256": rt_sha,
-              "source_commit": os.environ.get("GITHUB_SHA", "ci"),
-              "toolchain": "clang++",
-              "source_date_epoch": 1700000000,
-              "profile": "release",
-              "reproducible": True,
-              "app_provenance": app_prov,
+          salus_sha="$(sha256sum "$a_bin" | awk '{print $1}')"
+          rt_sha="$(sha256sum "$a_rt" | awk '{print $1}')"
+          app_prov="$(tr -d '\r\n' < "$td/app.prov.json")"
+          cat > /tmp/repro-provenance.json <<EOF
+          {
+            "schema": "salus.reproducible_build.v1",
+            "artifact": "salus",
+            "sha256": "${salus_sha}",
+            "runtime_archive": "libsalus_rt.a",
+            "runtime_sha256": "${rt_sha}",
+            "source_commit": "${GITHUB_SHA:-ci}",
+            "toolchain": "clang++",
+            "source_date_epoch": 1700000000,
+            "profile": "release",
+            "reproducible": true,
+            "app_provenance": ${app_prov}
           }
-          Path("/tmp/repro-provenance.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
-          print("REPRODUCIBLE_BUILD_OK sha256=" + salus_sha)
           EOF
+          echo "REPRODUCIBLE_BUILD_OK sha256=${salus_sha}"
 
       - name: Run SBOM, provenance, and deployment integrity verification tests
         env:

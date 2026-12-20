@@ -252,11 +252,10 @@ jobs:
             --target "${TARGET_TRIPLE}" \
             --output "dist/${ARTIFACT_NAME}.cyclonedx.sbom.json"
           python3 -IB - <<'EOF'
-          import json, os, sys
+          import hashlib, json, os, subprocess, sys, tempfile
           from pathlib import Path
           sys.path.insert(0, "tools")
           import g4_review_dossier as g4
-          import salus_sbom_provenance as prov
 
           salus_bin = Path("compiler/prototype/build/salus")
           salus_ver = Path("VERSION").read_text(encoding="utf-8").strip()
@@ -264,10 +263,10 @@ jobs:
           hello_sal = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello.sal"
           hello_host_bin = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello_host_bin"
           art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
-          digest = prov.sha256_bytes(art.read_bytes())
+          digest = hashlib.sha256(art.read_bytes()).hexdigest()
           vsix_path = Path("dist") / f"salus-{os.environ['VSIX_TARGET']}-{core_ver}.vsix"
           assert vsix_path.is_file(), vsix_path
-          vsix_digest = prov.sha256_bytes(vsix_path.read_bytes())
+          vsix_digest = hashlib.sha256(vsix_path.read_bytes()).hexdigest()
 
           sbom_path = Path(f"dist/{os.environ['ARTIFACT_NAME']}.cyclonedx.sbom.json")
           sbom_text = sbom_path.read_text(encoding="utf-8")
@@ -301,13 +300,25 @@ jobs:
           lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
           simdutf_pin = lock_doc["transitive_soup"]["simdutf"]
 
-          smoke_prov = prov.run_salus_provenance(
-              hello_host_bin, hello_sal, backend="standalone", salus_path=salus_bin
+          prov_res = subprocess.run(
+              [str(salus_bin), "provenance", "-b", str(hello_host_bin), "--json", "--backend", "standalone", str(hello_sal)],
+              text=True, capture_output=True, check=True,
           )
+          smoke_prov = json.loads(prov_res.stdout)
           assert smoke_prov.get("reproducible") is True, smoke_prov
-          assert prov.check_deployment_integrity(hello_host_bin, smoke_prov, salus_path=salus_bin) == "OK"
-          ok_bin, verified_bin = prov.verify_binary(hello_host_bin, smoke_prov, salus_path=salus_bin)
-          assert ok_bin is True, verified_bin
+          with tempfile.NamedTemporaryFile("w", suffix=".prov.json", delete=False, encoding="utf-8") as tf:
+              tf.write(prov_res.stdout)
+              prov_tmp = Path(tf.name)
+          try:
+              vb_res = subprocess.run(
+                  [str(salus_bin), "verify-binary", "--provenance", str(prov_tmp), str(hello_host_bin)],
+                  text=True, capture_output=True, check=False,
+              )
+              assert vb_res.returncode == 0, vb_res.stderr
+              verified_bin = json.loads(vb_res.stdout)
+              assert verified_bin.get("status") == "verified", verified_bin
+          finally:
+              prov_tmp.unlink(missing_ok=True)
 
           rec = {
               "schema": "salus.toolchain_release_provenance.v1",
@@ -323,9 +334,9 @@ jobs:
               "signing_mode": "github-oidc-attestation",
               "target": os.environ["TARGET_TRIPLE"],
               "toolchain": os.environ["CXX_NAME"],
-              "salus_binary_sha256": prov.sha256_bytes(salus_bin.read_bytes()),
-              "runtime_archive_sha256": prov.sha256_bytes(Path("compiler/prototype/build/libsalus_rt.a").read_bytes()),
-              "kcenon_lock_sha256": prov.sha256_bytes(lock_path.read_bytes()),
+              "salus_binary_sha256": hashlib.sha256(salus_bin.read_bytes()).hexdigest(),
+              "runtime_archive_sha256": hashlib.sha256(Path("compiler/prototype/build/libsalus_rt.a").read_bytes()).hexdigest(),
+              "kcenon_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
               "simdutf_pin": {
                   "version": simdutf_pin["version"],
                   "ref": simdutf_pin["ref"],

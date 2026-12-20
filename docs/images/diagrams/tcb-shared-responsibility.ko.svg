@@ -74,7 +74,7 @@
   <circle cx="509.5" cy="272.5" r="2.6" fill="#059669"/>
   <text x="518" y="276" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">provenance.json에 salus 및 libsalus_rt.a SHA-256 고정</text>
   <circle cx="509.5" cy="293.5" r="2.6" fill="#059669"/>
-  <text x="518" y="297" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">배포 호스트에서 적격성 검증 키트 실행 → evidence-manifest.json</text>
+  <text x="518" y="297" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">배포 호스트에서 적격성 검증 키트 실행 → evidence/manifest.json</text>
   <circle cx="509.5" cy="314.5" r="2.6" fill="#059669"/>
   <text x="518" y="318" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">IEC 62366 사용적합성 파일 총괄 및 CLI 조정(reconciliation) 위험 완화</text>
   <circle cx="509.5" cy="335.5" r="2.6" fill="#059669"/>
