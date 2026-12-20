@@ -12,15 +12,26 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PLAN_PATH = ROOT / "review" / "g2-coverage" / "plan.json"
+VERSION_PATH = ROOT / "VERSION"
 MACOS_ARM64_DIR = ROOT / "review" / "target-approval" / "macos-arm64"
 LINUX_ARM64_DIR = ROOT / "review" / "target-approval" / "linux-arm64"
+LINUX_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "linux-arm64-target-approval.yml"
+MACOS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "macos-arm64-target-approval.yml"
+APPROVAL_DOC_PATH = ROOT / "docs" / "prereg" / "v1.1-native-target-approval.md"
+ADR_013_DOC_PATH = ROOT / "docs" / "adr" / "adr-013-posix-v1-platform-policy.md"
 
 
 def _sha256_file(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def validate_target_approval_dir(directory: pathlib.Path, *, expected_arch: str, expected_host: str) -> dict:
+def validate_target_approval_dir(
+    directory: pathlib.Path,
+    *,
+    expected_arch: str,
+    expected_host: str,
+    expected_version: str | None = None,
+) -> dict:
     env_path = directory / "env.txt"
     normal_path = directory / "normal.json"
     sanitized_path = directory / "sanitized.json"
@@ -42,6 +53,10 @@ def validate_target_approval_dir(directory: pathlib.Path, *, expected_arch: str,
             raise AssertionError(f"missing {key} in {env_path}")
     if env_map["arch"] != expected_arch:
         raise AssertionError(f"expected arch={expected_arch!r}, got {env_map['arch']!r}")
+    if expected_version is not None and env_map.get("version") != expected_version:
+        raise AssertionError(
+            f"expected version={expected_version!r}, got {env_map.get('version')!r} in {env_path}"
+        )
 
     plan_sha = _sha256_file(PLAN_PATH)
     normal = json.loads(normal_path.read_text(encoding="utf-8"))
@@ -92,6 +107,7 @@ def validate_target_approval_dir(directory: pathlib.Path, *, expected_arch: str,
 
     return {
         "commit": env_map["commit"],
+        "version": env_map.get("version", ""),
         "arch": env_map["arch"],
         "host": expected_host,
         "normal_cases": normal["matched"],
@@ -104,9 +120,14 @@ def validate_target_approval_dir(directory: pathlib.Path, *, expected_arch: str,
 
 class TargetApprovalContractTests(unittest.TestCase):
     def test_macos_arm64_approval_evidence_satisfies_issue_89(self) -> None:
+        expected_version = VERSION_PATH.read_text(encoding="utf-8").strip()
         summary = validate_target_approval_dir(
-            MACOS_ARM64_DIR, expected_arch="arm64", expected_host="Darwin-arm64",
+            MACOS_ARM64_DIR,
+            expected_arch="arm64",
+            expected_host="Darwin-arm64",
+            expected_version=expected_version,
         )
+        self.assertEqual(summary["version"], expected_version)
         self.assertEqual(summary["normal_cases"], 16)
         self.assertEqual(summary["sanitized_cases"], 16)
         self.assertGreaterEqual(summary["observation_points"], 24)
@@ -114,14 +135,62 @@ class TargetApprovalContractTests(unittest.TestCase):
         self.assertEqual(summary["ct_hu_matched"], 42)
 
     def test_linux_arm64_approval_evidence_satisfies_issue_89(self) -> None:
+        expected_version = VERSION_PATH.read_text(encoding="utf-8").strip()
         summary = validate_target_approval_dir(
-            LINUX_ARM64_DIR, expected_arch="aarch64", expected_host="Linux-aarch64",
+            LINUX_ARM64_DIR,
+            expected_arch="aarch64",
+            expected_host="Linux-aarch64",
+            expected_version=expected_version,
         )
+        self.assertEqual(summary["version"], expected_version)
         self.assertEqual(summary["normal_cases"], 16)
         self.assertEqual(summary["sanitized_cases"], 16)
         self.assertGreaterEqual(summary["observation_points"], 24)
         self.assertEqual(summary["unit_oracle_passed"], 398)
         self.assertEqual(summary["ct_hu_matched"], 42)
+
+    def test_arm64_target_approval_workflows_and_adr013_alignment(self) -> None:
+        expected_version = VERSION_PATH.read_text(encoding="utf-8").strip()
+        linux_wf = LINUX_WORKFLOW_PATH.read_text(encoding="utf-8")
+        for token in (
+            "ubuntu-24.04-arm",
+            "measure.py",
+            "--sanitize-native",
+            "rehearse.py",
+            "compare_engines.py",
+            "--check-dir",
+            "--arch aarch64",
+            "--host Linux-aarch64",
+        ):
+            self.assertIn(token, linux_wf)
+
+        macos_wf = MACOS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        for token in (
+            "macos-latest",
+            "measure.py",
+            "--sanitize-native",
+            "rehearse.py",
+            "compare_engines.py",
+            "--check-dir",
+            "--arch arm64",
+            "--host Darwin-arm64",
+            "detect_leaks=0",
+        ):
+            self.assertIn(token, macos_wf)
+
+        approval_doc = APPROVAL_DOC_PATH.read_text(encoding="utf-8")
+        for token in (
+            "ADR-013",
+            "macos-arm64-target-approval.yml",
+            "linux-arm64-target-approval.yml",
+            "Fail-Closed",
+            expected_version,
+        ):
+            self.assertIn(token, approval_doc)
+        self.assertNotIn("Build/smoke only", approval_doc)
+
+        self.assertTrue(ADR_013_DOC_PATH.is_file())
+        self.assertIn("#89", ADR_013_DOC_PATH.read_text(encoding="utf-8"))
 
 
 def _main(argv: list[str] | None = None) -> int:

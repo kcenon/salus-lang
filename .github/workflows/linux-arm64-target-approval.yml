@@ -4,6 +4,7 @@ on:
   push:
     branches: [develop, main]
     paths:
+      - "VERSION"
       - "compiler/prototype/**"
       - "stdlib/**"
       - "runtime/abi/**"
@@ -16,6 +17,7 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
+      - "VERSION"
       - "compiler/prototype/**"
       - "stdlib/**"
       - "runtime/abi/**"
@@ -56,6 +58,7 @@ jobs:
           mkdir -p artifacts/target-approval-linux-arm64
           {
             echo "commit=$(git rev-parse HEAD)"
+            echo "version=$(tr -d '\r\n' < VERSION)"
             echo "arch=$(uname -m)"
             echo "os=$(uname -s)"
             echo "kernel=$(uname -r)"
