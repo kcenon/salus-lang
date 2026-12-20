@@ -44,11 +44,15 @@ try {
     return name !== ".claude" && name !== ".DS_Store" && !name.startsWith("._");
   };
   fs.mkdirSync(path.join(stage, "bin"), { recursive: true });
-  for (const file of ["package.json", ...manifest.files.filter(file => file !== "bin/" && file !== "share/")]) {
+  const rootNoticeFiles = new Set(["LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt"]);
+  for (const file of ["package.json", ...manifest.files.filter(file => file !== "bin/" && file !== "share/" && !rootNoticeFiles.has(file))]) {
     fs.cpSync(path.join(root, file), path.join(stage, file), {
       recursive: true,
       filter: filterStageAsset
     });
+  }
+  for (const noticeFile of rootNoticeFiles) {
+    fs.copyFileSync(path.resolve(root, "../..", noticeFile), path.join(stage, noticeFile));
   }
   for (const file of ["salus", "libsalus_rt.a"]) {
     fs.copyFileSync(path.join(build, file), path.join(stage, "bin", file));
@@ -84,8 +88,6 @@ try {
   const packages = new Set(Object.keys(bundled.metafile.inputs)
     .map(file => file.match(/^node_modules\/([^/]+)\//)?.[1]).filter(Boolean));
   const notices = new Map();
-  const cryptoLicense = fs.readFileSync(path.join(root, "../../compiler/prototype/third_party/monocypher/LICENCE.md"), "utf8");
-  notices.set(cryptoLicense.trimEnd(), ["Monocypher 4.0.3"]);
   for (const name of [...packages].sort()) {
     const dir = path.join(root, "node_modules", name);
     const { version } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
@@ -106,7 +108,7 @@ try {
   const vsceArgs = ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package"];
   if (isPrerelease) vsceArgs.push("--pre-release");
   vsceArgs.push(
-    "--target", target, "--no-dependencies", "--allow-missing-repository", "--skip-license",
+    "--target", target, "--no-dependencies", "--allow-missing-repository",
     "--baseContentUrl", "https://github.com/kcenon/salus-lang/blob/main/editors/vscode",
     "--baseImagesUrl", "https://raw.githubusercontent.com/kcenon/salus-lang/main/editors/vscode",
     "--out", output);

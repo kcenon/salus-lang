@@ -28,6 +28,10 @@ class MultiplatformDockerContractTest(unittest.TestCase):
         self.assertIn("/usr/local/lib/salus/libsalus_rt.a", text)
         self.assertIn("ln -s /usr/local/lib/salus/salus /usr/local/bin/salus", text)
         self.assertIn("/usr/local/lib/salus/libsalus_rt_sanitized.a", text)
+        self.assertIn('org.opencontainers.image.licenses="Apache-2.0 WITH LLVM-exception"', text)
+        self.assertIn("/usr/local/lib/salus/share/salus/licenses/", text)
+        for notice in ("LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt"):
+            self.assertIn(notice, text)
 
         # Non-root runtime user
         self.assertIn("useradd", text)

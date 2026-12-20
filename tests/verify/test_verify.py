@@ -1315,8 +1315,11 @@ class StageInputsCoverReads(unittest.TestCase):
         ("g1-comparison", "README.md"): "prepare.py가 만드는 묶음 안의 파일 이름이다(내용은 review/g1-comparison/participant.md)",
         ("suite-registry", "compiler/prototype"): "격리된 사본에 만드는 빈 디렉터리 이름이다",
         ("multiplatform-docker", "default.profraw"): ".dockerignore에 포함되어야 하는 패턴 문자열을 검증할 뿐 파일을 읽지 않는다",
-        **{(sid, "README.md"): "확장 package.json의 파일 목록이다(editors/vscode/README.md, 항목 editors/vscode/에 든다)"
-           for sid in ("editor-lint", "debug-adapter", "test-explorer", "editor-modules")},
+        **{(sid, name): "확장 package.json/package.cjs의 파일 목록이다(패키징 산출물이며 해당 시험 단계가 직접 읽지 않는다)"
+           for sid in ("editor-lint", "debug-adapter", "test-explorer", "editor-modules")
+           for name in ("README.md", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt")},
+        ("cli-cross-target", "README.md"): "확장 package.json/package.cjs가 가리키는 editors/vscode/README.md다(editors/vscode/에 든다)",
+        ("cli-cross-target", "tools/verify.py"): "standalone VS Code 템플릿에 저장소 내부 경로가 없는지 검증하는 금지 토큰 문자열이며 파일을 읽지 않는다",
         ("verify-tests", "README.md"): "가져온 tools/doccheck 모듈이 받은 root 아래에서 찾는 이름이다(가짜 체크아웃)",
         ("verify-tests", "spec/diagnostics.md"): "위와 같다",
         ("verify-tests", "spec/korean-terminology.json"): "위와 같다",

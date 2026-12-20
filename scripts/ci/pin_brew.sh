@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install and record exact versions of Homebrew formulas for reproducible macOS CI runs (K-7).
+# Install and record exact installed versions of Homebrew formulas (honest snapshot).
 set -euo pipefail
 
 FORMULAS=("$@")
@@ -9,5 +9,9 @@ fi
 
 HOMEBREW_NO_AUTO_UPDATE=1 brew install "${FORMULAS[@]}"
 
-echo "=== Pinned Homebrew Formula Versions ==="
-brew list --versions "${FORMULAS[@]}" | sort
+echo "=== Installed Homebrew Formula Versions (Recorded Snapshot, Unpinned) ==="
+SNAPSHOT="$(brew list --versions "${FORMULAS[@]}" | sort -u)"
+printf '%s\n' "$SNAPSHOT"
+if [ -n "${SALUS_BREW_RECORD_OUT:-}" ]; then
+  printf '%s\n' "$SNAPSHOT" > "${SALUS_BREW_RECORD_OUT}"
+fi

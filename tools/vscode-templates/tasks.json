@@ -1,0 +1,54 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "salus: check active file",
+      "type": "shell",
+      "command": "salus check \"${file}\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: run active file (MIR)",
+      "type": "shell",
+      "command": "salus run --engine mir \"${file}\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: test active file",
+      "type": "shell",
+      "command": "salus test \"${file}\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "test",
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: build active file (release)",
+      "type": "shell",
+      "command": "salus build --release \"${file}\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    }
+  ]
+}

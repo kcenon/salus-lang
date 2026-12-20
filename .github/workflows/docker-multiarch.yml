@@ -9,6 +9,10 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
+      - LICENSE
+      - NOTICE
+      - TRADEMARKS.md
+      - THIRD-PARTY-NOTICES.txt
       - VERSION
       - compiler/prototype/**
       - stdlib/**
@@ -123,7 +127,13 @@ jobs:
           chmod a+rwx "$RUNNER_TEMP/smoke"
 
           if [ "${{ matrix.target }}" = "cli" ]; then
-            docker run --rm --entrypoint /bin/sh "salus-test:cli-${{ matrix.arch }}" -c 'test "$(uname -m)" = "'"${{ matrix.uname_m }}"'"'
+            test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "salus-test:cli-${{ matrix.arch }}")" = "Apache-2.0 WITH LLVM-exception"
+            docker run --rm --entrypoint /bin/sh "salus-test:cli-${{ matrix.arch }}" -ec '
+              test "$(uname -m)" = "'"${{ matrix.uname_m }}"'"
+              for f in LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt; do
+                test -s "/usr/local/lib/salus/share/salus/licenses/$f"
+              done
+            '
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" check /workspace/hello.sal
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" run /workspace/hello.sal
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" run --engine mir /workspace/hello.sal

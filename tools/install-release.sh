@@ -71,7 +71,11 @@ for req in \
     "$SCRIPT_DIR/bin/salus" \
     "$SCRIPT_DIR/bin/libsalus_rt.a" \
     "$SCRIPT_DIR/share/salus/stdlib/salus/strings.sal" \
-    "$SCRIPT_DIR/share/salus/runtime/abi"
+    "$SCRIPT_DIR/share/salus/runtime/abi" \
+    "$SCRIPT_DIR/LICENSE" \
+    "$SCRIPT_DIR/NOTICE" \
+    "$SCRIPT_DIR/TRADEMARKS.md" \
+    "$SCRIPT_DIR/THIRD-PARTY-NOTICES.txt"
 do
     if [ ! -e "$req" ]; then
         printf 'install.sh: incomplete release archive; missing %s\n' "$req" >&2
@@ -79,7 +83,7 @@ do
     fi
 done
 
-mkdir -p "$PREFIX/bin" "$PREFIX/lib/salus" "$PREFIX/share/salus/stdlib" "$PREFIX/share/salus/runtime"
+mkdir -p "$PREFIX/bin" "$PREFIX/lib/salus" "$PREFIX/share/salus/stdlib" "$PREFIX/share/salus/runtime" "$PREFIX/share/salus/licenses"
 
 cp "$SCRIPT_DIR/bin/salus" "$PREFIX/bin/salus"
 chmod 0755 "$PREFIX/bin/salus"
@@ -111,6 +115,11 @@ fi
 if [ -f "$SCRIPT_DIR/VERSION" ]; then
     cp "$SCRIPT_DIR/VERSION" "$PREFIX/share/salus/VERSION"
 fi
+
+for doc in LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt; do
+    cp "$SCRIPT_DIR/$doc" "$PREFIX/share/salus/licenses/$doc"
+    chmod 0644 "$PREFIX/share/salus/licenses/$doc"
+done
 
 "$PREFIX/bin/salus" --version >/dev/null
 printf 'module _install_check;\nimport salus.strings;\nfn main() { let _ = strings::len("ok"); }\n' \

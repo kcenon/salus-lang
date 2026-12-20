@@ -86,13 +86,29 @@ class TestCliSbomProvenance(unittest.TestCase):
             self.assertTrue(scopes.issubset({"required", "optional", "excluded"}))
             self.assertIn("required", scopes)
             by_name = {c["name"]: c for c in sbom["components"]}
+            expected_statuses = {
+                "salus": ("pre-release", "active"),
+                "libsalus_rt": ("pre-release", "active"),
+                "picosha2": ("unmaintained",),
+                "monocypher": ("unknown", "active"),
+                "helper": ("unknown",),
+            }
             for req_soup in ("monocypher", "picosha2", "libsalus_rt", "helper"):
                 self.assertIn(req_soup, by_name)
                 props = {p["name"]: p["value"] for p in by_name[req_soup].get("properties", [])}
                 self.assertIn(props.get("salus:component_class"), ("soup", "runtime"))
-                self.assertEqual(props.get("salus:support_status"), "supported")
-                self.assertRegex(props.get("salus:eol_date", ""), r"^\d{4}-\d{2}-\d{2}$")
+                self.assertIn(props.get("salus:support_status"), expected_statuses[req_soup])
+                self.assertEqual(props.get("salus:eol_date"), "unknown")
                 self.assertTrue(by_name[req_soup].get("licenses"))
+            for host_comp in ("host-clang-llvm", "host-libc-libcxx"):
+                self.assertIn(host_comp, by_name)
+                hprops = {p["name"]: p["value"] for p in by_name[host_comp].get("properties", [])}
+                self.assertEqual(hprops.get("salus:support_status"), "host-managed")
+                self.assertEqual(hprops.get("salus:eol_date"), "unknown")
+                self.assertEqual(hprops.get("salus:hash_status"), "host-dynamic-library")
+            sbom_dump = json.dumps(sbom)
+            for fake_date in ("2028-12-31", "2029-12-31", "2029-09-07", "2030-12-31"):
+                self.assertNotIn(fake_date, sbom_dump)
             self.assertEqual(
                 by_name["salus"]["hashes"],
                 [{"alg": "SHA-256", "content": hashlib.sha256(SALUS.read_bytes()).hexdigest()}],
@@ -216,7 +232,13 @@ class TestCliSbomProvenance(unittest.TestCase):
             self.assertEqual(set(spdx_by_name), set(by_name))
             described = {rel["relatedSpdxElement"] for rel in spdx["relationships"] if rel["relationshipType"] == "DESCRIBES"}
             self.assertEqual(described, {p["SPDXID"] for p in spdx["packages"]})
-            self.assertIn("salus:support_status=supported", spdx_by_name["monocypher"]["comment"])
+            mono_props = {p["name"]: p["value"] for p in by_name["monocypher"].get("properties", [])}
+            mono_status = mono_props["salus:support_status"]
+            self.assertIn(f"salus:support_status={mono_status}", spdx_by_name["monocypher"]["comment"])
+            self.assertIn("salus:eol_date=unknown", spdx_by_name["monocypher"]["comment"])
+            spdx_dump = json.dumps(spdx)
+            for fake_date in ("2028-12-31", "2029-12-31", "2029-09-07", "2030-12-31"):
+                self.assertNotIn(fake_date, spdx_dump)
 
             r_bad_fmt = run_salus("sbom", "--format", "unknown", str(app_sal))
             self.assertEqual(r_bad_fmt.returncode, 2)
