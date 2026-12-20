@@ -1,0 +1,10 @@
+module experiment;
+
+fn f(p: Point3<Lps>) {}
+
+fn c01() { let a: Point3<Lps> = Point3::<Ras>::new(1[mm], 2[mm], 3[mm]); } // expect-error: E_SPACE
+fn c02() { let a = Point3::<Ras>::new(1[mm], 2[mm], 3[mm]) as Point3<Lps>; } // expect-error: E_SPACE
+fn c03() { let a = Affine::<Lps,Ras>::flip_xy() * Point3::<Ras>::new(1[mm], 2[mm], 3[mm]); } // expect-error: E_SPACE
+fn c04() { f(Point3::<Ras>::new(1[mm], 2[mm], 3[mm])); } // expect-error: E_SPACE
+
+fn main() {}

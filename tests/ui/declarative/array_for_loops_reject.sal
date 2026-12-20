@@ -1,0 +1,20 @@
+module moved;
+
+struct G;
+fn take(g: G) {}
+
+fn c01() { for x in 3 {} } // expect-error: E_TYPE
+fn c02() { for x in Phi::new("redacted") {} } // expect-error: E_PHI
+fn c03() { for x in [Phi::new("redacted")] { io::println(x); } } // expect-error: E_PHI
+fn c04() { for true in [true, false] {} } // expect-error: E_MATCH
+fn c05() { for x in [true] { x = false; } } // expect-error: E_TYPE
+fn c06() { for x in [true] { 3 } } // expect-error: E_TYPE
+fn c07() { for x in [true] {} io::println(x); } // expect-error: E_NAME
+async fn c08() { for x in ["a"] { task::scope(async |s| { break; }).await; } } // expect-error: E_TYPE
+fn c09() { for _ in { break; [true] } {} } // expect-error: E_TYPE
+fn c10() { for await x in [true] {} } // expect-error: E_TYPE
+fn c12() { let xs = [G {}]; for g in xs { take(g); } io::println(xs.len()); } // expect-error: E_MOVE
+fn c13() { let g = G {}; for _ in [true; 2] { take(g); } } // expect-error: E_MOVE
+fn c14() { let g = G {}; for _ in [true; 1] { take(g); } take(g); } // expect-error: E_MOVE
+
+fn main() {}

@@ -1,0 +1,9 @@
+module work;
+struct Dial {
+    amount: i32;
+    fn replace(&mut self, amount: i32) -> i32 { self.amount = amount; amount }
+}
+fn main() {
+    var dial = Dial { amount: 1 };
+    assert(dial.replace(2) > 1); // expect-error: E_TYPE predicate cannot call a mutable method
+}

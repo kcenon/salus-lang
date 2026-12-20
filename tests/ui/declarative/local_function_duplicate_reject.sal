@@ -1,0 +1,3 @@
+module sample;
+fn outer() { fn repeat() {} fn repeat() {} } // expect-error: E_NAME declared twice in this block
+fn main() {}

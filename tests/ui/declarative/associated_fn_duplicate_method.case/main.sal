@@ -1,0 +1,6 @@
+module sample;
+import volume as v;
+import volume.{Volume, RenderJob as Job};
+
+struct Duplicate { fn make() {} fn make() {} } // expect-error: E_NAME:36
+fn main() {}

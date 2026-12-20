@@ -1,0 +1,19 @@
+module exact_units;
+
+fn c01() { let t = 1000[ms] as i32[s]; } // expect-error: E_UNIT could lose a remainder
+fn c02() { let t = 3[kg/min] as i32[mg/s]; } // expect-error: E_UNIT could lose a remainder
+fn c03() { let t = 1[ms] as i32[kg]; } // expect-error: E_UNIT measure different quantities
+fn c04() { let t = 0[Cel] as i32[K]; } // expect-error: E_UNIT cannot change the origin
+fn c05() { let t = 1[K] as i32[Cel]; } // expect-error: E_UNIT cannot change the origin
+fn c06() { let t: i32[ms] = 1.0[ms]; } // expect-error: E_TYPE expects i32[ms]
+fn c07() { let t: i32[ms] = 1; } // expect-error: E_UNIT expects i32[ms] but receives i32
+fn c08() { let t: i32[s] = 1[ms]; } // expect-error: E_UNIT expects i32[s] but receives i32[ms]
+fn c09() { let duration: i32[ms] = 1[ms]; let t: i32 = duration; } // expect-error: E_UNIT expects i32 but receives i32[ms]
+fn c10() { let duration: i32[ms] = 1[ms]; let t = duration as i32; } // expect-error: E_UNIT cannot drop or change its unit
+fn c11() { let duration: i32[ms] = 1[ms]; let t: i64 = duration.into(); } // expect-error: E_TYPE cannot convert i32[ms] to i64
+fn c12() { let duration: i32[ms] = 1[ms]; let t = duration / 2; } // expect-error: E_UNIT integer quantities support addition and subtraction
+fn c13() { let duration: i32[ms] = 1[ms]; let a = [1, 2]; let t = a[duration]; } // expect-error: E_UNIT array index
+fn c14() { let duration: i32[ms] = 1[ms]; let t = duration..2; } // expect-error: E_UNIT range
+fn c15() { let duration: i32[ms] = 1[ms]; let t = match duration { 1 => true, _ => false }; } // expect-error: E_TYPE integer quantity patterns
+
+fn main() {}

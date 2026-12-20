@@ -1,0 +1,10 @@
+module proof;
+
+fn c01() -> i32 { match true { _ => return false } } // expect-error: E_TYPE expects i32
+fn c02() -> i32 { match true { _ => return } } // expect-error: E_TYPE bare `return;`
+fn c03() { match true { _ => return true } } // expect-error: E_TYPE returns void
+fn c06() { let p = || { match true { _ => return } }; p(); } // expect-error: E_TYPE use a tail expression
+fn c07() { let p = move || { match true { _ => return } }; p(); } // expect-error: E_TYPE a move closure result
+async fn c08() { task::scope(async |scope| { match true { _ => return } }).await; } // expect-error: E_TYPE inside a `task::scope`
+
+fn main() {}

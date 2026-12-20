@@ -1,0 +1,8 @@
+module jobs;
+
+fn helper() -> i32 { io::println(1); 1 }
+fn read() -> i32 { helper() }
+
+async fn main() {
+    task::scope(async |s| { s.spawn_parallel(read()); }).await; // expect-error: E_TYPE write output
+}

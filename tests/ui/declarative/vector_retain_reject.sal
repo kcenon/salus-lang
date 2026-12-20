@@ -1,0 +1,14 @@
+module work;
+
+struct Token;
+fn take(token: Token) {}
+
+fn c01() { let items = Vec::<i32>::new(); items.retain(|_| true); } // expect-error: E_TYPE requires a named var
+fn c02() { var items = Vec::<i32>::new(); items.retain(3); } // expect-error: E_TYPE non-capturing closure
+fn c03() { var items = Vec::<i32>::new(); items.retain(|a, b| true); } // expect-error: E_TYPE one parameter
+fn c04() { var items = Vec::<i32>::new(); items.retain(|n| n); } // expect-error: E_TYPE expects bool but receives i32
+fn c05() { var items = Vec::<i32>::new(); let lower: i32 = 3; items.retain(|n| n > lower); } // expect-error: E_BORROW cannot capture `lower`
+fn c06() { var items = Vec::<i32>::new(); for n in &items { items.retain(|_| false); } } // expect-error: E_BORROW borrowed for iteration
+fn c07() { var items = Vec::<Token>::new(); items.retain(|token| { take(token); true }); } // expect-error: E_BORROW shared structure parameter
+
+fn main() {}

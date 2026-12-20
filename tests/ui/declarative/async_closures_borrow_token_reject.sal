@@ -1,0 +1,52 @@
+module proof;
+
+struct Store {
+    value: i32;
+    fn read(&self, n: i32) -> i32 { self.value + n }
+}
+struct Server;
+
+fn c01() {
+    let server = Server {};
+    let store = Store { value: 4 };
+    server.on_store(async |request| store.read(request)); // expect-error: E_BORROW:21 cannot capture a borrow of `store`
+}
+
+fn c02() {
+    let store = Store { value: 4 };
+    let f = async || { let store = store.value; store }; // expect-error: E_BORROW:13 cannot capture a borrow of `store`
+}
+
+fn c03() {
+    let label = String::from("value");
+    let view = &label;
+    let f = async || view; // expect-error: E_BORROW:13 cannot capture a borrow of `view`
+}
+
+fn c04() {
+    let label = String::from("value");
+    let f = async || label.clone(); // expect-error: E_BORROW:13 cannot capture a borrow of `label`
+}
+
+fn c05() {
+    let label = String::from("value");
+    let f = async || io::println(label); // expect-error: E_BORROW:13 cannot capture a borrow of `label`
+}
+
+fn c06() {
+    let label = String::from("value");
+    let f = async || text::byte_len(label); // expect-error: E_BORROW:13 cannot capture a borrow of `label`
+}
+
+fn c07() {
+    let label = String::from("value");
+    let f = async || String::from(label); // expect-error: E_BORROW:13 cannot capture a borrow of `label`
+}
+
+fn c08() {
+    let label = String::from("value");
+    let None = &label;
+    let f = async || { if let None = (Option::None as Option<i32>) { io::println(None); } }; // expect-error: E_BORROW:13 cannot capture a borrow of `None`
+}
+
+fn main() {}

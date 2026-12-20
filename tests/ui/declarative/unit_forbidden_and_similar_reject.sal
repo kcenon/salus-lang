@@ -1,0 +1,15 @@
+module experiment;
+
+fn c01() { let n = 1[cc]; } // expect-error: E_UNIT forbidden unit abbreviation 'cc' at character 1 of unit 'cc'; use 'mL' instead
+fn c02() { let n = 1[ug/cc]; } // expect-error: E_UNIT forbidden unit abbreviation 'cc' at character 4 of unit 'ug/cc'; use 'mL' instead
+fn c03() { let n: f64[cc] = 1[mL]; } // expect-error: E_UNIT forbidden unit abbreviation 'cc' at character 1 of unit 'cc'; use 'mL' instead
+fn c04() { let n = 1[mL] as f64[cc]; } // expect-error: E_UNIT forbidden unit abbreviation 'cc' at character 1 of unit 'cc'; use 'mL' instead
+fn c05() { let n = 1[MCG]; } // expect-error: E_UNIT unknown unit symbol 'MCG'
+fn c06() { let n = 1[mcG]; } // expect-error: E_UNIT unknown unit symbol 'mcG'
+fn c07() { let n = 1[mcg1x]; } // expect-error: E_UNIT unknown unit symbol 'mcg1x'
+fn c08() { let n = 1[ccm]; } // expect-error: E_UNIT unknown unit symbol 'ccm'
+fn c09() { let n = 1[CC]; } // expect-error: E_UNIT unknown unit symbol 'CC'
+fn c10() { let n = 1[[mcg]]; } // expect-error: E_UNIT unknown unit symbol '[mcg]'
+fn c11() { let n = 1[[cc]]; } // expect-error: E_UNIT unknown unit symbol '[cc]'
+
+fn main() {}

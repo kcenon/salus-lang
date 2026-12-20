@@ -1,0 +1,16 @@
+module proof;
+
+struct Token { code: i32; }
+
+fn c01() { let (a, b) = (true,); } // expect-error: E_TYPE:16 tuple pattern has 2 slots
+fn c02() { let (a, a) = (true, false); } // expect-error: E_NAME:20 duplicate pattern binding
+fn c03() { let (a, b) = true; } // expect-error: E_TYPE:16 needs a tuple value
+fn c04() { let t: (i32, bool) = (false, true); } // expect-error: E_TYPE:34 tuple element 0
+fn c05() { let t = (true, false); io::println(t.2); } // expect-error: E_NAME:49 has no field `2`
+fn c06() { let t = Token { code: 0 }; io::println(t.0); } // expect-error: E_TYPE:53 needs a tuple
+fn c07() { let t = (Token { code: 1 }, true); let held = t.0; let lost = t.00; } // expect-error: E_MOVE:76 moved
+fn c09(id: PatientId) { let t = (id, true); io::println(t); } // expect-error: E_PHI:57 would output protected
+fn c10(id: PatientId) { let (patient, _) = (id, true); io::println(patient); } // expect-error: E_PHI:68 would output protected
+fn c11() { let label = String::from("text"); let t = (&label, 1); } // expect-error: E_BORROW:55 cannot be stored
+
+fn main() {}

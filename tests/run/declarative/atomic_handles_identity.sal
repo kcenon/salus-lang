@@ -1,0 +1,27 @@
+// engines: both
+// expect-stdout: -4
+// expect-stdout: -2147483648
+// expect-stdout: 3
+// expect-stdout: 2147483647
+// expect-stdout: -2147483648
+module aliases;
+
+struct Owner { cell: AtomicI32; }
+struct Atomic_i32 { n: i32; }
+fn atomicI32(n: i32) -> i32 { n }
+fn set(cell: AtomicI32, n: i32) { cell.store(n); }
+fn alias(cell: AtomicI32) -> AtomicI32 { cell.clone() }
+
+fn main() {
+    let initial = Atomic_i32 { n: atomicI32(-4) };
+    let a = AtomicI32::new(initial.n);
+    let cells = [alias(a), AtomicI32::new(3)];
+    let owner = Owner { cell: cells[0] };
+    io::println(owner.cell.load());
+    set(owner.cell, -2147483648);
+    io::println(a.load());
+    io::println(cells[1].load());
+    cells[1].store(2147483647);
+    io::println(cells[1].load());
+    io::println(cells[0].load());
+}

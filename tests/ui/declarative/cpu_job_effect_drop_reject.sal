@@ -1,0 +1,8 @@
+module jobs;
+
+struct G { ~G() { trace::audit("drop"); } }
+fn read() -> i32 { let g = G {}; 0 }
+
+async fn main() {
+    task::scope(async |s| { s.spawn_parallel(read()); }).await; // expect-error: E_TYPE write output
+}

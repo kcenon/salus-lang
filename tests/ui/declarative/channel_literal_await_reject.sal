@@ -1,0 +1,5 @@
+module types;
+
+async fn main() {
+    task::scope(async |s| { 7.await; }).await; // expect-error: E_TYPE
+}

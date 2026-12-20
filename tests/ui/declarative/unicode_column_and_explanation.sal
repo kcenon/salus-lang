@@ -1,0 +1,5 @@
+module experiment;
+
+export fn main() {
+    io::println("한글"); io::println(1[mg] + 1[s]); // expect-error: E_UNIT:42 f64[mg] and f64[s]
+}

@@ -1,0 +1,8 @@
+// engines: both
+// expect-stdout: 2.5 kg
+module experiment;
+
+export fn main() {
+    let scalar = 2.5;
+    io::println(scalar as f64[kg]);
+}

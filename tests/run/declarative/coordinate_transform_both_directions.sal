@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: 3 mm
+// expect-stdout: 3 mm
+module experiment;
+
+export fn main() {
+    let a1 = Point3::<Lps>::new(2[mm], -4[mm], 7[mm]);
+    let b1 = Point3::<Ras>::new(-2[mm], 4[mm], 10[mm]);
+    let mapped1 = Affine::<Lps, Ras>::flip_xy() * a1;
+    io::println(mapped1.distance(b1));
+
+    let a2 = Point3::<Ras>::new(2[mm], -4[mm], 7[mm]);
+    let b2 = Point3::<Lps>::new(-2[mm], 4[mm], 10[mm]);
+    let mapped2 = Affine::<Ras, Lps>::flip_xy() * a2;
+    io::println(mapped2.distance(b2));
+}

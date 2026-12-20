@@ -1,0 +1,7 @@
+module jobs;
+
+fn read() -> i32 { text::byte_len(io::read_line()) }
+
+async fn main() {
+    task::scope(async |s| { s.spawn_parallel(read()); }).await; // expect-error: E_TYPE read input
+}

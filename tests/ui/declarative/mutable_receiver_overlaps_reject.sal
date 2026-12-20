@@ -1,0 +1,25 @@
+module work;
+
+struct Dial {
+    amount: i32;
+    fn read(&self) -> i32 { self.amount }
+    fn replace(&mut self, amount: i32) -> i32 { self.amount = amount; amount }
+    fn by_peer(&mut self, peer: &Dial) { self.amount = peer.read(); }
+}
+struct Setup { dial: Dial; values: Vec<i32>; fn update(&mut self) {} }
+struct Wrap { dial: Dial; fn escape(&mut self) -> Dial { self.dial } } // expect-error: E_MOVE it is only borrowed here
+fn use_dial(dial: Dial) -> i32 { dial.amount }
+fn read_first(dial: &Dial, n: i32) -> i32 { n }
+async fn later() -> i32 { 1 }
+
+fn c01() { let dial = Dial { amount: 1 }; dial.replace(2); } // expect-error: E_BORROW requires a named var
+fn c02(dial: &Dial) { dial.replace(2); } // expect-error: E_BORROW requires a named var
+fn c03() { var dial = Dial { amount: 1 }; dial.replace(dial.amount); } // expect-error: E_BORROW borrowed as a mutable method receiver
+fn c04() { var dial = Dial { amount: 1 }; dial.replace(dial.read()); } // expect-error: E_BORROW borrowed as a mutable method receiver
+fn c05() { var dial = Dial { amount: 1 }; dial.replace(use_dial(dial)); } // expect-error: E_BORROW borrowed as a mutable method receiver
+fn c06() { var dial = Dial { amount: 1 }; dial.by_peer(&dial); } // expect-error: E_BORROW borrowed as a mutable method receiver
+fn c07() { var dial = Dial { amount: 1 }; read_first(&dial, dial.replace(2)); } // expect-error: E_BORROW shared structure reference is live
+async fn c08() { var dial = Dial { amount: 1 }; dial.replace(later().await); } // expect-error: E_BORROW receiver cannot live across a suspension
+fn c09() { var setup = Setup { dial: Dial { amount: 1 }, values: Vec::<i32>::new() }; for n in &setup.values { setup.update(); } } // expect-error: E_BORROW borrowed for iteration
+
+fn main() {}

@@ -1,0 +1,6 @@
+module proof;
+struct Runner { fn call<F: Fn>(&self, f: F) -> bool { f(1) } }
+fn main() {
+    let r = Runner {};
+    assert(r.call(|n: i32| { io::println(n); true })); // expect-error: E_TYPE write output
+}

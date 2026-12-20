@@ -1,0 +1,11 @@
+module sample;
+
+fn c01() { fn bad() -> &str { let name = String::from("x"); &name } } // expect-error: E_LIFETIME outlives
+fn c02() { let n: i32 = 8; fn bad() -> i32 { n } } // expect-error: E_NAME unknown name `n`
+fn c03(n: i32) { fn bad() -> i32 { n } } // expect-error: E_NAME unknown name `n`
+fn c04() { let name = "x"; fn bad(value: str = name) {} } // expect-error: E_NAME unknown name `name`
+fn c05() { { fn lost() {} } lost(); } // expect-error: E_NAME unknown function `lost`
+fn c06() { later(); fn later() {} } // expect-error: E_NAME unknown function `later`
+fn c08() { fn item() {} let value = item; } // expect-error: E_NAME is a function, not a value
+
+fn main() {}

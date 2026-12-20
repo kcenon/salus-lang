@@ -1,0 +1,4 @@
+module types;
+
+fn side() -> bool { let c = channel::bounded(2); true }
+fn main() pre(side()) {} // expect-error: E_TYPE

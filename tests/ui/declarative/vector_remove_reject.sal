@@ -1,0 +1,12 @@
+module work;
+
+struct Bucket { values: Vec<i32>; }
+fn take(values: Vec<i32>) -> i32 { values.len() }
+
+fn c01(values: Vec<i32>) { for n in &values { values.remove(n); } } // expect-error: E_BORROW:47 borrowed for iteration
+fn c02(bucket: &Bucket) { bucket.values.remove(0); } // expect-error: E_BORROW:34 shared structure
+fn c03(values: Vec<i32>) { values.remove(0); } // expect-error: E_TYPE:28 requires a named var
+fn c04() { var values = Vec::<i32>::new(); values.remove(1.5); } // expect-error: E_TYPE:58 Vec.remove index
+fn c05() { var values = Vec::<i32>::new(); values.remove(take(values)); } // expect-error: E_MOVE:63 borrowed by this call
+
+fn main() {}

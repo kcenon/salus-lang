@@ -1,0 +1,4 @@
+module proof;
+fn f(value: i32 = g()) -> i32 { value }
+fn g(value: i32 = f()) -> i32 { value } // expect-error: E_TYPE cyclic evaluation
+fn main() {}

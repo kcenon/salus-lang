@@ -1,0 +1,3 @@
+module main_test;
+enum Error { Failed }
+async fn main() -> Result<void, Error> { Err(Error::Failed) } // expect-error: E_TYPE with the built-in Error type

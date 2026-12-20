@@ -1,0 +1,2 @@
+module experiment;
+fn main() { let quantity = 0.25[1] as f64[kg]; } // expect-error: E_UNIT

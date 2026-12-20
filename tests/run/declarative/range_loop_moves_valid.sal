@@ -1,0 +1,17 @@
+// engines: both
+// expect-exit: 0
+module moves;
+
+struct G;
+fn take(g: G) {}
+
+fn main() {
+    let g = G {};
+    for _ in 5..=3 { take(g); }
+    for _ in 2147483647..=2147483647 { take(g); }
+
+    var g2 = G {};
+    take(g2);
+    for _ in 0..1 { g2 = G {}; }
+    take(g2);
+}

@@ -1,0 +1,3 @@
+module m;
+enum S { X, X(i32) } // expect-error: E_NAME
+fn main() {}

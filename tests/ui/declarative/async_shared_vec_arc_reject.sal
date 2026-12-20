@@ -1,0 +1,19 @@
+module sample;
+import std.sync.Arc;
+
+struct Token { value: i32; }
+struct Counter { count: i32; fn read(&self) -> i32 { self.count } }
+async fn tick() -> i32 { 1 }
+fn consume(c: Arc<Counter>) -> i32 { c.read() }
+async fn total(values: &Vec<Token>, extra: i32) -> i32 { values.len() + extra }
+struct Meter { value: i32; async fn compare(&self, other: &Meter, add: i32) -> i32 { self.value + other.value + add } }
+fn drop_meter(m: Meter) -> i32 { m.value }
+
+async fn c01(values: &Vec<Token>) { values.push(Token { value: 4 }); } // expect-error: E_BORROW:37 cannot push into a Vec through a shared structure parameter
+async fn c02() { var v = Vec::<Token>::new(); total(&v, { tick().await; v.push(Token { value: 9 }); 0 }).await; } // expect-error: E_MOVE:75 shared structure reference is live
+async fn c03(c: &Arc<Counter>) -> i32 { tick().await; consume(c) } // expect-error: E_BORROW:63 can only be read
+async fn c04() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; a.compare(&b, { tick().await; drop_meter(b) }).await; } // expect-error: E_MOVE:115 shared structure reference is live
+async fn c05() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; a.compare(&b, { tick().await; drop_meter(a) }).await; } // expect-error: E_MOVE:115 shared structure reference is live
+async fn c06() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; let f = a.compare(&b, 1); f.await; } // expect-error: E_TYPE:84 does not produce a storable future
+
+fn main() {}

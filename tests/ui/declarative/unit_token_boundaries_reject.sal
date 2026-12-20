@@ -1,0 +1,8 @@
+module experiment;
+
+fn c01() { io::println(1[m L]); } // expect-error: E_UNIT
+fn c02() { let x: f64[m g] = 1[mg]; } // expect-error: E_UNIT
+fn c03() { io::println(1[g] as f64[k g]); } // expect-error: E_UNIT
+fn c04() { let x = 1[mg*s]; } // expect-error: E_UNIT
+
+fn main() {}

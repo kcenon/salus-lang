@@ -1,0 +1,21 @@
+module m;
+
+enum E { A(i32), B { n: i32 }, C }
+
+fn f01(e: E, flag: bool) -> i32 { let E::A(x) | E::B { n: x } = e; 0 } // expect-error: E_MATCH missing E::C
+fn f02(e: E, flag: bool) -> i32 { let E::A(x) = e else { io::println("fallthrough"); }; 0 } // expect-error: E_MATCH must exit
+fn f03(e: E, flag: bool) -> i32 { let E::A(x) = e else { if flag { return 1; } }; 0 } // expect-error: E_MATCH must exit
+fn f04(e: E, flag: bool) -> i32 { let E::A(x) = e else { assert(flag); }; 0 } // expect-error: E_MATCH must exit
+fn f05(e: E, flag: bool) -> i32 { let E::A(x) = e else { return x; }; 0 } // expect-error: E_NAME unknown name
+fn f06(e: E, flag: bool) -> i32 { if let E::A(x) = e {} else { io::println(x); } 0 } // expect-error: E_NAME unknown name
+fn f07(e: E, flag: bool) -> i32 { if let E::A(x) = e {} io::println(x); 0 } // expect-error: E_NAME unknown name
+fn f08(e: E, flag: bool) -> i32 { let E::A(x) | E::C = e else { return 0; }; 0 } // expect-error: E_MATCH same names
+fn f09(e: E, flag: bool) -> i32 { let flag = true else { return 0; }; 0 } // expect-error: E_NAME already declared
+fn f10(e: E, flag: bool) -> i32 { let E::A(flag) = e else { return 0; }; 0 } // expect-error: E_NAME already declared
+fn f11(e: E, flag: bool) -> i32 { let E::C : i32 = e else { return 0; }; 0 } // expect-error: E_TYPE i32
+fn f12(e: E, flag: bool) -> i32 { let 1 = Phi::new("hidden") else { return 0; }; 0 } // expect-error: E_PHI protected
+fn f13(e: E, flag: bool) -> i32 { if let x = Phi::new("hidden") { log::info(x); } 0 } // expect-error: E_PHI protected
+fn f14(e: E, flag: bool) -> i32 { if let 2 = io::println("once") {} 0 } // expect-error: E_TYPE value
+fn f15(e: E, flag: bool) -> i32 { if let E::A(x) = e { x } 0 } // expect-error: E_TYPE without `else`
+
+fn main() {}

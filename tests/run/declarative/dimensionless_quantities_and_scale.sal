@@ -1,0 +1,17 @@
+// engines: both
+// expect-stdout: 25 %
+// expect-stdout: 100 %
+// expect-stdout: 0.25 %
+// expect-stdout: 50 %
+module ratio;
+
+fn ratio(x: f64[1]) -> f64[1] { x }
+
+fn main() {
+    let part = 0.25[1];
+    io::println(ratio(part) as f64[%]);
+    io::println((2[mg] / 2[mg]) as f64[%]);
+    let scalar: f64 = 0.25;
+    io::println(scalar as f64[%]);
+    io::println((50[%] as f64[1]) as f64[%]);
+}

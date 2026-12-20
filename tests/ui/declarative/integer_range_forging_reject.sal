@@ -1,0 +1,19 @@
+module proof;
+
+type N = u16 in 0..=350;
+type Half = u16 in 0..350;
+type Other = u16 in 0..=350;
+
+fn c01() { let n: N = 351; } // expect-error: E_TYPE expects N
+fn c02() { let n = N {}; } // expect-error: E_TYPE with `new` or `of`
+fn c03() { let n = 351 as N; } // expect-error: E_TYPE range type cast
+fn c04() { let n: u16 = N::of(350); } // expect-error: E_TYPE expects u16
+fn c05() { let n = N::of(350) as u16; } // expect-error: E_TYPE range type cast
+fn c06() { let n = N::of(10) as Other; } // expect-error: E_TYPE range type cast
+fn c07() { let _ = N::of(351); } // expect-error: E_TYPE outside `N` range
+fn c08() { let _ = Half::of(350); } // expect-error: E_TYPE outside `Half` range
+fn c09() { let n: u16 = 3; let _ = Half::of(n); } // expect-error: E_TYPE compile-time unsigned
+fn c10() { let n: i32 = 3; let _ = Half::new(n); } // expect-error: E_TYPE expects u16
+fn c11() { let _ = Half::new(4.5); } // expect-error: E_TYPE expects u16
+
+fn main() {}

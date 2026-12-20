@@ -1,0 +1,25 @@
+module sample;
+
+struct Client { base: i32; }
+fn consume(c: Client) -> i32 { c.base }
+async fn next() -> i32 { 1 }
+async fn fetch(client: &Client, n: i32) -> i32 { client.base + n }
+async fn notify(client: &Client) {}
+fn read(client: &Client, n: i32) -> i32 { client.base + n }
+
+async fn c01() { let c = Client { base: 1 }; let f = fetch(&c, 1); f.await; } // expect-error: E_TYPE:54 does not produce a storable future
+async fn c02(c: Client) -> i32 { return fetch(&c, 1); } // expect-error: E_TYPE:41 does not produce a storable future
+async fn c03() { let c = Client { base: 1 }; let _ = notify(&c); } // expect-error: E_TYPE:54 does not produce a storable future
+async fn c04() { let c = Client { base: 1 }; let w = move || { fetch(&c, 1) }; } // expect-error: E_TYPE:64 does not produce a storable future
+async fn c05() { let c = Client { base: 1 }; task::scope(async |s| { s.spawn(notify(&c)); }).await; } // expect-error: E_BORROW:85 child task cannot capture a shared structure reference
+async fn c06() { let c = Client { base: 1 }; fetch(&c, consume(c)).await; } // expect-error: E_MOVE:64 shared structure reference is live
+async fn c07() { var c = Client { base: 1 }; fetch(&c, { c = Client { base: 2 }; 0 }).await; } // expect-error: E_MOVE:58 shared structure reference is live
+async fn c08() { let c = Client { base: 1 }; fetch(&c, { next().await; consume(c) }).await; } // expect-error: E_MOVE:80 shared structure reference is live
+async fn c09() { let c = Client { base: 1 }; read(&c, next().await); } // expect-error: E_BORROW:62 shared structure call argument cannot live across a suspension
+async fn c11(c: &Client) -> i32 { consume(c) } // expect-error: E_BORROW:43 can only be read
+async fn c12(c: &Client) -> Client { c } // expect-error: E_BORROW:38 can only be read
+async fn c13(c: &Client) { c.base = 2; } // expect-error: E_BORROW:30 cannot change a shared structure parameter
+async fn c14(c: &Client) -> i32 { fetch(&c, 1).await } // expect-error: E_BORROW:41 pass an already shared structure parameter by name
+async fn c15(id: &PatientId) { io::println(id); } // expect-error: E_BORROW:44 shared PatientId parameter
+
+fn main() {}

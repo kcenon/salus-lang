@@ -1,0 +1,17 @@
+module proof;
+
+fn c01() { let f = |item| item; } // expect-error: E_TYPE:21 needs a type annotation
+fn c02() { let f = |item: void| item; } // expect-error: E_TYPE:21 cannot have type void
+fn c03() { let f = |item: i32, item: bool| item; } // expect-error: E_NAME:32 duplicate closure parameter
+fn c04() { let f = |item: i32| !item; } // expect-error: E_TYPE:32 bool
+fn c05() { let f = |item: bool| -> i32 { item }; } // expect-error: E_TYPE:42 i32
+fn c06() { let outer = 1; let f = || outer; } // expect-error: E_BORROW:38 cannot capture
+fn c07() { let show = || 1; let f = || { show(); fn show() -> i32 { 2 } }; } // expect-error: E_BORROW:42 cannot capture
+fn c08() { let f = |item: i32| item; let n = f(false); } // expect-error: E_TYPE:48 i32
+fn c09() { let n = (|item| item)(false, true); } // expect-error: E_TYPE:21 argument
+fn c10() { let n = (|n, b| if b { n } else { 0 })(b: true, n: 8); } // expect-error: E_TYPE:51 only positional arguments
+fn c11() { let s = String::from("name"); let n = (|x| x)(&s); } // expect-error: E_BORROW:58 cannot be passed to a closure
+fn c12() { let s = String::from("name"); let n = (|x: &str| x)(&s); } // expect-error: E_BORROW:64 cannot be passed to a closure
+fn c13() { let n = (|item| item)(true); let value: i32 = n; } // expect-error: E_TYPE:58 i32
+
+fn main() {}

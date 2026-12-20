@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn param_f<F: Fn>(&self, f: F) { let other = |item: F| {}; } } // expect-error: E_TYPE direct parameter
+fn main() { let r = Runner {}; r.param_f(|n: i32| n); }

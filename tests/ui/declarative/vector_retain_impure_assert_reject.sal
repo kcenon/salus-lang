@@ -1,0 +1,4 @@
+module work;
+fn main() {
+    assert({ var items = Vec::<i32>::new(); items.retain(|n| { io::println(n); true }); true }); // expect-error: E_TYPE write output
+}

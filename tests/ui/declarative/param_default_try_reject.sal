@@ -1,0 +1,3 @@
+module proof;
+fn f(value: Result<u8> = u8::try_from(1)?) -> Result<u8> { value } // expect-error: E_TYPE `?` cannot leave
+fn main() {}

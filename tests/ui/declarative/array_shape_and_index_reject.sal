@@ -1,0 +1,22 @@
+module experiment;
+
+fn c01() { let a = []; } // expect-error: E_TYPE
+fn c02() { let a: [i32; 1] = []; } // expect-error: E_TYPE
+fn c03() { let a: [i32; 2] = [1; 3]; } // expect-error: E_TYPE
+fn c04() { let a: [bool; 2] = [false, 1]; } // expect-error: E_TYPE
+fn c05() { let a = [1, true]; } // expect-error: E_TYPE
+fn c06() { let a = [io::println(1)]; } // expect-error: E_TYPE
+fn c07() { let a: [void; 0] = []; } // expect-error: E_TYPE
+fn c08() { let a = [1; 2147483648]; } // expect-error: E_TYPE
+fn c09() { let a: [i32; 999999999999999999999] = []; } // expect-error: E_TYPE
+fn c10() { let a = [1, 2]; let x = a[1.0]; } // expect-error: E_TYPE
+fn c11() { let a = [1, 2]; let x = a[true]; } // expect-error: E_TYPE
+fn c12() { let a = [1]; let float_index = 0; let x = a[float_index]; } // expect-error: E_TYPE
+fn c13() { let nums: [i32; 2] = [1, 2]; let x = nums as [i32; 3]; } // expect-error: E_TYPE
+fn c14() { let nums: [i32; 1] = [1]; let x = nums as [bool; 1]; } // expect-error: E_TYPE
+fn c15() { let a = [1, 2]; io::println(a); } // expect-error: E_TYPE
+fn c16() { let a = [true]; log::info(f"{a}"); } // expect-error: E_TYPE
+fn c17() { let a = [1, 2]; let x = a.len(1); } // expect-error: E_TYPE
+fn c18() { let text = "abc"; let x = text[1]; } // expect-error: E_TYPE
+
+fn main() {}

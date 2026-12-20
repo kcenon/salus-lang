@@ -1,0 +1,14 @@
+module sample;
+import volume as v;
+import volume.{Volume, RenderJob as Job};
+
+struct Other { id: i32; }
+
+fn c01() { let vol = Volume::sample(); let job = Job::new(vol); io::println(vol.id); } // expect-error: E_MOVE:77
+fn c02() { io::println(Job::hidden()); } // expect-error: E_MODULE_PRIVATE:24
+fn c03() { io::println(v::Hidden::run()); } // expect-error: E_MODULE_PRIVATE:24
+fn c04() { io::println(v::RenderJob::unknown()); } // expect-error: E_NAME:24
+fn c05() { let vol = Volume::sample(); struct Job; let job = Job::new(vol); } // expect-error: E_NAME:62
+fn c06() { let job = Job::new(Other { id: 1 }); } // expect-error: E_TYPE:31
+
+fn main() {}

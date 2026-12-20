@@ -1,0 +1,11 @@
+module m;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+enum Msg { Empty, Owned(Guard) }
+fn consume(g: Guard) -> bool { true }
+enum Key { Patient(Phi<str>) }
+
+fn c01(m: Msg) { match m { Msg::Owned(g) if consume(g) => {}, _ => {} } } // expect-error: E_MOVE
+fn c02(m: Msg) { match m { _ => {} } match m { _ => {} } } // expect-error: E_MOVE
+fn c03(k: Key) { match k { Key::Patient(p) => log::info(p) } } // expect-error: E_PHI
+fn main() {}

@@ -1,0 +1,3 @@
+module proof;
+fn combine(first: i32, last: i32) {}
+fn main() { combine(last: 2, 1); } // expect-error: E_SYNTAX:30 positional arguments must precede

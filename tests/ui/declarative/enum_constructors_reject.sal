@@ -1,0 +1,19 @@
+module m;
+
+enum S1 { X(i32) }
+enum S2 { X }
+enum S3 { X { n: i32 } }
+enum S4 { X }
+enum T4 { X }
+enum S5 { X(f64[mg]) }
+
+fn c01() -> S1 { S1::X(true) } // expect-error: E_TYPE
+fn c02() -> S1 { S1::X() } // expect-error: E_TYPE
+fn c03() -> S2 { S2::X() } // expect-error: E_TYPE
+fn c04() -> S2 { S2 {} } // expect-error: E_TYPE
+fn c05() -> S3 { S3::X {} } // expect-error: E_TYPE
+fn c06() -> S3 { S3::X { n: 1, n: 2 } } // expect-error: E_NAME
+fn c07() -> S4 { T4::X } // expect-error: E_TYPE
+fn c08() -> S5 { S5::X(1[s]) } // expect-error: E_UNIT
+
+fn main() {}

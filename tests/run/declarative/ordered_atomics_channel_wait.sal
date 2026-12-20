@@ -1,0 +1,28 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 0
+// expect-stdout: 7
+module across;
+
+async fn writer(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
+    a.store(3);
+    sent.send(0).await;
+    ack.recv().await;
+    b.store(7);
+}
+
+async fn reader(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
+    sent.recv().await;
+    io::println(a.load());
+    io::println(b.load());
+    ack.send(0).await;
+}
+
+async fn main() {
+    let a = AtomicI32::new(0);
+    let b = AtomicI32::new(0);
+    let sent = channel::bounded(1);
+    let ack = channel::bounded(1);
+    task::scope(async |s| { s.spawn(writer(a, b, sent, ack)); s.spawn(reader(a, b, sent, ack)); }).await;
+    io::println(b.load());
+}

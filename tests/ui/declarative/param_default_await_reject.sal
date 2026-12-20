@@ -1,0 +1,4 @@
+module proof;
+async fn g() -> i32 { 1 }
+async fn f(value: i32 = g().await) -> i32 { value } // expect-error: E_TYPE a parameter default expression cannot use `.await`
+fn main() {}

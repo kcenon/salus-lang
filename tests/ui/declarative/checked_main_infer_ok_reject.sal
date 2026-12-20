@@ -1,0 +1,2 @@
+module main_test;
+fn main() -> Result<_> { Ok(1) } // expect-error: E_TYPE got Result<_>

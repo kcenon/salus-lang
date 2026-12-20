@@ -1,0 +1,3 @@
+module proof;
+type N = i64 in -9223372036854775809..=8; // expect-error: E_TYPE range bound is out of range for i64
+fn main() {}

@@ -1,0 +1,4 @@
+module proof;
+fn main() {
+    /* 한글 */ let n = 0x1.2; // expect-error: E_SYNTAX:25 has no fractional part
+}

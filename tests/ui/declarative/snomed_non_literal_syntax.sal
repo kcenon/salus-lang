@@ -1,0 +1,2 @@
+module proof;
+fn main() { let raw = "22298006"; let _ = snomed!(raw); } // expect-error: E_SYNTAX one string literal

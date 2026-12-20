@@ -1,0 +1,4 @@
+module proof;
+const N: i32 = 1;
+const BAD: f32 = N as f32; // expect-error: E_TYPE cannot cast i32 to f32 without losing values
+fn main() {}

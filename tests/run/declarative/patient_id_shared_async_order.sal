@@ -1,0 +1,9 @@
+// engines: both
+// expect-exit: 0
+module demo;
+
+fn observe(id: &PatientId, n: i32) -> i32 { n }
+async fn wait() -> i32 { time::sleep_until(1).await; 3 }
+async fn caller(id: PatientId) -> i32 { observe(n: wait().await, id: &id) }
+
+fn main() {}

@@ -1,0 +1,9 @@
+module resources;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+enum Item { Hold(Guard), Two(Guard, Guard) }
+fn consume(g: Guard) {}
+fn c01(item: Item, other: Guard) { if let Item::Hold(x) = item { consume(x); consume(x); } } // expect-error: E_MOVE
+fn c02(item: Item, other: Guard) { let Item::Hold(x) = item else { consume(other); return; }; match item { _ => {} } } // expect-error: E_MOVE
+fn c03(item: Item, other: Guard) { let Item::Hold(x) = item else { consume(other); consume(other); return; }; } // expect-error: E_MOVE
+fn main() {}

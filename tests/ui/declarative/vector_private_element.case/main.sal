@@ -1,0 +1,3 @@
+module work;
+import assets;
+fn main() { assets::expose(); } // expect-error: E_MODULE_PRIVATE:13

@@ -1,0 +1,11 @@
+module demo;
+
+fn c01() { let _ = "value".into(); } // expect-error: E_TYPE .into() on str needs an expected String type
+fn c02() { let s: str = "value".into(); } // expect-error: E_TYPE .into() on str needs an expected String type
+fn c03() { let n: i64 = "value".into(); } // expect-error: E_TYPE .into() on str needs an expected String type
+fn c04() { let s: String = 42.into(); } // expect-error: E_TYPE .into() needs an expected i64 type
+fn c05() { let owner = String::from("moved"); let taken = owner; io::println(owner.clone()); } // expect-error: E_MOVE owner
+fn c06() { let owner = String::from("owned"); let copy = owner.clone(); let first = copy; let second = copy; } // expect-error: E_MOVE copy
+fn c07() { var owner = String::from("before"); let view = &owner; let snapshot = owner.clone(); owner = String::from("after"); io::println(view); } // expect-error: E_BORROW shared string reference is live
+
+fn main() {}
