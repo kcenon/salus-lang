@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 632 277" width="100%" role="img" aria-label="Pure-Salus hybrid CLI/TUI deploy screen rendered via salus.tui cell-diff engine">
+  <rect x="0.5" y="0.5" width="631.0" height="276.0" rx="10" fill="#141821" stroke="#2f3647"/>
+  <path d="M 1.0 10.5 Q 1.0 1.0 10.5 1.0 L 621.5 1.0 Q 631.0 1.0 631.0 10.5 L 631.0 34.5 L 1.0 34.5 Z" fill="#1f2430"/>
+  <line x1="1.0" y1="34.5" x2="631.0" y2="34.5" stroke="#2f3647"/>
+  <circle cx="18.5" cy="17.5" r="5.5" fill="#ef4444"/>
+  <circle cx="36.5" cy="17.5" r="5.5" fill="#eab308"/>
+  <circle cx="54.5" cy="17.5" r="5.5" fill="#22c55e"/>
+  <text x="316.0" y="22.0" text-anchor="middle" fill="#8b97b1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">salus run --engine mir examples/hybrid_tui/main.sal</text>
+  <g>
+    <rect x="6.50" y="44.50" width="619.00" height="20.00" rx="2" fill="#1d4ed8"/>
+    <rect x="24.00" y="104.50" width="225.00" height="20.00" rx="2" fill="#0891b2"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">
+    <text x="16.50" y="57.62" xml:space="preserve"><tspan fill="#e2e8f0" font-weight="700">SALUS HYBRID DEPLOY TUI                                          80x11 pane=Note</tspan></text>
+    <text x="16.50" y="77.62" xml:space="preserve"><tspan fill="#e2e8f0">╭─</tspan><tspan fill="#e2e8f0" font-weight="700"> Deploy Target </tspan><tspan fill="#e2e8f0">──────────────╮</tspan><tspan fill="#38bdf8" font-weight="700">╭─ Release Summary &amp; Note ─────────────────────╮</tspan></text>
+    <text x="16.50" y="97.62" xml:space="preserve"><tspan fill="#e2e8f0">│  staging                     │</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">Target : production                           </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="117.62" xml:space="preserve"><tspan fill="#e2e8f0">│</tspan><tspan fill="#0f172a" font-weight="700">&gt; production                  </tspan><tspan fill="#e2e8f0">│</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#fbbf24" font-weight="700">[WARN] PRODUCTION-GATE</tspan><tspan fill="#e2e8f0">                        </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="137.62" xml:space="preserve"><tspan fill="#e2e8f0">│  preview                     │</tspan><tspan fill="#38bdf8" font-weight="700">│&gt; hotfix1_                                    │</tspan></text>
+    <text x="16.50" y="157.62" xml:space="preserve"><tspan fill="#e2e8f0">│                              │</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#e2e8f0">                                              </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="177.62" xml:space="preserve"><tspan fill="#e2e8f0">│                              │</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#94a3b8" opacity="0.72">[</tspan><tspan fill="#4ade80" font-weight="700">██████████████████████████</tspan><tspan fill="#94a3b8" opacity="0.72">] 100% note=hotfix1</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="197.62" xml:space="preserve"><tspan fill="#e2e8f0">│                              │</tspan><tspan fill="#38bdf8" font-weight="700">│</tspan><tspan fill="#38bdf8">▁▂▂▅▄█                                        </tspan><tspan fill="#38bdf8" font-weight="700">│</tspan></text>
+    <text x="16.50" y="217.62" xml:space="preserve"><tspan fill="#e2e8f0">╰──────────────────────────────╯</tspan><tspan fill="#38bdf8" font-weight="700">╰──────────────────────────────────────────────╯</tspan></text>
+    <text x="16.50" y="237.62" xml:space="preserve"><tspan fill="#38bdf8">deploy target=production note=hotfix1 mode=tui                             READY</tspan></text>
+    <text x="16.50" y="257.62" xml:space="preserve"><tspan fill="#fbbf24" font-weight="700">[Type]</tspan><tspan fill="#e2e8f0"> Note  </tspan><tspan fill="#fbbf24" font-weight="700">[Bksp]</tspan><tspan fill="#e2e8f0"> Del  </tspan><tspan fill="#fbbf24" font-weight="700">[Tab]</tspan><tspan fill="#e2e8f0"> Target  </tspan><tspan fill="#fbbf24" font-weight="700">[Enter]</tspan><tspan fill="#e2e8f0"> Deploy  </tspan><tspan fill="#fbbf24" font-weight="700">[Esc]</tspan><tspan fill="#e2e8f0"> Cancel</tspan></text>
+  </g>
+</svg>

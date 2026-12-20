@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import codecs
 import fcntl
 import hashlib
 import json
@@ -227,39 +228,193 @@ class ExamplesEndToEnd(unittest.TestCase):
         if marker not in buf[start:]:
             raise AssertionError(f"PTY closed before marker {marker!r}; tail={bytes(buf[start:])!r}")
 
-    def _run_pty_tui(self, exe: Path, initial_markers: tuple[bytes, ...],
-                     steps: tuple[tuple[bytes | tuple[int, int], tuple[bytes, ...]], ...],
-                     *, quit_bytes: bytes = b"q") -> bytes:
+    @staticmethod
+    def _new_vt_screen(cols: int = 100, rows: int = 30):
+        class _VtScreen:
+            def __init__(self, c: int, r: int) -> None:
+                self.cols = c
+                self.rows = r
+                self.grid = [[" "] * c for _ in range(r)]
+                self.cx = 0
+                self.cy = 0
+                self.alt_active = False
+                self.titles: list[str] = []
+                self.normal_buf: list[str] = []
+                self._dec = codecs.getincrementaldecoder("utf-8")("replace")
+                self._state = "N"
+                self._buf = ""
+
+            def resize(self, c: int, r: int) -> None:
+                self.cols = max(1, c)
+                self.rows = max(1, r)
+                self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                self.cx = 0
+                self.cy = 0
+
+            def _clear(self) -> None:
+                for y in range(self.rows):
+                    self.grid[y] = [" "] * self.cols
+                self.cx = 0
+                self.cy = 0
+
+            def _handle_csi(self, body: str, final: str) -> None:
+                if body == "?1049" and final == "h":
+                    self.alt_active = True
+                    self._clear()
+                elif body == "?1049" and final == "l":
+                    self.alt_active = False
+                elif final == "J" and body in ("2", ""):
+                    self._clear()
+                elif final in ("H", "f"):
+                    parts = body.split(";") if body else []
+                    r = int(parts[0]) if len(parts) >= 1 and parts[0].isdigit() else 1
+                    c = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 1
+                    self.cy = max(0, min(self.rows - 1, r - 1))
+                    self.cx = max(0, min(self.cols - 1, c - 1))
+
+            @staticmethod
+            def _char_width(ch: str) -> int:
+                cp = ord(ch)
+                if (0x2E80 <= cp <= 0xA4CF or 0xAC00 <= cp <= 0xD7AF
+                        or 0xF900 <= cp <= 0xFAFF or 0xFF01 <= cp <= 0xFF60 or cp >= 0x1F300):
+                    return 2
+                return 1
+
+            def feed(self, data: bytes) -> None:
+                for ch in self._dec.decode(data, final=False):
+                    if self._state == "N":
+                        if ch == "\x1b":
+                            self._state = "E"
+                        elif not self.alt_active:
+                            self.normal_buf.append(ch)
+                        elif ch == "\r":
+                            self.cx = 0
+                        elif ch == "\n":
+                            if self.cy + 1 < self.rows:
+                                self.cy += 1
+                        elif ord(ch) >= 32:
+                            w = self._char_width(ch)
+                            if 0 <= self.cy < self.rows and 0 <= self.cx < self.cols:
+                                self.grid[self.cy][self.cx] = ch
+                                if w == 2 and self.cx + 1 < self.cols:
+                                    self.grid[self.cy][self.cx + 1] = ""
+                            self.cx += w
+                    elif self._state == "E":
+                        if ch == "[":
+                            self._state = "C"
+                            self._buf = ""
+                        elif ch == "]":
+                            self._state = "O"
+                            self._buf = ""
+                        else:
+                            self._state = "N"
+                    elif self._state == "C":
+                        if "\x40" <= ch <= "\x7e":
+                            self._handle_csi(self._buf, ch)
+                            self._state = "N"
+                        else:
+                            self._buf += ch
+                    elif self._state == "O":
+                        if ch == "\x07":
+                            if self._buf.startswith("0;"):
+                                self.titles.append(self._buf[2:])
+                            self._state = "N"
+                        elif ch == "\x1b":
+                            self._state = "OE"
+                        else:
+                            self._buf += ch
+                    elif self._state == "OE":
+                        if ch == "\\":
+                            if self._buf.startswith("0;"):
+                                self.titles.append(self._buf[2:])
+                        self._state = "N"
+
+            def text(self) -> str:
+                return "\n".join("".join(row) for row in self.grid)
+
+            def normal_text(self) -> str:
+                return "".join(self.normal_buf)
+
+        return _VtScreen(cols, rows)
+
+    def _drain_screen_markers(self, fd: int, buf: bytearray, vt, markers: tuple[str, ...],
+                              timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            screen_txt = vt.text()
+            if all(m in screen_txt for m in markers):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"timed out waiting for screen markers {markers!r}; screen:\n{screen_txt}")
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                raise AssertionError(f"PTY idle waiting for screen markers {markers!r}; screen:\n{screen_txt}")
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            vt.feed(chunk)
+        # Drain any trailing buffered bytes of the same frame before issuing the next input.
+        while True:
+            ready, _, _ = select.select([fd], [], [], 0.02)
+            if not ready:
+                break
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            vt.feed(chunk)
+
+    def _run_pty_tui(self, exe: Path, initial_markers: tuple[str, ...],
+                     steps: tuple[tuple[bytes | tuple[int, int], tuple[str, ...]], ...],
+                     *, args: tuple[str, ...] = (), quit_bytes: bytes = b"q",
+                     env: dict[str, str] | None = None) -> tuple[bytes, str, list[str]]:
         master_fd, slave_fd = pty.openpty()
         proc: subprocess.Popen[bytes] | None = None
         transcript = bytearray()
+        vt = self._new_vt_screen(100, 30)
         try:
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
             proc = subprocess.Popen(
-                [str(exe)], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-                close_fds=True, env=self.env,
+                [str(exe), *args], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                close_fds=True, env=self.env if env is None else env,
             )
             os.close(slave_fd)
             slave_fd = -1
 
             self._drain_until(master_fd, transcript, b"\x1b[?1049h", 0)
-            for marker in initial_markers:
-                self._drain_until(master_fd, transcript, marker, 0)
+            vt.feed(bytes(transcript))
+            self._drain_screen_markers(master_fd, transcript, vt, initial_markers)
 
             for action, markers in steps:
                 mark = len(transcript)
-                if isinstance(action, tuple):
+                is_resize = isinstance(action, tuple)
+                if is_resize:
                     rows, cols = action
+                    vt.resize(cols, rows)
+                    vt.alt_active = True
                     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
                     os.kill(proc.pid, signal.SIGWINCH)
                 else:
                     os.write(master_fd, action)
-                for marker in markers:
-                    self._drain_until(master_fd, transcript, marker, mark)
+                self._drain_screen_markers(master_fd, transcript, vt, markers)
+                delta = bytes(transcript[mark:])
+                if is_resize:
+                    self.assertIn(b"\x1b[2J", delta, "resize frame must emit full clear")
+                else:
+                    self.assertNotIn(b"\x1b[2J", delta, f"incremental frame emitted full clear: {delta!r}")
 
             q_mark = len(transcript)
             os.write(master_fd, quit_bytes)
             self._drain_until(master_fd, transcript, b"\x1b[?1049l", q_mark, timeout=10.0)
+            vt.feed(bytes(transcript[q_mark:]))
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([master_fd], [], [], 0.05)
@@ -274,9 +429,10 @@ class ExamplesEndToEnd(unittest.TestCase):
                 if not chunk:
                     break
                 transcript.extend(chunk)
+                vt.feed(chunk)
             rc = proc.wait(timeout=5)
             self.assertEqual(rc, 0, f"PTY exit rc={rc}, tail={bytes(transcript[-300:])!r}")
-            return bytes(transcript)
+            return bytes(transcript), vt.normal_text(), list(vt.titles)
         finally:
             if slave_fd >= 0:
                 os.close(slave_fd)
@@ -298,7 +454,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 84)
+        self.assertEqual(len(covered_runs | covered_net), 85)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -720,35 +876,40 @@ class ExamplesEndToEnd(unittest.TestCase):
         cases = (
             (
                 "examples/med_ops_tui/tui_app.sal",
-                "med_ops_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS MED.OPS TUI", b"notice=READY"),
+                "[WARN QUARANTINE] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=READY\n",
+                ("SALUS MED.OPS TUI", "notice=READY"),
                 (
-                    (b"a", (b"[CONFIRM y/n]",)),
-                    (b"n", (b"notice=CANCELLED",)),
-                    ((24, 80), (b"80x24",)),
-                    (b"a", (b"[CONFIRM y/n]",)),
-                    (b"y", (b"notice=ASSIGNED", b"[OK]")),
-                    (b"l", (b"IDLE SESSION LOCKED", b"notice=IDLE_LOCKED")),
-                    (b"u", (b"notice=UNLOCKED",)),
+                    (b"a", ("[CONFIRM y/n]",)),
+                    (b"n", ("notice=CANCELLED",)),
+                    ((24, 80), ("80x24",)),
+                    (b"a", ("[CONFIRM y/n]",)),
+                    (b"y", ("notice=ASSIGNED", "[OK]")),
+                    (b"l", ("IDLE SESSION LOCKED", "notice=IDLE_LOCKED")),
+                    (b"u", ("notice=UNLOCKED",)),
                 ),
             ),
             (
                 "examples/icu_dashboard_tui/tui_app.sal",
-                "icu_dashboard_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS ICU MULTI-BED MONITOR", b"UNACKED CRITICAL: 1"),
                 (
-                    (b"a", (b"ALL CRITICALS ACKED", b"(ACK)")),
-                    (b"w", (b"BED-02", b"UNACKED CRITICAL: 1")),
+                    "ICU MONITOR sel=BED-03 unacked-crit=1\n"
+                    "  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122\n"
+                    "  BED-02 [WARN] (NEW) HR=118 SpO2=94% SBP=106\n"
+                    "> BED-03 [CRIT] (NEW) HR=136 SpO2=89% SBP=86\n"
+                ),
+                ("SALUS ICU MULTI-BED MONITOR", "UNACKED CRITICAL: 1"),
+                (
+                    (b"a", ("ALL CRITICALS ACKED", "(ACK)")),
+                    (b"w", ("BED-02", "UNACKED CRITICAL: 1")),
                 ),
             ),
             (
                 "examples/viewer_state_tui/tui_app.sal",
-                "viewer_state_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS 4-PANEL VIEWER TUI", b"Preset=SOFT"),
+                "[4-PANEL] ctx=CTX-PT-501 preset=SOFT(W400/L40) lps=Point3<Lps>(12 mm, -24 mm, 100 mm) ras=Point3<Ras>(-12 mm, 24 mm, 100 mm)\n",
+                ("SALUS 4-PANEL VIEWER TUI", "Preset=SOFT"),
                 (
-                    (b"2", (b"LUNG", b"Preset=LUNG")),
-                    (b"s", (b"[BLANKED] PATIENT CONTEXT UNVERIFIED", b"CTX-PT-502")),
-                    (b"v", (b"CTX=CTX-PT-502", b"Preset=SOFT")),
+                    (b"2", ("LUNG", "Preset=LUNG")),
+                    (b"s", ("[BLANKED] PATIENT CONTEXT UNVERIFIED", "CTX-PT-502")),
+                    (b"v", ("CTX=CTX-PT-502", "Preset=SOFT")),
                 ),
             ),
         )
@@ -764,10 +925,121 @@ class ExamplesEndToEnd(unittest.TestCase):
         with self.subTest(target="examples/med_ops_tui/tui_app.sal", kind="pty-ctrl-c"):
             self._run_pty_tui(
                 self._exe("examples/med_ops_tui/tui_app.sal", release=True),
-                (b"SALUS MED.OPS TUI", b"notice=READY"),
+                ("SALUS MED.OPS TUI", "notice=READY"),
                 (),
                 quit_bytes=b"\x03",
             )
+
+    def test_hybrid_tui_cli_and_pty_e2e(self):
+        target = "examples/hybrid_tui/main.sal"
+        debug_exe = self._build_one("hybrid-dbg", target, (), False)
+        release_exe = self._exe(target, release=True)
+        for release, exe in ((False, debug_exe), (True, release_exe)):
+            with self.subTest(release=release, kind="cli-positional-and-note"):
+                self.assertEqual(
+                    self._run_exe(exe, args=("production", "--note", "hotfix")),
+                    (0, "deploy target=production note=hotfix mode=cli\n", ""),
+                )
+            with self.subTest(release=release, kind="cli-short-flag"):
+                self.assertEqual(
+                    self._run_exe(exe, args=("preview", "-n", "canary")),
+                    (0, "deploy target=preview note=canary mode=cli\n", ""),
+                )
+            with self.subTest(release=release, kind="non-tty-default"):
+                self.assertEqual(
+                    self._run_exe(exe),
+                    (0, "deploy target=staging note=default mode=cli\n", ""),
+                )
+
+        exe = self._exe(target, release=True)
+        with self.subTest(kind="pty-no-tui-flag"):
+            master_fd, slave_fd = pty.openpty()
+            proc = None
+            out = bytearray()
+            try:
+                proc = subprocess.Popen(
+                    [str(exe), "--no-tui"], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                    close_fds=True, env=self.env,
+                )
+                os.close(slave_fd)
+                slave_fd = -1
+                self._drain_until(master_fd, out, b"deploy target=staging note=default mode=cli", 0)
+                rc = proc.wait(timeout=5)
+                self.assertEqual(rc, 0)
+                self.assertNotIn(b"\x1b[?1049h", bytes(out))
+            finally:
+                if slave_fd >= 0:
+                    os.close(slave_fd)
+                os.close(master_fd)
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+
+        with self.subTest(kind="pty-interactive-commit"):
+            raw, normal, titles = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging", "pane=Target", "[Tab] Note"),
+                (
+                    (b"\x1b[B", ("> production", "Target : production")),
+                    (b"\t", ("pane=Note", "[Type] Note")),
+                    (b"v2", ("note=v2", "100% note=v2")),
+                    ((28, 92), ("92x28", "deploy target=production note=v2 mode=tui")),
+                ),
+                quit_bytes=b"\r",
+            )
+            self.assertIn("salus deploy", titles)
+            self.assertIn("deploy target=production note=v2 mode=tui", normal.replace("\r\n", "\n"))
+            self.assertIn(b"\x1b[?1049l", raw)
+
+        for cancel_name, cancel_key in (("esc", b"\x1b"), ("ctrl-c", b"\x03")):
+            with self.subTest(kind=f"pty-cancel-{cancel_name}"):
+                _, normal, _ = self._run_pty_tui(
+                    exe,
+                    ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                    (),
+                    quit_bytes=cancel_key,
+                )
+                self.assertIn("deploy cancelled mode=tui", normal.replace("\r\n", "\n"))
+
+        base_env = {
+            k: v for k, v in self.env.items()
+            if k not in ("NO_COLOR", "TERM", "COLORTERM", "TERM_PROGRAM", "TMUX", "SSH_TTY")
+        }
+
+        with self.subTest(kind="pty-no-color"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                (),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "NO_COLOR": "1"},
+            )
+            alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+            self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+
+        with self.subTest(kind="pty-term-dumb-ascii"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "+- Deploy Target -", "+- Release Summary", "[="),
+                (),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "dumb"},
+            )
+            alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+            self.assertNotIn(b"\x1b[?2026h", raw)
+            self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+            self.assertIn(b"+- Deploy Target -", alt_body)
+
+        with self.subTest(kind="pty-wezterm-sync-and-compact"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                (((18, 48), ("48x18", "Deploy Target", "Release Summary")),),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "WezTerm"},
+            )
+            self.assertIn(b"\x1b[?2026h", raw)
+            self.assertIn(b"\x1b[?2026l", raw)
 
     def test_dicom_loopback_suite_e2e(self):
         # 1. Verification C-ECHO in both Debug and Release

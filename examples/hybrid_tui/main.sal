@@ -1,0 +1,169 @@
+// Canonical CLI vs TUI hybrid tool in pure Salus (`tui-vs-cli` benchmark/guide pattern):
+// - CLI mode (positional target, `--no-tui`/`--cli`, or non-TTY stdout/stdin): prints one line and exits.
+// - TUI mode (interactive TTY without CLI override): opens fullscreen cell-diff TUI, lets the user pick
+//   environment & edit release note, restores terminal via `term::close`, then prints the deploy result.
+module hybrid_tui.main;
+
+import salus.cli;
+import salus.strings;
+import salus.tui;
+import app.deploy;
+
+fn read_note_option() -> str {
+    let long_opt = cli::get_option("--note", "");
+    if long_opt != "" {
+        return long_opt;
+    }
+    cli::get_option("-n", "")
+}
+
+fn run_tui_interactive(initial_note: str) -> i32 {
+    let term = term::open();
+    let _ = tui::set_title(term, "salus deploy");
+
+    let caps = tui::detect_caps();
+    var scr = tui::screen_new_with_caps(term::cols(term), term::rows(term), &caps);
+    var list = tui::list_new(3);
+    var note_input = tui::input_new(initial_note, "release-note", 24, false);
+    var focus = tui::focus_new(2);
+
+    deploy::render_deploy(&mut scr, &list, &note_input, &focus);
+    let _ = tui::present(term, &mut scr);
+
+    var outcome_code: i32 = 0;
+    while true {
+        let ev = tui::poll_event(term, 250);
+        if ev.raw == 0 {
+            continue;
+        }
+        match tui::event_kind(&ev) {
+            tui::EventKind::Resize(new_c, new_r) => {
+                tui::screen_resize(&mut scr, new_c, new_r);
+                deploy::render_deploy(&mut scr, &list, &note_input, &focus);
+                let _ = tui::present(term, &mut scr);
+                continue;
+            },
+            _ => {},
+        }
+        let step = deploy::step_deploy(&mut list, &mut note_input, &mut focus, &ev);
+        if step == 1 {
+            outcome_code = 1;
+            break;
+        }
+        if step == -1 {
+            outcome_code = -1;
+            break;
+        }
+        deploy::render_deploy(&mut scr, &list, &note_input, &focus);
+        let _ = tui::present(term, &mut scr);
+    }
+
+    term::close(term);
+    if outcome_code == 1 {
+        let tgt = deploy::target_name(list.selected);
+        let note = deploy::resolve_note(note_input.value);
+        io::println(deploy::format_result(tgt, note, "tui"));
+        return 0;
+    }
+    io::println(deploy::format_cancelled("tui"));
+    0
+}
+
+fn main() {
+    let target_arg = cli::positional_at_with_opts(0, "--note,-n");
+    let note_arg = read_note_option();
+    let mode = tui::resolve_mode(target_arg != "");
+
+    match mode {
+        tui::UiMode::Cli => {
+            let tgt = if target_arg != "" {
+                target_arg
+            } else {
+                "staging"
+            };
+            let note = deploy::resolve_note(note_arg);
+            io::println(deploy::format_result(tgt, note, "cli"));
+        },
+        tui::UiMode::Tui => {
+            let _ = run_tui_interactive(note_arg);
+        },
+    }
+}
+
+#[test]
+#[verifies("REQ-HYBRID-TUI-001")]
+fn resolves_hybrid_cli_and_tui_modes() {
+    assert(tui::mode_name(tui::select_mode(false, false, false)) == "cli");
+    assert(tui::mode_name(tui::select_mode(true, true, false)) == "cli");
+    assert(tui::mode_name(tui::select_mode(true, false, true)) == "cli");
+    assert(tui::mode_name(tui::select_mode(true, false, false)) == "tui");
+}
+
+#[test]
+#[verifies("REQ-HYBRID-TUI-002")]
+#[verifies("REQ-HYBRID-TUI-003")]
+fn headless_picker_focus_and_text_input_produce_deploy_command() {
+    var q = tui::test_input_new();
+    tui::push_down(&mut q);
+    tui::push_tab(&mut q);
+    tui::push_text(&mut q, "hotfix9");
+    tui::push_backspace(&mut q);
+    tui::push_char(&mut q, 49);
+    tui::push_enter(&mut q);
+
+    let out = deploy::run_headless(&mut q, 80, 24);
+    assert(out.completed && !out.cancelled);
+    assert(out.target == "production");
+    assert(out.note == "hotfix1");
+    assert(out.summary_line == "deploy target=production note=hotfix1 mode=tui");
+    assert(out.min_incremental_diff > 0 && out.min_incremental_diff < 120);
+}
+
+#[test]
+#[verifies("REQ-HYBRID-TUI-002")]
+#[verifies("REQ-HYBRID-TUI-003")]
+fn resize_reflow_and_esc_cancel_fail_closed() {
+    var q = tui::test_input_new();
+    tui::push_resize(&mut q, 64, 16);
+    tui::push_down(&mut q);
+    tui::push_down(&mut q);
+    tui::push_esc(&mut q);
+
+    let out = deploy::run_headless(&mut q, 80, 24);
+    assert(!out.completed && out.cancelled);
+    assert(out.target == "preview");
+    assert(out.summary_line == "deploy cancelled mode=tui");
+    assert(out.frames_rendered == 4);
+}
+
+#[test]
+#[verifies("REQ-HYBRID-TUI-002")]
+#[verifies("REQ-HYBRID-TUI-003")]
+fn compact_layout_and_dumb_no_color_ascii_fallback_work() {
+    let dumb_caps = tui::caps_from_env("dumb", "", "", "", "", true);
+    assert(dumb_caps.color_depth == tui::color_depth_mono());
+    assert(!dumb_caps.unicode_box);
+    assert(!dumb_caps.sync_output);
+    assert(dumb_caps.no_color);
+
+    var q = tui::test_input_new();
+    tui::push_enter(&mut q);
+    let out = deploy::run_headless_with_caps(&mut q, 48, 16, &dumb_caps);
+    assert(out.completed && !out.cancelled);
+    assert(strings::contains(out.last_screen_text, "+- Deploy Target -"));
+    assert(strings::contains(out.last_screen_text, "+- Release Summary"));
+    assert(strings::contains(out.last_screen_text, "[="));
+    assert(strings::contains(out.last_screen_text, "._=*+@"));
+
+    var scr = tui::screen_new_with_caps(48, 16, &dumb_caps);
+    let list = tui::list_new(3);
+    let input = tui::input_new("", "release-note", 24, false);
+    let focus = tui::focus_new(2);
+    deploy::render_deploy(&mut scr, &list, &input, &focus);
+    let top_row = tui::buffer_row_text(&scr.back, 1);
+    assert(strings::contains(top_row, "+- Deploy Target -"));
+    assert(!strings::contains(top_row, "Release Summary"));
+    let ansi = tui::render_full_ansi_caps(&scr.back, &dumb_caps);
+    assert(!strings::contains(ansi, "[?2026h"));
+    assert(!strings::contains(ansi, ";36m"));
+}

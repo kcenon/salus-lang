@@ -252,6 +252,11 @@ INVENTORY = {
     "viewer_state_tui/tui_app.sal": "network",
     "viewer_state_tui/view/viewport.sal": "library",
     "viewer_state_tui/view/display_list.sal": "library",
+    "hybrid_tui/README.md": "docs",
+    "hybrid_tui/hybrid_tui.salproj": "project",
+    "hybrid_tui/hybrid_tui.requirements.txt": "requirements",
+    "hybrid_tui/main.sal": "run",
+    "hybrid_tui/app/deploy.sal": "library",
     "dicom_mwl/README.md": "docs",
     "dicom_mwl/dicom_mwl.salproj": "project",
     "dicom_mwl/dicom_mwl.requirements.txt": "requirements",
@@ -730,6 +735,9 @@ RUNS = (
          "audit:viewer.context event=switch ctx=CTX-PT-502 verified=false\n"
          "audit:viewer.context event=verify ctx=CTX-PT-502 verified=true\n"),
         stdin=b"lung\nz+\nswitch\nverify\nq\n"),
+    Run("hybrid-tui", "순수 Salus 하이브리드 CLI+TUI 도구의 비-TTY CLI 기본 동작을 세 엔진에서 대조한다",
+        "examples/hybrid_tui/README.md", "examples/hybrid_tui/main.sal",
+        (0, "deploy target=staging note=default mode=cli\n", "")),
     Run("dicom-mwl", "DICOM MWL 매칭 키(날짜 범위·한글 문자셋·와일드카드 가드)와 환자 대조를 세 엔진에서 대조한다",
         "examples/dicom_mwl/README.md", "examples/dicom_mwl/main.sal",
         (0, "MWL SOP=1.2.840.10008.5.1.4.31\n"
@@ -953,6 +961,7 @@ DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
 FHIRPATH_SUBSET = "examples/fhirpath_subset/fhirpath_subset.salproj"
 FHIR_R5_COMPAT = "examples/fhir_r5_compat/fhir_r5_compat.salproj"
 HOSPITAL_GATEWAY = "examples/hospital_gateway/hospital_gateway.salproj"
+HYBRID_TUI = "examples/hybrid_tui/hybrid_tui.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1221,6 +1230,9 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/viewer_state_tui/view/display_list.sal",
                                                                "view.viewport",
                                                                "examples/viewer_state_tui/view/view/viewport.sal"))),
+    Library("hybrid-tui-deploy", "하이브리드 CLI/TUI 배포 상태·렌더 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/hybrid_tui/README.md", "examples/hybrid_tui/app/deploy.sal", HYBRID_TUI,
+            (1, "", NO_MAIN.format("examples/hybrid_tui/app/deploy.sal"))),
     Library("dicom-mwl-worklist", "DICOM MWL 매칭 키·문자셋 모듈을 프로젝트 뿌리로 검사한다",
             "examples/dicom_mwl/README.md", "examples/dicom_mwl/mwl/worklist.sal", DICOM_MWL, QUIET),
     Library("dicom-mwl-reconcile", "DICOM MWL 환자 대조 모듈을 프로젝트 뿌리로 검사한다",
@@ -2399,6 +2411,42 @@ PROJECT_COMMANDS = (
                 "passed updates_window_level_presets_and_axial_slice_position ($ROOT/examples/viewer_state_tui/main.sal:54)\n"
                 "passed blanks_all_clinical_panels_on_patient_context_switch_until_verified ($ROOT/examples/viewer_state_tui/main.sal:69)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-hybrid-tui", "hybrid_tui.salproj의 경로를 JSON으로 푼다",
+            "examples/hybrid_tui/hybrid_tui.salproj", ("project", HYBRID_TUI),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/hybrid_tui/main.sal",'
+                '"checks":"$JSON_ROOT/examples/hybrid_tui/",'
+                '"requirements":"$JSON_ROOT/examples/hybrid_tui/hybrid_tui.requirements.txt"}\n', "")),
+    Command("project-check-hybrid-tui", "hybrid_tui.salproj 형식을 조용히 확인한다",
+            "examples/hybrid_tui/hybrid_tui.salproj", ("project", "--check", HYBRID_TUI), QUIET),
+    Command("verify-hybrid-tui", "hybrid_tui 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/hybrid_tui/README.md", ("verify", HYBRID_TUI),
+            (0, "REQ-HYBRID-TUI-001 [requirement]\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:94:11 resolve_note\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:102:11 format_result\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:107:11 format_cancelled\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:299:11 run_headless_with_caps\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:370:11 run_headless\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:95:4 resolves_hybrid_cli_and_tui_modes\n"
+                "REQ-HYBRID-TUI-002 [requirement]\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:19:11 target_name\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:131:11 render_deploy\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:268:11 step_deploy\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:105:4 headless_picker_focus_and_text_input_produce_deploy_command\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:125:4 resize_reflow_and_esc_cancel_fail_closed\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:142:4 compact_layout_and_dumb_no_color_ascii_fallback_work\n"
+                "REQ-HYBRID-TUI-003 [requirement]\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:131:11 render_deploy\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:299:11 run_headless_with_caps\n"
+                "  implementation $ROOT/examples/hybrid_tui/app/deploy.sal:370:11 run_headless\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:105:4 headless_picker_focus_and_text_input_produce_deploy_command\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:125:4 resize_reflow_and_esc_cancel_fail_closed\n"
+                "  test $ROOT/examples/hybrid_tui/main.sal:142:4 compact_layout_and_dumb_no_color_ascii_fallback_work\n"
+                "3 IDs, 0 issues (static links)\n"
+                "passed resolves_hybrid_cli_and_tui_modes ($ROOT/examples/hybrid_tui/main.sal:95)\n"
+                "passed headless_picker_focus_and_text_input_produce_deploy_command ($ROOT/examples/hybrid_tui/main.sal:105)\n"
+                "passed resize_reflow_and_esc_cancel_fail_closed ($ROOT/examples/hybrid_tui/main.sal:125)\n"
+                "passed compact_layout_and_dumb_no_color_ascii_fallback_work ($ROOT/examples/hybrid_tui/main.sal:142)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-dicom-mwl", "dicom_mwl.salproj의 경로를 JSON으로 푼다",
             "examples/dicom_mwl/dicom_mwl.salproj", ("project", DICOM_MWL),
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_mwl/main.sal",'
@@ -2946,6 +2994,7 @@ CANONICAL = (
     "fhir_r5_compat/main.sal", "fhir_r5_compat/r5/negotiate.sal", "fhir_r5_compat/r5/version_diff.sal",
     "hospital_gateway/main.sal", "hospital_gateway/gateway_server.sal", "hospital_gateway/gateway_client.sal",
     "hospital_gateway/gw/ingest.sal", "hospital_gateway/gw/policy.sal",
+    "hybrid_tui/main.sal", "hybrid_tui/app/deploy.sal",
 )
 
 
@@ -3149,7 +3198,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 32)
+        self.assertEqual(len(rows), 33)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

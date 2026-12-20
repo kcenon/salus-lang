@@ -109,7 +109,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 
 ## 7. 풀스크린 고정 레이아웃 TUI 실행 화면
 
-`term::open()`(대체 화면 + raw mode)과 `term::write()`(`\x1b[H` 제자리 갱신)를 사용해 실제 가상 터미널(`80x24` PTY)에서 단일 키 입력으로 제자리 갱신한 풀스크린 TUI 실행 화면입니다.
+`term::open()`(대체 화면 + raw mode)과 [`salus.tui`](../stdlib/salus/tui.sal) 이중 버퍼 셀 차이(cell-diff) 렌더러(`tui::Screen` / `tui::present`)를 사용해 실제 가상 터미널(PTY)에서 단일 키 입력마다 제자리 갱신한 풀스크린 TUI 실행 화면입니다.
 
 ### 7.1 `med.ops` 격리 영상·경보 조정 TUI ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
 
@@ -122,3 +122,29 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 ### 7.3 4패널 영상 뷰어 결정론적 상태 모델 TUI ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
 
 ![viewer_state_tui 풀스크린 TUI 실행 화면](images/tui/viewer_state_tui.svg)
+
+### 7.4 하이브리드 CLI + TUI 배포 예제 ([examples/hybrid_tui](../examples/hybrid_tui/README.ko.md))
+
+![hybrid_tui 풀스크린 TUI 실행 화면](images/tui/hybrid_tui.svg)
+
+## 8. 순수 Salus TUI 표준 라이브러리 (`stdlib/salus/tui.sal`) 및 하이브리드 CLI/TUI 패턴
+
+[`salus.tui`](../stdlib/salus/tui.sal)는 외부 터미널 라이브러리나 C/C++ shim·FFI 추가 없이 내장 `term::*` 프리미티브 위에 100% 순수 Salus로 구현한 TUI 프레임워크이며, 3개 실행 엔진(AST·MIR·LLVM 네이티브)에서 동일하게 검증됩니다:
+
+![salus.tui 터미널 기능 탐지, TrueColor 위젯 및 좁은 화면 ASCII 대체 화면](images/tui/salus_tui_capabilities.svg)
+
+| 기능 영역 | `salus.tui` 순수 Salus API | 보장 내용 |
+|---|---|---|
+| **하이브리드 CLI/TUI 모드 분기** | `UiMode`, `select_mode`, `resolve_mode(has_cli_override)` | 위치 인자, `--no-tui`/`--cli`, 또는 파이프/CI 비-TTY 환경에서는 단발성 스크립트 CLI로 실행하고, 대화형 TTY에서만 풀스크린 TUI로 전환합니다. |
+| **터미널 기능 탐지(Capability Probing)** | `TerminalCaps`, `caps_default`, `caps_from_env`, `detect_caps`, `border_for_caps` | `NO_COLOR`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TMUX`, `SSH_TTY`를 보수적으로 판별해 `dumb`/`vt100`에서 `BorderStyle::Ascii`로 강등하고 `TMUX` 내부에서는 직접 동기 출력·하이퍼링크를 비활성화합니다. |
+| **4단계 색상 다운샘플링 및 SGR 스타일** | `color_rgb`, `color_256`, `rgb_to_256`, `rgb_to_ansi16`, `downsample_color`, `Style`(`italic`, `strikethrough`), `sgr_for_style` | TrueColor·256색을 `TrueColor`/`256`/`16`/`Mono`로 다운샘플링하며, `NO_COLOR` 또는 `Mono` 환경에서는 색상 SGR 이스케이프를 전혀 방출하지 않습니다. |
+| **이중 버퍼 셀 차이 화면 및 동기 출력** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | `front`·`back` 셀 그리드를 비교해 변경된 셀만 전송하며, 지원 터미널에서는 비어 있지 않은 프레임을 `DECSET 2026`(`\x1b[?2026h`..`\x1b[?2026l`)으로 감싸 깜빡임·티어링을 방지합니다. |
+| **타입 안전 이벤트·제목·하이퍼링크** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | 키 입력·방향키·PageUp/Down·Ctrl-C·`SIGWINCH`를 `&Event` borrow로 분류하고, `OSC 0` 제목 및 `OSC 8` 하이퍼링크 URL에서 제어 문자를 제거하며 미지원 환경에서는 일반 텍스트로 강등합니다. |
+| **UTF-8·한글 표시 폭 처리** | `display_width`, `truncate_width`, `utf8_char_width` | 박스 선 문자(`0xE2`) 및 블록 기호(`▁..█`, `░`)는 폭 `1`, 한글·CJK(`0xE3..0xED`, 4바이트 문자)는 폭 `2`로 계산하며 덮어쓰기 시 전각 셀 불변식을 유지합니다. |
+| **반응형 레이아웃 및 위젯** | `LayoutBreakpoint`, `split_chrome`, `split_responsive`, `centered_rect`, `BorderStyle::Ascii`, `draw_box`, `ListState`/`draw_picker`, `TextInputState`, `FocusRing`, `KeyHint`/`draw_keymap_bar`, `draw_status_bar`, `draw_gauge`, `draw_sparkline`, `draw_paragraph`, `draw_tabs`, `draw_table`, `draw_dialog`, `draw_scrollbar` | 좁은 터미널(`SIGWINCH`)에서 좌우 분할을 상하 스택으로 자동 전환하고, 단축키 안내와 제어 문자 필터링을 제공하며, 유니코드 미지원 시 ASCII 게이지·스파크라인·스크롤바·테두리로 대체합니다. |
+| **헤드리스 3-엔진 UI 테스트** | `TestInput`, `push_*`, `test_next_event`, `screen_plain_text`, `screen_contains` | 실제 TTY 없이도 탐색·`Tab` 포커스 전환·텍스트 입력·리사이즈·기능 강등·취소 흐름을 AST·MIR·LLVM 네이티브에서 결정론적으로 검증합니다. |
+
+> **적용 범위 경계 (순수 Salus 표준 라이브러리)**: 입력 디코딩은 런타임 `term::read_event`가 반환하는 정규화된 키 및 `SIGWINCH` 정수 이벤트에 한정됩니다. 마우스 추적(`SGR 1006`), 브래킷 붙여넣기(`DECSET 2004`), Kitty 키보드 프로토콜, 터미널 이미지 프로토콜(`Sixel`/Kitty 그래픽)은 향후 런타임 `term::*` 확장 대상이며 현재 순수 Salus 표준 라이브러리 범위에는 포함되지 않습니다.
+
+하이브리드 CLI+TUI 표준 예제는 [examples/hybrid_tui](../examples/hybrid_tui/README.ko.md)에서, 3-엔진 표준 라이브러리 테스트는 [tests/prototype/test_stdlib_tui.py](../tests/prototype/test_stdlib_tui.py)에서 확인할 수 있습니다.
+

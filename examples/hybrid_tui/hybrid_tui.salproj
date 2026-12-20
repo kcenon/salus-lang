@@ -1,0 +1,4 @@
+// Pure-Salus hybrid CLI + TUI example demonstrating termui.io tui-vs-cli semantics.
+entry "main.sal";
+checks ".";
+requirements "hybrid_tui.requirements.txt";
