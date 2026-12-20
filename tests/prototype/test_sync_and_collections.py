@@ -684,6 +684,116 @@ fn main() {
         )
         self.assert_all_engines(src, expected, cwd=ROOT)
 
+    def test_mutex_and_rwlock_into_inner_rejects_live_guard_loans_and_allows_released_scopes(self) -> None:
+        cases = [
+            (
+                "mutex_let_ok_live_guard",
+                "module m_lock_loan1;\n"
+                "fn main() {\n"
+                "    let m: Mutex<i32> = Mutex::new(10);\n"
+                "    let r = m.lock();\n"
+                "    if let Ok(_g) = r {\n"
+                "        let _ = m.into_inner();\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "mutex_match_ok_arm_guard",
+                "module m_lock_loan2;\n"
+                "fn main() {\n"
+                "    let m: Mutex<i32> = Mutex::new(10);\n"
+                "    match m.lock() {\n"
+                "        Ok(_g) => { let _ = m.into_inner(); },\n"
+                "        Err(_) => {}\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "mutex_let_else_guard",
+                "module m_lock_loan3;\n"
+                "fn main() {\n"
+                "    let m: Mutex<i32> = Mutex::new(10);\n"
+                "    let Ok(_g) = m.lock() else { return; };\n"
+                "    let _ = m.into_inner();\n"
+                "}\n",
+            ),
+            (
+                "rwlock_read_guard_live",
+                "module rw_lock_loan1;\n"
+                "fn main() {\n"
+                "    let rw: RwLock<i32> = RwLock::new(20);\n"
+                "    if let Ok(_g) = rw.read() {\n"
+                "        let _ = rw.into_inner();\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "mutex_guard_forwarded_via_branch_and_block",
+                "module m_lock_loan_branch;\n"
+                "fn main() {\n"
+                "    let m: Mutex<i32> = Mutex::new(30);\n"
+                "    let cond: bool = true;\n"
+                "    let res = if cond { { m.lock() } } else { m.try_lock() };\n"
+                "    if let Ok(_g) = res {\n"
+                "        let _ = m.into_inner();\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "mutex_guard_on_struct_field",
+                "module m_lock_loan_field;\n"
+                "struct Holder { m: Mutex<i32>; }\n"
+                "fn main() {\n"
+                "    let h = Holder { m: Mutex::new(40) };\n"
+                "    if let Ok(_g) = h.m.lock() {\n"
+                "        let _ = h.m.into_inner();\n"
+                "    }\n"
+                "}\n",
+            ),
+        ]
+        for name, code in cases:
+            with self.subTest(case=name):
+                self.assert_static_rejected(code, "E_BORROW", "guard")
+
+        positive_src = """module lock_into_inner_ok;
+
+fn main() {
+    let m: Mutex<i32> = Mutex::new(11);
+    if let Ok(g) = m.lock() {
+        g.set(55);
+    }
+    match m.into_inner() {
+        Ok(v) => io::println(f"mtx={v}"),
+        Err(_) => io::println("mtx=err")
+    }
+
+    let rw: RwLock<i32> = RwLock::new(22);
+    if let Ok(wg) = rw.try_write() {
+        wg.set(88);
+    } else {
+        if let Ok(v) = rw.into_inner() {
+            io::println(f"else={v}");
+        }
+        return;
+    }
+    match rw.into_inner() {
+        Ok(v) => io::println(f"rw={v}"),
+        Err(_) => io::println("rw=err")
+    }
+
+    let m2: Mutex<i32> = Mutex::new(77);
+    match m2.lock() {
+        Ok(_g) => io::println("locked"),
+        Err(_) => {
+            if let Ok(v) = m2.into_inner() {
+                io::println(f"err-arm={v}");
+            }
+        }
+    }
+}
+"""
+        self.assert_all_engines(positive_src, "mtx=55\nrw=88\nlocked\n")
+
 
 if __name__ == "__main__":
     unittest.main()

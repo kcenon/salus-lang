@@ -111,6 +111,7 @@ private:
     std::array<Handoff*, max_workers> running_{};
     std::vector<std::shared_ptr<ExternalSubmit>> ext_inflight_;
     std::vector<std::shared_ptr<ExternalSubmit>> ext_deferred_;
+    std::vector<std::shared_ptr<ExternalSubmit>> ext_retired_;
     std::uint64_t awaited_ = 0, busy_workers_ = 0;
     std::uint64_t enqueue_seq_ = 0, dispatches_ = 0;
     std::atomic<std::uint64_t> awaited_workers_{0}; // 안전 지점 힌트이며, mutex_ 아래에서 다시 확인한다.

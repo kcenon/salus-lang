@@ -1610,8 +1610,13 @@ private:
         case Builtin::TraceAudit: {
             const Value label = co_await eval(e.args[0], env);
             out_.flush(); // 앞선 출력이 먼저 온다.
-            audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
+            const std::string recorded = mask_output_ ? std::string("<masked>") : label.text;
+            audit_ << audit_line(recorded);
             audit_.flush();
+            std::string sink_err;
+            if (!salus::write_structured_audit_sink("trace_audit", recorded, &sink_err)) {
+                fail(e.pos, "E_RUNTIME", sink_err);
+            }
             co_return Value{};
         }
         case Builtin::DevBreakpointIf: {
@@ -2388,7 +2393,8 @@ private:
             const LockStatus st = state->take_if_unpoisoned(inner);
             release(Owned{receiver.object, receiver.object->owner});
             if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
-            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
         }
         case Method::RwLockRead:
         case Method::RwLockTryRead:
@@ -2429,7 +2435,8 @@ private:
             const LockStatus st = state->take_if_unpoisoned(inner);
             release(Owned{receiver.object, receiver.object->owner});
             if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
-            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
         }
         case Method::GuardGet: {
             auto* guard = static_cast<InterpGuardResource*>(receiver.object->sync_resource.get());
@@ -2459,10 +2466,16 @@ private:
             co_return Value{};
         }
         case Method::PhiReveal: {
-            if (args.at(0).text.find_first_not_of(" \t\r\n") == std::string::npos) {
-                fail(e.pos, "E_RUNTIME", "Phi.reveal() requires a non-empty audit reason [CL-10]");
+            if (const char* err = salus::validate_phi_reveal_reason(args.at(0).text)) {
+                fail(e.pos, "E_RUNTIME", err);
             }
+            out_.flush();
             audit_ << salus::audit_line(args.at(0).text);
+            audit_.flush();
+            std::string sink_err;
+            if (!salus::write_structured_audit_sink("phi_reveal", args.at(0).text, &sink_err)) {
+                fail(e.pos, "E_RUNTIME", sink_err);
+            }
             co_return receiver;
         }
         case Method::Clone:

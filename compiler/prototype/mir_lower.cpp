@@ -54,7 +54,7 @@ public:
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
         case Kind::UInt64: return Type::U64;
-        case Kind::RawPtr:
+        case Kind::RawPtr: return Type::RawPtr;
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {
@@ -3009,6 +3009,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         for (const auto& p : sig.params) {
             decl.params.push_back(types.lower(p, Position{}));
             decl.param_borrowed.push_back(p.shared_structure);
+            decl.param_exclusive.push_back(p.exclusive_structure);
         }
         decl.result = types.lower(sig.result, Position{});
         module.externs.push_back(std::move(decl));

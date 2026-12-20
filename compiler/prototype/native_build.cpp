@@ -3,6 +3,7 @@
 #include "modules.hpp"
 #include "native_object.hpp"
 #include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
 #include "spatial.hpp"
 
 #include <stdexcept>
@@ -1404,7 +1405,8 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_vector_erase), decltype(&salus_vector_swap_erase),
                                 decltype(&salus_vector_retain_keep),
                                 decltype(&salus_vector_retain_reject), decltype(&salus_vector_retain_finish),
-                                decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow));
+                                decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow),
+                                decltype(&salus_audit_validate_phi_reason));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
@@ -1433,7 +1435,7 @@ __attribute__((destructor)) static void unregister_globals() {
                 salus_array_retain, salus_array_release, salus_array_for_write, new_object, salus_owned_cell, salus_owned_tag,
                 drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase,
                 salus_vector_swap_erase, salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
-                salus_arc_wrap, salus_arc_clone, salus_arc_borrow);
+                salus_arc_wrap, salus_arc_clone, salus_arc_borrow, salus_audit_validate_phi_reason);
     handle_ = candidate.release();
 #else
     (void)module;

@@ -70,6 +70,7 @@ struct MutexState {
 
     LockStatus take_if_unpoisoned(Payload& out) {
         std::lock_guard<std::mutex> lk(mu);
+        if (locked) return LockStatus::WouldBlock;
         if (poisoned) return LockStatus::Poisoned;
         out = std::move(payload);
         payload = Payload{};
@@ -151,6 +152,7 @@ struct RwLockState {
 
     LockStatus take_if_unpoisoned(Payload& out) {
         std::lock_guard<std::mutex> lk(mu);
+        if (writer || readers > 0) return LockStatus::WouldBlock;
         if (poisoned) return LockStatus::Poisoned;
         out = std::move(payload);
         payload = Payload{};

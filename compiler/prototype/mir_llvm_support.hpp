@@ -73,6 +73,8 @@ struct RuntimeUse {
     bool write_bool = false;
     bool write_text = false;
     bool audit = false;
+    bool audit_event = false;
+    bool audit_validate = false;
     bool text_equal = false;
     bool fail = false;
     bool hit = false;

@@ -33,7 +33,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, PointSpace, F32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, RawPtr, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -321,6 +321,7 @@ struct Module {
         std::string name;
         std::vector<Type> params;
         std::vector<bool> param_borrowed;
+        std::vector<bool> param_exclusive;
         Type result = Type::Unit;
     };
     std::vector<ExternDecl> externs{};
