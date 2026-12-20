@@ -918,10 +918,9 @@ class DicomMwlPynetdicomInteropTest(MwlProgramHarness):
                         req = event.identifier
                         sps0 = req.ScheduledProcedureStepSequence[0]
                         mod = str(sps0.get("Modality", ""))
-                        cs = req.get("SpecificCharacterSet", "")
-                        if isinstance(cs, (list, tuple)):
-                            cs = "\\".join(cs)
-                        seen_requests.append((str(cs), mod, str(req.get("PatientName", ""))))
+                        cs_val = req.get("SpecificCharacterSet", "")
+                        cs = cs_val if isinstance(cs_val, str) else "\\".join(str(v) for v in cs_val)
+                        seen_requests.append((cs, mod, str(req.get("PatientName", ""))))
                         if mod == "CT":
                             yield 0xFF00, self._dataset_for_entry(ORACLE_ENTRIES[0])
                             yield 0xFF00, self._dataset_for_entry(ORACLE_ENTRIES[1])
