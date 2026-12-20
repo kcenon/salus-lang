@@ -28,16 +28,16 @@
 - **단점**: `v0.2.0-alpha.1` 안정화 전 단독 메인테이너(`bus factor = 1`) 조건에서 예외 unwind·샌드박스·CSPRNG·TLS/DICOM C shim 검증 위험이 과도하게 커집니다.
 
 ### 선택지 B: 명시적 POSIX 전용 v0.x/v1 경계 및 fail-closed 진단 채택 (선택)
-지원되는 3개 POSIX 타깃 트리플을 v0.x/v1 공식 지원 대상으로 명문화하고, macOS arm64 CI를 Linux x86-64 수준의 전체 회귀 스위트로 승격하며, Windows 호스트/타깃에 대해서는 CMake·전처리기·CLI `--target` 단계에서 즉시 fail-closed로 차단하고 네이티브 Windows 지원은 [#89](https://github.com/kcenon/salus-lang/issues/89)로 이연합니다.
+지원되는 3개 POSIX 타깃 트리플을 v0.x/v1 공식 지원 대상으로 명문화하고, `macos-latest` 회귀 범위(`safety-pr`·`test_cli.py`·5종 C99 shim ASan/UBSan)와 `ubuntu-24.04` 및 타깃 승인 CI의 플랫폼별 실행 경계를 명확히 분리하며, Windows 호스트/타깃에 대해서는 CMake·전처리기·CLI `--target` 단계에서 즉시 fail-closed로 차단하고 네이티브 Windows 지원은 [#89](https://github.com/kcenon/salus-lang/issues/89)로 이연합니다.
 
 ## 결정
 
 **선택지 B(명시적 POSIX 전용 v0.x/v1 플랫폼 경계)**를 채택합니다.
 
 1. **v0.x / v1 공식 지원 네이티브 타깃**:
-   - `x86_64-unknown-linux-gnu` (Linux x86-64 — 1차 임상 배포 및 CI 타깃)
-   - `aarch64-unknown-linux-gnu` (Linux arm64 — Docker 및 멀티 플랫폼 릴리스 CI 타깃)
-   - `aarch64-apple-darwin` (macOS arm64 — 전체 PR 회귀 및 릴리스 CI 타깃)
+   - `x86_64-unknown-linux-gnu` (Linux x86-64 — 1차 임상 배포 및 전체 CI 검증 타깃)
+   - `aarch64-unknown-linux-gnu` (Linux arm64 — 4종 타깃 승인, Docker 멀티 아키텍처, 릴리스 CI 타깃)
+   - `aarch64-apple-darwin` (macOS arm64 — `safety-pr`, `test_cli.py`, 5종 C99 shim ASan/UBSan, 4종 타깃 승인, 릴리스 CI 타깃)
 2. **미지원 타깃 (fail-closed 차단)**:
    - Windows 호스트 및 타깃 트리플(`*-windows-*`, MSVC, MinGW, Cygwin)은 Salus v0.x 및 v1.0에서 **공식 미지원**입니다.
    - `compiler/prototype/CMakeLists.txt`, `runtime/adapters/CMakeLists.txt`, `compiler/prototype/native_text.cpp`는 `WIN32`/`_WIN32` 빌드 시 즉시 오류(`FATAL_ERROR`/`#error`)로 중단합니다.
@@ -45,8 +45,10 @@
    - 비-Windows 실험용 POSIX 크로스 트리플(예: `riscv64-unknown-linux-gnu`)은 기존과 같이 `emit-llvm` 방출을 허용하고 `build`에서 타깃 런타임 누락을 보고하여 [#89](https://github.com/kcenon/salus-lang/issues/89) 확장 경로를 유지합니다.
 3. **Windows 워크스테이션 개발자 안내**:
    - Windows 환경 사용자는 **WSL2** 또는 공식 Linux **Docker / Dev Container** 이미지(`linux/amd64`, `linux/arm64`)를 사용합니다.
-4. **macOS arm64 전체 회귀 CI 승격**:
-   - `.github/workflows/prototype-regression.yml`의 `macos-latest`(`aarch64-apple-darwin`) 잡에서 `--ci-profile safety-pr`, `test_perf_guarantees.py`, `test_cli.py` 및 5종 C99 shim ASan/UBSan 검사(`ASAN_OPTIONS=detect_leaks=0`)를 실행합니다.
+4. **플랫폼별 CI 검증 범위 명시 (동등성 과장 배제)**:
+   - `ubuntu-24.04` (`Linux-x86_64`): 1차 전체 게이트(`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` + `detect_leaks=1`, TSan/MSan/`prototype-quality`, `prototype-lint`, G3/G3b 워크플로, `vscode-vsix` + `editor.cjs`).
+   - `macos-latest` (`Darwin-arm64`): `safety-pr`, `test_perf_guarantees.py`, `test_cli.py`, 5종 C99 shim ASan/UBSan(`ASAN_OPTIONS=detect_leaks=0`), `macos-arm64-target-approval.yml`, `kcenon-live-link`를 실행하며, 컴파일러 ASan(`detect_leaks=1`), TSan, MSan, `prototype-quality`, PR VSIX 시험은 실행하지 않습니다.
+   - `ubuntu-24.04-arm` (`Linux-aarch64`): 4종 `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, `release-multiplatform.yml`을 실행하며, `safety-pr`, `test_cli.py`, 컴파일러 새니타이저, PR VSIX 시험은 실행하지 않습니다.
 
 ## 결과
 

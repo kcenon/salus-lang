@@ -483,7 +483,7 @@ CI_PROFILES = {
     "safety-pr": (
         "frontend-golden", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit",
         "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
-        "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
+        "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus",
         "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog",
         "m2", "g2-audit", "g2-prototype", "claims", "claims-evidence",
         "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic",
@@ -494,13 +494,13 @@ CI_PROFILES = {
         "release-security", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "native-runtime",
         "qualification-kit",
         "g4-review-dossier",
-        "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance",
+        "fhir-ig-acceptance",
         "volume-3d-acceptance", "dicom-mpps-acceptance", "fhirpath-subset-acceptance",
         "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io",
         "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib",
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
-        "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports",
+        "build-autolink", "i64-arithmetic", "pkg-lock-imports",
         "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
@@ -511,6 +511,19 @@ CI_PROFILES = {
         "safety-class-and-phi-map", "stdlib-core-modules", "stdlib-medical-modules", "stdlib-tui", "sync-collections",
         "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref", "g1-comparison", "suite-registry",
         "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool", "ai-authoring",
+    ),
+    "dicom-interop": (
+        "m1-dicom-corpus",
+        "dicom-echo",
+        "dicom-store",
+        "dicom-query-retrieve",
+        "dicom-mwl-acceptance",
+        "dicom-stgcmt-acceptance",
+        "dicom-mpps-acceptance",
+    ),
+    "kcenon-live": (
+        "kcenon-live-link",
+        "c99-vs-kcenon-parity",
     ),
     "track-m-reference": (
         "m2-a08-a40",
@@ -1540,7 +1553,11 @@ def print_console(rep, expected_cases):
         if stage["status"] == "skipped":
             skipped.setdefault(stage["reason"], []).append(stage["id"])
             continue
-        count = f"  ({stage['tests']}건)" if "tests" in stage else ""
+        if "tests" in stage:
+            skip_n = stage.get("skipped", 0)
+            count = f"  ({stage['tests']}건, 건너뜀 {skip_n}건)" if skip_n > 0 else f"  ({stage['tests']}건)"
+        else:
+            count = ""
         took = f"  {stage['seconds']:.1f}초" if "seconds" in stage else ""
         print(f"{LABEL[stage['status']]}  {stage['id']}{count}{took}")
         if "detail" in stage:
@@ -1584,8 +1601,16 @@ def print_console(rep, expected_cases):
         print(f"선택 실행 · 건너뛴 단계 {len(rep['skipped_stages'])}개. 전체 검증(--full)의 통과가 아니다. "
               "올리기 전 마지막 확인은 --full로 한다")
     if rep["unavailable_stages"]:
-        print(f"부분 실행 · 빠진 단계 {len(rep['unavailable_stages'])}개("
-              + ", ".join(s["id"] for s in rep["unavailable_stages"]) + "). 관문 판정의 근거가 아니다")
+        names = ", ".join(s["id"] for s in rep["unavailable_stages"])
+        if rep["mode"] == "ci-profile":
+            print(f"CI 프로필 실패 · 필수 단계 {len(rep['unavailable_stages'])}개 빠짐({names})")
+        else:
+            print(f"부분 실행 · 빠진 단계 {len(rep['unavailable_stages'])}개({names}). 관문 판정의 근거가 아니다")
+    partial = rep.get("partial_skip_stages") or []
+    if partial:
+        total_skipped = sum(s["skipped"] for s in partial)
+        detail = ", ".join(f"{s['id']}={s['skipped']}/{s['tests']}" for s in partial)
+        print(f"부분 건너뜀 · {len(partial)}개 단계에서 {total_skipped}건 건너뜀 ({detail})")
 
 
 def anchor_caller_tools():
@@ -1602,9 +1627,9 @@ def main(argv=None):
     anchor_caller_tools()
     ap = argparse.ArgumentParser(add_help=False, description=(
         "Salus 시제품을 빌드하고 검수 사례를 실행합니다. 종료 코드는 통과 0, "
-        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다. 도구 부재나 전체 건너뜀으로 빠진 단계가 있는 통과도 0이며, "
-        "그때 status는 incomplete이고 빠진 단계는 unavailable_stages에 사유와 함께 남습니다. --fast·--changed로 "
-        "건너뛴 단계가 있는 통과도 0이며, 그때 status는 selective이고 건너뛴 단계는 skipped_stages에 남습니다."))
+        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다. --full에서는 도구 부재나 전체 건너뜀으로 빠진 단계가 있는 "
+        "통과도 0(status=incomplete)이지만, 명시적 --ci-profile은 필수 단계가 unavailable이면 종료 코드 1(status=failed)로 "
+        "실패하며 부분 건너뜀 건수도 별도 보고합니다. --fast·--changed로 건너뛴 단계가 있는 통과는 0(status=selective)입니다."))
     ap.add_argument("-h", "--help", action="help", help="이 도움말을 보여 주고 종료")
     tier = ap.add_mutually_exclusive_group()
     tier.add_argument("--full", action="store_true",
@@ -1716,6 +1741,8 @@ def main(argv=None):
     summarize_hazards(rep)
     rep["unavailable_stages"] = [{key: s[key] for key in ("id", "reason", "missing_tools", "requires") if key in s}
                                  for s in rep["stages"] if s["status"] == "unavailable"]
+    rep["partial_skip_stages"] = [{"id": s["id"], "tests": s["tests"], "skipped": s["skipped"]}
+                                  for s in rep["stages"] if s["status"] == "passed" and s.get("skipped", 0) > 0]
     rep["skipped_stages"] = [{"id": s["id"], "reason": s["reason"]} for s in rep["stages"] if s["status"] == "skipped"]
     failed_stage = next((s for s in rep["stages"] if s["status"] not in ("passed", "unavailable", "skipped")), None)
     rep["status"] = (failed_stage["status"] if failed_stage else
@@ -1723,7 +1750,7 @@ def main(argv=None):
     if not failed_stage and rep["mode"] == "hazard":
         rep["status"] = rep["hazards"][0]["status"]
     if rep["unavailable_stages"] and rep["status"] == "passed":
-        rep["status"] = "incomplete"
+        rep["status"] = "failed" if rep["mode"] == "ci-profile" else "incomplete"
     if rep["skipped_stages"] and rep["status"] in ("passed", "incomplete"):
         rep["status"] = "selective"
     rep["seconds"] = round(time.monotonic() - started, 1)

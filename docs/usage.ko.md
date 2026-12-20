@@ -68,9 +68,9 @@ python3 -IB tools/verify.py --full --json \
 
 - 도구 부재를 선언하면 해당 단계는 사유와 함께 `unavailable`(빠짐)로 기록하고 다음 단계로 넘어갑니다. 그 산출물이 필요한 단계에는 빠진 선행 단계를 기록합니다. `native-runtime`은 `native-lifecycle-asan`과 `array-assign-and-float-range`가 쓸 새니타이저 런타임을 일반 컴파일러 옆에 만듭니다. `sanitizer-build`는 `sanitizer-*` 테스트 네 단계에서 쓸 새니타이저 컴파일러와 런타임을 별도 디렉터리에 만듭니다. 호출자가 `SALUS_BIN`을 지정해도 검증기에 등록된 Python 회귀 테스트와 자격 검증 키트는 검증 대상 빌드를 사용합니다.
 - 한 단계에 필요한 도구 중 **없는 도구만 모두** 선언합니다. 가령 `m2-network`에는 `rustc`와 `clang++`가 필요합니다. `rustc`만 없으면 `rustc`만 선언합니다. 누락된 도구를 선언하지 않으면 오류로 멈춥니다.
-- 성공한 Python 테스트의 건너뜀 수가 총 테스트 수 이상이면 실제로 실행한 테스트가 있는지 요약만으로 확인할 수 없습니다. 이 단계는 건수와 함께 `unavailable`로 기록합니다. 건너뜀이 총 테스트 수보다 적으면 통과 단계에 그 건수를 남깁니다.
-- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝납니다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것입니다.
-- 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`입니다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`입니다.
+- 성공한 Python 테스트의 건너뜀 수가 총 테스트 수 이상이면 실제로 실행한 테스트가 있는지 요약만으로 확인할 수 없습니다. 이 단계는 건수와 함께 `unavailable`로 기록합니다. 건너뜀이 총 테스트 수보다 적으면 통과 단계에 건너뜀 건수, 콘솔 `부분 건너뜀` 요약 및 JSON `partial_skip_stages`로 함께 남깁니다.
+- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed`·`--ci-profile` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝납니다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것입니다.
+- `--full`·`--fast`·`--changed`에서 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `incomplete`입니다(`--fast`·`--changed` 건너뜀이 함께 있으면 `selective`). 반면 명시적 `--ci-profile`(`safety-pr`·`safety-pr-sanitizers`·`track-m-reference`·`dicom-interop`·`kcenon-live`)은 필수 단계 중 하나라도 `unavailable`이면 실패 안전(fail-closed) 원칙에 따라 `status: "failed"`(종료 코드 1, `CI 프로필 실패`)로 종료합니다. `pynetdicom` 상호운용과 live `kcenon` 정적 링크 스위트는 의존성이 설치된 러너용 프로필(`dicom-interop`·`kcenon-live`)로 분리해 `safety-pr`의 `unavailable` 발생을 막습니다.
 - 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 사용합니다. 검증 게이트 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 합니다. [결함과 변경의 처리](08-roadmap.ko.md#결함과-변경의-처리)
 
 보고서의 `cases`에는 테스트 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 테스트 건수 또는 실패 사유가 담깁니다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`입니다.

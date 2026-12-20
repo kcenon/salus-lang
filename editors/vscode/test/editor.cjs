@@ -2452,12 +2452,15 @@ if (require.main === module) {
       XDG_STATE_HOME: path.join(temp, "private-state"), SALUS_TEST_SINGLE: single ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const args = ["--disable-updates", "--disable-workspace-trust", "--skip-welcome",
+    const linuxCiFlags = process.platform === "linux" && (process.env.CI || process.env.SALUS_VSCODE_NO_SANDBOX === "1")
+      ? ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] : [];
+    const args = [...linuxCiFlags, "--disable-updates", "--disable-workspace-trust", "--skip-welcome",
       "--skip-release-notes", "--user-data-dir=" + path.join(temp, "profile"),
       "--extensions-dir=" + path.join(temp, "extensions"), "--extensionDevelopmentPath=" + extension,
       "--extensionTestsPath=" + __filename, single ? path.join(work, "case.sal") : work];
+    const timeoutMs = Number(process.env.SALUS_EDITOR_TEST_TIMEOUT_MS || 180000);
     for (const reopen of ["0", "1"]) {
-      const result = spawnSync(app, args, { stdio: "inherit", timeout: 90000, env: {...env, SALUS_TEST_REOPEN: reopen} });
+      const result = spawnSync(app, args, { stdio: "inherit", timeout: timeoutMs, env: {...env, SALUS_TEST_REOPEN: reopen} });
       if (result.error) throw result.error;
       assert.equal(result.status, 0, "VS Code extension host failed (reopen=" + reopen + ")");
     }

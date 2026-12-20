@@ -6,6 +6,7 @@
 #include "format.hpp"
 #include "modules.hpp"
 #include "navigation.hpp"
+#include "replay_fingerprint.hpp"
 #include "syntax.hpp"
 #include "version.hpp"
 
@@ -137,24 +138,47 @@ private:
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
                 case 'u': {
-                    if (pos_ + 4 > src_.size()) return std::nullopt;
-                    unsigned code = 0;
-                    for (int k = 0; k < 4; ++k) {
-                        const char h = src_[pos_++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
-                        else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(10 + h - 'a');
-                        else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(10 + h - 'A');
-                        else return std::nullopt;
+                    auto parse_hex4 = [&](std::uint32_t& out_u) -> bool {
+                        if (pos_ + 4 > src_.size()) return false;
+                        std::uint32_t val = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            const char h = src_[pos_++];
+                            val <<= 4;
+                            if (h >= '0' && h <= '9') val |= static_cast<std::uint32_t>(h - '0');
+                            else if (h >= 'a' && h <= 'f') val |= static_cast<std::uint32_t>(10 + h - 'a');
+                            else if (h >= 'A' && h <= 'F') val |= static_cast<std::uint32_t>(10 + h - 'A');
+                            else return false;
+                        }
+                        out_u = val;
+                        return true;
+                    };
+                    std::uint32_t code = 0;
+                    if (!parse_hex4(code)) return std::nullopt;
+                    if (code >= 0xD800u && code <= 0xDBFFu && pos_ + 6 <= src_.size() &&
+                        src_[pos_] == '\\' && src_[pos_ + 1] == 'u') {
+                        const std::size_t saved_pos = pos_;
+                        pos_ += 2;
+                        std::uint32_t low = 0;
+                        if (parse_hex4(low) && low >= 0xDC00u && low <= 0xDFFFu) {
+                            code = 0x10000u + (((code - 0xD800u) << 10) | (low - 0xDC00u));
+                        } else {
+                            pos_ = saved_pos;
+                        }
                     }
-                    if (code < 0x80) out.push_back(static_cast<char>(code));
-                    else if (code < 0x800) {
-                        out.push_back(static_cast<char>(0xC0 | (code >> 6)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                    if (code < 0x80u) {
+                        out.push_back(static_cast<char>(code));
+                    } else if (code < 0x800u) {
+                        out.push_back(static_cast<char>(0xC0u | (code >> 6)));
+                        out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                    } else if (code < 0x10000u) {
+                        out.push_back(static_cast<char>(0xE0u | (code >> 12)));
+                        out.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
                     } else {
-                        out.push_back(static_cast<char>(0xE0 | (code >> 12)));
-                        out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-                        out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                        out.push_back(static_cast<char>(0xF0u | (code >> 18)));
+                        out.push_back(static_cast<char>(0x80u | ((code >> 12) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
+                        out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
                     }
                     break;
                 }
@@ -359,11 +383,11 @@ std::optional<std::filesystem::path> uri_to_path(std::string_view uri) {
     return std::filesystem::path(decoded);
 }
 
-std::string path_to_uri(const std::filesystem::path& path) {
-    std::string raw = path.generic_string();
+std::string path_to_uri(const std::filesystem::path& path, bool canonicalize = true) {
+    std::string raw = (canonicalize ? path : path.lexically_normal()).generic_string();
     if (raw.starts_with("//?/")) raw.erase(0, 4);
     bool is_win = is_windows_drive_path(raw);
-    if (!is_win) {
+    if (canonicalize && !is_win) {
         std::error_code ec;
         const auto abs = std::filesystem::weakly_canonical(path, ec);
         if (!ec && !abs.empty()) {
@@ -2139,6 +2163,72 @@ void publish_diagnostics(std::ostream& out, LspSession& session, const std::stri
     doc.published_foreign_uris = std::move(new_foreign);
 }
 
+std::pair<bool, std::string> normalize_for_source_digest(std::string_view raw) {
+    bool has_bom = false;
+    if (raw.starts_with("\xEF\xBB\xBF")) {
+        has_bom = true;
+        raw.remove_prefix(3);
+    }
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+        out.push_back(raw[i] == '\r' ? '\n' : raw[i]);
+    }
+    return {has_bom, std::move(out)};
+}
+
+std::string shift_range_json_for_bom(const Json& rng, int shift) {
+    if (shift == 0) return json_serialize(rng);
+    const auto* st = rng.get("start");
+    const auto* en = rng.get("end");
+    if (!st || !en) return json_serialize(rng);
+    const auto sl = st->get("line") ? st->get("line")->as_int() : 0;
+    const auto sc = st->get("character") ? st->get("character")->as_int() : 0;
+    const auto el = en->get("line") ? en->get("line")->as_int() : 0;
+    const auto ec = en->get("character") ? en->get("character")->as_int() : 0;
+    return "{\"start\":{\"line\":" + std::to_string(sl) + ",\"character\":" +
+           std::to_string(sl == 0 ? sc + shift : sc) + "},\"end\":{\"line\":" + std::to_string(el) +
+           ",\"character\":" + std::to_string(el == 0 ? ec + shift : ec) + "}}";
+}
+
+std::optional<std::string> resolve_inspected_external_definition(
+    const LspSession& session, const std::string& origin_uri, const Json& inspected,
+    const Json& occ, bool& suppressed_stale) {
+    const auto* def = occ.get("definition");
+    const auto* sources = inspected.get("definitionSources");
+    if (!def || !sources || !sources->is_object()) return std::nullopt;
+    const auto* src_id = def->get("source");
+    const auto* rng = def->get("range");
+    if (!src_id || !src_id->is_int() || src_id->as_int() <= 0 || !rng || !rng->is_object()) {
+        return std::nullopt;
+    }
+    const auto* src = sources->get(std::to_string(src_id->as_int()));
+    if (!src || !src->is_object()) return std::nullopt;
+    const std::string rel_path = src->get("path") ? src->get("path")->as_string() : "";
+    const std::string expected_sha = src->get("sha256") ? src->get("sha256")->as_string() : "";
+    if (rel_path.empty() || expected_sha.empty()) return std::nullopt;
+
+    const auto root = module_root_for(origin_uri, session.workspace_root);
+    if (!root) return std::nullopt;
+    const std::filesystem::path target_path = (*root / std::filesystem::path(rel_path)).lexically_normal();
+    const std::string target_key = normalize_path_key(target_path);
+
+    for (const auto& [doc_uri, doc] : session.docs) {
+        const auto dp = uri_to_path(doc_uri);
+        if (!dp || normalize_path_key(*dp) != target_key) continue;
+        const auto [has_bom, normalized] = normalize_for_source_digest(doc.text);
+        if (salus::replay::source_digest(normalized) != expected_sha) {
+            suppressed_stale = true;
+            return std::nullopt;
+        }
+        return "{\"uri\":" + salus::editor::json_quoted(doc_uri) + ",\"range\":" +
+               shift_range_json_for_bom(*rng, has_bom ? 1 : 0) + "}";
+    }
+    return "{\"uri\":" + salus::editor::json_quoted(path_to_uri(target_path, false)) +
+           ",\"range\":" + json_serialize(*rng) + "}";
+}
+
 } // namespace
 
 int run_lsp(std::istream& in, std::ostream& out) {
@@ -2237,6 +2327,9 @@ int run_lsp(std::istream& in, std::ostream& out) {
                     }
                 }
             }
+        } else if (method == "textDocument/didSave" && params) {
+            session.module_cache.clear();
+            ++session.global_rev;
         } else if (method == "salus/configurationChanged") {
             session.module_cache.clear();
             ++session.global_rev;
@@ -2293,6 +2386,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 const auto* pos = params->get("position");
                 const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
                 const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                bool suppressed_stale_def = false;
                 if (const auto it = session.docs.find(uri); it != session.docs.end()) {
                     const auto inspected = JsonParser(inspect_document_json(session, uri, it->second.text)).parse();
                     if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
@@ -2313,6 +2407,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                     result = "{\"contents\":{\"kind\":\"markdown\",\"value\":" +
                                              salus::editor::json_quoted("```salus\n" + detail + "\n```") +
                                              "},\"range\":" + json_serialize(*rng) + "}";
+                                    break;
                                 }
                             } else {
                                 if (occ.get("symbol") && occ.get("symbol")->is_int()) {
@@ -2320,13 +2415,19 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                     if (idx < syms.size() && syms[idx].get("selectionRange")) {
                                         result = "{\"uri\":" + salus::editor::json_quoted(uri) +
                                                  ",\"range\":" + json_serialize(*syms[idx].get("selectionRange")) + "}";
+                                        break;
                                     }
                                 }
+                                if (const auto ext = resolve_inspected_external_definition(
+                                        session, uri, *inspected, occ, suppressed_stale_def)) {
+                                    result = *ext;
+                                    break;
+                                }
+                                if (suppressed_stale_def) break;
                             }
-                            break;
                         }
                     }
-                    if (method == "textDocument/definition" && result == "null") {
+                    if (method == "textDocument/definition" && result == "null" && !suppressed_stale_def) {
                         if (const auto cross = resolve_cross_file_definition(session, uri, it->second.text, line, ch)) {
                             result = *cross;
                         }
@@ -2615,8 +2716,20 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 const std::string uri = params->get("textDocument")->get("uri")->as_string();
                 if (const auto it = session.docs.find(uri); it != session.docs.end()) {
                     try {
+                        std::string indent(4, ' ');
+                        if (const auto* opts = params->get("options"); opts && opts->is_object()) {
+                            const auto* insert_spaces = opts->get("insertSpaces");
+                            if (insert_spaces && insert_spaces->is_bool() && !insert_spaces->as_bool()) {
+                                indent = "\t";
+                            } else if (const auto* tab_size = opts->get("tabSize"); tab_size && tab_size->is_int()) {
+                                const auto width = tab_size->as_int();
+                                if (width >= 1 && width <= 16) {
+                                    indent.assign(static_cast<std::size_t>(width), ' ');
+                                }
+                            }
+                        }
                         const std::string formatted =
-                            salus::formatting::format(it->second.text, "    ");
+                            salus::formatting::format(it->second.text, indent);
                         const std::size_t line_count =
                             static_cast<std::size_t>(std::count(it->second.text.begin(), it->second.text.end(), '\n')) + 1;
                         result = "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" +

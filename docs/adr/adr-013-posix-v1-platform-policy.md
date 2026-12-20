@@ -28,16 +28,16 @@ Rewrite file descriptor/reactor/spawn layers for Win32 HANDLEs, replace C99 POSI
 - **Cons**: Unacceptable solo-maintainer (`bus factor = 1`) complexity across security-critical unwind, sandbox, CSPRNG, and TLS/DICOM C shims before v0.2.0 alpha stabilization.
 
 ### Option B: Explicit POSIX-Only v0.x/v1 Boundary + Fail-Closed Diagnostics (Adopted)
-Formalize the three supported POSIX target triples as the sole v0.x/v1 supported targets, promote macOS arm64 to full regression CI alongside Linux x86-64 (plus Linux arm64 release/Docker CI), fail closed at CMake configure time, C++ preprocessor time, and CLI `--target` validation for Windows hosts/triples, and defer native Windows target qualification to [#89](https://github.com/kcenon/salus-lang/issues/89).
+Formalize the three supported POSIX target triples as the sole v0.x/v1 supported targets, expand `macos-latest` CI regression coverage (`safety-pr`, `test_cli.py`, 5-shim C99 ASan/UBSan) alongside `ubuntu-24.04` and target-approval CI while explicitly bounding per-platform scope, fail closed at CMake configure time, C++ preprocessor time, and CLI `--target` validation for Windows hosts/triples, and defer native Windows target qualification to [#89](https://github.com/kcenon/salus-lang/issues/89).
 
 ## Decision
 
 Adopt **Option B (Explicit POSIX-Only v0.x/v1 Platform Boundary)**:
 
 1. **Supported v0.x / v1 Native Targets**:
-   - `x86_64-unknown-linux-gnu` (Linux x86-64 — primary clinical deployment & CI target)
-   - `aarch64-unknown-linux-gnu` (Linux arm64 — Docker & multi-platform release CI target)
-   - `aarch64-apple-darwin` (macOS arm64 — full PR regression & release CI target)
+   - `x86_64-unknown-linux-gnu` (Linux x86-64 — primary clinical deployment & full CI gate target)
+   - `aarch64-unknown-linux-gnu` (Linux arm64 — 4-suite target-approval, Docker multi-arch, and release archive CI target)
+   - `aarch64-apple-darwin` (macOS arm64 — `safety-pr`, `test_cli.py`, 5-shim C99 ASan/UBSan, 4-suite target-approval, and release archive CI target)
 2. **Unsupported Targets (Fail-Closed)**:
    - Windows hosts and target triples (`*-windows-*`, MSVC, MinGW, Cygwin) are **explicitly unsupported** in Salus v0.x and v1.0.
    - `compiler/prototype/CMakeLists.txt`, `runtime/adapters/CMakeLists.txt`, and `compiler/prototype/native_text.cpp` fail closed when configuring/compiling on `WIN32`/`_WIN32`.
@@ -45,8 +45,10 @@ Adopt **Option B (Explicit POSIX-Only v0.x/v1 Platform Boundary)**:
    - Non-Windows experimental POSIX cross-triples (such as `riscv64-unknown-linux-gnu`) remain permitted in `emit-llvm` and report missing target runtime in `build` as before, keeping future POSIX expansion unblocked under [#89](https://github.com/kcenon/salus-lang/issues/89).
 3. **Developer Guidance for Windows Workstations**:
    - Engineers on Windows hosts run Salus inside **WSL2** or the official Linux **Docker / Dev Container** images (`linux/amd64`, `linux/arm64`).
-4. **Full macOS arm64 CI Parity**:
-   - Promote `macos-latest` (`aarch64-apple-darwin`) in `.github/workflows/prototype-regression.yml` to run the `safety-pr` regression profile, `test_perf_guarantees.py`, `test_cli.py`, and the 5-shim C99 ASan/UBSan harness (`ASAN_OPTIONS=detect_leaks=0`).
+4. **Explicit Per-Platform CI Scope Matrix (No Overclaimed Parity)**:
+   - `ubuntu-24.04` (`Linux-x86_64`): primary full gate (`safety-pr`, `test_cli.py`, `safety-pr-sanitizers` with LSan `detect_leaks=1`, TSan/MSan/quality, `prototype-lint`, G3/G3b workflows, `vscode-vsix` with `editor.cjs`).
+   - `macos-latest` (`Darwin-arm64`): runs `safety-pr`, `test_perf_guarantees.py`, `test_cli.py`, 5-shim C99 ASan/UBSan (`ASAN_OPTIONS=detect_leaks=0`), `macos-arm64-target-approval.yml`, and `kcenon-live-link`; omits compiler ASan (`detect_leaks=1`), TSan, MSan, `prototype-quality`, and VSIX PR runs.
+   - `ubuntu-24.04-arm` (`Linux-aarch64`): runs the 4-suite `linux-arm64-target-approval.yml`, `docker-multiarch.yml`, and `release-multiplatform.yml`; does not run `safety-pr`, `test_cli.py`, compiler sanitizers, or VSIX PR workflows.
 
 ## Consequences
 
