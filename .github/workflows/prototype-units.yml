@@ -44,7 +44,7 @@ jobs:
           else
             echo "compiler=false" >> "$GITHUB_OUTPUT"
           fi
-          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|examples/dicom/|examples/dicom_mwl/|tests/dicom/|tests/m1/test_dicom_corpus\.py|\.github/workflows/prototype-units\.yml)'; then
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|examples/dicom/|examples/dicom_mwl/|examples/dicom_stgcmt/|tests/dicom/|tests/m1/test_dicom_corpus\.py|\.github/workflows/prototype-units\.yml)'; then
             echo "dicom=true" >> "$GITHUB_OUTPUT"
           else
             echo "dicom=false" >> "$GITHUB_OUTPUT"
