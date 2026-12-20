@@ -833,7 +833,7 @@ private:
         bool exclusive = false;
         int cfg_var = -1;
         MoveQueries::CheckedValue checked = MoveQueries::CheckedValue::None;
-        std::vector<Scope::LocalBorrow> lock_loans;
+        std::vector<Scope::LocalBorrow> lock_loans{};
     };
     CfgLiveness liveness_;
     int current_cfg_node_ = -1;

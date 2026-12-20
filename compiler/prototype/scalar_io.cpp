@@ -116,7 +116,10 @@ std::string audit_line(std::string_view label) {
 
 namespace {
 
-std::mutex g_audit_sink_mutex;
+std::mutex& audit_sink_mutex() {
+    static std::mutex* mu = new std::mutex();
+    return *mu;
+}
 
 std::string sha256_hex_string(std::string_view data) {
     std::array<std::uint8_t, 32> digest{};
@@ -287,7 +290,7 @@ bool write_structured_audit_sink(std::string_view event_kind, std::string_view d
     (void)detail;
     return fail_sink("SALUS_AUDIT_LOG requires a POSIX host");
 #else
-    std::lock_guard<std::mutex> mem_lock(g_audit_sink_mutex);
+    std::lock_guard<std::mutex> mem_lock(audit_sink_mutex());
     int flags = O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
