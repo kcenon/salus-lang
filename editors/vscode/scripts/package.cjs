@@ -21,25 +21,48 @@ const targetOS = platform === "linux" && !process.report.getReport().header.glib
 const target = targetOS + "-" + arch;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "salus-vsix-"));
 try {
-  const build = path.join(temp, "build");
-  execFileSync("make", ["-C", path.resolve(root, "../../compiler/prototype"), "-j4",
-    "BUILD_DIR=" + build, "CXXFLAGS=-O2", "all"], { stdio: "inherit" });
+  const prebuiltDir = process.env.SALUS_PREBUILT_BUILD_DIR
+    ? path.resolve(process.env.SALUS_PREBUILT_BUILD_DIR)
+    : "";
+  const build = prebuiltDir || path.join(temp, "build");
+  if (prebuiltDir) {
+    for (const file of ["salus", "libsalus_rt.a"]) {
+      const binFile = path.join(build, file);
+      if (!fs.existsSync(binFile)) {
+        throw new Error("Prebuilt binary missing in SALUS_PREBUILT_BUILD_DIR: " + binFile);
+      }
+    }
+  } else {
+    execFileSync("make", ["-C", path.resolve(root, "../../compiler/prototype"), "-j4",
+      "BUILD_DIR=" + build, "CXXFLAGS=-O2", "all"], { stdio: "inherit" });
+  }
 
   // 작업 트리 전체를 패키징하지 않고 배포 목록에 있는 파일과 방금 만든 바이너리만 임시 디렉터리에 모은다.
   const stage = path.join(temp, "extension");
+  const filterStageAsset = source => {
+    const name = path.basename(source);
+    return name !== ".claude" && name !== ".DS_Store" && !name.startsWith("._");
+  };
   fs.mkdirSync(path.join(stage, "bin"), { recursive: true });
-  for (const file of ["package.json", ...manifest.files.filter(file => file !== "bin/")]) {
+  for (const file of ["package.json", ...manifest.files.filter(file => file !== "bin/" && file !== "share/")]) {
     fs.cpSync(path.join(root, file), path.join(stage, file), {
       recursive: true,
-      filter(source) {
-        const name = path.basename(source);
-        return name !== ".DS_Store" && !name.startsWith("._");
-      }
+      filter: filterStageAsset
     });
   }
   for (const file of ["salus", "libsalus_rt.a"]) {
     fs.copyFileSync(path.join(build, file), path.join(stage, "bin", file));
   }
+  fs.mkdirSync(path.join(stage, "share/salus/stdlib"), { recursive: true });
+  fs.mkdirSync(path.join(stage, "share/salus/runtime"), { recursive: true });
+  fs.cpSync(path.resolve(root, "../../stdlib/salus"), path.join(stage, "share/salus/stdlib/salus"), {
+    recursive: true,
+    filter: filterStageAsset
+  });
+  fs.cpSync(path.resolve(root, "../../runtime/abi"), path.join(stage, "share/salus/runtime/abi"), {
+    recursive: true,
+    filter: filterStageAsset
+  });
   // 런타임 의존성은 이 진입점 안에 둔다. VSIX 설치는
   // 오프라인에서 동작해야 하며 개발 트리의 node_modules를 갖지 않는다.
   const bundled = esbuild.buildSync({
@@ -77,7 +100,9 @@ try {
   for (const [body, names] of notices)
     fs.appendFileSync(path.join(stage, "THIRD-PARTY-NOTICES.txt"), "\n" + names.join(", ") + "\n\n" + body + "\n");
   fs.chmodSync(path.join(stage, "bin", "salus"), 0o755);
-  const output = path.join(root, [manifest.name, target, manifest.version].join("-") + ".vsix");
+  const outDir = process.env.SALUS_VSIX_OUT_DIR ? path.resolve(process.env.SALUS_VSIX_OUT_DIR) : root;
+  fs.mkdirSync(outDir, { recursive: true });
+  const output = path.join(outDir, [manifest.name, target, manifest.version].join("-") + ".vsix");
   const vsceArgs = ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package"];
   if (isPrerelease) vsceArgs.push("--pre-release");
   vsceArgs.push(

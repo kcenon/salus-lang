@@ -256,7 +256,7 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "package.nls.json", "package.nls.ko.json", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/"],
+  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "package.nls.json", "package.nls.ko.json", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/", "share/"],
   "scripts": {
     "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs test/modules.test.cjs",
     "test:editor": "node test/editor.cjs",

@@ -9,6 +9,8 @@ on:
       - compiler/prototype/**
       - stdlib/**
       - runtime/abi/**
+      - editors/vscode/**
+      - .vscode/**
       - VERSION
       - runtime/adapters/kcenon.lock.json
       - .github/workflows/release-multiplatform.yml
@@ -33,14 +35,17 @@ jobs:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: salus-linux-amd64
+            vsix_target: linux-x64
             cxx: clang++
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             artifact: salus-linux-arm64
+            vsix_target: linux-arm64
             cxx: clang++
           - runner: macos-latest
             target: aarch64-apple-darwin
             artifact: salus-darwin-arm64
+            vsix_target: darwin-arm64
             cxx: clang++
 
     steps:
@@ -57,9 +62,17 @@ jobs:
         run: |
           set -euo pipefail
           file_ver="$(tr -d '\r\n' < VERSION)"
+          core_ver="${file_ver%%-*}"
+          core_ver="${core_ver%%+*}"
           cli_ver="$(./compiler/prototype/build/salus --version | awk '{print $2}')"
           test -n "$file_ver"
           test "$file_ver" = "$cli_ver"
+          python3 -IB - "$core_ver" <<'EOF'
+          import json, sys
+          with open("editors/vscode/package.json", encoding="utf-8") as fh:
+              pkg = json.load(fh)
+          assert pkg["version"] == sys.argv[1], f"editors/vscode/package.json {pkg['version']} != {sys.argv[1]}"
+          EOF
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             tag_ver="${GITHUB_REF_NAME#v}"
             test "$tag_ver" = "$file_ver"
@@ -86,14 +99,86 @@ jobs:
             -o "$RUNNER_TEMP/smoke/hello_bin" "$RUNNER_TEMP/smoke/hello.sal"
           "$RUNNER_TEMP/smoke/hello_bin"
 
+      - name: Build and verify VS Code / Antigravity extension (.vsix)
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          npm --prefix editors/vscode ci
+          npm --prefix editors/vscode test
+          mkdir -p dist
+          SALUS_PREBUILT_BUILD_DIR="$PWD/compiler/prototype/build" \
+            SALUS_VSIX_OUT_DIR="$PWD/dist" \
+            npm --prefix editors/vscode run package
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          vsix_ver="${file_ver%%-*}"
+          vsix_ver="${vsix_ver%%+*}"
+          vsix_name="salus-${{ matrix.vsix_target }}-${vsix_ver}.vsix"
+          vsix="dist/${vsix_name}"
+          test -s "$vsix"
+          check_dir="$RUNNER_TEMP/vsix-check"
+          rm -rf "$check_dir"
+          mkdir -p "$check_dir"
+          unzip -q "$vsix" -d "$check_dir"
+          python3 -IB - "$check_dir/extension/package.json" "$vsix_ver" <<'EOF'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              pkg = json.load(fh)
+          assert pkg["version"] == sys.argv[2], f"unexpected VSIX version: {pkg['version']} != {sys.argv[2]}"
+          EOF
+          test -f "$check_dir/extension/bin/salus"
+          test -f "$check_dir/extension/bin/libsalus_rt.a"
+          test -f "$check_dir/extension/share/salus/stdlib/salus/json.sal"
+          test -f "$check_dir/extension/share/salus/runtime/abi/salus_rt_pacs.h"
+          test -f "$check_dir/extension/images/icon.png"
+          test -f "$check_dir/extension/THIRD-PARTY-NOTICES.txt"
+          chmod +x "$check_dir/extension/bin/salus"
+          vsix_work="$RUNNER_TEMP/vsix-smoke"
+          rm -rf "$vsix_work"
+          mkdir -p "$vsix_work"
+          cat > "$vsix_work/vsix_smoke.sal" <<'EOF'
+          module vsix_smoke;
+          import salus.json;
+          fn main() {
+              let v: str = json::try_get_str("{\"ide\":\"ok\"}", "ide") ?? "";
+              if v == "ok" {
+                  io::println("vsix-bundled-stdlib-ok");
+              }
+          }
+          EOF
+          (
+            cd "$vsix_work"
+            printf 'vsix-bundled-stdlib-ok\n' > expected.txt
+            "$check_dir/extension/bin/salus" run --engine mir vsix_smoke.sal > mir.txt
+            cmp expected.txt mir.txt
+            "$check_dir/extension/bin/salus" build --release -o vsix_smoke_bin vsix_smoke.sal
+            ./vsix_smoke_bin > native.txt
+            cmp expected.txt native.txt
+          )
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$vsix_name" > "${vsix_name}.sha256"
+            else
+              shasum -a 256 "$vsix_name" > "${vsix_name}.sha256"
+            fi
+          )
+
       - name: Package release archive and SHA-256 checksum
         run: |
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          vsix_ver="${file_ver%%-*}"
+          vsix_ver="${vsix_ver%%+*}"
+          vsix_name="salus-${{ matrix.vsix_target }}-${vsix_ver}.vsix"
           PKG_DIR="${RUNNER_TEMP}/pkg/${{ matrix.artifact }}"
-          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/salus/stdlib" "${PKG_DIR}/share/salus/runtime"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/salus/stdlib" "${PKG_DIR}/share/salus/runtime" \
+            "${PKG_DIR}/share/salus/vscode" "${PKG_DIR}/editors/vscode"
           cp compiler/prototype/build/salus "${PKG_DIR}/bin/salus"
           cp compiler/prototype/build/libsalus_rt.a "${PKG_DIR}/bin/libsalus_rt.a"
           cp -R stdlib/salus "${PKG_DIR}/share/salus/stdlib/salus"
           cp -R runtime/abi "${PKG_DIR}/share/salus/runtime/abi"
+          cp .vscode/launch.json .vscode/tasks.json .vscode/extensions.json "${PKG_DIR}/share/salus/vscode/"
+          cp "dist/${vsix_name}" "${PKG_DIR}/editors/vscode/${vsix_name}"
           cp docs/container.md "${PKG_DIR}/CONTAINER.md"
           cp VERSION "${PKG_DIR}/VERSION"
           tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
@@ -109,6 +194,7 @@ jobs:
       - name: Generate CycloneDX SBOM, provenance, and ECDSA P-256 release signature
         env:
           ARTIFACT_NAME: ${{ matrix.artifact }}
+          VSIX_TARGET: ${{ matrix.vsix_target }}
           SOURCE_COMMIT: ${{ github.sha }}
           CXX_NAME: ${{ matrix.cxx }}
           TARGET_TRIPLE: ${{ matrix.target }}
@@ -125,10 +211,14 @@ jobs:
 
           salus_bin = Path("compiler/prototype/build/salus")
           salus_ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          core_ver = salus_ver.split("-")[0].split("+")[0]
           hello_sal = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello.sal"
           hello_host_bin = Path(os.environ["RUNNER_TEMP"]) / "smoke" / "hello_host_bin"
           art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
           digest = prov.sha256_bytes(art.read_bytes())
+          vsix_path = Path("dist") / f"salus-{os.environ['VSIX_TARGET']}-{core_ver}.vsix"
+          assert vsix_path.is_file(), vsix_path
+          vsix_digest = prov.sha256_bytes(vsix_path.read_bytes())
 
           lock_status = g4.verify_kcenon_lock_offline()
           assert lock_status.get("verified") is True, lock_status
@@ -158,6 +248,8 @@ jobs:
               "artifact": art.name,
               "sha256": digest,
               "size_bytes": art.stat().st_size,
+              "vsix_artifact": vsix_path.name,
+              "vsix_sha256": vsix_digest,
               "source_commit": os.environ["SOURCE_COMMIT"],
               "target": os.environ["TARGET_TRIPLE"],
               "toolchain": os.environ["CXX_NAME"],
@@ -179,7 +271,11 @@ jobs:
           print(f"SBOM + provenance generated for {art.name} ({digest})")
           EOF
 
-          # Sign release archive with ECDSA P-256 and verify signature
+          # Sign release archive and VSIX extension with ECDSA P-256 and verify signatures
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          vsix_ver="${file_ver%%-*}"
+          vsix_ver="${vsix_ver%%+*}"
+          vsix_name="salus-${{ matrix.vsix_target }}-${vsix_ver}.vsix"
           openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/release_signing.pem"
           openssl pkey -in "$RUNNER_TEMP/release_signing.pem" -pubout -out "dist/${{ matrix.artifact }}.tar.gz.pub"
           python3 -B tools/release_sign.py sign \
@@ -191,14 +287,32 @@ jobs:
             --artifact "dist/${{ matrix.artifact }}.tar.gz" \
             --signature "dist/${{ matrix.artifact }}.tar.gz.sig" \
             --pubkey "dist/${{ matrix.artifact }}.tar.gz.pub"
+          cp "dist/${{ matrix.artifact }}.tar.gz.pub" "dist/${vsix_name}.pub"
+          python3 -B tools/release_sign.py sign \
+            --profile release \
+            --artifact "dist/${vsix_name}" \
+            --key "$RUNNER_TEMP/release_signing.pem" \
+            --output "dist/${vsix_name}.sig"
+          python3 -B tools/release_sign.py verify \
+            --artifact "dist/${vsix_name}" \
+            --signature "dist/${vsix_name}.sig" \
+            --pubkey "dist/${vsix_name}.pub"
           rm -f "$RUNNER_TEMP/release_signing.pem"
 
       - name: Verify self-contained release archive via PATH outside repo
         run: |
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          vsix_ver="${file_ver%%-*}"
+          vsix_ver="${vsix_ver%%+*}"
+          vsix_name="salus-${{ matrix.vsix_target }}-${vsix_ver}.vsix"
           EXTRACT_DIR="${RUNNER_TEMP}/verify_release"
           WORK_DIR="${RUNNER_TEMP}/verify_work"
           mkdir -p "$EXTRACT_DIR" "$WORK_DIR"
           tar -xzf "dist/${{ matrix.artifact }}.tar.gz" -C "$EXTRACT_DIR"
+          test -s "$EXTRACT_DIR/${{ matrix.artifact }}/editors/vscode/${vsix_name}"
+          test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/launch.json"
+          test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/tasks.json"
+          test -s "$EXTRACT_DIR/${{ matrix.artifact }}/share/salus/vscode/extensions.json"
           cat > "$WORK_DIR/cli_smoke.sal" <<'EOF'
           module release_smoke;
           import salus.json;
@@ -228,6 +342,7 @@ jobs:
             dist/${{ matrix.artifact }}.tar.gz*
             dist/${{ matrix.artifact }}.cyclonedx.sbom.json
             dist/${{ matrix.artifact }}.provenance.json
+            dist/salus-${{ matrix.vsix_target }}-*.vsix*
           if-no-files-found: error
           retention-days: 7
 
@@ -249,9 +364,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          LC_ALL=C sort salus-*.tar.gz.sha256 > SHA256SUMS
+          LC_ALL=C sort salus-*.tar.gz.sha256 salus-*.vsix.sha256 > SHA256SUMS
           test -s SHA256SUMS
-          sha256sum salus-*.tar.gz | LC_ALL=C sort > "$RUNNER_TEMP/actual-sums"
+          sha256sum salus-*.tar.gz salus-*.vsix | LC_ALL=C sort > "$RUNNER_TEMP/actual-sums"
           cmp SHA256SUMS "$RUNNER_TEMP/actual-sums"
           cat SHA256SUMS
 
@@ -262,6 +377,9 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          tag_ver="${tag#v}"
+          vsix_ver="${tag_ver%%-*}"
+          vsix_ver="${vsix_ver%%+*}"
           for art in salus-linux-amd64 salus-linux-arm64 salus-darwin-arm64; do
             test -s "dist/${art}.tar.gz"
             test -s "dist/${art}.cyclonedx.sbom.json"
@@ -269,17 +387,25 @@ jobs:
             test -s "dist/${art}.tar.gz.sig"
             test -s "dist/${art}.tar.gz.pub"
           done
+          for vsix_t in linux-x64 linux-arm64 darwin-arm64; do
+            test -s "dist/salus-${vsix_t}-${vsix_ver}.vsix"
+            test -s "dist/salus-${vsix_t}-${vsix_ver}.vsix.sig"
+            test -s "dist/salus-${vsix_t}-${vsix_ver}.vsix.pub"
+          done
           prerelease_args=()
           if [[ "$tag" == *-* ]]; then
             prerelease_args=(--prerelease)
           fi
           assets=(
             dist/salus-*.tar.gz
+            dist/salus-*.vsix
             dist/SHA256SUMS
             dist/salus-*.cyclonedx.sbom.json
             dist/salus-*.provenance.json
             dist/salus-*.tar.gz.sig
             dist/salus-*.tar.gz.pub
+            dist/salus-*.vsix.sig
+            dist/salus-*.vsix.pub
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${assets[@]}" --clobber

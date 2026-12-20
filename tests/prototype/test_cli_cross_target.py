@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pathlib
 import platform
 import subprocess
@@ -128,18 +129,30 @@ class CliCrossTargetTest(unittest.TestCase):
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
             "aarch64-apple-darwin",
+            "linux-x64",
+            "linux-arm64",
+            "darwin-arm64",
             "SHA256SUMS",
             "salus build --release --target",
             "Verify single authoritative VERSION alignment",
+            "Build and verify VS Code / Antigravity extension (.vsix)",
+            "SALUS_PREBUILT_BUILD_DIR",
+            "SALUS_VSIX_OUT_DIR",
+            "share/salus/vscode/",
             ".cyclonedx.sbom.json",
             ".provenance.json",
             ".tar.gz.sig",
             ".tar.gz.pub",
+            ".vsix.sig",
+            ".vsix.pub",
             "--prerelease",
             "GH_REPO: ${{ github.repository }}",
             "--verify-tag",
         ):
             self.assertIn(token, text)
+
+        vsix_pkg = json.loads((ROOT / "editors/vscode/package.json").read_text(encoding="utf-8"))
+        self.assertIn("share/", vsix_pkg.get("files", []))
 
 
 if __name__ == "__main__":

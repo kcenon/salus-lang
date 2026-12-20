@@ -130,9 +130,18 @@ salus test --engines=both rate.sal    # AST·MIR·네이티브에서 실행하�
 
 마지막 줄에 `1 passed, 0 failed, 0 errors`가 출력되면 통과입니다. `--engines=both` 옵션은 3개 실행 엔진의 출력, 반환값, 패닉 위치 중 하나라도 다르면 `E_TEST_DIFF` 오류를 보고합니다.
 
-## VS Code에서 쓰기
+## VS Code 및 Antigravity에서 쓰기
 
-확장 패키지(VSIX)는 Git으로 추적하지 않으므로 새로 클론한 저장소에는 포함되어 있지 않습니다. Node.js 22 이상과 npm을 사용해 직접 패키징한 뒤 설치합니다. 패키징 명령은 현재 장비용 `salus` 바이너리를 새로 빌드해 확장에 포함합니다.
+저장소는 [`.vscode/launch.json`](../../.vscode/launch.json), [`.vscode/tasks.json`](../../.vscode/tasks.json), [`.vscode/extensions.json`](../../.vscode/extensions.json)에 공용 **실행 및 디버그(Run and Debug)**·작업·권장 확장 구성을 제공합니다. 배포 아카이브(`editors/vscode/`, `share/salus/vscode/`)와 GitHub Releases에도 플랫폼별 서명된 `.vsix` 확장(`linux-x64`, `linux-arm64`, `darwin-arm64`)이 함께 포함됩니다.
+
+배포된 `.vsix` 패키지를 바로 설치하려면 다음 명령을 사용합니다.
+
+```sh
+code --install-extension salus-<플랫폼>-<버전>.vsix   # VS Code
+agy --install-extension salus-<플랫폼>-<버전>.vsix    # Antigravity (또는 확장 메뉴의 VSIX에서 설치)
+```
+
+소스에서 직접 VSIX 패키지를 빌드해 설치하려면 Node.js 22 이상과 npm이 필요합니다. 패키징 명령은 현재 장비용 `salus` 바이너리와 `libsalus_rt.a`, `share/salus/stdlib` 및 `runtime/abi`를 함께 묶어 `.vsix`를 생성합니다.
 
 ```sh
 cd editors/vscode
@@ -143,9 +152,10 @@ code --install-extension "$(ls -t salus-*.vsix | head -n 1)"    # 방금 만든 
 
 `--install-extension`에는 파일 하나만 인자로 전달해야 합니다. 폴더에 이전 버전의 VSIX 파일이 남아 있으면 `salus-*.vsix`처럼 여러 파일에 일치하는 와일드카드 표기가 잘못된 버전을 설치할 수 있으므로, 위 명령처럼 가장 최근 파일을 선택하거나 패키지 명령이 출력한 파일 이름을 그대로 지정합니다.
 
-이미 배포받은 VSIX 파일이 있다면 `code --install-extension 파일.vsix`로 바로 설치할 수 있습니다.
+VS Code나 Antigravity에서 저장소 또는 `.sal` / `.salproj` 파일을 열면:
 
-`.sal` 파일을 열면 편집하는 동안 진단 결과가 **문제(Problems)** 패널에 표시되며, 오른쪽 위의 **▶ 현재 파일 실행** 버튼으로 바로 실행할 수 있습니다. **F5** 키를 누르면 MIR 디버거가 시작됩니다. 자세한 기능은 [확장 설명서](../../editors/vscode/README.ko.md)를 참고합니다.
+- 편집하는 동안 진단 결과가 **문제(Problems)** 패널에 표시되며, 오른쪽 위의 **▶ 현재 파일 실행** 버튼으로 바로 실행할 수 있습니다.
+- **실행 및 디버그(Run and Debug)** 패널(`Cmd/Ctrl+Shift+D`)에서 `.vscode/launch.json`에 등록된 **Salus: Debug Active File (MIR)**(**F5**), **Salus: Run Active File (AST)**, **Salus: Build & Run Active File (Native)**, **Salus Extension: Launch Extension Host**, **C++ Compiler: Debug salus CLI (LLDB)** 구성을 선택해 바로 실행하거나 디버깅할 수 있습니다. 자세한 기능은 [확장 설명서](../../editors/vscode/README.ko.md)를 참고합니다.
 
 ## 다음에 읽을 것
 

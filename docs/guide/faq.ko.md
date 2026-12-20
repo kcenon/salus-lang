@@ -68,7 +68,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 설치 프로그램이나 패키지가 있나요?
 
-없습니다. 저장소에서 `make -C compiler/prototype`로 직접 빌드해 `compiler/prototype/build/salus`를 사용합니다. VS Code 확장 역시 저장소에서 VSIX 패키지로 빌드해 설치합니다. [빌드하기](getting-started.ko.md#빌드하기) · [VS Code에서 쓰기](getting-started.ko.md#vs-code에서-쓰기)
+없습니다. 저장소에서 `make -C compiler/prototype`로 직접 빌드해 `compiler/prototype/build/salus`를 사용합니다. VS Code 확장 역시 저장소에서 VSIX 패키지로 빌드해 설치합니다. [빌드하기](getting-started.ko.md#빌드하기) · [VS Code 및 Antigravity에서 쓰기](getting-started.ko.md#vs-code-및-antigravity에서-쓰기)
 
 ### 설치가 정상적으로 되었는지 어떻게 확인하나요?
 
