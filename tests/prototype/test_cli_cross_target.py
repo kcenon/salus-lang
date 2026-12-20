@@ -6,6 +6,7 @@ import pathlib
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -169,13 +170,66 @@ class CliCrossTargetTest(unittest.TestCase):
             (archive / "bin").mkdir(parents=True)
             (archive / "share" / "salus" / "stdlib").mkdir(parents=True)
             (archive / "share" / "salus" / "runtime").mkdir(parents=True)
+            (archive / "share" / "salus" / "vscode").mkdir(parents=True)
             shutil.copy2(SALUS, archive / "bin" / "salus")
             shutil.copy2(libsalus_rt, archive / "bin" / "libsalus_rt.a")
             shutil.copytree(ROOT / "stdlib" / "salus", archive / "share" / "salus" / "stdlib" / "salus")
             shutil.copytree(ROOT / "runtime" / "abi", archive / "share" / "salus" / "runtime" / "abi")
+            for tpl in ("launch.json", "tasks.json", "extensions.json"):
+                tpl_src = ROOT / "tools" / "vscode-templates" / tpl
+                self.assertTrue(tpl_src.is_file(), f"Missing standalone VS Code template: {tpl_src}")
+                tpl_text = tpl_src.read_text(encoding="utf-8")
+                for forbidden in ("compiler/prototype", "tools/verify.py", "make -C", "extensionHost", "debugpy", "ms-python"):
+                    self.assertNotIn(forbidden, tpl_text, f"{tpl} leaked repo-internal token {forbidden}")
+                shutil.copy2(tpl_src, archive / "share" / "salus" / "vscode" / tpl)
+            for notice in ("LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt"):
+                notice_src = ROOT / notice
+                self.assertTrue(notice_src.is_file(), f"Missing root notice file: {notice_src}")
+                shutil.copy2(notice_src, archive / notice)
             shutil.copy2(ROOT / "VERSION", archive / "VERSION")
             shutil.copy2(installer_src, archive / "install.sh")
             (archive / "install.sh").chmod(0o755)
+
+            sbom_out = tmp / "release.cyclonedx.sbom.json"
+            sbom_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "generate_release_sbom.py"),
+                    "--archive-dir",
+                    str(archive),
+                    "--salus-bin",
+                    str(SALUS),
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--output",
+                    str(sbom_out),
+                ],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_proc.returncode, 0, sbom_proc.stdout + sbom_proc.stderr)
+            sbom_text = sbom_out.read_text(encoding="utf-8")
+            for fake_date in ("2028-12-31", "2029-12-31", "2029-09-07", "2030-12-31"):
+                self.assertNotIn(fake_date, sbom_text)
+            rel_sbom = json.loads(sbom_text)
+            self.assertEqual(rel_sbom.get("bomFormat"), "CycloneDX")
+            self.assertEqual(rel_sbom.get("specVersion"), "1.5")
+            archive_paths = {
+                p["value"]
+                for comp in rel_sbom.get("components", [])
+                for p in comp.get("properties", [])
+                if p.get("name") == "salus:archive_path"
+            }
+            for expected_path in ("bin/salus", "bin/libsalus_rt.a", "LICENSE", "share/salus/vscode/launch.json"):
+                self.assertIn(expected_path, archive_paths)
+            shim_paths = [
+                p.relative_to(archive).as_posix()
+                for p in (archive / "share" / "salus" / "stdlib" / "salus").glob("*_shim.c")
+            ]
+            self.assertGreaterEqual(len(shim_paths), 5)
+            for shim_path in shim_paths:
+                self.assertIn(shim_path, archive_paths)
 
             # (a) install.sh --prefix layout: delete source archive afterwards to prove self-containment.
             prefix = tmp / "prefix"
@@ -191,6 +245,10 @@ class CliCrossTargetTest(unittest.TestCase):
             installed_salus = prefix / "bin" / "salus"
             self.assertTrue((prefix / "lib" / "salus" / "libsalus_rt.a").is_file())
             self.assertTrue((prefix / "share" / "salus" / "stdlib" / "salus" / "strings.sal").is_file())
+            for notice in ("LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt"):
+                self.assertTrue((prefix / "share" / "salus" / "licenses" / notice).is_file())
+            for tpl in ("launch.json", "tasks.json", "extensions.json"):
+                self.assertTrue((prefix / "share" / "salus" / "vscode" / tpl).is_file())
 
             work = tmp / "work"
             work.mkdir()
@@ -357,23 +415,40 @@ class CliCrossTargetTest(unittest.TestCase):
             "SALUS_PREBUILT_BUILD_DIR",
             "SALUS_VSIX_OUT_DIR",
             "share/salus/vscode/",
+            "tools/vscode-templates/",
             "tools/install-release.sh",
             "install.sh",
             "import salus.strings;",
             ".cyclonedx.sbom.json",
-            ".provenance.json",
-            ".tar.gz.sig",
-            ".tar.gz.pub",
-            ".vsix.sig",
-            ".vsix.pub",
+            "tools/generate_release_sbom.py",
+            "SOURCE_DATE_EPOCH",
+            "SALUS_REPRODUCIBLE",
+            "actions/attest-build-provenance@",
+            "actions/attest-sbom@",
+            "id-token: write",
+            "attestations: write",
+            "aquasecurity/trivy-action@",
+            "Clean-container smoke test",
+            "LICENSE",
+            "NOTICE",
+            "TRADEMARKS.md",
+            "THIRD-PARTY-NOTICES.txt",
             "--prerelease",
             "GH_REPO: ${{ github.repository }}",
             "--verify-tag",
         ):
             self.assertIn(token, text)
 
+        for removed in ("openssl ecparam", "release_signing.pem", ".tar.gz.pub", ".vsix.pub"):
+            self.assertNotIn(removed, text)
+
+        package_cjs = (ROOT / "editors/vscode/scripts/package.cjs").read_text(encoding="utf-8")
+        self.assertNotIn("--skip-license", package_cjs)
+
         vsix_pkg = json.loads((ROOT / "editors/vscode/package.json").read_text(encoding="utf-8"))
         self.assertIn("share/", vsix_pkg.get("files", []))
+        for notice in ("LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt"):
+            self.assertIn(notice, vsix_pkg.get("files", []))
 
 
 if __name__ == "__main__":

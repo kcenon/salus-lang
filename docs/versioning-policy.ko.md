@@ -36,7 +36,7 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 | **적격성 검증 키트** | `tools/qualification_kit.py`가 `ROOT / "VERSION"`에서 `TOOL_VERSION` 읽기 | `salus --version == f"salus {TOOL_VERSION}"` 강제 |
 | **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.1` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
 | **VS Code 확장 (`.vsix`)** | `editors/vscode/package.json`에는 `VERSION`의 숫자 코어(`0.2.0`)를 기록하고, `package.cjs`가 코어 일치 검증 후 사전 릴리스 접미사가 있으면 `vsce package --pre-release` 전달 | VS Code Marketplace와 `@vscode/vsce`가 `-alpha.1` 접미사를 허용하지 않는 제약 대응 |
-| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.1`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json`, `.tar.gz.sig`, `.tar.gz.pub` 전체 업로드 |
+| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.1`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json` 및 GitHub OIDC/Sigstore 아티팩트 증명 업로드 |
 
 ---
 

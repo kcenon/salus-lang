@@ -36,7 +36,7 @@ All deliverables derive their version string from root [`VERSION`](../VERSION) (
 | **Qualification Kit** | `tools/qualification_kit.py` reads `ROOT / "VERSION"` as `TOOL_VERSION` | Asserts `salus --version == f"salus {TOOL_VERSION}"` |
 | **OCI Containers (`Dockerfile`)** | `ARG SALUS_VERSION` defaults to `0.2.0-alpha.1` and `.github/workflows/docker-multiarch.yml` injects `VERSION` | Populates `org.opencontainers.image.version` |
 | **VS Code Extension (`.vsix`)** | `editors/vscode/package.json` stores numeric `X.Y.Z` (`0.2.0`) matching `VERSION`'s core; `package.cjs` rejects core mismatch and passes `--pre-release` when `VERSION` carries `-alpha`/`-beta`/`-rc` | Required because VS Code Marketplace / `@vscode/vsce` rejects hyphenated SemVer suffixes in `"version"` |
-| **Git Tags & Releases** | Tag `v<VERSION>` (e.g., `v0.2.0-alpha.1`); `release-multiplatform.yml` aborts if `${GITHUB_REF_NAME#v} != VERSION` | Uploads `.tar.gz`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json`, `.tar.gz.sig`, `.tar.gz.pub` |
+| **Git Tags & Releases** | Tag `v<VERSION>` (e.g., `v0.2.0-alpha.1`); `release-multiplatform.yml` aborts if `${GITHUB_REF_NAME#v} != VERSION` | Uploads `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json`, and GitHub OIDC/Sigstore artifact attestations |
 
 ---
 

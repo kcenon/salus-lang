@@ -5,6 +5,10 @@ on:
     branches: [develop, main]
     paths:
       - "VERSION"
+      - "LICENSE"
+      - "NOTICE"
+      - "TRADEMARKS.md"
+      - "THIRD-PARTY-NOTICES.txt"
       - "editors/vscode/**"
       - "compiler/prototype/**"
       - ".github/workflows/vscode-vsix.yml"
@@ -63,7 +67,10 @@ jobs:
           test -f "$check_dir/extension/share/salus/stdlib/salus/json.sal"
           test -f "$check_dir/extension/share/salus/runtime/abi/salus_rt_pacs.h"
           test -f "$check_dir/extension/images/icon.png"
-          test -f "$check_dir/extension/THIRD-PARTY-NOTICES.txt"
+          (test -f "$check_dir/extension/LICENSE" || test -f "$check_dir/extension/LICENSE.txt")
+          test -s "$check_dir/extension/NOTICE"
+          test -s "$check_dir/extension/TRADEMARKS.md"
+          test -s "$check_dir/extension/THIRD-PARTY-NOTICES.txt"
           chmod +x "$check_dir/extension/bin/salus"
           arch_desc="$(file "$check_dir/extension/bin/salus")"
           echo "$arch_desc"

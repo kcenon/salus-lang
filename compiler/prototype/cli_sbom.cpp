@@ -668,6 +668,8 @@ int sbom_command(int argc, char** argv) {
         }
 
         const std::string salus_ver(salus::kSalusVersion);
+        const std::string salus_support =
+            salus_ver.find('-') != std::string::npos ? "pre-release" : "active";
         const auto compiler_sha = digest_single_file_exact(compiler_bin);
         components.push_back({
             unique_name("salus", compiler_sha.value_or("")),
@@ -680,8 +682,8 @@ int sbom_command(int argc, char** argv) {
             compiler_sha.value_or(""),
             "",
             "toolchain",
-            "supported",
-            "2029-12-31",
+            salus_support,
+            "unknown",
             compiler_sha ? "" : "unavailable",
         });
 
@@ -705,8 +707,8 @@ int sbom_command(int argc, char** argv) {
             mono_sha,
             "",
             "soup",
-            "supported",
-            "2028-12-31",
+            "unknown",
+            "unknown",
             "",
         });
         components.push_back({
@@ -720,8 +722,8 @@ int sbom_command(int argc, char** argv) {
             pico_sha,
             "",
             "soup",
-            "supported",
-            "2028-12-31",
+            "unmaintained",
+            "unknown",
             "",
         });
         components.push_back({
@@ -735,9 +737,39 @@ int sbom_command(int argc, char** argv) {
             rt_sha.value_or(""),
             "",
             "runtime",
-            "supported",
-            "2029-12-31",
+            salus_support,
+            "unknown",
             rt_sha ? "" : "unavailable-relocated",
+        });
+        components.push_back({
+            unique_name("host-clang-llvm", ""),
+            "application",
+            "host-clang-llvm",
+            "host-provided",
+            "",
+            "required",
+            "Apache-2.0 WITH LLVM-exception",
+            "",
+            "",
+            "host-toolchain",
+            "host-managed",
+            "unknown",
+            "host-dynamic-library",
+        });
+        components.push_back({
+            unique_name("host-libc-libcxx", ""),
+            "library",
+            "host-libc-libcxx",
+            "host-provided",
+            "",
+            "required",
+            "NOASSERTION",
+            "",
+            "",
+            "host-runtime",
+            "host-managed",
+            "unknown",
+            "host-dynamic-library",
         });
 
         const bool kcenon_active = !kcenon_soup.empty() || force_kcenon;
@@ -759,8 +791,8 @@ int sbom_command(int argc, char** argv) {
                     shim_sha.value_or(""),
                     "",
                     "runtime-shim",
-                    "supported",
-                    "2029-12-31",
+                    salus_support,
+                    "unknown",
                     shim_sha ? "" : "unavailable-relocated",
                 });
             };
@@ -783,9 +815,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2030-12-31",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
         if (uses_openssl || uses_icu || !kcenon_soup.empty()) {
@@ -800,9 +832,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2029-09-07",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
         if (uses_icu && !kcenon_soup.empty()) {
@@ -817,9 +849,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
 
@@ -836,8 +868,8 @@ int sbom_command(int argc, char** argv) {
                 p.digest,
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -857,8 +889,8 @@ int sbom_command(int argc, char** argv) {
                 k.tree_sha256,
                 k.commit_sha,
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -882,8 +914,8 @@ int sbom_command(int argc, char** argv) {
                 t.tree_sha256,
                 t.commit_sha,
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -899,8 +931,8 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
