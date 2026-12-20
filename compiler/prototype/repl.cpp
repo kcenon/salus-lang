@@ -266,8 +266,8 @@ struct ActiveNativeCell {
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
     for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io,
-                                  &effects.cell_writes, &effects.ffi, &effects.phi_reveals,
-                                  &effects.debug_hooks, &effects.unsafe_blocks})
+                                  &effects.cell_writes, &effects.ffi, &effects.phi_reveals, &effects.phi_maps,
+                                  &effects.assertions, &effects.debug_hooks, &effects.unsafe_blocks})
         for (const auto* fn : *functions)
             if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
     return false;
@@ -670,10 +670,16 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
     case mir::NativeReplOutput::Point:
         out << format_point(std::string_view(data, size), {x, y, z}) << '\n';
         break;
-    case mir::NativeReplOutput::Audit:
+    case mir::NativeReplOutput::Audit: {
+        std::string sink_err;
         if (!out.flush() || !(callbacks.diagnostics << audit_line("<masked>")).flush())
             throw NativeCallInterrupted{true};
+        if (!write_structured_audit_sink("audit", "<masked>", &sink_err)) {
+            (void)(callbacks.diagnostics << sink_err << '\n').flush();
+            throw NativeCallInterrupted{true};
+        }
         return;
+    }
     case mir::NativeReplOutput::Bool: out << (value ? "true\n" : "false\n"); break;
     case mir::NativeReplOutput::Text:
         if (size) out.write(data, static_cast<std::streamsize>(size));

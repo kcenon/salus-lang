@@ -260,7 +260,7 @@ fn main() {
                 "module clinic.phi_dyn_blank;\n"
                 "fn main() {\n"
                 "    let x: Phi<str> = Phi::new(\"SYN-SECRET\");\n"
-                "    let reason: str = if true { \"  \\t\\n\" } else { \"ok\" };\n"
+                "    let reason: str = if true { \"  \\t\\n\" } else { \"audit-ok\" };\n"
                 "    let _ = x.reveal(reason);\n"
                 "}\n"
             )
@@ -351,8 +351,8 @@ fn main() -> i32 {
                 "module m;\n"
                 "fn main() {\n"
                 "    let p: Phi<Vec<i32>> = Phi::<Vec<i32>>::new(Vec::<i32>::new());\n"
-                "    let _a = p.reveal(\"one\");\n"
-                "    let _b = p.reveal(\"two\");\n"
+                "    let _a = p.reveal(\"reveal-one\");\n"
+                "    let _b = p.reveal(\"reveal-two\");\n"
                 "}\n",
                 "[E_MOVE]",
             ),
@@ -362,7 +362,7 @@ fn main() -> i32 {
                 "fn main() {\n"
                 "    let p: Phi<Vec<i32>> = Phi::<Vec<i32>>::new(Vec::<i32>::new());\n"
                 "    let _a = p.map(|xs| xs.len());\n"
-                "    let _b = p.reveal(\"two\");\n"
+                "    let _b = p.reveal(\"reveal-two\");\n"
                 "}\n",
                 "[E_MOVE]",
             ),
@@ -371,7 +371,7 @@ fn main() -> i32 {
                 "module m;\n"
                 "struct Holder { p: Phi<Vec<i32>>; }\n"
                 "fn read(h: &Holder) -> i32 {\n"
-                "    let v = h.p.reveal(\"bad\");\n"
+                "    let v = h.p.reveal(\"reveal-bad\");\n"
                 "    v.len()\n"
                 "}\n"
                 "fn main() {}\n",
@@ -386,6 +386,144 @@ fn main() -> i32 {
                     r = run_salus("check", str(f))
                     self.assertEqual(r.returncode, 1, f"{name}: {r.stderr}")
                     self.assertIn(code_tag, r.stderr)
+
+
+class TestPhiRevealPolicyAndAuditSink(unittest.TestCase):
+    def _salus_bin(self) -> Path:
+        import os
+
+        return Path(
+            os.environ.get("SALUS_BIN")
+            or Path(__file__).resolve().parents[2] / "compiler/prototype/build/salus"
+        )
+
+    def test_phi_reveal_rejects_short_punctuation_and_control_reasons(self):
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bad_literals = [
+                ("empty", "\"\""),
+                ("spaces", "\"   \""),
+                ("too_short", "\"abc\""),
+                ("punctuation_only", "\"----\""),
+                ("embedded_newline", "\"valid\\nforged\""),
+            ]
+            for name, lit in bad_literals:
+                with self.subTest(lit=name):
+                    p = tmp / f"lit_{name}.sal"
+                    p.write_text(
+                        f"module m;\nfn main() {{ let x: Phi<str> = Phi::new(\"SYN\"); let _ = x.reveal({lit}); }}\n",
+                        encoding="utf-8",
+                    )
+                    res = subprocess.run([str(salus), "check", str(p)], capture_output=True, text=True, check=False)
+                    self.assertNotEqual(res.returncode, 0, name)
+                    self.assertIn("[E_PHI]", res.stderr, res.stderr)
+
+            dyn = tmp / "dyn_reasons.sal"
+            dyn.write_text(
+                "module m;\n"
+                "fn main() {\n"
+                "    let n = text::byte_len(\"probe\");\n"
+                "    let r_short = if n > 999 { \"audit-valid-ok\" } else { \"ab\" };\n"
+                "    let x: Phi<str> = Phi::new(\"SYN\");\n"
+                "    let _ = x.reveal(r_short);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "dyn_native"
+            build = subprocess.run(
+                [str(salus), "build", "-o", str(exe), str(dyn)], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            for label, cmd in (
+                ("ast", [str(salus), "run", "--engine", "ast", str(dyn)]),
+                ("mir", [str(salus), "run", "--engine", "mir", str(dyn)]),
+                ("native", [str(exe)]),
+            ):
+                with self.subTest(engine=label):
+                    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("4 characters", res.stderr)
+
+    def test_structured_audit_log_chains_sha256_and_fails_closed(self):
+        import hashlib
+        import json
+        import os
+        import stat
+
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prog = tmp / "audit_app.sal"
+            prog.write_text(
+                "module m;\n"
+                "fn main() {\n"
+                "    let p = Phi::new(\"SYN-MRN\");\n"
+                "    trace::audit(\"step-check\");\n"
+                "    let shown = p.reveal(\"clinical-review\");\n"
+                "    io::println(shown);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "audit_native"
+            build = subprocess.run(
+                [str(salus), "build", "-o", str(exe), str(prog)], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+
+            log_path = tmp / "audit.log"
+            env = dict(os.environ)
+            env["SALUS_AUDIT_LOG"] = str(log_path)
+
+            for cmd in (
+                [str(salus), "run", "--engine", "ast", str(prog)],
+                [str(salus), "run", "--engine", "mir", str(prog)],
+                [str(exe)],
+            ):
+                res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual((res.returncode, res.stdout), (0, "SYN-MRN\n"), res.stderr)
+
+            self.assertEqual(stat.S_IMODE(log_path.stat().st_mode), 0o600)
+            lines = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 6)
+            expected_prev = "0" * 64
+            for i, line in enumerate(lines, start=1):
+                rec = json.loads(line)
+                self.assertEqual(rec["seq"], i)
+                self.assertEqual(rec["prev"], expected_prev)
+                core = json.dumps(
+                    {"seq": rec["seq"], "event": rec["event"], "detail": rec["detail"], "prev": rec["prev"]},
+                    separators=(",", ":"),
+                )
+                self.assertEqual(rec["hash"], hashlib.sha256(core.encode("utf-8")).hexdigest())
+                expected_prev = rec["hash"]
+
+            raw = bytearray(log_path.read_bytes())
+            idx = raw.index(b"clinical-review")
+            raw[idx] = ord("X")
+            log_path.write_bytes(bytes(raw))
+
+            for label, cmd in (
+                ("ast", [str(salus), "run", "--engine", "ast", str(prog)]),
+                ("mir", [str(salus), "run", "--engine", "mir", str(prog)]),
+                ("native", [str(exe)]),
+            ):
+                with self.subTest(tamper=label):
+                    res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("hash chain verification failed", res.stderr)
+
+            bad_env = dict(os.environ)
+            bad_env["SALUS_AUDIT_LOG"] = str(tmp / "missing_dir" / "audit.log")
+            for label, cmd in (
+                ("ast", [str(salus), "run", "--engine", "ast", str(prog)]),
+                ("mir", [str(salus), "run", "--engine", "mir", str(prog)]),
+                ("native", [str(exe)]),
+            ):
+                with self.subTest(missing_dir=label):
+                    res = subprocess.run(cmd, env=bad_env, capture_output=True, text=True, check=False)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("SALUS_AUDIT_LOG", res.stderr)
 
 
 if __name__ == "__main__":

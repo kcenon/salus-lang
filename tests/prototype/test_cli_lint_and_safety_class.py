@@ -263,7 +263,7 @@ fn main() {
             # Nested block reveal inside output call must trigger W_MED_PHI_REVEAL_TO_OUTPUT
             f_nested_rev = p / "nested_rev.sal"
             f_nested_rev.write_text(
-                "module m;\nfn main() { let p = Phi::new(\"SYN\"); io::println({ let s = p.reveal(\"ok\"); s }); }\n",
+                "module m;\nfn main() { let p = Phi::new(\"SYN\"); io::println({ let s = p.reveal(\"display-ok\"); s }); }\n",
                 encoding="utf-8",
             )
             r_nr = run_salus("lint", "--json", str(f_nested_rev))

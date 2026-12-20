@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <utility>
 
 // 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
 // 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
@@ -85,6 +87,26 @@ std::int32_t salus_text_equal(const char* a, std::int64_t an, const char* b, std
 void salus_audit(const char* text, std::int64_t size) {
     std::cout.flush();
     std::cerr << salus::audit_line(std::string_view(text, size));
+}
+
+const char* salus_audit_event(const char* kind, const char* text, std::int64_t size) {
+    static thread_local std::string last_error;
+    if (size < 0 || (size > 0 && !text)) {
+        last_error = "invalid audit payload";
+        return last_error.c_str();
+    }
+    const std::string_view kind_sv = kind ? std::string_view(kind) : std::string_view("trace_audit");
+    const std::string_view text_sv =
+        size == 0 ? std::string_view{} : std::string_view(text, static_cast<std::size_t>(size));
+    std::cout.flush();
+    std::cerr << salus::audit_line(text_sv);
+    std::cerr.flush();
+    std::string sink_err;
+    if (!salus::write_structured_audit_sink(kind_sv, text_sv, &sink_err)) {
+        last_error = std::move(sink_err);
+        return last_error.c_str();
+    }
+    return nullptr;
 }
 
 // 생성된 코드에서 받은 파일·행·열을 사용해 인터프리터와 같은 위치에 실행 오류를 보고한다.

@@ -290,6 +290,185 @@ export fn main() {
             self.assertIn("requires native compilation (salus build)", mir.stderr)
 
 
+class TestExternCSoundness517(unittest.TestCase):
+    def _salus_bin(self) -> Path:
+        import os
+
+        return Path(os.environ.get("SALUS_BIN") or BINARY)
+
+    def _compile_c(self, tmp: Path, c_src: str, sanitize: bool = False) -> Path:
+        import os
+
+        c_file = tmp / "helper.c"
+        obj_file = tmp / ("helper_san.o" if sanitize else "helper.o")
+        c_file.write_text(c_src, encoding="utf-8")
+        cc = os.environ.get("SALUS_CLANGXX") or "clang++"
+        cmd = [cc, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", str(c_file), "-o", str(obj_file)]
+        if sanitize:
+            cmd.extend(["-fsanitize=address,undefined", "-fno-sanitize-recover=all"])
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return obj_file
+
+    def test_extern_c_cstr_return_aliasing_input_survives_asan(self):
+        c_src = """
+#include <stddef.h>
+const char* salus_test_echo_suffix(const char* input) {
+    if (!input) return "";
+    size_t n = 0;
+    while (input[n] != '\\0') ++n;
+    return n > 4 ? input + 4 : input;
+}
+"""
+        sal_src = """module ffi_cstr_alias;
+extern "C" {
+    fn salus_test_echo_suffix(s: str) -> str;
+}
+fn main() {
+    let prefix = "HDR:";
+    let full = f"{prefix}synthetic-payload";
+    let res = #[safety("test-echo-suffix")] unsafe { salus_test_echo_suffix(full) };
+    io::println(res);
+}
+"""
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            obj = self._compile_c(tmp, c_src, sanitize=True)
+            src = tmp / "entry.sal"
+            src.write_text(sal_src, encoding="utf-8")
+            exe = tmp / "entry_asan"
+            build = subprocess.run(
+                [str(salus), "build", "--sanitize-native", "-o", str(exe), "--link-arg", str(obj), str(src)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual((run.returncode, run.stdout), (0, "synthetic-payload\n"), run.stderr)
+
+    def test_raw_ptr_extern_lowers_to_llvm_ptr(self):
+        sal_src = """module ffi_raw_ptr;
+extern "C" {
+    fn ffi_ptr_ping(p: *const u8, q: *mut u8) -> *const u8;
+}
+fn main() {}
+"""
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "raw_ptr.sal"
+            src.write_text(sal_src, encoding="utf-8")
+            ir = subprocess.run(
+                [str(salus), "emit-llvm", str(src)], cwd=ROOT, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(ir.returncode, 0, ir.stderr)
+            self.assertIn("declare ptr @ffi_ptr_ping(ptr, ptr)", ir.stdout)
+
+    def test_repr_c_size_caps_rejected_and_boxed_struct_in_vec_marshals_safely(self):
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            big_arr = tmp / "big_arr.sal"
+            big_arr.write_text(
+                "module m;\n#[repr(C)]\nstruct TooBigArr { buf: [u8; 4097]; }\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            r_arr = subprocess.run([str(salus), "check", str(big_arr)], capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_arr.returncode, 0)
+            self.assertIn("[E_TYPE]", r_arr.stderr)
+            self.assertIn("4096", r_arr.stderr)
+
+            big_struct = tmp / "big_struct.sal"
+            fields = "\n".join(f"    a{i}: [u8; 4096];" for i in range(17))
+            big_struct.write_text(
+                f"module m;\n#[repr(C)]\nstruct TooBigStruct {{\n{fields}\n}}\nfn main() {{}}\n",
+                encoding="utf-8",
+            )
+            r_st = subprocess.run([str(salus), "check", str(big_struct)], capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_st.returncode, 0)
+            self.assertIn("[E_TYPE]", r_st.stderr)
+            self.assertIn("65536", r_st.stderr)
+
+            c_src = """
+#include <stdint.h>
+#include <stdbool.h>
+struct BigC {
+    int32_t tag;
+    int64_t code;
+    bool active;
+    int32_t vals[8];
+};
+int64_t c_read_big(const struct BigC* p) {
+    if (!p) return -1;
+    int64_t sum = p->code + p->tag + (p->active ? 10 : 0);
+    for (int i = 0; i < 8; ++i) sum += p->vals[i];
+    return sum;
+}
+void c_mutate_big(struct BigC* p) {
+    if (!p) return;
+    p->tag += 5;
+    p->code *= 2;
+    p->active = !p->active;
+    p->vals[0] += 100;
+    p->vals[7] += 200;
+}
+"""
+            sal_src = """module big_repr_c_marshal;
+#[repr(C)]
+struct BigC {
+    tag: i32;
+    code: i64;
+    active: bool;
+    vals: [i32; 8];
+}
+extern "C" {
+    fn c_read_big(p: &BigC) -> i64;
+    fn c_mutate_big(p: &mut BigC);
+}
+fn main() {
+    var vec = Vec::<BigC>::new();
+    let x: i32 = 3;
+    let c: i64 = 1000;
+    vec.push(BigC { tag: x, code: c, active: true, vals: [1, 2, 3, 4, 5, 6, 7, 8] });
+    var item = vec.pop();
+    if let Some(orig) = item {
+        var big = orig;
+        let s1 = #[safety("read-big")] unsafe { c_read_big(&big) };
+        #[safety("mutate-big")] unsafe { c_mutate_big(&mut big) };
+        let s2 = #[safety("read-big-after")] unsafe { c_read_big(&big) };
+        io::println(f"sum={s1}->{s2},tag={big.tag},code={big.code},active={big.active},v0={big.vals[0]},v7={big.vals[7]}");
+    }
+}
+"""
+            sal_file = tmp / "big_marshal.sal"
+            sal_file.write_text(sal_src, encoding="utf-8")
+            for mode_name, sanitize, build_flags in (
+                ("debug", False, []),
+                ("release", False, ["--release"]),
+                ("asan", True, ["--sanitize-native"]),
+            ):
+                with self.subTest(mode=mode_name):
+                    obj = self._compile_c(tmp, c_src, sanitize=sanitize)
+                    exe = tmp / f"big_{mode_name}"
+                    build = subprocess.run(
+                        [str(salus), "build", *build_flags, "-o", str(exe), "--link-arg", str(obj), str(sal_file)],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(build.returncode, 0, build.stderr)
+                    run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                    self.assertEqual(
+                        (run.returncode, run.stdout),
+                        (0, "sum=1049->2344,tag=8,code=2000,active=false,v0=101,v7=208\n"),
+                        run.stderr,
+                    )
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         BINARY = Path(sys.argv.pop(1)).resolve()

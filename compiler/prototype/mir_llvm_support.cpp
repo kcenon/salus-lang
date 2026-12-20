@@ -17,6 +17,7 @@ std::string llvm_type(Type type) {
     case Type::Unit: return "void";
     case Type::I32: case Type::U32: return "i32";
     case Type::I64: case Type::U64: return "i64";
+    case Type::RawPtr: return "ptr";
     case Type::U8: return "i8";
     case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
@@ -175,6 +176,8 @@ void RuntimeUse::emit(std::ostream& out) const {
         {write_bool, "declare void @salus_write_bool(i32)"},
         {write_text, "declare void @salus_write_text(ptr, i64)"},
         {audit, "declare void @salus_audit(ptr, i64)"},
+        {audit_event, "declare ptr @salus_audit_event(ptr, ptr, i64)"},
+        {audit_validate, "declare ptr @salus_audit_validate_phi_reason(ptr, i64)"},
         {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
         {fail, "declare void @salus_fail(ptr, i32, i32, ptr) cold noreturn"},
         {hit, "declare void @salus_hit(ptr, i32, i32)"},

@@ -426,6 +426,233 @@ static void check_admission_during_shutdown(bool routed) {
         require(settled(active[i]) == static_cast<int>(i) && runs[i] == 1 && releases[i] == 1, "running job lost on close");
 }
 
+void check_external_rollback_lifetime_and_cancel_pending() {
+    using namespace std::chrono_literals;
+    using enum salus::JobPriority;
+    using salus::coop::CpuJobPool;
+
+    struct MockExternalState {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::vector<std::thread> workers;
+        bool fail_second = false;
+        bool wait_before_trampoline = false;
+        bool release_trampoline = false;
+        bool wait_in_cancel = false;
+        int workers_spawned = 0;
+        int workers_finished = 0;
+        int submit_count = 0;
+        int cancel_job_calls = 0;
+        int cancel_pending_calls = 0;
+    };
+    static MockExternalState* g_state = nullptr;
+    struct MockReset {
+        ~MockReset() {
+            CpuJobPool::set_external_backend(nullptr);
+            g_state = nullptr;
+        }
+    };
+
+    const CpuJobPool::ExternalPoolOps ops{
+        +[]() -> const char* { return "mock::external"; },
+        +[](std::int32_t) -> std::int32_t { return 1; },
+        +[](std::int32_t, const std::int32_t*, const std::int32_t*) -> std::int32_t { return 1; },
+        +[](std::int32_t, std::int32_t, void* ctx, std::int64_t* out_id) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            int idx = 0;
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                ++s.submit_count;
+                idx = s.submit_count;
+                if (s.fail_second && idx == 2) return -2; // SALUS_RT_ERR_FULL
+                if (out_id) *out_id = idx;
+                ++s.workers_spawned;
+                s.workers.emplace_back([ctx, idx, &s] {
+                    {
+                        std::unique_lock<std::mutex> lk(s.mu);
+                        if (s.wait_before_trampoline) {
+                            s.cv.wait(lk, [&] { return s.release_trampoline; });
+                        }
+                    }
+                    (void)CpuJobPool::external_trampoline(ctx, 0, static_cast<std::uint64_t>(idx));
+                    std::lock_guard<std::mutex> lk(s.mu);
+                    ++s.workers_finished;
+                    s.cv.notify_all();
+                });
+                s.cv.notify_all();
+            }
+            return 0;
+        },
+        +[](std::int32_t, std::int64_t) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            std::lock_guard<std::mutex> lk(s.mu);
+            ++s.cancel_job_calls;
+            return 0;
+        },
+        +[](std::int32_t) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            std::unique_lock<std::mutex> lk(s.mu);
+            ++s.cancel_pending_calls;
+            if (s.wait_in_cancel) {
+                s.release_trampoline = true;
+                s.cv.notify_all();
+                const int target = s.workers_spawned;
+                require(s.cv.wait_for(lk, 5s, [&] { return s.workers_finished >= target; }),
+                        "ext_ops::cancel_pending timed out waiting for trampoline (mutex deadlock)");
+            }
+            return 0;
+        },
+        +[](std::int32_t) -> std::int32_t { return 1; },
+        +[](std::int32_t) -> std::int64_t { return 0; },
+        +[](std::int32_t) -> std::int32_t { return 0; },
+        +[](std::int32_t) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            std::vector<std::thread> to_join;
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                s.release_trampoline = true;
+                s.cv.notify_all();
+                to_join.swap(s.workers);
+            }
+            for (std::thread& t : to_join) {
+                if (t.joinable()) t.join();
+            }
+            return 0;
+        },
+    };
+
+    // Subcase A: partial batch rollback keeps retired ExternalSubmit alive until delayed worker runs trampoline.
+    {
+        MockExternalState state;
+        state.fail_second = true;
+        state.wait_before_trampoline = true;
+        g_state = &state;
+        CpuJobPool::set_external_backend(&ops);
+        MockReset reset;
+
+        CpuJobPool pool(2, {{High}, {Normal}}, false);
+        std::atomic<int> body_runs{0};
+        std::vector<CpuJobPool::Job> jobs;
+        jobs.push_back({1, High, [&](CpuJobPool::Claim) { ++body_runs; return 11; }});
+        jobs.push_back({2, Normal, [&](CpuJobPool::Claim) { ++body_runs; return 22; }});
+        bool threw = false;
+        try {
+            (void)pool.submit_prioritized(0, std::move(jobs));
+        } catch (const std::length_error&) {
+            threw = true;
+        }
+        require(threw, "partial external batch failure must throw std::length_error");
+        {
+            std::unique_lock<std::mutex> lk(state.mu);
+            require(state.cancel_job_calls == 1, "rolled-back job must invoke cancel_job outside mutex");
+            state.release_trampoline = true;
+            state.cv.notify_all();
+            require(state.cv.wait_for(lk, 5s, [&] { return state.workers_finished == 1; }),
+                    "delayed worker never drained after rollback");
+        }
+        require(body_runs.load() == 0, "rolled-back job body executed");
+    }
+
+    // Subcase B1: cancel_pending calls ext_ops::cancel_pending outside pool->mutex_ (queued worker waits for cancel).
+    {
+        MockExternalState state;
+        state.wait_before_trampoline = true;
+        state.wait_in_cancel = true;
+        g_state = &state;
+        CpuJobPool::set_external_backend(&ops);
+        MockReset reset;
+
+        CpuJobPool pool(2, {{High}, {Normal}}, false);
+        std::atomic<int> body_runs{0};
+        std::vector<CpuJobPool::Job> jobs;
+        jobs.push_back({10, High, [&](CpuJobPool::Claim) { ++body_runs; return 42; }});
+        auto futs = pool.submit_prioritized(0, std::move(jobs));
+        {
+            std::unique_lock<std::mutex> lk(state.mu);
+            require(state.cv.wait_for(lk, 5s, [&] { return state.workers_spawned == 1; }),
+                    "mock worker was not spawned");
+        }
+        pool.cancel_pending();
+        require(state.cancel_pending_calls == 1, "cancel_pending must invoke external hook");
+        require(body_runs.load() == 0, "cancelled external job executed body");
+        (void)settled(futs[0]);
+    }
+
+    // Subcase B2: cancel_pending leaves running job intact and unlocks mutex_ so trampoline can finish.
+    {
+        struct B2State {
+            std::mutex mu;
+            std::condition_variable cv;
+            bool entered = false;
+            bool released = false;
+            int workers_finished = 0;
+        };
+        static B2State* b2 = nullptr;
+        B2State state;
+        b2 = &state;
+        struct B2Reset {
+            ~B2Reset() { b2 = nullptr; }
+        } b2_reset;
+
+        MockExternalState mock;
+        mock.wait_in_cancel = false;
+        g_state = &mock;
+
+        CpuJobPool::ExternalPoolOps b2_ops = ops;
+        b2_ops.submit_with_claim = +[](std::int32_t, std::int32_t, void* ctx, std::int64_t* out_id) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            std::lock_guard<std::mutex> lk(s.mu);
+            ++s.submit_count;
+            if (out_id) *out_id = s.submit_count;
+            ++s.workers_spawned;
+            s.workers.emplace_back([ctx, id = s.submit_count] {
+                (void)CpuJobPool::external_trampoline(ctx, 0, static_cast<std::uint64_t>(id));
+                B2State& b = *b2;
+                std::lock_guard<std::mutex> lk(b.mu);
+                ++b.workers_finished;
+                b.cv.notify_all();
+            });
+            return 0;
+        };
+        b2_ops.cancel_pending = +[](std::int32_t) -> std::int32_t {
+            MockExternalState& s = *g_state;
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                ++s.cancel_pending_calls;
+            }
+            B2State& b = *b2;
+            std::unique_lock<std::mutex> lk(b.mu);
+            b.released = true;
+            b.cv.notify_all();
+            require(b.cv.wait_for(lk, 5s, [&] { return b.workers_finished == 1; }),
+                    "running external job blocked in cancel_pending (mutex deadlock)");
+            return 0;
+        };
+
+        CpuJobPool::set_external_backend(&b2_ops);
+        MockReset reset;
+
+        CpuJobPool pool(2, {{High}, {Normal}}, false);
+        std::vector<CpuJobPool::Job> jobs;
+        jobs.push_back({20, High, [&](CpuJobPool::Claim) {
+            B2State& b = *b2;
+            std::unique_lock<std::mutex> lk(b.mu);
+            b.entered = true;
+            b.cv.notify_all();
+            require(b.cv.wait_for(lk, 5s, [&] { return b.released; }), "running job gate timed out");
+            return 99;
+        }});
+        auto futs = pool.submit_prioritized(0, std::move(jobs));
+        {
+            std::unique_lock<std::mutex> lk(state.mu);
+            require(state.cv.wait_for(lk, 5s, [&] { return state.entered; }), "running job never started");
+        }
+        pool.cancel_pending();
+        require(mock.cancel_pending_calls == 1, "running cancel_pending must invoke hook");
+        require(settled(futs[0]) == 99, "running external job lost result across cancel_pending");
+    }
+}
+
 int main() {
     try {
         check_dispatch();
@@ -443,6 +670,7 @@ int main() {
             check_admission_during_shutdown(false);
             check_admission_during_shutdown(true);
         }
+        check_external_rollback_lifetime_and_cancel_pending();
     }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

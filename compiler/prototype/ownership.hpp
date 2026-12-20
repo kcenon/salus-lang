@@ -56,6 +56,9 @@ struct MoveFacts {
     bool forwards_mutable_borrow = false;
     bool exclusive_structure = false;
     const std::vector<bool>* exclusive_structure_args = nullptr;
+    bool acquires_lock_guard = false;
+    bool returns_sync_guard = false;
+    bool err_variant_lock_free = false;
 };
 
 struct MoveQueries {

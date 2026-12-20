@@ -374,6 +374,7 @@ private:
                     case Type::U16: fi.op = FastOp::ConstU16; break;
                     case Type::U32: fi.op = FastOp::ConstU32; break;
                     case Type::U64: fi.op = FastOp::ConstU64; break;
+                    case Type::RawPtr:
                     case Type::I64: fi.op = FastOp::ConstI64; break;
                     default: break;
                     }
@@ -1427,7 +1428,7 @@ private:
     }
 
     static Value integer_slot(Type type, std::int64_t value) {
-        if (type == Type::I64) return value;
+        if (type == Type::I64 || type == Type::RawPtr) return value;
         if (type == Type::U64) return static_cast<std::uint64_t>(value);
         if (type == Type::U8) return static_cast<std::uint8_t>(value);
         if (type == Type::U16) return static_cast<std::uint16_t>(value);
@@ -2419,12 +2420,19 @@ void Machine::step() {
     }
     case Op::Audit: {
         const std::string& reason = as<std::string>(arg(frame, inst, 0));
-        if (inst.text == "phi_reveal" && reason.find_first_not_of(" \t\r\n") == std::string::npos) {
-            fail("panic", inst.pos, "Phi.reveal() requires a non-empty audit reason [CL-10]");
+        const bool is_phi = inst.text == "phi_reveal";
+        if (is_phi) {
+            if (const char* err = salus::validate_phi_reveal_reason(reason)) {
+                fail("panic", inst.pos, err);
+            }
         }
         out_.flush();
         audit_ << salus::audit_line(reason);
         audit_.flush();
+        std::string sink_err;
+        if (!salus::write_structured_audit_sink(is_phi ? "phi_reveal" : "trace_audit", reason, &sink_err)) {
+            fail("panic", inst.pos, sink_err);
+        }
         break;
     }
     case Op::DevBreakpointIf:

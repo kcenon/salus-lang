@@ -221,8 +221,12 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
     }
 
     if (path == "assert") {
+        if (in_phi_map_) {
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot invoke `assert` [CL-72]");
+        }
         require_arity(e, path, 1, e.args.size());
         check_predicate(e.args[0], scope);
+        if (current_function_) assertion_effects_.insert(current_function_);
         info.builtin = Builtin::Assert;
         const Expr& test = e.args.front();
         info.type = test.kind == Expr::Kind::Boolean && test.text == "false" ? simple_type(Kind::Never) : void_type();
@@ -317,6 +321,11 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         }
         for (std::size_t idx = 0; idx < child_sig.params.size(); ++idx) {
             const Type& pt = child_sig.params[idx];
+            if (is_protected(pt)) {
+                fail(child.pos, "E_PHI",
+                     "cannot pass protected " + type_text(pt) +
+                         " to a supervised child task; protected data could leak via supervisor panic recovery [CL-72]");
+            }
             if (is_arc(pt) && !is_send_type(pt)) {
                 fail(child.pos, "E_TYPE",
                      "cannot send non-Send type `" + type_text(pt) + "` to a supervised child task");
@@ -328,6 +337,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             }
         }
         note_call(*child_info.callee, child.pos, "supervised child task");
+        supervised_children_.push_back({child.pos, child_info.callee, child_info.callee->name});
 
         const Expr& handler = e.args[3];
         if (handler.kind != Expr::Kind::Name) {
@@ -350,6 +360,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
                  "`task::supervise` failure handler must have signature `fn(i32)` returning void");
         }
         note_call(*on_fail, handler.pos, "supervisor failure handler");
+        supervised_children_.push_back({handler.pos, on_fail, on_fail->name});
         note_task_effect();
         ExprInfo handler_info;
         handler_info.type = void_type();
@@ -1628,6 +1639,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         closure_info.closure = &mapper;
         record(argument, std::move(closure_info));
         note_call(mapper.body, e.pos);
+        if (current_function_) phi_map_effects_.insert(current_function_);
         ExprInfo info;
         info.method = Method::PhiMap;
         info.closure = &mapper;
@@ -1697,9 +1709,10 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `.reveal()`");
         require_arity(e, ".reveal", 1, args.size());
         require_assignable(simple_type(Kind::Text), args[0], e.args[1].pos, "audit reason for `.reveal()`");
-        if (e.args.size() > 1 && e.args[1].kind == Expr::Kind::String &&
-            e.args[1].text.find_first_not_of(" \t\r\n") == std::string::npos) {
-            fail(e.args[1].pos, "E_PHI", "Phi.reveal() requires a non-empty audit reason [CL-10]");
+        if (e.args.size() > 1 && e.args[1].kind == Expr::Kind::String) {
+            if (const char* err = salus::validate_phi_reveal_reason(e.args[1].text)) {
+                fail(e.args[1].pos, "E_PHI", err);
+            }
         }
         if (current_function_) phi_reveal_effects_.insert(current_function_);
         info.method = Method::PhiReveal;
@@ -2068,6 +2081,7 @@ Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& r
     const auto reject_pure_lock = [&](const char* what) {
         if (in_phi_map_) fail(e.pos, "E_PHI", std::string("Phi.map closure must be pure and cannot ") + what + " [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", std::string("a contract or assert predicate cannot ") + what);
+        if (current_function_) cell_writes_.insert(current_function_);
     };
     if (sk == StructInfo::SyncKind::Mutex || sk == StructInfo::SyncKind::RwLock) {
         const bool is_mtx = sk == StructInfo::SyncKind::Mutex;
