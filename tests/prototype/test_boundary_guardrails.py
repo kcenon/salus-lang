@@ -38,7 +38,7 @@ class BoundaryGuardrailTests(unittest.TestCase):
         self.assertGreater(files_checked, 50)
         self.assertEqual(violations, [])
         lines, ratchet_errs = check_boundary.audit_test_cli_ratchet(ROOT)
-        self.assertLessEqual(lines, check_boundary.TEST_CLI_MAX_LINES)
+        self.assertEqual(lines, check_boundary.TEST_CLI_MAX_LINES)
         self.assertEqual(ratchet_errs, [])
 
     def test_detects_python_invocations_and_ignores_comments_and_makefile_test(self) -> None:
@@ -96,6 +96,16 @@ class BoundaryGuardrailTests(unittest.TestCase):
                 rc_bad = check_boundary.main(["--root", str(tmp), "--max-test-cli-lines", str(cap)])
             self.assertEqual(rc_bad, 1)
             self.assertIn("exceeds ratchet baseline 15", err_bad.getvalue())
+
+            (tmp / check_boundary.TEST_CLI_REL).write_text(
+                "".join(f"# line {i}\n" for i in range(cap - 1)),
+                encoding="utf-8",
+            )
+            out_under, err_under = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_under), redirect_stderr(err_under):
+                rc_under = check_boundary.main(["--root", str(tmp), "--max-test-cli-lines", str(cap)])
+            self.assertEqual(rc_under, 1)
+            self.assertIn("below ratchet baseline 15", err_under.getvalue())
 
     def test_gitattributes_excludes_tests_and_review_from_linguist(self) -> None:
         attr_file = ROOT / ".gitattributes"

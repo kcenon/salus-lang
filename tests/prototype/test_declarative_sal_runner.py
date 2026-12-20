@@ -27,7 +27,8 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
         )
 
     def test_repo_ui_declarative_directory_passes(self) -> None:
-        expected_count = len(list((ROOT / "tests/ui/declarative").glob("*.sal")))
+        ui_dir = ROOT / "tests/ui/declarative"
+        expected_count = len(list(ui_dir.glob("*.sal"))) + len(list(ui_dir.glob("*.case")))
         self.assertGreaterEqual(expected_count, 10)
         with tempfile.TemporaryDirectory() as tmp:
             junit_path = Path(tmp) / "ui-junit.xml"
@@ -45,7 +46,8 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             self.assertTrue(all(case["status"] == "passed" for case in report["cases"]))
 
     def test_repo_run_declarative_directory_all_three_engines(self) -> None:
-        expected_count = len(list((ROOT / "tests/run/declarative").glob("*.sal")))
+        run_dir = ROOT / "tests/run/declarative"
+        expected_count = len(list(run_dir.glob("*.sal"))) + len(list(run_dir.glob("*.case")))
         self.assertGreaterEqual(expected_count, 15)
         text_res = self.run_salus("test", "--engines=both", "tests/run/declarative")
         self.assertEqual(text_res.returncode, 0, f"stderr:\n{text_res.stderr}\nstdout:\n{text_res.stdout}")
@@ -307,9 +309,278 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
                 self.assertEqual(abn_case["failure"]["code"], "E_TEST_RESULT")
                 self.assertIn("without [E_RUNTIME] diagnostic", abn_case["failure"]["message"])
 
+    def test_extended_directives_and_case_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. stdin inline + blank line + expect-stdout
+            stdin_ok = tmp_path / "stdin_ok.sal"
+            stdin_ok.write_text(
+                "// engines: both\n"
+                "// stdin: first line\n"
+                "// stdin:\n"
+                "// stdin: third\n"
+                "// expect-stdout: stdin-ok\n"
+                "module t;\n"
+                "fn main() {\n"
+                '    let a = io::read_line();\n'
+                '    let b = io::read_line();\n'
+                '    let c = io::read_line();\n'
+                '    assert(a == "first line\\n");\n'
+                '    assert(b == "\\n");\n'
+                '    assert(c == "third\\n");\n'
+                '    io::println("stdin-ok");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--engines=both", str(stdin_ok))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            # 2. stdin-file confined relative path + escape rejections
+            (tmp_path / "inputs").mkdir()
+            (tmp_path / "inputs/payload.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+            stdin_file_ok = tmp_path / "stdin_file_ok.sal"
+            stdin_file_ok.write_text(
+                "// engines: both\n"
+                "// stdin-file: inputs/payload.txt\n"
+                "// expect-stdout: file-ok\n"
+                "module t;\n"
+                "fn main() {\n"
+                '    let a = io::read_line();\n'
+                '    let b = io::read_line();\n'
+                '    assert(a == "alpha\\n");\n'
+                '    assert(b == "beta\\n");\n'
+                '    io::println("file-ok");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--engines=both", str(stdin_file_ok))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            outside_dir = tmp_path / "outside_dir"
+            outside_dir.mkdir()
+            outside_secret = outside_dir / "secret.txt"
+            outside_secret.write_text("secret\n", encoding="utf-8")
+            sub_fixture_dir = tmp_path / "sub_fixture"
+            sub_fixture_dir.mkdir()
+            escape_link = sub_fixture_dir / "link.txt"
+            escape_link.symlink_to(outside_secret)
+            for label, rel_target in (
+                ("missing", "inputs/does_not_exist.txt"),
+                ("symlink_escape", "link.txt"),
+            ):
+                with self.subTest(stdin_file=label):
+                    bad_in = (tmp_path if label == "missing" else sub_fixture_dir) / f"in_{label}.sal"
+                    bad_in.write_text(
+                        f"// stdin-file: {rel_target}\n// expect-stdout:\nmodule t;\nfn main() {{}}\n",
+                        encoding="utf-8",
+                    )
+                    bad_res = self.run_salus("test", "--json", str(bad_in))
+                    self.assertEqual(bad_res.returncode, 2, bad_res.stdout + bad_res.stderr)
+                    self.assertEqual(json.loads(bad_res.stdout)["errors"][0]["code"], "E_TEST_TOOL")
+
+            # 3. expect-exit with Result<void>::Err, panic, i32 return, and #[test] parity
+            err_exit_ok = tmp_path / "err_exit_ok.sal"
+            err_exit_ok.write_text(
+                "// engines: both\n"
+                "// expect-exit: 1\n"
+                "// expect-stdout: before-err\n"
+                "// expect-stderr: salus: [E_MAIN_ERR] main returned Err\n"
+                "// expect-stderr-contains: [E_MAIN_ERR]\n"
+                "// forbid-output: PRIVATE-SENTINEL\n"
+                "module t;\n"
+                'fn main() -> Result<void> { io::println("before-err"); return Err(Error::OutOfRange(1, 0, 1)); }\n',
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--engines=both", str(err_exit_ok))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            panic_exit_ok = tmp_path / "panic_exit_ok.sal"
+            panic_exit_ok.write_text(
+                "// engines: both\n"
+                "// expect-exit: 1\n"
+                "// expect-stderr: panic_exit_ok.sal:6:13: [E_RUNTIME] assertion failed\n"
+                "// expect-stderr-contains: [E_RUNTIME]\n"
+                "module t;\n"
+                "fn main() { assert(false); }\n",
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--engines=both", str(panic_exit_ok))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            i32_exit0 = tmp_path / "i32_exit0.sal"
+            i32_exit0.write_text(
+                "// engines: both\n"
+                "// expect-exit: 0\n"
+                "// expect-stdout: done\n"
+                "// expect-stderr: audit:trace-line\n"
+                "module t;\n"
+                'fn main() -> i32 { trace::audit("trace-line"); io::println("done"); return 7; }\n',
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--engines=both", str(i32_exit0))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            decl_err_no_expect_exit = tmp_path / "decl_err_no_expect_exit.sal"
+            decl_err_no_expect_exit.write_text(
+                "// engines: both\n"
+                "// expect-stdout: before-err\n"
+                "module t;\n"
+                'fn main() -> Result<void> { io::println("before-err"); return Err(Error::OutOfRange(1, 0, 1)); }\n',
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--json", "--engines=both", str(decl_err_no_expect_exit))
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            decl_err_case = json.loads(res.stdout)["cases"][0]
+            self.assertEqual(decl_err_case["failure"]["code"], "E_TEST_RESULT")
+            self.assertIn("Err Result", decl_err_case["failure"]["message"])
+
+            for label, src_text, needle in (
+                ("exit_mismatch_0", "// engines: both\n// expect-exit: 1\nmodule t;\nfn main() {}\n", "exit status mismatch: expected 1, got 0"),
+                (
+                    "exit_mismatch_err",
+                    "// engines: both\n// expect-exit: 0\nmodule t;\nfn main() -> Result<void> { return Err(Error::OutOfRange(1, 0, 1)); }\n",
+                    "exit status mismatch: expected 0, got 1",
+                ),
+                ("stderr_mismatch", "// engines: both\n// expect-stderr: nope\nmodule t;\nfn main() {}\n", "stderr mismatch"),
+                (
+                    "stderr_missing_substr",
+                    "// engines: both\n// expect-stderr-contains: NOT_PRESENT\nmodule t;\nfn main() {}\n",
+                    "stderr missing expected text",
+                ),
+                (
+                    "forbid_run_stdout",
+                    '// engines: both\n// forbid-output: PRIVATE-SENTINEL\nmodule t;\nfn main() { io::println("leak PRIVATE-SENTINEL"); }\n',
+                    "forbidden output appeared",
+                ),
+                (
+                    "forbid_run_stderr",
+                    '// engines: both\n// forbid-output: PRIVATE-SENTINEL\nmodule t;\nfn main() { trace::audit("PRIVATE-SENTINEL"); }\n',
+                    "forbidden output appeared",
+                ),
+            ):
+                with self.subTest(neg_run=label):
+                    neg_file = tmp_path / f"{label}.sal"
+                    neg_file.write_text(src_text, encoding="utf-8")
+                    neg_res = self.run_salus("test", "--json", "--engines=both", str(neg_file))
+                    self.assertEqual(neg_res.returncode, 1, neg_res.stdout + neg_res.stderr)
+                    msg = json.loads(neg_res.stdout)["cases"][0]["failure"]["message"]
+                    self.assertIn(needle, msg)
+
+            # 4. expect-error: E_CODE:COL, forbid-output in UI, and non-file "in ..." substrings
+            ui_col_ok = tmp_path / "ui_col_ok.sal"
+            ui_col_ok.write_text(
+                "module t;\nfn main() {\n    let x: i32 = true; // expect-error: E_TYPE:18\n}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self.run_salus("test", str(ui_col_ok)).returncode, 0)
+
+            ui_col_bad = tmp_path / "ui_col_bad.sal"
+            ui_col_bad.write_text(
+                "module t;\nfn main() {\n    let x: i32 = true; // expect-error: E_TYPE:5\n}\n",
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--json", str(ui_col_bad))
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("column 5", json.loads(res.stdout)["cases"][0]["failure"]["message"])
+
+            ui_forbid_ok = tmp_path / "ui_forbid_ok.sal"
+            ui_forbid_ok.write_text(
+                "// expect-error: E_PHI\n"
+                "// forbid-output: PRIVATE-SENTINEL\n"
+                'module t;\nfn main() { io::println(Phi::new("PRIVATE-SENTINEL")); }\n',
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", str(ui_forbid_ok))
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            ui_forbid_bad = tmp_path / "ui_forbid_bad.sal"
+            ui_forbid_bad.write_text(
+                "// expect-error: E_PHI\n"
+                "// forbid-output: Phi\n"
+                'module t;\nfn main() { io::println(Phi::new("PRIVATE-SENTINEL")); }\n',
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--json", str(ui_forbid_bad))
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("forbidden output appeared", json.loads(res.stdout)["cases"][0]["failure"]["message"])
+
+            ui_in_msg = tmp_path / "ui_in_msg.sal"
+            ui_in_msg.write_text(
+                "module t;\nfn main() {\n    let x = missing_sym; // expect-error: E_NAME in this scope\n}\n",
+                encoding="utf-8",
+            )
+            res = self.run_salus("test", "--json", str(ui_in_msg))
+            self.assertEqual(res.returncode, 1)
+            # Confirms "in this scope" was treated as message substring, not a module path.
+            self.assertIn('containing "in this scope"', json.loads(res.stdout)["cases"][0]["failure"]["message"])
+
+            # 5. <case>.case/ multi-file run & UI fixtures + directory discovery
+            suite_dir = tmp_path / "suite"
+            suite_dir.mkdir()
+            run_case = suite_dir / "alpha.case"
+            run_case.mkdir()
+            (run_case / "helper.sal").write_text(
+                'module helper;\nexport fn greet(name: str) -> str { f"hi {name}" }\n',
+                encoding="utf-8",
+            )
+            (run_case / "main.sal").write_text(
+                "// engines: both\n"
+                "// stdin: world\n"
+                "// expect-stdout: case-ok\n"
+                "module alpha;\n"
+                "import helper;\n"
+                'fn main() { let line = io::read_line(); let msg = helper::greet(line); assert(msg == "hi world\\n"); io::println("case-ok"); }\n',
+                encoding="utf-8",
+            )
+            res_suite = self.run_salus("test", "--json", "--engines=both", str(suite_dir))
+            self.assertEqual(res_suite.returncode, 0, res_suite.stdout + res_suite.stderr)
+            suite_rep = json.loads(res_suite.stdout)
+            self.assertEqual([c["name"] for c in suite_rep["cases"]], ["alpha"])
+            self.assertEqual(suite_rep["cases"][0]["status"], "passed")
+            res_direct_case = self.run_salus("test", "--filter", "alpha", "--engines=both", f"{run_case}/")
+            self.assertEqual(res_direct_case.returncode, 0, res_direct_case.stdout + res_direct_case.stderr)
+            res_direct_main = self.run_salus("test", "--filter", "alpha", "--engines=both", str(run_case / "main.sal"))
+            self.assertEqual(res_direct_main.returncode, 0, res_direct_main.stdout + res_direct_main.stderr)
+
+            ui_case = tmp_path / "ui_mod.case"
+            (ui_case / "sub").mkdir(parents=True)
+            (ui_case / "sub/broken.sal").write_text(
+                "module sub.broken;\nexport fn bad() -> i32 { true }\n",
+                encoding="utf-8",
+            )
+            (ui_case / "main.sal").write_text(
+                "// expect-error: E_TYPE in sub/broken.sal:2:26\n"
+                "module main;\nimport sub.broken;\nfn main() { let _ = broken::bad(); }\n",
+                encoding="utf-8",
+            )
+            res_ui_case = self.run_salus("test", "--json", str(ui_case))
+            self.assertEqual(res_ui_case.returncode, 0, res_ui_case.stdout + res_ui_case.stderr)
+            self.assertEqual(json.loads(res_ui_case.stdout)["cases"][0]["name"], "ui_mod")
+
+            (ui_case / "main.sal").write_text(
+                "// expect-error: E_TYPE in sub/broken.sal:2:10\n"
+                "module main;\nimport sub.broken;\nfn main() { let _ = broken::bad(); }\n",
+                encoding="utf-8",
+            )
+            res_ui_bad_col = self.run_salus("test", "--json", str(ui_case))
+            self.assertEqual(res_ui_bad_col.returncode, 1)
+            self.assertIn("in sub/broken.sal", json.loads(res_ui_bad_col.stdout)["cases"][0]["failure"]["message"])
+
+            broken_case = tmp_path / "broken_missing.case"
+            broken_case.mkdir()
+            res_broken_case = self.run_salus("test", "--json", str(broken_case))
+            self.assertEqual(res_broken_case.returncode, 2, res_broken_case.stdout + res_broken_case.stderr)
+            self.assertIn("missing main.sal", json.loads(res_broken_case.stdout)["errors"][0]["message"])
+
     def test_malformed_and_conflicting_directives(self) -> None:
         bad_cases = (
             ("bad_code", "module t;\nfn main() { let x = 1; } // expect-error: BAD_CODE\n"),
+            ("bad_col_zero", "module t;\nfn main() { let x = 1; } // expect-error: E_TYPE:0\n"),
+            ("bad_loc_line", "// expect-error: E_TYPE in mod.sal:bad\nmodule t;\n"),
+            ("bad_loc_traversal", "// expect-error: E_TYPE in ../secret.sal:1\nmodule t;\n"),
+            ("bad_loc_inline", "module t;\nfn main() { let x = 1; } // expect-error: E_TYPE in mod.sal:1\n"),
+            ("bad_loc_dup_col", "// expect-error: E_TYPE:2 in mod.sal:1:3\nmodule t;\n"),
             ("bad_engine", "// engines: bogus\n// expect-stdout: hi\nmodule t;\nfn main() {}\n"),
             (
                 "conflict_ui_run",
@@ -320,11 +591,43 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
                 "// expect-audit: x\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
             ),
             (
+                "conflict_ui_exit",
+                "// expect-exit: 1\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
+            ),
+            (
+                "conflict_ui_stdin",
+                "// stdin: hi\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
+            ),
+            (
+                "conflict_ui_stderr",
+                "// expect-stderr: hi\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
+            ),
+            (
+                "conflict_ui_stderr_contains",
+                "// expect-stderr-contains: hi\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
+            ),
+            (
                 "conflict_ui_engines",
                 "// engines: ast\nmodule t;\nfn main() { let x: bool = 1; } // expect-error: E_TYPE\n",
             ),
+            ("conflict_stdin_both", "// stdin: a\n// stdin-file: a.txt\nmodule t;\nfn main() {}\n"),
+            ("conflict_panic_exit0", "// expect-panic:\n// expect-exit: 0\nmodule t;\nfn main() {}\n"),
+            ("bad_stdin_traversal", "// stdin-file: ../a.txt\nmodule t;\nfn main() {}\n"),
+            ("bad_stdin_abs", "// stdin-file: /etc/passwd\nmodule t;\nfn main() {}\n"),
+            ("dup_stdin_file", "// stdin-file: a.txt\n// stdin-file: b.txt\nmodule t;\nfn main() {}\n"),
+            ("bad_exit_text", "// expect-exit: nope\nmodule t;\nfn main() {}\n"),
+            ("bad_exit_range", "// expect-exit: 256\nmodule t;\nfn main() {}\n"),
+            ("dup_exit", "// expect-exit: 0\n// expect-exit: 1\nmodule t;\nfn main() {}\n"),
+            ("empty_forbid", "// forbid-output:   \nmodule t;\nfn main() {}\n"),
+            ("empty_stderr_contains", "// expect-stderr-contains:\nmodule t;\nfn main() {}\n"),
             ("inline_stdout", 'module t;\nfn main() { io::println("x"); } // expect-stdout: x\n'),
             ("inline_audit", 'module t;\nfn main() { trace::audit("x"); } // expect-audit: x\n'),
+            ("inline_stdin", 'module t;\nfn main() { let x = 1; } // stdin: x\n'),
+            ("inline_stdin_file", 'module t;\nfn main() { let x = 1; } // stdin-file: a.txt\n'),
+            ("inline_exit", 'module t;\nfn main() { let x = 1; } // expect-exit: 0\n'),
+            ("inline_stderr", 'module t;\nfn main() { let x = 1; } // expect-stderr: x\n'),
+            ("inline_stderr_contains", 'module t;\nfn main() { let x = 1; } // expect-stderr-contains: x\n'),
+            ("inline_forbid", 'module t;\nfn main() { let x = 1; } // forbid-output: x\n'),
         )
         with tempfile.TemporaryDirectory() as tmp:
             for name, src_text in bad_cases:

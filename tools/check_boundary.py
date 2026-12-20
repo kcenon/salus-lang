@@ -200,6 +200,11 @@ def audit_test_cli_ratchet(root: Path, max_lines: int = TEST_CLI_MAX_LINES) -> t
             "write new language/diagnostic/stdlib tests as declarative .sal fixtures in "
             "tests/ui/declarative/ or tests/run/declarative/"
         )
+    elif count < max_lines:
+        errors.append(
+            f"{TEST_CLI_REL}: {count} lines is below ratchet baseline {max_lines} (#529); "
+            f"lower TEST_CLI_MAX_LINES in tools/check_boundary.py to {count}"
+        )
     return count, errors
 
 

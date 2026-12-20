@@ -377,7 +377,7 @@ compiler/prototype/build/salus test --engines=both examples/logic.sal
 
 경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 각 파일이 가져온 로컬 모듈은 받은 디렉터리에서 찾는다. [모듈 뿌리 규칙](#여러-파일을-모듈로-나누어-호출하기) 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.ko.md#테스트-탐색기에서-실행하기)
 
-`salus test`는 `#[test]` 래퍼 없이 단일 파일 선언적 픽스처도 실행한다. 정적 오류 검증은 해당 줄 끝이나 단독 주석의 `// expect-error: E_CODE [부분문자열]`로, 3엔진 실행·출력·패닉 검증은 `fn main()` 파일의 단독 주석 `// expect-stdout: LINE`, `// expect-panic: [부분문자열]`, `// engines: ast|mir|native|both|list`로 지정한다. [선언적 테스트 안내 및 동결 정책](../tests/ui/declarative/README.md)
+`salus test`는 `#[test]` 래퍼 없이 단일 파일 및 `<case>.case/main.sal` 디렉터리 형식의 선언적 테스트 픽스처도 실행합니다. 정적 오류 검증은 해당 줄 끝·단독 주석·모듈 상대 위치(`// expect-error: E_CODE[:COL] [in <relpath>:<line>[:<col>]] [부분문자열]`)로, 3-엔진 실행·입출력·종료 코드·패닉·감사 기록 검증은 단독 주석 `// stdin: LINE`, `// stdin-file: RELPATH`, `// expect-exit: N`, `// expect-stdout: LINE`, `// expect-stderr: LINE`, `// expect-stderr-contains: SUBSTR`, `// forbid-output: SUBSTR`, `// expect-audit: LINE`, `// expect-panic: [부분문자열]`, `// engines: ast|mir|native|both|list`로 지정하며, `// forbid-output:`은 `expect-error:`와 함께 진단 누출 방지에도 쓸 수 있습니다. [선언적 테스트 안내 및 동결 정책](../tests/ui/declarative/README.md)
 
 ## 요구사항과 테스트 연결 검사하기
 

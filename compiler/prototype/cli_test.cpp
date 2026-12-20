@@ -119,26 +119,45 @@ struct EngineSelection {
 struct ExpectedError {
     int line = 1;
     bool line_bound = false;
+    int column = 0; // 0 allows any column; >0 matches an exact 1-based scalar column.
+    int directive_line = 1;
+    std::string file_rel; // Empty matches entry file (pos.file == 0); non-empty matches relative path.
     std::string code;
     std::string message_substr;
 };
 
 struct FileDirectives {
     std::vector<ExpectedError> expect_errors;
+    std::optional<std::string> stdin_inline;
+    std::optional<std::string> stdin_file;
+    std::optional<int> expect_exit;
     std::optional<std::string> expect_stdout;
+    std::optional<std::string> expect_stderr;
+    std::vector<std::string> expect_stderr_contains;
+    std::vector<std::string> forbid_output;
     std::optional<std::vector<std::string>> expect_audit;
     std::optional<std::string> expect_panic;
     std::optional<EngineSelection> engines;
     int first_directive_line = 0;
 
     bool is_ui() const { return !expect_errors.empty(); }
-    bool is_run() const { return expect_stdout.has_value() || expect_audit.has_value() || expect_panic.has_value(); }
+    bool has_run_only() const {
+        return stdin_inline.has_value() || stdin_file.has_value() || expect_exit.has_value() ||
+               expect_stdout.has_value() || expect_stderr.has_value() || !expect_stderr_contains.empty() ||
+               expect_audit.has_value() || expect_panic.has_value();
+    }
+    bool is_run() const { return has_run_only() || (!is_ui() && !forbid_output.empty()); }
 };
 
 struct RunExpectation {
+    std::optional<int> expect_exit;
     std::optional<std::string> expect_stdout;
+    std::optional<std::string> expect_stderr;
+    std::vector<std::string> expect_stderr_contains;
+    std::vector<std::string> forbid_output;
     std::optional<std::vector<std::string>> expect_audit;
     std::optional<std::string> expect_panic;
+    std::filesystem::path base_dir;
 };
 
 std::string trim_ascii(std::string_view s) {
@@ -213,6 +232,115 @@ bool valid_error_code(std::string_view code) {
     return true;
 }
 
+bool parse_positive_int(std::string_view text, int& out, int max_val = 1000000) {
+    if (text.empty()) return false;
+    int value = 0;
+    const auto res = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (res.ec != std::errc{} || res.ptr != text.data() + text.size()) return false;
+    if (value < 1 || value > max_val) return false;
+    out = value;
+    return true;
+}
+
+bool parse_nonneg_int(std::string_view text, int& out, int max_val) {
+    if (text.empty()) return false;
+    int value = 0;
+    const auto res = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (res.ec != std::errc{} || res.ptr != text.data() + text.size()) return false;
+    if (value < 0 || value > max_val) return false;
+    out = value;
+    return true;
+}
+
+bool valid_fixture_relpath(std::string_view rel) {
+    if (rel.empty() || rel.front() == '/' || rel.front() == '\\') return false;
+    if (rel.size() >= 2 && rel[1] == ':') return false;
+    if (rel.find('\\') != std::string_view::npos) return false;
+    std::size_t pos = 0;
+    while (pos <= rel.size()) {
+        const auto slash = rel.find('/', pos);
+        const std::size_t end = slash == std::string_view::npos ? rel.size() : slash;
+        const std::string_view seg = rel.substr(pos, end - pos);
+        if (seg.empty() || seg == "." || seg == "..") return false;
+        if (slash == std::string_view::npos) break;
+        pos = slash + 1;
+    }
+    return true;
+}
+
+std::string strip_single_leading_space(std::string_view s) {
+    std::string out(s);
+    if (!out.empty() && out.front() == ' ') out.erase(out.begin());
+    return out;
+}
+
+ExpectedError parse_expect_error(std::string_view raw, int line_no, bool has_code) {
+    const std::string rest = trim_ascii(raw);
+    std::size_t sp = 0;
+    while (sp < rest.size() && rest[sp] != ' ' && rest[sp] != '\t') ++sp;
+    const std::string_view head = std::string_view(rest).substr(0, sp);
+
+    ExpectedError err;
+    err.line = line_no;
+    err.line_bound = has_code;
+    err.directive_line = line_no;
+
+    if (const auto colon = head.find(':'); colon != std::string_view::npos) {
+        err.code = std::string(head.substr(0, colon));
+        if (!parse_positive_int(head.substr(colon + 1), err.column)) {
+            throw std::runtime_error("invalid expect-error directive on line " + std::to_string(line_no));
+        }
+    } else {
+        err.code = std::string(head);
+    }
+    if (!valid_error_code(err.code)) {
+        throw std::runtime_error("invalid expect-error directive on line " + std::to_string(line_no));
+    }
+
+    std::string tail = trim_ascii(std::string_view(rest).substr(sp));
+    if (tail.starts_with("in ") || tail.starts_with("in\t")) {
+        const std::string_view after_in = trim_left_horiz(std::string_view(tail).substr(2));
+        std::size_t tok_end = 0;
+        while (tok_end < after_in.size() && after_in[tok_end] != ' ' && after_in[tok_end] != '\t') ++tok_end;
+        const std::string_view loc_tok = after_in.substr(0, tok_end);
+        if (const auto sal_colon = loc_tok.find(".sal:"); sal_colon != std::string_view::npos) {
+            if (has_code) {
+                throw std::runtime_error("file-qualified expect-error directive on line " +
+                                         std::to_string(line_no) + " must be on its own comment line");
+            }
+            const std::string_view rel = loc_tok.substr(0, sal_colon + 4);
+            if (!valid_fixture_relpath(rel)) {
+                throw std::runtime_error("invalid relative path in expect-error directive on line " +
+                                         std::to_string(line_no));
+            }
+            const std::string_view pos_part = loc_tok.substr(sal_colon + 5);
+            int target_line = 0;
+            int target_col = 0;
+            if (const auto col_sep = pos_part.find(':'); col_sep != std::string_view::npos) {
+                if (!parse_positive_int(pos_part.substr(0, col_sep), target_line) ||
+                    !parse_positive_int(pos_part.substr(col_sep + 1), target_col)) {
+                    throw std::runtime_error("invalid file location in expect-error directive on line " +
+                                             std::to_string(line_no));
+                }
+            } else if (!parse_positive_int(pos_part, target_line)) {
+                throw std::runtime_error("invalid file location in expect-error directive on line " +
+                                         std::to_string(line_no));
+            }
+            if (err.column > 0 && target_col > 0) {
+                throw std::runtime_error("conflicting column specifiers in expect-error directive on line " +
+                                         std::to_string(line_no));
+            }
+            err.file_rel = std::filesystem::path(rel).lexically_normal().generic_string();
+            err.line = target_line;
+            err.line_bound = true;
+            if (target_col > 0) err.column = target_col;
+            tail = trim_ascii(after_in.substr(tok_end));
+        }
+    }
+    err.message_substr = std::move(tail);
+    return err;
+}
+
 struct LineScan {
     bool has_code = false;
     std::optional<std::string_view> comment;
@@ -259,6 +387,28 @@ LineScan scan_line_comment(std::string_view line, bool& in_block_comment) {
     return out;
 }
 
+void require_standalone_directive(bool has_code, std::string_view name, int line_no) {
+    if (has_code) {
+        throw std::runtime_error(std::string(name) + " directive on line " + std::to_string(line_no) +
+                                 " must be on its own comment line");
+    }
+}
+
+bool is_standalone_directive_segment(std::string_view seg) {
+    static constexpr std::string_view kStandalone[] = {
+        "stdin:",        "stdin-file:",  "expect-exit:",           "expect-stdout:", "expect-stderr:",
+        "expect-stderr-contains:",       "forbid-output:",         "expect-audit:",  "expect-panic:",
+        "engines:",
+    };
+    return std::ranges::any_of(kStandalone, [seg](std::string_view p) { return seg.starts_with(p); });
+}
+
+void append_line_directive(std::optional<std::string>& dst, std::string_view payload) {
+    if (!dst) dst.emplace();
+    *dst += strip_single_leading_space(payload);
+    *dst += '\n';
+}
+
 FileDirectives parse_directives(std::string_view source) {
     FileDirectives d;
     bool in_block_comment = false;
@@ -276,42 +426,74 @@ FileDirectives parse_directives(std::string_view source) {
         if (scan.comment) {
             const std::string_view tail = *scan.comment;
             const std::string_view start = trim_left_horiz(tail);
-            if (start.starts_with("expect-stdout:")) {
-                if (scan.has_code) {
-                    throw std::runtime_error("expect-stdout directive on line " + std::to_string(line_no) +
-                                             " must be on its own comment line");
+            if (start.starts_with("stdin:")) {
+                require_standalone_directive(scan.has_code, "stdin", line_no);
+                append_line_directive(d.stdin_inline, start.substr(6));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("stdin-file:")) {
+                require_standalone_directive(scan.has_code, "stdin-file", line_no);
+                if (d.stdin_file.has_value()) {
+                    throw std::runtime_error("duplicate stdin-file directive on line " + std::to_string(line_no));
                 }
-                std::string payload(start.substr(14));
-                if (!payload.empty() && payload.front() == ' ') payload.erase(payload.begin());
-                if (!d.expect_stdout) d.expect_stdout.emplace();
-                *d.expect_stdout += payload;
-                *d.expect_stdout += '\n';
+                const std::string rel = trim_ascii(start.substr(11));
+                if (!valid_fixture_relpath(rel)) {
+                    throw std::runtime_error("invalid stdin-file path on line " + std::to_string(line_no));
+                }
+                d.stdin_file = std::filesystem::path(rel).lexically_normal().generic_string();
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-exit:")) {
+                require_standalone_directive(scan.has_code, "expect-exit", line_no);
+                if (d.expect_exit.has_value()) {
+                    throw std::runtime_error("duplicate expect-exit directive on line " + std::to_string(line_no));
+                }
+                const std::string raw_code = trim_ascii(start.substr(12));
+                int code = 0;
+                if (!parse_nonneg_int(raw_code, code, 255)) {
+                    throw std::runtime_error("invalid expect-exit directive on line " + std::to_string(line_no) +
+                                             ": expected integer 0..255");
+                }
+                d.expect_exit = code;
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-stdout:")) {
+                require_standalone_directive(scan.has_code, "expect-stdout", line_no);
+                append_line_directive(d.expect_stdout, start.substr(14));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-stderr:")) {
+                require_standalone_directive(scan.has_code, "expect-stderr", line_no);
+                append_line_directive(d.expect_stderr, start.substr(14));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-stderr-contains:")) {
+                require_standalone_directive(scan.has_code, "expect-stderr-contains", line_no);
+                std::string payload = strip_single_leading_space(start.substr(23));
+                if (trim_ascii(payload).empty()) {
+                    throw std::runtime_error("expect-stderr-contains directive on line " + std::to_string(line_no) +
+                                             " must not be empty");
+                }
+                d.expect_stderr_contains.push_back(std::move(payload));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("forbid-output:")) {
+                require_standalone_directive(scan.has_code, "forbid-output", line_no);
+                std::string payload = strip_single_leading_space(start.substr(14));
+                if (trim_ascii(payload).empty()) {
+                    throw std::runtime_error("forbid-output directive on line " + std::to_string(line_no) +
+                                             " must not be empty");
+                }
+                d.forbid_output.push_back(std::move(payload));
                 if (d.first_directive_line == 0) d.first_directive_line = line_no;
             } else if (start.starts_with("expect-audit:")) {
-                if (scan.has_code) {
-                    throw std::runtime_error("expect-audit directive on line " + std::to_string(line_no) +
-                                             " must be on its own comment line");
-                }
-                std::string payload(start.substr(13));
-                if (!payload.empty() && payload.front() == ' ') payload.erase(payload.begin());
+                require_standalone_directive(scan.has_code, "expect-audit", line_no);
                 if (!d.expect_audit) d.expect_audit.emplace();
-                d.expect_audit->push_back(std::move(payload));
+                d.expect_audit->push_back(strip_single_leading_space(start.substr(13)));
                 if (d.first_directive_line == 0) d.first_directive_line = line_no;
             } else if (start.starts_with("expect-panic:")) {
-                if (scan.has_code) {
-                    throw std::runtime_error("expect-panic directive on line " + std::to_string(line_no) +
-                                             " must be on its own comment line");
-                }
+                require_standalone_directive(scan.has_code, "expect-panic", line_no);
                 if (d.expect_panic.has_value()) {
                     throw std::runtime_error("duplicate expect-panic directive on line " + std::to_string(line_no));
                 }
                 d.expect_panic = trim_ascii(start.substr(13));
                 if (d.first_directive_line == 0) d.first_directive_line = line_no;
             } else if (start.starts_with("engines:")) {
-                if (scan.has_code) {
-                    throw std::runtime_error("engines directive on line " + std::to_string(line_no) +
-                                             " must be on its own comment line");
-                }
+                require_standalone_directive(scan.has_code, "engines", line_no);
                 if (d.engines.has_value()) {
                     throw std::runtime_error("duplicate engines directive on line " + std::to_string(line_no));
                 }
@@ -328,20 +510,10 @@ FileDirectives parse_directives(std::string_view source) {
                             throw std::runtime_error("only one expect-error directive is allowed per line (line " +
                                                      std::to_string(line_no) + ")");
                         }
-                        const std::string rest = trim_ascii(seg.substr(13));
-                        std::size_t sp = 0;
-                        while (sp < rest.size() && rest[sp] != ' ' && rest[sp] != '\t') ++sp;
-                        const std::string code = rest.substr(0, sp);
-                        if (!valid_error_code(code)) {
-                            throw std::runtime_error("invalid expect-error directive on line " +
-                                                     std::to_string(line_no));
-                        }
-                        std::string substr = trim_ascii(std::string_view(rest).substr(sp));
-                        d.expect_errors.push_back({line_no, scan.has_code, code, std::move(substr)});
+                        d.expect_errors.push_back(parse_expect_error(seg.substr(13), line_no, scan.has_code));
                         if (d.first_directive_line == 0) d.first_directive_line = line_no;
                         saw_expect_error = true;
-                    } else if (seg.starts_with("expect-stdout:") || seg.starts_with("expect-audit:") ||
-                               seg.starts_with("expect-panic:") || seg.starts_with("engines:")) {
+                    } else if (is_standalone_directive_segment(seg)) {
                         throw std::runtime_error("directive must start its own comment line (line " +
                                                  std::to_string(line_no) + ")");
                     }
@@ -355,8 +527,14 @@ FileDirectives parse_directives(std::string_view source) {
         pos = nl + 1;
     }
 
-    if (d.is_ui() && d.is_run()) {
-        throw std::runtime_error("cannot combine expect-error with expect-stdout/expect-audit/expect-panic directives");
+    if (d.stdin_inline.has_value() && d.stdin_file.has_value()) {
+        throw std::runtime_error("cannot combine stdin and stdin-file directives");
+    }
+    if (d.is_ui() && d.has_run_only()) {
+        throw std::runtime_error("cannot combine expect-error with runtime directives");
+    }
+    if (d.expect_panic.has_value() && d.expect_exit.has_value() && *d.expect_exit == 0) {
+        throw std::runtime_error("cannot combine expect-panic with expect-exit: 0");
     }
     if (d.is_ui() && d.engines.has_value()) {
         throw std::runtime_error("engines directive cannot be combined with expect-error");
@@ -403,16 +581,140 @@ mir::NativeTestOutput interpret(const detail::Analysis& analysis, const mir::Mod
     RunOptions opts;
     opts.input = &in;
     opts.result_trace = &err;
+    EntryOutcome outcome{};
     try {
-        if (module) mir::run(*module, out, err, nullptr, opts);
-        else detail::execute_checked(analysis, out, err, opts);
+        if (module) outcome = mir::run(*module, out, err, nullptr, opts);
+        else outcome = detail::execute_checked(analysis, out, err, opts);
     } catch (const Diagnostic& d) {
         if (d.code != "E_RUNTIME") throw;
         panic = d;
         // 네이티브 런타임과 같은 파일 경로를 써야 세 엔진의 오류 출력을 바이트 단위로 비교할 수 있다.
         err << diagnostic_line(modules::path_of(files, d, files.front().path), d);
     }
-    return {panic ? 1 : 0, std::move(out).str(), std::move(err).str()};
+    return {panic ? 1 : outcome.status(), std::move(out).str(), std::move(err).str()};
+}
+
+std::filesystem::path fixture_base_dir(const std::string& entry_file) {
+    const std::filesystem::path parent = std::filesystem::path(entry_file).parent_path();
+    return parent.empty() ? std::filesystem::path(".") : parent;
+}
+
+std::string fixture_relpath(const std::vector<modules::File>& files, std::uint32_t file_idx,
+                            const std::filesystem::path& base_dir) {
+    namespace fs = std::filesystem;
+    const fs::path file_path(files[file_idx].path);
+    const fs::path norm_base = (base_dir.empty() ? fs::path(".") : base_dir).lexically_normal();
+    fs::path rel;
+    if (norm_base == "." && file_path.is_relative()) {
+        const fs::path norm_file = file_path.lexically_normal();
+        if (!norm_file.empty() && *norm_file.begin() != "..") rel = norm_file;
+    } else {
+        rel = file_path.lexically_normal().lexically_relative(norm_base);
+    }
+    if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+        std::error_code ec;
+        const fs::path cp = fs::weakly_canonical(file_path, ec);
+        const fs::path cb = fs::weakly_canonical(norm_base, ec);
+        if (!ec) rel = cp.lexically_relative(cb);
+    }
+    if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+        return file_path.filename().generic_string();
+    }
+    return rel.generic_string();
+}
+
+std::string_view strip_result_trace_line(std::string_view err) {
+    for (const std::string_view fixed : {"result unit\n", "result Result<void>:ok\n", "result Result<void>:err\n"}) {
+        if (err.ends_with(fixed)) {
+            err.remove_suffix(fixed.size());
+            return err;
+        }
+    }
+    if (err.ends_with('\n') && err.size() > 1) {
+        const auto prev_nl = err.rfind('\n', err.size() - 2);
+        const std::size_t line_start = prev_nl == std::string_view::npos ? 0 : prev_nl + 1;
+        const std::string_view last = err.substr(line_start, err.size() - 1 - line_start);
+        if (last.starts_with("result i32:")) {
+            const std::string_view num = last.substr(std::string_view("result i32:").size());
+            int value{};
+            if (!num.empty()) {
+                const auto parsed = std::from_chars(num.data(), num.data() + num.size(), value);
+                if (parsed.ec == std::errc{} && parsed.ptr == num.data() + num.size()) {
+                    return err.substr(0, line_start);
+                }
+            }
+        }
+    }
+    return err;
+}
+
+bool starts_with_diag_line_col(std::string_view rest) {
+    const char* p = rest.data();
+    const char* end = rest.data() + rest.size();
+    int row = 0, col = 0;
+    auto [rp, rc] = std::from_chars(p, end, row);
+    if (rc != std::errc{} || row < 1 || rp == end || *rp != ':') return false;
+    auto [cp, cc] = std::from_chars(rp + 1, end, col);
+    return cc == std::errc{} && col >= 1 && cp < end && *cp == ':';
+}
+
+std::string normalize_fixture_stderr(std::string_view err, const std::vector<modules::File>& files,
+                                     const std::filesystem::path& base_dir) {
+    const std::string_view stripped = strip_result_trace_line(err);
+    std::string out;
+    out.reserve(stripped.size());
+    std::size_t pos = 0;
+    while (pos < stripped.size()) {
+        const auto nl = stripped.find('\n', pos);
+        const std::size_t end = nl == std::string_view::npos ? stripped.size() : nl + 1;
+        const std::string_view line = stripped.substr(pos, end - pos);
+        std::optional<std::uint32_t> best_idx;
+        std::size_t best_len = 0;
+        for (std::uint32_t i = 0; i < files.size(); ++i) {
+            const std::string& path = files[i].path;
+            if (line.size() > path.size() && line.starts_with(path) && line[path.size()] == ':' &&
+                starts_with_diag_line_col(line.substr(path.size() + 1))) {
+                if (path.size() > best_len) {
+                    best_len = path.size();
+                    best_idx = i;
+                }
+            }
+        }
+        if (best_idx) {
+            out += fixture_relpath(files, *best_idx, base_dir);
+            out += line.substr(best_len);
+        } else {
+            out += line;
+        }
+        pos = end;
+    }
+    return out;
+}
+
+std::string resolve_fixture_input(const std::string& entry_file, const FileDirectives& directives,
+                                  const std::string& default_input) {
+    if (directives.stdin_inline.has_value()) return *directives.stdin_inline;
+    if (!directives.stdin_file.has_value()) return default_input;
+    if (!valid_fixture_relpath(*directives.stdin_file)) {
+        throw std::runtime_error("invalid stdin-file path: " + *directives.stdin_file);
+    }
+    namespace fs = std::filesystem;
+    const fs::path base_dir = fixture_base_dir(entry_file);
+    std::error_code ec;
+    const fs::path canon_base = fs::canonical(base_dir, ec);
+    if (ec) throw std::runtime_error("cannot resolve fixture base directory for stdin-file");
+    const fs::path cand = base_dir / fs::path(*directives.stdin_file);
+    const fs::path canon_cand = fs::canonical(cand, ec);
+    if (ec || !fs::is_regular_file(canon_cand, ec)) {
+        throw std::runtime_error("cannot read stdin-file: " + *directives.stdin_file);
+    }
+    const fs::path rel = canon_cand.lexically_relative(canon_base);
+    if (rel.empty() || rel == "." || *rel.begin() == ".." || rel.is_absolute()) {
+        throw std::runtime_error("stdin-file escapes fixture directory: " + *directives.stdin_file);
+    }
+    const auto bytes = read_file(canon_cand.string());
+    if (!bytes) throw std::runtime_error("cannot read stdin-file: " + *directives.stdin_file);
+    return *bytes;
 }
 
 // 런타임의 종료 레코드만이 네이티브 패닉을 식별할 수 있다. 프로그램 출력과
@@ -521,8 +823,41 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
         observed = std::move(native);
     }
     if (!test.failure) {
-        auto check_audit = [&]() {
-            if (!test.failure && expect && expect->expect_audit.has_value()) {
+        const std::filesystem::path base_dir =
+            (expect && !expect->base_dir.empty()) ? expect->base_dir : fixture_base_dir(test.file);
+        auto check_expectations = [&]() {
+            if (!expect) return;
+            const std::string norm_err = normalize_fixture_stderr(observed.err, files, base_dir);
+            if (!test.failure && expect->expect_stdout.has_value() && observed.out != *expect->expect_stdout) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
+                                              ", got " + json_quoted(observed.out)};
+            }
+            if (!test.failure && expect->expect_stderr.has_value() && norm_err != *expect->expect_stderr) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "stderr mismatch: expected " + json_quoted(*expect->expect_stderr) +
+                                              ", got " + json_quoted(norm_err)};
+            }
+            if (!test.failure) {
+                for (const auto& expected_substr : expect->expect_stderr_contains) {
+                    if (norm_err.find(expected_substr) == std::string::npos) {
+                        test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                                  "stderr missing expected text: " + json_quoted(expected_substr)};
+                        break;
+                    }
+                }
+            }
+            if (!test.failure) {
+                for (const auto& forbidden : expect->forbid_output) {
+                    if (observed.out.find(forbidden) != std::string::npos ||
+                        norm_err.find(forbidden) != std::string::npos) {
+                        test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                                  "forbidden output appeared: " + json_quoted(forbidden)};
+                        break;
+                    }
+                }
+            }
+            if (!test.failure && expect->expect_audit.has_value()) {
                 const auto actual_audits = extract_audits(observed.err);
                 if (actual_audits != *expect->expect_audit) {
                     test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
@@ -532,21 +867,9 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
                 }
             }
         };
-        if (expect && expect->expect_panic.has_value()) {
-            if (!panic) {
-                test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "expected runtime panic, but program exited normally"};
-            } else if (!expect->expect_panic->empty() && observed.err.find(*expect->expect_panic) == std::string::npos) {
-                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
-                                          "panic output missing expected text: " + *expect->expect_panic};
-            } else if (expect->expect_stdout.has_value() && observed.out != *expect->expect_stdout) {
-                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
-                                          "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
-                                              ", got " + json_quoted(observed.out)};
-            }
-            check_audit();
-        } else {
-            if (panic) test.failure = std::move(panic);
-            else if (analysis.main->result.name == "i32") {
+
+        auto validate_normal_outcome = [&](bool check_success) {
+            if (analysis.main->result.name == "i32") {
                 const std::string_view prefix = "result i32:";
                 const auto at = observed.err.rfind(prefix);
                 int value{};
@@ -555,22 +878,45 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
                 const char* end = observed.err.data() + observed.err.size() - 1;
                 const auto parsed = std::from_chars(observed.err.data() + at + prefix.size(), end, value);
                 if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::runtime_error("invalid i32 test result");
-                if (value != 0) test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned a nonzero i32"};
+                if (check_success && value != 0)
+                    test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned a nonzero i32"};
             } else if (analysis.main->result.name.starts_with("Result")) {
                 if (observed.err.ends_with("result Result<void>:err\n")) {
-                    test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned an Err Result"};
+                    if (check_success) test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned an Err Result"};
                 } else if (!observed.err.ends_with("result Result<void>:ok\n")) {
                     throw std::runtime_error("test engine did not report a Result outcome");
                 }
             } else if (!observed.err.ends_with("result unit\n")) {
                 throw std::runtime_error("test engine did not report a void result");
             }
-            if (!test.failure && expect && expect->expect_stdout.has_value() && observed.out != *expect->expect_stdout) {
+        };
+
+        if (expect && expect->expect_panic.has_value()) {
+            if (!panic) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "expected runtime panic, but program exited normally"};
+            } else if (!expect->expect_panic->empty() && observed.err.find(*expect->expect_panic) == std::string::npos) {
                 test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
-                                          "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
-                                              ", got " + json_quoted(observed.out)};
+                                          "panic output missing expected text: " + *expect->expect_panic};
+            } else if (expect->expect_exit.has_value() && observed.status != *expect->expect_exit) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "exit status mismatch: expected " + std::to_string(*expect->expect_exit) +
+                                              ", got " + std::to_string(observed.status)};
             }
-            check_audit();
+            check_expectations();
+        } else if (expect && expect->expect_exit.has_value()) {
+            if (!panic) validate_normal_outcome(false);
+            if (!test.failure && observed.status != *expect->expect_exit) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "exit status mismatch: expected " + std::to_string(*expect->expect_exit) +
+                                              ", got " + std::to_string(observed.status)};
+            } else if (!test.failure && *expect->expect_exit == 0 && panic) {
+                test.failure = std::move(panic);
+            }
+            check_expectations();
+        } else {
+            if (panic) test.failure = std::move(panic);
+            else validate_normal_outcome(true);
+            check_expectations();
         }
     }
     test.status = test.failure ? "failed" : "passed";
@@ -578,14 +924,21 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
         test.failure_file = modules::path_of(files, *test.failure, test.file);
 }
 
-void run_declarative_ui(const std::string& file, std::string source, const FileDirectives& directives,
+struct TestTarget {
+    std::string entry;
+    std::optional<std::string> root;
+    std::string case_name;
+    std::optional<std::string> discovery_error;
+};
+
+void run_declarative_ui(const TestTarget& target, std::string source, const FileDirectives& directives,
                         const Options& opts, Report& report, std::set<std::string>& matched,
                         std::vector<modules::File>& files) {
     if (opts.verifies) return;
-    const std::string case_name = std::filesystem::path(file).stem().string();
-    if (!matches_filter(opts, case_name, matched)) return;
+    const std::string& file = target.entry;
+    if (!matches_filter(opts, target.case_name, matched)) return;
 
-    Case test{file, case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, 0.0};
+    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, 0.0};
     if (!opts.list) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<Diagnostic> actual;
@@ -601,14 +954,21 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
             actual.push_back(d);
         }
 
+        const std::filesystem::path base_dir = fixture_base_dir(file);
         std::vector<bool> used(actual.size(), false);
         for (const auto& exp : directives.expect_errors) {
             std::optional<std::size_t> hit;
             for (std::size_t j = 0; j < actual.size(); ++j) {
                 if (used[j]) continue;
                 const Diagnostic& d = actual[j];
-                if (d.pos.file != 0 || d.code != exp.code) continue;
+                if (d.code != exp.code) continue;
+                if (exp.file_rel.empty()) {
+                    if (d.pos.file != 0) continue;
+                } else {
+                    if (d.pos.file == 0 || fixture_relpath(files, d.pos.file, base_dir) != exp.file_rel) continue;
+                }
                 if (exp.line_bound && d.pos.line != exp.line) continue;
+                if (exp.column > 0 && d.pos.column != exp.column) continue;
                 if (!exp.message_substr.empty() && d.message.find(exp.message_substr) == std::string::npos) continue;
                 hit = j;
                 break;
@@ -616,16 +976,22 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
             if (!hit) {
                 std::ostringstream msg;
                 msg << "expected diagnostic [" << exp.code << "]";
+                if (!exp.file_rel.empty()) msg << " in " << exp.file_rel;
                 if (exp.line_bound) msg << " on line " << exp.line;
+                if (exp.column > 0) msg << " column " << exp.column;
                 if (!exp.message_substr.empty()) msg << " containing " << json_quoted(exp.message_substr);
                 msg << ", but ";
                 if (actual.empty()) {
                     msg << "compilation succeeded with no diagnostics";
                 } else {
-                    msg << "got [" << actual.front().code << "] on line " << actual.front().pos.line
-                        << ": " << actual.front().message;
+                    const Diagnostic& first = actual.front();
+                    msg << "got [" << first.code << "]";
+                    if (first.pos.file != 0) msg << " in " << fixture_relpath(files, first.pos.file, base_dir);
+                    msg << " on line " << first.pos.line << " column " << first.pos.column << ": " << first.message;
                 }
-                test.failure = Diagnostic{{exp.line, 1, 0}, "E_TEST_RESULT", msg.str()};
+                const int fail_line = exp.file_rel.empty() ? exp.line : exp.directive_line;
+                const int fail_col = exp.file_rel.empty() ? std::max(1, exp.column) : 1;
+                test.failure = Diagnostic{{fail_line, fail_col, 0}, "E_TEST_RESULT", msg.str()};
                 break;
             }
             used[*hit] = true;
@@ -642,6 +1008,20 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
                 }
             }
         }
+        if (!test.failure && !directives.forbid_output.empty()) {
+            std::string rendered;
+            for (const auto& d : actual) {
+                rendered += diagnostic_line(modules::path_of(files, d, file), d);
+            }
+            for (const auto& forbidden : directives.forbid_output) {
+                if (rendered.find(forbidden) != std::string::npos) {
+                    test.failure = Diagnostic{{directives.first_directive_line, 1, 0},
+                                              "E_TEST_RESULT",
+                                              "forbidden output appeared: " + json_quoted(forbidden)};
+                    break;
+                }
+            }
+        }
         const auto t1 = std::chrono::steady_clock::now();
         test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
         test.status = test.failure ? "failed" : "passed";
@@ -652,39 +1032,51 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
 
 // 테스트 소스 하나를 시작 소스로 연결한다. 실행하는 #[test]는 이 소스의 함수뿐이며, 가져온 모듈의 테스트는
 // 그 모듈을 직접 검사할 때 실행한다. files는 진단 위치를 경로로 바꾸도록 호출자에게 남긴다.
-void run_file(const std::string& file, const Options& opts, const std::string& input, const std::string& driver,
+void run_file(const TestTarget& target, const Options& opts, const std::string& input, const std::string& driver,
               Report& report, std::set<std::string>& matched, std::vector<modules::File>& files) {
+    const std::string& file = target.entry;
     auto source = read_file(file);
     if (!source) throw std::runtime_error("cannot read test source");
+    Options file_opts = opts;
+    if (target.root) file_opts.root = target.root;
     const FileDirectives directives = parse_directives(*source);
     if (directives.is_ui()) {
-        run_declarative_ui(file, std::move(*source), directives, opts, report, matched, files);
+        run_declarative_ui(target, std::move(*source), directives, file_opts, report, matched, files);
         return;
     }
 
-    const EngineSelection sel = effective_engines(opts, directives.engines);
+    const EngineSelection sel = effective_engines(file_opts, directives.engines);
     if (directives.is_run()) {
-        const Program program = modules::load(file, std::move(*source), opts.root, files);
+        const std::string run_input = resolve_fixture_input(file, directives, input);
+        const Program program = modules::load(file, std::move(*source), file_opts.root, files);
         detail::Callers callers;
         auto analysis = detail::analyze(program, true, &callers);
         salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
         if (!analysis.main || analysis.main->pos.file != 0)
             throw std::runtime_error("declarative run test requires an entry function in " + file);
-        if (opts.verifies && !analysis.main->trace.verifies.contains(*opts.verifies)) return;
-        if (!opts.list && !sel.any()) return;
-        const std::string case_name = std::filesystem::path(file).stem().string();
-        if (!matches_filter(opts, case_name, matched)) return;
+        if (file_opts.verifies && !analysis.main->trace.verifies.contains(*file_opts.verifies)) return;
+        if (!file_opts.list && !sel.any()) return;
+        if (!matches_filter(file_opts, target.case_name, matched)) return;
 
-        Case test{file, case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, 0.0};
-        if (!opts.list) {
+        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, 0.0};
+        if (!file_opts.list) {
             std::optional<mir::Module> module;
             if (sel.mir || sel.native) {
                 module = mir::lower(program, analysis);
                 if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
             }
-            const RunExpectation expect{directives.expect_stdout, directives.expect_audit, directives.expect_panic};
+            const RunExpectation expect{
+                directives.expect_exit,
+                directives.expect_stdout,
+                directives.expect_stderr,
+                directives.expect_stderr_contains,
+                directives.forbid_output,
+                directives.expect_audit,
+                directives.expect_panic,
+                fixture_base_dir(file),
+            };
             const auto t0 = std::chrono::steady_clock::now();
-            exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files, &expect);
+            exercise(test, analysis, module ? &*module : nullptr, sel, driver, run_input, files, &expect);
             const auto t1 = std::chrono::steady_clock::now();
             test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
             if (test.failure) report.exit_code = std::max(1, report.exit_code);
@@ -693,7 +1085,7 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
         return;
     }
 
-    const Program program = modules::load(file, std::move(*source), opts.root, files);
+    const Program program = modules::load(file, std::move(*source), file_opts.root, files);
     detail::Callers callers;
     auto analysis = detail::analyze(program, false, &callers);
     salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
@@ -704,11 +1096,11 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
         if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
         if (!fn.is_test) continue;
         has_file0_test = true;
-        if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
-        if (!opts.list && !sel.any()) continue;
-        if (!matches_filter(opts, fn.name, matched)) continue;
+        if (file_opts.verifies && !fn.trace.verifies.contains(*file_opts.verifies)) continue;
+        if (!file_opts.list && !sel.any()) continue;
+        if (!matches_filter(file_opts, fn.name, matched)) continue;
         Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
-        if (!opts.list) {
+        if (!file_opts.list) {
             analysis.main = &fn;
             if (sel.mir || sel.native) {
                 if (!module) {
@@ -727,7 +1119,8 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
     }
     if (directives.engines.has_value() && !has_file0_test) {
         throw std::runtime_error(
-            "engines directive requires expect-stdout, expect-audit, expect-panic, or #[test] functions");
+            "engines directive requires expect-stdout, expect-audit, expect-panic, expect-exit, "
+            "expect-stderr, forbid-output, or #[test] functions");
     }
 }
 
@@ -826,6 +1219,66 @@ void print(const Report& report, const Options& opts) {
                                   << report.errors.size() << " errors\n";
     }
 }
+std::string trim_trailing_slashes(std::string s) {
+    while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
+    return s;
+}
+
+bool is_case_dir(const std::filesystem::path& p) {
+    const std::string name = p.filename().string();
+    return name.size() > 5 && name.ends_with(".case") && !name.starts_with('.');
+}
+
+std::vector<TestTarget> discover_test_targets(const std::string& raw_target,
+                                              const std::optional<std::string>& inherited_root) {
+    namespace fs = std::filesystem;
+    const fs::path target(trim_trailing_slashes(raw_target));
+    std::error_code ec;
+    if (!fs::is_directory(target, ec)) {
+        const fs::path parent = target.parent_path();
+        if (!inherited_root && !parent.empty() && is_case_dir(parent)) {
+            return {{target.string(), parent.string(), parent.stem().string(), std::nullopt}};
+        }
+        return {{target.string(), inherited_root, target.stem().string(), std::nullopt}};
+    }
+    if (is_case_dir(target)) {
+        const fs::path entry = target / "main.sal";
+        if (!fs::is_regular_file(entry, ec) || fs::is_symlink(entry, ec)) {
+            return {{target.string(), std::nullopt, target.stem().string(),
+                     "case directory is missing main.sal: " + target.string()}};
+        }
+        return {{entry.string(), target.string(), target.stem().string(), std::nullopt}};
+    }
+    const std::optional<std::string> dir_root =
+        inherited_root ? inherited_root : std::optional<std::string>(target.string());
+    std::vector<TestTarget> found;
+    for (auto it = fs::recursive_directory_iterator(target); it != fs::recursive_directory_iterator(); ++it) {
+        const auto& path = it->path();
+        if (it->is_symlink()) continue;
+        if (it->is_directory()) {
+            const std::string fname = path.filename().string();
+            if (fname.starts_with('.') || fname == "node_modules") {
+                it.disable_recursion_pending();
+            } else if (is_case_dir(path)) {
+                it.disable_recursion_pending();
+                const fs::path entry = path / "main.sal";
+                if (!fs::is_regular_file(entry, ec) || fs::is_symlink(entry, ec)) {
+                    found.push_back({path.string(), std::nullopt, path.stem().string(),
+                                     "case directory is missing main.sal: " + path.string()});
+                } else {
+                    found.push_back({entry.string(), path.string(), path.stem().string(), std::nullopt});
+                }
+            }
+        } else if (it->is_regular_file() && path.extension() == ".sal") {
+            found.push_back({path.string(), dir_root, path.stem().string(), std::nullopt});
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const TestTarget& a, const TestTarget& b) {
+        return a.entry < b.entry;
+    });
+    return found;
+}
+
 // 발견한 테스트와 실제 실행 결과를 같은 보고서에 모은다. 필터를 적용한 뒤 남은 테스트가 없는 경우도 진단 대상으로 남긴다.
 int run_tests(const Options& opts, const char* driver) {
     Report report;
@@ -843,17 +1296,19 @@ int run_tests(const Options& opts, const char* driver) {
     }
     // 디렉터리를 검사 범위로 주면 그 디렉터리가 범위 안 모든 소스의 모듈 뿌리다. 파일 하나를 주면 그 파일의
     // 디렉터리이고, 프로젝트에서는 entry의 디렉터리다(opts.root).
-    Options scoped = opts;
-    std::error_code ec;
-    if (!scoped.root && std::filesystem::is_directory(opts.target, ec)) scoped.root = opts.target;
-    for (const auto& file : source_files(opts.target)) {
+    for (const auto& target : discover_test_targets(opts.target, opts.root)) {
+        if (target.discovery_error) {
+            report.errors.emplace_back(target.entry, Diagnostic{{}, "E_TEST_TOOL", *target.discovery_error});
+            report.exit_code = 2;
+            continue;
+        }
         std::vector<modules::File> files;
-        try { run_file(file.string(), scoped, input, driver, report, matched, files); }
+        try { run_file(target, opts, input, driver, report, matched, files); }
         catch (const Diagnostic& d) {
-            report.errors.emplace_back(modules::path_of(files, d, file.string()), d);
+            report.errors.emplace_back(modules::path_of(files, d, target.entry), d);
             report.exit_code = std::max(1, report.exit_code);
         } catch (const std::exception& e) {
-            report.errors.emplace_back(file.string(), Diagnostic{{}, "E_TEST_TOOL", e.what()});
+            report.errors.emplace_back(target.entry, Diagnostic{{}, "E_TEST_TOOL", e.what()});
             report.exit_code = 2;
         }
     }
