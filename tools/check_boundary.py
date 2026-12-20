@@ -15,7 +15,7 @@ from typing import Any
 CORE_DIRS = ("compiler", "runtime", "stdlib")
 C_FAMILY_EXTS = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".sal"})
 TEST_CLI_REL = Path("tests/prototype/test_cli.py")
-TEST_CLI_MAX_LINES = 20426
+TEST_CLI_MAX_LINES = 19751
 FORBIDDEN_PYTHON_RE = re.compile(r"\b(?:python3?(?:\.\d+)?|Py_Initialize|libpython)\b", re.IGNORECASE)
 _SALUS_BIN_REF_RE = re.compile(
     r"""compiler/prototype/build/salus|["']compiler["']\s*/\s*["']prototype["']\s*/\s*["']build["']\s*/\s*["']salus["']"""

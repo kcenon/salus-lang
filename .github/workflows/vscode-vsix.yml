@@ -25,22 +25,54 @@ jobs:
   package-linux-x64:
     name: Package and Verify VSIX (linux-x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install native toolchain
-        run: bash scripts/ci/pin_apt.sh clang g++ make
+      - name: Install native toolchain and headless Electron dependencies
+        run: |
+          bash scripts/ci/pin_apt.sh clang g++ make
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgbm1 libnss3 libasound2t64 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libgtk-3-0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxkbfile1 libxrandr2 libxshmfence1
 
       - name: Build Salus compiler and static runtime for extension tests
         run: make -C compiler/prototype -j"$(nproc)" all
+
+      - name: Cache pinned VS Code desktop build (1.150.0 linux-x64)
+        id: cache-vscode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/salus-vscode-1.150.0
+          key: vscode-linux-x64-1.150.0-c1c08d4bc39acf595a956a93846b9cd257d466af
+
+      - name: Download and verify pinned VS Code desktop build
+        if: steps.cache-vscode.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /home/runner/.cache/salus-vscode-1.150.0
+          tarball="$RUNNER_TEMP/vscode-1.150.0-linux-x64.tar.gz"
+          curl -fsSL \
+            "https://vscode.download.prss.microsoft.com/dbazure/download/stable/c1c08d4bc39acf595a956a93846b9cd257d466af/code-stable-x64-1796795888.tar.gz" \
+            -o "$tarball"
+          echo "eec9b2fef7f202ea964c29f4ad27a0925f5980e4b9932207a6555cd875661105  $tarball" | sha256sum --strict --check
+          tar -xzf "$tarball" -C /home/runner/.cache/salus-vscode-1.150.0
+          rm -f "$tarball"
+          test -x /home/runner/.cache/salus-vscode-1.150.0/VSCode-linux-x64/code
 
       - name: Install VS Code extension dependencies and run tests
         run: |
           npm --prefix editors/vscode ci
           npm --prefix editors/vscode test
+
+      - name: Run VS Code Extension Host integration tests (editor.cjs)
+        run: |
+          xvfb-run -a npm --prefix editors/vscode run test:editor -- \
+            "/home/runner/.cache/salus-vscode-1.150.0/VSCode-linux-x64/code"
 
       - name: Package linux-x64 VSIX
         run: npm --prefix editors/vscode run package

@@ -44,7 +44,7 @@ jobs:
           else
             echo "compiler=false" >> "$GITHUB_OUTPUT"
           fi
-          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|examples/dicom/|examples/dicom_mwl/|examples/dicom_stgcmt/|tests/dicom/|tests/m1/test_dicom_corpus\.py|\.github/workflows/prototype-units\.yml)'; then
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/|examples/dicom/|examples/dicom_mwl/|examples/dicom_stgcmt/|examples/dicom_mpps/|tests/dicom/|tests/m1/test_dicom_corpus\.py|tools/verify\.py|\.github/workflows/prototype-units\.yml)'; then
             echo "dicom=true" >> "$GITHUB_OUTPUT"
           else
             echo "dicom=false" >> "$GITHUB_OUTPUT"
@@ -105,9 +105,8 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dicom-venv"
           "$RUNNER_TEMP/dicom-venv/bin/python" -m pip install -r tests/dicom/requirements.txt
-          "$RUNNER_TEMP/dicom-venv/bin/python" -IB -m unittest discover -s tests/dicom -v
-          SALUS_DICOM_CORPUS_DECODE=1 "$RUNNER_TEMP/dicom-venv/bin/python" \
-            -IB -m unittest discover -s tests/m1 -p test_dicom_corpus.py
+          SALUS_DICOM_CORPUS_DECODE=1 SALUS_MAKE_JOBS="$(nproc)" \
+            "$RUNNER_TEMP/dicom-venv/bin/python" -IB tools/verify.py --ci-profile dicom-interop
 
   conversions:
     if: github.event_name != 'pull_request' || github.base_ref == 'main'

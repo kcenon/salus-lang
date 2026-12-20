@@ -915,7 +915,8 @@ class VerificationCLI(unittest.TestCase):
         env = self.staged_environment()
         verify = load_verify()
         self.assertTrue(set(verify.CI_PROFILES["safety-pr"]).isdisjoint(verify.CI_PROFILES["track-m-reference"]))
-        for profile in ("safety-pr", "track-m-reference", "safety-pr-sanitizers"):
+        self.assertTrue(set(verify.CI_PROFILES["safety-pr"]).isdisjoint(verify.CI_PROFILES["kcenon-live"]))
+        for profile in ("safety-pr", "track-m-reference", "safety-pr-sanitizers", "dicom-interop", "kcenon-live"):
             with self.subTest(profile=profile):
                 result = self.report("--ci-profile", profile, code=0, env=env, status="selective")
                 self.assertEqual(result["mode"], "ci-profile")
@@ -932,6 +933,7 @@ class VerificationCLI(unittest.TestCase):
                 self.assertEqual(result["skipped_stages"],
                                  [{"id": s["id"], "reason": s["reason"]} for s in skipped])
                 self.assertEqual(result["unavailable_stages"], [])
+                self.assertEqual(result["partial_skip_stages"], [])
                 self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
 
         listed = subprocess.run([sys.executable, "-IB", str(self.script), "--list-profile", "safety-pr"],
@@ -953,8 +955,56 @@ class VerificationCLI(unittest.TestCase):
             for entry in verify.resolve_ci_profile(profile):
                 if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
                     self.assertIn(entry["suite"], covered["prototype-regression.yml"], f"{profile}:{entry['id']}")
+        for entry in verify.resolve_ci_profile("dicom-interop"):
+            if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                self.assertIn(entry["suite"], covered["prototype-units.yml"], f"dicom-interop:{entry['id']}")
+        for entry in verify.resolve_ci_profile("kcenon-live"):
+            if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                self.assertIn(entry["suite"], covered["kcenon-live-link.yml"], f"kcenon-live:{entry['id']}")
+        for orphan_suite in (
+            "review/gateway-model/test_gwmodel.py",
+            "tests/prototype/test_comparison.py",
+            "tests/prototype/test_pilot.py",
+        ):
+            self.assertIn(orphan_suite, covered["prototype-regression.yml"])
         self.assertIn("tests/acceptance/test_acceptance.py", covered["prototype-quality.yml"])
         self.assertEqual(list((ROOT / "compiler/prototype").glob("build-verify-*")), [])
+
+    def test_ci_profile_fails_closed_when_required_stage_is_unavailable(self):
+        env = self.staged_environment()
+        (self.project / "tests/prototype/test_m2_a08_a40.py").write_text(
+            "import sys, unittest\nclass Sample(unittest.TestCase):\n"
+            "    @unittest.skip('missing dependency')\n"
+            "    def test_one(self): self.fail()\n"
+            "unittest.main(argv=[sys.argv[0]])\n",
+            encoding="utf-8",
+        )
+        rep = self.report("--ci-profile", "track-m-reference", code=1, env=env, status="failed")
+        self.assertEqual([s["id"] for s in rep["unavailable_stages"]], ["m2-a08-a40"])
+        console = subprocess.run([sys.executable, "-IB", str(self.script), "--ci-profile", "track-m-reference"],
+                                 cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(console.returncode, 1)
+        self.assertIn("CI 프로필 실패", console.stdout)
+        self.assertIn("m2-a08-a40", console.stdout)
+
+    def test_partial_skips_are_reported_in_console_and_json(self):
+        env = self.staged_environment()
+        (self.project / "tests/prototype/test_m2_a08_a40.py").write_text(
+            "import sys, unittest\nclass Sample(unittest.TestCase):\n"
+            "    def test_one(self): self.assertTrue(True)\n"
+            "    def test_two(self): self.assertTrue(True)\n"
+            "    @unittest.skip('optional fixture')\n"
+            "    def test_three(self): self.fail()\n"
+            "unittest.main(argv=[sys.argv[0]])\n",
+            encoding="utf-8",
+        )
+        rep = self.report("--ci-profile", "track-m-reference", code=0, env=env, status="selective")
+        self.assertEqual(rep["partial_skip_stages"], [{"id": "m2-a08-a40", "tests": 3, "skipped": 1}])
+        console = subprocess.run([sys.executable, "-IB", str(self.script), "--ci-profile", "track-m-reference"],
+                                 cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(console.returncode, 0)
+        self.assertIn("m2-a08-a40  (3건, 건너뜀 1건)", console.stdout)
+        self.assertIn("부분 건너뜀 · 1개 단계에서 1건 건너뜀 (m2-a08-a40=1/3)", console.stdout)
 
 
 def load_verify():

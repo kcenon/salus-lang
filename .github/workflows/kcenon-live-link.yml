@@ -75,9 +75,8 @@ jobs:
         env:
           SALUS_TEST_KCENON_LIVE: "1"
         run: |
-          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
+          SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile kcenon-live
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
-          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
   linux-x86-64-sanitizers:
     runs-on: ubuntu-24.04
@@ -165,9 +164,8 @@ jobs:
         env:
           SALUS_TEST_KCENON_LIVE: "1"
         run: |
-          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
+          SALUS_MAKE_JOBS="$(sysctl -n hw.ncpu)" python3 -IB tools/verify.py --ci-profile kcenon-live
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
-          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
       - name: Build all 6 kcenon static-library adapters with ASan and UBSan
         run: |
