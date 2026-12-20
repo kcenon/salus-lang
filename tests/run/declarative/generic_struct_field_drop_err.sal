@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: err
+// expect-audit: field
+// expect-audit: outer
+module proof;
+struct Box<T> { first: T; second: i32; }
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+enum Failure { Halt }
+fn denied() -> Result<i32, Failure> { Err(Failure::Halt) }
+fn cancel() -> Result<Box<Guard>, Failure> {
+    let outer = Guard { label: "outer" };
+    Ok(Box::<Guard> { first: Guard { label: "field" }, second: denied()? })
+}
+fn main() {
+    match cancel() { Ok(_) => io::println("ok"), Err(_) => io::println("err") }
+}

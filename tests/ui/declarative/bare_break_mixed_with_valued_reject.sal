@@ -1,0 +1,8 @@
+module loops;
+struct G { label: str; ~G() { trace::audit(self.label); } }
+
+fn f1(c: bool) -> G { loop { break { if c { break; } G { label: "ok" } }; } } // expect-error: E_TYPE this `break` needs a value
+fn f2(c: bool) -> i32 { loop { break { if c { break; } 5 }; } } // expect-error: E_TYPE this `break` needs a value
+fn f3(c: bool) -> i32 { loop { break break; } } // expect-error: E_TYPE this `break` needs a value
+
+fn main() {}

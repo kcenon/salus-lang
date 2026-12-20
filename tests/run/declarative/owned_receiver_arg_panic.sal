@@ -1,0 +1,13 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: receiver
+// expect-stderr: audit:receiver
+// expect-stderr: owned_receiver_arg_panic.sal:12:27: [E_RUNTIME] i32 division by zero
+module sample;
+struct Token {
+    label: str;
+    fn take(self, n: i32) { io::println(n); }
+    ~Token() { trace::audit(self.label); }
+}
+fn bad(n: i32) -> i32 { 8 / n }
+fn main() { (Token { label: "receiver" }).take(bad(0)); }

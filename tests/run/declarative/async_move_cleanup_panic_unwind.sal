@@ -1,0 +1,22 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: captured
+// expect-audit: running
+// expect-audit: captured
+// expect-audit: outer
+// expect-stderr: audit:running
+// expect-stderr: audit:captured
+// expect-stderr: audit:outer
+// expect-stderr: async_move_cleanup_panic_unwind.sal:19:9: [E_RUNTIME] assertion failed
+module async_move_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+async fn main() {
+    let outer = Token { label: "outer" };
+    let captured = Token { label: "captured" };
+    let pending = async move {
+        let running = Token { label: "running" };
+        io::println(captured.label);
+        assert(false);
+    };
+    pending.await;
+}

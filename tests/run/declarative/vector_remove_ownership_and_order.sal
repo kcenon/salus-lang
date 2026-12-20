@@ -1,0 +1,36 @@
+// engines: both
+// expect-stdout: 88
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stdout: 3
+// expect-stdout: 4
+// expect-stdout: 101
+// expect-stdout: 2
+// expect-stdout: word 7
+// expect-stdout: 0
+// expect-stdout: 102
+// expect-stdout: 104
+// expect-stdout: 103
+module work;
+struct Token {
+    value: i32;
+    ~Token() { io::println(self.value + 100); }
+}
+struct Bucket { values: Vec<Token>; }
+fn index() -> i32 { io::println(88); 1 }
+fn main() {
+    var bucket = Bucket { values: Vec::<Token>::new() };
+    for n in 1..=4 { bucket.values.push(Token { value: n }); }
+    let removed = bucket.values.remove(index());
+    io::println(removed.value);
+    for token in &bucket.values { io::println(token.value); }
+    bucket.values.remove(0);
+    io::println(bucket.values.len());
+
+    var words = Vec::<String>::new();
+    var n: i32 = 7;
+    words.push(String::from(f"word {n}"));
+    let word = words.remove(0);
+    io::println(word);
+    io::println(words.len());
+}

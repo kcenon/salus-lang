@@ -1,0 +1,4 @@
+module exact_units;
+const BASE: i32[s] = 2147484[s];
+const MS: i32[ms] = BASE as i32[ms]; // expect-error: E_TYPE i32 unit conversion overflow in constant expression
+fn main() {}

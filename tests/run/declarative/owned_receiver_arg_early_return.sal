@@ -1,0 +1,15 @@
+// engines: both
+// expect-stdout: 7
+// expect-audit: receiver
+// expect-audit: receiver
+module sample;
+struct Token {
+    label: str;
+    fn take(self, n: i32) { io::println(n); }
+    ~Token() { trace::audit(self.label); }
+}
+fn leave(early: bool) {
+    let token = Token { label: "receiver" };
+    token.take(if early { return; } else { 7 });
+}
+fn main() { leave(true); leave(false); }

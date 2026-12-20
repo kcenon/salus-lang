@@ -1,0 +1,31 @@
+// engines: both
+// expect-stdout: 4
+// expect-stdout: 2 3 1
+// expect-stdout: index 0
+// expect-stdout: 90
+// expect-stdout: alpha
+// expect-stdout: 101
+// expect-stdout: 103
+// expect-stdout: 102
+module vectors;
+struct Tok { v: i32; fn read(&self) -> i32 { self.v } ~Tok() { io::println(self.v + 100); } }
+fn pick(values: &Vec<Tok>, i: i32) -> i32 { values[i].v }
+fn at(n: i32) -> i32 { io::println(f"index {n}"); n }
+fn main() {
+    var toks = Vec::<Tok>::new();
+    toks.push(Tok { v: 1 });
+    toks.push(Tok { v: 2 });
+    toks.push(Tok { v: 3 });
+    io::println(toks[toks.len() - 1].v + toks[0].read());
+    let removed = toks.remove(0);
+    io::println(f"{toks[0].v} {pick(&toks, 1)} {removed.v}");
+    var nums = Vec::<i32>::new();
+    nums.push(40);
+    nums.push(50);
+    let copied = nums[1];
+    nums.push(copied + nums[at(0)]);
+    io::println(nums[2]);
+    var words = Vec::<String>::new();
+    words.push(String::from("alpha"));
+    io::println(words[0]);
+}

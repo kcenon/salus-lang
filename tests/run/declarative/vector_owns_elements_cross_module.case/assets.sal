@@ -1,0 +1,6 @@
+module assets;
+export struct Token {
+    export value: i32;
+    ~Token() { io::println(self.value + 100); }
+}
+export enum Entry { Saved(Token) }

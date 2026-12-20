@@ -1,0 +1,6 @@
+module exact_units;
+fn c01() { let x = 2147484[s] as i32[ms]; } // expect-error: E_TYPE i32 unit conversion overflow in constant expression
+fn c02() { let x = -2147484[s] as i32[ms]; } // expect-error: E_TYPE i32 unit conversion overflow in constant expression
+fn c03() { let x = (2147483[s] + 1[s]) as i32[ms]; } // expect-error: E_TYPE i32 unit conversion overflow in constant expression
+fn c04() { const a: i32[s] = 2147484[s]; const b: i32[ms] = a as i32[ms]; } // expect-error: E_TYPE i32 unit conversion overflow in constant expression
+fn main() {}

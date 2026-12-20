@@ -1,0 +1,3 @@
+module proof;
+type N = f32[%] in 0.0[1]..=100.0; // expect-error: E_UNIT base unit of f32[%]
+fn main() {}

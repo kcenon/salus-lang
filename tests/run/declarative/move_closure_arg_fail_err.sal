@@ -1,0 +1,14 @@
+// engines: both
+// expect-exit: 0
+// expect-audit: argument
+// expect-audit: capture
+module proof;
+struct Guard { name: str; ~Guard() { trace::audit(self.name); } }
+fn fail() -> Result<i32> { Err(Error::OutOfRange(0, 0, 0)) }
+fn test() -> Result<void> {
+    let captured = Guard { name: "capture" };
+    let consume = move |argument: Guard, code: i32| { io::println("body"); captured };
+    let _ = consume(Guard { name: "argument" }, fail()?);
+    Ok()
+}
+fn main() { let _ = test(); }

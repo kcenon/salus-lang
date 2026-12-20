@@ -1,0 +1,3 @@
+module proof;
+const INVALID: f64 = 1e309; // expect-error: E_TYPE non-finite value in const initializer
+fn main() {}

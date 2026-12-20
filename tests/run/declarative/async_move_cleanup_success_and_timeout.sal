@@ -1,0 +1,36 @@
+// engines: both
+// expect-stdout: 12
+// expect-stdout: custom error
+// expect-stdout: captured
+// expect-stdout: false
+// expect-stdout: discarded
+// expect-audit: custom error
+// expect-audit: running
+// expect-audit: captured
+module async_move_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Failure { value: Token; }
+fn token(label: str) -> Token { Token { label } }
+fn checked() -> Result<i32, Failure> { Err(Failure { value: token("custom error") }) }
+async fn main() {
+    let None: i32 = 12;
+    let work = async move {
+        let nested = async move { let choice: i32? = Option::None; match choice { Some(n) => n, None => None } };
+        return nested.await;
+    };
+    io::println(work.await);
+    let failed = async move { let value = checked()?; Ok(value) };
+    match failed.await { Ok(_) => {}, Err(error) => io::println(error.value.label) };
+    let captured = token("captured");
+    let pending = async move {
+        let running = token("running");
+        io::println(captured.label);
+        time::sleep_until(9).await;
+        io::println(running.label);
+    };
+    let done = task::timeout_at(3, async |s| { pending.await; }).await;
+    io::println(done);
+    let unused = async move { assert(false); };
+    let _ = unused;
+    io::println("discarded");
+}

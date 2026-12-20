@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: i32 = compute_bool()) {} // expect-error: E_TYPE:24 default for parameter `value`
+fn compute_bool() -> bool { true }
+fn main() {}

@@ -1,0 +1,29 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: outer
+// expect-stdout: first
+// expect-stdout: second
+// expect-audit: second
+// expect-audit: first
+// expect-audit: outer
+// expect-stderr: audit:second
+// expect-stderr: audit:first
+// expect-stderr: audit:outer
+// expect-stderr: struct_update_unwind_panic.sal:28:77: [E_RUNTIME] assertion failed
+module update_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Packet { first: Token; second: Token; third: Token; }
+fn token(label: str) -> Token { io::println(label); Token { label } }
+fn base() -> Packet {
+    io::println("base");
+    Packet { first: token("old first"), second: token("old second"), third: token("old third") }
+}
+fn failed() -> Result<Packet> {
+    let inside = token("base local");
+    Err(Error::OutOfRange(3, 0, 1))
+}
+fn try_token() -> Result<Token> { Err(Error::OutOfRange(3, 0, 1)) }
+fn main() {
+    let outer = token("outer");
+    let made = Packet { first: token("first"), second: token("second"), ..{ assert(false); base() } };
+}

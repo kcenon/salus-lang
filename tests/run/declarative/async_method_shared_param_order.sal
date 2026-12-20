@@ -1,0 +1,29 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 123
+// expect-stdout: 4
+// expect-stdout: 114
+// expect-stdout: 5
+// expect-stdout: 215
+// expect-stdout: 6
+// expect-stdout: 102
+// expect-stdout: 101
+module sample;
+struct Meter {
+    value: i32;
+    async fn compare(&self, other: &Meter, add: i32) -> i32 {
+        let before = other.value;
+        time::sleep_until(time::now() + 1).await;
+        self.value * 100 + before * 10 + add
+    }
+    ~Meter() { io::println(self.value + 100); }
+}
+async fn later(n: i32) -> i32 { time::sleep_until(time::now() + 1).await; io::println(n); n }
+async fn main() {
+    let a = Meter { value: 1 };
+    let b = Meter { value: 2 };
+    io::println(a.compare(&b, later(3).await).await);
+    io::println(a.compare(&a, later(4).await).await);
+    io::println(b.compare(other: &a, add: later(5).await).await);
+    io::println(time::now());
+}

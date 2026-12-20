@@ -1,0 +1,17 @@
+// engines: both
+// expect-stdout: 7
+// expect-stdout: 0
+// expect-stdout: nested
+// expect-audit: sign
+// expect-audit: sign
+module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn three() -> i32 { return loop { break 3; }; }
+fn sign(n: i32) -> i32 { loop { let g = Guard { label: "sign" }; if n < 0 { break return -1; } break return 1; } }
+fn main() {
+    let r: i32 = loop { break loop { break 4; }; };
+    io::println(r + three());
+    io::println(sign(-8) + sign(2));
+    let s = loop { break loop { break String::from("nested"); }; };
+    io::println(s);
+}

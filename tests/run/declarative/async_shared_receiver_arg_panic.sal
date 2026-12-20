@@ -1,0 +1,22 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: receiver
+// expect-audit: caller
+// expect-stderr: audit:receiver
+// expect-stderr: audit:caller
+// expect-stderr: async_shared_receiver_arg_panic.sal:18:27: [E_RUNTIME] i32 division by zero
+module sample;
+struct Guard {
+    label: str;
+    async fn read(&self, n: i32) {
+        let inside = Guard { label: "callee" };
+        time::sleep_until(1).await;
+        assert(false);
+    }
+    ~Guard() { trace::audit(self.label); }
+}
+fn bad(n: i32) -> i32 { 8 / n }
+async fn main() {
+    let caller = Guard { label: "caller" };
+    (Guard { label: "receiver" }).read(bad(0)).await;
+}

@@ -1,0 +1,6 @@
+module labels;
+export fn choose(first: &str, second: &str) -> &str { first }
+export fn echo(label: &str) -> &str { label }
+export fn select(flag: bool, first: &str, second: &str) -> &str {
+    if flag { return first; } second
+}

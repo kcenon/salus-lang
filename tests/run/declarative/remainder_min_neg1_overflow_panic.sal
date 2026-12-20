@@ -1,0 +1,16 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-audit: guard
+// expect-stderr: audit:guard
+// expect-stderr: remainder_min_neg1_overflow_panic.sal:14:19: [E_RUNTIME] i32 overflow in `%`
+module numbers;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn main() {
+    let guard = Guard { label: "guard" };
+    let a: i32 = -2147483648;
+    let b: i32 = -1;
+    io::println("before");
+    io::println(a % b);
+    io::println("after");
+}

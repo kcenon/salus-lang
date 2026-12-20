@@ -1,0 +1,12 @@
+module proof;
+fn t01(a: i64[ns]) -> i64[s] { a as i64[s] } // expect-error: E_UNIT could lose a remainder
+fn t02(a: i64[ns]) -> i64[m] { a as i64[m] } // expect-error: E_UNIT different quantities
+fn t03(a: i64[Cel]) -> i64[K] { a as i64[K] } // expect-error: E_UNIT cannot change the origin
+fn t04(a: i64[kg/min]) -> i64[mg/s] { a as i64[mg/s] } // expect-error: E_UNIT could lose a remainder
+fn t05(a: i64[ns]) -> i64 { a } // expect-error: E_UNIT cannot implicitly lose
+fn t06(a: i64[ns]) -> i64 { a as i64 } // expect-error: E_UNIT cannot drop
+fn t07(a: i64[ns]) -> f64[ns] { a as f64[ns] } // expect-error: E_TYPE without losing values
+fn t09(a: i32[s]) -> i64[s] { a as i64[s] } // expect-error: E_TYPE requires an i64 value
+fn t10(a: i64[s]) -> i64[ns] { a } // expect-error: E_UNIT must be explicit
+fn t11(a: i64) -> i64[ns] { a.into() } // expect-error: E_TYPE needs an expected i64 type
+fn main() {}

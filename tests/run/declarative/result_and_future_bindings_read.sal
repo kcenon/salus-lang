@@ -1,0 +1,45 @@
+// engines: both
+// expect-stdout: read
+module proof;
+fn byte() -> Result<u8> { u8::try_from(7) }
+fn pass() -> Result<u8> { let returned = byte(); return returned; }
+fn propagate() -> Result<u8> { let checked = byte(); Ok(checked?) }
+fn take(value: Result<u8>) -> bool { match value { Ok(_) => true, Err(_) => false } }
+struct Holder {
+    result: Result<u8>;
+    fn take(&self, value: Result<u8>) -> bool { take(value) }
+}
+async fn main() {
+    let matched = pass();
+    match matched { Ok(n) => assert(n == 7), Err(_) => assert(false) };
+    let conditional = propagate();
+    if let Ok(n) = conditional { assert(n == 7); }
+    let tested = byte();
+    let Ok(n) = tested else { return; };
+    assert(n == 7);
+    let argument = byte();
+    let accepted = take(argument);
+    assert(accepted);
+    let field = byte();
+    let holder = Holder { result: field };
+    let method_arg = byte();
+    let accepted_method = holder.take(method_arg);
+    assert(accepted_method);
+    let element = byte();
+    let _ = [element];
+    let captured = byte();
+    let closure = move || -> bool { take(captured) };
+    let accepted_capture = closure();
+    assert(accepted_capture);
+    let next = byte();
+    let task = async move { take(next) };
+    let accepted_future = task.await;
+    assert(accepted_future);
+    let branch = byte();
+    if false { let _ = branch; }
+    let original = byte();
+    { let original = original; let _ = original; }
+    let _ = byte();
+    let _ = async move { assert(false); };
+    io::println("read");
+}

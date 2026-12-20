@@ -1,0 +1,14 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: guard
+// expect-stderr: audit:guard
+// expect-stderr: vec_index_oob_empty_panic.sal:13:19: [E_RUNTIME] Vec index out of bounds
+module vectors;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn main() {
+    let guard = Guard { label: "guard" };
+    var xs = Vec::<i32>::new();
+    
+    let i: i32 = 0;
+    io::println(xs[i]);
+}

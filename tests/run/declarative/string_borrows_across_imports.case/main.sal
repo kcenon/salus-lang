@@ -1,0 +1,18 @@
+// engines: both
+// expect-stdout: first
+// expect-stdout: own
+// expect-stdout: before
+// expect-stdout: 5
+// expect-stdout: static
+module sample;
+import labels as api;
+fn safe() -> &str { let owner = String::from("local"); api::choose(second: &owner, first: "first") }
+fn owned() -> String { let owner = String::from("own"); let view: &str = &owner; String::from(view) }
+fn show() {
+    var owner = String::from("before");
+    { let first = &owner; let alias = api::echo(first); io::println(alias); }
+    owner = String::from("after");
+    io::println(api::size(&owner));
+    io::println(api::constant(&owner));
+}
+fn main() { io::println(safe()); io::println(owned()); show(); }

@@ -1,0 +1,4 @@
+module codec;
+struct Token { n: i32; ~Token() { io::println(self.n + 10); } }
+fn make() -> Token { io::println(1); Token { n: 6 } }
+export fn consume(token: Token = make()) -> i32 { token.n }

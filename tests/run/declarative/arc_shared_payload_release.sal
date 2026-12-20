@@ -1,0 +1,26 @@
+// engines: both
+// expect-stdout: 8
+// expect-stdout: 8
+// expect-audit: first scope exited
+// expect-audit: counter released
+module shared;
+import std.sync.Arc;
+struct Counter {
+    count: i32;
+    ~Counter() { trace::audit("counter released"); }
+    fn read(&self) -> i32 { self.count }
+}
+fn clone_borrowed(value: &Arc<Counter>) -> Arc<Counter> { value.clone() }
+fn main() {
+    let first: Arc<Counter> = Arc::new(Counter { count: 8 });
+    let remaining = {
+        let second = clone_borrowed(&first);
+        let nested = Arc::new(second);
+        io::println(nested.read());
+        first
+    };
+    trace::audit("first scope exited");
+    io::println(remaining.read());
+    let scalar: Arc<i32> = Arc::new(9);
+    let _ = scalar.clone();
+}

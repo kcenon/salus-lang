@@ -1,0 +1,6 @@
+module proof;
+fn choose_req(value: i32 = 3, required: i32) {}
+fn choose_one(value: i32) {}
+fn c01() { choose_req(); } // expect-error: E_TYPE missing argument for parameter `required`
+fn c02() { choose_one(); } // expect-error: E_TYPE expects 1 argument
+fn main() {}

@@ -1,0 +1,23 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 4
+// expect-stdout: 7
+// expect-audit: input
+// expect-audit: input
+module proof;
+struct Item { name: str; ~Item() { trace::audit(self.name); } }
+struct Receiver {
+    fn take(&self, item: Item, value: i32) -> i32 { value }
+}
+fn value(may_fail: bool) -> Result<i32> {
+    if may_fail { Err(Error::OutOfRange(0, 0, 0)) } else { Ok(7) }
+}
+fn delayed(receiver: Receiver?, may_fail: bool) -> Result<i32> {
+    let result = Item { name: "input" } |> receiver?.take(value(may_fail)?);
+    Ok(result ?? 3)
+}
+fn main() {
+    if let Ok(code) = delayed(None, true) { io::println(code); }
+    if let Err(_) = delayed(Some(Receiver {}), true) { io::println(4); }
+    if let Ok(code) = delayed(Some(Receiver {}), false) { io::println(code); }
+}

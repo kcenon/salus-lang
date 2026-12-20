@@ -1,0 +1,11 @@
+module experiment;
+fn c01() { let _ = 1.0.min("right"); } // expect-error: E_TYPE expects f64 but receives str
+fn c02() { let _ = 1.0.min(3.0, 4.0); } // expect-error: E_TYPE expects 1 argument
+fn c03() { let _ = 1.0.is_nan(3.0); } // expect-error: E_TYPE expects 0 arguments
+fn c04() { let _ = 1.0.max(value: 2.0); } // expect-error: E_TYPE accepts only positional arguments
+fn c05() { let value: i32 = 1; let _ = value.max(2); } // expect-error: E_NAME has no method
+fn c06() { let _ = 1.0[mg].min(2.0[mg]); } // expect-error: E_UNIT requires a receiver of f64 without a unit
+fn c07() { let _ = 1.0.max(2.0[1]); } // expect-error: E_UNIT requires an argument of f64 without a unit
+fn c08() { let _ = 1.0[Cel].is_nan(); } // expect-error: E_UNIT requires a receiver of f64 without a unit
+fn c09() { let _ = 1.0.min_num(2.0); } // expect-error: E_NAME has no method
+fn main() {}

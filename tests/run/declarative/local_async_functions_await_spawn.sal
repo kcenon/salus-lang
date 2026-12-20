@@ -1,0 +1,18 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 7
+// expect-stdout: 16
+module sample;
+async fn main() {
+    async fn echo(value: i32) -> i32 { value }
+    io::println(echo(3).await);
+    async fn send(value: i32, channel: Channel<i32>) { channel.send(value).await; }
+    fn square(value: i32) -> i32 { value * value }
+    let out = channel::bounded(1);
+    task::scope(async |scope| {
+        scope.spawn(send(7, out));
+        io::println(out.recv().await);
+        scope.spawn_parallel(square(4));
+        io::println(scope.join_next().await);
+    }).await;
+}

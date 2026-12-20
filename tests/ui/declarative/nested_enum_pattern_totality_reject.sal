@@ -1,0 +1,15 @@
+module m;
+enum Flag { A, B }
+enum Pair { Both(Flag, Flag) }
+enum Leaf { Item(i32) }
+enum LeafPair { Both(Leaf, i32) }
+
+fn f1(v: Pair) -> i32 { match v { Pair::Both(Flag::A, Flag::A) => 1, Pair::Both(Flag::B, Flag::B) => 2 } } // expect-error: E_MATCH missing a payload of Pair::Both
+fn f2(v: Pair) { let Pair::Both(Flag::A, Flag::A) | Pair::Both(Flag::B, Flag::B) = v; } // expect-error: E_MATCH missing a payload of Pair::Both
+fn f3(v: [Pair; 1]) { for Pair::Both(Flag::A, Flag::A) in v {} } // expect-error: E_MATCH refutable for pattern
+fn f4(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) => 1, Pair::Both(Flag::B, _) => 2, _ => 3 } } // expect-error: E_MATCH unreachable match arm
+fn f5(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) => 1, Pair::Both(Flag::A, Flag::B) => 2, _ => 3 } } // expect-error: E_MATCH unreachable match arm
+fn f6(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) if true => 1, Pair::Both(Flag::B, _) => 2 } } // expect-error: E_MATCH missing a payload of Pair::Both
+fn f7(v: LeafPair) { match v { LeafPair::Both(Leaf::Item(x), x) => {}, _ => {} } } // expect-error: E_NAME duplicate pattern binding `x`
+
+fn main() {}

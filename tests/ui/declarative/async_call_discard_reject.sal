@@ -1,0 +1,21 @@
+module proof;
+async fn af() {}
+fn sf() {}
+struct Gs { async fn f(&self) {} }
+struct Go { async fn f(self) {} }
+struct G;
+async fn fg(g: G) {}
+async fn fs(t: str) {}
+
+fn c01() { let pending = af(); } // expect-error: E_TYPE does not produce a storable future
+fn c02() { let _: i32 = af(); } // expect-error: E_TYPE does not produce a storable future
+fn c03() { var _ = af(); } // expect-error: E_TYPE does not produce a storable future
+fn c04() { let _ = af() else { return; }; } // expect-error: E_TYPE does not produce a storable future
+fn c05() { let _ = { af() }; } // expect-error: E_TYPE does not produce a storable future
+fn c06() { let _ = sf(); } // expect-error: E_TYPE cannot bind a void value
+fn c07() { let g = Gs {}; let _ = g.f(); } // expect-error: E_TYPE await the call directly
+fn c08() { let g = Go {}; let _ = g.f(); let _ = g; } // expect-error: E_MOVE moved value
+fn c09() { let g = G {}; let _ = fg(g); let _ = g; } // expect-error: E_MOVE moved value
+fn c10() { let s = String::from("s"); let _ = fs(&s); } // expect-error: E_BORROW a borrowed string can only be passed to a synchronous &str parameter
+
+fn main() {}

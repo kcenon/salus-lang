@@ -1,0 +1,6 @@
+// engines: both
+// expect-stdout: 14
+module loops;
+struct G { label: str; ~G() { trace::audit(self.label); } }
+fn f(c: bool) -> i32 { loop { break { loop { if c { break; } break; } 7 }; } }
+fn main() { io::println(f(true) + f(false)); }

@@ -1,0 +1,19 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: outer
+// expect-stdout: first
+// expect-stdout: second
+// expect-audit: second
+// expect-audit: first
+// expect-audit: outer
+// expect-stderr: audit:second
+// expect-stderr: audit:first
+// expect-stderr: audit:outer
+// expect-stderr: tuple_order_panic_unwind.sal:18:47: [E_RUNTIME] assertion failed
+module proof;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+fn token(label: str) -> Token { io::println(label); Token { label: label } }
+fn main() {
+    let outer = token("outer");
+    let _ = (token("first"), token("second"), assert(false), token("skipped"));
+}
