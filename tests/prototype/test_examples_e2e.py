@@ -58,6 +58,8 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom_mwl/mwl_scp.sal",
     "examples/dicom_mwl/mwl_scu.sal",
     "examples/dicom_stgcmt/journal_cli.sal",
+    "examples/dicom_stgcmt/stgcmt_scp.sal",
+    "examples/dicom_stgcmt/stgcmt_scu.sal",
     "examples/hospital_gateway/gateway_server.sal",
     "examples/hospital_gateway/gateway_client.sal",
 )
@@ -296,7 +298,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 82)
+        self.assertEqual(len(covered_runs | covered_net), 84)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -1569,6 +1571,105 @@ class ExamplesEndToEnd(unittest.TestCase):
                     self.assertEqual(scu_res[0], 0, scu_res)
                     self.assertEqual(scu_res[2], "")
                     self.assertEqual(scu_res[1].splitlines(), list(expected_lines))
+
+    def test_dicom_stgcmt_wire_loopback_e2e(self):
+        work = self.dir / "stgcmt_wire"
+        work.mkdir(exist_ok=True)
+        ct_cls = "1.2.840.10008.5.1.4.1.1.2"
+        mr_cls = "1.2.840.10008.5.1.4.1.1.4"
+        u_ok = "2.25.8810.1"
+        u_no_fsync = "2.25.8810.2"
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(release=release):
+                scp_exe = self._exe("examples/dicom_stgcmt/stgcmt_scp.sal", release=release)
+                scu_exe = self._exe("examples/dicom_stgcmt/stgcmt_scu.sal", release=release)
+                archive = work / f"arch_{tag}"
+                archive.mkdir(exist_ok=True)
+
+                p1 = self._run_exe(
+                    scp_exe,
+                    stdin=f"publish\n{archive}\n{u_ok}\nCT_DURABLE_BODY\n1\n".encode("utf-8"),
+                )
+                self.assertEqual(p1[0], 0, p1)
+                self.assertIn("fsync=1", p1[1])
+                self.assertEqual(p1[2], "")
+
+                p2 = self._run_exe(
+                    scp_exe,
+                    stdin=f"publish\n{archive}\n{u_no_fsync}\nMR_UNFLUSHED\n0\n".encode("utf-8"),
+                )
+                self.assertEqual(p2[0], 0, p2)
+                self.assertIn("fsync=0", p2[1])
+
+                scp_proc, port = self._start_ready_server(
+                    scp_exe, stdin_text=f"serve_same\n{archive}\n-\n",
+                )
+                try:
+                    scu_res = self._run_exe(
+                        scu_exe,
+                        stdin=(
+                            f"same\n{port}\nSALUS\nexplicit\nboth\n2.25.9910.1\n"
+                            f"{ct_cls}|{u_ok}\n{mr_cls}|{u_no_fsync}\n\n"
+                        ).encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(scp_proc)
+                    raise
+                scp_res = self._finish_server(scp_proc)
+                self.assertEqual(scp_res, (0, "released\n", ""))
+                self.assertEqual(scu_res[0], 0, scu_res)
+                self.assertEqual(scu_res[2], "")
+                self.assertEqual(
+                    scu_res[1].splitlines(),
+                    [
+                        f"item state=COMMITTED class={ct_cls} inst={u_ok} reason=0 delete=true",
+                        f"item state=FAIL_0110_PROCESSING_FAILURE class={mr_cls} inst={u_no_fsync} reason=272 delete=false",
+                        "report tx=2.25.9910.1 event=2 committed=1 failed=1 gate=HOLD syntax=explicit released",
+                    ],
+                )
+
+                scp_j = work / f"scp_{tag}.j"
+                scu_j = work / f"scu_{tag}.j"
+                scp_async, async_port = self._start_ready_server(
+                    scp_exe, stdin_text=f"serve_async\n{archive}\n{scp_j}\n",
+                )
+                try:
+                    req_res = self._run_exe(
+                        scu_exe,
+                        stdin=(
+                            f"request\n{async_port}\nSALUS\nimplicit\n{scu_j}\n"
+                            f"2.25.9910.2\n100\n300\n{ct_cls}|{u_ok}\n\n"
+                        ).encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(scp_async)
+                    raise
+                self.assertEqual(self._finish_server(scp_async), (0, "released\n", ""))
+                self.assertEqual(req_res, (0, "requested tx=2.25.9910.2 status=0 syntax=implicit released\n", ""))
+
+                cb_proc, cb_port = self._start_ready_server(
+                    scu_exe, stdin_text=f"listen\n{scu_j}\n520\n1\n1\n",
+                )
+                try:
+                    not_res = self._run_exe(
+                        scp_exe,
+                        stdin=f"notify\n{scp_j}\n{cb_port}\nSALUS_SCU\nimplicit\nscp\n".encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(cb_proc)
+                    raise
+                cb_res = self._finish_server(cb_proc)
+                self.assertEqual(not_res, (0, "notified tx=2.25.9910.2 event=1 committed=1 failed=0 status=0 syntax=implicit released\n", ""))
+                self.assertEqual(cb_res[0], 0, cb_res)
+                self.assertEqual(cb_res[2], "")
+                self.assertEqual(
+                    cb_res[1].splitlines(),
+                    [
+                        f"item state=COMMITTED class={ct_cls} inst={u_ok} reason=0 delete=true",
+                        "reconciled tx=2.25.9910.2 phase=RECOVERED_AFTER_BOOT event=1 committed=1 failed=0 gate=ALLOW_ALL role_scp=1 released",
+                    ],
+                )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,3717 @@
+// DICOM Storage Commitment Push Model (SOP Class 1.2.840.10008.1.20.1, Instance 1.2.840.10008.1.20.1.1) 순수 Salus 와이어 모듈이다.
+// PS3.8 Upper Layer(A-ASSOCIATE-RQ/AC/RJ, Role Selection 0x54, A-RELEASE, A-ABORT), PS3.7 DIMSE-N(N-ACTION, N-EVENT-REPORT),
+// PS3.4 Annex J 데이터셋 코덱, POSIX fsync 보관 검증 및 멱등 저널 복구를 제공한다.
+module stgcmt.wire;
+
+import stgcmt.protocol;
+import stgcmt.recovery;
+
+const MAX_ASSOCIATE_RQ: i32 = 65536;
+
+const MAX_PDU: i32 = 16384;
+
+const MAX_COMMAND: i32 = 1024;
+
+const MAX_IDENTIFIER: i32 = 16384;
+
+const MAX_ARCHIVE_FILE_BYTES: i32 = 4194304;
+
+const MAX_ITEMS: i32 = 16;
+
+const TIMEOUT_MS: i32 = 3000;
+
+export struct AssociationInfo {
+    export maximum: i32;
+    export scu_role: i32; // -1 if absent, 0 or 1 if 0x54 present for StgCmt
+    export scp_role: i32; // -1 if absent, 0 or 1 if 0x54 present for StgCmt
+    export calling_title: str;
+    export called_title: str;
+}
+
+export struct AcceptedContext {
+    export context_id: i32;
+    export explicit: bool;
+    export maximum: i32;
+    export scu_role: i32;
+    export scp_role: i32;
+}
+
+export struct DimseNCmd {
+    export valid: bool;
+    export semantic_status: i32; // 0 ok, else 0x0118/0x0112/0x0123/0x0113/0x0120
+    export id: i32;
+    export status: i32;
+    export has_data: bool;
+    export type_id: i32; // ActionTypeID or EventTypeID
+    export sop_class_uid: str;
+    export sop_instance_uid: str;
+}
+
+export struct SopRef {
+    export sop_class_uid: str;
+    export sop_instance_uid: str;
+}
+
+export struct FailedSopRef {
+    export sop_class_uid: str;
+    export sop_instance_uid: str;
+    export failure_reason: i32; // 0x0110 (272), 0x0112 (274), 0x0122 (290)
+}
+
+export struct ActionRequest {
+    export error_code: i32; // 0 ok, 288 (0x0120) missing attr, 277 (0x0115) invalid value
+    export transaction_uid: str;
+    export items: Vec<SopRef>;
+}
+
+export struct EventReportData {
+    export error_code: i32; // 0 ok, 288 (0x0120) missing attr, 277 (0x0115) invalid value
+    export event_type_id: i32; // 1 = full success, 2 = failures exist
+    export transaction_uid: str;
+    export committed: Vec<SopRef>;
+    export failed: Vec<FailedSopRef>;
+}
+
+export struct JournalRecord {
+    export ok: bool;
+    export transaction_uid: str;
+    export created_tick: i32;
+    export max_delay_ticks: i32;
+    export resolved: bool;
+    export items: Vec<SopRef>;
+}
+
+export struct ScpJournalRecord {
+    export ok: bool;
+    export event_type_id: i32;
+    export transaction_uid: str;
+    export committed: Vec<SopRef>;
+    export failed: Vec<FailedSopRef>;
+}
+
+export struct WireReconcileResult {
+    export phase_code: str;
+    export transaction_uid: str;
+    export event_type_id: i32;
+    export committed_count: i32;
+    export failed_count: i32;
+    export allow_delete_all: bool;
+    export tx_mismatch: bool;
+    export response_status: i32;
+}
+
+struct Item {
+    kind: i32;
+    start: i32;
+    length: i32;
+    end: i32;
+}
+
+struct Proposal {
+    service: i32;
+    result: i32;
+}
+
+struct Fragment {
+    context_id: i32;
+    start: i32;
+    end: i32;
+    is_command: bool;
+    final: bool;
+}
+
+struct TagHeader {
+    group: i32;
+    number: i32;
+    vr: i32;
+    start: i32;
+    length: i32;
+    end: i32;
+    error: i32;
+}
+
+struct UserInfoParsed {
+    maximum: i32;
+    scu_role: i32;
+    scp_role: i32;
+}
+
+struct IdDecodeResult {
+    error_code: i32;
+    sop_class_uid: str;
+    sop_instance_uid: str;
+    failure_reason: i32;
+    next_offset: i32;
+}
+
+struct ActionSeqResult {
+    error_code: i32;
+    items: Vec<SopRef>;
+    next_offset: i32;
+}
+
+struct EventSeqResult {
+    error_code: i32;
+    committed: Vec<SopRef>;
+    failed: Vec<FailedSopRef>;
+    next_offset: i32;
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn maximum_pdu() -> i32 {
+    MAX_PDU
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn maximum_command() -> i32 {
+    MAX_COMMAND
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn maximum_identifier() -> i32 {
+    MAX_IDENTIFIER
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn application_context() -> str {
+    "1.2.840.10008.3.1.1.1"
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn transfer_syntax(explicit: bool) -> str {
+    if explicit {
+        "1.2.840.10008.1.2.1"
+    } else {
+        "1.2.840.10008.1.2"
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn remainder(value: i32, divisor: i32) -> i32 {
+    value - (value / divisor) * divisor
+}
+
+fn rem_i64(value: i64, divisor: i64) -> i64 {
+    value - (value / divisor) * divisor
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn read_int(input: &mut Bytes, start: i32, width: i32, little_endian: bool, maximum: i32) -> i32 {
+    let size = bytes::len(input);
+    if start < 0 || width < 1 || width > 4 || start > size - width || maximum < 0 {
+        return -1;
+    }
+    let high = maximum / 256;
+    let low = remainder(maximum, 256);
+    var value: i32 = 0;
+    for offset in 0..width {
+        let index = if little_endian {
+            start + width - 1 - offset
+        } else {
+            start + offset
+        };
+        let digit = bytes::get(input, index);
+        if value > high || (value == high && digit > low) {
+            return -1;
+        }
+        value = value * 256 + digit;
+    }
+    value
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn append_int(output: &mut Bytes, value: i32, width: i32, little_endian: bool) {
+    let places: [i32; 4] = [1, 256, 65536, 16777216];
+    for offset in 0..width {
+        let index = if little_endian {
+            offset
+        } else {
+            width - 1 - offset
+        };
+        bytes::push(output, remainder(value / places[index], 256));
+    }
+}
+
+fn append_slice(output: &mut Bytes, input: &mut Bytes, start: i32, count: i32) {
+    for offset in 0..count {
+        bytes::push(output, bytes::get(input, start + offset));
+    }
+}
+
+fn append_zeros(output: &mut Bytes, count: i32) {
+    for _ in 0..count {
+        bytes::push(output, 0);
+    }
+}
+
+fn equals_slice(input: &mut Bytes, start: i32, count: i32, expected: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    let other_size = bytes::len(expected);
+    if start < 0 || count < 0 || start > size - count || count != other_size {
+        return false;
+    }
+    for offset in 0..count {
+        if bytes::get(input, start + offset) != bytes::get(expected, offset) {
+            return false;
+        }
+    }
+    true
+}
+
+fn matches_text(input: &mut Bytes, start: i32, count: i32, expected: str) -> bool {
+    let cap = text::byte_len(expected);
+    if count != cap {
+        return false;
+    }
+    if cap == 0 {
+        return true;
+    }
+    let reference = bytes::from_text(expected, cap);
+    let matches = equals_slice(input, start, count, reference);
+    bytes::drop(reference);
+    matches
+}
+
+fn printable_ascii(input: &mut Bytes, start: i32, end: i32) -> bool {
+    for index in start..end {
+        let digit = bytes::get(input, index);
+        if digit < 32 || digit > 126 {
+            return false;
+        }
+    }
+    true
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn valid_uid(uid: str) -> bool {
+    let len = text::byte_len(uid);
+    if len < 1 || len > 64 {
+        return false;
+    }
+    let raw = bytes::from_text(uid, len);
+    var prev_dot = true;
+    for i in 0..len {
+        let b = bytes::get(raw, i);
+        if b == 46 {
+            if prev_dot || i == len - 1 {
+                bytes::drop(raw);
+                return false;
+            }
+            prev_dot = true;
+        } else if b >= 48 && b <= 57 {
+            prev_dot = false;
+        } else {
+            bytes::drop(raw);
+            return false;
+        }
+    }
+    bytes::drop(raw);
+    true
+}
+
+fn read_uid_slice(input: &mut Bytes, start: i32, count: i32) -> str {
+    if count < 1 || count > 64 {
+        return "";
+    }
+    var length = count;
+    if length > 1 && bytes::get(input, start + length - 1) == 0 {
+        length -= 1;
+    }
+    if length < 1 || !printable_ascii(input, start, start + length) {
+        return "";
+    }
+    let buf = bytes::new(length);
+    append_slice(buf, input, start, length);
+    if bytes::is_valid_utf8(buf) != 1 {
+        bytes::drop(buf);
+        return "";
+    }
+    let uid = bytes::to_text(buf);
+    bytes::drop(buf);
+    if !valid_uid(uid) {
+        return "";
+    }
+    uid
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn input_line() -> str {
+    let line = io::read_line();
+    text::field(text::field(line, "\r\n", 0), "\n", 0)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn parse_decimal(line: str, maximum: i32) -> i32 {
+    let length = text::byte_len(line);
+    if length < 1 || length > 9 {
+        return -1;
+    }
+    let digits = bytes::from_text(line, length);
+    var value: i32 = 0;
+    for index in 0..length {
+        let digit = bytes::get(digits, index);
+        if digit < 48 || digit > 57 {
+            bytes::drop(digits);
+            return -1;
+        }
+        if value > (maximum - (digit - 48)) / 10 {
+            bytes::drop(digits);
+            return -1;
+        }
+        value = value * 10 + (digit - 48);
+    }
+    bytes::drop(digits);
+    if value > maximum {
+        return -1;
+    }
+    value
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn read_port() -> i32 {
+    let value = parse_decimal(input_line(), 65535);
+    if value < 1 {
+        return 0;
+    }
+    value
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn valid_ae_string(title: str) -> bool {
+    let length = text::byte_len(title);
+    if length < 1 || length > 16 {
+        return false;
+    }
+    let raw = bytes::from_text(title, length);
+    var nonspace = false;
+    for index in 0..length {
+        let b = bytes::get(raw, index);
+        if b < 32 || b > 126 || b == 92 {
+            bytes::drop(raw);
+            return false;
+        }
+        if b != 32 {
+            nonspace = true;
+        }
+    }
+    bytes::drop(raw);
+    nonspace
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn read_called_title() -> str {
+    let title = input_line();
+    if !valid_ae_string(title) {
+        return "";
+    }
+    title
+}
+
+fn valid_fs_path(path: str) -> bool {
+    let len = text::byte_len(path);
+    if len < 1 || len > 4096 {
+        return false;
+    }
+    let buf = bytes::from_text(path, len);
+    for i in 0..len {
+        if bytes::get(buf, i) == 0 {
+            bytes::drop(buf);
+            return false;
+        }
+    }
+    bytes::drop(buf);
+    true
+}
+
+// ---- TCP / PDU I/O ------------------------------------------------------------------------------
+
+fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
+    var received: i32 = 0;
+    while received < count {
+        let length = tcp::read(stream, output, count - received, TIMEOUT_MS);
+        if length == 0 {
+            if received == 0 {
+                return -1;
+            }
+            return -2;
+        }
+        if length == -2 {
+            return -5;
+        }
+        if length < 0 {
+            return -4;
+        }
+        received += length;
+    }
+    0
+}
+
+fn pdu_length(header: &mut Bytes, awaiting_request: bool) -> i32 {
+    let kind = bytes::get(header, 0);
+    let limit = if awaiting_request && kind == 1 {
+        MAX_ASSOCIATE_RQ
+    } else {
+        MAX_PDU
+    };
+    let length = read_int(header, 2, 4, false, limit);
+    if kind == 0 || length < 0 {
+        return -3;
+    }
+    length
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn receive_header(stream: &mut TcpStream, header: &mut Bytes, awaiting_request: bool) -> i32 {
+    bytes::clear(header);
+    let result = read_exact(stream, header, 6);
+    if result < 0 {
+        return result;
+    }
+    pdu_length(header, awaiting_request)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn receive_body(stream: &mut TcpStream, body: &mut Bytes, length: i32) -> i32 {
+    bytes::clear(body);
+    let result = read_exact(stream, body, length);
+    if result == -1 {
+        return -2;
+    }
+    result
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn receive_pdu(stream: &mut TcpStream, body: &mut Bytes) -> i32 {
+    let length = receive_header(stream, body, false);
+    if length < 0 {
+        return length;
+    }
+    let kind = bytes::get(body, 0);
+    let result = receive_body(stream, body, length);
+    if result < 0 {
+        return result;
+    }
+    kind
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool {
+    let length = bytes::len(body);
+    let frame = bytes::new(length + 6);
+    bytes::push(frame, kind);
+    bytes::push(frame, 0);
+    append_int(frame, length, 4, false);
+    append_slice(frame, body, 0, length);
+    let sent = tcp::write(stream, frame, TIMEOUT_MS);
+    bytes::drop(frame);
+    sent == length + 6
+}
+
+// ---- Upper Layer PS3.8 (A-ASSOCIATE / Role Selection 0x54 / A-RELEASE / A-ABORT) -----------------
+
+fn item(input: &mut Bytes, offset: i32, end: i32) -> Item {
+    if end - offset < 4 {
+        return Item { kind: -1, start: offset, length: 0, end };
+    }
+    let start = offset + 4;
+    let length = read_int(input, offset + 2, 2, false, end - start);
+    if length < 0 {
+        return Item { kind: -1, start, length: 0, end };
+    }
+    let kind = bytes::get(input, offset);
+    Item { kind, start, length, end: start + length }
+}
+
+fn append_item(output: &mut Bytes, kind: i32, value: &mut Bytes) {
+    bytes::push(output, kind);
+    bytes::push(output, 0);
+    let length = bytes::len(value);
+    append_int(output, length, 2, false);
+    append_slice(output, value, 0, length);
+}
+
+fn append_text_item(output: &mut Bytes, kind: i32, value: str) {
+    let cap = text::byte_len(value) + 1;
+    let data = bytes::from_text(value, cap);
+    append_item(output, kind, data);
+    bytes::drop(data);
+}
+
+fn append_title(output: &mut Bytes, value: str) {
+    let data = bytes::from_text(value, 16);
+    let size = bytes::len(data);
+    append_slice(output, data, 0, size);
+    for _ in size..16 {
+        bytes::push(output, 32);
+    }
+    bytes::drop(data);
+}
+
+fn append_role_item(output: &mut Bytes, sop_class: str, scu: i32, scp: i32) {
+    let count = text::byte_len(sop_class);
+    let uid = bytes::from_text(sop_class, count + 1);
+    let value = bytes::new(count + 4);
+    append_int(value, count, 2, false);
+    append_slice(value, uid, 0, count);
+    bytes::push(value, scu);
+    bytes::push(value, scp);
+    append_item(output, 84, value);
+    bytes::drop(uid);
+    bytes::drop(value);
+}
+
+fn append_user_information(output: &mut Bytes, impl_name: str, scu_role: i32, scp_role: i32) {
+    let data = bytes::new(256);
+    let maximum = bytes::new(4);
+    append_int(maximum, MAX_PDU, 4, false);
+    append_item(data, 81, maximum);
+    bytes::drop(maximum);
+    append_text_item(data, 82, "2.25.251823734814795433188356063467571808539");
+    if scu_role >= 0 && scp_role >= 0 {
+        append_role_item(data, protocol::sop_class_uid(), scu_role, scp_role);
+    }
+    append_text_item(data, 85, impl_name);
+    append_item(output, 80, data);
+    bytes::drop(data);
+}
+
+fn parse_user_information(input: &mut Bytes, start: i32, end: i32) -> UserInfoParsed {
+    let invalid = UserInfoParsed { maximum: -1, scu_role: -1, scp_role: -1 };
+    var offset = start;
+    var maximum: i32 = -1;
+    var role_combined: i32 = -1;
+    while offset < end {
+        let sub = item(input, offset, end);
+        if sub.kind < 0 {
+            return invalid;
+        }
+        if sub.kind == 81 {
+            if maximum >= 0 || sub.length != 4 {
+                return invalid;
+            }
+            maximum = read_int(input, sub.start, 4, false, 2147483647);
+            if maximum < 0 {
+                return invalid;
+            }
+        } else if sub.kind == 84 {
+            if sub.length < 5 {
+                return invalid;
+            }
+            let count = read_int(input, sub.start, 2, false, 64);
+            if count < 1 || sub.length != count + 4 {
+                return invalid;
+            }
+            if !printable_ascii(input, sub.start + 2, sub.end - 2) {
+                return invalid;
+            }
+            let scu = bytes::get(input, sub.end - 2);
+            let scp = bytes::get(input, sub.end - 1);
+            if scu > 1 || scp > 1 {
+                return invalid;
+            }
+            if matches_text(input, sub.start + 2, count, protocol::sop_class_uid()) {
+                let role = scu * 2 + scp;
+                if role_combined >= 0 && role_combined != role {
+                    return invalid;
+                }
+                role_combined = role;
+            }
+        }
+        offset = sub.end;
+    }
+    if maximum < 0 {
+        return invalid;
+    }
+    if role_combined < 0 {
+        return UserInfoParsed { maximum, scu_role: -1, scp_role: -1 };
+    }
+    UserInfoParsed {
+        maximum,
+        scu_role: role_combined / 2,
+        scp_role: remainder(role_combined, 2),
+    }
+}
+
+fn contains_context(contexts: &mut Bytes, id: i32) -> bool {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_accepted_stgcmt_context(contexts: &mut Bytes) -> bool {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2 + 1) < 2 {
+            return true;
+        }
+    }
+    false
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn negotiated_syntax(contexts: &mut Bytes, id: i32) -> i32 {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            let syntax = bytes::get(contexts, offset * 2 + 1);
+            if syntax < 2 {
+                return syntax;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+fn parse_proposal_item(input: &mut Bytes, start: i32, end: i32) -> Proposal {
+    let invalid = Proposal { service: 0, result: -1 };
+    var offset = start + 4;
+    var abstract_seen = false;
+    var stgcmt_match = false;
+    var transfer_seen = false;
+    var implicit_vr = false;
+    var explicit_vr = false;
+    while offset < end {
+        let sub = item(input, offset, end);
+        if sub.kind < 0 {
+            return invalid;
+        }
+        if sub.kind == 48 {
+            if abstract_seen || transfer_seen || sub.length < 1 || sub.length > 64 {
+                return invalid;
+            }
+            abstract_seen = true;
+            if matches_text(input, sub.start, sub.length, protocol::sop_class_uid()) {
+                stgcmt_match = true;
+            }
+        } else if sub.kind == 64 {
+            if !abstract_seen || sub.length < 1 || sub.length > 64 {
+                return invalid;
+            }
+            transfer_seen = true;
+            if matches_text(input, sub.start, sub.length, transfer_syntax(false)) {
+                implicit_vr = true;
+            }
+            if matches_text(input, sub.start, sub.length, transfer_syntax(true)) {
+                explicit_vr = true;
+            }
+        } else {
+            return invalid;
+        }
+        offset = sub.end;
+    }
+    if !abstract_seen || !transfer_seen {
+        return invalid;
+    }
+    let service: i32 = if stgcmt_match {
+        1
+    } else {
+        0
+    };
+    let result: i32 = if !stgcmt_match {
+        3
+    } else if explicit_vr {
+        1
+    } else if implicit_vr {
+        0
+    } else {
+        4
+    };
+    Proposal { service, result }
+}
+
+fn extract_ae_title(data: &mut Bytes, start: i32, size: i32) -> str {
+    if size < 1 || size > 16 || !printable_ascii(data, start, start + size) {
+        return "";
+    }
+    var first = start;
+    var end = start + size;
+    while first < end && bytes::get(data, first) == 32 {
+        first += 1;
+    }
+    while end > first && bytes::get(data, end - 1) == 32 {
+        end -= 1;
+    }
+    for i in first..end {
+        if bytes::get(data, i) == 92 {
+            return "";
+        }
+    }
+    if end == first {
+        return "";
+    }
+    let out = bytes::new(end - first);
+    append_slice(out, data, first, end - first);
+    if bytes::is_valid_utf8(out) != 1 {
+        bytes::drop(out);
+        return "";
+    }
+    let title = bytes::to_text(out);
+    bytes::drop(out);
+    title
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn parse_associate_rq(
+    input: &mut Bytes,
+    contexts: &mut Bytes,
+    expected_called_ae: str,
+) -> AssociationInfo {
+    let invalid = AssociationInfo {
+        maximum: -1,
+        scu_role: -1,
+        scp_role: -1,
+        calling_title: "",
+        called_title: "",
+    };
+    let size = bytes::len(input);
+    if size < 68 {
+        return invalid;
+    }
+    if remainder(bytes::get(input, 1), 2) != 1 {
+        return AssociationInfo {
+            maximum: -2,
+            scu_role: -1,
+            scp_role: -1,
+            calling_title: "",
+            called_title: "",
+        };
+    }
+    let called_title = extract_ae_title(input, 4, 16);
+    if called_title == "" || (expected_called_ae != "" && called_title != expected_called_ae) {
+        return AssociationInfo {
+            maximum: -4,
+            scu_role: -1,
+            scp_role: -1,
+            calling_title: "",
+            called_title: "",
+        };
+    }
+    let calling_title = extract_ae_title(input, 20, 16);
+    if calling_title == "" {
+        return AssociationInfo {
+            maximum: -5,
+            scu_role: -1,
+            scp_role: -1,
+            calling_title: "",
+            called_title: "",
+        };
+    }
+
+    var offset: i32 = 68;
+    var application_seen = false;
+    var maximum: i32 = -1;
+    var scu_role: i32 = -1;
+    var scp_role: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return invalid;
+        }
+        if entry.kind == 16 {
+            if application_seen {
+                return invalid;
+            }
+            if !matches_text(input, entry.start, entry.length, application_context()) {
+                return AssociationInfo {
+                    maximum: -3,
+                    scu_role: -1,
+                    scp_role: -1,
+                    calling_title: "",
+                    called_title: "",
+                };
+            }
+            application_seen = true;
+        } else if entry.kind == 32 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return invalid;
+            }
+            let id = bytes::get(input, entry.start);
+            if id == 0 || remainder(id, 2) != 1 || contains_context(contexts, id) {
+                return invalid;
+            }
+            let proposal = parse_proposal_item(input, entry.start, entry.end);
+            if proposal.result < 0 || bytes::len(contexts) >= 256 {
+                return invalid;
+            }
+            bytes::push(contexts, id);
+            bytes::push(contexts, proposal.result);
+        } else if entry.kind == 80 {
+            if maximum >= 0 {
+                return invalid;
+            }
+            let uinfo = parse_user_information(input, entry.start, entry.end);
+            if uinfo.maximum < 0 {
+                return invalid;
+            }
+            maximum = uinfo.maximum;
+            scu_role = uinfo.scu_role;
+            scp_role = uinfo.scp_role;
+        } else {
+            return invalid;
+        }
+        offset = entry.end;
+    }
+    if !application_seen || bytes::len(contexts) == 0 || maximum < 0 {
+        return invalid;
+    }
+    AssociationInfo { maximum, scu_role, scp_role, calling_title, called_title }
+}
+
+fn append_accept_result(output: &mut Bytes, scratch: &mut Bytes, id: i32, result: i32) {
+    bytes::clear(scratch);
+    bytes::push(scratch, id);
+    bytes::push(scratch, 0);
+    let reason: i32 = if result < 2 {
+        0
+    } else {
+        result
+    };
+    bytes::push(scratch, reason);
+    bytes::push(scratch, 0);
+    append_text_item(scratch, 64, transfer_syntax(result == 1));
+    append_item(output, 33, scratch);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn build_associate_ac(
+    output: &mut Bytes,
+    request: &mut Bytes,
+    contexts: &mut Bytes,
+    impl_name: str,
+    echo_scu_role: i32,
+    echo_scp_role: i32,
+) {
+    append_int(output, 1, 2, false);
+    append_zeros(output, 2);
+    append_slice(output, request, 4, 32);
+    append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let scratch = bytes::new(48);
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        let id = bytes::get(contexts, offset * 2);
+        let result = bytes::get(contexts, offset * 2 + 1);
+        append_accept_result(output, scratch, id, result);
+    }
+    bytes::drop(scratch);
+    let accepted = has_accepted_stgcmt_context(contexts);
+    let send_scu: i32 = if accepted {
+        echo_scu_role
+    } else {
+        -1
+    };
+    let send_scp: i32 = if accepted {
+        echo_scp_role
+    } else {
+        -1
+    };
+    append_user_information(output, impl_name, send_scu, send_scp);
+}
+
+// syntax_mode: 0 = implicit, 1 = explicit, 2 = propose explicit + implicit in Context 1.
+// role_mode: 0 = none (default SCU/SCP), 1 = scu(1,0), 2 = scp(0,1), 3 = both(1,1).
+#[req("REQ-STGCMT-WIRE")]
+export fn build_stgcmt_associate_rq(
+    output: &mut Bytes,
+    called_title: str,
+    calling_title: str,
+    impl_name: str,
+    syntax_mode: i32,
+    role_mode: i32,
+) {
+    append_int(output, 1, 2, false);
+    append_zeros(output, 2);
+    append_title(output, called_title);
+    append_title(output, calling_title);
+    append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let pres = bytes::new(160);
+    bytes::push(pres, 1);
+    append_zeros(pres, 3);
+    append_text_item(pres, 48, protocol::sop_class_uid());
+    if syntax_mode == 1 {
+        append_text_item(pres, 64, transfer_syntax(true));
+    } else if syntax_mode == 0 {
+        append_text_item(pres, 64, transfer_syntax(false));
+    } else {
+        append_text_item(pres, 64, transfer_syntax(true));
+        append_text_item(pres, 64, transfer_syntax(false));
+    }
+    append_item(output, 32, pres);
+    bytes::drop(pres);
+
+    let scu: i32 = match role_mode {
+        1 | 3 => 1,
+        2 => 0,
+        _ => -1,
+    };
+    let scp: i32 = match role_mode {
+        2 | 3 => 1,
+        1 => 0,
+        _ => -1,
+    };
+    append_user_information(output, impl_name, scu, scp);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn parse_stgcmt_associate_ac(input: &mut Bytes, syntax_mode: i32) -> AcceptedContext {
+    let invalid = AcceptedContext {
+        context_id: 0,
+        explicit: false,
+        maximum: -1,
+        scu_role: -1,
+        scp_role: -1,
+    };
+    let size = bytes::len(input);
+    if size < 68 || remainder(bytes::get(input, 1), 2) != 1 {
+        return invalid;
+    }
+    var offset: i32 = 68;
+    var application_seen = false;
+    var ctx_seen = false;
+    var explicit = false;
+    var maximum: i32 = -1;
+    var scu_role: i32 = -1;
+    var scp_role: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return invalid;
+        }
+        if entry.kind == 16 {
+            if application_seen || !matches_text(input, entry.start, entry.length, application_context()) {
+                return invalid;
+            }
+            application_seen = true;
+        } else if entry.kind == 33 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return invalid;
+            }
+            let id = bytes::get(input, entry.start);
+            let result = bytes::get(input, entry.start + 2);
+            if id != 1 || ctx_seen || result != 0 {
+                return invalid;
+            }
+            let ts = item(input, entry.start + 4, entry.end);
+            if ts.kind != 64 || ts.end != entry.end {
+                return invalid;
+            }
+            if matches_text(input, ts.start, ts.length, transfer_syntax(true)) {
+                if syntax_mode == 0 {
+                    return invalid;
+                }
+                explicit = true;
+            } else if matches_text(input, ts.start, ts.length, transfer_syntax(false)) {
+                if syntax_mode == 1 {
+                    return invalid;
+                }
+                explicit = false;
+            } else {
+                return invalid;
+            }
+            ctx_seen = true;
+        } else if entry.kind == 80 {
+            if maximum >= 0 {
+                return invalid;
+            }
+            let uinfo = parse_user_information(input, entry.start, entry.end);
+            if uinfo.maximum < 0 {
+                return invalid;
+            }
+            maximum = uinfo.maximum;
+            scu_role = uinfo.scu_role;
+            scp_role = uinfo.scp_role;
+        } else {
+            return invalid;
+        }
+        offset = entry.end;
+    }
+    if !application_seen || !ctx_seen || maximum < 0 {
+        return invalid;
+    }
+    AcceptedContext { context_id: 1, explicit, maximum, scu_role, scp_role }
+}
+
+fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i32, fourth: i32) -> bool {
+    let body = bytes::new(4);
+    bytes::push(body, 0);
+    bytes::push(body, second);
+    bytes::push(body, third);
+    bytes::push(body, fourth);
+    let sent = send_pdu(stream, kind, body);
+    bytes::drop(body);
+    sent
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn abort_association(stream: &mut TcpStream, reason: i32) -> str {
+    if send_control(stream, 7, 0, 2, reason) {
+        return "protocol-error";
+    }
+    "transport-error"
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -1 => "peer-eof",
+        -2 => "truncated-pdu",
+        -3 => abort_association(stream, 6),
+        -5 => "timeout",
+        _ => "transport-error",
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn reject_association(stream: &mut TcpStream, result: i32) -> str {
+    let source: i32 = if result == -2 {
+        2
+    } else {
+        1
+    };
+    let reason: i32 = match result {
+        -2 | -3 => 2,
+        -4 => 7,
+        -5 => 3,
+        _ => 1,
+    };
+    if send_control(stream, 3, 1, source, reason) {
+        if result == -6 {
+            return "role_rejected";
+        }
+        return "rejected";
+    }
+    "transport-error"
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn accept_release(stream: &mut TcpStream, pdu: &mut Bytes) -> str {
+    if !send_control(stream, 6, 0, 0, 0) {
+        return "transport-error";
+    }
+    bytes::clear(pdu);
+    let trailing = tcp::read(stream, pdu, 1, TIMEOUT_MS);
+    if trailing == 0 {
+        return "released";
+    }
+    if trailing == -2 {
+        return "timeout";
+    }
+    if trailing > 0 {
+        return abort_association(stream, 2);
+    }
+    "transport-error"
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn initiate_release(stream: &mut TcpStream, pdu: &mut Bytes) -> bool {
+    if !send_control(stream, 5, 0, 0, 0) {
+        return false;
+    }
+    let kind = receive_pdu(stream, pdu);
+    if kind == 6 && bytes::len(pdu) == 4 {
+        return true;
+    }
+    if kind == 6 || kind == -3 {
+        let _ = abort_association(stream, 6);
+    } else if kind > 0 && kind != 7 {
+        let _ = abort_association(stream, 2);
+    }
+    false
+}
+
+// ---- PS3.7 DIMSE-N Commands & P-DATA-TF PDV ------------------------------------------------------
+
+fn append_cmd_header(output: &mut Bytes, element: i32, size: i32) {
+    append_int(output, 0, 2, true);
+    append_int(output, element, 2, true);
+    append_int(output, size, 4, true);
+}
+
+fn append_cmd_us(output: &mut Bytes, element: i32, value: i32) {
+    append_cmd_header(output, element, 2);
+    append_int(output, value, 2, true);
+}
+
+fn append_cmd_uid(output: &mut Bytes, element: i32, uid: str) {
+    let len = text::byte_len(uid);
+    let value = bytes::from_text(uid, len + 1);
+    let pad = remainder(len, 2);
+    append_cmd_header(output, element, len + pad);
+    append_slice(output, value, 0, len);
+    append_zeros(output, pad);
+    bytes::drop(value);
+}
+
+fn append_cmd_group(output: &mut Bytes, fields: &mut Bytes) {
+    let size = bytes::len(fields);
+    append_cmd_header(output, 0, 4);
+    append_int(output, size, 4, true);
+    append_slice(output, fields, 0, size);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_n_action_rq_cmd(
+    output: &mut Bytes,
+    msg_id: i32,
+    sop_class_uid: str,
+    sop_instance_uid: str,
+    action_type_id: i32,
+) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 3, sop_class_uid);
+    append_cmd_us(fields, 256, 304); // 0x0130 N-ACTION-RQ
+    append_cmd_us(fields, 272, msg_id);
+    append_cmd_us(fields, 2048, 0); // Action Information dataset present
+    append_cmd_uid(fields, 4097, sop_instance_uid);
+    append_cmd_us(fields, 4104, action_type_id);
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_n_action_rsp_cmd(
+    output: &mut Bytes,
+    msg_id: i32,
+    status: i32,
+    sop_class_uid: str,
+    sop_instance_uid: str,
+    action_type_id: i32,
+) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 2, sop_class_uid);
+    append_cmd_us(fields, 256, 33072); // 0x8130 N-ACTION-RSP
+    append_cmd_us(fields, 288, msg_id);
+    append_cmd_us(fields, 2048, 257); // No Action Reply dataset
+    append_cmd_us(fields, 2304, status);
+    append_cmd_uid(fields, 4096, sop_instance_uid);
+    append_cmd_us(fields, 4104, action_type_id);
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_n_event_report_rq_cmd(
+    output: &mut Bytes,
+    msg_id: i32,
+    sop_class_uid: str,
+    sop_instance_uid: str,
+    event_type_id: i32,
+) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 2, sop_class_uid);
+    append_cmd_us(fields, 256, 256); // 0x0100 N-EVENT-REPORT-RQ
+    append_cmd_us(fields, 272, msg_id);
+    append_cmd_us(fields, 2048, 0); // Event Information dataset present
+    append_cmd_uid(fields, 4096, sop_instance_uid);
+    append_cmd_us(fields, 4098, event_type_id);
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_n_event_report_rsp_cmd(
+    output: &mut Bytes,
+    msg_id: i32,
+    status: i32,
+    sop_class_uid: str,
+    sop_instance_uid: str,
+    event_type_id: i32,
+) {
+    let fields = bytes::new(MAX_COMMAND);
+    append_cmd_uid(fields, 2, sop_class_uid);
+    append_cmd_us(fields, 256, 33024); // 0x8100 N-EVENT-REPORT-RSP
+    append_cmd_us(fields, 288, msg_id);
+    append_cmd_us(fields, 2048, 257); // No Event Reply dataset
+    append_cmd_us(fields, 2304, status);
+    append_cmd_uid(fields, 4096, sop_instance_uid);
+    append_cmd_us(fields, 4098, event_type_id);
+    append_cmd_group(output, fields);
+    bytes::drop(fields);
+}
+
+fn valid_group_header(input: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    size >= 12 && read_int(input, 0, 4, true, 0) == 0 &&
+    read_int(input, 4, 4, true, 4) == 4 &&
+    read_int(input, 8, 4, true, MAX_COMMAND) == size - 12
+}
+
+fn command_us(input: &mut Bytes, element: i32) -> i32 {
+    if !valid_group_header(input) {
+        return -1;
+    }
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    while size - offset >= 8 {
+        let group = read_int(input, offset, 2, true, 0);
+        let number = read_int(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = read_int(input, offset + 4, 4, true, size - start);
+        if group < 0 || length < 0 || number > element {
+            return -1;
+        }
+        if number == element {
+            if length == 2 {
+                return read_int(input, start, 2, true, 65535);
+            }
+            return -1;
+        }
+        offset = start + length;
+    }
+    return -1;
+}
+
+// is_action: true = N-ACTION (0x0130/0x8130), false = N-EVENT-REPORT (0x0100/0x8100).
+#[req("REQ-STGCMT-WIRE")]
+export fn parse_dimse_n_cmd(input: &mut Bytes, is_action: bool, response: bool) -> DimseNCmd {
+    let invalid = DimseNCmd {
+        valid: false,
+        semantic_status: 0,
+        id: -1,
+        status: -1,
+        has_data: false,
+        type_id: -1,
+        sop_class_uid: "",
+        sop_instance_uid: "",
+    };
+    if !valid_group_header(input) {
+        return invalid;
+    }
+    let expected_field: i32 = if is_action {
+        if response {
+            33072
+        } else {
+            304
+        }
+    } else if response {
+        33024
+    } else {
+        256
+    };
+    let class_tag: i32 = if is_action && !response {
+        3
+    } else {
+        2
+    };
+    let id_tag: i32 = if response {
+        288
+    } else {
+        272
+    };
+    let inst_tag: i32 = if is_action && !response {
+        4097
+    } else {
+        4096
+    };
+    let type_tag: i32 = if is_action {
+        4104
+    } else {
+        4098
+    };
+
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    var previous: i32 = 0;
+    var field_ok = false;
+    var id: i32 = -1;
+    var dataset_type: i32 = -1;
+    var status: i32 = -1;
+    var type_id: i32 = -1;
+    var cls_uid = "";
+    var inst_uid = "";
+
+    while offset < size {
+        if size - offset < 8 || read_int(input, offset, 2, true, 0) != 0 {
+            return invalid;
+        }
+        let tag = read_int(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = read_int(input, offset + 4, 4, true, size - start);
+        if tag <= previous || length < 0 || remainder(length, 2) != 0 {
+            return invalid;
+        }
+        if tag == class_tag {
+            cls_uid = read_uid_slice(input, start, length);
+            if cls_uid == "" {
+                return invalid;
+            }
+        } else if tag == inst_tag {
+            inst_uid = read_uid_slice(input, start, length);
+            if inst_uid == "" {
+                return invalid;
+            }
+        } else if tag == 256 || tag == id_tag || tag == 2048 || tag == type_tag ||
+        (response && tag == 2304) {
+            if length != 2 {
+                return invalid;
+            }
+            let numeric = read_int(input, start, 2, true, 65535);
+            if tag == 256 {
+                field_ok = numeric == expected_field;
+            } else if tag == id_tag {
+                id = numeric;
+            } else if tag == 2048 {
+                dataset_type = numeric;
+            } else if tag == type_tag {
+                type_id = numeric;
+            } else {
+                status = numeric;
+            }
+        }
+        previous = tag;
+        offset = start + length;
+    }
+
+    if !field_ok || id < 0 || dataset_type < 0 {
+        return invalid;
+    }
+    let has_data = dataset_type != 257;
+    if response {
+        if status < 0 || has_data || cls_uid == "" {
+            return invalid;
+        }
+        return DimseNCmd {
+            valid: true,
+            semantic_status: 0,
+            id,
+            status,
+            has_data: false,
+            type_id,
+            sop_class_uid: cls_uid,
+            sop_instance_uid: inst_uid,
+        };
+    }
+
+    if cls_uid != protocol::sop_class_uid() {
+        return DimseNCmd {
+            valid: true,
+            semantic_status: 280, // 0x0118 No Such SOP Class
+            id,
+            status: 0,
+            has_data,
+            type_id,
+            sop_class_uid: cls_uid,
+            sop_instance_uid: inst_uid,
+        };
+    }
+    if inst_uid != protocol::sop_instance_uid() {
+        return DimseNCmd {
+            valid: true,
+            semantic_status: 274, // 0x0112 No Such SOP Instance
+            id,
+            status: 0,
+            has_data,
+            type_id,
+            sop_class_uid: cls_uid,
+            sop_instance_uid: inst_uid,
+        };
+    }
+    if is_action {
+        if type_id != 1 {
+            return DimseNCmd {
+                valid: true,
+                semantic_status: 291, // 0x0123 No Such Action Type
+                id,
+                status: 0,
+                has_data,
+                type_id,
+                sop_class_uid: cls_uid,
+                sop_instance_uid: inst_uid,
+            };
+        }
+    } else if type_id != 1 && type_id != 2 {
+        return DimseNCmd {
+            valid: true,
+            semantic_status: 275, // 0x0113 No Such Event Type
+            id,
+            status: 0,
+            has_data,
+            type_id,
+            sop_class_uid: cls_uid,
+            sop_instance_uid: inst_uid,
+        };
+    }
+    if !has_data {
+        return DimseNCmd {
+            valid: true,
+            semantic_status: 288, // 0x0120 Missing Attribute (Action/Event Info dataset absent)
+            id,
+            status: 0,
+            has_data: false,
+            type_id,
+            sop_class_uid: cls_uid,
+            sop_instance_uid: inst_uid,
+        };
+    }
+    DimseNCmd {
+        valid: true,
+        semantic_status: 0,
+        id,
+        status: 0,
+        has_data: true,
+        type_id,
+        sop_class_uid: cls_uid,
+        sop_instance_uid: inst_uid,
+    }
+}
+
+fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {
+    let invalid = Fragment { context_id: -1, start: 0, end: 0, is_command: false, final: false };
+    if size - offset < 6 {
+        return invalid;
+    }
+    let length = read_int(input, offset, 4, false, size - offset - 4);
+    if length < 2 || remainder(length, 2) != 0 {
+        return invalid;
+    }
+    let id = bytes::get(input, offset + 4);
+    if remainder(id, 2) != 1 {
+        return invalid;
+    }
+    let flags = remainder(bytes::get(input, offset + 5), 4);
+    Fragment {
+        context_id: id,
+        start: offset + 6,
+        end: offset + 4 + length,
+        is_command: remainder(flags, 2) == 1,
+        final: flags >= 2,
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn receive_message(
+    stream: &mut TcpStream,
+    pdu: &mut Bytes,
+    contexts: &mut Bytes,
+    command: &mut Bytes,
+    data: &mut Bytes,
+) -> i32 {
+    bytes::clear(command);
+    bytes::clear(data);
+    var context: i32 = 0;
+    var command_complete = false;
+    while true {
+        let kind = receive_pdu(stream, pdu);
+        if kind < 0 {
+            return kind;
+        }
+        let size = bytes::len(pdu);
+        if kind == 7 && size == 4 {
+            return -7;
+        }
+        if kind == 5 && context == 0 && size == 4 {
+            return 0;
+        }
+        if kind != 4 || size == 0 {
+            return -6;
+        }
+        var offset: i32 = 0;
+        while offset < size {
+            let part = fragment(pdu, offset, size);
+            if part.context_id < 0 || (context != 0 && part.context_id != context) ||
+            part.is_command == command_complete {
+                return -6;
+            }
+            if context == 0 {
+                if negotiated_syntax(contexts, part.context_id) < 0 {
+                    return -6;
+                }
+                context = part.context_id;
+            }
+            let length = part.end - part.start;
+            if part.is_command {
+                let assembled = bytes::len(command);
+                if length > MAX_COMMAND - assembled {
+                    return -6;
+                }
+                append_slice(command, pdu, part.start, length);
+                if part.final {
+                    let dtype = command_us(command, 2048);
+                    if dtype < 0 {
+                        return -6;
+                    }
+                    if dtype == 257 {
+                        if part.end != size {
+                            return -6;
+                        }
+                        return context;
+                    }
+                    command_complete = true;
+                }
+            } else {
+                let assembled = bytes::len(data);
+                if length > MAX_IDENTIFIER - assembled || (part.final && part.end != size) {
+                    return -6;
+                }
+                append_slice(data, pdu, part.start, length);
+                if part.final {
+                    return context;
+                }
+            }
+            offset = part.end;
+        }
+    }
+    return -6;
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn send_fragments(
+    stream: &mut TcpStream,
+    data: &mut Bytes,
+    context_id: i32,
+    peer_maximum: i32,
+    is_command: bool,
+) -> bool {
+    var maximum = MAX_PDU;
+    if peer_maximum > 0 && peer_maximum < maximum {
+        maximum = peer_maximum;
+    }
+    let payload = maximum - 6;
+    let chunk = payload - remainder(payload, 2);
+    if chunk < 2 {
+        return false;
+    }
+    let size = bytes::len(data);
+    let body = bytes::new(maximum);
+    var offset: i32 = 0;
+    while offset < size {
+        var count = size - offset;
+        if count > chunk {
+            count = chunk;
+        }
+        bytes::clear(body);
+        append_int(body, count + 2, 4, false);
+        bytes::push(body, context_id);
+        let cmd_bit: i32 = if is_command {
+            1
+        } else {
+            0
+        };
+        let last_bit: i32 = if offset + count == size {
+            2
+        } else {
+            0
+        };
+        bytes::push(body, cmd_bit + last_bit);
+        append_slice(body, data, offset, count);
+        if !send_pdu(stream, 4, body) {
+            bytes::drop(body);
+            return false;
+        }
+        offset += count;
+    }
+    bytes::drop(body);
+    true
+}
+
+// ---- PS3.4 Annex J Dataset Codec (Definite + Undefined SQ, Explicit & Implicit VR LE) -----------
+
+fn short_vr(vr: i32) -> bool {
+    match vr {
+        16709 | 16723 | 16724 | 17235 | 17473 | 17491 | 17492 |
+        17996 | 17988 | 18771 | 19535 | 19540 | 20558 | 21320 |
+        21324 | 21331 | 21332 | 21581 | 21833 | 21836 | 21843 => true,
+        _ => false,
+    }
+}
+
+fn known_implicit_sq(group: i32, number: i32) -> bool {
+    group == 8 && (number == 4504 || number == 4505)
+}
+
+fn undefined_length(input: &mut Bytes, start: i32) -> bool {
+    bytes::get(input, start) == 255 && bytes::get(input, start + 1) == 255 &&
+    bytes::get(input, start + 2) == 255 && bytes::get(input, start + 3) == 255
+}
+
+fn read_tag_header(
+    input: &mut Bytes,
+    offset: i32,
+    limit: i32,
+    explicit: bool,
+    allow_sq_undef: bool,
+) -> TagHeader {
+    let invalid = TagHeader { group: 0, number: 0, vr: 0, start: 0, length: 0, end: 0, error: 1 };
+    if limit - offset < 8 {
+        return invalid;
+    }
+    let group = read_int(input, offset, 2, true, 65535);
+    let number = read_int(input, offset + 2, 2, true, 65535);
+    if group == 65534 {
+        let start = offset + 8;
+        if undefined_length(input, offset + 4) {
+            return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 0 };
+        }
+        let len = read_int(input, offset + 4, 4, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr: 0, start, length: len, end: start + len, error: 0 };
+    }
+    if !explicit {
+        let start = offset + 8;
+        if undefined_length(input, offset + 4) {
+            if !allow_sq_undef || !known_implicit_sq(group, number) {
+                return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 2 };
+            }
+            return TagHeader { group, number, vr: 0, start, length: -1, end: start, error: 0 };
+        }
+        let len = read_int(input, offset + 4, 4, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr: 0, start, length: len, end: start + len, error: 0 };
+    }
+    let vr = read_int(input, offset + 4, 2, false, 65535);
+    let a = vr / 256;
+    let b = remainder(vr, 256);
+    if a < 65 || a > 90 || b < 65 || b > 90 {
+        return invalid;
+    }
+    if short_vr(vr) {
+        let start = offset + 8;
+        let len = read_int(input, offset + 6, 2, true, limit - start);
+        if len < 0 || remainder(len, 2) != 0 {
+            return invalid;
+        }
+        return TagHeader { group, number, vr, start, length: len, end: start + len, error: 0 };
+    }
+    if limit - offset < 12 {
+        return invalid;
+    }
+    if bytes::get(input, offset + 6) != 0 || bytes::get(input, offset + 7) != 0 {
+        return invalid;
+    }
+    let start = offset + 12;
+    if undefined_length(input, offset + 8) {
+        if vr != 21329 {
+            return TagHeader { group, number, vr, start, length: -1, end: start, error: 2 };
+        }
+        return TagHeader { group, number, vr, start, length: -1, end: start, error: 0 };
+    }
+    let len = read_int(input, offset + 8, 4, true, limit - start);
+    if len < 0 || remainder(len, 2) != 0 {
+        return invalid;
+    }
+    TagHeader { group, number, vr, start, length: len, end: start + len, error: 0 }
+}
+
+fn append_element_header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
+    append_int(output, group, 2, true);
+    append_int(output, number, 2, true);
+    if !explicit {
+        append_int(output, length, 4, true);
+        return;
+    }
+    let encoding = bytes::from_text(vr, 2);
+    let code = read_int(encoding, 0, 2, false, 65535);
+    append_slice(output, encoding, 0, 2);
+    bytes::drop(encoding);
+    if short_vr(code) {
+        append_int(output, length, 2, true);
+    } else {
+        append_zeros(output, 2);
+        append_int(output, length, 4, true);
+    }
+}
+
+fn append_ui_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, uid: str) {
+    let length = text::byte_len(uid);
+    let pad = remainder(length, 2);
+    append_element_header(output, explicit, group, number, "UI", length + pad);
+    if length > 0 {
+        let data = bytes::from_text(uid, length + 1);
+        append_slice(output, data, 0, length);
+        bytes::drop(data);
+    }
+    if pad == 1 {
+        bytes::push(output, 0);
+    }
+}
+
+fn append_us_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, value: i32) {
+    append_element_header(output, explicit, group, number, "US", 2);
+    append_int(output, value, 2, true);
+}
+
+fn append_sq_items(output: &mut Bytes, explicit: bool, group: i32, number: i32, items_buf: &mut Bytes) {
+    let total_len = bytes::len(items_buf);
+    append_element_header(output, explicit, group, number, "SQ", total_len);
+    append_slice(output, items_buf, 0, total_len);
+}
+
+fn append_item_wrapper(output: &mut Bytes, item_body: &mut Bytes) {
+    let item_len = bytes::len(item_body);
+    append_int(output, 65534, 2, true);
+    append_int(output, 57344, 2, true);
+    append_int(output, item_len, 4, true);
+    append_slice(output, item_body, 0, item_len);
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_action_request(output: &mut Bytes, req: &ActionRequest, explicit: bool) -> bool {
+    if !valid_uid(req.transaction_uid) || req.items.len() < 1 || req.items.len() > MAX_ITEMS {
+        return false;
+    }
+    append_ui_element(output, explicit, 8, 4501, req.transaction_uid);
+    let seq_buf = bytes::new(MAX_IDENTIFIER);
+    let item_buf = bytes::new(256);
+    var i: i32 = 0;
+    let count = req.items.len();
+    while i < count {
+        let cls = req.items[i].sop_class_uid;
+        let inst = req.items[i].sop_instance_uid;
+        if !valid_uid(cls) || !valid_uid(inst) {
+            bytes::drop(item_buf);
+            bytes::drop(seq_buf);
+            return false;
+        }
+        bytes::clear(item_buf);
+        append_ui_element(item_buf, explicit, 8, 4432, cls);
+        append_ui_element(item_buf, explicit, 8, 4437, inst);
+        append_item_wrapper(seq_buf, item_buf);
+        i += 1;
+    }
+    append_sq_items(output, explicit, 8, 4505, seq_buf);
+    bytes::drop(item_buf);
+    bytes::drop(seq_buf);
+    true
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn encode_event_report(output: &mut Bytes, rep: &EventReportData, explicit: bool) -> bool {
+    if !valid_uid(rep.transaction_uid) {
+        return false;
+    }
+    let committed_n = rep.committed.len();
+    let failed_n = rep.failed.len();
+    if committed_n + failed_n < 1 || committed_n + failed_n > MAX_ITEMS {
+        return false;
+    }
+    if rep.event_type_id == 1 && (failed_n != 0 || committed_n == 0) {
+        return false;
+    }
+    if rep.event_type_id == 2 && failed_n == 0 {
+        return false;
+    }
+    if rep.event_type_id != 1 && rep.event_type_id != 2 {
+        return false;
+    }
+
+    // Tag order: (0008,1195) < (0008,1198) < (0008,1199).
+    append_ui_element(output, explicit, 8, 4501, rep.transaction_uid);
+
+    let seq_buf = bytes::new(MAX_IDENTIFIER);
+    let item_buf = bytes::new(256);
+
+    if failed_n > 0 {
+        var fi: i32 = 0;
+        while fi < failed_n {
+            let cls = rep.failed[fi].sop_class_uid;
+            let inst = rep.failed[fi].sop_instance_uid;
+            let reason = rep.failed[fi].failure_reason;
+            if !valid_uid(cls) || !valid_uid(inst) || reason <= 0 {
+                bytes::drop(item_buf);
+                bytes::drop(seq_buf);
+                return false;
+            }
+            bytes::clear(item_buf);
+            append_ui_element(item_buf, explicit, 8, 4432, cls);
+            append_ui_element(item_buf, explicit, 8, 4437, inst);
+            append_us_element(item_buf, explicit, 8, 4503, reason);
+            append_item_wrapper(seq_buf, item_buf);
+            fi += 1;
+        }
+        append_sq_items(output, explicit, 8, 4504, seq_buf);
+    }
+
+    if committed_n > 0 {
+        bytes::clear(seq_buf);
+        var ci: i32 = 0;
+        while ci < committed_n {
+            let cls = rep.committed[ci].sop_class_uid;
+            let inst = rep.committed[ci].sop_instance_uid;
+            if !valid_uid(cls) || !valid_uid(inst) {
+                bytes::drop(item_buf);
+                bytes::drop(seq_buf);
+                return false;
+            }
+            bytes::clear(item_buf);
+            append_ui_element(item_buf, explicit, 8, 4432, cls);
+            append_ui_element(item_buf, explicit, 8, 4437, inst);
+            append_item_wrapper(seq_buf, item_buf);
+            ci += 1;
+        }
+        append_sq_items(output, explicit, 8, 4505, seq_buf);
+    }
+
+    bytes::drop(item_buf);
+    bytes::drop(seq_buf);
+    true
+}
+
+fn matches_expected_vr(explicit: bool, vr: i32, expected: i32) -> bool {
+    !explicit || vr == expected
+}
+
+fn decode_sop_item(
+    input: &mut Bytes,
+    ih: &TagHeader,
+    sq_limit: i32,
+    explicit: bool,
+    with_reason: bool,
+) -> IdDecodeResult {
+    let bad_val = IdDecodeResult {
+        error_code: 277,
+        sop_class_uid: "",
+        sop_instance_uid: "",
+        failure_reason: 0,
+        next_offset: 0,
+    };
+    let item_undef = ih.length < 0;
+    let item_limit = if item_undef {
+        sq_limit
+    } else {
+        ih.end
+    };
+    var ipos = ih.start;
+    var sprev_g: i32 = -1;
+    var sprev_n: i32 = -1;
+    var item_closed = !item_undef;
+    var cls_uid = "";
+    var inst_uid = "";
+    var reason: i32 = 0;
+    var reason_seen = false;
+
+    while ipos < item_limit {
+        let sub = read_tag_header(input, ipos, item_limit, explicit, true);
+        if sub.error != 0 {
+            return bad_val;
+        }
+        if sub.group == 65534 {
+            if !item_undef || sub.number != 57357 || sub.length != 0 {
+                return bad_val;
+            }
+            ipos = sub.end;
+            item_closed = true;
+            break;
+        }
+        if sub.group < sprev_g || (sub.group == sprev_g && sub.number <= sprev_n) {
+            return bad_val;
+        }
+        sprev_g = sub.group;
+        sprev_n = sub.number;
+
+        if sub.group == 8 && sub.number == 4432 {
+            if !matches_expected_vr(explicit, sub.vr, 21833) || sub.length <= 0 {
+                return bad_val;
+            }
+            cls_uid = read_uid_slice(input, sub.start, sub.length);
+            if cls_uid == "" {
+                return bad_val;
+            }
+            ipos = sub.end;
+        } else if sub.group == 8 && sub.number == 4437 {
+            if !matches_expected_vr(explicit, sub.vr, 21833) || sub.length <= 0 {
+                return bad_val;
+            }
+            inst_uid = read_uid_slice(input, sub.start, sub.length);
+            if inst_uid == "" {
+                return bad_val;
+            }
+            ipos = sub.end;
+        } else if with_reason && sub.group == 8 && sub.number == 4503 {
+            if !matches_expected_vr(explicit, sub.vr, 21843) || sub.length != 2 {
+                return bad_val;
+            }
+            reason = read_int(input, sub.start, 2, true, 65535);
+            if reason <= 0 {
+                return bad_val;
+            }
+            reason_seen = true;
+            ipos = sub.end;
+        } else {
+            return bad_val;
+        }
+    }
+    if !item_closed || (!item_undef && ipos != item_limit) {
+        return bad_val;
+    }
+    if cls_uid == "" || inst_uid == "" || (with_reason && !reason_seen) {
+        return IdDecodeResult {
+            error_code: 288,
+            sop_class_uid: "",
+            sop_instance_uid: "",
+            failure_reason: 0,
+            next_offset: 0,
+        };
+    }
+    IdDecodeResult {
+        error_code: 0,
+        sop_class_uid: cls_uid,
+        sop_instance_uid: inst_uid,
+        failure_reason: reason,
+        next_offset: ipos,
+    }
+}
+
+fn decode_action_sequence(input: &mut Bytes, entry: &TagHeader, size: i32, explicit: bool) -> ActionSeqResult {
+    let empty_items = Vec::<SopRef>::new();
+    let sq_undef = entry.length < 0;
+    let sq_limit = if sq_undef {
+        size
+    } else {
+        entry.end
+    };
+    var pos = entry.start;
+    var items = Vec::<SopRef>::new();
+    var sq_closed = !sq_undef;
+    while pos < sq_limit {
+        let ih = read_tag_header(input, pos, sq_limit, explicit, false);
+        if ih.error != 0 || ih.group != 65534 {
+            return ActionSeqResult { error_code: 277, items: empty_items, next_offset: 0 };
+        }
+        if ih.number == 57565 {
+            if !sq_undef || ih.length != 0 {
+                return ActionSeqResult { error_code: 277, items: empty_items, next_offset: 0 };
+            }
+            pos = ih.end;
+            sq_closed = true;
+            break;
+        }
+        if ih.number != 57344 || items.len() >= MAX_ITEMS {
+            return ActionSeqResult { error_code: 277, items: empty_items, next_offset: 0 };
+        }
+        let item_dec = decode_sop_item(input, &ih, sq_limit, explicit, false);
+        if item_dec.error_code != 0 {
+            return ActionSeqResult { error_code: item_dec.error_code, items: empty_items, next_offset: 0 };
+        }
+        items.push(SopRef {
+            sop_class_uid: item_dec.sop_class_uid,
+            sop_instance_uid: item_dec.sop_instance_uid,
+        });
+        pos = item_dec.next_offset;
+    }
+    if !sq_closed || (!sq_undef && pos != sq_limit) || items.len() == 0 {
+        return ActionSeqResult { error_code: 277, items: empty_items, next_offset: 0 };
+    }
+    ActionSeqResult { error_code: 0, items, next_offset: pos }
+}
+
+fn decode_event_sequence(
+    input: &mut Bytes,
+    entry: &TagHeader,
+    size: i32,
+    explicit: bool,
+    with_reason: bool,
+) -> EventSeqResult {
+    let empty_c = Vec::<SopRef>::new();
+    let empty_f = Vec::<FailedSopRef>::new();
+    let sq_undef = entry.length < 0;
+    let sq_limit = if sq_undef {
+        size
+    } else {
+        entry.end
+    };
+    var pos = entry.start;
+    var committed = Vec::<SopRef>::new();
+    var failed = Vec::<FailedSopRef>::new();
+    var sq_closed = !sq_undef;
+    var item_count: i32 = 0;
+    while pos < sq_limit {
+        let ih = read_tag_header(input, pos, sq_limit, explicit, false);
+        if ih.error != 0 || ih.group != 65534 {
+            return EventSeqResult { error_code: 277, committed: empty_c, failed: empty_f, next_offset: 0 };
+        }
+        if ih.number == 57565 {
+            if !sq_undef || ih.length != 0 {
+                return EventSeqResult { error_code: 277, committed: empty_c, failed: empty_f, next_offset: 0 };
+            }
+            pos = ih.end;
+            sq_closed = true;
+            break;
+        }
+        if ih.number != 57344 || item_count >= MAX_ITEMS {
+            return EventSeqResult { error_code: 277, committed: empty_c, failed: empty_f, next_offset: 0 };
+        }
+        let item_dec = decode_sop_item(input, &ih, sq_limit, explicit, with_reason);
+        if item_dec.error_code != 0 {
+            return EventSeqResult {
+                error_code: item_dec.error_code,
+                committed: empty_c,
+                failed: empty_f,
+                next_offset: 0,
+            };
+        }
+        if with_reason {
+            failed.push(FailedSopRef {
+                sop_class_uid: item_dec.sop_class_uid,
+                sop_instance_uid: item_dec.sop_instance_uid,
+                failure_reason: item_dec.failure_reason,
+            });
+        } else {
+            committed.push(SopRef {
+                sop_class_uid: item_dec.sop_class_uid,
+                sop_instance_uid: item_dec.sop_instance_uid,
+            });
+        }
+        item_count += 1;
+        pos = item_dec.next_offset;
+    }
+    if !sq_closed || (!sq_undef && pos != sq_limit) || item_count == 0 {
+        return EventSeqResult { error_code: 277, committed: empty_c, failed: empty_f, next_offset: 0 };
+    }
+    EventSeqResult { error_code: 0, committed, failed, next_offset: pos }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn decode_action_request(input: &mut Bytes, explicit: bool) -> ActionRequest {
+    let empty_items = Vec::<SopRef>::new();
+    let size = bytes::len(input);
+    if size == 0 || size > MAX_IDENTIFIER {
+        return ActionRequest { error_code: 288, transaction_uid: "", items: empty_items };
+    }
+    var tx_uid = "";
+    var ref_seen = false;
+    var items = Vec::<SopRef>::new();
+    var offset: i32 = 0;
+    var prev_g: i32 = -1;
+    var prev_n: i32 = -1;
+
+    while offset < size {
+        let entry = read_tag_header(input, offset, size, explicit, true);
+        if entry.error != 0 || entry.group == 65534 {
+            return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+        }
+        if entry.group < prev_g || (entry.group == prev_g && entry.number <= prev_n) {
+            return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+        }
+        prev_g = entry.group;
+        prev_n = entry.number;
+
+        if entry.group == 8 && entry.number == 4501 {
+            if !matches_expected_vr(explicit, entry.vr, 21833) || entry.length <= 0 {
+                return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+            }
+            tx_uid = read_uid_slice(input, entry.start, entry.length);
+            if tx_uid == "" {
+                return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+            }
+            offset = entry.end;
+        } else if entry.group == 8 && entry.number == 4505 {
+            if !matches_expected_vr(explicit, entry.vr, 21329) {
+                return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+            }
+            let seq = decode_action_sequence(input, &entry, size, explicit);
+            if seq.error_code != 0 {
+                return ActionRequest { error_code: seq.error_code, transaction_uid: "", items: empty_items };
+            }
+            ref_seen = true;
+            items = seq.items;
+            offset = seq.next_offset;
+        } else {
+            return ActionRequest { error_code: 277, transaction_uid: "", items: empty_items };
+        }
+    }
+    if tx_uid == "" || !ref_seen {
+        return ActionRequest { error_code: 288, transaction_uid: "", items: empty_items };
+    }
+    ActionRequest { error_code: 0, transaction_uid: tx_uid, items }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn decode_event_report(input: &mut Bytes, event_type_id: i32, explicit: bool) -> EventReportData {
+    let empty_c = Vec::<SopRef>::new();
+    let empty_f = Vec::<FailedSopRef>::new();
+    let size = bytes::len(input);
+    if (event_type_id != 1 && event_type_id != 2) || size == 0 || size > MAX_IDENTIFIER {
+        return EventReportData {
+            error_code: 277,
+            event_type_id,
+            transaction_uid: "",
+            committed: empty_c,
+            failed: empty_f,
+        };
+    }
+
+    var tx_uid = "";
+    var committed = Vec::<SopRef>::new();
+    var failed = Vec::<FailedSopRef>::new();
+    var offset: i32 = 0;
+    var prev_g: i32 = -1;
+    var prev_n: i32 = -1;
+
+    while offset < size {
+        let entry = read_tag_header(input, offset, size, explicit, true);
+        if entry.error != 0 || entry.group == 65534 {
+            return EventReportData {
+                error_code: 277,
+                event_type_id,
+                transaction_uid: "",
+                committed: empty_c,
+                failed: empty_f,
+            };
+        }
+        if entry.group < prev_g || (entry.group == prev_g && entry.number <= prev_n) {
+            return EventReportData {
+                error_code: 277,
+                event_type_id,
+                transaction_uid: "",
+                committed: empty_c,
+                failed: empty_f,
+            };
+        }
+        prev_g = entry.group;
+        prev_n = entry.number;
+
+        if entry.group == 8 && entry.number == 4501 {
+            if !matches_expected_vr(explicit, entry.vr, 21833) || entry.length <= 0 {
+                return EventReportData {
+                    error_code: 277,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            tx_uid = read_uid_slice(input, entry.start, entry.length);
+            if tx_uid == "" {
+                return EventReportData {
+                    error_code: 277,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            offset = entry.end;
+        } else if entry.group == 8 && entry.number == 4504 {
+            if event_type_id != 1 && event_type_id != 2 {
+                return EventReportData {
+                    error_code: 277,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            if event_type_id == 1 || !matches_expected_vr(explicit, entry.vr, 21329) {
+                return EventReportData {
+                    error_code: 277,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            let fseq = decode_event_sequence(input, &entry, size, explicit, true);
+            if fseq.error_code != 0 {
+                return EventReportData {
+                    error_code: fseq.error_code,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            failed = fseq.failed;
+            offset = fseq.next_offset;
+        } else if entry.group == 8 && entry.number == 4505 {
+            if !matches_expected_vr(explicit, entry.vr, 21329) {
+                return EventReportData {
+                    error_code: 277,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            let cseq = decode_event_sequence(input, &entry, size, explicit, false);
+            if cseq.error_code != 0 {
+                return EventReportData {
+                    error_code: cseq.error_code,
+                    event_type_id,
+                    transaction_uid: "",
+                    committed: empty_c,
+                    failed: empty_f,
+                };
+            }
+            committed = cseq.committed;
+            offset = cseq.next_offset;
+        } else {
+            return EventReportData {
+                error_code: 277,
+                event_type_id,
+                transaction_uid: "",
+                committed: empty_c,
+                failed: empty_f,
+            };
+        }
+    }
+
+    if tx_uid == "" {
+        return EventReportData {
+            error_code: 288,
+            event_type_id,
+            transaction_uid: "",
+            committed: empty_c,
+            failed: empty_f,
+        };
+    }
+    if committed.len() + failed.len() > MAX_ITEMS {
+        return EventReportData {
+            error_code: 277,
+            event_type_id,
+            transaction_uid: "",
+            committed: empty_c,
+            failed: empty_f,
+        };
+    }
+    if event_type_id == 1 && (committed.len() == 0 || failed.len() != 0) {
+        let code: i32 = if committed.len() == 0 {
+            288
+        } else {
+            277
+        };
+        return EventReportData {
+            error_code: code,
+            event_type_id,
+            transaction_uid: "",
+            committed: empty_c,
+            failed: empty_f,
+        };
+    }
+    if event_type_id == 2 && failed.len() == 0 {
+        return EventReportData {
+            error_code: 288,
+            event_type_id,
+            transaction_uid: "",
+            committed: empty_c,
+            failed: empty_f,
+        };
+    }
+    EventReportData { error_code: 0, event_type_id, transaction_uid: tx_uid, committed, failed }
+}
+
+// ---- Real POSIX fsync Archive Durability & Adler-32 Checksum Verification ------------------------
+
+#[req("REQ-STGCMT-FSYNC")]
+#[req("REQ-STGCMT-WIRE")]
+export fn adler32_bytes(buf: &mut Bytes) -> i64 {
+    let n = bytes::len(buf);
+    let base: i64 = 65521;
+    var s1: i64 = 1;
+    var s2: i64 = 0;
+    for i in 0..n {
+        let b: i64 = bytes::get(buf, i) as i64;
+        s1 = rem_i64(s1 + b, base);
+        s2 = rem_i64(s2 + s1, base);
+    }
+    s2 * 65536 + s1
+}
+
+fn write_text_atomic_fsync(path: str, content: str) -> bool {
+    if !valid_fs_path(path) {
+        return false;
+    }
+    let n = text::byte_len(content);
+    let buf = bytes::from_text(content, n + 1);
+    let rc = file::write(path, buf);
+    bytes::drop(buf);
+    rc == n
+}
+
+fn i64_to_bounded_i32(sz: i64) -> i32 {
+    var cap: i32 = 0;
+    var rem: i64 = sz;
+    while rem >= 65536 {
+        cap += 65536;
+        rem -= 65536;
+    }
+    while rem >= 256 {
+        cap += 256;
+        rem -= 256;
+    }
+    while rem > 0 {
+        cap += 1;
+        rem -= 1;
+    }
+    cap
+}
+
+fn read_text_bounded(path: str, max_bytes: i32) -> (bool, str) {
+    if !valid_fs_path(path) || file::exists(path) != 1 {
+        return (false, "");
+    }
+    let sz = file::size(path);
+    if sz <= 0 || sz > (max_bytes as i64) {
+        return (false, "");
+    }
+    let cap: i32 = i64_to_bounded_i32(sz);
+    let buf = bytes::new(cap);
+    let got = file::read(path, buf);
+    if got != cap || bytes::is_valid_utf8(buf) != 1 {
+        bytes::drop(buf);
+        return (false, "");
+    }
+    let txt = bytes::to_text(buf);
+    bytes::drop(buf);
+    (true, txt)
+}
+
+#[req("REQ-STGCMT-FSYNC")]
+#[req("REQ-STGCMT-WIRE")]
+export fn durable_publish_instance(
+    archive_dir: str,
+    uid: str,
+    payload: &mut Bytes,
+    write_receipt: bool,
+) -> i64 {
+    if !valid_fs_path(archive_dir) || !valid_uid(uid) {
+        return -1;
+    }
+    let dcm_path = f"{archive_dir}/{uid}.dcm";
+    let rc = file::publish_new(dcm_path, payload);
+    if rc < 0 {
+        return -1;
+    }
+    let sum = adler32_bytes(payload);
+    let sz = bytes::len(payload);
+    if write_receipt {
+        let receipt_path = f"{archive_dir}/{uid}.fsync";
+        let content = f"fsync=1 size={sz} adler32={sum}\n";
+        if !write_text_atomic_fsync(receipt_path, content) {
+            return -1;
+        }
+    }
+    sum
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn is_supported_storage_class(uid: str) -> bool {
+    uid == "1.2.840.10008.5.1.4.1.1.1" ||
+    uid == "1.2.840.10008.5.1.4.1.1.2" ||
+    uid == "1.2.840.10008.5.1.4.1.1.4" ||
+    uid == "1.2.840.10008.5.1.4.1.1.7"
+}
+
+fn verify_fsync_receipt(receipt_path: str, actual_size: i32, actual_sum: i64) -> (bool, bool) {
+    let (ok, raw) = read_text_bounded(receipt_path, 512);
+    if !ok {
+        return (false, false);
+    }
+    let line = text::field(text::field(raw, "\r\n", 0), "\n", 0);
+    if text::field_count(line, " ") != 3 {
+        return (false, false);
+    }
+    let f0 = text::field(line, " ", 0);
+    let f1 = text::field(line, " ", 1);
+    let f2 = text::field(line, " ", 2);
+    if f0 != "fsync=1" || !text::starts_with(f1, "size=") || !text::starts_with(f2, "adler32=") {
+        return (false, false);
+    }
+    let sz_str = text::slice(f1, 5, text::byte_len(f1));
+    let sum_str = text::slice(f2, 8, text::byte_len(f2));
+    if !text::parse_i32_ok(sz_str) || !text::parse_i64_ok(sum_str) {
+        return (false, false);
+    }
+    let size_match = text::parse_i32(sz_str) == actual_size;
+    let sum_match = text::parse_i64(sum_str) == actual_sum;
+    (true, size_match && sum_match)
+}
+
+#[req("REQ-STGCMT-FSYNC")]
+#[req("REQ-STGCMT-WIRE")]
+export fn evaluate_archived_instance(
+    archive_dir: str,
+    sop_class_uid: str,
+    sop_instance_uid: str,
+) -> protocol::InstanceCommitStatus {
+    let class_ok = is_supported_storage_class(sop_class_uid);
+    if !class_ok {
+        let st = protocol::InstanceDurableState {
+            sop_instance_uid,
+            sop_class_supported: false,
+            file_present: false,
+            fsync_completed: false,
+            checksum_valid: false,
+        };
+        return protocol::evaluate_instance(&st);
+    }
+    if !valid_fs_path(archive_dir) || !valid_uid(sop_instance_uid) {
+        let st = protocol::InstanceDurableState {
+            sop_instance_uid,
+            sop_class_supported: true,
+            file_present: false,
+            fsync_completed: false,
+            checksum_valid: false,
+        };
+        return protocol::evaluate_instance(&st);
+    }
+    let dcm_path = f"{archive_dir}/{sop_instance_uid}.dcm";
+    if file::exists(dcm_path) != 1 {
+        let st = protocol::InstanceDurableState {
+            sop_instance_uid,
+            sop_class_supported: true,
+            file_present: false,
+            fsync_completed: false,
+            checksum_valid: false,
+        };
+        return protocol::evaluate_instance(&st);
+    }
+    let sz64 = file::size(dcm_path);
+    if sz64 < 0 || sz64 > (MAX_ARCHIVE_FILE_BYTES as i64) {
+        let st = protocol::InstanceDurableState {
+            sop_instance_uid,
+            sop_class_supported: true,
+            file_present: true,
+            fsync_completed: false,
+            checksum_valid: false,
+        };
+        return protocol::evaluate_instance(&st);
+    }
+    let sz: i32 = i64_to_bounded_i32(sz64);
+    let cap: i32 = if sz > 0 {
+        sz
+    } else {
+        1
+    };
+    let buf = bytes::new(cap);
+    let got = file::read(dcm_path, buf);
+    if got != sz {
+        bytes::drop(buf);
+        let st = protocol::InstanceDurableState {
+            sop_instance_uid,
+            sop_class_supported: true,
+            file_present: true,
+            fsync_completed: false,
+            checksum_valid: false,
+        };
+        return protocol::evaluate_instance(&st);
+    }
+    let actual_sum = adler32_bytes(buf);
+    bytes::drop(buf);
+
+    let receipt_path = f"{archive_dir}/{sop_instance_uid}.fsync";
+    let (fsync_ok, sum_ok) = verify_fsync_receipt(receipt_path, sz, actual_sum);
+    let st = protocol::InstanceDurableState {
+        sop_instance_uid,
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: fsync_ok,
+        checksum_valid: sum_ok,
+    };
+    protocol::evaluate_instance(&st)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn failure_reason_for_status(s: protocol::InstanceCommitStatus) -> i32 {
+    match s {
+        protocol::InstanceCommitStatus::Committed => 0,
+        protocol::InstanceCommitStatus::ProcessingFailure => 272, // 0x0110
+        protocol::InstanceCommitStatus::NoSuchObject => 274, // 0x0112
+        protocol::InstanceCommitStatus::UnsupportedClass => 290, // 0x0122
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn status_code_for_reason(reason: i32) -> str {
+    match reason {
+        0 => "COMMITTED",
+        272 => "FAIL_0110_PROCESSING_FAILURE",
+        274 => "FAIL_0112_NO_SUCH_OBJECT",
+        290 => "FAIL_0122_UNSUPPORTED_CLASS",
+        _ => f"FAIL_{reason}",
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn evaluate_action_against_archive(archive_dir: str, req: &ActionRequest) -> EventReportData {
+    var committed = Vec::<SopRef>::new();
+    var failed = Vec::<FailedSopRef>::new();
+    var i: i32 = 0;
+    let count = req.items.len();
+    while i < count {
+        let cls = req.items[i].sop_class_uid;
+        let inst = req.items[i].sop_instance_uid;
+        let st = evaluate_archived_instance(archive_dir, cls, inst);
+        let reason = failure_reason_for_status(st);
+        if reason == 0 {
+            committed.push(SopRef {
+                sop_class_uid: cls,
+                sop_instance_uid: inst,
+            });
+        } else {
+            failed.push(FailedSopRef {
+                sop_class_uid: cls,
+                sop_instance_uid: inst,
+                failure_reason: reason,
+            });
+        }
+        i += 1;
+    }
+    let event_type_id: i32 = if failed.len() == 0 {
+        1
+    } else {
+        2
+    };
+    EventReportData {
+        error_code: 0,
+        event_type_id,
+        transaction_uid: req.transaction_uid,
+        committed,
+        failed,
+    }
+}
+
+// ---- Journal Persistence & Reconciliation (SCP & SCU) --------------------------------------------
+
+#[req("REQ-STGCMT-WIRE")]
+export fn save_scp_journal(path: str, rep: &EventReportData) -> bool {
+    let total = rep.committed.len() + rep.failed.len();
+    var out = f"STGCMT_SCP_V1\ntx={rep.transaction_uid}\nevent_type={rep.event_type_id}\ncommitted={rep.committed.len()}\nfailed={rep.failed.len()}\ncount={total}\n";
+    var ci: i32 = 0;
+    while ci < rep.committed.len() {
+        let cls = rep.committed[ci].sop_class_uid;
+        let inst = rep.committed[ci].sop_instance_uid;
+        out = f"{out}C|{cls}|{inst}|0\n";
+        ci += 1;
+    }
+    var fi: i32 = 0;
+    while fi < rep.failed.len() {
+        let cls = rep.failed[fi].sop_class_uid;
+        let inst = rep.failed[fi].sop_instance_uid;
+        let reason = rep.failed[fi].failure_reason;
+        out = f"{out}F|{cls}|{inst}|{reason}\n";
+        fi += 1;
+    }
+    write_text_atomic_fsync(path, out)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn load_scp_journal(path: str) -> ScpJournalRecord {
+    let empty_c = Vec::<SopRef>::new();
+    let empty_f = Vec::<FailedSopRef>::new();
+    let bad = ScpJournalRecord {
+        ok: false,
+        event_type_id: 0,
+        transaction_uid: "",
+        committed: empty_c,
+        failed: empty_f,
+    };
+    let (read_ok, content) = read_text_bounded(path, 32768);
+    if !read_ok {
+        return bad;
+    }
+    let norm = text::replace(content, "\r\n", "\n");
+    let lines = text::field_count(norm, "\n");
+    if lines < 7 || text::field(norm, "\n", 0) != "STGCMT_SCP_V1" {
+        return bad;
+    }
+    let tx_line = text::field(norm, "\n", 1);
+    let ev_line = text::field(norm, "\n", 2);
+    let c_line = text::field(norm, "\n", 3);
+    let f_line = text::field(norm, "\n", 4);
+    let cnt_line = text::field(norm, "\n", 5);
+    if !text::starts_with(tx_line, "tx=") || !text::starts_with(ev_line, "event_type=") ||
+    !text::starts_with(c_line, "committed=") || !text::starts_with(f_line, "failed=") ||
+    !text::starts_with(cnt_line, "count=") {
+        return bad;
+    }
+    let tx = text::slice(tx_line, 3, text::byte_len(tx_line));
+    let ev_s = text::slice(ev_line, 11, text::byte_len(ev_line));
+    let c_s = text::slice(c_line, 10, text::byte_len(c_line));
+    let f_s = text::slice(f_line, 7, text::byte_len(f_line));
+    let cnt_s = text::slice(cnt_line, 6, text::byte_len(cnt_line));
+    if !valid_uid(tx) || !text::parse_i32_ok(ev_s) || !text::parse_i32_ok(c_s) ||
+    !text::parse_i32_ok(f_s) || !text::parse_i32_ok(cnt_s) {
+        return bad;
+    }
+    let ev = text::parse_i32(ev_s);
+    let c_cnt = text::parse_i32(c_s);
+    let f_cnt = text::parse_i32(f_s);
+    let total = text::parse_i32(cnt_s);
+    if (ev != 1 && ev != 2) || c_cnt < 0 || f_cnt < 0 || c_cnt + f_cnt != total || total < 1 ||
+    total > MAX_ITEMS {
+        return bad;
+    }
+
+    var committed = Vec::<SopRef>::new();
+    var failed = Vec::<FailedSopRef>::new();
+    for idx in 6..lines {
+        let line = text::field(norm, "\n", idx);
+        if line == "" {
+            continue;
+        }
+        if text::field_count(line, "|") != 4 {
+            return bad;
+        }
+        let kind = text::field(line, "|", 0);
+        let cls = text::field(line, "|", 1);
+        let inst = text::field(line, "|", 2);
+        let rsn_s = text::field(line, "|", 3);
+        if !valid_uid(cls) || !valid_uid(inst) || !text::parse_i32_ok(rsn_s) {
+            return bad;
+        }
+        let rsn = text::parse_i32(rsn_s);
+        if kind == "C" && rsn == 0 {
+            committed.push(SopRef { sop_class_uid: cls, sop_instance_uid: inst });
+        } else if kind == "F" && rsn > 0 {
+            failed.push(FailedSopRef { sop_class_uid: cls, sop_instance_uid: inst, failure_reason: rsn });
+        } else {
+            return bad;
+        }
+    }
+    if committed.len() != c_cnt || failed.len() != f_cnt {
+        return bad;
+    }
+    ScpJournalRecord { ok: true, event_type_id: ev, transaction_uid: tx, committed, failed }
+}
+
+fn save_scu_journal_state(path: str, jr: &JournalRecord, resolved: bool) -> bool {
+    if !valid_uid(jr.transaction_uid) || jr.created_tick < 0 || jr.max_delay_ticks <= 0 ||
+    jr.items.len() < 1 || jr.items.len() > MAX_ITEMS {
+        return false;
+    }
+    let state_str = if resolved {
+        "RESOLVED"
+    } else {
+        "PENDING"
+    };
+    var out = f"STGCMT_SCU_V1\ntx={jr.transaction_uid}\ncreated={jr.created_tick}\nmax_delay={jr.max_delay_ticks}\nstate={state_str}\ncount={jr.items.len()}\n";
+    var i: i32 = 0;
+    while i < jr.items.len() {
+        let cls = jr.items[i].sop_class_uid;
+        let inst = jr.items[i].sop_instance_uid;
+        if !valid_uid(cls) || !valid_uid(inst) {
+            return false;
+        }
+        out = f"{out}{cls}|{inst}\n";
+        i += 1;
+    }
+    write_text_atomic_fsync(path, out)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn save_scu_journal(path: str, jr: &JournalRecord) -> bool {
+    save_scu_journal_state(path, jr, jr.resolved)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn load_scu_journal(path: str) -> JournalRecord {
+    let empty_items = Vec::<SopRef>::new();
+    let bad = JournalRecord {
+        ok: false,
+        transaction_uid: "",
+        created_tick: 0,
+        max_delay_ticks: 0,
+        resolved: false,
+        items: empty_items,
+    };
+    let (read_ok, content) = read_text_bounded(path, 32768);
+    if !read_ok {
+        return bad;
+    }
+    let norm = text::replace(content, "\r\n", "\n");
+    let lines = text::field_count(norm, "\n");
+    if lines < 7 || text::field(norm, "\n", 0) != "STGCMT_SCU_V1" {
+        return bad;
+    }
+    let tx_line = text::field(norm, "\n", 1);
+    let cr_line = text::field(norm, "\n", 2);
+    let md_line = text::field(norm, "\n", 3);
+    let st_line = text::field(norm, "\n", 4);
+    let cnt_line = text::field(norm, "\n", 5);
+    if !text::starts_with(tx_line, "tx=") || !text::starts_with(cr_line, "created=") ||
+    !text::starts_with(md_line, "max_delay=") || !text::starts_with(st_line, "state=") ||
+    !text::starts_with(cnt_line, "count=") {
+        return bad;
+    }
+    let tx = text::slice(tx_line, 3, text::byte_len(tx_line));
+    let cr_s = text::slice(cr_line, 8, text::byte_len(cr_line));
+    let md_s = text::slice(md_line, 10, text::byte_len(md_line));
+    let st_s = text::slice(st_line, 6, text::byte_len(st_line));
+    let cnt_s = text::slice(cnt_line, 6, text::byte_len(cnt_line));
+    if !valid_uid(tx) || !text::parse_i32_ok(cr_s) || !text::parse_i32_ok(md_s) ||
+    !text::parse_i32_ok(cnt_s) || (st_s != "PENDING" && st_s != "RESOLVED") {
+        return bad;
+    }
+    let created_tick = text::parse_i32(cr_s);
+    let max_delay_ticks = text::parse_i32(md_s);
+    let expected_cnt = text::parse_i32(cnt_s);
+    if created_tick < 0 || max_delay_ticks <= 0 || expected_cnt < 1 || expected_cnt > MAX_ITEMS {
+        return bad;
+    }
+    var items = Vec::<SopRef>::new();
+    for idx in 6..lines {
+        let line = text::field(norm, "\n", idx);
+        if line == "" {
+            continue;
+        }
+        if text::field_count(line, "|") != 2 {
+            return bad;
+        }
+        let cls = text::field(line, "|", 0);
+        let inst = text::field(line, "|", 1);
+        if !valid_uid(cls) || !valid_uid(inst) {
+            return bad;
+        }
+        items.push(SopRef { sop_class_uid: cls, sop_instance_uid: inst });
+    }
+    if items.len() != expected_cnt {
+        return bad;
+    }
+    JournalRecord {
+        ok: true,
+        transaction_uid: tx,
+        created_tick,
+        max_delay_ticks,
+        resolved: st_s == "RESOLVED",
+        items,
+    }
+}
+
+fn journal_covers_report(jr: &JournalRecord, rep: &EventReportData) -> bool {
+    let expected_n = jr.items.len();
+    if rep.committed.len() + rep.failed.len() != expected_n {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < expected_n {
+        let w_cls = jr.items[i].sop_class_uid;
+        let w_inst = jr.items[i].sop_instance_uid;
+        var hits: i32 = 0;
+        var ci: i32 = 0;
+        while ci < rep.committed.len() {
+            if rep.committed[ci].sop_class_uid == w_cls && rep.committed[ci].sop_instance_uid == w_inst {
+                hits += 1;
+            }
+            ci += 1;
+        }
+        var fi: i32 = 0;
+        while fi < rep.failed.len() {
+            if rep.failed[fi].sop_class_uid == w_cls && rep.failed[fi].sop_instance_uid == w_inst {
+                hits += 1;
+            }
+            fi += 1;
+        }
+        if hits != 1 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn reconcile_wire_report(
+    jr: &JournalRecord,
+    rep: &EventReportData,
+    reply_tick: i32,
+    restarted: bool,
+) -> WireReconcileResult {
+    let c_cnt = rep.committed.len();
+    let f_cnt = rep.failed.len();
+    if rep.transaction_uid != jr.transaction_uid {
+        return WireReconcileResult {
+            phase_code: "TX_MISMATCH",
+            transaction_uid: rep.transaction_uid,
+            event_type_id: rep.event_type_id,
+            committed_count: c_cnt,
+            failed_count: f_cnt,
+            allow_delete_all: false,
+            tx_mismatch: true,
+            response_status: 277, // 0x0115
+        };
+    }
+    if jr.resolved {
+        return WireReconcileResult {
+            phase_code: recovery::phase_label(recovery::TxPhase::DuplicateIgnored),
+            transaction_uid: jr.transaction_uid,
+            event_type_id: rep.event_type_id,
+            committed_count: c_cnt,
+            failed_count: f_cnt,
+            allow_delete_all: false,
+            tx_mismatch: false,
+            response_status: 0,
+        };
+    }
+    let elapsed = reply_tick - jr.created_tick;
+    let expiry_cap = if restarted {
+        jr.max_delay_ticks * 4
+    } else {
+        jr.max_delay_ticks
+    };
+    if reply_tick < jr.created_tick || elapsed > expiry_cap {
+        return WireReconcileResult {
+            phase_code: recovery::phase_label(recovery::TxPhase::ExpiredRetryNeeded),
+            transaction_uid: jr.transaction_uid,
+            event_type_id: 2,
+            committed_count: 0,
+            failed_count: jr.items.len(),
+            allow_delete_all: false,
+            tx_mismatch: false,
+            response_status: 0,
+        };
+    }
+    let coverage_ok = journal_covers_report(jr, rep);
+    let all_committed = coverage_ok && rep.event_type_id == 1 && f_cnt == 0 && c_cnt == jr.items.len();
+    if restarted {
+        return WireReconcileResult {
+            phase_code: recovery::phase_label(recovery::TxPhase::RecoveredAfterBoot),
+            transaction_uid: jr.transaction_uid,
+            event_type_id: rep.event_type_id,
+            committed_count: c_cnt,
+            failed_count: f_cnt,
+            allow_delete_all: all_committed,
+            tx_mismatch: false,
+            response_status: 0,
+        };
+    }
+    if !all_committed {
+        return WireReconcileResult {
+            phase_code: recovery::phase_label(recovery::TxPhase::PartialResolved),
+            transaction_uid: jr.transaction_uid,
+            event_type_id: rep.event_type_id,
+            committed_count: c_cnt,
+            failed_count: f_cnt,
+            allow_delete_all: false,
+            tx_mismatch: false,
+            response_status: 0,
+        };
+    }
+    WireReconcileResult {
+        phase_code: recovery::phase_label(recovery::TxPhase::DelayedResolved),
+        transaction_uid: jr.transaction_uid,
+        event_type_id: rep.event_type_id,
+        committed_count: c_cnt,
+        failed_count: f_cnt,
+        allow_delete_all: true,
+        tx_mismatch: false,
+        response_status: 0,
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn print_event_items(expected_tx: str, rep: &EventReportData, gate_enabled: bool) {
+    var ci: i32 = 0;
+    while ci < rep.committed.len() {
+        let cls = rep.committed[ci].sop_class_uid;
+        let inst = rep.committed[ci].sop_instance_uid;
+        let can_del = gate_enabled &&
+        protocol::can_delete_local_instance(expected_tx, rep.transaction_uid, "COMMITTED");
+        io::println(
+            f"item state=COMMITTED class={cls} inst={inst} reason=0 delete={can_del}",
+        );
+        ci += 1;
+    }
+    var fi: i32 = 0;
+    while fi < rep.failed.len() {
+        let cls = rep.failed[fi].sop_class_uid;
+        let inst = rep.failed[fi].sop_instance_uid;
+        let reason = rep.failed[fi].failure_reason;
+        let code = status_code_for_reason(reason);
+        io::println(
+            f"item state={code} class={cls} inst={inst} reason={reason} delete=false",
+        );
+        fi += 1;
+    }
+}
+
+// ---- Session Drivers (SCP / SCU) -----------------------------------------------------------------
+
+fn receive_error(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -7 => "peer-abort",
+        -6 | 0 => abort_association(stream, 6),
+        _ => receive_failure(stream, code),
+    }
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn serve_storage_commitment(
+    stream: &mut TcpStream,
+    archive_dir: str,
+    journal_path: str,
+    same_assoc: bool,
+) -> str {
+    let pdu = bytes::new(MAX_PDU);
+    let contexts = bytes::new(256);
+    let len = receive_header(stream, pdu, true);
+    if len < 0 {
+        let err = receive_failure(stream, len);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return err;
+    }
+    let kind = bytes::get(pdu, 0);
+    let request = bytes::new(len);
+    let received = receive_body(stream, request, len);
+    if received < 0 {
+        let err = receive_failure(stream, received);
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return err;
+    }
+    if kind != 1 {
+        bytes::drop(request);
+        bytes::drop(contexts);
+        if kind == 7 && len == 4 {
+            bytes::drop(pdu);
+            return "peer-abort";
+        }
+        bytes::drop(pdu);
+        return abort_association(stream, 2);
+    }
+    let assoc = parse_associate_rq(request, contexts, "SALUS");
+    if assoc.maximum == -1 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return abort_association(stream, 6);
+    }
+    if assoc.maximum < 0 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return reject_association(stream, assoc.maximum);
+    }
+
+    let accept = bytes::new(MAX_PDU);
+    build_associate_ac(accept, request, contexts, "SALUS_STGCMT_SCP", assoc.scu_role, assoc.scp_role);
+    bytes::drop(request);
+    let sent = send_pdu(stream, 2, accept);
+    bytes::drop(accept);
+    if !sent {
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return "transport-error";
+    }
+
+    let command = bytes::new(MAX_COMMAND);
+    let data = bytes::new(MAX_IDENTIFIER);
+    let payload = bytes::new(MAX_IDENTIFIER);
+    var outcome = "protocol-error";
+    var next_event_id: i32 = 1;
+
+    while true {
+        let context = receive_message(stream, pdu, contexts, command, data);
+        if context == 0 {
+            outcome = accept_release(stream, pdu);
+            break;
+        }
+        if context < 0 {
+            outcome = receive_error(stream, context);
+            break;
+        }
+        let cmd = parse_dimse_n_cmd(command, true, false);
+        if !cmd.valid {
+            outcome = abort_association(stream, 6);
+            break;
+        }
+        let explicit = negotiated_syntax(contexts, context) == 1;
+        if cmd.semantic_status != 0 {
+            bytes::clear(command);
+            encode_n_action_rsp_cmd(
+                command,
+                cmd.id,
+                cmd.semantic_status,
+                protocol::sop_class_uid(),
+                protocol::sop_instance_uid(),
+                1,
+            );
+            if !send_fragments(stream, command, context, assoc.maximum, true) {
+                outcome = "transport-error";
+                break;
+            }
+            continue;
+        }
+        let req = decode_action_request(data, explicit);
+        if req.error_code != 0 {
+            bytes::clear(command);
+            encode_n_action_rsp_cmd(
+                command,
+                cmd.id,
+                req.error_code,
+                protocol::sop_class_uid(),
+                protocol::sop_instance_uid(),
+                1,
+            );
+            if !send_fragments(stream, command, context, assoc.maximum, true) {
+                outcome = "transport-error";
+                break;
+            }
+            continue;
+        }
+
+        let report = evaluate_action_against_archive(archive_dir, &req);
+        if journal_path != "-" {
+            if !save_scp_journal(journal_path, &report) {
+                bytes::clear(command);
+                encode_n_action_rsp_cmd(
+                    command,
+                    cmd.id,
+                    272, // 0x0110 Processing Failure
+                    protocol::sop_class_uid(),
+                    protocol::sop_instance_uid(),
+                    1,
+                );
+                let _ = send_fragments(stream, command, context, assoc.maximum, true);
+                outcome = "transport-error";
+                break;
+            }
+        }
+
+        bytes::clear(command);
+        encode_n_action_rsp_cmd(
+            command,
+            cmd.id,
+            0,
+            protocol::sop_class_uid(),
+            protocol::sop_instance_uid(),
+            1,
+        );
+        if !send_fragments(stream, command, context, assoc.maximum, true) {
+            outcome = "transport-error";
+            break;
+        }
+
+        if same_assoc {
+            bytes::clear(payload);
+            if !encode_event_report(payload, &report, explicit) {
+                outcome = abort_association(stream, 6);
+                break;
+            }
+            let sent_id = next_event_id;
+            next_event_id += 1;
+            bytes::clear(command);
+            encode_n_event_report_rq_cmd(
+                command,
+                sent_id,
+                protocol::sop_class_uid(),
+                protocol::sop_instance_uid(),
+                report.event_type_id,
+            );
+            if !send_fragments(stream, command, context, assoc.maximum, true) ||
+            !send_fragments(stream, payload, context, assoc.maximum, false) {
+                outcome = "transport-error";
+                break;
+            }
+            let rsp_ctx = receive_message(stream, pdu, contexts, command, data);
+            if rsp_ctx <= 0 {
+                outcome = receive_error(stream, rsp_ctx);
+                break;
+            }
+            let er_rsp = parse_dimse_n_cmd(command, false, true);
+            if rsp_ctx != context || !er_rsp.valid || er_rsp.id != sent_id {
+                outcome = abort_association(stream, 6);
+                break;
+            }
+        }
+    }
+
+    bytes::drop(payload);
+    bytes::drop(data);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    outcome
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn notify_event_report(
+    stream: &mut TcpStream,
+    called_title: str,
+    syntax_mode: i32,
+    role_mode: i32,
+    rep: &EventReportData,
+) -> (bool, i32, bool) {
+    let pdu = bytes::new(MAX_PDU);
+    build_stgcmt_associate_rq(pdu, called_title, "SALUS_SCP", "SALUS_STGCMT_SCP", syntax_mode, role_mode);
+    if !send_pdu(stream, 1, pdu) {
+        bytes::drop(pdu);
+        return (false, -1, false);
+    }
+    let kind = receive_pdu(stream, pdu);
+    if kind != 2 {
+        if kind != 3 {
+            if kind == -3 {
+                let _ = abort_association(stream, 6);
+            } else if kind > 0 && kind != 7 {
+                let _ = abort_association(stream, 2);
+            }
+        }
+        bytes::drop(pdu);
+        return (false, -1, false);
+    }
+    let assoc = parse_stgcmt_associate_ac(pdu, syntax_mode);
+    if assoc.maximum < 0 || assoc.scp_role != 1 {
+        let _ = abort_association(stream, 6);
+        bytes::drop(pdu);
+        return (false, -1, false);
+    }
+
+    let contexts = bytes::new(4);
+    bytes::push(contexts, assoc.context_id);
+    bytes::push(
+        contexts,
+        if assoc.explicit {
+            1
+        } else {
+            0
+        },
+    );
+
+    let command = bytes::new(MAX_COMMAND);
+    let payload = bytes::new(MAX_IDENTIFIER);
+    let msg_id: i32 = 52001;
+    encode_n_event_report_rq_cmd(
+        command,
+        msg_id,
+        protocol::sop_class_uid(),
+        protocol::sop_instance_uid(),
+        rep.event_type_id,
+    );
+    if !encode_event_report(payload, rep, assoc.explicit) {
+        bytes::drop(payload);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit);
+    }
+    if !send_fragments(stream, command, assoc.context_id, assoc.maximum, true) ||
+    !send_fragments(stream, payload, assoc.context_id, assoc.maximum, false) {
+        bytes::drop(payload);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit);
+    }
+    bytes::drop(payload);
+
+    let data = bytes::new(MAX_IDENTIFIER);
+    var ok = false;
+    var rsp_status: i32 = -1;
+    let rsp_ctx = receive_message(stream, pdu, contexts, command, data);
+    if rsp_ctx > 0 {
+        let rsp = parse_dimse_n_cmd(command, false, true);
+        if rsp_ctx == assoc.context_id && rsp.valid && rsp.id == msg_id {
+            if initiate_release(stream, pdu) {
+                ok = true;
+                rsp_status = rsp.status;
+            }
+        } else {
+            let _ = abort_association(stream, 6);
+        }
+    } else {
+        let _ = receive_error(stream, rsp_ctx);
+    }
+    bytes::drop(data);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    (ok, rsp_status, assoc.explicit)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn send_action_request_session(
+    stream: &mut TcpStream,
+    called_title: str,
+    syntax_mode: i32,
+    role_mode: i32,
+    req: &ActionRequest,
+    expect_same_event: bool,
+) -> (bool, i32, bool, EventReportData) {
+    let empty_rep = EventReportData {
+        error_code: 0,
+        event_type_id: 0,
+        transaction_uid: "",
+        committed: Vec::<SopRef>::new(),
+        failed: Vec::<FailedSopRef>::new(),
+    };
+    let pdu = bytes::new(MAX_PDU);
+    build_stgcmt_associate_rq(pdu, called_title, "SALUS_SCU", "SALUS_STGCMT_SCU", syntax_mode, role_mode);
+    if !send_pdu(stream, 1, pdu) {
+        bytes::drop(pdu);
+        return (false, -1, false, empty_rep);
+    }
+    let kind = receive_pdu(stream, pdu);
+    if kind != 2 {
+        if kind != 3 {
+            if kind == -3 {
+                let _ = abort_association(stream, 6);
+            } else if kind > 0 && kind != 7 {
+                let _ = abort_association(stream, 2);
+            }
+        }
+        bytes::drop(pdu);
+        return (false, -1, false, empty_rep);
+    }
+    let assoc = parse_stgcmt_associate_ac(pdu, syntax_mode);
+    if assoc.maximum < 0 {
+        let _ = abort_association(stream, 6);
+        bytes::drop(pdu);
+        return (false, -1, false, empty_rep);
+    }
+
+    let contexts = bytes::new(4);
+    bytes::push(contexts, assoc.context_id);
+    bytes::push(
+        contexts,
+        if assoc.explicit {
+            1
+        } else {
+            0
+        },
+    );
+
+    let command = bytes::new(MAX_COMMAND);
+    let body = bytes::new(MAX_IDENTIFIER);
+    let msg_id: i32 = 51966;
+    encode_n_action_rq_cmd(
+        command,
+        msg_id,
+        protocol::sop_class_uid(),
+        protocol::sop_instance_uid(),
+        1,
+    );
+    if !encode_action_request(body, req, assoc.explicit) {
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+    if !send_fragments(stream, command, assoc.context_id, assoc.maximum, true) ||
+    !send_fragments(stream, body, assoc.context_id, assoc.maximum, false) {
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+
+    let rctx = receive_message(stream, pdu, contexts, command, body);
+    if rctx <= 0 {
+        let _ = receive_error(stream, rctx);
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+    let action_rsp = parse_dimse_n_cmd(command, true, true);
+    if rctx != assoc.context_id || !action_rsp.valid || action_rsp.id != msg_id {
+        let _ = abort_association(stream, 6);
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+
+    if action_rsp.status != 0 || !expect_same_event {
+        let rel_ok = initiate_release(stream, pdu);
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (rel_ok, action_rsp.status, assoc.explicit, empty_rep);
+    }
+
+    let ectx = receive_message(stream, pdu, contexts, command, body);
+    if ectx <= 0 {
+        let _ = receive_error(stream, ectx);
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+    let ev_cmd = parse_dimse_n_cmd(command, false, false);
+    if ectx != assoc.context_id || !ev_cmd.valid {
+        let _ = abort_association(stream, 6);
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+    var ev_status = ev_cmd.semantic_status;
+    var report = EventReportData {
+        error_code: 0,
+        event_type_id: 0,
+        transaction_uid: "",
+        committed: Vec::<SopRef>::new(),
+        failed: Vec::<FailedSopRef>::new(),
+    };
+    if ev_status == 0 {
+        report = decode_event_report(body, ev_cmd.type_id, assoc.explicit);
+        ev_status = report.error_code;
+        if ev_status == 0 && report.transaction_uid != req.transaction_uid {
+            ev_status = 277; // 0x0115
+        }
+    }
+
+    bytes::clear(command);
+    encode_n_event_report_rsp_cmd(
+        command,
+        ev_cmd.id,
+        ev_status,
+        protocol::sop_class_uid(),
+        protocol::sop_instance_uid(),
+        ev_cmd.type_id,
+    );
+    if !send_fragments(stream, command, assoc.context_id, assoc.maximum, true) {
+        bytes::drop(body);
+        bytes::drop(command);
+        bytes::drop(contexts);
+        bytes::drop(pdu);
+        return (false, -1, assoc.explicit, empty_rep);
+    }
+    let rel_ok = initiate_release(stream, pdu);
+    bytes::drop(body);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    (rel_ok && ev_status == 0, action_rsp.status, assoc.explicit, report)
+}
+
+#[req("REQ-STGCMT-WIRE")]
+export fn listen_event_report(
+    stream: &mut TcpStream,
+    scu_journal_path: str,
+    jr: &JournalRecord,
+    reply_tick: i32,
+    restarted: bool,
+    require_scp_role: bool,
+) -> (str, i32, EventReportData, WireReconcileResult) {
+    let empty_rep = EventReportData {
+        error_code: 0,
+        event_type_id: 0,
+        transaction_uid: "",
+        committed: Vec::<SopRef>::new(),
+        failed: Vec::<FailedSopRef>::new(),
+    };
+    let empty_rec = WireReconcileResult {
+        phase_code: "HOLD",
+        transaction_uid: "",
+        event_type_id: 0,
+        committed_count: 0,
+        failed_count: 0,
+        allow_delete_all: false,
+        tx_mismatch: false,
+        response_status: 272,
+    };
+
+    let pdu = bytes::new(MAX_PDU);
+    let contexts = bytes::new(256);
+    let len = receive_header(stream, pdu, true);
+    if len < 0 {
+        let err = receive_failure(stream, len);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return (err, -1, empty_rep, empty_rec);
+    }
+    let kind = bytes::get(pdu, 0);
+    let request = bytes::new(len);
+    let received = receive_body(stream, request, len);
+    if received < 0 {
+        let err = receive_failure(stream, received);
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return (err, -1, empty_rep, empty_rec);
+    }
+    if kind != 1 {
+        bytes::drop(request);
+        bytes::drop(contexts);
+        if kind == 7 && len == 4 {
+            bytes::drop(pdu);
+            return ("peer-abort", -1, empty_rep, empty_rec);
+        }
+        bytes::drop(pdu);
+        return (abort_association(stream, 2), -1, empty_rep, empty_rec);
+    }
+
+    let assoc = parse_associate_rq(request, contexts, "SALUS_SCU");
+    if assoc.maximum == -1 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return (abort_association(stream, 6), -1, empty_rep, empty_rec);
+    }
+    if assoc.maximum < 0 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return (reject_association(stream, assoc.maximum), -1, empty_rep, empty_rec);
+    }
+    if require_scp_role && assoc.scp_role != 1 {
+        bytes::drop(request);
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return (reject_association(stream, -6), assoc.scp_role, empty_rep, empty_rec);
+    }
+
+    let accept = bytes::new(MAX_PDU);
+    build_associate_ac(accept, request, contexts, "SALUS_STGCMT_SCU", assoc.scu_role, assoc.scp_role);
+    bytes::drop(request);
+    let sent = send_pdu(stream, 2, accept);
+    bytes::drop(accept);
+    if !sent {
+        bytes::drop(pdu);
+        bytes::drop(contexts);
+        return ("transport-error", assoc.scp_role, empty_rep, empty_rec);
+    }
+
+    let command = bytes::new(MAX_COMMAND);
+    let data = bytes::new(MAX_IDENTIFIER);
+    var outcome = "protocol-error";
+    var final_rep = empty_rep;
+    var final_rec = empty_rec;
+    var have_report = false;
+
+    while true {
+        let context = receive_message(stream, pdu, contexts, command, data);
+        if context == 0 {
+            outcome = accept_release(stream, pdu);
+            break;
+        }
+        if context < 0 {
+            outcome = receive_error(stream, context);
+            break;
+        }
+        let cmd = parse_dimse_n_cmd(command, false, false);
+        if !cmd.valid {
+            outcome = abort_association(stream, 6);
+            break;
+        }
+        let explicit = negotiated_syntax(contexts, context) == 1;
+        var rsp_status = cmd.semantic_status;
+        if rsp_status == 0 {
+            let dec = decode_event_report(data, cmd.type_id, explicit);
+            rsp_status = dec.error_code;
+            if rsp_status == 0 {
+                let rec = reconcile_wire_report(jr, &dec, reply_tick, restarted);
+                rsp_status = rec.response_status;
+                if rsp_status == 0 &&
+                (rec.phase_code == "DELAYED_RESOLVED" ||
+                    rec.phase_code == "PARTIAL_RESOLVED" ||
+                    rec.phase_code == "RECOVERED_AFTER_BOOT") {
+                    if !save_scu_journal_state(scu_journal_path, jr, true) {
+                        rsp_status = 272;
+                    }
+                }
+                final_rep = dec;
+                final_rec = rec;
+                have_report = true;
+            }
+        }
+
+        bytes::clear(command);
+        encode_n_event_report_rsp_cmd(
+            command,
+            cmd.id,
+            rsp_status,
+            protocol::sop_class_uid(),
+            protocol::sop_instance_uid(),
+            cmd.type_id,
+        );
+        if !send_fragments(stream, command, context, assoc.maximum, true) {
+            outcome = "transport-error";
+            break;
+        }
+    }
+
+    bytes::drop(data);
+    bytes::drop(command);
+    bytes::drop(contexts);
+    bytes::drop(pdu);
+    if !have_report && outcome == "released" {
+        outcome = "no-report";
+    }
+    (outcome, assoc.scp_role, final_rep, final_rec)
+}
+
+// ---- In-memory 3-engine unit tests ---------------------------------------------------------------
+
+#[test]
+#[verifies("REQ-STGCMT-WIRE")]
+fn test_n_action_and_n_event_report_command_roundtrip() {
+    let cmd = bytes::new(MAX_COMMAND);
+    encode_n_action_rq_cmd(cmd, 11, protocol::sop_class_uid(), protocol::sop_instance_uid(), 1);
+    let p_act_rq = parse_dimse_n_cmd(cmd, true, false);
+    assert(p_act_rq.valid && p_act_rq.semantic_status == 0 && p_act_rq.id == 11 && p_act_rq.type_id == 1);
+
+    bytes::clear(cmd);
+    encode_n_action_rq_cmd(cmd, 12, protocol::sop_class_uid(), protocol::sop_instance_uid(), 2);
+    let p_bad_act = parse_dimse_n_cmd(cmd, true, false);
+    assert(p_bad_act.valid && p_bad_act.semantic_status == 291); // 0x0123 No Such Action Type
+
+    bytes::clear(cmd);
+    encode_n_action_rsp_cmd(cmd, 11, 0, protocol::sop_class_uid(), protocol::sop_instance_uid(), 1);
+    let p_act_rsp = parse_dimse_n_cmd(cmd, true, true);
+    assert(p_act_rsp.valid && p_act_rsp.id == 11 && p_act_rsp.status == 0);
+
+    bytes::clear(cmd);
+    encode_n_event_report_rq_cmd(cmd, 21, protocol::sop_class_uid(), protocol::sop_instance_uid(), 2);
+    let p_ev_rq = parse_dimse_n_cmd(cmd, false, false);
+    assert(p_ev_rq.valid && p_ev_rq.semantic_status == 0 && p_ev_rq.id == 21 && p_ev_rq.type_id == 2);
+
+    bytes::clear(cmd);
+    encode_n_event_report_rsp_cmd(cmd, 21, 0, protocol::sop_class_uid(), protocol::sop_instance_uid(), 2);
+    let p_ev_rsp = parse_dimse_n_cmd(cmd, false, true);
+    assert(p_ev_rsp.valid && p_ev_rsp.id == 21 && p_ev_rsp.status == 0);
+    bytes::drop(cmd);
+}
+
+#[test]
+#[verifies("REQ-STGCMT-WIRE")]
+fn test_dataset_explicit_implicit_definite_and_undefined_sq_roundtrip() {
+    var items = Vec::<SopRef>::new();
+    items.push(SopRef {
+        sop_class_uid: "1.2.840.10008.5.1.4.1.1.2",
+        sop_instance_uid: "2.25.102.1",
+    });
+    items.push(SopRef {
+        sop_class_uid: "1.2.840.10008.5.1.4.1.1.4",
+        sop_instance_uid: "2.25.102.2",
+    });
+    let req = ActionRequest { error_code: 0, transaction_uid: "2.25.990.1", items };
+
+    for idx in 0..2 {
+        let explicit = idx == 1;
+        let wire_act = bytes::new(MAX_IDENTIFIER);
+        let enc_ok = encode_action_request(wire_act, &req, explicit);
+        let dec = decode_action_request(wire_act, explicit);
+        bytes::drop(wire_act);
+        assert(enc_ok && dec.error_code == 0 && dec.transaction_uid == "2.25.990.1");
+        assert(dec.items.len() == 2 && dec.items[1].sop_instance_uid == "2.25.102.2");
+    }
+
+    var com = Vec::<SopRef>::new();
+    com.push(SopRef {
+        sop_class_uid: "1.2.840.10008.5.1.4.1.1.2",
+        sop_instance_uid: "2.25.102.1",
+    });
+    var fail = Vec::<FailedSopRef>::new();
+    fail.push(FailedSopRef {
+        sop_class_uid: "1.2.840.10008.5.1.4.1.1.4",
+        sop_instance_uid: "2.25.102.2",
+        failure_reason: 272,
+    });
+    let rep = EventReportData {
+        error_code: 0,
+        event_type_id: 2,
+        transaction_uid: "2.25.990.1",
+        committed: com,
+        failed: fail,
+    };
+    let wire_rep = bytes::new(MAX_IDENTIFIER);
+    let r_ok = encode_event_report(wire_rep, &rep, true);
+    let dec_rep = decode_event_report(wire_rep, 2, true);
+    bytes::drop(wire_rep);
+    assert(r_ok && dec_rep.error_code == 0 && dec_rep.committed.len() == 1);
+    assert(dec_rep.failed.len() == 1 && dec_rep.failed[0].failure_reason == 272);
+
+    // Undefined-length (0008,1199) SQ + Undefined-length Item in Implicit VR LE.
+    let undef = bytes::new(256);
+    append_ui_element(undef, false, 8, 4501, "2.25.990.2");
+    append_int(undef, 8, 2, true);
+    append_int(undef, 4505, 2, true);
+    for _ in 0..4 {
+        bytes::push(undef, 255);
+    }
+    append_int(undef, 65534, 2, true);
+    append_int(undef, 57344, 2, true);
+    for _ in 0..4 {
+        bytes::push(undef, 255);
+    }
+    append_ui_element(undef, false, 8, 4432, "1.2.840.10008.5.1.4.1.1.2");
+    append_ui_element(undef, false, 8, 4437, "2.25.102.9");
+    append_int(undef, 65534, 2, true);
+    append_int(undef, 57357, 2, true);
+    append_int(undef, 0, 4, true);
+    append_int(undef, 65534, 2, true);
+    append_int(undef, 57565, 2, true);
+    append_int(undef, 0, 4, true);
+    let dec_u = decode_action_request(undef, false);
+    bytes::drop(undef);
+    assert(dec_u.error_code == 0 && dec_u.transaction_uid == "2.25.990.2");
+    assert(dec_u.items.len() == 1 && dec_u.items[0].sop_instance_uid == "2.25.102.9");
+}
+
+#[test]
+#[verifies("REQ-STGCMT-WIRE")]
+fn test_role_selection_negotiation_and_fail_closed_validation() {
+    let rq = bytes::new(MAX_PDU);
+    let contexts = bytes::new(32);
+    let ac = bytes::new(MAX_PDU);
+    build_stgcmt_associate_rq(rq, "SALUS_SCU", "SALUS_SCP", "SALUS_TEST", 2, 2); // role_mode=2 -> SCU=0, SCP=1
+    let info = parse_associate_rq(rq, contexts, "SALUS_SCU");
+    assert(info.maximum == 16384 && info.scu_role == 0 && info.scp_role == 1);
+    let syn_ok = negotiated_syntax(contexts, 1) == 1;
+    assert(syn_ok);
+    build_associate_ac(ac, rq, contexts, "SALUS_SCU", info.scu_role, info.scp_role);
+    let acc = parse_stgcmt_associate_ac(ac, 2);
+    assert(acc.context_id == 1 && acc.explicit && acc.scu_role == 0 && acc.scp_role == 1);
+    bytes::drop(rq);
+    bytes::drop(contexts);
+    bytes::drop(ac);
+
+    // Reject path traversal in UID validation.
+    let bad_trav = valid_uid("1.2/../etc/passwd");
+    let bad_dots = valid_uid("2.25..1");
+    let good_uid = valid_uid("2.25.102.1");
+    assert(!bad_trav && !bad_dots && good_uid);
+}
+
+#[test]
+#[verifies("REQ-STGCMT-WIRE")]
+#[verifies("REQ-STGCMT-FSYNC")]
+fn test_adler32_checksum_and_wire_reconciliation_parity() {
+    let payload = bytes::from_text("DICOM_CT_PIXEL_DURABLE", 32);
+    let sum = adler32_bytes(payload);
+    bytes::drop(payload);
+    assert(sum == 1287653026);
+
+    var j_items = Vec::<SopRef>::new();
+    var rep_items = Vec::<SopRef>::new();
+    for uid in ["2.25.102.1", "2.25.102.2", "2.25.102.3"] {
+        j_items.push(SopRef { sop_class_uid: "1.2.840.10008.5.1.4.1.1.2", sop_instance_uid: uid });
+        rep_items.push(SopRef { sop_class_uid: "1.2.840.10008.5.1.4.1.1.2", sop_instance_uid: uid });
+    }
+    let jr = JournalRecord {
+        ok: true,
+        transaction_uid: "2.25.910.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        resolved: false,
+        items: j_items,
+    };
+    let rep = EventReportData {
+        error_code: 0,
+        event_type_id: 1,
+        transaction_uid: "2.25.910.1",
+        committed: rep_items,
+        failed: Vec::<FailedSopRef>::new(),
+    };
+    let rec_ok = reconcile_wire_report(&jr, &rep, 240, false);
+    assert(rec_ok.phase_code == "DELAYED_RESOLVED" && rec_ok.allow_delete_all);
+
+    let rec_exp = reconcile_wire_report(&jr, &rep, 450, false);
+    assert(rec_exp.phase_code == "EXPIRED_RETRY_NEEDED" && !rec_exp.allow_delete_all);
+
+    let rec_boot = reconcile_wire_report(&jr, &rep, 520, true);
+    assert(rec_boot.phase_code == "RECOVERED_AFTER_BOOT" && rec_boot.allow_delete_all);
+}

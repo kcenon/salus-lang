@@ -266,8 +266,11 @@ INVENTORY = {
     "dicom_stgcmt/dicom_stgcmt.requirements.txt": "requirements",
     "dicom_stgcmt/main.sal": "run",
     "dicom_stgcmt/journal_cli.sal": "network",
+    "dicom_stgcmt/stgcmt_scp.sal": "network",
+    "dicom_stgcmt/stgcmt_scu.sal": "network",
     "dicom_stgcmt/stgcmt/protocol.sal": "library",
     "dicom_stgcmt/stgcmt/recovery.sal": "library",
+    "dicom_stgcmt/stgcmt/wire.sal": "library",
     "fhir_ig_validator/README.md": "docs",
     "fhir_ig_validator/fhir_ig_validator.salproj": "project",
     "fhir_ig_validator/fhir_ig_validator.requirements.txt": "requirements",
@@ -315,6 +318,7 @@ NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal
                    "examples/dicom_deid/deid_cli.sal",
                    "examples/dicom_mwl/mwl_scp.sal", "examples/dicom_mwl/mwl_scu.sal",
                    "examples/dicom_stgcmt/journal_cli.sal",
+                   "examples/dicom_stgcmt/stgcmt_scp.sal", "examples/dicom_stgcmt/stgcmt_scu.sal",
                    "examples/hospital_gateway/gateway_server.sal", "examples/hospital_gateway/gateway_client.sal",
                    "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
                    "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal",
@@ -1234,6 +1238,11 @@ LIBRARIES = (
     Library("dicom-stgcmt-recovery", "DICOM Storage Commitment 지연·재시작 복구 모듈을 프로젝트 뿌리로 검사한다",
             "examples/dicom_stgcmt/README.md", "examples/dicom_stgcmt/stgcmt/recovery.sal", DICOM_STGCMT,
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_stgcmt/stgcmt/recovery.sal",
+                                                               "stgcmt.protocol",
+                                                               "examples/dicom_stgcmt/stgcmt/stgcmt/protocol.sal"))),
+    Library("dicom-stgcmt-wire", "DICOM Storage Commitment 와이어 스택 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_stgcmt/README.md", "examples/dicom_stgcmt/stgcmt/wire.sal", DICOM_STGCMT,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_stgcmt/stgcmt/wire.sal",
                                                                "stgcmt.protocol",
                                                                "examples/dicom_stgcmt/stgcmt/stgcmt/protocol.sal"))),
     Library("fhir-ig-r4-base", "FHIR R4 기본 구조 및 modifierExtension 모듈을 프로젝트 뿌리로 검사한다",
@@ -2506,7 +2515,11 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:8:11 sop_class_uid\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:14:11 sop_instance_uid\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:39:11 evaluate_instance\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2308:11 adler32_bytes\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2372:11 durable_publish_instance\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2433:11 evaluate_archived_instance\n"
                 "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:151:4 test_unflushed_instance_is_never_committed\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3682:4 test_adler32_checksum_and_wire_reconciliation_parity\n"
                 "REQ-STGCMT-PARTIAL [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:54:11 status_code\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:65:11 is_committed_code\n"
@@ -2516,12 +2529,77 @@ PROJECT_COMMANDS = (
                 "REQ-STGCMT-RESTART [requirement]\n"
                 "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
                 "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:175:4 test_restart_recovery_and_duplicate_idempotency\n"
-                "8 IDs, 0 issues (static links)\n"
+                "REQ-STGCMT-WIRE [requirement]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:161:11 maximum_pdu\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:166:11 maximum_command\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:171:11 maximum_identifier\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:176:11 application_context\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:181:11 transfer_syntax\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:190:11 remainder\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:199:11 read_int\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:223:11 append_int\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:286:11 valid_uid\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:338:11 input_line\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:344:11 parse_decimal\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:371:11 read_port\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:380:11 valid_ae_string\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:402:11 read_called_title\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:464:11 receive_header\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:474:11 receive_body\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:484:11 receive_pdu\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:498:11 send_pdu\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:656:11 negotiated_syntax\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:759:11 parse_associate_rq\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:881:11 build_associate_ac\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:920:11 build_stgcmt_associate_rq\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:964:11 parse_stgcmt_associate_ac\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1054:11 abort_association\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1062:11 receive_failure\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1073:11 reject_association\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1095:11 accept_release\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1114:11 initiate_release\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1161:11 encode_n_action_rq_cmd\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1180:11 encode_n_action_rsp_cmd\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1201:11 encode_n_event_report_rq_cmd\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1220:11 encode_n_event_report_rsp_cmd\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1274:11 parse_dimse_n_cmd\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1490:11 receive_message\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1566:11 send_fragments\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1760:11 encode_action_request\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:1790:11 encode_event_report\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2076:11 decode_action_request\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2131:11 decode_event_report\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2308:11 adler32_bytes\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2372:11 durable_publish_instance\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2399:11 is_supported_storage_class\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2433:11 evaluate_archived_instance\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2516:11 failure_reason_for_status\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2526:11 status_code_for_reason\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2537:11 evaluate_action_against_archive\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2578:11 save_scp_journal\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2600:11 load_scp_journal\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2704:11 save_scu_journal\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2709:11 load_scu_journal\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2815:11 reconcile_wire_report\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2904:11 print_event_items\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:2940:11 serve_storage_commitment\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3131:11 notify_event_report\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3226:11 send_action_request_session\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3390:11 listen_event_report\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3550:4 test_n_action_and_n_event_report_command_roundtrip\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3580:4 test_dataset_explicit_implicit_definite_and_undefined_sq_roundtrip\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3656:4 test_role_selection_negotiation_and_fail_closed_validation\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3682:4 test_adler32_checksum_and_wire_reconciliation_parity\n"
+                "9 IDs, 0 issues (static links)\n"
                 "passed test_unflushed_instance_is_never_committed ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:151)\n"
                 "passed test_partial_failure_blocks_deletion_of_failed_instance_only ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:169)\n"
                 "passed test_delayed_reply_within_window_and_expired_retry ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:146)\n"
                 "passed test_restart_recovery_and_duplicate_idempotency ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:175)\n"
-                "4 passed, 0 failed, 0 errors\n", "")),
+                "passed test_n_action_and_n_event_report_command_roundtrip ($ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3550)\n"
+                "passed test_dataset_explicit_implicit_definite_and_undefined_sq_roundtrip ($ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3580)\n"
+                "passed test_role_selection_negotiation_and_fail_closed_validation ($ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3656)\n"
+                "passed test_adler32_checksum_and_wire_reconciliation_parity ($ROOT/examples/dicom_stgcmt/stgcmt/wire.sal:3682)\n"
+                "8 passed, 0 failed, 0 errors\n", "")),
     Command("project-fhir-ig", "fhir_ig_validator.salproj의 경로를 JSON으로 푼다",
             "examples/fhir_ig_validator/fhir_ig_validator.salproj", ("project", FHIR_IG),
             (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/fhir_ig_validator/main.sal",'
@@ -2859,7 +2937,8 @@ CANONICAL = (
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
     "dicom_mwl/main.sal", "dicom_mwl/mwl_scp.sal", "dicom_mwl/mwl_scu.sal",
     "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal", "dicom_mwl/mwl/wire.sal",
-    "dicom_stgcmt/main.sal", "dicom_stgcmt/journal_cli.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
+    "dicom_stgcmt/main.sal", "dicom_stgcmt/journal_cli.sal", "dicom_stgcmt/stgcmt_scp.sal", "dicom_stgcmt/stgcmt_scu.sal",
+    "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal", "dicom_stgcmt/stgcmt/wire.sal",
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
     "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
