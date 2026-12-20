@@ -57,7 +57,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | 함수 시그니처 | `live_io::Op` | 블로킹 여부 | 동작 및 반환값 |
 |---|---|---|---|
 | `term::is_tty() -> i32` | `TermIsTty` | 아니오 | `stdin`과 `stdout`이 모두 대화형 TTY이면 `1`, 파이프/리다이렉션이면 `0`. |
-| `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` 플래그 등록. TTY가 아니면 런타임 오류. |
+| `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` self-pipe 생성 및 단일 활성 `Terminal` 세션 가드 적용. TTY가 아니거나 이미 활성 세션이 있으면 런타임 오류. |
 | `term::close(t: Terminal)` | `TermClose` | 아니오 | 커서 복원(`\x1b[?25h`), 주 화면 복귀(`\x1b[?1049l`), 저장된 `termios` 복원 후 리소스 해제. |
 | `term::cols(t: &mut Terminal) -> i32` | `TermCols` | 아니오 | 현재 터미널 가로 칸 수(`1..=1000`). 조회 실패 시 기본값 `80`. |
 | `term::rows(t: &mut Terminal) -> i32` | `TermRows` | 아니오 | 현재 터미널 세로 줄 수(`1..=500`). 조회 실패 시 기본값 `24`. |
@@ -76,11 +76,16 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | `1001` | Enter (`\r` / `\n`) | 확인·선택 |
 | `1002` | Escape (`0x1B` 단독) | 취소·이전 화면 |
 | `1003` | Tab (`0x09`) | 패널/필드 포커스 이동 |
-| `1004` | Backspace (`0x7F` / `0x08`) | 입력 삭제 |
-| `1010` / `1011` / `1012` / `1013` | 방향키 Up / Down / Left / Right | `ESC[A`~`ESC[D` 디코딩 |
+| `1004` | Backspace (`0x7F` / `0x08`) | 이전 입력 삭제 |
+| `1005` | Delete (`ESC[3~`) | 다음 입력 삭제 키 |
+| `1010` / `1011` / `1012` / `1013` | 방향키 Up / Down / Left / Right | `ESC[A`~`ESC[D` 및 `ESCOA`~`ESCOD` 디코딩 |
 | `1020` / `1021` | PageUp / PageDown | `ESC[5~`, `ESC[6~` |
+| `1022` / `1023` | Home / End | `ESC[H`, `ESCOH`, `ESC[1~`, `ESC[7~` / `ESC[F`, `ESCOF`, `ESC[4~`, `ESC[8~` |
 | `1099` | Ctrl-C (`0x03`) | 안전한 정상 종료 요청 |
-| `2000` | 터미널 창 크기 변경 (`SIGWINCH`) | 이후 `term::cols`/`term::rows` 재조회 |
+| `2000` | 터미널 창 크기 변경 (`SIGWINCH`) | self-pipe 알림으로 `poll` 대기를 즉시 깨우며, 이후 `term::cols`/`term::rows` 재조회 |
+| `16777216 + cp` | 출력 가능한 UTF-8 유니코드 스칼라 (`cp >= 0xA0`, 서로게이트 제외) | 비-ASCII 코드 포인트(예: 키릴 문자 `U+044B == 1099`)와 특수 키 코드 충돌 방지 |
+
+미지원 CSI(`ESC[...]`), SS3(`ESCO...`), OSC/DCS 시퀀스는 후속 바이트가 `stdin`에 남거나 오탐 `Esc`(`1002`)를 유발하지 않도록 끝까지 비운(drain) 뒤 `0`을 반환합니다.
 
 ### 4.4 터미널 원복 및 크래시 안전 규약
 
@@ -138,9 +143,9 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | **하이브리드 CLI/TUI 모드 분기** | `UiMode`, `select_mode`, `resolve_mode(has_cli_override)` | 위치 인자, `--no-tui`/`--cli`, 또는 파이프/CI 비-TTY 환경에서는 단발성 스크립트 CLI로 실행하고, 대화형 TTY에서만 풀스크린 TUI로 전환합니다. |
 | **터미널 기능 탐지(Capability Probing)** | `TerminalCaps`, `caps_default`, `caps_from_env`, `detect_caps`, `border_for_caps` | `NO_COLOR`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TMUX`, `SSH_TTY`를 보수적으로 판별해 `dumb`/`vt100`에서 `BorderStyle::Ascii`로 강등하고 `TMUX` 내부에서는 직접 동기 출력·하이퍼링크를 비활성화합니다. |
 | **4단계 색상 다운샘플링 및 SGR 스타일** | `color_rgb`, `color_256`, `rgb_to_256`, `rgb_to_ansi16`, `downsample_color`, `Style`(`italic`, `strikethrough`), `sgr_for_style` | TrueColor·256색을 `TrueColor`/`256`/`16`/`Mono`로 다운샘플링하며, `NO_COLOR` 또는 `Mono` 환경에서는 색상 SGR 이스케이프를 전혀 방출하지 않습니다. |
-| **이중 버퍼 셀 차이 화면 및 동기 출력** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | `front`·`back` 셀 그리드를 비교해 변경된 셀만 전송하며, 지원 터미널에서는 비어 있지 않은 프레임을 `DECSET 2026`(`\x1b[?2026h`..`\x1b[?2026l`)으로 감싸 깜빡임·티어링을 방지합니다. |
-| **타입 안전 이벤트·제목·하이퍼링크** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | 키 입력·방향키·PageUp/Down·Ctrl-C·`SIGWINCH`를 `&Event` borrow로 분류하고, `OSC 0` 제목 및 `OSC 8` 하이퍼링크 URL에서 제어 문자를 제거하며 미지원 환경에서는 일반 텍스트로 강등합니다. |
-| **UTF-8·한글 표시 폭 처리** | `display_width`, `truncate_width`, `utf8_char_width` | 박스 선 문자(`0xE2`) 및 블록 기호(`▁..█`, `░`)는 폭 `1`, 한글·CJK(`0xE3..0xED`, 4바이트 문자)는 폭 `2`로 계산하며 덮어쓰기 시 전각 셀 불변식을 유지합니다. |
+| **이중 버퍼 셀 차이 화면 및 동기 출력** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | `screen_commit`에서 차이 비교·전송·`front` 버퍼 갱신을 단일 패스로 수행하고, 지원 터미널에서는 비어 있지 않은 프레임을 `DECSET 2026`(`\x1b[?2026h`..`\x1b[?2026l`)으로 감싸며 이스케이프 시퀀스마다 `Bytes` 할당 없이 변경된 셀만 전송합니다. |
+| **타입 안전 이벤트·제목·하이퍼링크** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | ASCII/UTF-8 `Char(cp)`·방향키·`Delete`·`Home`/`End`·PageUp/Down·Ctrl-C·`SIGWINCH`를 `&Event` borrow로 분류하고, `OSC 0` 제목 및 `OSC 8` 하이퍼링크 URL에서 제어 문자를 제거하며 미지원 환경에서는 일반 텍스트로 강등합니다. |
+| **UTF-8·한글 표시 폭 처리** | `decode_utf8_scalar`, `codepoint_width`, `display_width`, `truncate_width`, `utf8_char_width` | RFC 3629 UTF-8 스칼라 디코딩과 East Asian Width·결합 문자 테이블(결합 분음 부호·ZWJ·이형 선택자 `0`, ASCII·박스 선 문자·블록 기호·반각 가타카나·`U+FFFD` `1`, 한글·CJK·와이드 이모지 `2`)을 사용해 덮어쓰기 시 전각 셀 불변식을 유지합니다. |
 | **반응형 레이아웃 및 위젯** | `LayoutBreakpoint`, `split_chrome`, `split_responsive`, `centered_rect`, `BorderStyle::Ascii`, `draw_box`, `ListState`/`draw_picker`, `TextInputState`, `FocusRing`, `KeyHint`/`draw_keymap_bar`, `draw_status_bar`, `draw_gauge`, `draw_sparkline`, `draw_paragraph`, `draw_tabs`, `draw_table`, `draw_dialog`, `draw_scrollbar` | 좁은 터미널(`SIGWINCH`)에서 좌우 분할을 상하 스택으로 자동 전환하고, 단축키 안내와 제어 문자 필터링을 제공하며, 유니코드 미지원 시 ASCII 게이지·스파크라인·스크롤바·테두리로 대체합니다. |
 | **헤드리스 3-엔진 UI 테스트** | `TestInput`, `push_*`, `test_next_event`, `screen_plain_text`, `screen_contains` | 실제 TTY 없이도 탐색·`Tab` 포커스 전환·텍스트 입력·리사이즈·기능 강등·취소 흐름을 AST·MIR·LLVM 네이티브에서 결정론적으로 검증합니다. |
 

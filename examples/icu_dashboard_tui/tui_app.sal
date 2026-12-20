@@ -74,10 +74,11 @@ fn draw_icu(scr: &mut tui::Screen, d: &beds::Dashboard) {
     let cyan_b = tui::style_bold(tui::color_cyan());
     let plain = tui::style_plain();
     let dim = tui::style_dim();
+    let box_border = tui::border_for_caps(tui::BorderStyle::Round, &scr.caps);
     let inner = tui::draw_box(
         &mut scr.back,
         &chrome.body,
-        tui::BorderStyle::Round,
+        box_border,
         "BED VITALS (HR / SpO2 / SBP)",
         &cyan_b,
         &cyan_b,
@@ -136,7 +137,8 @@ fn main() {
 
     let term = term::open();
     let _ = tui::set_title(term, "salus icu monitor");
-    var scr = tui::screen_new(term::cols(term), term::rows(term));
+    let caps = tui::detect_caps();
+    var scr = tui::screen_new_with_caps(term::cols(term), term::rows(term), &caps);
     draw_icu(&mut scr, &dash);
     let _ = tui::present(term, &mut scr);
 

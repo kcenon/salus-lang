@@ -43,7 +43,7 @@ fn draw_viewer(scr: &mut tui::Screen, s: &viewport::ViewerState) {
         let blanked = tui::draw_box(
             &mut scr.back,
             &chrome.body,
-            tui::BorderStyle::Round,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
             "Clinical Viewports Blanked",
             &red_b,
             &red_b,
@@ -71,10 +71,38 @@ fn draw_viewer(scr: &mut tui::Screen, s: &viewport::ViewerState) {
         let top_row = tui::split_horizontal_pct(&halves.first, 50);
         let bot_row = tui::split_horizontal_pct(&halves.second, 50);
 
-        let p1 = tui::draw_box(&mut scr.back, &top_row.first, tui::BorderStyle::Round, "1: AXIAL MPR", &cyan_b, &cyan_b);
-        let p2 = tui::draw_box(&mut scr.back, &top_row.second, tui::BorderStyle::Round, "2: SAGITTAL MPR", &cyan_b, &cyan_b);
-        let p3 = tui::draw_box(&mut scr.back, &bot_row.first, tui::BorderStyle::Round, "3: CORONAL MPR", &cyan_b, &cyan_b);
-        let p4 = tui::draw_box(&mut scr.back, &bot_row.second, tui::BorderStyle::Round, "4: 3D VOLUME", &cyan_b, &cyan_b);
+        let p1 = tui::draw_box(
+            &mut scr.back,
+            &top_row.first,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "1: AXIAL MPR",
+            &cyan_b,
+            &cyan_b,
+        );
+        let p2 = tui::draw_box(
+            &mut scr.back,
+            &top_row.second,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "2: SAGITTAL MPR",
+            &cyan_b,
+            &cyan_b,
+        );
+        let p3 = tui::draw_box(
+            &mut scr.back,
+            &bot_row.first,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "3: CORONAL MPR",
+            &cyan_b,
+            &cyan_b,
+        );
+        let p4 = tui::draw_box(
+            &mut scr.back,
+            &bot_row.second,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "4: 3D VOLUME",
+            &cyan_b,
+            &cyan_b,
+        );
 
         if p1.width > 0 && p1.height >= 2 {
             tui::buffer_draw_text(&mut scr.back, p1.x, p1.y, f"Z = {s.z_mm}", &plain, p1.width);
@@ -139,7 +167,8 @@ fn main() {
 
     let term = term::open();
     let _ = tui::set_title(term, "salus 4-panel viewer");
-    var scr = tui::screen_new(term::cols(term), term::rows(term));
+    let caps = tui::detect_caps();
+    var scr = tui::screen_new_with_caps(term::cols(term), term::rows(term), &caps);
     draw_viewer(&mut scr, &state);
     let _ = tui::present(term, &mut scr);
 

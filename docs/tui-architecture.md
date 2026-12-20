@@ -57,7 +57,7 @@ Adds 1 linear resource (`Terminal`) and 7 built-in operations to `salus::live_io
 | Function Signature | `live_io::Op` | Blocking | Behavior and Return Value |
 |---|---|---|---|
 | `term::is_tty() -> i32` | `TermIsTty` | No | Returns `1` if both `stdin` and `stdout` are interactive TTYs; `0` if piped or redirected. |
-| `term::open() -> Terminal` | `TermOpen` | No | Saves the current `termios`, enters raw mode, enables the alternate screen (`\x1b[?1049h`), hides the cursor (`\x1b[?25l`), and registers the `SIGWINCH` flag. Runtime error if not a TTY. |
+| `term::open() -> Terminal` | `TermOpen` | No | Saves the current `termios`, enters raw mode, enables the alternate screen (`\x1b[?1049h`), hides the cursor (`\x1b[?25l`), creates a `SIGWINCH` self-pipe, and enforces a single active `Terminal` session guard. Runtime error if not a TTY or if another session is already active. |
 | `term::close(t: Terminal)` | `TermClose` | No | Restores the cursor (`\x1b[?25h`), returns to the main screen (`\x1b[?1049l`), restores saved `termios`, and releases the resource. |
 | `term::cols(t: &mut Terminal) -> i32` | `TermCols` | No | Current terminal width in columns (`1..=1000`). Defaults to `80` if the query fails. |
 | `term::rows(t: &mut Terminal) -> i32` | `TermRows` | No | Current terminal height in rows (`1..=500`). Defaults to `24` if the query fails. |
@@ -76,11 +76,16 @@ A single `i32` return value absorbs platform-specific escape-sequence difference
 | `1001` | Enter (`\r` / `\n`) | Confirm / select |
 | `1002` | Escape (`0x1B` alone) | Cancel / previous screen |
 | `1003` | Tab (`0x09`) | Move panel/field focus |
-| `1004` | Backspace (`0x7F` / `0x08`) | Delete input |
-| `1010` / `1011` / `1012` / `1013` | Arrow keys Up / Down / Left / Right | Decoded from `ESC[A`–`ESC[D` |
+| `1004` | Backspace (`0x7F` / `0x08`) | Delete backward |
+| `1005` | Delete (`ESC[3~`) | Forward delete key |
+| `1010` / `1011` / `1012` / `1013` | Arrow keys Up / Down / Left / Right | Decoded from `ESC[A`–`ESC[D` and `ESCOA`–`ESCOD` |
 | `1020` / `1021` | PageUp / PageDown | `ESC[5~`, `ESC[6~` |
+| `1022` / `1023` | Home / End | `ESC[H`, `ESCOH`, `ESC[1~`, `ESC[7~` / `ESC[F`, `ESCOF`, `ESC[4~`, `ESC[8~` |
 | `1099` | Ctrl-C (`0x03`) | Safe graceful exit request |
-| `2000` | Terminal window resized (`SIGWINCH`) | Re-query `term::cols`/`term::rows` afterward |
+| `2000` | Terminal window resized (`SIGWINCH`) | Self-pipe wake interrupts `poll` reliably; re-query `term::cols`/`term::rows` afterward |
+| `16777216 + cp` | Printable UTF-8 Unicode scalar (`cp >= 0xA0`, excluding surrogates) | Avoids collisions between non-ASCII code points (e.g., `U+044B == 1099`) and special event codes |
+
+Complete unrecognized CSI (`ESC[...]`), SS3 (`ESCO...`), and OSC/DCS sequences are drained completely before returning `0` so trailing bytes never leak into subsequent reads or trigger spurious `Esc` (`1002`) events.
 
 ### 4.4 Terminal Restoration and Crash-Safety Contract
 
@@ -138,9 +143,9 @@ Building directly on the seven built-in `term::*` primitives without adding exte
 | **Hybrid CLI vs TUI Resolution** | `UiMode`, `select_mode`, `resolve_mode(has_cli_override)` | Runs one-shot scriptable CLI when positional args, `--no-tui`/`--cli`, or non-TTY pipes/CI are active; launches interactive TUI only on real TTYs. |
 | **Terminal Capability Probing** | `TerminalCaps`, `caps_default`, `caps_from_env`, `detect_caps`, `border_for_caps` | Probes `NO_COLOR`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TMUX`, and `SSH_TTY` conservatively (`dumb`/`vt100` -> `BorderStyle::Ascii`, `TMUX` disables direct sync/hyperlinks). |
 | **4-Tier Color & SGR Styling** | `color_rgb`, `color_256`, `rgb_to_256`, `rgb_to_ansi16`, `downsample_color`, `Style` (`italic`, `strikethrough`), `sgr_for_style` | Downsamples TrueColor/256-color to `TrueColor`/`256`/`16`/`Mono` and omits color SGR sequences completely when `NO_COLOR` or `Mono` is active. |
-| **Double-Buffered Cell-Diff Screen & Sync Output** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | Compares `front` and `back` cell grids (`cols * rows`), wraps non-empty frames in `DECSET 2026` (`\x1b[?2026h`..`\x1b[?2026l`) when supported, and emits only changed cells. |
-| **Typed Events, Titles & Hyperlinks** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | Decodes keys, arrows, PageUp/Down, Ctrl-C, and `SIGWINCH` resize cleanly via `&Event`, strips control bytes in `OSC 0` titles and `OSC 8` hyperlinks, and degrades links to plain labels when unsupported. |
-| **UTF-8 / CJK Display Width** | `display_width`, `truncate_width`, `utf8_char_width` | Treats box-drawing (`0xE2`) and block elements (`▁..█`, `░`) as width 1 and CJK/Hangul (`0xE3..0xED`, 4-byte) as width 2, maintaining wide-char cell invariants on overwrite. |
+| **Double-Buffered Cell-Diff Screen & Sync Output** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | Performs a fused single-pass diff and front-buffer update in `screen_commit`, wraps non-empty frames in `DECSET 2026` (`\x1b[?2026h`..`\x1b[?2026l`) when supported, and emits only changed cells without per-escape `Bytes` allocations. |
+| **Typed Events, Titles & Hyperlinks** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | Decodes ASCII/UTF-8 `Char(cp)`, arrows, `Delete`, `Home`/`End`, `PageUp`/`PageDown`, `CtrlC`, and `SIGWINCH` resize cleanly via `&Event`, strips control bytes in `OSC 0` titles and `OSC 8` hyperlinks, and degrades links to plain labels when unsupported. |
+| **UTF-8 / CJK Display Width** | `decode_utf8_scalar`, `codepoint_width`, `display_width`, `truncate_width`, `utf8_char_width` | Uses full RFC 3629 UTF-8 scalar decoding and Unicode East Asian Width / combining tables (`0` for combining marks, ZWJ, variation selectors; `1` for ASCII, box-drawing, block elements, halfwidth Katakana, `U+FFFD`; `2` for Hangul, CJK, wide symbols/emoji), maintaining wide-char cell invariants on overwrite. |
 | **Responsive Layout & Widgets** | `LayoutBreakpoint`, `split_chrome`, `split_responsive`, `centered_rect`, `BorderStyle::Ascii`, `draw_box`, `ListState`/`draw_picker`, `TextInputState`, `FocusRing`, `KeyHint`/`draw_keymap_bar`, `draw_status_bar`, `draw_gauge`, `draw_sparkline`, `draw_paragraph`, `draw_tabs`, `draw_table`, `draw_dialog`, `draw_scrollbar` | Switches side-by-side splits to vertical stacking on compact terminals (`SIGWINCH`), displays keyboard shortcuts on screen, filters control characters, and falls back to ASCII gauges/sparklines/scrollbars/borders when Unicode box drawing is unavailable. |
 | **Headless 3-Engine UI Testing** | `TestInput`, `push_*`, `test_next_event`, `screen_plain_text`, `screen_contains` | Tests navigation, `Tab` focus changes, text editing, resize reflow, capability degradation, and cancellation deterministically across AST, MIR, and LLVM Native without a TTY. |
 
