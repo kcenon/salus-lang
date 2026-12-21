@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -217,6 +218,30 @@ class CliCrossTargetTest(unittest.TestCase):
             rel_sbom = json.loads(sbom_text)
             self.assertEqual(rel_sbom.get("bomFormat"), "CycloneDX")
             self.assertEqual(rel_sbom.get("specVersion"), "1.5")
+            self.assertRegex(
+                rel_sbom.get("serialNumber", ""),
+                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            )
+            sbom_out_2 = tmp / "release_2.cyclonedx.sbom.json"
+            sbom_proc_2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "generate_release_sbom.py"),
+                    "--archive-dir",
+                    str(archive),
+                    "--salus-bin",
+                    str(SALUS),
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--output",
+                    str(sbom_out_2),
+                ],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_proc_2.returncode, 0, sbom_proc_2.stdout + sbom_proc_2.stderr)
+            self.assertEqual(sbom_out_2.read_text(encoding="utf-8"), sbom_text)
             archive_paths = {
                 p["value"]
                 for comp in rel_sbom.get("components", [])

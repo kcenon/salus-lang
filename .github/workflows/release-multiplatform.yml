@@ -252,7 +252,7 @@ jobs:
             --target "${TARGET_TRIPLE}" \
             --output "dist/${ARTIFACT_NAME}.cyclonedx.sbom.json"
           python3 -IB - <<'EOF'
-          import hashlib, json, os, subprocess, sys, tempfile
+          import hashlib, json, os, re, subprocess, sys, tempfile
           from pathlib import Path
           sys.path.insert(0, "tools")
           import g4_review_dossier as g4
@@ -273,6 +273,12 @@ jobs:
           for fake_eol in ("2028-12-31", "2029-12-31", "2030-12-31", "2029-09-07"):
               assert fake_eol not in sbom_text, f"fabricated EOL {fake_eol} in {sbom_path}"
           sbom = json.loads(sbom_text)
+          assert sbom.get("bomFormat") == "CycloneDX", sbom.get("bomFormat")
+          assert sbom.get("specVersion") == "1.5", sbom.get("specVersion")
+          assert re.fullmatch(
+              r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+              sbom.get("serialNumber", ""),
+          ), f"invalid or missing CycloneDX serialNumber: {sbom.get('serialNumber')!r}"
           comps = {c["name"] for c in sbom["components"]}
           for req_comp in (
               "salus",
