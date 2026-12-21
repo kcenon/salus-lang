@@ -2241,8 +2241,16 @@ int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_
 
 /* ---------------- DIMSE / Upper Layer (PS3.8 / PS3.7) TCP & TLS 1.3 ---------------- */
 
+static pthread_once_t g_pacs_sigpipe_once = PTHREAD_ONCE_INIT;
+static void pacs_ignore_sigpipe_once(void) {
+#if defined(SIGPIPE)
+    (void)signal(SIGPIPE, SIG_IGN);
+#endif
+}
+
 typedef struct {
     int fd;
+    int wake_fd;
 #if !defined(SALUS_PACS_NO_TLS)
     SSL_CTX* ctx;
     SSL* ssl;
@@ -2261,13 +2269,20 @@ typedef struct {
     int wake_pipe[2];
     int32_t port;
     int stop_requested;
+    int active_conns;
     int32_t received_count;
 #if !defined(SALUS_PACS_NO_TLS)
     SSL_CTX* tls_ctx;
 #endif
     pthread_t thread;
     pthread_mutex_t mu;
+    pthread_cond_t conn_cv;
 } DimseServerSlot;
+
+typedef struct {
+    DimseServerSlot* srv;
+    int cfd;
+} ScpConnArg;
 
 static DimseServerSlot g_srv[MAX_SERVERS];
 static pthread_mutex_t g_srv_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -2303,19 +2318,40 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
+static int wait_fd_rw_stop(int fd, int want_write, int64_t deadline_ms, int wake_fd) {
+    for (;;) {
+        int64_t rem = deadline_ms - now_ms();
+        if (rem <= 0) return -1;
+        int timeout_i = (rem > 60000LL) ? 60000 : (int)rem;
+        struct pollfd pfds[2];
+        nfds_t nfds = 1;
+        pfds[0].fd = fd;
+        pfds[0].events = want_write ? POLLOUT : POLLIN;
+        pfds[0].revents = 0;
+        if (wake_fd >= 0) {
+            pfds[1].fd = wake_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+        }
+        int rc = poll(pfds, nfds, timeout_i);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (rc == 0) return -1;
+        if (wake_fd >= 0 && (pfds[1].revents & POLLIN)) return -1;
+        if (pfds[0].revents & (POLLERR | POLLNVAL)) return -1;
+        return 0;
+    }
+}
+
 static int wait_fd_rw(int fd, int want_write, int64_t deadline_ms) {
-    int64_t rem = deadline_ms - now_ms();
-    if (rem <= 0) return -1;
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = want_write ? POLLOUT : POLLIN;
-    pfd.revents = 0;
-    int timeout_i = (rem > 60000LL) ? 60000 : (int)rem;
-    int rc = poll(&pfd, 1, timeout_i);
-    return (rc > 0) ? 0 : -1;
+    return wait_fd_rw_stop(fd, want_write, deadline_ms, -1);
 }
 
 static int set_nonblocking_and_nosigpipe(int fd) {
+    (void)pthread_once(&g_pacs_sigpipe_once, pacs_ignore_sigpipe_once);
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
 #ifdef SO_NOSIGPIPE
@@ -2340,7 +2376,7 @@ static int transport_write_all(DimseTransport* t, const uint8_t* data, size_t le
             }
             int err = SSL_get_error(t->ssl, n);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (wait_fd_rw(t->fd, err == SSL_ERROR_WANT_WRITE, deadline_ms) != 0) return -1;
+                if (wait_fd_rw_stop(t->fd, err == SSL_ERROR_WANT_WRITE, deadline_ms, t->wake_fd) != 0) return -1;
                 continue;
             }
             return -1;
@@ -2357,7 +2393,7 @@ static int transport_write_all(DimseTransport* t, const uint8_t* data, size_t le
         }
         if (n < 0 && (errno == EINTR)) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (wait_fd_rw(t->fd, 1, deadline_ms) != 0) return -1;
+            if (wait_fd_rw_stop(t->fd, 1, deadline_ms, t->wake_fd) != 0) return -1;
             continue;
         }
         return -1;
@@ -2378,7 +2414,7 @@ static int transport_read_exact(DimseTransport* t, uint8_t* dst, size_t len, int
             }
             int err = SSL_get_error(t->ssl, n);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (wait_fd_rw(t->fd, err == SSL_ERROR_WANT_WRITE, deadline_ms) != 0) return -1;
+                if (wait_fd_rw_stop(t->fd, err == SSL_ERROR_WANT_WRITE, deadline_ms, t->wake_fd) != 0) return -1;
                 continue;
             }
             return -1;
@@ -2392,7 +2428,7 @@ static int transport_read_exact(DimseTransport* t, uint8_t* dst, size_t len, int
         if (n == 0) return -1;
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (wait_fd_rw(t->fd, 0, deadline_ms) != 0) return -1;
+            if (wait_fd_rw_stop(t->fd, 0, deadline_ms, t->wake_fd) != 0) return -1;
             continue;
         }
         return -1;
@@ -2833,6 +2869,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
     DimseTransport t;
     memset(&t, 0, sizeof(t));
     t.fd = cfd;
+    t.wake_fd = srv->wake_pipe[0];
     int64_t deadline = now_ms() + 15000LL;
 
 #if !defined(SALUS_PACS_NO_TLS)
@@ -2850,7 +2887,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
             if (rc == 1) break;
             int err = SSL_get_error(ssl, rc);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (wait_fd_rw(cfd, err == SSL_ERROR_WANT_WRITE, deadline) != 0) {
+                if (wait_fd_rw_stop(cfd, err == SSL_ERROR_WANT_WRITE, deadline, t.wake_fd) != 0) {
                     transport_close(&t);
                     return;
                 }
@@ -3117,10 +3154,61 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
     transport_close(&t);
 }
 
+static int parse_bind_host(const char* raw_host, char* bare_buf, size_t bare_cap) {
+    if (!raw_host || raw_host[0] == '\0' || !bare_buf || bare_cap < 4u) return 0;
+    size_t n = strlen(raw_host);
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)raw_host[i];
+        if (c <= 0x20u || c == 0x7Fu) return 0;
+    }
+    const char* start = raw_host;
+    size_t len = n;
+    int bracketed = 0;
+    if (raw_host[0] == '[') {
+        if (n <= 2u || raw_host[n - 1u] != ']') return 0;
+        start = raw_host + 1;
+        len = n - 2u;
+        bracketed = 1;
+    } else if (strchr(raw_host, '[') != NULL || strchr(raw_host, ']') != NULL) {
+        return 0;
+    }
+    if (len == 0u || len >= bare_cap) return 0;
+    memcpy(bare_buf, start, len);
+    bare_buf[len] = '\0';
+    if (strchr(bare_buf, '[') != NULL || strchr(bare_buf, ']') != NULL) return 0;
+
+    char ip_only[512];
+    const char* pct = strchr(bare_buf, '%');
+    size_t ip_len = pct ? (size_t)(pct - bare_buf) : len;
+    if (pct && pct[1] == '\0') return 0;
+    if (ip_len == 0u || ip_len >= sizeof(ip_only)) return 0;
+    memcpy(ip_only, bare_buf, ip_len);
+    ip_only[ip_len] = '\0';
+
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+    if (!bracketed && !pct && inet_pton(AF_INET, ip_only, &ipv4) == 1) return 1;
+    if (inet_pton(AF_INET6, ip_only, &ipv6) == 1) return 1;
+    if (bracketed || pct || strchr(bare_buf, ':') != NULL) return 0;
+    return 1;
+}
+
+static void* scp_conn_worker(void* arg) {
+    ScpConnArg* ca = (ScpConnArg*)arg;
+    DimseServerSlot* srv = ca->srv;
+    int cfd = ca->cfd;
+    free(ca);
+    scp_handle_connection(srv, cfd);
+    pthread_mutex_lock(&srv->mu);
+    srv->active_conns -= 1;
+    pthread_cond_broadcast(&srv->conn_cv);
+    pthread_mutex_unlock(&srv->mu);
+    return NULL;
+}
+
 static void* scp_accept_loop(void* arg) {
     DimseServerSlot* srv = (DimseServerSlot*)arg;
     while (!scp_stop_requested(srv)) {
-
         struct pollfd pfds[2];
         pfds[0].fd = srv->listen_fd;
         pfds[0].events = POLLIN;
@@ -3133,17 +3221,54 @@ static void* scp_accept_loop(void* arg) {
         if (pfds[1].revents & POLLIN) break;
         if (pfds[0].revents & POLLIN) {
             int cfd = accept(srv->listen_fd, NULL, NULL);
-            if (cfd >= 0) {
-                scp_handle_connection(srv, cfd);
+            if (cfd < 0) continue;
+
+            pthread_mutex_lock(&srv->mu);
+            if (srv->stop_requested || srv->active_conns >= SALUS_PACS_MAX_SCP_CONCURRENCY) {
+                pthread_mutex_unlock(&srv->mu);
+                close(cfd);
+                continue;
+            }
+            srv->active_conns += 1;
+            pthread_mutex_unlock(&srv->mu);
+
+            ScpConnArg* ca = (ScpConnArg*)malloc(sizeof(ScpConnArg));
+            pthread_attr_t attr;
+            if (!ca || pthread_attr_init(&attr) != 0) {
+                free(ca);
+                pthread_mutex_lock(&srv->mu);
+                srv->active_conns -= 1;
+                pthread_cond_broadcast(&srv->conn_cv);
+                pthread_mutex_unlock(&srv->mu);
+                close(cfd);
+                continue;
+            }
+            (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            ca->srv = srv;
+            ca->cfd = cfd;
+            pthread_t worker_th;
+            int prc = pthread_create(&worker_th, &attr, scp_conn_worker, ca);
+            (void)pthread_attr_destroy(&attr);
+            if (prc != 0) {
+                free(ca);
+                pthread_mutex_lock(&srv->mu);
+                srv->active_conns -= 1;
+                pthread_cond_broadcast(&srv->conn_cv);
+                pthread_mutex_unlock(&srv->mu);
+                close(cfd);
             }
         }
     }
     return NULL;
 }
 
-static int32_t start_scp_common(const char* ae_title, int32_t port, const char* store_dir,
+static int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t port, const char* store_dir,
                                 int use_tls, const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    if (!is_valid_ae(ae_title) || port < 0 || port > 65535) return SALUS_PACS_ERR_INVALID;
+    char bare_host[512];
+    if (!parse_bind_host(bind_host, bare_host, sizeof(bare_host)) ||
+        !is_valid_ae(ae_title) || port < 0 || port > 65535) {
+        return SALUS_PACS_ERR_INVALID;
+    }
     int has_store = (store_dir && store_dir[0] != '\0');
     if (has_store) {
         struct stat st;
@@ -3182,36 +3307,62 @@ static int32_t start_scp_common(const char* ae_title, int32_t port, const char* 
     }
 #endif
 
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(bare_host, port_str, &hints, &res) != 0 || !res) {
+#if !defined(SALUS_PACS_NO_TLS)
+        if (tls_ctx) SSL_CTX_free(tls_ctx);
+#endif
+        return SALUS_PACS_ERR_IO;
+    }
+
+    int lfd = -1;
+    for (struct addrinfo* rp = res; rp != NULL; rp = rp->ai_next) {
+        int sfd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (sfd < 0) continue;
+        int yes = 1;
+        (void)setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        if (bind(sfd, rp->ai_addr, rp->ai_addrlen) == 0 && listen(sfd, 32) == 0) {
+            lfd = sfd;
+            break;
+        }
+        close(sfd);
+    }
+    freeaddrinfo(res);
     if (lfd < 0) {
 #if !defined(SALUS_PACS_NO_TLS)
         if (tls_ctx) SSL_CTX_free(tls_ctx);
 #endif
         return SALUS_PACS_ERR_IO;
     }
-    int yes = 1;
-    (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(0x7f000001u);
-    addr.sin_port = htons((uint16_t)port);
-    if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 16) != 0) {
+
+    struct sockaddr_storage bound_addr;
+    socklen_t alen = sizeof(bound_addr);
+    if (getsockname(lfd, (struct sockaddr*)&bound_addr, &alen) != 0) {
         close(lfd);
 #if !defined(SALUS_PACS_NO_TLS)
         if (tls_ctx) SSL_CTX_free(tls_ctx);
 #endif
         return SALUS_PACS_ERR_IO;
     }
-    socklen_t alen = sizeof(addr);
-    if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) {
+    int32_t bound_port = 0;
+    if (bound_addr.ss_family == AF_INET) {
+        bound_port = (int32_t)ntohs(((const struct sockaddr_in*)&bound_addr)->sin_port);
+    } else if (bound_addr.ss_family == AF_INET6) {
+        bound_port = (int32_t)ntohs(((const struct sockaddr_in6*)&bound_addr)->sin6_port);
+    } else {
         close(lfd);
 #if !defined(SALUS_PACS_NO_TLS)
         if (tls_ctx) SSL_CTX_free(tls_ctx);
 #endif
         return SALUS_PACS_ERR_IO;
     }
-    int32_t bound_port = (int32_t)ntohs(addr.sin_port);
     int fds[2] = {-1, -1};
     if (pipe(fds) != 0) {
         close(lfd);
@@ -3252,13 +3403,16 @@ static int32_t start_scp_common(const char* ae_title, int32_t port, const char* 
     s->wake_pipe[1] = fds[1];
     s->port = bound_port;
     s->stop_requested = 0;
+    s->active_conns = 0;
     s->received_count = 0;
 #if !defined(SALUS_PACS_NO_TLS)
     s->tls_ctx = tls_ctx;
 #endif
     pthread_mutex_init(&s->mu, NULL);
+    pthread_cond_init(&s->conn_cv, NULL);
     int32_t handle = encode_srv_handle(found, next_gen);
     if (pthread_create(&s->thread, NULL, scp_accept_loop, s) != 0) {
+        pthread_cond_destroy(&s->conn_cv);
         pthread_mutex_destroy(&s->mu);
         s->in_use = 0;
         pthread_mutex_unlock(&g_srv_mu);
@@ -3273,17 +3427,32 @@ static int32_t start_scp_common(const char* ae_title, int32_t port, const char* 
     return handle;
 }
 
+int32_t salus_rt_dimse_echo_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port) {
+    return start_scp_common(bind_host, ae_title, port, "", 0, NULL, NULL, NULL);
+}
+
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
-    return start_scp_common(ae_title, port, "", 0, NULL, NULL, NULL);
+    return start_scp_common("127.0.0.1", ae_title, port, "", 0, NULL, NULL, NULL);
+}
+
+int32_t salus_rt_dimse_store_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                            const char* store_dir) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, 0, NULL, NULL, NULL);
 }
 
 int32_t salus_rt_dimse_store_scp_start(const char* ae_title, int32_t port, const char* store_dir) {
-    return start_scp_common(ae_title, port, store_dir, 0, NULL, NULL, NULL);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, 0, NULL, NULL, NULL);
+}
+
+int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                const char* store_dir,
+                                                const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, 1, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, const char* store_dir,
                                            const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common(ae_title, port, store_dir, 1, cert_pem, key_pem, ca_pem);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, 1, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_scp_port(int32_t server_handle) {
@@ -3320,14 +3489,19 @@ int32_t salus_rt_dimse_scp_stop(int32_t server_handle) {
     s->stop_requested = 1;
     pthread_mutex_unlock(&s->mu);
     const char wake = 'x';
-    ssize_t wrote = write(s->wake_pipe[1], &wake, 1);
-    (void)wrote;
+    if (write(s->wake_pipe[1], &wake, 1) < 0) {}
     pthread_t th = s->thread;
     /* Mark closing immediately to prevent ABA reuse while joining without releasing slot early */
     s->closing = 1;
     pthread_mutex_unlock(&g_srv_mu);
 
     (void)pthread_join(th, NULL);
+
+    pthread_mutex_lock(&s->mu);
+    while (s->active_conns > 0) {
+        pthread_cond_wait(&s->conn_cv, &s->mu);
+    }
+    pthread_mutex_unlock(&s->mu);
 
     pthread_mutex_lock(&g_srv_mu);
     close(s->listen_fd);
@@ -3336,6 +3510,7 @@ int32_t salus_rt_dimse_scp_stop(int32_t server_handle) {
 #if !defined(SALUS_PACS_NO_TLS)
     if (s->tls_ctx) SSL_CTX_free(s->tls_ctx);
 #endif
+    pthread_cond_destroy(&s->conn_cv);
     pthread_mutex_destroy(&s->mu);
     memset(s, 0, sizeof(*s));
     s->gen = prev_gen;
@@ -3426,6 +3601,7 @@ static int scu_connect_assoc(const char* host, int32_t port,
 
     memset(out_t, 0, sizeof(*out_t));
     out_t->fd = fd;
+    out_t->wake_fd = -1;
 
 #if !defined(SALUS_PACS_NO_TLS)
     if (use_tls) {
@@ -3461,7 +3637,7 @@ static int scu_connect_assoc(const char* host, int32_t port,
         int is_ip = (inet_pton(AF_INET, host, ipbuf) == 1 || inet_pton(AF_INET6, host, ipbuf) == 1);
         if (!is_ip) (void)SSL_set_tlsext_host_name(ssl, host);
         int id_ok = is_ip ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host)
-                          : SSL_set1_host(ssl, host);
+                          : X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), host, 0);
         if (id_ok != 1) {
             SSL_free(ssl);
             SSL_CTX_free(ctx);
@@ -3601,20 +3777,6 @@ static int32_t scu_c_store_impl(const char* host, int32_t port,
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_INVALID;
     }
-    ByteBuf ds_exp = {NULL, 0u, 0u}, ds_imp = {NULL, 0u, 0u};
-    OutSink s_exp = {NULL, &ds_exp};
-    if (encode_dataset_body(ds, 1, 1, 0, &s_exp) != 0) {
-        free(ds_exp.data);
-        pthread_mutex_unlock(&g_pacs_mu);
-        return SALUS_PACS_ERR_IO;
-    }
-    OutSink s_imp = {NULL, &ds_imp};
-    if (encode_dataset_body(ds, 0, 1, 0, &s_imp) != 0) {
-        free(ds_exp.data);
-        free(ds_imp.data);
-        pthread_mutex_unlock(&g_pacs_mu);
-        return SALUS_PACS_ERR_IO;
-    }
     pthread_mutex_unlock(&g_pacs_mu);
 
     DimseTransport t;
@@ -3624,13 +3786,28 @@ static int32_t scu_c_store_impl(const char* host, int32_t port,
                                     use_tls, ca_pem, client_cert_pem, client_key_pem,
                                     timeout_ms, &t, ts_uid, &max_pdu);
     if (crc != SALUS_PACS_OK) {
-        free(ds_exp.data);
-        free(ds_imp.data);
         return crc;
     }
 
     int64_t deadline = now_ms() + (int64_t)timeout_ms;
-    const ByteBuf* chosen_ds = (strcmp(ts_uid, kDicomTsExplicitLe) == 0) ? &ds_exp : &ds_imp;
+    int use_explicit = (strcmp(ts_uid, kDicomTsExplicitLe) == 0);
+
+    ByteBuf ds_encoded = {NULL, 0u, 0u};
+    pthread_mutex_lock(&g_pacs_mu);
+    ds = get_ds_locked(dataset_handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        scu_release_and_close(&t, deadline);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    OutSink s_enc = {NULL, &ds_encoded};
+    if (encode_dataset_body(ds, use_explicit, 1, 0, &s_enc) != 0) {
+        free(ds_encoded.data);
+        pthread_mutex_unlock(&g_pacs_mu);
+        scu_release_and_close(&t, deadline);
+        return SALUS_PACS_ERR_IO;
+    }
+    pthread_mutex_unlock(&g_pacs_mu);
 
     ByteBuf tail = {NULL, 0u, 0u}, cmd_rq = {NULL, 0u, 0u}, ds_rx = {NULL, 0u, 0u};
     uint8_t cf_b[2], mid_b[2], pri_b[2], dst_b[2];
@@ -3648,10 +3825,9 @@ static int32_t scu_c_store_impl(const char* host, int32_t port,
     free(tail.data);
 
     int tx_err = send_pdata_fragments(&t, 1u, 1, cmd_rq.data, cmd_rq.len, max_pdu, deadline) != 0 ||
-                 send_pdata_fragments(&t, 1u, 0, chosen_ds->data, chosen_ds->len, max_pdu, deadline) != 0;
+                 send_pdata_fragments(&t, 1u, 0, ds_encoded.data, ds_encoded.len, max_pdu, deadline) != 0;
     free(cmd_rq.data);
-    free(ds_exp.data);
-    free(ds_imp.data);
+    free(ds_encoded.data);
     if (tx_err) {
         transport_close(&t);
         return SALUS_PACS_ERR_IO;
@@ -3700,3 +3876,26 @@ int32_t salus_rt_dimse_c_store_tls(const char* host, int32_t port,
                                    const char* client_key_pem, int32_t timeout_ms) {
     return scu_c_store_impl(host, port, calling_ae, called_ae, dataset_handle, 1, ca_pem, client_cert_pem, client_key_pem, timeout_ms);
 }
+
+#if defined(SALUS_ENABLE_PACS_FUZZ_HOOKS)
+int32_t salus_rt_pacs_fuzz_ul_assoc_ac(const uint8_t* data, size_t len) {
+    if (!data && len > 0u) return SALUS_PACS_ERR_INVALID;
+    static const uint8_t empty = 0u;
+    const uint8_t* ptr = data ? data : &empty;
+    char ts_uid[65];
+    uint32_t max_pdu = 0u;
+    return (parse_assoc_ac(ptr, len, 1u, ts_uid, &max_pdu) == 0) ? SALUS_PACS_OK : SALUS_PACS_ERR_BAD_DICM;
+}
+
+int32_t salus_rt_pacs_fuzz_dataset_span(const uint8_t* data, size_t len, int32_t explicit_vr) {
+    if (!data && len > 0u) return SALUS_PACS_ERR_INVALID;
+    static const uint8_t empty = 0u;
+    const uint8_t* ptr = data ? data : &empty;
+    DicomDataset ds;
+    memset(&ds, 0, sizeof(ds));
+    SpanReader sr = {ptr, len, 0u};
+    int32_t rc = parse_dataset_span(&sr, explicit_vr != 0, 0, 0, 0, &ds);
+    free_dataset_tags_locked(&ds);
+    return rc;
+}
+#endif

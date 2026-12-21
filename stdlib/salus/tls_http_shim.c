@@ -133,6 +133,49 @@ static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
     return validate_utf8_stream_prefix(s, len, &valid_len, &pending_len) && pending_len == 0;
 }
 
+static int hex_nibble_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static int decode_hex_bytes(const char* hex, uint8_t** out_bytes, size_t* out_len) {
+    if (!out_bytes || !out_len) return SALUS_NET_ERR_INVALID;
+    *out_bytes = NULL;
+    *out_len = 0u;
+    if (!hex || hex[0] == '\0') return SALUS_NET_OK;
+    size_t hlen = strlen(hex);
+    if ((hlen % 2u) != 0u || (hlen / 2u) > (size_t)MAX_IO_BYTES) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    size_t blen = hlen / 2u;
+    uint8_t* raw = (uint8_t*)malloc(blen > 0u ? blen : 1u);
+    if (!raw) return SALUS_NET_ERR_IO;
+    for (size_t i = 0u; i < blen; ++i) {
+        int hi = hex_nibble_val(hex[i * 2u]);
+        int lo = hex_nibble_val(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            free(raw);
+            return SALUS_NET_ERR_INVALID;
+        }
+        raw[i] = (uint8_t)(((unsigned int)hi << 4) | (unsigned int)lo);
+    }
+    *out_bytes = raw;
+    *out_len = blen;
+    return SALUS_NET_OK;
+}
+
+static const char* find_crlfcrlf_span(const char* s, size_t len) {
+    if (!s || len < 4u) return NULL;
+    for (size_t i = 0u; i + 4u <= len; ++i) {
+        if (s[i] == '\r' && s[i + 1u] == '\n' && s[i + 2u] == '\r' && s[i + 3u] == '\n') {
+            return s + i;
+        }
+    }
+    return NULL;
+}
+
 #if !defined(SALUS_NET_PARSER_ONLY)
 static const char* http_reason_phrase(int32_t code) {
     switch (code) {
@@ -188,6 +231,41 @@ typedef struct {
     char* headers_crlf;
 } HttpRespSlot;
 
+typedef struct {
+    char* ret_buf;
+    int32_t read_bytes_handle;
+    char* read_bytes_hex;
+    size_t read_bytes_hex_len;
+    int32_t read_str_handle;
+    char* read_str_buf;
+    size_t read_str_len;
+} SalusNetTlsState;
+
+static void clear_net_tls_bytes(SalusNetTlsState* st) {
+    if (!st) return;
+    free(st->read_bytes_hex);
+    st->read_bytes_hex = NULL;
+    st->read_bytes_hex_len = 0u;
+    st->read_bytes_handle = 0;
+}
+
+static void clear_net_tls_str(SalusNetTlsState* st) {
+    if (!st) return;
+    free(st->read_str_buf);
+    st->read_str_buf = NULL;
+    st->read_str_len = 0u;
+    st->read_str_handle = 0;
+}
+
+static void net_tls_state_free(void* ptr) {
+    SalusNetTlsState* st = (SalusNetTlsState*)ptr;
+    if (!st) return;
+    free(st->ret_buf);
+    clear_net_tls_bytes(st);
+    clear_net_tls_str(st);
+    free(st);
+}
+
 static TlsSlot g_tls[MAX_TLS_SLOTS];
 static pthread_mutex_t g_tls_io_mu[MAX_TLS_SLOTS];
 static HttpRespSlot g_resp[MAX_RESP_SLOTS];
@@ -197,7 +275,7 @@ static pthread_once_t g_net_tls_once = PTHREAD_ONCE_INIT;
 static int g_net_tls_ready = 0;
 
 static void net_tls_key_init(void) {
-    if (pthread_key_create(&g_net_tls_key, free) == 0) {
+    if (pthread_key_create(&g_net_tls_key, net_tls_state_free) == 0) {
         g_net_tls_ready = 1;
     }
     for (int i = 0; i < MAX_TLS_SLOTS; ++i) {
@@ -209,17 +287,28 @@ static void ensure_net_init(void) {
     (void)pthread_once(&g_net_tls_once, net_tls_key_init);
 }
 
-static char* net_alloc_thread_local(size_t size) {
+static SalusNetTlsState* get_net_tls_state(int create) {
     ensure_net_init();
     if (!g_net_tls_ready) return NULL;
-    char* prev = (char*)pthread_getspecific(g_net_tls_key);
+    SalusNetTlsState* st = (SalusNetTlsState*)pthread_getspecific(g_net_tls_key);
+    if (!st && create) {
+        st = (SalusNetTlsState*)calloc(1u, sizeof(SalusNetTlsState));
+        if (!st) return NULL;
+        if (pthread_setspecific(g_net_tls_key, st) != 0) {
+            free(st);
+            return NULL;
+        }
+    }
+    return st;
+}
+
+static char* net_alloc_thread_local(size_t size) {
+    SalusNetTlsState* st = get_net_tls_state(1);
+    if (!st) return NULL;
     char* copy = (char*)malloc(size);
     if (!copy) return NULL;
-    if (pthread_setspecific(g_net_tls_key, copy) != 0) {
-        free(copy);
-        return NULL;
-    }
-    free(prev);
+    free(st->ret_buf);
+    st->ret_buf = copy;
     return copy;
 }
 
@@ -1024,15 +1113,131 @@ int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t 
     return tls_write_bytes_deadline(stream_handle, data, total, timeout_ms);
 }
 
-const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
-    if (!valid_timeout(timeout_ms) || max_bytes < 1 || max_bytes > MAX_IO_BYTES) return "";
-    ensure_net_init();
+int32_t salus_rt_tls_write_bytes_hex(int32_t stream_handle, const char* hex_bytes, int32_t timeout_ms) {
+    if (!hex_bytes || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
+    uint8_t* raw = NULL;
+    size_t total = 0u;
+    int32_t drc = decode_hex_bytes(hex_bytes, &raw, &total);
+    if (drc != SALUS_NET_OK) return drc;
+    int32_t rc = tls_write_bytes_deadline(stream_handle, (const char*)raw, total, timeout_ms);
+    free(raw);
+    return rc;
+}
+
+static char* encode_hex_alloc(const uint8_t* data, size_t len) {
+    static const char kHex[] = "0123456789abcdef";
+    char* out = (char*)malloc(len * 2u + 1u);
+    if (!out) return NULL;
+    for (size_t i = 0u; i < len; ++i) {
+        out[i * 2u] = kHex[(data[i] >> 4) & 0x0Fu];
+        out[i * 2u + 1u] = kHex[data[i] & 0x0Fu];
+    }
+    out[len * 2u] = '\0';
+    return out;
+}
+
+int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
+    SalusNetTlsState* st = get_net_tls_state(1);
+    if (st) clear_net_tls_bytes(st);
+    if (!valid_timeout(timeout_ms) || max_bytes < 1 || max_bytes > MAX_IO_BYTES) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (!st) return SALUS_NET_ERR_IO;
     int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
+        return SALUS_NET_ERR_NOT_FOUND;
+    }
+    int idx = (stream_handle & 0xFF) - 1;
+    int fd = slot->fd;
+    SSL* ssl = slot->ssl;
+    slot->active_ops += 1;
+    pthread_mutex_unlock(&g_net_mu);
+
+    pthread_mutex_lock(&g_tls_io_mu[idx]);
+
+    /* Drain any buffered partial UTF-8 bytes left by prior read_str calls before reading wire bytes. */
+    pthread_mutex_lock(&g_net_mu);
+    slot = get_tls_slot_raw_locked(stream_handle);
+    if (!slot || slot->closing) {
+        pthread_mutex_unlock(&g_net_mu);
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream_handle);
+        return SALUS_NET_ERR_NOT_FOUND;
+    }
+    if (slot->utf8_carry_len > 0u) {
+        size_t avail = slot->utf8_carry_len;
+        size_t take = avail < (size_t)max_bytes ? avail : (size_t)max_bytes;
+        uint8_t tmp_carry[4];
+        memcpy(tmp_carry, slot->utf8_carry, take);
+        if (avail > take) {
+            memmove(slot->utf8_carry, slot->utf8_carry + take, avail - take);
+        }
+        slot->utf8_carry_len = avail - take;
+        char* hex = encode_hex_alloc(tmp_carry, take);
+        pthread_mutex_unlock(&g_net_mu);
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream_handle);
+        if (!hex) return SALUS_NET_ERR_IO;
+        st->read_bytes_handle = stream_handle;
+        st->read_bytes_hex = hex;
+        st->read_bytes_hex_len = take * 2u;
+        return (int32_t)take;
+    }
+    pthread_mutex_unlock(&g_net_mu);
+
+    uint8_t* buf = (uint8_t*)malloc((size_t)max_bytes);
+    if (!buf) {
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream_handle);
+        return SALUS_NET_ERR_IO;
+    }
+    int timed_out = 0;
+    int clean_eof = 0;
+    int n = drive_ssl_read_once_deadline(
+        ssl, fd, (char*)buf, max_bytes, deadline, &timed_out, &clean_eof);
+    (void)clean_eof;
+
+    pthread_mutex_unlock(&g_tls_io_mu[idx]);
+    release_tls_op_and_maybe_free(stream_handle);
+
+    if (n > 0) {
+        char* hex = encode_hex_alloc(buf, (size_t)n);
+        free(buf);
+        if (!hex) return SALUS_NET_ERR_IO;
+        st->read_bytes_handle = stream_handle;
+        st->read_bytes_hex = hex;
+        st->read_bytes_hex_len = (size_t)n * 2u;
+        return (int32_t)n;
+    }
+    free(buf);
+    if (n == 0) return 0;
+    return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
+}
+
+const char* salus_rt_tls_last_read_hex(int32_t stream_handle) {
+    SalusNetTlsState* st = get_net_tls_state(0);
+    if (!st || st->read_bytes_handle != stream_handle || !st->read_bytes_hex || st->read_bytes_hex_len == 0u) {
         return "";
+    }
+    return st->read_bytes_hex;
+}
+
+int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
+    SalusNetTlsState* st = get_net_tls_state(1);
+    if (st) clear_net_tls_str(st);
+    if (!valid_timeout(timeout_ms) || max_bytes < 1 || max_bytes > MAX_IO_BYTES) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (!st) return SALUS_NET_ERR_IO;
+    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
+    pthread_mutex_lock(&g_net_mu);
+    TlsSlot* slot = get_tls_slot_locked(stream_handle);
+    if (!slot || slot->is_listener || !slot->ssl) {
+        pthread_mutex_unlock(&g_net_mu);
+        return SALUS_NET_ERR_NOT_FOUND;
     }
     int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
@@ -1050,7 +1255,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         pthread_mutex_unlock(&g_net_mu);
         pthread_mutex_unlock(&g_tls_io_mu[idx]);
         release_tls_op_and_maybe_free(stream_handle);
-        return "";
+        return SALUS_NET_ERR_NOT_FOUND;
     }
     carry_len = slot->utf8_carry_len;
     if (carry_len > 3u) carry_len = 0;
@@ -1060,7 +1265,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         pthread_mutex_unlock(&g_net_mu);
         pthread_mutex_unlock(&g_tls_io_mu[idx]);
         release_tls_op_and_maybe_free(stream_handle);
-        return "";
+        return SALUS_NET_ERR_INVALID;
     }
     slot->utf8_carry_len = 0;
     pthread_mutex_unlock(&g_net_mu);
@@ -1077,7 +1282,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         pthread_mutex_unlock(&g_net_mu);
         pthread_mutex_unlock(&g_tls_io_mu[idx]);
         release_tls_op_and_maybe_free(stream_handle);
-        return "";
+        return SALUS_NET_ERR_IO;
     }
     if (carry_len > 0) memcpy(buf, carry, carry_len);
     size_t total = carry_len;
@@ -1085,6 +1290,9 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
     size_t pending_len = 0;
     int invalid_utf8 = 0;
     int preserve_pending_on_empty = 0;
+    int saw_eof = 0;
+    int saw_timeout = 0;
+    int saw_io_err = 0;
 
     while (total < (size_t)max_bytes) {
         int timed_out = 0;
@@ -1092,10 +1300,17 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         int n = drive_ssl_read_once_deadline(
             ssl, fd, buf + total, (int)((size_t)max_bytes - total), deadline, &timed_out, &clean_eof);
         (void)clean_eof;
-        if (n <= 0) {
+        if (n < 0) {
             if (timed_out) {
+                saw_timeout = 1;
                 preserve_pending_on_empty = 1;
+            } else {
+                saw_io_err = 1;
             }
+            break;
+        }
+        if (n == 0) {
+            saw_eof = 1;
             break;
         }
         total += (size_t)n;
@@ -1117,28 +1332,39 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
     unsigned char next_carry[4] = {0, 0, 0, 0};
     size_t next_carry_len = 0;
     int emit_output = (!invalid_utf8 && valid_len > 0);
+    int32_t status = SALUS_NET_ERR_IO;
     if (emit_output) {
         if (pending_len > 0 && pending_len <= 3u) {
             memcpy(next_carry, buf + valid_len, pending_len);
             next_carry_len = pending_len;
         }
         buf[valid_len] = '\0';
-    } else if (!invalid_utf8 && preserve_pending_on_empty && total > 0 && total <= 3u) {
+        status = (int32_t)valid_len;
+    } else if (invalid_utf8) {
+        status = SALUS_NET_ERR_UTF8;
+    } else if (preserve_pending_on_empty && total > 0 && total <= 3u) {
         memcpy(next_carry, buf, total);
         next_carry_len = total;
+        status = saw_timeout ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_INVALID;
+    } else if (saw_timeout) {
+        status = SALUS_NET_ERR_TIMEOUT;
+    } else if (saw_eof) {
+        status = (total > 0u) ? SALUS_NET_ERR_UTF8 : 0;
+    } else if (saw_io_err) {
+        status = SALUS_NET_ERR_IO;
     }
 
     SSL* d_ssl = NULL;
     int d_fd = -1;
     SSL_CTX* d_ctx = NULL;
     int should_free = 0;
-    const char* ret = "";
     pthread_mutex_lock(&g_net_mu);
     slot = get_tls_slot_raw_locked(stream_handle);
     if (slot) {
         if (slot->active_ops > 0) slot->active_ops -= 1;
         if (slot->closing) {
             free(buf);
+            if (emit_output) status = SALUS_NET_ERR_NOT_FOUND;
             if (slot->active_ops == 0) {
                 detach_tls_slot_locked(slot, &d_ssl, &d_fd, &d_ctx);
                 should_free = 1;
@@ -1146,8 +1372,13 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         } else {
             if (next_carry_len > 0) memcpy(slot->utf8_carry, next_carry, next_carry_len);
             slot->utf8_carry_len = next_carry_len;
-            if (emit_output) ret = net_copy_thread_local(buf);
-            free(buf);
+            if (emit_output) {
+                st->read_str_handle = stream_handle;
+                st->read_str_buf = buf;
+                st->read_str_len = valid_len;
+            } else {
+                free(buf);
+            }
         }
     } else {
         free(buf);
@@ -1157,7 +1388,20 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
     if (should_free) {
         free_detached_tls_resources(d_ssl, d_fd, d_ctx);
     }
-    return ret;
+    return status;
+}
+
+const char* salus_rt_tls_last_read_str(int32_t stream_handle) {
+    SalusNetTlsState* st = get_net_tls_state(0);
+    if (!st || st->read_str_handle != stream_handle || !st->read_str_buf || st->read_str_len == 0u) {
+        return "";
+    }
+    return st->read_str_buf;
+}
+
+const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
+    int32_t rc = salus_rt_tls_read_str_fetch(stream_handle, max_bytes, timeout_ms);
+    return (rc > 0) ? salus_rt_tls_last_read_str(stream_handle) : "";
 }
 
 const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
@@ -1187,6 +1431,11 @@ int32_t salus_rt_tls_close(int32_t handle) {
     pthread_mutex_unlock(&g_net_mu);
     if (should_free) {
         free_detached_tls_resources(ssl, fd, ctx);
+    }
+    SalusNetTlsState* st = get_net_tls_state(0);
+    if (st) {
+        if (st->read_bytes_handle == handle) clear_net_tls_bytes(st);
+        if (st->read_str_handle == handle) clear_net_tls_str(st);
     }
     return SALUS_NET_OK;
 }
@@ -1350,38 +1599,7 @@ static int parse_extra_headers_canonical(
     return SALUS_NET_OK;
 }
 
-static int hex_nibble_val(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-}
-
-static int decode_hex_bytes(const char* hex, uint8_t** out_bytes, size_t* out_len) {
-    if (!out_bytes || !out_len) return SALUS_NET_ERR_INVALID;
-    *out_bytes = NULL;
-    *out_len = 0u;
-    if (!hex || hex[0] == '\0') return SALUS_NET_OK;
-    size_t hlen = strlen(hex);
-    if ((hlen % 2u) != 0u || (hlen / 2u) > (size_t)MAX_IO_BYTES) {
-        return SALUS_NET_ERR_INVALID;
-    }
-    size_t blen = hlen / 2u;
-    uint8_t* raw = (uint8_t*)malloc(blen > 0u ? blen : 1u);
-    if (!raw) return SALUS_NET_ERR_IO;
-    for (size_t i = 0u; i < blen; ++i) {
-        int hi = hex_nibble_val(hex[i * 2u]);
-        int lo = hex_nibble_val(hex[i * 2u + 1u]);
-        if (hi < 0 || lo < 0) {
-            free(raw);
-            return SALUS_NET_ERR_INVALID;
-        }
-        raw[i] = (uint8_t)(((unsigned int)hi << 4) | (unsigned int)lo);
-    }
-    *out_bytes = raw;
-    *out_len = blen;
-    return SALUS_NET_OK;
-}
+/* Placeholder replaced next */
 
 static int validate_and_parse_response_headers(
     const char* headers,
@@ -1745,7 +1963,7 @@ static int parse_http_response_ex(
     const char* hdr_end = NULL;
     int status = 0;
     for (int interim = 0; interim < 8; ++interim) {
-        hdr_end = strstr(cur, "\r\n\r\n");
+        hdr_end = find_crlfcrlf_span(cur, rem_len);
         if (!hdr_end) return SALUS_NET_ERR_HTTP_PARSE;
         const char* first_crlf = NULL;
         for (const char* p = cur; p + 1 < hdr_end + 2; ++p) {
@@ -1956,6 +2174,172 @@ static char* build_http_request_bytes(
 }
 
 #if !defined(SALUS_NET_PARSER_ONLY)
+static int chunked_body_is_complete(const char* src, size_t src_len, int* out_early_error) {
+    *out_early_error = 0;
+    size_t pos = 0u;
+    size_t out_len = 0u;
+    for (;;) {
+        if (pos >= src_len) return 0;
+        size_t chunk_size = 0u;
+        int digits = 0;
+        while (pos < src_len) {
+            unsigned char c = (unsigned char)src[pos];
+            size_t d = 0u;
+            if (c >= '0' && c <= '9') d = (size_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (size_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (size_t)(c - 'A' + 10);
+            else break;
+            if (chunk_size > ((size_t)MAX_IO_BYTES - d) / 16u) {
+                *out_early_error = 1;
+                return 0;
+            }
+            chunk_size = chunk_size * 16u + d;
+            digits = 1;
+            ++pos;
+        }
+        if (!digits) {
+            *out_early_error = 1;
+            return 0;
+        }
+        if (pos < src_len && src[pos] == ';') {
+            while (pos < src_len && src[pos] != '\r' && src[pos] != '\n') {
+                unsigned char ec = (unsigned char)src[pos];
+                if (ec != '\t' && (ec < 0x20u || ec == 0x7Fu)) {
+                    *out_early_error = 1;
+                    return 0;
+                }
+                ++pos;
+            }
+        }
+        if (pos == src_len) return 0;
+        if (src[pos] != '\r') {
+            *out_early_error = 1;
+            return 0;
+        }
+        if (pos + 1u >= src_len) return 0;
+        if (src[pos + 1u] != '\n') {
+            *out_early_error = 1;
+            return 0;
+        }
+        pos += 2u;
+
+        if (chunk_size == 0u) {
+            for (;;) {
+                if (pos >= src_len) return 0;
+                if (src[pos] == '\r') {
+                    if (pos + 1u >= src_len) return 0;
+                    if (src[pos + 1u] != '\n') {
+                        *out_early_error = 1;
+                        return 0;
+                    }
+                    pos += 2u;
+                    return 1;
+                }
+                if (src[pos] == '\n') {
+                    *out_early_error = 1;
+                    return 0;
+                }
+                const char* crlf = NULL;
+                for (size_t q = pos; q < src_len; ++q) {
+                    if (src[q] == '\r') {
+                        if (q + 1u >= src_len) return 0;
+                        if (src[q + 1u] != '\n') {
+                            *out_early_error = 1;
+                            return 0;
+                        }
+                        crlf = src + q;
+                        break;
+                    }
+                    if (src[q] == '\n') {
+                        *out_early_error = 1;
+                        return 0;
+                    }
+                }
+                if (!crlf) return 0;
+                pos = (size_t)(crlf - src) + 2u;
+            }
+        }
+
+        if (chunk_size > (size_t)MAX_IO_BYTES - out_len) {
+            *out_early_error = 1;
+            return 0;
+        }
+        if (chunk_size > src_len - pos || (src_len - pos - chunk_size) < 2u) {
+            return 0;
+        }
+        pos += chunk_size;
+        if (src[pos] != '\r' || src[pos + 1u] != '\n') {
+            *out_early_error = 1;
+            return 0;
+        }
+        pos += 2u;
+        out_len += chunk_size;
+    }
+}
+
+static int http_response_framing_complete(const char* raw, size_t raw_len, int is_head, int* out_early_error) {
+    *out_early_error = 0;
+    const char* cur = raw;
+    size_t rem_len = raw_len;
+    const char* hdr_end = NULL;
+    int status = 0;
+    for (int interim = 0; interim < 8; ++interim) {
+        hdr_end = find_crlfcrlf_span(cur, rem_len);
+        if (!hdr_end) return 0;
+        const char* first_crlf = NULL;
+        for (const char* p = cur; p + 1 < hdr_end + 2; ++p) {
+            if (p[0] == '\r' && p[1] == '\n') {
+                first_crlf = p;
+                break;
+            }
+            if (p[0] == '\r' || p[0] == '\n') {
+                *out_early_error = 1;
+                return 0;
+            }
+        }
+        if (!first_crlf) first_crlf = hdr_end;
+        status = 0;
+        if (parse_http_status_line(cur, (size_t)(first_crlf - cur), &status) != 0) {
+            *out_early_error = 1;
+            return 0;
+        }
+        if (status >= 100 && status <= 199 && status != 101) {
+            const char* next = hdr_end + 4;
+            size_t consumed = (size_t)(next - cur);
+            cur = next;
+            rem_len -= consumed;
+            continue;
+        }
+        break;
+    }
+    if (status >= 100 && status <= 199 && status != 101) {
+        *out_early_error = 1;
+        return 0;
+    }
+    int has_cl = 0;
+    size_t expected_cl = 0u;
+    int is_chunked = 0;
+    if (validate_and_parse_response_headers(
+            cur, (size_t)(hdr_end - cur), &has_cl, &expected_cl, &is_chunked, NULL, NULL, NULL) != 0) {
+        *out_early_error = 1;
+        return 0;
+    }
+    if (has_cl && is_chunked) {
+        *out_early_error = 1;
+        return 0;
+    }
+    if (is_head || status == 204 || status == 304) return 1;
+    const char* body_start = hdr_end + 4;
+    size_t body_len = rem_len - (size_t)(body_start - cur);
+    if (is_chunked) {
+        return chunked_body_is_complete(body_start, body_len, out_early_error);
+    }
+    if (has_cl) {
+        return (body_len >= expected_cl) ? 1 : 0;
+    }
+    return 0;
+}
+
 static int32_t http_request_impl(
     const char* method,
     const char* host,
@@ -2021,7 +2405,10 @@ static int32_t http_request_impl(
         close(fd);
         return SALUS_NET_ERR_IO;
     }
+    int is_head_req = is_method_head(method);
     int got_eof = 0;
+    int framed_complete = 0;
+    int early_parse_err = 0;
     while (len + 1 < MAX_IO_BYTES) {
         int prc = poll_fd_deadline(fd, POLLIN, deadline_ms);
         if (prc != SALUS_NET_OK) {
@@ -2061,9 +2448,18 @@ static int32_t http_request_impl(
             return SALUS_NET_ERR_IO;
         }
         len += (size_t)n;
+        int early_err = 0;
+        if (http_response_framing_complete(resp, len, is_head_req, &early_err)) {
+            framed_complete = 1;
+            break;
+        }
+        if (early_err) {
+            early_parse_err = 1;
+            break;
+        }
     }
     close(fd);
-    if (!got_eof) {
+    if (early_parse_err || (!got_eof && !framed_complete)) {
         free(resp);
         return SALUS_NET_ERR_HTTP_PARSE;
     }
@@ -2077,7 +2473,7 @@ static int32_t http_request_impl(
     size_t hdr_count = 0u;
     char* hdrs_crlf = NULL;
     int prc = parse_http_response_ex(
-        resp, len, is_method_head(method), 0, binary_body != 0,
+        resp, len, is_head_req, 0, binary_body != 0,
         &status, &body_bytes, &body_len, &body_utf8, &hdrs, &hdr_count, &hdrs_crlf);
     free(resp);
     if (prc != SALUS_NET_OK) return prc;
@@ -2096,9 +2492,13 @@ static int32_t https_request_impl(
     const char* ca_pem,
     const char* client_cert_pem,
     const char* client_key_pem,
+    int32_t tls_profile,
     int32_t timeout_ms) {
     if (!method || method[0] == '\0' || !host || host[0] == '\0' || !path || path[0] == '\0' ||
         !ca_pem || ca_pem[0] == '\0' || port < 1 || port > 65535 || !valid_timeout(timeout_ms)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (tls_profile != SALUS_TLS_PROFILE_TLS13 && tls_profile != SALUS_TLS_PROFILE_TLS12_MIN) {
         return SALUS_NET_ERR_INVALID;
     }
     size_t req_len = 0;
@@ -2108,7 +2508,7 @@ static int32_t https_request_impl(
 
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
     int32_t stream = tls_connect_deadline(
-        host, port, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, deadline_ms);
+        host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, deadline_ms);
     if (stream < 1) {
         free(req);
         return stream;
@@ -2148,9 +2548,12 @@ static int32_t https_request_impl(
         salus_rt_tls_close(stream);
         return SALUS_NET_ERR_IO;
     }
+    int is_head_req = is_method_head(method);
     int got_eof = 0;
     int clean_eof = 0;
     int timed_out = 0;
+    int framed_complete = 0;
+    int early_parse_err = 0;
     while (len + 1 < MAX_IO_BYTES) {
         if (len + 4096 >= cap) {
             size_t ncap = cap * 2;
@@ -2172,6 +2575,15 @@ static int32_t https_request_impl(
             ssl, sfd, resp + len, (int)(cap - len - 1), deadline_ms, &step_timed_out, &step_clean_eof);
         if (n > 0) {
             len += (size_t)n;
+            int early_err = 0;
+            if (http_response_framing_complete(resp, len, is_head_req, &early_err)) {
+                framed_complete = 1;
+                break;
+            }
+            if (early_err) {
+                early_parse_err = 1;
+                break;
+            }
             continue;
         }
         if (n == 0) {
@@ -2185,7 +2597,11 @@ static int32_t https_request_impl(
     pthread_mutex_unlock(&g_tls_io_mu[idx]);
     release_tls_op_and_maybe_free(stream);
     salus_rt_tls_close(stream);
-    if (!got_eof) {
+    if (early_parse_err) {
+        free(resp);
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
+    if (!got_eof && !framed_complete) {
         free(resp);
         if (timed_out) return SALUS_NET_ERR_TIMEOUT;
         return (len + 1 >= MAX_IO_BYTES) ? SALUS_NET_ERR_HTTP_PARSE : SALUS_NET_ERR_IO;
@@ -2200,7 +2616,7 @@ static int32_t https_request_impl(
     size_t hdr_count = 0u;
     char* hdrs_crlf = NULL;
     int prc = parse_http_response_ex(
-        resp, len, is_method_head(method), !clean_eof, binary_body != 0,
+        resp, len, is_head_req, (!framed_complete && !clean_eof), binary_body != 0,
         &status, &body_bytes, &body_len, &body_utf8, &hdrs, &hdr_count, &hdrs_crlf);
     free(resp);
     if (prc != SALUS_NET_OK) return prc;
@@ -2244,7 +2660,8 @@ int32_t salus_rt_https_request(
     const char* client_key_pem,
     int32_t timeout_ms) {
     return https_request_impl(
-        method, host, port, path, content_type, NULL, body, 0, ca_pem, client_cert_pem, client_key_pem, timeout_ms);
+        method, host, port, path, content_type, NULL, body, 0,
+        ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, timeout_ms);
 }
 
 int32_t salus_rt_https_request_ex(
@@ -2262,7 +2679,26 @@ int32_t salus_rt_https_request_ex(
     int32_t timeout_ms) {
     return https_request_impl(
         method, host, port, path, content_type, extra_headers_crlf, body_or_hex, binary_body,
-        ca_pem, client_cert_pem, client_key_pem, timeout_ms);
+        ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, timeout_ms);
+}
+
+int32_t salus_rt_https_request_profile(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* body_or_hex,
+    int32_t binary_body,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t tls_profile,
+    int32_t timeout_ms) {
+    return https_request_impl(
+        method, host, port, path, content_type, extra_headers_crlf, body_or_hex, binary_body,
+        ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms);
 }
 
 int32_t salus_rt_http_response_status(int32_t resp_handle) {

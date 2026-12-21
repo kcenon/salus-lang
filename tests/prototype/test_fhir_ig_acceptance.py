@@ -520,6 +520,111 @@ class FhirIgAcceptanceTest(unittest.TestCase):
                 self.assertNotIn("SECRET-MRN", detail)
                 self.assertNotIn("900101-1234567", detail)
 
+    def test_unsupported_base_resource_and_patient_phi_three_engines(self):
+        unsupported_res = json.dumps({
+            "resourceType": "MedicationRequest",
+            "id": "medrx-1",
+            "status": "active",
+            "intent": "order",
+        })
+        unsupported_sd = json.dumps({
+            "resourceType": "StructureDefinition",
+            "url": "http://example.org/StructureDefinition/test-medrx",
+            "type": "MedicationRequest",
+            "status": "active",
+            "differential": {
+                "element": [
+                    {
+                        "id": "MedicationRequest.status",
+                        "path": "MedicationRequest.status",
+                        "min": 1,
+                        "max": "1",
+                    }
+                ]
+            },
+        })
+        phi_pat = json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-phi-1",
+            "gender": "female",
+            "birthDate": "1990-05-12",
+            "name": [{"use": "official", "family": "Kim", "given": ["Min", "Ho"]}],
+        })
+        minimal_pat = json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-phi-2",
+            "birthDate": "1991",
+            "name": [],
+        })
+        bad_modext = json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-phi-3",
+            "birthDate": "1991",
+            "modifierExtension": [{"url": "http://example.org/ext"}],
+        })
+        bad_date = json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-phi-4",
+            "birthDate": "not-a-date",
+        })
+
+        def sal_lit(text: str) -> str:
+            return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+        driver = (
+            "module fhir_base_and_phi;\n"
+            "import salus.fhir;\n\n"
+            "fn main() {\n"
+            f'    let rep = fhir::validate_against_structure_definition("{sal_lit(unsupported_res)}", "{sal_lit(unsupported_sd)}");\n'
+            '    io::println(f"{rep.outcome_class}|{rep.base_status}");\n'
+            f'    match fhir::parse_patient_phi("{sal_lit(phi_pat)}") {{\n'
+            "        Ok(p) => {\n"
+            '            let fam = match p.family { Some(x) => x.reveal("fhir-phi-test"), None => "NONE" };\n'
+            '            let giv = match p.given { Some(x) => x.reveal("fhir-phi-test"), None => "NONE" };\n'
+            '            let bd = match p.birth_date { Some(x) => x.reveal("fhir-phi-test"), None => "NONE" };\n'
+            '            let gd = p.gender.unwrap_or("NONE");\n'
+            '            let pid = p.id.reveal("fhir-phi-test");\n'
+            '            io::println(f"PHI|{pid}|{fam}|{giv}|{bd}|{gd}");\n'
+            "        },\n"
+            '        Err(e) => io::println(f"ERR|{e.code}"),\n'
+            "    }\n"
+            f'    match fhir::parse_patient_phi("{sal_lit(minimal_pat)}") {{\n'
+            "        Ok(p2) => {\n"
+            '            let pid2 = p2.id.reveal("fhir-phi-test");\n'
+            '            io::println(f"MIN|{pid2}|{p2.family.is_none()}|{p2.given.is_none()}|{p2.gender.is_none()}");\n'
+            "        },\n"
+            '        Err(e) => io::println(f"ERR|{e.code}"),\n'
+            "    }\n"
+            f'    io::println(fhir::parse_patient_phi("{sal_lit(bad_modext)}").is_err());\n'
+            f'    io::println(fhir::parse_patient_phi("{sal_lit(bad_date)}").is_err());\n'
+            "}\n"
+        )
+        expected = (
+            "BASE_FAIL|ERR_BASE_UNSUPPORTED_RESOURCE_TYPE\n"
+            "PHI|pat-phi-1|Kim|Min Ho|1990-05-12|female\n"
+            "MIN|pat-phi-2|true|true|true\n"
+            "true\n"
+            "true\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            drv = Path(tmp) / "fhir_base_and_phi.sal"
+            exe = Path(tmp) / "fhir_base_and_phi"
+            drv.write_text(driver, encoding="utf-8")
+
+            ast_res = self._run_salus("run", str(drv))
+            self.assertEqual(ast_res.returncode, 0, ast_res.stderr)
+            self.assertEqual(ast_res.stdout, expected)
+
+            mir_res = self._run_salus("run", "--engine", "mir", str(drv))
+            self.assertEqual(mir_res.returncode, 0, mir_res.stderr)
+            self.assertEqual(mir_res.stdout, expected)
+
+            build_res = self._run_salus("build", "-o", str(exe), str(drv))
+            self.assertEqual(build_res.returncode, 0, build_res.stderr)
+            native_res = subprocess.run([str(exe)], cwd=ROOT, text=True, capture_output=True, check=False)
+            self.assertEqual(native_res.returncode, 0, native_res.stderr)
+            self.assertEqual(native_res.stdout, expected)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

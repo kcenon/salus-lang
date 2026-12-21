@@ -23,6 +23,11 @@ extern "C" {
         timeout_ms: i32
     ) -> i32;
     fn salus_rt_tls_write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_write_bytes_hex(stream_handle: i32, hex_bytes: str, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_read_bytes_fetch(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_last_read_hex(stream_handle: i32) -> str;
+    fn salus_rt_tls_read_str_fetch(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_last_read_str(stream_handle: i32) -> str;
     fn salus_rt_tls_read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str;
     fn salus_rt_tls_protocol_version(stream_handle: i32) -> str;
     fn salus_rt_tls_close(handle: i32) -> i32;
@@ -39,8 +44,43 @@ export fn profile_tls12_min() -> i32 {
 }
 
 #[req("REQ-STD-TLS")]
+export fn err_invalid() -> i32 {
+    -1
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_timeout() -> i32 {
+    -2
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_tls_verify() -> i32 {
+    -4
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_tls_handshake() -> i32 {
+    -5
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_io() -> i32 {
+    -6
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_not_found() -> i32 {
+    -8
+}
+
+#[req("REQ-STD-TLS")]
 export fn err_nul() -> i32 {
     -10
+}
+
+#[req("REQ-STD-TLS")]
+export fn err_utf8() -> i32 {
+    -11
 }
 
 #[req("REQ-STD-TLS")]
@@ -140,6 +180,46 @@ export fn read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str {
     }
 }
 
+/// Writes lowercase hex-encoded raw bytes over TLS (binary/NUL-safe).
+#[req("REQ-STD-TLS")]
+export fn write_bytes_hex(stream_handle: i32, hex_bytes: str, timeout_ms: i32) -> i32 {
+    if has_nul(hex_bytes) {
+        return -10;
+    }
+    #[safety("salus_rt_tls_write_bytes_hex validates hex bytes, handle, and CL-09 timeout")]
+    unsafe {
+        salus_rt_tls_write_bytes_hex(stream_handle, hex_bytes, timeout_ms)
+    }
+}
+
+fn call_tls_read_bytes_fetch(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_tls_read_bytes_fetch validates handle and timeout under per-stream mutex")]
+    unsafe {
+        salus_rt_tls_read_bytes_fetch(stream_handle, max_bytes, timeout_ms)
+    }
+}
+
+fn call_tls_last_read_hex(stream_handle: i32) -> str {
+    #[safety("salus_rt_tls_last_read_hex returns thread-local lowercase hex string from fetch")]
+    unsafe {
+        salus_rt_tls_last_read_hex(stream_handle)
+    }
+}
+
+fn call_tls_read_str_fetch(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_tls_read_str_fetch enforces UTF-8 validation and CL-09 timeout under stream mutex")]
+    unsafe {
+        salus_rt_tls_read_str_fetch(stream_handle, max_bytes, timeout_ms)
+    }
+}
+
+fn call_tls_last_read_str(stream_handle: i32) -> str {
+    #[safety("salus_rt_tls_last_read_str returns thread-local valid UTF-8 string from fetch")]
+    unsafe {
+        salus_rt_tls_last_read_str(stream_handle)
+    }
+}
+
 #[req("REQ-STD-TLS")]
 export fn protocol_version(stream_handle: i32) -> str {
     #[safety("salus_rt_tls_protocol_version reads negotiated TLS version from validated handle")]
@@ -159,6 +239,120 @@ export fn close(handle: i32) -> i32 {
 export struct TlsError {
     export code: i32;
     export op: str;
+}
+
+fn tls_hex_digit(nib: i32) -> i32 {
+    if nib < 10 {
+        return 48 + nib;
+    }
+    return 87 + nib;
+}
+
+fn tls_encode_hex(data: &Vec<i32>) -> Result<str, TlsError> {
+    let n: i32 = data.len();
+    if n == 0 {
+        return Ok("");
+    }
+    var buf = bytes::new(n * 2);
+    var i: i32 = 0;
+    while i < n {
+        let v: i32 = data[i];
+        if v < 0 || v > 255 {
+            bytes::drop(buf);
+            return Err(TlsError { code: -1, op: "write_bytes_range" });
+        }
+        let hi: i32 = v / 16;
+        let lo: i32 = v - (hi * 16);
+        bytes::push(buf, tls_hex_digit(hi));
+        bytes::push(buf, tls_hex_digit(lo));
+        i += 1;
+    }
+    let out: str = bytes::to_text(buf);
+    bytes::drop(buf);
+    return Ok(out);
+}
+
+fn tls_hex_val(ch: i32) -> i32 {
+    if ch >= 48 && ch <= 57 {
+        return ch - 48;
+    }
+    if ch >= 97 && ch <= 102 {
+        return ch - 87;
+    }
+    if ch >= 65 && ch <= 70 {
+        return ch - 55;
+    }
+    return -1;
+}
+
+fn tls_decode_hex(hex: str) -> Result<Vec<i32>, TlsError> {
+    let n: i32 = text::byte_len(hex);
+    if (n % 2) != 0 {
+        return Err(TlsError { code: -6, op: "decode_hex" });
+    }
+    var out: Vec<i32> = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < n {
+        let hi: i32 = tls_hex_val(text::byte_at(hex, i));
+        let lo: i32 = tls_hex_val(text::byte_at(hex, i + 1));
+        if hi < 0 || lo < 0 {
+            return Err(TlsError { code: -6, op: "decode_hex" });
+        }
+        out.push(hi * 16 + lo);
+        i += 2;
+    }
+    return Ok(out);
+}
+
+/// Writes raw bytes `0..255` over `stream_handle` within `timeout_ms`.
+#[req("REQ-STD-TLS")]
+export fn write_bytes(stream_handle: i32, data: &Vec<i32>, timeout_ms: i32) -> Result<i32, TlsError> {
+    let hex: str = tls_encode_hex(data)?;
+    let rc: i32 = write_bytes_hex(stream_handle, hex, timeout_ms);
+    if rc < 0 {
+        return Err(TlsError { code: rc, op: "write_bytes" });
+    }
+    return Ok(rc);
+}
+
+/// Reads up to `max_bytes` raw bytes as lowercase hex: `Ok(Some(hex))`, `Ok(None)` on EOF, or `Err(TlsError)`.
+#[req("REQ-STD-TLS")]
+export fn read_bytes_hex(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> Result<str?, TlsError> {
+    let rc: i32 = call_tls_read_bytes_fetch(stream_handle, max_bytes, timeout_ms);
+    if rc == 0 {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(TlsError { code: rc, op: "read_bytes" });
+    }
+    return Ok(Some(call_tls_last_read_hex(stream_handle)));
+}
+
+/// Reads up to `max_bytes` raw bytes (preserving NUL and non-UTF-8 octets): `Ok(Some(Vec<i32>))`, `Ok(None)` on EOF, or `Err(TlsError)`.
+#[req("REQ-STD-TLS")]
+export fn read_bytes(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> Result<Vec<i32>?, TlsError> {
+    let rc: i32 = call_tls_read_bytes_fetch(stream_handle, max_bytes, timeout_ms);
+    if rc == 0 {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(TlsError { code: rc, op: "read_bytes" });
+    }
+    let decoded: Vec<i32> = tls_decode_hex(call_tls_last_read_hex(stream_handle))?;
+    return Ok(Some(decoded));
+}
+
+/// Checked UTF-8 TLS read distinguishing `Ok(Some(text))`, `Ok(None)` (clean EOF), timeout (`-2`), UTF-8/NUL errors (`-11`), and TLS/IO errors (`-6`).
+#[req("REQ-STD-TLS")]
+export fn read_str_checked(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> Result<str?, TlsError> {
+    let rc: i32 = call_tls_read_str_fetch(stream_handle, max_bytes, timeout_ms);
+    if rc == 0 {
+        return Ok(None);
+    }
+    if rc < 0 {
+        return Err(TlsError { code: rc, op: "read_str_checked" });
+    }
+    return Ok(Some(call_tls_last_read_str(stream_handle)));
 }
 
 /// RAII-managed TLS stream handle that automatically closes on drop.
@@ -188,6 +382,35 @@ export struct TlsStream {
     #[req("REQ-STD-TLS")]
     export fn read(&mut self, max_bytes: i32, timeout_ms: i32) -> str {
         read_str(self.handle, max_bytes, timeout_ms)
+    }
+
+    #[req("REQ-STD-TLS")]
+    export fn write_bytes(&mut self, data: &Vec<i32>, timeout_ms: i32) -> Result<i32, TlsError> {
+        write_bytes(self.handle, data, timeout_ms)
+    }
+
+    #[req("REQ-STD-TLS")]
+    export fn write_bytes_hex(&mut self, hex_bytes: str, timeout_ms: i32) -> Result<i32, TlsError> {
+        let rc = write_bytes_hex(self.handle, hex_bytes, timeout_ms);
+        if rc < 0 {
+            return Err(TlsError { code: rc, op: "write_bytes_hex" });
+        }
+        return Ok(rc);
+    }
+
+    #[req("REQ-STD-TLS")]
+    export fn read_bytes(&mut self, max_bytes: i32, timeout_ms: i32) -> Result<Vec<i32>?, TlsError> {
+        read_bytes(self.handle, max_bytes, timeout_ms)
+    }
+
+    #[req("REQ-STD-TLS")]
+    export fn read_bytes_hex(&mut self, max_bytes: i32, timeout_ms: i32) -> Result<str?, TlsError> {
+        read_bytes_hex(self.handle, max_bytes, timeout_ms)
+    }
+
+    #[req("REQ-STD-TLS")]
+    export fn read_checked(&mut self, max_bytes: i32, timeout_ms: i32) -> Result<str?, TlsError> {
+        read_str_checked(self.handle, max_bytes, timeout_ms)
     }
 
     #[req("REQ-STD-TLS")]

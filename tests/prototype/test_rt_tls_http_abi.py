@@ -6,6 +6,7 @@ import http.server
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -1608,6 +1609,358 @@ export fn main() -> i32 {
                     finally:
                         srv.communicate(timeout=10)
                         self.assertEqual(srv.returncode, 0, f"tls_policy_srv ({profile_name}) rc={srv.returncode} stderr={srv.stderr}")
+
+    def test_tls_binary_bytes_and_read_str_checked(self):
+        if not BINARY.is_file():
+            self.skipTest("prototype binary not built")
+        cli_sal = r"""
+module tls_bin_checked;
+import salus.tls;
+import salus.env;
+import salus.strings;
+
+fn main() -> i32 {
+    if env::arg_count() < 4 { return 10; }
+    let port = strings::parse_i32(env::arg(0)).unwrap_or(0);
+    let ca_pem = env::arg(1);
+    let c_cert = env::arg(2);
+    let c_key = env::arg(3);
+
+    // Connection 1: binary Vec<i32> write_bytes / read_bytes preserving 0x00, 0x80, 0xFF.
+    match tls::connect_raii("127.0.0.1", port, ca_pem, c_cert, c_key, tls::profile_tls13(), 3000) {
+        Err(_) => { return 20; },
+        Ok(raw1) => {
+            var s1 = raw1;
+            var payload: Vec<i32> = Vec::<i32>::new();
+            payload.push(0);
+            payload.push(1);
+            payload.push(128);
+            payload.push(255);
+            payload.push(0);
+            payload.push(65);
+            match s1.write_bytes(&payload, 3000) {
+                Err(_) => { return 21; },
+                Ok(n) => { if n != 6 { return 22; } },
+            }
+            match s1.read_bytes(16, 3000) {
+                Err(_) => { return 23; },
+                Ok(None) => { return 24; },
+                Ok(Some(got)) => {
+                    if got.len() != 6 || got[0] != 0 || got[2] != 128 || got[3] != 255 || got[4] != 0 || got[5] != 65 {
+                        return 25;
+                    }
+                },
+            }
+            match s1.read_bytes(16, 3000) {
+                Ok(None) => {},
+                _ => { return 26; },
+            }
+        },
+    }
+
+    // Connection 2: read_checked valid UTF-8 then clean EOF Ok(None).
+    match tls::connect_raii("127.0.0.1", port, ca_pem, c_cert, c_key, tls::profile_tls13(), 3000) {
+        Err(_) => { return 30; },
+        Ok(raw2) => {
+            var s2 = raw2;
+            match s2.read_checked(32, 3000) {
+                Ok(Some(msg)) => { if msg != "hello-checked" { return 31; } },
+                _ => { return 32; },
+            }
+            match s2.read_checked(32, 3000) {
+                Ok(None) => {},
+                _ => { return 33; },
+            }
+        },
+    }
+
+    // Connection 3: timeout (-2) then invalid UTF-8 (err_utf8 == -11).
+    match tls::connect_raii("127.0.0.1", port, ca_pem, c_cert, c_key, tls::profile_tls13(), 3000) {
+        Err(_) => { return 40; },
+        Ok(raw3) => {
+            var s3 = raw3;
+            match s3.read_checked(16, 60) {
+                Err(e) => { if e.code != tls::err_timeout() { return 41; } },
+                _ => { return 42; },
+            }
+            match s3.read_checked(16, 3000) {
+                Err(e) => { if e.code != tls::err_utf8() { return 43; } },
+                _ => { return 44; },
+            }
+        },
+    }
+
+    io::println("TLS_BIN_AND_CHECKED_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            cli_src = tmpdir / "tls_bin_checked.sal"
+            cli_bin = tmpdir / "tls_bin_checked"
+            cli_src.write_text(cli_sal, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=certs["server_cert"], keyfile=certs["server_key"])
+            ctx.load_verify_locations(cafile=certs["ca"])
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            srv = socket.create_server(("127.0.0.1", 0))
+            port = srv.getsockname()[1]
+
+            def serve_three():
+                for idx in range(3):
+                    conn, _ = srv.accept()
+                    try:
+                        with ctx.wrap_socket(conn, server_side=True) as tls_sock:
+                            if idx == 0:
+                                data = b""
+                                while len(data) < 6:
+                                    chunk = tls_sock.recv(16)
+                                    if not chunk:
+                                        break
+                                    data += chunk
+                                tls_sock.sendall(data)
+                                tls_sock.unwrap()
+                            elif idx == 1:
+                                tls_sock.sendall(b"hello-checked")
+                                tls_sock.unwrap()
+                            else:
+                                time.sleep(0.30)
+                                tls_sock.sendall(b"\xff\xfe")
+                    except OSError:
+                        pass
+                    finally:
+                        conn.close()
+
+            th = threading.Thread(target=serve_three, daemon=True)
+            th.start()
+            try:
+                res = subprocess.run(
+                    [str(cli_bin), str(port), certs["ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(res.returncode, 0, f"tls_bin_checked rc={res.returncode} out={res.stdout} err={res.stderr}")
+                self.assertIn("TLS_BIN_AND_CHECKED_OK", res.stdout)
+            finally:
+                srv.close()
+                th.join(timeout=5)
+
+    def test_http_and_https_keepalive_early_completion(self):
+        if not BINARY.is_file():
+            self.skipTest("prototype binary not built")
+        cli_sal = r"""
+module http_keepalive_cli;
+import salus.http;
+import salus.env;
+import salus.strings;
+
+fn main() -> i32 {
+    if env::arg_count() < 3 { return 10; }
+    let http_port = strings::parse_i32(env::arg(0)).unwrap_or(0);
+    let https_port = strings::parse_i32(env::arg(1)).unwrap_or(0);
+    let ca_pem = env::arg(2);
+
+    let r1 = http::request("GET", "127.0.0.1", http_port, "/cl", "text/plain", "", 5000);
+    if r1 <= 0 || http::response_status(r1) != 200 || http::response_body(r1) != "KA_CL_OK" { return 21; }
+    let _ = http::response_close(r1);
+
+    let r2 = http::request("GET", "127.0.0.1", http_port, "/chunked", "text/plain", "", 5000);
+    if r2 <= 0 || http::response_status(r2) != 200 || http::response_body(r2) != "KA_CHUNK_OK" { return 22; }
+    let _ = http::response_close(r2);
+
+    let r3 = http::https_request("GET", "127.0.0.1", https_port, "/cl", "text/plain", "", ca_pem, "", "", 5000);
+    if r3 <= 0 || http::response_status(r3) != 200 || http::response_body(r3) != "KA_TLS_CL" { return 23; }
+    let _ = http::response_close(r3);
+
+    let r4 = http::https_request("GET", "127.0.0.1", https_port, "/chunked", "text/plain", "", ca_pem, "", "", 5000);
+    if r4 <= 0 || http::response_status(r4) != 200 || http::response_body(r4) != "KA_TLS_CH" { return 24; }
+    let _ = http::response_close(r4);
+
+    io::println("KEEPALIVE_EARLY_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            cli_src = tmpdir / "http_keepalive_cli.sal"
+            cli_bin = tmpdir / "http_keepalive_cli"
+            cli_src.write_text(cli_sal, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            stop_evt = threading.Event()
+            http_srv = socket.create_server(("127.0.0.1", 0))
+            https_srv = socket.create_server(("127.0.0.1", 0))
+            http_port = http_srv.getsockname()[1]
+            https_port = https_srv.getsockname()[1]
+
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=certs["server_cert"], keyfile=certs["server_key"])
+
+            def serve_http(sock, use_tls):
+                workers = []
+                for idx in range(2):
+                    conn, _ = sock.accept()
+                    def handle(c=conn, is_chunked=(idx == 1)):
+                        s = None
+                        try:
+                            s = ctx.wrap_socket(c, server_side=True) if use_tls else c
+                            req = b""
+                            while b"\r\n\r\n" not in req:
+                                chunk = s.recv(4096)
+                                if not chunk:
+                                    break
+                                req += chunk
+                            _ = req
+                            if not is_chunked:
+                                body = b"KA_TLS_CL" if use_tls else b"KA_CL_OK"
+                                hdr = (
+                                    f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+                                    "Connection: keep-alive\r\n\r\n"
+                                ).encode("ascii")
+                                s.sendall(hdr + body)
+                            else:
+                                body = b"KA_TLS_CH" if use_tls else b"KA_CHUNK_OK"
+                                payload = (
+                                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                                    b"Connection: keep-alive\r\n\r\n"
+                                    + f"{len(body):x}\r\n".encode("ascii")
+                                    + body
+                                    + b"\r\n0\r\n\r\n"
+                                )
+                                s.sendall(payload)
+                            # Hold connection open well past client fast return; client must NOT stall waiting for EOF.
+                            stop_evt.wait(8.0)
+                        except OSError:
+                            pass
+                        finally:
+                            if s is not None and s is not c:
+                                s.close()
+                            c.close()
+                    wt = threading.Thread(target=handle, daemon=True)
+                    workers.append(wt)
+                    wt.start()
+                for wt in workers:
+                    wt.join(timeout=3)
+
+            t1 = threading.Thread(target=serve_http, args=(http_srv, False), daemon=True)
+            t2 = threading.Thread(target=serve_http, args=(https_srv, True), daemon=True)
+            t1.start()
+            t2.start()
+            try:
+                t0 = time.monotonic()
+                res = subprocess.run(
+                    [str(cli_bin), str(http_port), str(https_port), certs["ca"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertEqual(res.returncode, 0, f"keepalive check failed rc={res.returncode} err={res.stderr}")
+                self.assertIn("KEEPALIVE_EARLY_OK", res.stdout)
+                self.assertLess(elapsed, 2.5, f"keepalive stalled instead of completing early: {elapsed:.2f}s")
+            finally:
+                stop_evt.set()
+                http_srv.close()
+                https_srv.close()
+                t1.join(timeout=3)
+                t2.join(timeout=3)
+
+    def test_https_request_profile_tls12_endpoint(self):
+        if not BINARY.is_file():
+            self.skipTest("prototype binary not built")
+        cli_sal = r"""
+module https_profile_cli;
+import salus.http;
+import salus.tls;
+import salus.env;
+import salus.strings;
+
+fn main() -> i32 {
+    if env::arg_count() < 2 { return 10; }
+    let port = strings::parse_i32(env::arg(0)).unwrap_or(0);
+    let ca_pem = env::arg(1);
+
+    // Invalid profile value (2) must fail closed in Salus guard (-1).
+    let r_bad = http::https_request_profile("GET", "127.0.0.1", port, "/", "text/plain", "", "", false, ca_pem, "", "", 2, 3000);
+    if r_bad != -1 { return 21; }
+
+    // Default TLS 1.3 profile must reject a TLS 1.2-only endpoint.
+    let r_13 = http::https_request_profile("GET", "127.0.0.1", port, "/", "text/plain", "", "", false, ca_pem, "", "", tls::profile_tls13(), 3000);
+    if r_13 >= 0 { return 22; }
+
+    // Explicit TLS 1.2-min profile succeeds against the TLS 1.2 server.
+    let r_12 = http::https_request_profile("GET", "127.0.0.1", port, "/p", "text/plain", "", "", false, ca_pem, "", "", tls::profile_tls12_min(), 3000);
+    if r_12 <= 0 || http::response_status(r_12) != 200 || http::response_body(r_12) != "OK_TLS12" {
+        return 23;
+    }
+    let _ = http::response_close(r_12);
+    io::println("HTTPS_PROFILE_TLS12_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            cli_src = tmpdir / "https_profile_cli.sal"
+            cli_bin = tmpdir / "https_profile_cli"
+            cli_src.write_text(cli_sal, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(certfile=certs["server_cert"], keyfile=certs["server_key"])
+
+            srv = socket.create_server(("127.0.0.1", 0))
+            port = srv.getsockname()[1]
+
+            def serve_tls12():
+                for _ in range(2):
+                    conn, _ = srv.accept()
+                    try:
+                        with ctx.wrap_socket(conn, server_side=True) as tls_sock:
+                            req = b""
+                            while b"\r\n\r\n" not in req:
+                                chunk = tls_sock.recv(4096)
+                                if not chunk:
+                                    break
+                                req += chunk
+                            body = b"OK_TLS12"
+                            tls_sock.sendall(
+                                f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                                + body
+                            )
+                            tls_sock.unwrap()
+                    except (OSError, ssl.SSLError):
+                        pass
+                    finally:
+                        conn.close()
+
+            th = threading.Thread(target=serve_tls12, daemon=True)
+            th.start()
+            try:
+                res = subprocess.run(
+                    [str(cli_bin), str(port), certs["ca"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, f"https_request_profile failed rc={res.returncode} err={res.stderr}")
+                self.assertIn("HTTPS_PROFILE_TLS12_OK", res.stdout)
+            finally:
+                srv.close()
+                th.join(timeout=5)
 
 
 if __name__ == "__main__":

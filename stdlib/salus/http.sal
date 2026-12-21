@@ -49,6 +49,21 @@ extern "C" {
         client_key_pem: str,
         timeout_ms: i32
     ) -> i32;
+    fn salus_rt_https_request_profile(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        extra_headers_crlf: str,
+        body_or_hex: str,
+        binary_body: i32,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        tls_profile: i32,
+        timeout_ms: i32
+    ) -> i32;
     fn salus_rt_http_response_status(resp_handle: i32) -> i32;
     fn salus_rt_http_response_body(resp_handle: i32) -> str;
     fn salus_rt_http_response_header(resp_handle: i32, name: str) -> str;
@@ -282,6 +297,51 @@ export fn https_request_ex(
         salus_rt_https_request_ex(
             method, host, port, path, content_type, extra_headers_crlf, body_or_hex, bin_flag,
             ca_pem, client_cert_pem, client_key_pem, timeout_ms
+        )
+    }
+}
+
+/// Explicit TLS minimum-protocol profile variant of `https_request_ex`
+/// (`0` = `tls::profile_tls13()`, `1` = `tls::profile_tls12_min()` for legacy clinical servers).
+#[req("REQ-STD-HTTP")]
+export fn https_request_profile(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    timeout_ms: i32
+) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) ||
+    has_nul(extra_headers_crlf) || has_nul(body_or_hex) || has_nul(ca_pem) ||
+    has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+    text::byte_len(ca_pem) == 0 ||
+    (tls_profile != 0 && tls_profile != 1) ||
+    port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+    has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+    has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
+    let bin_flag: i32 = if binary_body {
+        1
+    } else {
+        0
+    };
+    #[safety("salus_rt_https_request_profile validates TLS profile, headers/body, and CL-09 timeout")]
+    unsafe {
+        salus_rt_https_request_profile(
+            method, host, port, path, content_type, extra_headers_crlf, body_or_hex, bin_flag,
+            ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms
         )
     }
 }

@@ -1,6 +1,7 @@
 #ifndef SALUS_RT_PACS_H
 #define SALUS_RT_PACS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -18,8 +19,9 @@ enum salus_pacs_status {
     SALUS_PACS_ERR_NOT_FOUND = -6
 };
 
-/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::pacs. */
+/* Cross-backend contract limits enforced identically by standalone C99 and kcenon::pacs. */
 #define SALUS_PACS_MAX_DATASETS 128
+#define SALUS_PACS_MAX_SCP_CONCURRENCY 16
 
 /* CL-56 tag presence / value state for distinguishing absent vs empty vs populated attributes. */
 enum salus_dicom_tag_state {
@@ -83,12 +85,20 @@ int32_t salus_rt_dicom_free(int32_t handle);
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle);
 int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_dicom_handle);
 
-/* DICOM Verification (C-ECHO) & Storage (C-STORE) SCP/SCU over TCP and TLS 1.3 / mTLS. */
+/* DICOM Verification (C-ECHO) & Storage (C-STORE) SCP/SCU over TCP and TLS 1.3 / mTLS.
+ * Legacy start helpers bind loopback (127.0.0.1); *_bind variants resolve an explicit
+ * bind_host (e.g. "0.0.0.0", "::1", "::", interface IP, or hostname) with bounded association concurrency. */
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port);
+int32_t salus_rt_dimse_echo_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port);
 int32_t salus_rt_dimse_echo_scp_stop(int32_t server_handle);
 int32_t salus_rt_dimse_store_scp_start(const char* ae_title, int32_t port, const char* store_dir);
+int32_t salus_rt_dimse_store_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                            const char* store_dir);
 int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, const char* store_dir,
                                            const char* cert_pem, const char* key_pem, const char* ca_pem);
+int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                const char* store_dir,
+                                                const char* cert_pem, const char* key_pem, const char* ca_pem);
 int32_t salus_rt_dimse_scp_port(int32_t server_handle);
 int32_t salus_rt_dimse_scp_received_count(int32_t server_handle);
 int32_t salus_rt_dimse_scp_stop(int32_t server_handle);
@@ -107,6 +117,12 @@ int32_t salus_rt_dimse_c_store_tls(const char* host, int32_t port,
                                    int32_t dataset_handle,
                                    const char* ca_pem, const char* client_cert_pem, const char* client_key_pem,
                                    int32_t timeout_ms);
+
+#if defined(SALUS_ENABLE_PACS_FUZZ_HOOKS)
+/* In-memory UL A-ASSOCIATE-AC and DICOM dataset parser fuzz hooks (no live sockets). */
+int32_t salus_rt_pacs_fuzz_ul_assoc_ac(const uint8_t* data, size_t len);
+int32_t salus_rt_pacs_fuzz_dataset_span(const uint8_t* data, size_t len, int32_t explicit_vr);
+#endif
 
 #ifdef __cplusplus
 }
