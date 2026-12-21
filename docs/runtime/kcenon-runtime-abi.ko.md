@@ -21,8 +21,8 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 단계 | C ABI 헤더 | Salus 표준 라이브러리 / 역할 | 독립 기본 구현 | 선택형 `kcenon` 어댑터 |
 | --- | --- | --- | --- | --- |
-| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
-| R1 (비동기) | `runtime/abi/salus_rt_exec.h` | 협력적 stackless 비동기 실행기 (`LocalSet` + `Send`) | `compiler/prototype/native_rt_exec.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
+| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
+| R1 (비동기) | `runtime/abi/salus_rt_exec.h` | 협력적 stackless 비동기 실행기 (`LocalSet` + `Send`) | `compiler/prototype/runtime/native_rt_exec.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
 | R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
@@ -42,7 +42,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 ## `kcenon` 런타임 어댑터 빌드 및 정적 링크
 
-`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**합니다(`compiler/prototype/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾습니다:
+`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**합니다(`compiler/prototype/codegen/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾습니다:
 
 1. `salus build` CLI의 `--kcenon-prefix DIR` 옵션
 2. `SALUS_KCENON_PREFIX` 환경 변수

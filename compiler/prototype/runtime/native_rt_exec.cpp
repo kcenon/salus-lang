@@ -1,5 +1,5 @@
-#include "../../runtime/abi/salus_rt_exec.h"
-#include "../../runtime/adapters/kcenon_handle_registry.hpp"
+#include "../../../runtime/abi/salus_rt_exec.h"
+#include "../../../runtime/abi/salus_rt_handle_table.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -309,12 +309,23 @@ struct ExecSlot : std::enable_shared_from_this<ExecSlot> {
 
 struct ExecRegistry {
     std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<ExecSlot>, kMaxExecSlots> table;
+    salus::rt::GenSlotTable<std::shared_ptr<ExecSlot>, kMaxExecSlots> table;
+
+    ~ExecRegistry() {
+        std::vector<std::shared_ptr<ExecSlot>> remaining;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            remaining = table.drain_locked();
+        }
+        for (auto& slot : remaining) {
+            if (slot) slot->stop_and_cleanup();
+        }
+    }
 };
 
 ExecRegistry& exec_registry() noexcept {
-    static auto* const reg = new ExecRegistry();
-    return *reg;
+    static ExecRegistry state;
+    return state;
 }
 
 std::shared_ptr<ExecSlot> lookup_exec(std::int32_t handle) noexcept {

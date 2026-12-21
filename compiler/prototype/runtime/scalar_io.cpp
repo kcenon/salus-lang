@@ -1,6 +1,6 @@
 #include "scalar_io.hpp"
 #include "syntax.hpp"
-#include "../../runtime/abi/salus_rt_sha256.h"
+#include "../../../runtime/abi/salus_rt_sha256.h"
 
 #include <algorithm>
 #include <array>

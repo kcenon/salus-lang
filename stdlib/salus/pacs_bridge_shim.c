@@ -2271,6 +2271,12 @@ typedef struct {
 
 static DimseServerSlot g_srv[MAX_SERVERS];
 static pthread_mutex_t g_srv_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_srv_atexit_once = PTHREAD_ONCE_INIT;
+
+static void pacs_stop_all_servers_atexit(void);
+static void register_srv_atexit_once(void) {
+    (void)atexit(pacs_stop_all_servers_atexit);
+}
 
 static int32_t encode_srv_handle(int idx, uint32_t gen) {
     return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(idx + 1));
@@ -3263,6 +3269,7 @@ static int32_t start_scp_common(const char* ae_title, int32_t port, const char* 
         return SALUS_PACS_ERR_IO;
     }
     pthread_mutex_unlock(&g_srv_mu);
+    (void)pthread_once(&g_srv_atexit_once, register_srv_atexit_once);
     return handle;
 }
 
@@ -3338,6 +3345,20 @@ int32_t salus_rt_dimse_scp_stop(int32_t server_handle) {
 
 int32_t salus_rt_dimse_echo_scp_stop(int32_t server_handle) {
     return salus_rt_dimse_scp_stop(server_handle);
+}
+
+static void pacs_stop_all_servers_atexit(void) {
+    for (int i = 0; i < MAX_SERVERS; ++i) {
+        int32_t handle = 0;
+        pthread_mutex_lock(&g_srv_mu);
+        if (g_srv[i].in_use && !g_srv[i].closing && g_srv[i].gen > 0u) {
+            handle = encode_srv_handle(i, g_srv[i].gen);
+        }
+        pthread_mutex_unlock(&g_srv_mu);
+        if (handle > 0) {
+            (void)salus_rt_dimse_scp_stop(handle);
+        }
+    }
 }
 
 static int scu_connect_assoc(const char* host, int32_t port,

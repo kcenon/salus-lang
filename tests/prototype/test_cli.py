@@ -1863,9 +1863,9 @@ int main() {
 }
 """, encoding="utf-8")
         binary = self.source.parent / "report_paths"
-        built = subprocess.run([clang, "-std=c++20", "-I", ROOT / "compiler/prototype", driver,
-                                BINARY.with_name("libsalus_rt.a"), "-o", binary], capture_output=True, text=True,
-                               timeout=120)
+        built = subprocess.run([clang, "-std=c++20", *(f"-I{ROOT / 'compiler/prototype' / d}" for d in ("", "frontend", "typeck", "mir", "codegen", "runtime", "cli")),
+                                driver, BINARY.with_name("libsalus_rt.a"), "-o", binary],
+                               capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stderr)
         raw = subprocess.run([binary], capture_output=True, timeout=10).stdout
         hexed, plain = [json.loads(line) for line in raw.decode("utf-8", errors="strict").split("\n")[:-1]]

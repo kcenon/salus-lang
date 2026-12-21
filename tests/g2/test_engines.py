@@ -912,8 +912,9 @@ fn main() {
     def test_native_cpu_pool_overlaps_reuses_and_cancels_workers(self):
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
         library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        inc_flags = [arg for d in (ROOT / "compiler/prototype", *(ROOT / "compiler/prototype" / l for l in ("frontend", "typeck", "mir", "codegen", "runtime", "cli"))) for arg in ("-I", d)]
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread",
-                                 *flags, "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/cpu_job_pool.cpp",
+                                 *flags, *inc_flags, ROOT / "tests/g2/cpu_job_pool.cpp",
                                  SALUS.parent / library, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         run = self.run_command(self.bin)
@@ -923,8 +924,9 @@ fn main() {
     def test_native_task_abi_keeps_line_column_symbols_and_selects_the_source_table_entry(self):
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
         library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        inc_flags = [arg for d in (ROOT / "compiler/prototype", *(ROOT / "compiler/prototype" / l for l in ("frontend", "typeck", "mir", "codegen", "runtime", "cli"))) for arg in ("-I", d)]
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread", *flags,
-                                 "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/task_abi.cpp",
+                                 *inc_flags, ROOT / "tests/g2/task_abi.cpp",
                                  SALUS.parent / library, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         run = self.run_command(self.bin)

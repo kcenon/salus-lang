@@ -745,7 +745,9 @@ int main() {
             exe = td_path / "drop100k"
             cpp_file.write_text(cpp_harness, encoding="utf-8")
             comp = subprocess.run(
-                [CLANGXX, "-std=c++20", "-O2", f"-I{ROOT / 'compiler/prototype'}",
+                [CLANGXX, "-std=c++20", "-O2",
+                 f"-I{ROOT / 'compiler/prototype'}",
+                 *(f"-I{ROOT / 'compiler/prototype' / layer}" for layer in ("frontend", "typeck", "mir", "codegen", "runtime", "cli")),
                  str(cpp_file), str(RUNTIME_ARCHIVE), "-pthread", "-o", str(exe)],
                 capture_output=True, text=True, timeout=60.0,
             )

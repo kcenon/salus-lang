@@ -177,7 +177,7 @@ class BoundaryGuardrailTests(unittest.TestCase):
                 "linguist-detectable",
                 "tests/sample/fixture.py",
                 "review/sample/model.py",
-                "compiler/prototype/main.cpp",
+                "compiler/prototype/cli/main.cpp",
             ],
             cwd=ROOT,
             capture_output=True,
@@ -190,7 +190,7 @@ class BoundaryGuardrailTests(unittest.TestCase):
             [
                 "tests/sample/fixture.py: linguist-detectable: false",
                 "review/sample/model.py: linguist-detectable: false",
-                "compiler/prototype/main.cpp: linguist-detectable: unspecified",
+                "compiler/prototype/cli/main.cpp: linguist-detectable: unspecified",
             ],
         )
 

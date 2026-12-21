@@ -1,5 +1,5 @@
-#include "../../runtime/abi/salus_rt_pool.h"
-#include "../../runtime/adapters/kcenon_handle_registry.hpp"
+#include "../../../runtime/abi/salus_rt_pool.h"
+#include "../../../runtime/abi/salus_rt_handle_table.hpp"
 #include "cpu_job_pool.hpp"
 
 #include <atomic>
@@ -26,12 +26,26 @@ struct PoolSlot {
 
 struct PoolRegistry {
     std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
+    salus::rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
+
+    ~PoolRegistry() {
+        std::vector<std::shared_ptr<PoolSlot>> remaining;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            remaining = table.drain_locked();
+        }
+        for (auto& slot : remaining) {
+            if (slot && slot->pool) {
+                slot->pool->cancel_pending();
+                slot->pool.reset();
+            }
+        }
+    }
 };
 
 PoolRegistry& registry() noexcept {
-    static auto* const state = new PoolRegistry();
-    return *state;
+    static PoolRegistry state;
+    return state;
 }
 
 std::shared_ptr<PoolSlot> lookup_slot(int32_t handle) noexcept {

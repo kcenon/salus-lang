@@ -729,8 +729,8 @@ class RuntimeExecutorAbiTests(unittest.TestCase):
                 with self.subTest(variant=label):
                     bin_path = Path(tmp) / f"reactor_harness_{label}"
                     comp = subprocess.run(
-                        [cxx, "-std=c++20", "-O2", *extra, f"-I{PROTO_DIR}",
-                         str(harness), str(PROTO_DIR / "io_reactor.cpp"), "-o", str(bin_path)],
+                        [cxx, "-std=c++20", "-O2", *extra, f"-I{PROTO_DIR}", f"-I{PROTO_DIR / 'runtime'}",
+                         str(harness), str(PROTO_DIR / "runtime/io_reactor.cpp"), "-o", str(bin_path)],
                         capture_output=True, text=True, timeout=60,
                     )
                     self.assertEqual(comp.returncode, 0, f"{label} compile failed:\n{comp.stderr}")
