@@ -740,4 +740,6 @@ int32_t salus_rt_pool_destroy(int32_t handle) {
     return SALUS_RT_OK;
 }
 
+} // extern "C"
+
 #endif /* SALUS_USE_KCENON_THREAD */
