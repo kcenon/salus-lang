@@ -910,6 +910,142 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, f"{name} should fail")
                     self.assertIn(needle, res.stderr, f"{name}: {res.stderr}")
 
+    def test_class_c_hardening_allocs_for_bounds_stack_and_assume(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            reject_cases = [
+                (
+                    "mutex_new_outside_init",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let _m = Mutex::new(1); }\n",
+                ),
+                (
+                    "rwlock_new_outside_init",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let _rw = RwLock::new(1); }\n",
+                ),
+                (
+                    "format_in_main",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let x = 1; let _s = f\"{x}\"; }\n",
+                ),
+                (
+                    "live_io_map_new",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let _m = map::new(); }\n",
+                ),
+                (
+                    "live_io_env_get",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let _v = env::get(\"HOME\"); }\n",
+                ),
+                (
+                    "live_io_bytes_new",
+                    "#![safety_class(C)]\nmodule m;\nfn main() { let _b = bytes::new(8); }\n",
+                ),
+                (
+                    "unbounded_for_range_var",
+                    "#![safety_class(C)]\nmodule m;\nfn count(n: i32) -> i32 { var s: i32 = 0; for i in 0..n { s += i; } s }\nfn main() {}\n",
+                ),
+                (
+                    "bounded_for_await_syntax",
+                    "module m;\nstruct F { async fn next(&self) -> Option<i32> { None } }\n"
+                    "async fn main() { #[bounded(2)] for await _x in (F {}) {} }\n",
+                ),
+            ]
+            for name, code in reject_cases:
+                with self.subTest(reject=name):
+                    src = self.write_case(tmp, f"{name}.sal", code)
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertTrue("[E_PROFILE]" in res.stderr or "[E_SYNTAX]" in res.stderr, res.stderr)
+
+            vec_push_src = self.write_case(
+                tmp,
+                "vec_push_non_init.sal",
+                "#![safety_class(C)]\nmodule m;\n#[init]\nfn mk() -> Vec<i32> { Vec::<i32>::new() }\n"
+                "fn add(v: &mut Vec<i32>) { v.push(1); }\nfn main() { var v = mk(); add(&mut v); }\n",
+            )
+            res_push = self.run_salus("check", str(vec_push_src))
+            self.assertNotEqual(res_push.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_push.stderr)
+
+            # Implicit heap boxing in LLVM (array > 256 bytes cannot be unboxed) must fail codegen in Class C.
+            oversized_src = self.write_case(
+                tmp,
+                "oversized_array.sal",
+                "#![safety_class(C)]\nmodule m;\nfn main() { let a = [7; 128]; io::println(a[0]); }\n",
+            )
+            res_oversized = self.run_salus("emit-llvm", str(oversized_src))
+            self.assertNotEqual(res_oversized.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_oversized.stderr)
+
+            # Valid Class C loops: fixed array, literal range, and #[bounded(N)] for dynamic range.
+            good_for = self.write_case(
+                tmp,
+                "good_class_c_for.sal",
+                "#![safety_class(C)]\nmodule m;\n"
+                "fn sum_dyn(n: i32) -> i32 {\n"
+                "    var total: i32 = 0;\n"
+                "    #[bounded(10)]\n"
+                "    for i in 0..n { total += i; }\n"
+                "    total\n"
+                "}\n"
+                "fn main() {\n"
+                "    var a: [i32; 3] = [1, 2, 3];\n"
+                "    var acc: i32 = 0;\n"
+                "    for x in a { acc += x; }\n"
+                "    for i in 0..4 { acc += i; }\n"
+                "    io::println(acc + sum_dyn(4));\n"
+                "}\n",
+            )
+            self.assert_three_engines(good_for, "18\n")
+
+            # #[bounded(N)] on `for` must enforce runtime limit consistently across all 3 engines.
+            exceeded_for = self.write_case(
+                tmp,
+                "exceeded_class_c_for.sal",
+                "#![safety_class(C)]\nmodule m;\n"
+                "fn run_lim(n: i32) {\n"
+                "    #[bounded(2)]\n"
+                "    for _i in 0..n {}\n"
+                "}\n"
+                "fn main() { run_lim(5); }\n",
+            )
+            for engine in ENGINES:
+                with self.subTest(exceeded_engine=engine):
+                    res = self.run_salus("run", "--engine", engine, str(exceeded_for))
+                    self.assertNotEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+                    self.assertIn("bounded loop exceeded", res.stderr, f"{engine}: {res.stderr}")
+
+            # Verify warn-stack-size=8192 (non-#[init] Class C only) and @llvm.assume on RangeValue params.
+            llvm_src = self.write_case(
+                tmp,
+                "class_c_attrs_assume.sal",
+                "#![safety_class(C)]\nmodule m;\n"
+                "type Bounded = i32 in 10..=200;\n"
+                "#[init]\n"
+                "fn setup() -> i32 { 1 }\n"
+                "fn clamp_add(x: Bounded) -> Bounded { x }\n"
+                "fn main() { if let Ok(v) = Bounded::new(50) { let _ = setup(); let _ = clamp_add(v); } }\n",
+            )
+            ir = self.run_salus("emit-llvm", str(llvm_src))
+            self.assertEqual(ir.returncode, 0, ir.stderr)
+            self.assertIn('attributes #0 = { "warn-stack-size"="8192" }', ir.stdout)
+            self.assertIn("declare void @llvm.assume(i1)", ir.stdout)
+            self.assertIn("call void @llvm.assume(i1", ir.stdout)
+            self.assertNotRegex(ir.stdout, r"define internal i32 @salus\.fn\.0\([^\n]*#0")
+            self.assertIn('name: "clamp_add", linkageName: "salus.fn.1"', ir.stdout)
+            self.assertRegex(ir.stdout, r"define internal i32 @salus\.fn\.1\(i32 %depth, i32 %p0\) #0")
+
+            # Verify Class A does NOT emit warn-stack-size=8192, but STILL emits @llvm.assume for RangeValue.
+            class_a_src = self.write_case(
+                tmp,
+                "class_a_assume.sal",
+                "module m;\ntype SmallU8 = u8 in 1..=99;\n"
+                "fn bump(v: SmallU8) -> SmallU8 { v }\n"
+                "fn main() { if let Ok(v) = SmallU8::new(5) { let _ = bump(v); } }\n",
+            )
+            ir_a = self.run_salus("emit-llvm", str(class_a_src))
+            self.assertEqual(ir_a.returncode, 0, ir_a.stderr)
+            self.assertNotIn("warn-stack-size", ir_a.stdout)
+            self.assertIn("call void @llvm.assume(i1", ir_a.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

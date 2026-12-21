@@ -352,7 +352,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
         words.push_back("-O2");
     }
     if (archive.empty()) words.insert(words.end(), {"-shared", "-fPIC"});
-    words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string()});
+    words.insert(words.end(), {"-pthread", "-ffp-contract=off", "-Wno-override-module", ll.string()});
     if (!archive.empty()) words.push_back(archive.string());
     if (!companion.empty()) words.push_back(companion.string());
     for (const std::string& flag : extra_flags) words.push_back(flag);
@@ -394,7 +394,7 @@ void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize,
     } else {
         words.push_back("-O2");
     }
-    words.insert(words.end(), {"-Wno-override-module", ll.string(), "-o", obj_o.string()});
+    words.insert(words.end(), {"-ffp-contract=off", "-Wno-override-module", ll.string(), "-o", obj_o.string()});
     std::vector<char*> argv;
     for (std::string& word : words) argv.push_back(word.data());
     argv.push_back(nullptr);

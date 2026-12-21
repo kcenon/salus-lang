@@ -3,12 +3,55 @@
 #include "native_record.hpp"
 #include "scalar_io.hpp"
 
+#include <cfenv>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <string_view>
 #include <utility>
+
+namespace {
+
+struct FfiFenvSnapshot {
+    std::fenv_t env;
+    int round;
+    std::uint64_t ftz_bits;
+};
+static_assert(sizeof(FfiFenvSnapshot) <= 128);
+
+std::uint64_t read_fp_ftz_bits() noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+    std::uint32_t mxcsr = 0;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
+    return static_cast<std::uint64_t>(mxcsr & 0x8040u);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    std::uint64_t fpcr = 0;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    return fpcr & (1ULL << 24);
+#else
+    return 0;
+#endif
+}
+
+void restore_fp_ftz_bits(std::uint64_t saved) noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+    std::uint32_t mxcsr = 0;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
+    mxcsr = (mxcsr & ~0x8040u) | (static_cast<std::uint32_t>(saved) & 0x8040u);
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    std::uint64_t fpcr = 0;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr = (fpcr & ~(1ULL << 24)) | (saved & (1ULL << 24));
+    __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr));
+#else
+    (void)saved;
+#endif
+}
+
+} // namespace
 
 // 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
 // 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
@@ -121,6 +164,29 @@ void salus_report_error(const char* source, std::int32_t line, std::int32_t col,
     salus_report_error(source, line, col, message);
     salus::native::record_terminal_note();
     std::exit(1);
+}
+
+void salus_ffi_fenv_save(void* buf) {
+    if (!buf) return;
+    FfiFenvSnapshot snap{};
+    std::fegetenv(&snap.env);
+    snap.round = std::fegetround();
+    snap.ftz_bits = read_fp_ftz_bits();
+    std::memcpy(buf, &snap, sizeof(snap));
+}
+
+void salus_ffi_fenv_restore(void* buf, const char* fn_name) {
+    if (!buf) return;
+    FfiFenvSnapshot snap{};
+    std::memcpy(&snap, buf, sizeof(snap));
+    const int after_round = std::fegetround();
+    const std::uint64_t after_ftz = read_fp_ftz_bits();
+    std::fesetenv(&snap.env);
+    if (after_ftz != snap.ftz_bits) restore_fp_ftz_bits(snap.ftz_bits);
+    if (after_round != snap.round || after_ftz != snap.ftz_bits) {
+        std::cerr << "[W_FP_ENV] extern \"C\" call `" << (fn_name ? fn_name : "")
+                  << "` altered floating-point rounding/FTZ mode; restored [CL-69]\n";
+    }
 }
 
 } // extern "C"

@@ -126,28 +126,6 @@ Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, cons
     return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
 }
 
-MoveQueries Checker::move_queries() const {
-    MoveQueries queries{
-        [this](const Expr& expr) { return move_facts(expr); },
-        [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
-        [this](const Expr& update) {
-            const auto& base = analysis_.exprs.at(&update.args.back()).type;
-            std::vector<MoveQueries::UpdateField> fields;
-            if (base.kind == Kind::Struct) {
-                for (const auto index : analysis_.exprs.at(&update).inherited_fields)
-                    fields.push_back({base.structure->decl->fields.at(index).name,
-                                      is_owned(base.structure->fields.at(index))});
-            }
-            return fields;
-        },
-    };
-    queries.checked_binding = [this](const Statement& st) {
-        const auto found = checked_vars_.find(&st);
-        return found == checked_vars_.end() ? MoveQueries::CheckedValue::None : found->second;
-    };
-    return queries;
-}
-
 namespace {
 
 bool contains_sync_guard(const Type& t, std::unordered_set<const StructInfo*>& seen) {
@@ -166,6 +144,45 @@ bool contains_sync_guard(const Type& t, std::unordered_set<const StructInfo*>& s
 }
 
 } // namespace
+
+MoveQueries Checker::move_queries() const {
+    MoveQueries queries{
+        [this](const Expr& expr) { return move_facts(expr); },
+        [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
+        [this](const Expr& update) {
+            const auto& base = analysis_.exprs.at(&update.args.back()).type;
+            std::vector<MoveQueries::UpdateField> fields;
+            if (base.kind == Kind::Struct) {
+                for (const auto index : analysis_.exprs.at(&update).inherited_fields)
+                    fields.push_back({base.structure->decl->fields.at(index).name,
+                                      is_owned(base.structure->fields.at(index))});
+            }
+            return fields;
+        },
+    };
+    queries.pattern_binding_holds_sync_guard = [this](const Pattern& root, std::string_view name) {
+        const auto pit = analysis_.patterns.find(&root);
+        if (pit == analysis_.patterns.end()) return false;
+        for (const PatternBinding& b : pit->second.bindings) {
+            if (b.name == name) {
+                std::unordered_set<const StructInfo*> seen;
+                return contains_sync_guard(b.type, seen);
+            }
+        }
+        return false;
+    };
+    queries.param_holds_sync_guard = [this](const Function& fn, std::size_t index) {
+        const auto sit = analysis_.signatures.find(&fn);
+        if (sit == analysis_.signatures.end() || index >= sit->second.params.size()) return false;
+        std::unordered_set<const StructInfo*> seen;
+        return contains_sync_guard(sit->second.params[index], seen);
+    };
+    queries.checked_binding = [this](const Statement& st) {
+        const auto found = checked_vars_.find(&st);
+        return found == checked_vars_.end() ? MoveQueries::CheckedValue::None : found->second;
+    };
+    return queries;
+}
 
 MoveFacts Checker::move_facts(const Expr& expr) const {
     if (expr.kind == Expr::Kind::Number) {

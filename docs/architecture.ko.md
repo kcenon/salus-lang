@@ -66,11 +66,11 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](images/diagrams/stdlib-module-architecture.ko.svg)
 
-9개의 C ABI 헤더 아래에는 `.sal` 코드를 바꾸지 않고 선택할 수 있는 두 가지 ABI 호환 백엔드가 배치됩니다:
+8개의 C ABI 헤더 아래에는 `.sal` 코드를 바꾸지 않고 선택할 수 있는 두 가지 ABI 호환 백엔드가 배치됩니다:
 
 ![런타임 브리지 아키텍처: 독립 C99 shim vs 선택형 kcenon C++20/C++23 어댑터](images/diagrams/runtime-abi-layers.ko.svg)
 
-- **기본 독립 C99 shim (`libsalus_rt.a` + `*_shim.c`)**: `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 24개 + `monocypher.c`)와 OpenSSL `3.0+` TLS/HTTPS·SQLite3 WAL·DICOM Part 10 / PS3.15 비식별화·분리 감사/로그를 외부 C++ 의존성 없이 제공하는 `stdlib/salus/*_shim.c` 5종 기반 기본 백엔드입니다. 오프라인 빌드 및 결정론적 리플레이에 적합합니다.
+- **기본 독립 C99 shim (`libsalus_rt.a` + `*_shim.c`)**: `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c`)와 OpenSSL `3.0+` TLS/HTTPS·SQLite3 WAL·DICOM Part 10 / PS3.15 비식별화·분리 감사/로그를 외부 C++ 의존성 없이 제공하는 `stdlib/salus/*_shim.c` 5종 기반 기본 백엔드입니다. 오프라인 빌드 및 결정론적 리플레이에 적합합니다.
 - **선택형 `kcenon` C++20/C++23 어댑터 (`--backend kcenon`)**: 동일한 C ABI 뒤에서 `common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge` 9개 저장소(전역 C++20 + `pacs_bridge` C++23, `network` 활성 시 OpenSSL `>= 3.5`)를 정적 링크하는 선택형 어댑터입니다. `salus build`가 Python 호출 없이 C++20으로 직접 아카이브를 해석합니다([kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)).
 
 ---
@@ -84,7 +84,7 @@ Salus 저장소는 컴파일러·런타임 코어를 Python 의존성에서 완�
 | 디렉터리 | 계층 | 사용 언어 / 스택 | 핵심 역할 |
 |---|---|---|---|
 | `compiler/prototype/` | Layer 1 (코어) | C++20 + C99 (Monocypher/PicoSHA2) | 외부 의존성 없는 파서, 정적 검사기, AST/MIR 엔진, LLVM 생성기, LSP, DAP |
-| `runtime/` | Layer 1 (코어) | C ABI + 선택형 C++20/C++23 | 9종 `salus_rt_*.h` 계약 및 `kcenon` 생태계 어댑터 |
+| `runtime/` | Layer 1 (코어) | C ABI + 선택형 C++20/C++23 | 8종 `salus_rt_*.h` 계약 및 `kcenon` 생태계 어댑터 |
 | `stdlib/salus/` | Layer 1 (코어) | Salus + C99 shim | 24개 표준/의료 프로토타입 모듈과 독립 C99 shim 5종 구현 |
 | `tests/ui/declarative/`, `tests/run/declarative/` | Layer 2 (언어 시험) | `.sal` + 네이티브 러너 | Python 없이 `salus test`로 검증하는 선언적 진단·3-엔진 픽스처 |
 | `examples/` | 예제 및 TUI | `.sal` / `.salproj` | 단일 파일 실습, 11종 의료 도메인 프로젝트, 6종 패턴 예제, 4종 TUI·하이브리드 CLI/TUI |

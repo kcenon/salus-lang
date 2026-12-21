@@ -100,6 +100,38 @@ constexpr bool is_async_socket_op(Op op) {
            op == Op::ConnectAddr || op == Op::TryConnectAddr || op == Op::Read || op == Op::Write;
 }
 
+constexpr bool allocates_memory(Op op) {
+    switch (op) {
+    case Op::BytesNew:
+    case Op::BytesFromText:
+    case Op::BytesPush:
+    case Op::BytesToText:
+    case Op::Listen:
+    case Op::ListenAddr:
+    case Op::Accept:
+    case Op::Connect:
+    case Op::TryConnect:
+    case Op::ConnectAddr:
+    case Op::TryConnectAddr:
+    case Op::FileRead:
+    case Op::FsListDir:
+    case Op::TermOpen:
+    case Op::TermReadEvent:
+    case Op::EnvArg:
+    case Op::EnvGet:
+    case Op::MapNew:
+    case Op::MapSet:
+    case Op::MapGet:
+    case Op::MapKeys:
+    case Op::JsonGetStr:
+    case Op::JsonEscape:
+    case Op::JsonGetNumStr:
+        return true;
+    default:
+        return false;
+    }
+}
+
 enum class Kind { Bytes, Listener, Stream, Terminal, StrMap };
 
 struct Resource {

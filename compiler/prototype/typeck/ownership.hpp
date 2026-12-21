@@ -70,6 +70,8 @@ struct MoveQueries {
     std::function<bool(const Pattern&)> variant_pattern;
     std::function<std::vector<UpdateField>(const Expr&)> update_fields;
     std::function<void(std::size_t, CaptureAccess)> parameter_access{};
+    std::function<bool(const Pattern&, std::string_view)> pattern_binding_holds_sync_guard{};
+    std::function<bool(const Function&, std::size_t)> param_holds_sync_guard{};
     // 지역 `var` 선언이 담는 값이 버리면 안 되는 Result나 소유 퓨처인지 알려 준다.
     // 비어 있으면 재대입 검사를 하지 않는다.
     enum class CheckedValue { None, Result, Future };

@@ -763,6 +763,7 @@ private:
             else fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
             fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
         }
+        const auto bound_slots = init_bounded_loop(e);
         // 문장 지점은 반복 가능 식의 평가보다 앞선다. 역방향 간선에서는 반복 가능 식을
         // 평가하거나 두 번 멈추지 않고 그 소스 위치를 다시 방문한다.
         const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
@@ -780,6 +781,7 @@ private:
         {
             const Visible restore(visible_);
             Scope body{&scope, {}};
+            step_bounded_loop(e, bound_slots);
             const auto& patterns = e.arms.front().patterns;
             const detail::Type* element = shared ? &*sequence.structure->vector_element : sequence.element.get();
             const Type element_type = range ? Type(Type::I32) : types_.lower(*element, e.pos);
@@ -3017,12 +3019,42 @@ private:
 
 } // namespace
 
-Module lower(const salus::Program& program, bool debug) {
-    return lower(program, detail::analyze(program), debug);
+void collect_param_ranges(const detail::Signature& sig, Function& fn) {
+    const Index count = std::min<Index>(fn.parameters, sig.params.size());
+    for (Index i = 0; i < count; ++i) {
+        const auto& param = sig.params[i];
+        if (param.shared_structure || param.exclusive_structure ||
+            param.kind != detail::Kind::RangeValue || !param.structure || !param.structure->bounded_range) {
+            continue;
+        }
+        const auto& br = *param.structure->bounded_range;
+        if (const auto* ib = std::get_if<detail::RangeBounds<std::int64_t>>(&br.bounds)) {
+            int bits = 0;
+            bool is_signed = true;
+            switch (br.base.kind) {
+            case detail::Kind::UInt8: bits = 8; is_signed = false; break;
+            case detail::Kind::UInt16: bits = 16; is_signed = false; break;
+            case detail::Kind::UInt32: bits = 32; is_signed = false; break;
+            case detail::Kind::UInt64: bits = 64; is_signed = false; break;
+            case detail::Kind::Int64: bits = 64; is_signed = true; break;
+            case detail::Kind::Int32: bits = 32; is_signed = true; break;
+            default: break;
+            }
+            if (bits != 0) {
+                fn.param_ranges.push_back(IntRangeHint{i, ib->lower, ib->upper, ib->inclusive, is_signed, bits});
+            }
+        }
+    }
+}
+
+Module lower(const salus::Program& program, bool debug, std::optional<char> safety_class) {
+    return lower(program, detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class),
+                 debug, false, safety_class);
 }
 
 // 호출 명령과 소멸자에서 쓸 함수 인덱스를 먼저 정한다. 개별 본문을 변환할 때 아직 변환되지 않은 함수도 가리킬 수 있다.
-Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug, bool retain_destructors) {
+Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug, bool retain_destructors,
+             std::optional<char> safety_class) {
     Module module;
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
@@ -3088,6 +3120,9 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
             for (const auto& loan : sig.returned_text)
                 module.returned_text[{f.pos.file, f.name}].insert(loan.index);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
+        const std::optional<char> mod_cls =
+            f.pos.file < program.modules.size() ? program.modules[f.pos.file].safety_class : program.safety_class;
+        fn.class_c_no_alloc = (stricter_safety_class(mod_cls, safety_class) == 'C' && !f.is_init && !f.is_test);
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
         fn.result_borrowed = sig.result.shared_structure;
@@ -3095,6 +3130,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
             return c->is_phi_map && &c->body == &f;
         });
+        collect_param_ranges(sig, fn);
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);

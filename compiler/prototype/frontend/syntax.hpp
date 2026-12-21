@@ -515,6 +515,13 @@ inline bool is_inclusive_range(std::string_view op) {
     return op == "..=";
 }
 
+inline char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
+    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
+    const int ra = rank(a), rb = rank(b);
+    const int r = ra >= rb ? ra : rb;
+    return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
+}
+
 enum class EntryKind : std::uint8_t { Unit, I32, Checked };
 
 struct EntryOutcome {

@@ -468,6 +468,96 @@ fn main() {
                         run.stderr,
                     )
 
+    def test_ffi_fenv_preservation_and_fp_contract_off(self) -> None:
+        salus = self._salus_bin()
+        c_src = r"""
+#include <fenv.h>
+#include <stdint.h>
+
+int32_t c_set_round_toward_zero(void) {
+    fesetround(FE_TOWARDZERO);
+    return 1;
+}
+
+int32_t c_sticky_inexact_only(void) {
+    volatile double x = 1.0;
+    volatile double y = 3.0;
+    volatile double z = x / y;
+    (void)z;
+    feraiseexcept(FE_INEXACT);
+    return 1;
+}
+
+int32_t c_is_round_nearest(void) {
+    return fegetround() == FE_TONEAREST ? 1 : 0;
+}
+"""
+        sal_fenv = """module ffi_fenv_test;
+extern "C" {
+    fn c_set_round_toward_zero() -> i32;
+    fn c_sticky_inexact_only() -> i32;
+    fn c_is_round_nearest() -> i32;
+}
+fn main() {
+    #[safety("test sticky inexact")]
+    unsafe {
+        let _ = c_sticky_inexact_only();
+    }
+    let initial_nearest = #[safety("check initial")] unsafe { c_is_round_nearest() };
+    io::println(initial_nearest == 1);
+    #[safety("test rounding alteration restore")]
+    unsafe {
+        let _ = c_set_round_toward_zero();
+    }
+    let after_restore = 1.0 + 3.0 / 18014398509481984.0;
+    let is_nearest = #[safety("check restored")] unsafe { c_is_round_nearest() };
+    io::println(is_nearest == 1);
+    io::println(after_restore > 1.0);
+}
+"""
+        sal_fma = """module fma_contract_off;
+fn main() {
+    let a = 1.0 + 1.0 / 134217728.0;
+    let b = 1.0 - 1.0 / 134217728.0;
+    let diff = a * b - 1.0;
+    io::println(diff == 0.0);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            sf = tmp / "fenv.sal"
+            sf.write_text(sal_fenv, encoding="utf-8")
+            obj = self._compile_c(tmp, c_src, sanitize=False)
+            exe = tmp / "fenv_bin"
+            bld = subprocess.run(
+                [str(salus), "build", "-o", str(exe), "--link-arg", str(obj), str(sf)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout, "true\ntrue\ntrue\n")
+            self.assertIn("[W_FP_ENV]", run.stderr)
+            self.assertIn("c_set_round_toward_zero", run.stderr)
+            self.assertNotIn("c_sticky_inexact_only", run.stderr)
+
+            fma_file = tmp / "fma.sal"
+            fma_file.write_text(sal_fma, encoding="utf-8")
+            fma_exe = tmp / "fma_rel"
+            bld_fma = subprocess.run(
+                [str(salus), "build", "--release", "-o", str(fma_exe), str(fma_file)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bld_fma.returncode, 0, bld_fma.stderr)
+            run_fma = subprocess.run([str(fma_exe)], capture_output=True, text=True, check=False)
+            self.assertEqual((run_fma.returncode, run_fma.stdout, run_fma.stderr), (0, "true\n", ""))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

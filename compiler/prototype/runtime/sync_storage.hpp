@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace salus {
@@ -86,6 +87,7 @@ struct RwLockState {
     bool writer = false;
     bool poisoned = false;
     std::thread::id writer_owner{};
+    std::unordered_map<std::thread::id, std::size_t> reader_owners{};
     Payload payload{};
 
     LockStatus read() {
@@ -95,6 +97,7 @@ struct RwLockState {
         cv.wait(lk, [this] { return !writer; });
         if (poisoned) return LockStatus::Poisoned;
         ++readers;
+        ++reader_owners[self];
         return LockStatus::Ok;
     }
 
@@ -103,6 +106,7 @@ struct RwLockState {
         if (poisoned) return LockStatus::Poisoned;
         if (writer) return LockStatus::WouldBlock;
         ++readers;
+        ++reader_owners[std::this_thread::get_id()];
         return LockStatus::Ok;
     }
 
@@ -110,6 +114,8 @@ struct RwLockState {
         std::unique_lock<std::mutex> lk(mu);
         const auto self = std::this_thread::get_id();
         if (writer && writer_owner == self) return LockStatus::Deadlock;
+        if (const auto it = reader_owners.find(self); it != reader_owners.end() && it->second > 0)
+            return LockStatus::Deadlock;
         cv.wait(lk, [this] { return !writer && readers == 0; });
         if (poisoned) return LockStatus::Poisoned;
         writer = true;
@@ -128,6 +134,10 @@ struct RwLockState {
 
     void unlock_read() noexcept {
         std::lock_guard<std::mutex> lk(mu);
+        const auto self = std::this_thread::get_id();
+        if (const auto it = reader_owners.find(self); it != reader_owners.end()) {
+            if (--it->second == 0) reader_owners.erase(it);
+        }
         if (readers > 0) --readers;
         if (readers == 0) cv.notify_all();
     }

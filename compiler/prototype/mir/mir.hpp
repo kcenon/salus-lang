@@ -219,6 +219,15 @@ bool accepts_named_parameters(const salus::Program& program, const NamedParamete
 bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded);
 bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required);
 
+struct IntRangeHint {
+    Index param = 0;
+    std::int64_t lo = 0;
+    std::int64_t hi = 0;
+    bool inclusive = true;
+    bool is_signed = true;
+    int bits = 32;
+};
+
 struct Function {
     std::string name;
     Position pos;
@@ -231,11 +240,13 @@ struct Function {
     std::vector<Binding> bindings; // 디버그 로워링 전용이다.
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
+    std::vector<IntRangeHint> param_ranges{};
     bool block_local = false;
     bool method_specialization = false;
     bool phi_map_body = false;
     bool result_borrowed = false;
     bool is_async = false;
+    bool class_c_no_alloc = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -359,9 +370,10 @@ struct Module {
 
 // 공통 전체 프로그램 검사기를 먼저 실행한다. 디버그 로워링은 모든 문장과 계약 앞에
 // Site를 추가하고, 그것들이 관찰할 수 있는 바인딩도 함께 추가한다.
-Module lower(const salus::Program& program, bool debug = false);
+Module lower(const salus::Program& program, bool debug = false,
+             std::optional<char> safety_class = std::nullopt);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
-             bool retain_destructors = false);
+             bool retain_destructors = false, std::optional<char> safety_class = std::nullopt);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
 EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);

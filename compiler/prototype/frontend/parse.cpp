@@ -1917,13 +1917,14 @@ private:
         if (is_punct("#[") && peek_attribute_name() == "bounded") {
             const Position attr_pos = cur_.pos;
             const std::int64_t bound = parse_bounded_loop_attr();
-            if (!is_word("while") && !is_word("loop")) {
-                syntax_error(cur_.pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
+            if (!is_word("while") && !is_word("loop") && !is_word("for")) {
+                syntax_error(cur_.pos, "#[bounded(N)] may only be applied to a 'while', 'loop', or 'for' statement");
             }
             Expr loop_expr = parse_expression();
             if (loop_expr.kind != Expr::Kind::While && loop_expr.kind != Expr::Kind::WhileLet &&
-                loop_expr.kind != Expr::Kind::Loop) {
-                syntax_error(attr_pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
+                loop_expr.kind != Expr::Kind::Loop &&
+                (loop_expr.kind != Expr::Kind::For || loop_expr.for_await.has_value())) {
+                syntax_error(attr_pos, "#[bounded(N)] may only be applied to a 'while', 'loop', or 'for' statement");
             }
             loop_expr.loop_bound = bound;
             stmt.kind = Statement::Kind::Expression;

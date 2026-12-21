@@ -484,20 +484,12 @@ class TestRtPoolAbi(unittest.TestCase):
         if not cxx:
             self.skipTest("no C++ compiler found")
         harness_src = """
-#include "salus_rt_exec.h"
 #include "salus_rt_pool.h"
 #include <cstdint>
-static int32_t noop_poll(void*, salus_rt_poll_context*) { return SALUS_RT_POLL_READY; }
 int main() {
     int32_t ph = salus_rt_pool_create(2);
     if (ph < 1) return 1;
     if (salus_rt_pool_run_i32(ph, SALUS_RT_PRIO_NORMAL, 9, 4) < 0) return 2;
-    int32_t eh = salus_rt_exec_create(2);
-    if (eh < 1) return 3;
-    uint64_t tid = 0;
-    if (salus_rt_exec_spawn_send(eh, &noop_poll, nullptr, nullptr, &tid) != SALUS_RT_EXEC_OK) return 4;
-    uint64_t done = 0;
-    if (salus_rt_exec_run_until_idle(eh, &done) != SALUS_RT_EXEC_OK || done != 1) return 5;
     return 0;
 }
 """

@@ -779,6 +779,9 @@ public:
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const Instruction& ins = fn_.code[pc];
             if (ins.op == Op::Format) format_slot_ = true;
+            if (ins.op == Op::ExternCall && !ctx_.repl && ins.target < ctx_.module.externs.size()) {
+                has_extern_call_ = true;
+            }
             if (ins.op == Op::ExternCall && ins.target < ctx_.module.externs.size()) {
                 const auto& ext = ctx_.module.externs[ins.target];
                 for (std::size_t i = 0; i < ext.params.size(); ++i) {
@@ -853,6 +856,15 @@ public:
         out_ << "}\n\n";
     }
 
+    void forbid_class_c_alloc(Position pos, std::string_view what) const {
+        if (!fn_.class_c_no_alloc) return;
+        const Position where = pos.line > 0 ? pos : fn_.pos;
+        throw Diagnostic{
+            where, "E_PROFILE",
+            "implicit dynamic allocation (" + std::string(what) +
+                ") is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+    }
+
     void emit_sync_prologue() {
         if (ctx_.dwarf) {
             subprogram_id_ = ctx_.dwarf->subprogram(
@@ -868,6 +880,9 @@ public:
             out_ << ", " << slot_llvm_type(p) << " %p" << p;
         }
         out_ << ')' << ctx_.attributes;
+        if (fn_.class_c_no_alloc && !ctx_.repl) {
+            out_ << " #0";
+        }
         if (cleanup_) {
             out_ << " personality ptr " << kPersonality;
         }
@@ -899,6 +914,9 @@ public:
             line("%sync.guard = alloca ptr, align 8");
             line("%sync.cell = alloca [3 x i64], align 8");
         }
+        if (has_extern_call_) {
+            line("%ffi.fenv = alloca [128 x i8], align 16");
+        }
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
         }
@@ -919,6 +937,23 @@ public:
             line("store " + slot_llvm_type(p) + ' ' + param + ", ptr " + slot_name(p));
         }
         open_ = true;
+        for (const auto& r : fn_.param_ranges) {
+            ctx_.runtime.assume = true;
+            const std::string ty = "i" + std::to_string(r.bits);
+            const std::string p = "%p" + std::to_string(r.param);
+            const auto fmt_bound = [&](std::int64_t val) {
+                return r.is_signed ? std::to_string(val) : std::to_string(static_cast<std::uint64_t>(val));
+            };
+            const std::string ge = temp();
+            const std::string le = temp();
+            const std::string ok = temp();
+            line(ge + " = icmp " + std::string(r.is_signed ? "sge " : "uge ") + ty + ' ' + p + ", " + fmt_bound(r.lo));
+            line(le + " = icmp " + std::string(r.is_signed ? (r.inclusive ? "sle " : "slt ")
+                                                           : (r.inclusive ? "ule " : "ult ")) +
+                 ty + ' ' + p + ", " + fmt_bound(r.hi));
+            line(ok + " = and i1 " + ge + ", " + le);
+            line("call void @llvm.assume(i1 " + ok + ")");
+        }
     }
 
     void emit_coro_frame_and_ctor() {
@@ -943,6 +978,7 @@ public:
             out_ << ", " << slot_llvm_type(p) << " %p" << p;
         }
         out_ << ')' << ctx_.attributes << " {\nentry:\n";
+        forbid_class_c_alloc(fn_.pos, "coroutine frame");
         out_ << "  %sz.ptr = getelementptr " << fty << ", ptr null, i32 1\n"
              << "  %sz = ptrtoint ptr %sz.ptr to i64\n"
              << "  %frame = call ptr @salus_coro_alloc(i64 %sz)\n"
@@ -991,6 +1027,9 @@ public:
             line("%sync.guard = alloca ptr, align 8");
             line("%sync.cell = alloca [3 x i64], align 8");
         }
+        if (has_extern_call_) {
+            line("%ffi.fenv = alloca [128 x i8], align 16");
+        }
         for (const auto& m : ffi_marshals_) {
             line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
         }
@@ -1031,6 +1070,7 @@ private:
     bool has_child_calls_ = false;
     bool has_supervise_ = false;
     bool has_sync_ops_ = false;
+    bool has_extern_call_ = false;
     Index current_pc_ = 0;
     struct FfiMarshalAlloca {
         Index pc = 0;
@@ -1738,6 +1778,7 @@ private:
                 line(box + " = call ptr @salus_arc_borrow(ptr " + load(src) + ")");
                 store(ins.dst, type, box);
             } else {
+                forbid_class_c_alloc(ins.pos, ins.op == Op::ArcWrap ? "Arc::new" : "Arc::clone");
                 const auto operation = ins.op == Op::ArcWrap ? "@salus_arc_wrap" : "@salus_arc_clone";
                 const std::string handle = throwing_call("ptr", operation, "ptr " + load(src));
                 if (ins.op == Op::ArcWrap) clear(src);
@@ -1994,6 +2035,7 @@ private:
                 } else {
                     std::string val = load(arg(ins, i));
                     if (pt == Type::Text) {
+                        forbid_class_c_alloc(ins.pos, "FFI C string conversion");
                         ctx_.runtime.text_cstr = true;
                         const std::string cptr = temp();
                         line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
@@ -2014,14 +2056,28 @@ private:
                     if (m.exclusive) marshal_c_to_boxed_struct(m.tmp_ptr, m.type, load(m.slot));
                 }
             };
+            const auto save_fenv = [&] {
+                if (ctx_.repl) return;
+                ctx_.runtime.ffi_fenv = true;
+                line("call void @salus_ffi_fenv_save(ptr %ffi.fenv)");
+            };
+            const auto restore_fenv = [&] {
+                if (ctx_.repl) return;
+                line("call void @salus_ffi_fenv_restore(ptr %ffi.fenv, ptr " + ctx_.pool.c_string(ext.name) + ")");
+            };
             if (ext.result == Type::Unit) {
+                save_fenv();
                 line("call void @" + ext.name + "(" + args + ")");
+                restore_fenv();
                 free_cstrs();
                 write_back_marshals();
             } else if (ext.result == Type::Text) {
+                forbid_class_c_alloc(ins.pos, "FFI C string return");
                 ctx_.runtime.text_from_cstr = true;
                 const std::string raw = temp();
+                save_fenv();
                 line(raw + " = call ptr @" + ext.name + "(" + args + ")");
+                restore_fenv();
                 const std::string wrapped = throwing_call("ptr", "@salus_text_from_cstr", "ptr " + raw);
                 free_cstrs();
                 write_back_marshals();
@@ -2031,7 +2087,9 @@ private:
                 assign(ins.dst, Type::Text, wrapped, true);
             } else {
                 const std::string res = temp();
+                save_fenv();
                 line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
+                restore_fenv();
                 free_cstrs();
                 write_back_marshals();
                 if (ext.result == Type::F64) {
@@ -2671,6 +2729,7 @@ private:
             arr_handle = temp();
             line(arr_handle + " = load ptr, ptr " + slot_cell);
         } else {
+            forbid_class_c_alloc(fn_.pos, "array copy-on-write allocation");
             ctx_.runtime.array_for_write = true;
             const std::string old_arr = temp();
             line(old_arr + " = load ptr, ptr " + slot_cell);
@@ -2764,6 +2823,7 @@ private:
 
     std::string owned_new(std::int32_t count, const std::string& destructor, const std::string& drop_hit,
                           Position pos, Index destructor_index = none) {
+        forbid_class_c_alloc(pos, "boxed object");
         ctx_.runtime.owned_new = true;
         if (ctx_.repl) {
             const auto* fn = destructor_index == none ? nullptr : &ctx_.module.functions.at(destructor_index);
@@ -2875,6 +2935,7 @@ private:
             place_owned(ins.dst, type, object);
             return;
         }
+        forbid_class_c_alloc(ins.pos, "boxed array");
         ctx_.runtime.array_new = true;
         using salus::native::ArrayElement;
         const auto element = is_boxed_copy_array(shape.element) ? ArrayElement::NestedArray :
@@ -3045,6 +3106,7 @@ private:
         if (ins.dst == none || slot_type(ins.dst) != array_type) {
             invalid("copy array set requires matching destination slot");
         }
+        forbid_class_c_alloc(ins.pos, "array copy-on-write allocation");
         ctx_.runtime.array_for_write = true;
         const std::string args = "ptr " + handle + ", i32 " + std::to_string(shape.length) +
                                  ", i32 " + (ins.dst == array ? "1" : "0");
@@ -3231,6 +3293,7 @@ private:
         if (slot_type(src) != element) invalid("vector element type mismatch");
         using salus::native::OwnedChild;
         const OwnedChild kind = child_kind_of(element);
+        forbid_class_c_alloc(ins.pos, "Vec::push");
         ctx_.runtime.vector_append = true;
         const std::string cell = temp();
         line(cell + " = call ptr @salus_vector_append(ptr " + object + ", i32 " +
@@ -3949,6 +4012,7 @@ private:
         if (ins.format_units.size() != ins.args.size()) invalid("format unit count does not match its operands");
         if (ins.dst != none && slot_type(ins.dst) != Type::Text) invalid("format result must be text");
         const std::string parked(kFormatSlot);
+        forbid_class_c_alloc(ins.pos, "format string");
         ctx_.runtime.format_new = true;
         const std::string builder = throwing_call("ptr", "@salus_format_new", "");
         line("store ptr " + builder + ", ptr " + parked);
@@ -3991,6 +4055,9 @@ private:
     }
 
     void live_call(const Instruction& ins) {
+        if (salus::live_io::allocates_memory(static_cast<salus::live_io::Op>(ins.integer))) {
+            forbid_class_c_alloc(ins.pos, "runtime allocation");
+        }
         std::array<std::string, 4> scalars{"0", "0", "0", "0"};
         std::array<std::string, 2> resources{"null", "null"};
         std::string text = "null";
@@ -4054,6 +4121,7 @@ private:
             args += llvm_type(parameter) + ' ' + load(slot);
         }
         if (result == Type::Text) {
+            forbid_class_c_alloc(ins.pos, "text allocation");
             const std::string output = throwing_call("ptr", callee, args);
             if (ins.op == Op::ReadLine) {
                 const std::string ok = temp();
@@ -4366,6 +4434,7 @@ private:
 
     void emit_sync_new(const Instruction& ins) {
         const bool is_mtx = ins.op == Op::MutexNew;
+        forbid_class_c_alloc(ins.pos, is_mtx ? "Mutex::new" : "RwLock::new");
         if (is_mtx) ctx_.runtime.sync_mutex = true;
         else ctx_.runtime.sync_rwlock = true;
         const Type payload = slot_type(arg(ins, 0));
@@ -5213,6 +5282,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     if (!module.externs.empty()) ir << '\n';
     if (!frame_types.view().empty()) ir << frame_types.view() << '\n';
     ir << body.view();
+    if (std::ranges::any_of(module.functions, [](const Function& f) { return f.class_c_no_alloc; })) {
+        ir << "attributes #0 = { \"warn-stack-size\"=\"8192\" }\n";
+    }
     if (dwarf) dwarf->emit(ir);
 }
 

@@ -6,6 +6,7 @@
 #include "native_object.hpp"
 #include "native_record.hpp"
 #include "native_task_abi.hpp"
+#include "native_text.hpp"
 #include "replay_fingerprint.hpp"
 #include "scalar_io.hpp"
 #include "task_runtime.hpp"
@@ -776,6 +777,14 @@ void salus_job_spawn_ahead(std::int32_t scope, salus_job_body child, void* captu
 
 std::int32_t salus_job_next(std::int32_t scope, std::int32_t line, std::int32_t col) {
     return salus_job_next_at(scope, 0, line, col);
+}
+
+salus::native::Text* salus_read_line() {
+    // 입력을 기다리며 블록하기 전에 대기 중인 프롬프트를 표시한다.
+    std::cout.flush();
+    std::string line;
+    if (!salus::read_text_line(StackTasks::input(), line)) return nullptr;
+    return salus::native::make_text(std::move(line));
 }
 
 std::int32_t salus_scope_open(std::int32_t line, std::int32_t col) { return salus_scope_open_at(0, line, col); }

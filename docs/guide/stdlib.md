@@ -11,7 +11,7 @@ The Salus prototype ships 24 standard library modules under `stdlib/salus/`, imp
 
 ![Standard Library Architecture (24 Modules Across 3 Tiers)](../images/diagrams/stdlib-module-architecture.svg)
 
-See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the nine `runtime/abi/salus_rt_*.h` headers swap cleanly between default standalone runtime/C99 shims and opt-in `kcenon` C++20/C++23 static adapters.
+See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the eight `runtime/abi/salus_rt_*.h` headers swap cleanly between default standalone runtime/C99 shims and opt-in `kcenon` C++20/C++23 static adapters.
 
 ## Core Data, Text & Math (Pure Salus — 3-Engine Verified)
 

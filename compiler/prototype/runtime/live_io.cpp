@@ -6,11 +6,15 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -95,6 +99,7 @@ public:
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
     int get() const { return value_; }
+    int release() noexcept { return std::exchange(value_, -1); }
     bool close() { return ::close(std::exchange(value_, -1)) == 0; }
 private:
     int value_;
@@ -1390,6 +1395,105 @@ private:
     bool connecting_ = false;
 };
 
+struct DnsResolveState {
+    std::mutex mu;
+    bool done = false;
+    bool cancelled = false;
+    int gai_rc = 0;
+    addrinfo* addrs = nullptr;
+    int notify_write_fd = -1;
+};
+
+class DnsResolverPool {
+public:
+    static DnsResolverPool& instance() {
+        static DnsResolverPool pool;
+        return pool;
+    }
+
+    void submit(std::string host, std::string port, std::shared_ptr<DnsResolveState> state) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (stopping_) {
+                std::lock_guard<std::mutex> slk(state->mu);
+                state->gai_rc = EAI_FAIL;
+                state->done = true;
+                if (state->notify_write_fd >= 0) {
+                    const char b = 1;
+                    if (::write(state->notify_write_fd, &b, 1) < 0) {}
+                    ::close(std::exchange(state->notify_write_fd, -1));
+                }
+                return;
+            }
+            if (workers_.empty()) {
+                constexpr std::size_t worker_count = 2;
+                workers_.reserve(worker_count);
+                for (std::size_t i = 0; i < worker_count; ++i) {
+                    workers_.emplace_back([this] { worker_loop(); });
+                }
+            }
+            queue_.push_back({std::move(host), std::move(port), std::move(state)});
+        }
+        cv_.notify_one();
+    }
+
+    ~DnsResolverPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        for (auto& t : workers_) {
+            if (t.joinable()) t.join();
+        }
+    }
+
+private:
+    struct Job {
+        std::string host;
+        std::string port;
+        std::shared_ptr<DnsResolveState> state;
+    };
+
+    void worker_loop() {
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [this] { return stopping_ || !queue_.empty(); });
+                if (stopping_ && queue_.empty()) return;
+                job = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            addrinfo hints{};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            addrinfo* res = nullptr;
+            const int rc = ::getaddrinfo(job.host.c_str(), job.port.c_str(), &hints, &res);
+            std::lock_guard<std::mutex> slk(job.state->mu);
+            if (job.state->cancelled) {
+                if (res) ::freeaddrinfo(res);
+                continue;
+            }
+            job.state->gai_rc = rc;
+            job.state->addrs = (rc == 0) ? res : nullptr;
+            if (rc != 0 && res) ::freeaddrinfo(res);
+            job.state->done = true;
+            if (job.state->notify_write_fd >= 0) {
+                const char b = 1;
+                if (::write(job.state->notify_write_fd, &b, 1) < 0) {}
+                ::close(std::exchange(job.state->notify_write_fd, -1));
+            }
+        }
+    }
+
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<Job> queue_;
+    std::vector<std::thread> workers_;
+    bool stopping_ = false;
+};
+
 class ConnectAddrAsyncOp final : public AsyncOp {
 public:
     ConnectAddrAsyncOp(std::string_view host, std::int32_t port, std::int32_t timeout, bool recover)
@@ -1397,23 +1501,68 @@ public:
         if (port <= 0 || port > 65535) throw Error("TCP connect requires a port in 1..65535");
         if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
             throw Error("TCP connect host is invalid");
-        addrinfo hints{};
-        hints.ai_family = AF_UNSPEC;
-        hints.ai_socktype = SOCK_STREAM;
+        addrinfo numeric_hints{};
+        numeric_hints.ai_family = AF_UNSPEC;
+        numeric_hints.ai_socktype = SOCK_STREAM;
+        numeric_hints.ai_flags = AI_NUMERICHOST;
         const std::string host_str(host);
         const std::string port_str = std::to_string(port);
-        if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &addrs_) != 0 || !addrs_) {
-            resolve_failed_ = true;
-        } else {
+        if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &numeric_hints, &addrs_) == 0 && addrs_) {
             cur_ai_ = addrs_;
+            return;
         }
+        if (addrs_) {
+            ::freeaddrinfo(addrs_);
+            addrs_ = nullptr;
+        }
+        int fds[2]{-1, -1};
+        if (::pipe(fds) != 0) throw Error("cannot create DNS notification pipe");
+        Fd read_fd(fds[0]);
+        Fd write_fd(fds[1]);
+        if (::fcntl(read_fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(read_fd.get(), F_SETFL, O_NONBLOCK) < 0 ||
+            ::fcntl(write_fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(write_fd.get(), F_SETFL, O_NONBLOCK) < 0) {
+            throw Error("cannot configure DNS notification pipe");
+        }
+        notify_read_fd_ = std::move(read_fd);
+        resolve_state_ = std::make_shared<DnsResolveState>();
+        resolve_state_->notify_write_fd = write_fd.release();
+        resolving_ = true;
+        DnsResolverPool::instance().submit(host_str, port_str, resolve_state_);
     }
 
     ~ConnectAddrAsyncOp() override {
+        cancel_resolve();
         if (addrs_) ::freeaddrinfo(addrs_);
     }
 
     PollStep advance(std::int32_t io_status) override {
+        if (resolving_) {
+            if (!dns_polled_) {
+                {
+                    std::lock_guard<std::mutex> lk(resolve_state_->mu);
+                    if (resolve_state_->done) {
+                        absorb_resolved_locked();
+                    }
+                }
+                if (resolving_) {
+                    dns_polled_ = true;
+                    return {false, {}, notify_read_fd_.get(), false, end_};
+                }
+            } else if (io_status == io_timeout) {
+                cancel_resolve();
+                if (!recover_) throw Error("TCP connect timed out");
+                return {true, {0, make_failed_socket(io_timeout)}, -1, false, {}};
+            } else if (io_status != 0) {
+                cancel_resolve();
+                resolve_failed_ = true;
+            } else {
+                std::lock_guard<std::mutex> lk(resolve_state_->mu);
+                if (!resolve_state_->done) {
+                    return {false, {}, notify_read_fd_.get(), false, end_};
+                }
+                absorb_resolved_locked();
+            }
+        }
         if (resolve_failed_) {
             if (!recover_) throw Error("cannot resolve TCP host");
             return {true, {0, make_failed_socket(io_error)}, -1, false, {}};
@@ -1469,11 +1618,41 @@ public:
     }
 
 private:
+    void absorb_resolved_locked() {
+        addrs_ = std::exchange(resolve_state_->addrs, nullptr);
+        if (resolve_state_->gai_rc != 0 || !addrs_) resolve_failed_ = true;
+        else cur_ai_ = addrs_;
+        if (resolve_state_->notify_write_fd >= 0) {
+            ::close(std::exchange(resolve_state_->notify_write_fd, -1));
+        }
+        notify_read_fd_ = Fd(-1);
+        resolving_ = false;
+    }
+
+    void cancel_resolve() {
+        if (resolve_state_) {
+            std::lock_guard<std::mutex> lk(resolve_state_->mu);
+            resolve_state_->cancelled = true;
+            if (resolve_state_->notify_write_fd >= 0) {
+                ::close(std::exchange(resolve_state_->notify_write_fd, -1));
+            }
+            if (resolve_state_->addrs) {
+                ::freeaddrinfo(std::exchange(resolve_state_->addrs, nullptr));
+            }
+        }
+        notify_read_fd_ = Fd(-1);
+        resolving_ = false;
+    }
+
     bool recover_;
     Deadline end_;
     addrinfo* addrs_ = nullptr;
     addrinfo* cur_ai_ = nullptr;
     Fd cur_fd_{-1};
+    Fd notify_read_fd_{-1};
+    std::shared_ptr<DnsResolveState> resolve_state_;
+    bool resolving_ = false;
+    bool dns_polled_ = false;
     bool resolve_failed_ = false;
     bool connecting_ = false;
     std::int32_t last_status_ = io_error;
