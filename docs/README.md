@@ -3,7 +3,7 @@
 > **Language**: **English** | [한국어](README.ko.md)
 
 > [!NOTE]
-> **Separate Reality from Target Design**: Salus documentation is organized so readers always know **what runs in the prototype today** versus **what is specified for v1 and post-v1 product releases**. Salus is a design draft and experimental C++20/LLVM prototype (`v0.2.0-alpha.1`) suitable for evaluation and synthetic-data testing only — **not for clinical software or real patient data**.
+> **Separate Reality from Target Design**: Salus documentation is organized so readers always know **what runs in the prototype today** versus **what is specified for v1 and post-v1 product releases**. Salus is a design draft and experimental C++20/LLVM prototype (`v0.2.0-alpha.2`) suitable for evaluation and synthetic-data testing only — **not for clinical software or real patient data**.
 
 ![Salus Documentation Architecture & Reading Paths](images/diagrams/docs-navigation-map.svg)
 

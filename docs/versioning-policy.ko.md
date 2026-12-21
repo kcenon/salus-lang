@@ -2,7 +2,7 @@
 
 > **언어**: [English](versioning-policy.md) | **한국어**
 
-- **단일 기준 버전 파일**: [`VERSION`](../VERSION) (`0.2.0-alpha.1`)
+- **단일 기준 버전 파일**: [`VERSION`](../VERSION) (`0.2.0-alpha.2`)
 - **상태**: Pre-Alpha 엔지니어링 정책 (`clinical_regulatory_ready: false`, `v1_release_ready: false`, 단독 메인테이너 `bus factor = 1`)
 - **추적 이슈**: [#479](https://github.com/kcenon/salus-lang/issues/479) · [#490](https://github.com/kcenon/salus-lang/issues/490) · [보안 정책](../SECURITY.ko.md)
 
@@ -20,13 +20,13 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 | **정식 출시(GA)** | `1.0.0` (`v1.x`) | 정식 릴리스 | Class A/B 의료 시스템 툴체인 (`#32` 승인 및 `bus factor > 1` 인력 확보 조건) |
 
 > [!IMPORTANT]
-> `v0.2.0-alpha.1` 같은 알파/베타 Git 태그는 소프트웨어 형상 관리, SBOM·출처(provenance) 추적성, 재현 빌드 검증을 위한 엔지니어링 기준선입니다. 임상 적합성, IEC 62304 도구 적격성 평가, 실제 환자 환경 사용 승인을 의미하지 않습니다(`clinical_regulatory_ready: false`).
+> `v0.2.0-alpha.2` 같은 알파/베타 Git 태그는 소프트웨어 형상 관리, SBOM·출처(provenance) 추적성, 재현 빌드 검증을 위한 엔지니어링 기준선입니다. 임상 적합성, IEC 62304 도구 적격성 평가, 실제 환자 환경 사용 승인을 의미하지 않습니다(`clinical_regulatory_ready: false`).
 
 ---
 
 ## 2. 단일 기준 버전(Single Source of Truth) 매핑
 
-모든 구성 요소는 루트 [`VERSION`](../VERSION)(`0.2.0-alpha.1`)과 일치하도록 자동 검증됩니다.
+모든 구성 요소는 루트 [`VERSION`](../VERSION)(`0.2.0-alpha.2`)과 일치하도록 자동 검증됩니다.
 
 | 배포/실행 대상 | 바인딩 방식 | 일치 검증 규칙 |
 |---|---|---|
@@ -34,9 +34,9 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 | **LSP 서버 (`salus lsp`)** | `initialize` 응답의 `result.serverInfo.version`이 `salus::kSalusVersion` 사용 | 기존 불일치 값 `0.4.0` 제거 |
 | **CycloneDX / SPDX SBOM** | `salus sbom`이 `salus`, `libsalus_rt`, C99 shim 버전에 `salus::kSalusVersion` 기록 | `compiler/prototype/cli_sbom.cpp`의 고정 문자열 `0.1.6` 제거 |
 | **적격성 검증 키트** | `tools/qualification_kit.py`가 `ROOT / "VERSION"`에서 `TOOL_VERSION` 읽기 | `salus --version == f"salus {TOOL_VERSION}"` 강제 |
-| **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.1` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
-| **VS Code 확장 (`.vsix`)** | `editors/vscode/package.json`에는 `VERSION`의 숫자 코어(`0.2.0`)를 기록하고, `package.cjs`가 코어 일치 검증 후 사전 릴리스 접미사가 있으면 `vsce package --pre-release` 전달 | VS Code Marketplace와 `@vscode/vsce`가 `-alpha.1` 접미사를 허용하지 않는 제약 대응 |
-| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.1`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json` 및 GitHub OIDC/Sigstore 아티팩트 증명 업로드 |
+| **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.2` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
+| **VS Code 확장 (`.vsix`)** | `editors/vscode/package.json`에는 `VERSION`의 숫자 코어(`0.2.0`)를 기록하고, `package.cjs`가 코어 일치 검증 후 사전 릴리스 접미사가 있으면 `vsce package --pre-release` 전달 | VS Code Marketplace와 `@vscode/vsce`가 `-alpha.N` 접미사를 허용하지 않는 제약 대응 |
+| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.2`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json` 및 GitHub OIDC/Sigstore 아티팩트 증명 업로드 |
 
 ---
 
@@ -45,7 +45,7 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 | 인터페이스 | `v0.x` (Pre-Alpha / Alpha / Beta) | `v1.0+` (목표 GA) |
 |---|---|---|
 | **핵심 언어 및 3-엔진 의미론** | 3개 실행 엔진 일관성을 우선하며 마이너(`0.Y.0`) 개정 시 릴리스 노트와 Claim Ledger 갱신을 동반해 정리 가능 | 주 버전(`1.x`) 내 하위 호환 유지 |
-| **표준 라이브러리 (`stdlib/salus/*.sal`)** | 프로토타입 API(`22/23`종 `#![safety_class(B)]`, `salus.net` Class A)는 마이너 버전에서 검증·오류 세분화 가능 | 공개 시그니처 SemVer 준수 및 유예 기간 유지 |
+| **표준 라이브러리 (`stdlib/salus/*.sal`)** | 프로토타입 API(`23/24`종 `#![safety_class(B)]`, `salus.net` Class A)는 마이너 버전에서 검증·오류 세분화 가능 | 공개 시그니처 SemVer 준수 및 유예 기간 유지 |
 | **flat C ABI (`runtime/abi/salus_rt_*.h`)** | 구조체 레이아웃과 ABI 오류 코드는 명시적으로 버전을 관리하며 호환되지 않는 변경 시 `0.Y.0` 마이너 올림 | 주 버전 내 하위 호환 추가 확장만 허용 |
 | **CLI JSON 스키마 및 `.salrec`** | `salus.provenance.v1`, `salus.evidence.v1`, `salus-g4-review-dossier-v1`, CycloneDX 1.5, SPDX 2.3, `.salrec` `SALREC01`/`SALREC02`는 새 스키마 ID 또는 하위 호환 필드 추가로만 진화 | 주 버전(`1.x`) 전반에서 기존 스키마 리더 유지 |
 | **LSP / DAP / VS Code 설정** | `sources 1`, `revisions 1` 등 기능 협상 플래그 기반 호환 | 하위 호환 기능 협상 유지 |

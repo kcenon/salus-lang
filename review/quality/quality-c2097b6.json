@@ -1,0 +1,3620 @@
+{
+ "schema": 1,
+ "tool": "tools/quality.py",
+ "date": "2026-12-21",
+ "head": "c2097b62461d1ac435694dc3412d01c3924566d3",
+ "dirty": [],
+ "clean": true,
+ "partial": false,
+ "unavailable_stages": [],
+ "environment": {
+  "platform": "Darwin arm64",
+  "python": "3.9.6"
+ },
+ "metrics": [
+  {
+   "id": "unregistered_suites",
+   "title": "등록되지 않은 시험 파일",
+   "state": "measured",
+   "value": {
+    "unregistered": 0,
+    "unregistered_files": [],
+    "staged_and_excluded": [],
+    "stale_entries": [],
+    "blank_reasons": [],
+    "excluded": {
+     "review/gateway-model/test_gwmodel.py": "9.14 게이트웨이 검토 기록에 딸린 모델 도구의 회귀다. 처리계 시험이 아니며 `python3 -I -m unittest discover -s review/gateway-model`로 돌리며, 자기 디렉터리를 `-s`로 지정해야 가져오기가 된다.",
+     "review/p1a-semantics/test_model.py": "§8.5 축소 입력 검토 기록의 모델 시험이다. 자기 디렉터리를 `unittest discover -s`로 지정해야 가져오기가 되며 CI 정의에서 따로 실행한다."
+    }
+   },
+   "source": {
+    "kind": "command",
+    "command": "tests/verify/test_suite_registry.py의 검사",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21"
+   }
+  },
+  {
+   "id": "stages",
+   "title": "묶음별 실패·오류(verify.py --full)",
+   "state": "not_measured",
+   "value": null,
+   "source": null,
+   "reason": "verify.py --full --json의 결과가 없다(--verify-json 파일 또는 --run-verify로 준다)"
+  },
+  {
+   "id": "skips_by_stage",
+   "title": "단계별 건너뜀(verify.py --full)",
+   "state": "not_measured",
+   "value": null,
+   "source": null,
+   "reason": "verify.py --full --json의 결과가 없다(--verify-json 파일 또는 --run-verify로 준다)"
+  },
+  {
+   "id": "engine_mismatch_verify",
+   "title": "실행기 대조 불일치(verify.py의 g2 단계)",
+   "state": "not_measured",
+   "value": null,
+   "source": null,
+   "reason": "verify.py --full --json의 결과가 없다(--verify-json 파일 또는 --run-verify로 준다)"
+  },
+  {
+   "id": "sanitizer",
+   "title": "새니타이저 지적",
+   "state": "not_measured",
+   "value": null,
+   "source": null,
+   "reason": "verify.py --full --json의 결과가 없다(--verify-json 파일 또는 --run-verify로 준다)"
+  },
+  {
+   "id": "skip_reasons",
+   "title": "사유별 건너뜀(suite_runner로 돈 묶음)",
+   "state": "stale",
+   "value": {
+    "total": 0,
+    "by_suite": {
+     "unit": 0,
+     "golden": 0,
+     "diagnostics": 0,
+     "cli-contract": 0,
+     "examples": 0,
+     "claims": 0,
+     "g2-engines": 0,
+     "g2-parity": 0,
+     "cli": 0
+    },
+    "by_reason": {},
+    "excluded_tests": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/quality/coverage-d41e7d1-with-cli.json",
+    "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+    "date": "2026-12-15",
+    "commits_behind": 90
+   },
+   "note": "verify.py의 단계 출력에는 사유가 없어 단계별 수(skips_by_stage)만 있다"
+  },
+  {
+   "id": "engine_mismatch",
+   "title": "실행기 대조 불일치(g2 묶음의 실패 시험)",
+   "state": "stale",
+   "value": {
+    "failed_tests": 0,
+    "tests": [],
+    "suites": {
+     "g2-engines": "passed",
+     "g2-parity": "passed"
+    },
+    "tests_run": {
+     "g2-engines": 108,
+     "g2-parity": 15
+    }
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/quality/coverage-d41e7d1-default.json",
+    "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+    "date": "2026-12-15",
+    "commits_behind": 90
+   },
+   "note": "시험 하나가 여러 사례를 세 실행기에서 대조하므로 사례 수가 아니라 실패한 시험 수다"
+  },
+  {
+   "id": "coverage_default",
+   "title": "줄·분기 커버리지(기본 묶음)",
+   "state": "stale",
+   "value": {
+    "suites": [
+     "unit",
+     "golden",
+     "diagnostics",
+     "cli-contract",
+     "examples",
+     "claims",
+     "g2-engines",
+     "g2-parity"
+    ],
+    "lines": {
+     "covered": 27601,
+     "count": 43896,
+     "percent": 62.88
+    },
+    "branches": {
+     "covered": 18083,
+     "count": 34863,
+     "percent": 51.87
+    },
+    "files": [
+     {
+      "file": "analysis.hpp",
+      "lines": {
+       "covered": 57,
+       "count": 59,
+       "percent": 96.61
+      },
+      "branches": {
+       "covered": 46,
+       "count": 62,
+       "percent": 74.19
+      }
+     },
+     {
+      "file": "arc_storage.hpp",
+      "lines": {
+       "covered": 3,
+       "count": 4,
+       "percent": 75.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "cli_file.hpp",
+      "lines": {
+       "covered": 30,
+       "count": 85,
+       "percent": 35.29
+      },
+      "branches": {
+       "covered": 25,
+       "count": 64,
+       "percent": 39.06
+      }
+     },
+     {
+      "file": "cli_impact.cpp",
+      "lines": {
+       "covered": 171,
+       "count": 203,
+       "percent": 84.24
+      },
+      "branches": {
+       "covered": 118,
+       "count": 174,
+       "percent": 67.82
+      }
+     },
+     {
+      "file": "cli_lsp.cpp",
+      "lines": {
+       "covered": 0,
+       "count": 1370,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 1320,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "cli_pkg.cpp",
+      "lines": {
+       "covered": 45,
+       "count": 1343,
+       "percent": 3.35
+      },
+      "branches": {
+       "covered": 25,
+       "count": 854,
+       "percent": 2.93
+      }
+     },
+     {
+      "file": "cli_recording.cpp",
+      "lines": {
+       "covered": 298,
+       "count": 505,
+       "percent": 59.01
+      },
+      "branches": {
+       "covered": 128,
+       "count": 348,
+       "percent": 36.78
+      }
+     },
+     {
+      "file": "cli_sbom.cpp",
+      "lines": {
+       "covered": 138,
+       "count": 826,
+       "percent": 16.71
+      },
+      "branches": {
+       "covered": 75,
+       "count": 566,
+       "percent": 13.25
+      }
+     },
+     {
+      "file": "cli_test.cpp",
+      "lines": {
+       "covered": 273,
+       "count": 380,
+       "percent": 71.84
+      },
+      "branches": {
+       "covered": 208,
+       "count": 336,
+       "percent": 61.9
+      }
+     },
+     {
+      "file": "cli_trace.cpp",
+      "lines": {
+       "covered": 189,
+       "count": 189,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 133,
+       "count": 150,
+       "percent": 88.67
+      }
+     },
+     {
+      "file": "duration.hpp",
+      "lines": {
+       "covered": 26,
+       "count": 34,
+       "percent": 76.47
+      },
+      "branches": {
+       "covered": 10,
+       "count": 22,
+       "percent": 45.45
+      }
+     },
+     {
+      "file": "editor_text.hpp",
+      "lines": {
+       "covered": 50,
+       "count": 50,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 27,
+       "count": 28,
+       "percent": 96.43
+      }
+     },
+     {
+      "file": "engine.cpp",
+      "lines": {
+       "covered": 227,
+       "count": 371,
+       "percent": 61.19
+      },
+      "branches": {
+       "covered": 84,
+       "count": 202,
+       "percent": 41.58
+      }
+     },
+     {
+      "file": "engine_checker.hpp",
+      "lines": {
+       "covered": 901,
+       "count": 1056,
+       "percent": 85.32
+      },
+      "branches": {
+       "covered": 588,
+       "count": 932,
+       "percent": 63.09
+      }
+     },
+     {
+      "file": "engine_checker_calls.cpp",
+      "lines": {
+       "covered": 1647,
+       "count": 1930,
+       "percent": 85.34
+      },
+      "branches": {
+       "covered": 1047,
+       "count": 1506,
+       "percent": 69.52
+      }
+     },
+     {
+      "file": "engine_checker_decls.cpp",
+      "lines": {
+       "covered": 3026,
+       "count": 4212,
+       "percent": 71.84
+      },
+      "branches": {
+       "covered": 1874,
+       "count": 3516,
+       "percent": 53.3
+      }
+     },
+     {
+      "file": "engine_checker_expr.cpp",
+      "lines": {
+       "covered": 1589,
+       "count": 1983,
+       "percent": 80.13
+      },
+      "branches": {
+       "covered": 1480,
+       "count": 2158,
+       "percent": 68.58
+      }
+     },
+     {
+      "file": "engine_internal.hpp",
+      "lines": {
+       "covered": 32,
+       "count": 62,
+       "percent": 51.61
+      },
+      "branches": {
+       "covered": 30,
+       "count": 58,
+       "percent": 51.72
+      }
+     },
+     {
+      "file": "engine_interpreter.cpp",
+      "lines": {
+       "covered": 2042,
+       "count": 2688,
+       "percent": 75.97
+      },
+      "branches": {
+       "covered": 1347,
+       "count": 1852,
+       "percent": 72.73
+      }
+     },
+     {
+      "file": "engine_types.cpp",
+      "lines": {
+       "covered": 572,
+       "count": 671,
+       "percent": 85.25
+      },
+      "branches": {
+       "covered": 517,
+       "count": 699,
+       "percent": 73.96
+      }
+     },
+     {
+      "file": "float_bounds.hpp",
+      "lines": {
+       "covered": 11,
+       "count": 15,
+       "percent": 73.33
+      },
+      "branches": {
+       "covered": 22,
+       "count": 28,
+       "percent": 78.57
+      }
+     },
+     {
+      "file": "format.cpp",
+      "lines": {
+       "covered": 123,
+       "count": 123,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 190,
+       "count": 204,
+       "percent": 93.14
+      }
+     },
+     {
+      "file": "git_history.cpp",
+      "lines": {
+       "covered": 131,
+       "count": 143,
+       "percent": 91.61
+      },
+      "branches": {
+       "covered": 85,
+       "count": 136,
+       "percent": 62.5
+      }
+     },
+     {
+      "file": "i32.cpp",
+      "lines": {
+       "covered": 112,
+       "count": 270,
+       "percent": 41.48
+      },
+      "branches": {
+       "covered": 95,
+       "count": 274,
+       "percent": 34.67
+      }
+     },
+     {
+      "file": "i32.hpp",
+      "lines": {
+       "covered": 7,
+       "count": 7,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 4,
+       "count": 4,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "live_io.cpp",
+      "lines": {
+       "covered": 72,
+       "count": 1065,
+       "percent": 6.76
+      },
+      "branches": {
+       "covered": 86,
+       "count": 993,
+       "percent": 8.66
+      }
+     },
+     {
+      "file": "live_io.hpp",
+      "lines": {
+       "covered": 9,
+       "count": 9,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 38,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "main.cpp",
+      "lines": {
+       "covered": 774,
+       "count": 1603,
+       "percent": 48.28
+      },
+      "branches": {
+       "covered": 836,
+       "count": 1674,
+       "percent": 49.94
+      }
+     },
+     {
+      "file": "mir.hpp",
+      "lines": {
+       "covered": 39,
+       "count": 48,
+       "percent": 81.25
+      },
+      "branches": {
+       "covered": 38,
+       "count": 50,
+       "percent": 76.0
+      }
+     },
+     {
+      "file": "mir_breakpoints.cpp",
+      "lines": {
+       "covered": 55,
+       "count": 175,
+       "percent": 31.43
+      },
+      "branches": {
+       "covered": 35,
+       "count": 168,
+       "percent": 20.83
+      }
+     },
+     {
+      "file": "mir_debug.cpp",
+      "lines": {
+       "covered": 311,
+       "count": 1093,
+       "percent": 28.45
+      },
+      "branches": {
+       "covered": 169,
+       "count": 960,
+       "percent": 17.6
+      }
+     },
+     {
+      "file": "mir_llvm.cpp",
+      "lines": {
+       "covered": 2121,
+       "count": 3086,
+       "percent": 68.73
+      },
+      "branches": {
+       "covered": 1205,
+       "count": 1984,
+       "percent": 60.74
+      }
+     },
+     {
+      "file": "mir_llvm_support.cpp",
+      "lines": {
+       "covered": 319,
+       "count": 324,
+       "percent": 98.46
+      },
+      "branches": {
+       "covered": 113,
+       "count": 126,
+       "percent": 89.68
+      }
+     },
+     {
+      "file": "mir_llvm_support.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "mir_lower.cpp",
+      "lines": {
+       "covered": 2262,
+       "count": 2541,
+       "percent": 89.02
+      },
+      "branches": {
+       "covered": 1309,
+       "count": 1650,
+       "percent": 79.33
+      }
+     },
+     {
+      "file": "mir_reload.cpp",
+      "lines": {
+       "covered": 137,
+       "count": 317,
+       "percent": 43.22
+      },
+      "branches": {
+       "covered": 65,
+       "count": 260,
+       "percent": 25.0
+      }
+     },
+     {
+      "file": "mir_reload.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 12,
+       "percent": 33.33
+      },
+      "branches": {
+       "covered": 0,
+       "count": 20,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "mir_vm.cpp",
+      "lines": {
+       "covered": 1741,
+       "count": 2060,
+       "percent": 84.51
+      },
+      "branches": {
+       "covered": 1059,
+       "count": 1357,
+       "percent": 78.04
+      }
+     },
+     {
+      "file": "modules.cpp",
+      "lines": {
+       "covered": 363,
+       "count": 678,
+       "percent": 53.54
+      },
+      "branches": {
+       "covered": 213,
+       "count": 662,
+       "percent": 32.18
+      }
+     },
+     {
+      "file": "native_arrays.cpp",
+      "lines": {
+       "covered": 59,
+       "count": 63,
+       "percent": 93.65
+      },
+      "branches": {
+       "covered": 31,
+       "count": 50,
+       "percent": 62.0
+      }
+     },
+     {
+      "file": "native_build.cpp",
+      "lines": {
+       "covered": 314,
+       "count": 883,
+       "percent": 35.56
+      },
+      "branches": {
+       "covered": 154,
+       "count": 611,
+       "percent": 25.2
+      }
+     },
+     {
+      "file": "native_cell.hpp",
+      "lines": {
+       "covered": 12,
+       "count": 12,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 2,
+       "count": 4,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "native_object.cpp",
+      "lines": {
+       "covered": 0,
+       "count": 45,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 2,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "native_object.hpp",
+      "lines": {
+       "covered": 0,
+       "count": 9,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 12,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "native_text.cpp",
+      "lines": {
+       "covered": 85,
+       "count": 505,
+       "percent": 16.83
+      },
+      "branches": {
+       "covered": 50,
+       "count": 262,
+       "percent": 19.08
+      }
+     },
+     {
+      "file": "navigation.cpp",
+      "lines": {
+       "covered": 284,
+       "count": 663,
+       "percent": 42.84
+      },
+      "branches": {
+       "covered": 190,
+       "count": 648,
+       "percent": 29.32
+      }
+     },
+     {
+      "file": "ownership.cpp",
+      "lines": {
+       "covered": 976,
+       "count": 1091,
+       "percent": 89.46
+      },
+      "branches": {
+       "covered": 787,
+       "count": 989,
+       "percent": 79.58
+      }
+     },
+     {
+      "file": "ownership.hpp",
+      "lines": {
+       "covered": 0,
+       "count": 1,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "parse.cpp",
+      "lines": {
+       "covered": 2658,
+       "count": 3395,
+       "percent": 78.29
+      },
+      "branches": {
+       "covered": 1529,
+       "count": 2396,
+       "percent": 63.81
+      }
+     },
+     {
+      "file": "parse_lexer.hpp",
+      "lines": {
+       "covered": 382,
+       "count": 416,
+       "percent": 91.83
+      },
+      "branches": {
+       "covered": 301,
+       "count": 362,
+       "percent": 83.15
+      }
+     },
+     {
+      "file": "pattern_coverage.hpp",
+      "lines": {
+       "covered": 25,
+       "count": 25,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 17,
+       "count": 18,
+       "percent": 94.44
+      }
+     },
+     {
+      "file": "project.cpp",
+      "lines": {
+       "covered": 30,
+       "count": 444,
+       "percent": 6.76
+      },
+      "branches": {
+       "covered": 5,
+       "count": 304,
+       "percent": 1.64
+      }
+     },
+     {
+      "file": "recording.cpp",
+      "lines": {
+       "covered": 216,
+       "count": 376,
+       "percent": 57.45
+      },
+      "branches": {
+       "covered": 156,
+       "count": 564,
+       "percent": 27.66
+      }
+     },
+     {
+      "file": "recording.hpp",
+      "lines": {
+       "covered": 19,
+       "count": 22,
+       "percent": 86.36
+      },
+      "branches": {
+       "covered": 11,
+       "count": 30,
+       "percent": 36.67
+      }
+     },
+     {
+      "file": "recording_file.cpp",
+      "lines": {
+       "covered": 243,
+       "count": 538,
+       "percent": 45.17
+      },
+      "branches": {
+       "covered": 115,
+       "count": 462,
+       "percent": 24.89
+      }
+     },
+     {
+      "file": "reload_interface.cpp",
+      "lines": {
+       "covered": 197,
+       "count": 278,
+       "percent": 70.86
+      },
+      "branches": {
+       "covered": 135,
+       "count": 318,
+       "percent": 42.45
+      }
+     },
+     {
+      "file": "repl.cpp",
+      "lines": {
+       "covered": 154,
+       "count": 1217,
+       "percent": 12.65
+      },
+      "branches": {
+       "covered": 97,
+       "count": 832,
+       "percent": 11.66
+      }
+     },
+     {
+      "file": "replay_fingerprint.cpp",
+      "lines": {
+       "covered": 36,
+       "count": 36,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 22,
+       "count": 24,
+       "percent": 91.67
+      }
+     },
+     {
+      "file": "routine.hpp",
+      "lines": {
+       "covered": 75,
+       "count": 80,
+       "percent": 93.75
+      },
+      "branches": {
+       "covered": 20,
+       "count": 30,
+       "percent": 66.67
+      }
+     },
+     {
+      "file": "scalar_io.cpp",
+      "lines": {
+       "covered": 311,
+       "count": 340,
+       "percent": 91.47
+      },
+      "branches": {
+       "covered": 215,
+       "count": 296,
+       "percent": 72.64
+      }
+     },
+     {
+      "file": "schedule_path.cpp",
+      "lines": {
+       "covered": 96,
+       "count": 96,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 49,
+       "count": 50,
+       "percent": 98.0
+      }
+     },
+     {
+      "file": "schedule_path.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "schedule_tape.cpp",
+      "lines": {
+       "covered": 33,
+       "count": 71,
+       "percent": 46.48
+      },
+      "branches": {
+       "covered": 15,
+       "count": 30,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "schedule_tape.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 3,
+       "percent": 33.33
+      },
+      "branches": {
+       "covered": 0,
+       "count": 2,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "scheduler.cpp",
+      "lines": {
+       "covered": 562,
+       "count": 746,
+       "percent": 75.34
+      },
+      "branches": {
+       "covered": 311,
+       "count": 498,
+       "percent": 62.45
+      }
+     },
+     {
+      "file": "scheduler.hpp",
+      "lines": {
+       "covered": 3,
+       "count": 3,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "spatial.cpp",
+      "lines": {
+       "covered": 56,
+       "count": 56,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 20,
+       "percent": 95.0
+      }
+     },
+     {
+      "file": "syntax.hpp",
+      "lines": {
+       "covered": 86,
+       "count": 92,
+       "percent": 93.48
+      },
+      "branches": {
+       "covered": 102,
+       "count": 124,
+       "percent": 82.26
+      }
+     },
+     {
+      "file": "task_runtime.cpp",
+      "lines": {
+       "covered": 206,
+       "count": 215,
+       "percent": 95.81
+      },
+      "branches": {
+       "covered": 79,
+       "count": 96,
+       "percent": 82.29
+      }
+     },
+     {
+      "file": "trace_hit.hpp",
+      "lines": {
+       "covered": 63,
+       "count": 63,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 24,
+       "count": 24,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "trace_links.hpp",
+      "lines": {
+       "covered": 15,
+       "count": 15,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 25,
+       "count": 26,
+       "percent": 96.15
+      }
+     },
+     {
+      "file": "trace_site.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 5,
+       "percent": 80.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "units.cpp",
+      "lines": {
+       "covered": 474,
+       "count": 483,
+       "percent": 98.14
+      },
+      "branches": {
+       "covered": 311,
+       "count": 338,
+       "percent": 92.01
+      }
+     },
+     {
+      "file": "units.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "vector_retain.hpp",
+      "lines": {
+       "covered": 16,
+       "count": 16,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 6,
+       "count": 6,
+       "percent": 100.0
+      }
+     }
+    ],
+    "not_measured_files": 31,
+    "excluded_tests": 0
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/quality/coverage-d41e7d1-default.json",
+    "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+    "date": "2026-12-15",
+    "commits_behind": 90
+   }
+  },
+  {
+   "id": "coverage_with_cli",
+   "title": "줄·분기 커버리지(기본 + cli)",
+   "state": "stale",
+   "value": {
+    "suites": [
+     "unit",
+     "golden",
+     "diagnostics",
+     "cli-contract",
+     "examples",
+     "claims",
+     "g2-engines",
+     "g2-parity",
+     "cli"
+    ],
+    "lines": {
+     "covered": 33814,
+     "count": 43896,
+     "percent": 77.03
+    },
+    "branches": {
+     "covered": 23986,
+     "count": 34863,
+     "percent": 68.8
+    },
+    "files": [
+     {
+      "file": "analysis.hpp",
+      "lines": {
+       "covered": 57,
+       "count": 59,
+       "percent": 96.61
+      },
+      "branches": {
+       "covered": 55,
+       "count": 62,
+       "percent": 88.71
+      }
+     },
+     {
+      "file": "arc_storage.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 4,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "cli_file.hpp",
+      "lines": {
+       "covered": 30,
+       "count": 85,
+       "percent": 35.29
+      },
+      "branches": {
+       "covered": 28,
+       "count": 64,
+       "percent": 43.75
+      }
+     },
+     {
+      "file": "cli_impact.cpp",
+      "lines": {
+       "covered": 203,
+       "count": 203,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 161,
+       "count": 174,
+       "percent": 92.53
+      }
+     },
+     {
+      "file": "cli_lsp.cpp",
+      "lines": {
+       "covered": 0,
+       "count": 1370,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 1320,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "cli_pkg.cpp",
+      "lines": {
+       "covered": 45,
+       "count": 1343,
+       "percent": 3.35
+      },
+      "branches": {
+       "covered": 25,
+       "count": 854,
+       "percent": 2.93
+      }
+     },
+     {
+      "file": "cli_recording.cpp",
+      "lines": {
+       "covered": 503,
+       "count": 505,
+       "percent": 99.6
+      },
+      "branches": {
+       "covered": 321,
+       "count": 348,
+       "percent": 92.24
+      }
+     },
+     {
+      "file": "cli_sbom.cpp",
+      "lines": {
+       "covered": 138,
+       "count": 826,
+       "percent": 16.71
+      },
+      "branches": {
+       "covered": 75,
+       "count": 566,
+       "percent": 13.25
+      }
+     },
+     {
+      "file": "cli_test.cpp",
+      "lines": {
+       "covered": 308,
+       "count": 380,
+       "percent": 81.05
+      },
+      "branches": {
+       "covered": 236,
+       "count": 336,
+       "percent": 70.24
+      }
+     },
+     {
+      "file": "cli_trace.cpp",
+      "lines": {
+       "covered": 189,
+       "count": 189,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 143,
+       "count": 150,
+       "percent": 95.33
+      }
+     },
+     {
+      "file": "duration.hpp",
+      "lines": {
+       "covered": 34,
+       "count": 34,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 22,
+       "percent": 86.36
+      }
+     },
+     {
+      "file": "editor_text.hpp",
+      "lines": {
+       "covered": 50,
+       "count": 50,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 27,
+       "count": 28,
+       "percent": 96.43
+      }
+     },
+     {
+      "file": "engine.cpp",
+      "lines": {
+       "covered": 366,
+       "count": 371,
+       "percent": 98.65
+      },
+      "branches": {
+       "covered": 186,
+       "count": 202,
+       "percent": 92.08
+      }
+     },
+     {
+      "file": "engine_checker.hpp",
+      "lines": {
+       "covered": 1028,
+       "count": 1056,
+       "percent": 97.35
+      },
+      "branches": {
+       "covered": 812,
+       "count": 932,
+       "percent": 87.12
+      }
+     },
+     {
+      "file": "engine_checker_calls.cpp",
+      "lines": {
+       "covered": 1774,
+       "count": 1930,
+       "percent": 91.92
+      },
+      "branches": {
+       "covered": 1210,
+       "count": 1506,
+       "percent": 80.35
+      }
+     },
+     {
+      "file": "engine_checker_decls.cpp",
+      "lines": {
+       "covered": 3402,
+       "count": 4212,
+       "percent": 80.77
+      },
+      "branches": {
+       "covered": 2407,
+       "count": 3516,
+       "percent": 68.46
+      }
+     },
+     {
+      "file": "engine_checker_expr.cpp",
+      "lines": {
+       "covered": 1789,
+       "count": 1983,
+       "percent": 90.22
+      },
+      "branches": {
+       "covered": 1760,
+       "count": 2158,
+       "percent": 81.56
+      }
+     },
+     {
+      "file": "engine_internal.hpp",
+      "lines": {
+       "covered": 50,
+       "count": 62,
+       "percent": 80.65
+      },
+      "branches": {
+       "covered": 41,
+       "count": 58,
+       "percent": 70.69
+      }
+     },
+     {
+      "file": "engine_interpreter.cpp",
+      "lines": {
+       "covered": 2181,
+       "count": 2688,
+       "percent": 81.14
+      },
+      "branches": {
+       "covered": 1466,
+       "count": 1852,
+       "percent": 79.16
+      }
+     },
+     {
+      "file": "engine_types.cpp",
+      "lines": {
+       "covered": 637,
+       "count": 671,
+       "percent": 94.93
+      },
+      "branches": {
+       "covered": 608,
+       "count": 699,
+       "percent": 86.98
+      }
+     },
+     {
+      "file": "float_bounds.hpp",
+      "lines": {
+       "covered": 14,
+       "count": 15,
+       "percent": 93.33
+      },
+      "branches": {
+       "covered": 25,
+       "count": 28,
+       "percent": 89.29
+      }
+     },
+     {
+      "file": "format.cpp",
+      "lines": {
+       "covered": 123,
+       "count": 123,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 198,
+       "count": 204,
+       "percent": 97.06
+      }
+     },
+     {
+      "file": "git_history.cpp",
+      "lines": {
+       "covered": 138,
+       "count": 143,
+       "percent": 96.5
+      },
+      "branches": {
+       "covered": 99,
+       "count": 136,
+       "percent": 72.79
+      }
+     },
+     {
+      "file": "i32.cpp",
+      "lines": {
+       "covered": 113,
+       "count": 270,
+       "percent": 41.85
+      },
+      "branches": {
+       "covered": 101,
+       "count": 274,
+       "percent": 36.86
+      }
+     },
+     {
+      "file": "i32.hpp",
+      "lines": {
+       "covered": 7,
+       "count": 7,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 4,
+       "count": 4,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "live_io.cpp",
+      "lines": {
+       "covered": 306,
+       "count": 1065,
+       "percent": 28.73
+      },
+      "branches": {
+       "covered": 200,
+       "count": 993,
+       "percent": 20.14
+      }
+     },
+     {
+      "file": "live_io.hpp",
+      "lines": {
+       "covered": 9,
+       "count": 9,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 25,
+       "count": 38,
+       "percent": 65.79
+      }
+     },
+     {
+      "file": "main.cpp",
+      "lines": {
+       "covered": 960,
+       "count": 1603,
+       "percent": 59.89
+      },
+      "branches": {
+       "covered": 1088,
+       "count": 1674,
+       "percent": 64.99
+      }
+     },
+     {
+      "file": "mir.hpp",
+      "lines": {
+       "covered": 45,
+       "count": 48,
+       "percent": 93.75
+      },
+      "branches": {
+       "covered": 47,
+       "count": 50,
+       "percent": 94.0
+      }
+     },
+     {
+      "file": "mir_breakpoints.cpp",
+      "lines": {
+       "covered": 171,
+       "count": 175,
+       "percent": 97.71
+      },
+      "branches": {
+       "covered": 134,
+       "count": 168,
+       "percent": 79.76
+      }
+     },
+     {
+      "file": "mir_debug.cpp",
+      "lines": {
+       "covered": 1030,
+       "count": 1093,
+       "percent": 94.24
+      },
+      "branches": {
+       "covered": 774,
+       "count": 960,
+       "percent": 80.63
+      }
+     },
+     {
+      "file": "mir_llvm.cpp",
+      "lines": {
+       "covered": 2578,
+       "count": 3086,
+       "percent": 83.54
+      },
+      "branches": {
+       "covered": 1502,
+       "count": 1984,
+       "percent": 75.71
+      }
+     },
+     {
+      "file": "mir_llvm_support.cpp",
+      "lines": {
+       "covered": 319,
+       "count": 324,
+       "percent": 98.46
+      },
+      "branches": {
+       "covered": 117,
+       "count": 126,
+       "percent": 92.86
+      }
+     },
+     {
+      "file": "mir_llvm_support.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "mir_lower.cpp",
+      "lines": {
+       "covered": 2434,
+       "count": 2541,
+       "percent": 95.79
+      },
+      "branches": {
+       "covered": 1454,
+       "count": 1650,
+       "percent": 88.12
+      }
+     },
+     {
+      "file": "mir_reload.cpp",
+      "lines": {
+       "covered": 310,
+       "count": 317,
+       "percent": 97.79
+      },
+      "branches": {
+       "covered": 238,
+       "count": 260,
+       "percent": 91.54
+      }
+     },
+     {
+      "file": "mir_reload.hpp",
+      "lines": {
+       "covered": 11,
+       "count": 12,
+       "percent": 91.67
+      },
+      "branches": {
+       "covered": 19,
+       "count": 20,
+       "percent": 95.0
+      }
+     },
+     {
+      "file": "mir_vm.cpp",
+      "lines": {
+       "covered": 1820,
+       "count": 2060,
+       "percent": 88.35
+      },
+      "branches": {
+       "covered": 1121,
+       "count": 1357,
+       "percent": 82.61
+      }
+     },
+     {
+      "file": "modules.cpp",
+      "lines": {
+       "covered": 505,
+       "count": 678,
+       "percent": 74.48
+      },
+      "branches": {
+       "covered": 374,
+       "count": 662,
+       "percent": 56.5
+      }
+     },
+     {
+      "file": "native_arrays.cpp",
+      "lines": {
+       "covered": 60,
+       "count": 63,
+       "percent": 95.24
+      },
+      "branches": {
+       "covered": 38,
+       "count": 50,
+       "percent": 76.0
+      }
+     },
+     {
+      "file": "native_build.cpp",
+      "lines": {
+       "covered": 427,
+       "count": 883,
+       "percent": 48.36
+      },
+      "branches": {
+       "covered": 187,
+       "count": 611,
+       "percent": 30.61
+      }
+     },
+     {
+      "file": "native_cell.hpp",
+      "lines": {
+       "covered": 12,
+       "count": 12,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 2,
+       "count": 4,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "native_object.cpp",
+      "lines": {
+       "covered": 44,
+       "count": 45,
+       "percent": 97.78
+      },
+      "branches": {
+       "covered": 1,
+       "count": 2,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "native_object.hpp",
+      "lines": {
+       "covered": 9,
+       "count": 9,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 12,
+       "count": 12,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "native_text.cpp",
+      "lines": {
+       "covered": 148,
+       "count": 505,
+       "percent": 29.31
+      },
+      "branches": {
+       "covered": 88,
+       "count": 262,
+       "percent": 33.59
+      }
+     },
+     {
+      "file": "navigation.cpp",
+      "lines": {
+       "covered": 663,
+       "count": 663,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 592,
+       "count": 648,
+       "percent": 91.36
+      }
+     },
+     {
+      "file": "ownership.cpp",
+      "lines": {
+       "covered": 986,
+       "count": 1091,
+       "percent": 90.38
+      },
+      "branches": {
+       "covered": 820,
+       "count": 989,
+       "percent": 82.91
+      }
+     },
+     {
+      "file": "ownership.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "parse.cpp",
+      "lines": {
+       "covered": 2905,
+       "count": 3395,
+       "percent": 85.57
+      },
+      "branches": {
+       "covered": 1826,
+       "count": 2396,
+       "percent": 76.21
+      }
+     },
+     {
+      "file": "parse_lexer.hpp",
+      "lines": {
+       "covered": 403,
+       "count": 416,
+       "percent": 96.88
+      },
+      "branches": {
+       "covered": 330,
+       "count": 362,
+       "percent": 91.16
+      }
+     },
+     {
+      "file": "pattern_coverage.hpp",
+      "lines": {
+       "covered": 25,
+       "count": 25,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 17,
+       "count": 18,
+       "percent": 94.44
+      }
+     },
+     {
+      "file": "project.cpp",
+      "lines": {
+       "covered": 30,
+       "count": 444,
+       "percent": 6.76
+      },
+      "branches": {
+       "covered": 5,
+       "count": 304,
+       "percent": 1.64
+      }
+     },
+     {
+      "file": "recording.cpp",
+      "lines": {
+       "covered": 355,
+       "count": 376,
+       "percent": 94.41
+      },
+      "branches": {
+       "covered": 453,
+       "count": 564,
+       "percent": 80.32
+      }
+     },
+     {
+      "file": "recording.hpp",
+      "lines": {
+       "covered": 22,
+       "count": 22,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 27,
+       "count": 30,
+       "percent": 90.0
+      }
+     },
+     {
+      "file": "recording_file.cpp",
+      "lines": {
+       "covered": 511,
+       "count": 538,
+       "percent": 94.98
+      },
+      "branches": {
+       "covered": 325,
+       "count": 462,
+       "percent": 70.35
+      }
+     },
+     {
+      "file": "reload_interface.cpp",
+      "lines": {
+       "covered": 271,
+       "count": 278,
+       "percent": 97.48
+      },
+      "branches": {
+       "covered": 214,
+       "count": 318,
+       "percent": 67.3
+      }
+     },
+     {
+      "file": "repl.cpp",
+      "lines": {
+       "covered": 1180,
+       "count": 1217,
+       "percent": 96.96
+      },
+      "branches": {
+       "covered": 706,
+       "count": 832,
+       "percent": 84.86
+      }
+     },
+     {
+      "file": "replay_fingerprint.cpp",
+      "lines": {
+       "covered": 36,
+       "count": 36,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 23,
+       "count": 24,
+       "percent": 95.83
+      }
+     },
+     {
+      "file": "routine.hpp",
+      "lines": {
+       "covered": 75,
+       "count": 80,
+       "percent": 93.75
+      },
+      "branches": {
+       "covered": 20,
+       "count": 30,
+       "percent": 66.67
+      }
+     },
+     {
+      "file": "scalar_io.cpp",
+      "lines": {
+       "covered": 312,
+       "count": 340,
+       "percent": 91.76
+      },
+      "branches": {
+       "covered": 218,
+       "count": 296,
+       "percent": 73.65
+      }
+     },
+     {
+      "file": "schedule_path.cpp",
+      "lines": {
+       "covered": 96,
+       "count": 96,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 49,
+       "count": 50,
+       "percent": 98.0
+      }
+     },
+     {
+      "file": "schedule_path.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "schedule_tape.cpp",
+      "lines": {
+       "covered": 61,
+       "count": 71,
+       "percent": 85.92
+      },
+      "branches": {
+       "covered": 26,
+       "count": 30,
+       "percent": 86.67
+      }
+     },
+     {
+      "file": "schedule_tape.hpp",
+      "lines": {
+       "covered": 3,
+       "count": 3,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 2,
+       "count": 2,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "scheduler.cpp",
+      "lines": {
+       "covered": 565,
+       "count": 746,
+       "percent": 75.74
+      },
+      "branches": {
+       "covered": 322,
+       "count": 498,
+       "percent": 64.66
+      }
+     },
+     {
+      "file": "scheduler.hpp",
+      "lines": {
+       "covered": 3,
+       "count": 3,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "spatial.cpp",
+      "lines": {
+       "covered": 56,
+       "count": 56,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 20,
+       "percent": 95.0
+      }
+     },
+     {
+      "file": "syntax.hpp",
+      "lines": {
+       "covered": 92,
+       "count": 92,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 112,
+       "count": 124,
+       "percent": 90.32
+      }
+     },
+     {
+      "file": "task_runtime.cpp",
+      "lines": {
+       "covered": 206,
+       "count": 215,
+       "percent": 95.81
+      },
+      "branches": {
+       "covered": 80,
+       "count": 96,
+       "percent": 83.33
+      }
+     },
+     {
+      "file": "trace_hit.hpp",
+      "lines": {
+       "covered": 63,
+       "count": 63,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 24,
+       "count": 24,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "trace_links.hpp",
+      "lines": {
+       "covered": 15,
+       "count": 15,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 25,
+       "count": 26,
+       "percent": 96.15
+      }
+     },
+     {
+      "file": "trace_site.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 5,
+       "percent": 80.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "units.cpp",
+      "lines": {
+       "covered": 475,
+       "count": 483,
+       "percent": 98.34
+      },
+      "branches": {
+       "covered": 317,
+       "count": 338,
+       "percent": 93.79
+      }
+     },
+     {
+      "file": "units.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "vector_retain.hpp",
+      "lines": {
+       "covered": 16,
+       "count": 16,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 6,
+       "count": 6,
+       "percent": 100.0
+      }
+     }
+    ],
+    "not_measured_files": 31,
+    "excluded_tests": 0
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/quality/coverage-d41e7d1-with-cli.json",
+    "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+    "date": "2026-12-15",
+    "commits_behind": 90
+   }
+  },
+  {
+   "id": "coverage_gate",
+   "title": "줄·분기 커버리지(이번 실행)",
+   "state": "measured",
+   "value": {
+    "suites": [
+     "unit",
+     "golden",
+     "diagnostics",
+     "cli-contract",
+     "declarative-sal-runner",
+     "examples",
+     "claims",
+     "g2-engines",
+     "g2-parity",
+     "cli-lsp",
+     "cli-pkg-lock",
+     "cli-sbom-provenance",
+     "cli-evidence-coverage",
+     "cli-seal-diagnostics"
+    ],
+    "lines": {
+     "covered": 41622,
+     "count": 58721,
+     "percent": 70.88
+    },
+    "branches": {
+     "covered": 27114,
+     "count": 46050,
+     "percent": 58.88
+    },
+    "files": [
+     {
+      "file": "analysis.hpp",
+      "lines": {
+       "covered": 59,
+       "count": 59,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 55,
+       "count": 62,
+       "percent": 88.71
+      }
+     },
+     {
+      "file": "arc_storage.hpp",
+      "lines": {
+       "covered": 3,
+       "count": 3,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "cli_file.hpp",
+      "lines": {
+       "covered": 89,
+       "count": 103,
+       "percent": 86.41
+      },
+      "branches": {
+       "covered": 63,
+       "count": 94,
+       "percent": 67.02
+      }
+     },
+     {
+      "file": "cli_impact.cpp",
+      "lines": {
+       "covered": 171,
+       "count": 203,
+       "percent": 84.24
+      },
+      "branches": {
+       "covered": 118,
+       "count": 174,
+       "percent": 67.82
+      }
+     },
+     {
+      "file": "cli_lsp.cpp",
+      "lines": {
+       "covered": 2409,
+       "count": 3224,
+       "percent": 74.72
+      },
+      "branches": {
+       "covered": 1504,
+       "count": 2956,
+       "percent": 50.88
+      }
+     },
+     {
+      "file": "cli_pkg.cpp",
+      "lines": {
+       "covered": 533,
+       "count": 1442,
+       "percent": 36.96
+      },
+      "branches": {
+       "covered": 147,
+       "count": 916,
+       "percent": 16.05
+      }
+     },
+     {
+      "file": "cli_recording.cpp",
+      "lines": {
+       "covered": 298,
+       "count": 505,
+       "percent": 59.01
+      },
+      "branches": {
+       "covered": 128,
+       "count": 348,
+       "percent": 36.78
+      }
+     },
+     {
+      "file": "cli_sbom.cpp",
+      "lines": {
+       "covered": 1650,
+       "count": 2110,
+       "percent": 78.2
+      },
+      "branches": {
+       "covered": 830,
+       "count": 1524,
+       "percent": 54.46
+      }
+     },
+     {
+      "file": "cli_test.cpp",
+      "lines": {
+       "covered": 1167,
+       "count": 1254,
+       "percent": 93.06
+      },
+      "branches": {
+       "covered": 832,
+       "count": 1054,
+       "percent": 78.94
+      }
+     },
+     {
+      "file": "cli_trace.cpp",
+      "lines": {
+       "covered": 189,
+       "count": 189,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 133,
+       "count": 150,
+       "percent": 88.67
+      }
+     },
+     {
+      "file": "duration.hpp",
+      "lines": {
+       "covered": 34,
+       "count": 34,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 22,
+       "percent": 86.36
+      }
+     },
+     {
+      "file": "editor_text.hpp",
+      "lines": {
+       "covered": 50,
+       "count": 50,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 27,
+       "count": 28,
+       "percent": 96.43
+      }
+     },
+     {
+      "file": "engine.cpp",
+      "lines": {
+       "covered": 609,
+       "count": 1188,
+       "percent": 51.26
+      },
+      "branches": {
+       "covered": 284,
+       "count": 938,
+       "percent": 30.28
+      }
+     },
+     {
+      "file": "engine_checker.hpp",
+      "lines": {
+       "covered": 980,
+       "count": 1064,
+       "percent": 92.11
+      },
+      "branches": {
+       "covered": 759,
+       "count": 950,
+       "percent": 79.89
+      }
+     },
+     {
+      "file": "engine_checker_calls.cpp",
+      "lines": {
+       "covered": 2119,
+       "count": 2447,
+       "percent": 86.6
+      },
+      "branches": {
+       "covered": 1436,
+       "count": 1936,
+       "percent": 74.17
+      }
+     },
+     {
+      "file": "engine_checker_decls.cpp",
+      "lines": {
+       "covered": 3670,
+       "count": 5121,
+       "percent": 71.67
+      },
+      "branches": {
+       "covered": 2475,
+       "count": 4216,
+       "percent": 58.7
+      }
+     },
+     {
+      "file": "engine_checker_expr.cpp",
+      "lines": {
+       "covered": 1819,
+       "count": 2057,
+       "percent": 88.43
+      },
+      "branches": {
+       "covered": 1816,
+       "count": 2260,
+       "percent": 80.35
+      }
+     },
+     {
+      "file": "engine_internal.hpp",
+      "lines": {
+       "covered": 32,
+       "count": 62,
+       "percent": 51.61
+      },
+      "branches": {
+       "covered": 30,
+       "count": 58,
+       "percent": 51.72
+      }
+     },
+     {
+      "file": "engine_interpreter.cpp",
+      "lines": {
+       "covered": 2832,
+       "count": 3167,
+       "percent": 89.42
+      },
+      "branches": {
+       "covered": 1778,
+       "count": 2190,
+       "percent": 81.19
+      }
+     },
+     {
+      "file": "engine_types.cpp",
+      "lines": {
+       "covered": 754,
+       "count": 829,
+       "percent": 90.95
+      },
+      "branches": {
+       "covered": 713,
+       "count": 930,
+       "percent": 76.67
+      }
+     },
+     {
+      "file": "float_bounds.hpp",
+      "lines": {
+       "covered": 14,
+       "count": 15,
+       "percent": 93.33
+      },
+      "branches": {
+       "covered": 25,
+       "count": 28,
+       "percent": 89.29
+      }
+     },
+     {
+      "file": "format.cpp",
+      "lines": {
+       "covered": 125,
+       "count": 125,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 195,
+       "count": 214,
+       "percent": 91.12
+      }
+     },
+     {
+      "file": "git_history.cpp",
+      "lines": {
+       "covered": 131,
+       "count": 143,
+       "percent": 91.61
+      },
+      "branches": {
+       "covered": 85,
+       "count": 136,
+       "percent": 62.5
+      }
+     },
+     {
+      "file": "i32.cpp",
+      "lines": {
+       "covered": 242,
+       "count": 302,
+       "percent": 80.13
+      },
+      "branches": {
+       "covered": 224,
+       "count": 302,
+       "percent": 74.17
+      }
+     },
+     {
+      "file": "i32.hpp",
+      "lines": {
+       "covered": 7,
+       "count": 7,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 4,
+       "count": 4,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "integer_unit_convert.hpp",
+      "lines": {
+       "covered": 49,
+       "count": 81,
+       "percent": 60.49
+      },
+      "branches": {
+       "covered": 21,
+       "count": 56,
+       "percent": 37.5
+      }
+     },
+     {
+      "file": "io_reactor.cpp",
+      "lines": {
+       "covered": 0,
+       "count": 258,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 149,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "io_reactor.hpp",
+      "lines": {
+       "covered": 0,
+       "count": 3,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "live_io.cpp",
+      "lines": {
+       "covered": 340,
+       "count": 1597,
+       "percent": 21.29
+      },
+      "branches": {
+       "covered": 249,
+       "count": 1399,
+       "percent": 17.8
+      }
+     },
+     {
+      "file": "live_io.hpp",
+      "lines": {
+       "covered": 13,
+       "count": 14,
+       "percent": 92.86
+      },
+      "branches": {
+       "covered": 26,
+       "count": 52,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "main.cpp",
+      "lines": {
+       "covered": 801,
+       "count": 1877,
+       "percent": 42.67
+      },
+      "branches": {
+       "covered": 866,
+       "count": 2000,
+       "percent": 43.3
+      }
+     },
+     {
+      "file": "mir.hpp",
+      "lines": {
+       "covered": 39,
+       "count": 48,
+       "percent": 81.25
+      },
+      "branches": {
+       "covered": 39,
+       "count": 50,
+       "percent": 78.0
+      }
+     },
+     {
+      "file": "mir_breakpoints.cpp",
+      "lines": {
+       "covered": 55,
+       "count": 175,
+       "percent": 31.43
+      },
+      "branches": {
+       "covered": 35,
+       "count": 170,
+       "percent": 20.59
+      }
+     },
+     {
+      "file": "mir_debug.cpp",
+      "lines": {
+       "covered": 311,
+       "count": 1103,
+       "percent": 28.2
+      },
+      "branches": {
+       "covered": 169,
+       "count": 966,
+       "percent": 17.49
+      }
+     },
+     {
+      "file": "mir_llvm.cpp",
+      "lines": {
+       "covered": 4034,
+       "count": 5099,
+       "percent": 79.11
+      },
+      "branches": {
+       "covered": 2390,
+       "count": 3348,
+       "percent": 71.39
+      }
+     },
+     {
+      "file": "mir_llvm_support.cpp",
+      "lines": {
+       "covered": 390,
+       "count": 427,
+       "percent": 91.33
+      },
+      "branches": {
+       "covered": 121,
+       "count": 176,
+       "percent": 68.75
+      }
+     },
+     {
+      "file": "mir_llvm_support.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "mir_lower.cpp",
+      "lines": {
+       "covered": 2713,
+       "count": 2914,
+       "percent": 93.1
+      },
+      "branches": {
+       "covered": 1555,
+       "count": 1868,
+       "percent": 83.24
+      }
+     },
+     {
+      "file": "mir_reload.cpp",
+      "lines": {
+       "covered": 137,
+       "count": 317,
+       "percent": 43.22
+      },
+      "branches": {
+       "covered": 65,
+       "count": 260,
+       "percent": 25.0
+      }
+     },
+     {
+      "file": "mir_reload.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 12,
+       "percent": 33.33
+      },
+      "branches": {
+       "covered": 0,
+       "count": 20,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "mir_vm.cpp",
+      "lines": {
+       "covered": 2507,
+       "count": 3289,
+       "percent": 76.22
+      },
+      "branches": {
+       "covered": 1418,
+       "count": 2052,
+       "percent": 69.1
+      }
+     },
+     {
+      "file": "modules.cpp",
+      "lines": {
+       "covered": 623,
+       "count": 884,
+       "percent": 70.48
+      },
+      "branches": {
+       "covered": 365,
+       "count": 808,
+       "percent": 45.17
+      }
+     },
+     {
+      "file": "native_arrays.cpp",
+      "lines": {
+       "covered": 74,
+       "count": 80,
+       "percent": 92.5
+      },
+      "branches": {
+       "covered": 41,
+       "count": 62,
+       "percent": 66.13
+      }
+     },
+     {
+      "file": "native_build.cpp",
+      "lines": {
+       "covered": 443,
+       "count": 1315,
+       "percent": 33.69
+      },
+      "branches": {
+       "covered": 231,
+       "count": 917,
+       "percent": 25.19
+      }
+     },
+     {
+      "file": "native_cell.hpp",
+      "lines": {
+       "covered": 12,
+       "count": 12,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 2,
+       "count": 4,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "native_object.cpp",
+      "lines": {
+       "covered": 14,
+       "count": 49,
+       "percent": 28.57
+      },
+      "branches": {
+       "covered": 2,
+       "count": 8,
+       "percent": 25.0
+      }
+     },
+     {
+      "file": "native_object.hpp",
+      "lines": {
+       "covered": 0,
+       "count": 11,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 10,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "native_text.cpp",
+      "lines": {
+       "covered": 133,
+       "count": 617,
+       "percent": 21.56
+      },
+      "branches": {
+       "covered": 73,
+       "count": 396,
+       "percent": 18.43
+      }
+     },
+     {
+      "file": "navigation.cpp",
+      "lines": {
+       "covered": 454,
+       "count": 663,
+       "percent": 68.48
+      },
+      "branches": {
+       "covered": 329,
+       "count": 648,
+       "percent": 50.77
+      }
+     },
+     {
+      "file": "ownership.cpp",
+      "lines": {
+       "covered": 1838,
+       "count": 2057,
+       "percent": 89.35
+      },
+      "branches": {
+       "covered": 1378,
+       "count": 1727,
+       "percent": 79.79
+      }
+     },
+     {
+      "file": "ownership.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "parse.cpp",
+      "lines": {
+       "covered": 3030,
+       "count": 3476,
+       "percent": 87.17
+      },
+      "branches": {
+       "covered": 1826,
+       "count": 2484,
+       "percent": 73.51
+      }
+     },
+     {
+      "file": "parse_lexer.hpp",
+      "lines": {
+       "covered": 400,
+       "count": 416,
+       "percent": 96.15
+      },
+      "branches": {
+       "covered": 325,
+       "count": 362,
+       "percent": 89.78
+      }
+     },
+     {
+      "file": "pattern_coverage.hpp",
+      "lines": {
+       "covered": 25,
+       "count": 25,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 17,
+       "count": 18,
+       "percent": 94.44
+      }
+     },
+     {
+      "file": "project.cpp",
+      "lines": {
+       "covered": 350,
+       "count": 509,
+       "percent": 68.76
+      },
+      "branches": {
+       "covered": 169,
+       "count": 356,
+       "percent": 47.47
+      }
+     },
+     {
+      "file": "recording.cpp",
+      "lines": {
+       "covered": 216,
+       "count": 376,
+       "percent": 57.45
+      },
+      "branches": {
+       "covered": 156,
+       "count": 564,
+       "percent": 27.66
+      }
+     },
+     {
+      "file": "recording.hpp",
+      "lines": {
+       "covered": 19,
+       "count": 22,
+       "percent": 86.36
+      },
+      "branches": {
+       "covered": 11,
+       "count": 30,
+       "percent": 36.67
+      }
+     },
+     {
+      "file": "recording_file.cpp",
+      "lines": {
+       "covered": 243,
+       "count": 538,
+       "percent": 45.17
+      },
+      "branches": {
+       "covered": 115,
+       "count": 462,
+       "percent": 24.89
+      }
+     },
+     {
+      "file": "reload_interface.cpp",
+      "lines": {
+       "covered": 197,
+       "count": 278,
+       "percent": 70.86
+      },
+      "branches": {
+       "covered": 135,
+       "count": 318,
+       "percent": 42.45
+      }
+     },
+     {
+      "file": "repl.cpp",
+      "lines": {
+       "covered": 154,
+       "count": 1238,
+       "percent": 12.44
+      },
+      "branches": {
+       "covered": 97,
+       "count": 864,
+       "percent": 11.23
+      }
+     },
+     {
+      "file": "replay_fingerprint.cpp",
+      "lines": {
+       "covered": 36,
+       "count": 36,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 22,
+       "count": 24,
+       "percent": 91.67
+      }
+     },
+     {
+      "file": "routine.hpp",
+      "lines": {
+       "covered": 75,
+       "count": 80,
+       "percent": 93.75
+      },
+      "branches": {
+       "covered": 20,
+       "count": 30,
+       "percent": 66.67
+      }
+     },
+     {
+      "file": "scalar_io.cpp",
+      "lines": {
+       "covered": 335,
+       "count": 577,
+       "percent": 58.06
+      },
+      "branches": {
+       "covered": 241,
+       "count": 422,
+       "percent": 57.11
+      }
+     },
+     {
+      "file": "schedule_path.cpp",
+      "lines": {
+       "covered": 96,
+       "count": 96,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 49,
+       "count": 50,
+       "percent": 98.0
+      }
+     },
+     {
+      "file": "schedule_path.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "schedule_tape.cpp",
+      "lines": {
+       "covered": 33,
+       "count": 71,
+       "percent": 46.48
+      },
+      "branches": {
+       "covered": 15,
+       "count": 30,
+       "percent": 50.0
+      }
+     },
+     {
+      "file": "schedule_tape.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 3,
+       "percent": 33.33
+      },
+      "branches": {
+       "covered": 0,
+       "count": 2,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "scheduler.cpp",
+      "lines": {
+       "covered": 576,
+       "count": 830,
+       "percent": 69.4
+      },
+      "branches": {
+       "covered": 321,
+       "count": 546,
+       "percent": 58.79
+      }
+     },
+     {
+      "file": "scheduler.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 5,
+       "percent": 80.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "spatial.cpp",
+      "lines": {
+       "covered": 56,
+       "count": 56,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 19,
+       "count": 20,
+       "percent": 95.0
+      }
+     },
+     {
+      "file": "sync_storage.hpp",
+      "lines": {
+       "covered": 107,
+       "count": 108,
+       "percent": 99.07
+      },
+      "branches": {
+       "covered": 30,
+       "count": 54,
+       "percent": 55.56
+      }
+     },
+     {
+      "file": "syntax.hpp",
+      "lines": {
+       "covered": 88,
+       "count": 92,
+       "percent": 95.65
+      },
+      "branches": {
+       "covered": 105,
+       "count": 124,
+       "percent": 84.68
+      }
+     },
+     {
+      "file": "task_runtime.cpp",
+      "lines": {
+       "covered": 0,
+       "count": 656,
+       "percent": 0.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 224,
+       "percent": 0.0
+      }
+     },
+     {
+      "file": "trace_hit.hpp",
+      "lines": {
+       "covered": 63,
+       "count": 63,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 24,
+       "count": 24,
+       "percent": 100.0
+      }
+     },
+     {
+      "file": "trace_links.hpp",
+      "lines": {
+       "covered": 15,
+       "count": 15,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 25,
+       "count": 26,
+       "percent": 96.15
+      }
+     },
+     {
+      "file": "trace_site.hpp",
+      "lines": {
+       "covered": 4,
+       "count": 5,
+       "percent": 80.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "units.cpp",
+      "lines": {
+       "covered": 509,
+       "count": 522,
+       "percent": 97.51
+      },
+      "branches": {
+       "covered": 331,
+       "count": 368,
+       "percent": 89.95
+      }
+     },
+     {
+      "file": "units.hpp",
+      "lines": {
+       "covered": 1,
+       "count": 1,
+       "percent": 100.0
+      },
+      "branches": {
+       "covered": 0,
+       "count": 0,
+       "percent": null
+      }
+     },
+     {
+      "file": "vector_retain.hpp",
+      "lines": {
+       "covered": 16,
+       "count": 19,
+       "percent": 84.21
+      },
+      "branches": {
+       "covered": 6,
+       "count": 12,
+       "percent": 50.0
+      }
+     }
+    ],
+    "not_measured_files": 35,
+    "excluded_tests": 0
+   },
+   "source": {
+    "kind": "file",
+    "path": "coverage-c2097b6-default.json",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21"
+   }
+  },
+  {
+   "id": "mutation_cli_pkg.cpp",
+   "title": "변이 점수와 생존·미처리·동치(cli_pkg.cpp)",
+   "state": "stale",
+   "value": {
+    "mutants": 871,
+    "counts": {
+     "killed": 406,
+     "survived": 458,
+     "build_failed": 0,
+     "timeout": 7,
+     "error": 0,
+     "equivalent": 0,
+     "pending": 0
+    },
+    "score": {
+     "killed": 406,
+     "judged": 864,
+     "percent": 46.99
+    },
+    "baseline": {
+     "killed": 406,
+     "survived": 458,
+     "percent": 46.99
+    },
+    "survived_then_killed": 0,
+    "equivalent": 0,
+    "unprocessed": 458,
+    "pending": 0,
+    "complete": true,
+    "stale_equivalents": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/mutation/cli_pkg.json",
+    "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+    "date": "2026-12-19",
+    "reason": "출처 커밋이 HEAD의 조상이 아니다",
+    "source_changed": true
+   },
+   "note": "score는 지금 결과 파일의 판정(생존 변이를 다시 판정한 것 포함)에서 동치를 뺀 값, baseline은 변이마다 처음 판정의 값이다. pending(미판정)이 0이 아니면 판정이 끝나지 않은 결과라 점수는 판정한 변이만의 값이다"
+  },
+  {
+   "id": "mutation_i32.cpp",
+   "title": "변이 점수와 생존·미처리·동치(i32.cpp)",
+   "state": "stale",
+   "value": {
+    "mutants": 137,
+    "counts": {
+     "killed": 96,
+     "survived": 41,
+     "build_failed": 0,
+     "timeout": 0,
+     "error": 0,
+     "equivalent": 0,
+     "pending": 0
+    },
+    "score": {
+     "killed": 96,
+     "judged": 137,
+     "percent": 70.07
+    },
+    "baseline": {
+     "killed": 96,
+     "survived": 41,
+     "percent": 70.07
+    },
+    "survived_then_killed": 0,
+    "equivalent": 0,
+    "unprocessed": 41,
+    "pending": 0,
+    "complete": true,
+    "stale_equivalents": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/mutation/i32.json",
+    "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+    "date": "2026-12-19",
+    "reason": "출처 커밋이 HEAD의 조상이 아니다",
+    "source_changed": true
+   },
+   "note": "score는 지금 결과 파일의 판정(생존 변이를 다시 판정한 것 포함)에서 동치를 뺀 값, baseline은 변이마다 처음 판정의 값이다. pending(미판정)이 0이 아니면 판정이 끝나지 않은 결과라 점수는 판정한 변이만의 값이다"
+  },
+  {
+   "id": "mutation_ownership.cpp",
+   "title": "변이 점수와 생존·미처리·동치(ownership.cpp)",
+   "state": "stale",
+   "value": {
+    "mutants": 588,
+    "counts": {
+     "killed": 461,
+     "survived": 112,
+     "build_failed": 0,
+     "timeout": 7,
+     "error": 0,
+     "equivalent": 8,
+     "pending": 0
+    },
+    "score": {
+     "killed": 461,
+     "judged": 573,
+     "percent": 80.45
+    },
+    "baseline": {
+     "killed": 461,
+     "survived": 120,
+     "percent": 79.35
+    },
+    "survived_then_killed": 0,
+    "equivalent": 8,
+    "unprocessed": 112,
+    "pending": 0,
+    "complete": true,
+    "stale_equivalents": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/mutation/ownership.json",
+    "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+    "date": "2026-12-19",
+    "reason": "출처 커밋이 HEAD의 조상이 아니다",
+    "source_changed": true
+   },
+   "note": "score는 지금 결과 파일의 판정(생존 변이를 다시 판정한 것 포함)에서 동치를 뺀 값, baseline은 변이마다 처음 판정의 값이다. pending(미판정)이 0이 아니면 판정이 끝나지 않은 결과라 점수는 판정한 변이만의 값이다"
+  },
+  {
+   "id": "mutation_spatial.cpp",
+   "title": "변이 점수와 생존·미처리·동치(spatial.cpp)",
+   "state": "stale",
+   "value": {
+    "mutants": 16,
+    "counts": {
+     "killed": 8,
+     "survived": 8,
+     "build_failed": 0,
+     "timeout": 0,
+     "error": 0,
+     "equivalent": 0,
+     "pending": 0
+    },
+    "score": {
+     "killed": 8,
+     "judged": 16,
+     "percent": 50.0
+    },
+    "baseline": {
+     "killed": 8,
+     "survived": 8,
+     "percent": 50.0
+    },
+    "survived_then_killed": 0,
+    "equivalent": 0,
+    "unprocessed": 8,
+    "pending": 0,
+    "complete": true,
+    "stale_equivalents": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/mutation/spatial.json",
+    "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+    "date": "2026-12-19",
+    "reason": "출처 커밋이 HEAD의 조상이 아니다"
+   },
+   "note": "score는 지금 결과 파일의 판정(생존 변이를 다시 판정한 것 포함)에서 동치를 뺀 값, baseline은 변이마다 처음 판정의 값이다. pending(미판정)이 0이 아니면 판정이 끝나지 않은 결과라 점수는 판정한 변이만의 값이다"
+  },
+  {
+   "id": "mutation_units.cpp",
+   "title": "변이 점수와 생존·미처리·동치(units.cpp)",
+   "state": "stale",
+   "value": {
+    "mutants": 279,
+    "counts": {
+     "killed": 248,
+     "survived": 25,
+     "build_failed": 0,
+     "timeout": 1,
+     "error": 0,
+     "equivalent": 5,
+     "pending": 0
+    },
+    "score": {
+     "killed": 248,
+     "judged": 273,
+     "percent": 90.84
+    },
+    "baseline": {
+     "killed": 248,
+     "survived": 30,
+     "percent": 89.21
+    },
+    "survived_then_killed": 0,
+    "equivalent": 5,
+    "unprocessed": 25,
+    "pending": 0,
+    "complete": true,
+    "stale_equivalents": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "review/mutation/units.json",
+    "commit": "a77802f5b21c38ef3c6f7555058f4d1dab313dae",
+    "date": "2026-12-19",
+    "reason": "출처 커밋이 HEAD의 조상이 아니다"
+   },
+   "note": "score는 지금 결과 파일의 판정(생존 변이를 다시 판정한 것 포함)에서 동치를 뺀 값, baseline은 변이마다 처음 판정의 값이다. pending(미판정)이 0이 아니면 판정이 끝나지 않은 결과라 점수는 판정한 변이만의 값이다"
+  },
+  {
+   "id": "anomalies",
+   "title": "미해결 이상 건수와 나이",
+   "state": "measured",
+   "value": {
+    "total": 12,
+    "unresolved": 0,
+    "by_state": {
+     "열림": 0,
+     "수정 확인 대기": 0,
+     "종결": 12,
+     "환경 제한": 0
+    },
+    "unresolved_by_severity": {
+     "치명": 0,
+     "높음": 0,
+     "중간": 0,
+     "낮음": 0,
+     "미분류": 0
+    },
+    "oldest_unresolved_days": null,
+    "items": []
+   },
+   "source": {
+    "kind": "file",
+    "path": "docs/anomalies.md",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21"
+   },
+   "note": "나이의 기준인 접수일은 이상 목록에 열이 없어 git에서 추정한 값이다(항목마다 intake_basis)"
+  },
+  {
+   "id": "claims",
+   "title": "주장 상태 분포",
+   "state": "measured",
+   "value": {
+    "total": 78,
+    "by_state": {
+     "설계만": 53,
+     "시험함": 6,
+     "증거 있음": 19
+    },
+    "by_kind": {
+     "Guarantee": 74,
+     "Goal": 4
+    }
+   },
+   "source": {
+    "kind": "file",
+    "path": "spec/claims.md",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21"
+   }
+  },
+  {
+   "id": "doc_examples",
+   "title": "문서 예제의 통과·차단·유보",
+   "state": "measured",
+   "value": {
+    "total": 274,
+    "accepted": 234,
+    "other_errors": 0,
+    "expected_errors": 17,
+    "blocked": 15,
+    "diagnostic_mismatch": 1,
+    "deferred": 7,
+    "statuses": {
+     "accepted": 234,
+     "blocked": 15,
+     "body-only": 0,
+     "deferred": 7,
+     "design-invalid": 0,
+     "diagnostic-mismatch": 1,
+     "expected-errors": 17,
+     "tool-error": 0
+    },
+    "populations": {
+     "design": {
+      "label": "README·설계 문서의 코드 블록",
+      "total": 47,
+      "statuses": {
+       "expected-errors": 8,
+       "accepted": 19,
+       "blocked": 14,
+       "diagnostic-mismatch": 1,
+       "deferred": 5
+      }
+     },
+     "examples": {
+      "label": "examples/의 예제 파일",
+      "total": 177,
+      "statuses": {
+       "accepted": 174,
+       "deferred": 2,
+       "blocked": 1
+      }
+     },
+     "guide": {
+      "label": "안내서(docs/guide)의 예제",
+      "total": 50,
+      "statuses": {
+       "accepted": 41,
+       "expected-errors": 9
+      }
+     }
+    },
+    "expectations": {
+     "deferred": 6,
+     "matched": 20,
+     "missing": 3,
+     "wrong-code": 1
+    },
+    "claim_candidates": 109
+   },
+   "source": {
+    "kind": "command",
+    "command": "python3 -B tools/doccheck/check.py --compiler compiler/prototype/build/salus --json",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21",
+    "compiler_sha256": "a41884bfae872adf2dcdf36ea3035b57602b531416e1696268bb5dfbc317bf5d"
+   }
+  },
+  {
+   "id": "acceptance",
+   "title": "수용 시나리오",
+   "state": "measured",
+   "value": {
+    "status": "passed",
+    "counts": {
+     "passed": 203,
+     "failed": 0,
+     "undefined": 0,
+     "error": 0,
+     "not_run": 0,
+     "executed": 203
+    },
+    "exit_code": 0,
+    "controls_with_scenarios": [
+     "HZ-P0-01",
+     "HZ-P0-02",
+     "HZ-P0-03",
+     "HZ-P0-04",
+     "HZ-P0-05",
+     "HZ-P0-06",
+     "HZ-P0-07",
+     "HZ-P0-08",
+     "HZ-P0-09",
+     "HZ-P0-10",
+     "HZ-P0-11",
+     "HZ-P0-12",
+     "HZ-P0-13",
+     "HZ-P0-17",
+     "HZ-P0-19",
+     "HZ-P0-20"
+    ],
+    "controls_without_scenarios": 7,
+    "controls_without_scenarios_ids": [
+     "HZ-P0-14",
+     "HZ-P0-15",
+     "HZ-P0-16",
+     "HZ-P0-18",
+     "HZ-P0-21",
+     "HZ-P0-22",
+     "HZ-P0-23"
+    ],
+    "clauses": 44,
+    "clauses_passed": 42,
+    "clauses_no_evidence": 2,
+    "no_evidence": [
+     {
+      "hazard": "HZ-P0-04",
+      "clause": 3,
+      "text": "시제품의 i32 사례로 확인한다",
+      "reason": "처리계의 동작이 아니라 확인 범위를 정하는 문장이다. 이 파일의 시나리오는 모두 i32이고, 다른 정수 폭의 범위 밖 리터럴과 넘침은 이 통제의 시나리오로 확인하지 않았다"
+     },
+     {
+      "hazard": "HZ-P0-20",
+      "clause": 2,
+      "text": "DICOM은 데이터세트를 해석할 수 없으면 거부하고, 해석 가능한 편차를 기록해 보존한 뒤 사용 시에는 엄격하게 검증한다",
+      "reason": "DICOM Part 10 바이너리 데이터세트 파싱과 VR 불일치 보존은 외부 바이너리 픽스처와 네이티브 FFI 경계가 필요해 순수 Salus 수용 시나리오 범위 밖이며 tests/dicom/ 회귀 묶음에서 별도로 검증한다"
+     }
+    ]
+   },
+   "source": {
+    "kind": "command",
+    "command": "python3 -B tools/acceptance.py --json -",
+    "commit": "c2097b62461d1ac435694dc3412d01c3924566d3",
+    "date": "2026-12-21",
+    "salus_sha256": "a41884bfae872adf2dcdf36ea3035b57602b531416e1696268bb5dfbc317bf5d"
+   }
+  }
+ ]
+}
