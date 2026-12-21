@@ -1,0 +1,9 @@
+// engines: both
+// expect-stdout: 3
+module flow;
+
+fn skip() -> i32 {
+    let xs: [i32; 2] = [if true { return 3; } else { return 4; }, 1 / 0];
+}
+
+fn main() { io::println(skip()); }

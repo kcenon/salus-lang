@@ -1,0 +1,18 @@
+// engines: both
+// expect-stdout: parent
+// expect-stdout: leaf
+// expect-stdout: child joined
+// expect-stdout: all joined
+module joins;
+
+async fn leaf() { io::println("leaf"); }
+
+async fn child() {
+    task::scope(async |inner| { inner.spawn(leaf()); }).await;
+    io::println("child joined");
+}
+
+async fn main() {
+    task::scope(async |outer| { outer.spawn(child()); io::println("parent"); }).await;
+    io::println("all joined");
+}

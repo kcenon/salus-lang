@@ -1,0 +1,14 @@
+// forbid-output: PRIVATE-SENTINEL
+module str_pat_reject;
+
+fn c1() { let _ = match "" {}; } // expect-error: E_MATCH missing other strings
+fn c2() { let _ = match "a" { "" | "a" => 1, _ if true => 2 }; } // expect-error: E_MATCH unguarded
+fn c3() { let _ = match "a" { "\u{61}" => 1, "a" if false => 2, _ => 3 }; } // expect-error: E_MATCH unreachable
+fn c4() { let _ = match "" { _ => 1, "PRIVATE-SENTINEL" => 2 }; } // expect-error: E_MATCH unreachable
+fn c5() { let "PRIVATE-SENTINEL" = ""; } // expect-error: E_MATCH missing other strings
+fn c6() { if let "PRIVATE-SENTINEL" = false {} } // expect-error: E_TYPE bool
+fn c7() { let _ = match "" { false => 1, _ => 2 }; } // expect-error: E_TYPE string literal
+fn c8() { if let "x" = Phi::new("PRIVATE-SENTINEL") {} } // expect-error: E_PHI protected
+fn c9() { let _ = match Phi::new("PRIVATE-SENTINEL") { "x" => 0, _ => 1 }; } // expect-error: E_PHI protected
+fn private_id(id: PatientId) { let "PRIVATE-SENTINEL" = id else { return; }; } // expect-error: E_PHI
+fn main() {}

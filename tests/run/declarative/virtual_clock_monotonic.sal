@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: 0
+// expect-stdout: false
+// expect-stdout: 2147483647
+module clock;
+
+fn stamp() -> i32 { time::now() }
+
+async fn main() {
+    io::println(stamp());
+    time::sleep_until(2147483647).await;
+    time::sleep_until(2).await;
+    let expired = task::timeout_at(2147483647, async |s| { io::println("late"); }).await;
+    io::println(expired);
+    io::println(stamp());
+}

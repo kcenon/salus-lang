@@ -1610,8 +1610,13 @@ private:
         case Builtin::TraceAudit: {
             const Value label = co_await eval(e.args[0], env);
             out_.flush(); // 앞선 출력이 먼저 온다.
-            audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
+            const std::string recorded = mask_output_ ? std::string("<masked>") : label.text;
+            audit_ << audit_line(recorded);
             audit_.flush();
+            std::string sink_err;
+            if (!salus::write_structured_audit_sink("trace_audit", recorded, &sink_err)) {
+                fail(e.pos, "E_RUNTIME", sink_err);
+            }
             co_return Value{};
         }
         case Builtin::DevBreakpointIf: {
@@ -1866,12 +1871,60 @@ private:
             break;
         }
         if (!meta.extern_callee.empty()) {
+            std::vector<Value> eval_args;
+            eval_args.reserve(e.args.size());
             for (const Expr& arg : e.args) {
                 const Type& arg_type = info(arg).type;
                 if (arg_type.shared_structure) {
-                    co_await borrow(arg, env);
+                    eval_args.push_back(co_await borrow(arg, env));
                 } else {
-                    co_await eval(arg, env);
+                    eval_args.push_back(co_await eval(arg, env));
+                }
+            }
+            const auto to_crypto_kind = [](Kind k, salus::native::CryptoArgKind& out) {
+                switch (k) {
+                case Kind::Text:
+                    out = salus::native::CryptoArgKind::Text;
+                    return true;
+                case Kind::Int64:
+                    out = salus::native::CryptoArgKind::I64;
+                    return true;
+                case Kind::Int32:
+                    out = salus::native::CryptoArgKind::I32;
+                    return true;
+                default:
+                    return false;
+                }
+            };
+            salus::native::CryptoArgKind res_kind = salus::native::CryptoArgKind::Text;
+            if (to_crypto_kind(meta.type.kind, res_kind)) {
+                std::vector<salus::native::BuiltinCryptoArg> crypto_args(eval_args.size());
+                bool args_ok = true;
+                for (std::size_t i = 0; i < eval_args.size(); ++i) {
+                    salus::native::CryptoArgKind ak = salus::native::CryptoArgKind::Text;
+                    if (!to_crypto_kind(info(e.args[i]).type.kind, ak)) {
+                        args_ok = false;
+                        break;
+                    }
+                    crypto_args[i].kind = ak;
+                    if (ak == salus::native::CryptoArgKind::Text) {
+                        crypto_args[i].text = &eval_args[i].text;
+                    } else if (ak == salus::native::CryptoArgKind::I64) {
+                        crypto_args[i].i64 = eval_args[i].i64;
+                    } else {
+                        crypto_args[i].i32 = eval_args[i].integer;
+                    }
+                }
+                salus::native::BuiltinCryptoResult crypto_res;
+                if (args_ok && salus::native::try_call_builtin_crypto_extern(
+                                   meta.extern_callee, res_kind, crypto_args.data(), crypto_args.size(), crypto_res)) {
+                    Value out;
+                    if (crypto_res.is_i32) {
+                        out.integer = crypto_res.i32;
+                    } else {
+                        out.text = std::move(crypto_res.text);
+                    }
+                    co_return out;
                 }
             }
             fail(e.pos, "E_RUNTIME",
@@ -2388,7 +2441,8 @@ private:
             const LockStatus st = state->take_if_unpoisoned(inner);
             release(Owned{receiver.object, receiver.object->owner});
             if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
-            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
         }
         case Method::RwLockRead:
         case Method::RwLockTryRead:
@@ -2429,7 +2483,8 @@ private:
             const LockStatus st = state->take_if_unpoisoned(inner);
             release(Owned{receiver.object, receiver.object->owner});
             if (st == LockStatus::Ok) co_return make_variant(meta.type.structure, 0, {std::move(inner)});
-            co_return make_variant(meta.type.structure, 1, {make_variant(lock_error_type().structure, 0, {})});
+            co_return make_variant(meta.type.structure, 1,
+                {make_variant(lock_error_type().structure, st == LockStatus::Poisoned ? 0 : 1, {})});
         }
         case Method::GuardGet: {
             auto* guard = static_cast<InterpGuardResource*>(receiver.object->sync_resource.get());
@@ -2459,10 +2514,16 @@ private:
             co_return Value{};
         }
         case Method::PhiReveal: {
-            if (args.at(0).text.find_first_not_of(" \t\r\n") == std::string::npos) {
-                fail(e.pos, "E_RUNTIME", "Phi.reveal() requires a non-empty audit reason [CL-10]");
+            if (const char* err = salus::validate_phi_reveal_reason(args.at(0).text)) {
+                fail(e.pos, "E_RUNTIME", err);
             }
+            out_.flush();
             audit_ << salus::audit_line(args.at(0).text);
+            audit_.flush();
+            std::string sink_err;
+            if (!salus::write_structured_audit_sink("phi_reveal", args.at(0).text, &sink_err)) {
+                fail(e.pos, "E_RUNTIME", sink_err);
+            }
             co_return receiver;
         }
         case Method::Clone:

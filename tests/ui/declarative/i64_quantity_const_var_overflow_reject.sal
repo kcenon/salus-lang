@@ -1,0 +1,4 @@
+module proof;
+const S: i64[s] = -9223372037[s];
+const N: i64[ns] = S as i64[ns]; // expect-error: E_TYPE overflow in constant expression
+fn main() {}

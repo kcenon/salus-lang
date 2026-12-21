@@ -1,0 +1,36 @@
+// engines: both
+// expect-stdout: first
+// expect-stdout: second
+// expect-stdout: first
+// expect-stdout: second
+// expect-stdout: base local
+// expect-stdout: first
+// expect-stdout: second
+// expect-audit: second
+// expect-audit: first
+// expect-audit: base local
+// expect-audit: second
+// expect-audit: first
+// expect-audit: second
+// expect-audit: first
+module update_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Packet { first: Token; second: Token; third: Token; }
+fn token(label: str) -> Token { io::println(label); Token { label } }
+fn base() -> Packet {
+    io::println("base");
+    Packet { first: token("old first"), second: token("old second"), third: token("old third") }
+}
+fn failed() -> Result<Packet> {
+    let inside = token("base local");
+    Err(Error::OutOfRange(3, 0, 1))
+}
+fn try_token() -> Result<Token> { Err(Error::OutOfRange(3, 0, 1)) }
+fn r1() -> Result<i32> { let made = Packet { first: token("first"), second: token("second"), third: try_token()?, ..base() }; Ok(1) }
+fn r2() -> Result<i32> { let made = Packet { first: token("first"), second: token("second"), ..failed()? }; Ok(1) }
+fn r3() -> Result<i32> { let made = Packet { first: token("first"), second: token("second"), ..{ return Ok(0); } }; Ok(1) }
+fn main() {
+    let _ = r1();
+    let _ = r2();
+    let _ = r3();
+}

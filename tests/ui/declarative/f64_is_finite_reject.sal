@@ -1,0 +1,8 @@
+module f64_reject;
+
+fn c1() { let _ = 1.0[mg].is_finite(2.0); } // expect-error: E_TYPE expects 0 arguments
+fn c2() { let value: f32 = 1.0; let _ = value.is_finite(); } // expect-error: E_NAME has no method
+fn c3() { let value: i32 = 1; let _ = value.is_finite(); } // expect-error: E_NAME has no method
+fn c4() { let _ = (f64::INFINITY as f64[mg]) as f64[s]; } // expect-error: E_UNIT units measure different quantities
+fn c5() { let _measured: f64[mg] = f64::INFINITY; } // expect-error: E_UNIT expects
+fn main() {}

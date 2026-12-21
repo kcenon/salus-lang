@@ -1,0 +1,16 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: guard
+// expect-audit: failure
+// expect-stderr: audit:guard
+// expect-stderr: audit:failure
+// expect-stderr: custom_result_error_post_panic.sal:12:37: [E_RUNTIME] postcondition failed in `retry`
+module proof;
+struct Failure { ~Failure() { trace::audit("failure"); } }
+struct Guard { ~Guard() { trace::audit("guard"); } }
+fn rejected() -> Result<u8, Failure> { Result::Err(Failure {}) }
+fn retry() -> Result<void, Failure> post(false) {
+    let guard = Guard {};
+    let _ = rejected()?;
+}
+fn main() { let _ = retry(); }

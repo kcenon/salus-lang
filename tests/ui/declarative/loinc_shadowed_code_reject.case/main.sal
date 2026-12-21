@@ -1,0 +1,3 @@
+module proof;
+import custom.{Code, Loinc};
+fn main() { let _x: Code<Loinc> = loinc!("2345-7"); } // expect-error: E_TYPE custom::Code

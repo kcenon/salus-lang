@@ -1,0 +1,5 @@
+// forbid-output: early
+module match_guard_purity;
+fn side() -> bool { io::println("early"); true }
+fn f() pre(match 1 { 0 if side() => true, _ => true }) {} // expect-error: E_TYPE
+fn main() {}

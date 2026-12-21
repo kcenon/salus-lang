@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: u8 = 256) {} // expect-error: E_TYPE:23 u8
+fn compute_bool() -> bool { true }
+fn main() {}

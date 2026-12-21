@@ -108,7 +108,7 @@ test("a selected nested check runs with its project's module root and nothing el
   const stranger = path.join(dir, "other.sal");
   await fs.writeFile(stranger, "module other;\n#[test]\nfn valid() {}\n");
   await assert.rejects(runSuite(compiler, stranger, ["valid"], "ast", undefined, signal, undefined, undefined, manifest),
-    /테스트 결과/);
+    /Salus test report/);
 });
 
 test("unstructured tool output and incomplete successful reports cannot pass an editor test", async t => {
@@ -116,7 +116,7 @@ test("unstructured tool output and incomplete successful reports cannot pass an 
   for (const output of ["PRIVATE-OUTPUT", JSON.stringify({ salusTests: 1, engines: "ast", cases: [], errors: [] })]) {
     await fs.writeFile(fake, "#!/bin/sh\nprintf '%s' '" + output + "'\n", { mode: 0o700 });
     await assert.rejects(runSuite(fake, file, ["missing"], "ast", undefined, new AbortController().signal),
-      error => /테스트 결과/.test(error.message) && !error.message.includes("PRIVATE-OUTPUT"));
+      error => /Salus test report/.test(error.message) && !error.message.includes("PRIVATE-OUTPUT"));
   }
 });
 
@@ -149,7 +149,7 @@ test("cancelling a native test also stops its linker children and removes the pr
     'echo "$TMPDIR" > started\nwait\n', { mode: 0o700 });
   const cancel = new AbortController();
   const run = runSuite(script, path.join(dir, "source.sal"), ["one"], "both", undefined, cancel.signal);
-  const rejection = assert.rejects(run, /취소/);
+  const rejection = assert.rejects(run, /cancelled/);
   const started = path.join(dir, "started");
   let privateDir;
   for (let i = 0; i < 100 && !privateDir; ++i) {

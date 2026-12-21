@@ -1,0 +1,5 @@
+module assets;
+export struct Volume {
+    export fn new() -> Volume { Volume {} }
+    export fn noisy(&self) -> bool { io::println(8); true }
+}

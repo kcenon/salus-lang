@@ -22,6 +22,7 @@ export struct FhirObservation {
     export status: str;
     export loinc_code: str;
     export display: str;
+    export has_value_quantity: bool;
     export value_num: f64;
     export unit: str;
     export subject_ref: str;
@@ -187,7 +188,7 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     if strings::is_empty(o.loinc_code) {
         return Err(FhirError { code: "E_FHIR_CODE", detail: "Observation LOINC code must not be empty" });
     }
-    if !o.value_num.is_finite() {
+    if o.has_value_quantity && !o.value_num.is_finite() {
         return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
     }
     let rt = json::kv_str("resourceType", "Observation");
@@ -206,6 +207,9 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     if !strings::is_empty(o.subject_ref) {
         let subj_kv = json::kv_str("reference", o.subject_ref);
         out = f"{out},\"subject\":{{{subj_kv}}}";
+    }
+    if !o.has_value_quantity {
+        return Ok(f"{out}}}");
     }
     let vq_inner = if strings::is_empty(o.unit) {
         f"\"value\":{o.value_num}"
@@ -409,7 +413,7 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     var name_idx: i32 = 0;
     let name_count = json::array_len(doc, "name");
     var probe: i32 = 0;
-    while probe < name_count && probe < 8 {
+    while probe < name_count {
         let u = json::try_get_str(doc, f"name.{probe}.use").unwrap_or("");
         if u == "official" {
             name_idx = probe;
@@ -418,7 +422,17 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
         probe += 1;
     }
     let family = json::try_get_str(doc, f"name.{name_idx}.family").unwrap_or("");
-    let given = json::try_get_str(doc, f"name.{name_idx}.given.0").unwrap_or("");
+    let given_count = json::array_len(doc, f"name.{name_idx}.given");
+    var given_parts: Vec<str> = Vec::<str>::new();
+    var gi: i32 = 0;
+    while gi < given_count {
+        let g = json::try_get_str(doc, f"name.{name_idx}.given.{gi}").unwrap_or("");
+        if !strings::is_empty(g) {
+            given_parts.push(g);
+        }
+        gi += 1;
+    }
+    let given = strings::join(&given_parts, " ");
     let birth_date = json::try_get_str(doc, "birthDate").unwrap_or("");
     if !validate_fhir_date(birth_date) {
         return Err(FhirError { code: "E_FHIR_DATE", detail: "invalid Patient.birthDate" });
@@ -728,8 +742,10 @@ export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
     if strings::is_empty(loinc_code) && strings::is_empty(code_text) {
         return Err(FhirError { code: "E_FHIR_CODE", detail: "missing Observation.code coding or text" });
     }
+    var has_value_quantity: bool = false;
     var value_num: f64 = 0.0;
     if json::has_path(doc, "valueQuantity") {
+        has_value_quantity = true;
         let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
         let parsed_val = parse_decimal_f64(num_raw);
         match parsed_val {
@@ -750,6 +766,7 @@ export fn parse_observation(doc: str) -> Result<FhirObservation, FhirError> {
         status: status,
         loinc_code: loinc_code,
         display: display,
+        has_value_quantity: has_value_quantity,
         value_num: value_num,
         unit: unit,
         subject_ref: subject_ref,
@@ -763,6 +780,7 @@ export struct FhirPatientDoc {
     export active: bool;
     export family: str;
     export given: str;
+    export name_raw_json: str;
     export birth_date: str;
     export birth_date_ext_json: str;
     export gender: str;
@@ -778,6 +796,7 @@ export struct FhirObservationDoc {
     export display: str;
     export code_text: str;
     export code_raw_json: str;
+    export has_value_quantity: bool;
     export value_num: f64;
     export value_decimal_raw: str;
     export unit: str;
@@ -814,6 +833,7 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
     let members = parse_json_object_members(doc).unwrap_or(Vec::<JsonMember>::new());
     var active_present: bool = false;
     var active: bool = false;
+    var name_raw_json: str = "";
     var birth_date_ext_json: str = "";
     var extension_json: str = "";
     var extra: Vec<str> = Vec::<str>::new();
@@ -828,11 +848,13 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
             }
             active_present = true;
             active = rv == "true";
+        } else if k == "name" {
+            name_raw_json = rv;
         } else if k == "extension" {
             extension_json = rv;
         } else if k == "_birthDate" {
             birth_date_ext_json = rv;
-        } else if k != "resourceType" && k != "id" && k != "name" && k != "gender" && k != "birthDate" {
+        } else if k != "resourceType" && k != "id" && k != "gender" && k != "birthDate" {
             extra.push(f"{members[i].raw_key}:{rv}");
         }
         i += 1;
@@ -843,6 +865,7 @@ export fn parse_patient_doc(doc: str) -> Result<FhirPatientDoc, FhirError> {
         active: active,
         family: base.family,
         given: base.given,
+        name_raw_json: name_raw_json,
         birth_date: base.birth_date,
         birth_date_ext_json: birth_date_ext_json,
         gender: base.gender,
@@ -885,15 +908,28 @@ fn append_extra_members_checked(base_open_json: str, extra: &Vec<str>) -> Result
 /// Serializes a `FhirPatientDoc` preserving `active`, `extension`, `_birthDate`, and extra fields (CL-52).
 #[req("REQ-MED-FHIR")]
 export fn build_patient_doc_json(p: &FhirPatientDoc) -> Result<str, FhirError> {
+    let has_raw_name = !strings::is_empty(p.name_raw_json);
     let base_res = FhirPatient {
         id: p.id,
-        family: p.family,
-        given: p.given,
+        family: if has_raw_name {
+            ""
+        } else {
+            p.family
+        },
+        given: if has_raw_name {
+            ""
+        } else {
+            p.given
+        },
         birth_date: p.birth_date,
         gender: p.gender,
     };
     let base_json = build_patient_json(&base_res)?;
     var out = text::slice(base_json, 0, text::byte_len(base_json) - 1);
+    if has_raw_name {
+        let _ok = check_fragment_safe(p.name_raw_json)?;
+        out = f"{out},\"name\":{p.name_raw_json}";
+    }
     if p.active_present {
         let act_kv = json::kv_bool("active", p.active);
         out = f"{out},{act_kv}";
@@ -944,6 +980,7 @@ export fn parse_observation_doc(doc: str) -> Result<FhirObservationDoc, FhirErro
         display: base.display,
         code_text: code_text,
         code_raw_json: code_raw_json,
+        has_value_quantity: base.has_value_quantity,
         value_num: base.value_num,
         value_decimal_raw: value_decimal_raw,
         unit: base.unit,
@@ -964,22 +1001,25 @@ export fn build_observation_doc_json(o: &FhirObservationDoc) -> Result<str, Fhir
     if !validate_observation_status(o.status) {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
     }
-    if !o.value_num.is_finite() {
-        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
-    }
-    let val_tok = if !strings::is_empty(o.value_decimal_raw) {
-        match parse_decimal_f64(o.value_decimal_raw) {
-            Some(v) => {
-                if !v.is_finite() {
-                    return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" });
-                }
-                o.value_decimal_raw
-            },
-            None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" }),
+    var val_tok = "";
+    if o.has_value_quantity {
+        if !o.value_num.is_finite() {
+            return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
         }
-    } else {
-        f"{o.value_num}"
-    };
+        val_tok = if !strings::is_empty(o.value_decimal_raw) {
+            match parse_decimal_f64(o.value_decimal_raw) {
+                Some(v) => {
+                    if !v.is_finite() {
+                        return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" });
+                    }
+                    o.value_decimal_raw
+                },
+                None => return Err(FhirError { code: "E_FHIR_VALUE", detail: "invalid decimal value_decimal_raw" }),
+            }
+        } else {
+            f"{o.value_num}"
+        };
+    }
     let rt = json::kv_str("resourceType", "Observation");
     let id_kv = json::kv_str("id", o.id);
     let st_kv = json::kv_str("status", o.status);
@@ -1013,30 +1053,32 @@ export fn build_observation_doc_json(o: &FhirObservationDoc) -> Result<str, Fhir
         let subj_kv = json::kv_str("reference", o.subject_ref);
         out = f"{out},\"subject\":{{{subj_kv}}}";
     }
-    var vq_inner = f"\"value\":{val_tok}";
-    if !strings::is_empty(o.unit) {
-        let u_kv = json::kv_str("unit", o.unit);
-        vq_inner = f"{vq_inner},{u_kv}";
+    if o.has_value_quantity {
+        var vq_inner = f"\"value\":{val_tok}";
+        if !strings::is_empty(o.unit) {
+            let u_kv = json::kv_str("unit", o.unit);
+            vq_inner = f"{vq_inner},{u_kv}";
+        }
+        let vsys = if strings::is_empty(o.value_system) && !strings::is_empty(o.unit) {
+            "http://unitsofmeasure.org"
+        } else {
+            o.value_system
+        };
+        if !strings::is_empty(vsys) {
+            let vs_kv = json::kv_str("system", vsys);
+            vq_inner = f"{vq_inner},{vs_kv}";
+        }
+        let vcode = if strings::is_empty(o.value_code) && !strings::is_empty(o.unit) {
+            o.unit
+        } else {
+            o.value_code
+        };
+        if !strings::is_empty(vcode) {
+            let vc_kv = json::kv_str("code", vcode);
+            vq_inner = f"{vq_inner},{vc_kv}";
+        }
+        out = f"{out},\"valueQuantity\":{{{vq_inner}}}";
     }
-    let vsys = if strings::is_empty(o.value_system) && !strings::is_empty(o.unit) {
-        "http://unitsofmeasure.org"
-    } else {
-        o.value_system
-    };
-    if !strings::is_empty(vsys) {
-        let vs_kv = json::kv_str("system", vsys);
-        vq_inner = f"{vq_inner},{vs_kv}";
-    }
-    let vcode = if strings::is_empty(o.value_code) && !strings::is_empty(o.unit) {
-        o.unit
-    } else {
-        o.value_code
-    };
-    if !strings::is_empty(vcode) {
-        let vc_kv = json::kv_str("code", vcode);
-        vq_inner = f"{vq_inner},{vc_kv}";
-    }
-    out = f"{out},\"valueQuantity\":{{{vq_inner}}}";
     if !strings::is_empty(o.extension_json) {
         let _ok = check_fragment_safe(o.extension_json)?;
         out = f"{out},\"extension\":{o.extension_json}";
@@ -1130,4 +1172,504 @@ export fn build_imaging_study_json(s: &FhirImagingStudy) -> Result<str, FhirErro
     }
     out = append_extra_members_checked(out, &s.extra_json_kv)?;
     return Ok(f"{out}}}");
+}
+
+/// Result of validating a FHIR R4 resource JSON against a StructureDefinition IG profile (Issue #95, CL-22).
+export struct FhirIgReport {
+    export profile_url: str;
+    export base_status: str;
+    export profile_status: str;
+    export outcome_class: str;
+    export detail: str;
+}
+
+fn parse_json_array_elements(arr: str) -> Vec<str>? {
+    let n = text::byte_len(arr);
+    var i = skip_json_ws(arr, 0, n);
+    if i >= n || text::byte_at(arr, i) != 91 {
+        return None;
+    }
+    i = skip_json_ws(arr, i + 1, n);
+    var out: Vec<str> = Vec::<str>::new();
+    if i < n && text::byte_at(arr, i) == 93 {
+        return Some(out);
+    }
+    while i < n {
+        let val_end = scan_json_value_end(arr, i, n);
+        if val_end <= i {
+            return None;
+        }
+        let raw_el = strings::trim(text::slice(arr, i, val_end));
+        out.push(raw_el);
+        i = skip_json_ws(arr, val_end, n);
+        if i >= n {
+            return None;
+        }
+        let sep = text::byte_at(arr, i);
+        if sep == 44 {
+            i = skip_json_ws(arr, i + 1, n);
+            continue;
+        }
+        if sep == 93 {
+            return Some(out);
+        }
+        return None;
+    }
+    return None;
+}
+
+fn unquote_json_scalar(raw_val: str) -> str {
+    let trimmed = strings::trim(raw_val);
+    if strings::starts_with(trimmed, "\"") &&
+    strings::ends_with(trimmed, "\"") &&
+    text::byte_len(trimmed) >= 2 {
+        return unquote_simple_json_key(trimmed);
+    }
+    return trimmed;
+}
+
+fn is_nonempty_fhir_raw(raw_val: str) -> bool {
+    !strings::is_empty(raw_val) && raw_val != "null" && raw_val != "\"\""
+}
+
+fn collect_fhir_path_values(root_json: str, rel_path: str) -> Vec<str> {
+    var cur: Vec<str> = Vec::<str>::new();
+    cur.push(strings::trim(root_json));
+    let segs = strings::split(rel_path, ".");
+    var si: i32 = 0;
+    let sn = segs.len();
+    while si < sn {
+        let seg = segs[si];
+        if strings::is_empty(seg) {
+            return Vec::<str>::new();
+        }
+        var nxt: Vec<str> = Vec::<str>::new();
+        var ci: i32 = 0;
+        let cn = cur.len();
+        while ci < cn {
+            let node = strings::trim(cur[ci]);
+            if strings::starts_with(node, "{") {
+                match parse_json_object_members(node) {
+                    Some(members) => {
+                        let raw_val = find_json_member_raw(&members, seg);
+                        if is_nonempty_fhir_raw(raw_val) {
+                            if strings::starts_with(raw_val, "[") {
+                                match parse_json_array_elements(raw_val) {
+                                    Some(els) => {
+                                        var ei: i32 = 0;
+                                        let en = els.len();
+                                        while ei < en {
+                                            if is_nonempty_fhir_raw(els[ei]) {
+                                                nxt.push(els[ei]);
+                                            }
+                                            ei += 1;
+                                        }
+                                    },
+                                    None => {},
+                                }
+                            } else {
+                                nxt.push(raw_val);
+                            }
+                        }
+                    },
+                    None => {},
+                }
+            }
+            ci += 1;
+        }
+        cur = nxt;
+        if cur.len() == 0 {
+            return cur;
+        }
+        si += 1;
+    }
+    return cur;
+}
+
+fn is_valid_observation_category(code: str) -> bool {
+    code == "social-history" || code == "vital-signs" || code == "imaging" ||
+    code == "laboratory" || code == "procedure" || code == "survey" ||
+    code == "exam" || code == "therapy" || code == "activity"
+}
+
+fn is_valid_krcore_id_system(uri: str) -> bool {
+    uri == "urn:oid:2.16.410.100001.1" ||
+    uri == "http://www.hl7korea.or.kr/CodeSystem/hira-edi-patient-id" ||
+    uri == "urn:oid:2.16.410.100001.2"
+}
+
+fn is_valid_vitalsign_loinc(code: str) -> bool {
+    code == "85353-1" || code == "9279-1" || code == "8867-4" ||
+    code == "2708-6" || code == "8310-5" || code == "8302-2" ||
+    code == "9843-4" || code == "29463-7" || code == "39156-5" ||
+    code == "85354-9" || code == "8480-6" || code == "8462-4"
+}
+
+fn bool_to_status(ok: bool) -> i32 {
+    if ok {
+        return 1;
+    }
+    return 0;
+}
+
+fn validate_ig_valueset(value_set_url: str, code: str) -> i32 {
+    if value_set_url == "http://hl7.org/fhir/ValueSet/administrative-gender" {
+        return bool_to_status(validate_gender(code));
+    }
+    if value_set_url == "http://hl7.org/fhir/ValueSet/observation-status" {
+        return bool_to_status(validate_observation_status(code));
+    }
+    if value_set_url == "http://hl7.org/fhir/ValueSet/imagingstudy-status" {
+        return bool_to_status(validate_imaging_study_status(code));
+    }
+    if value_set_url == "http://terminology.hl7.org/ValueSet/observation-category" ||
+    value_set_url == "http://hl7.org/fhir/ValueSet/observation-category" {
+        return bool_to_status(is_valid_observation_category(code));
+    }
+    if value_set_url == "http://www.hl7korea.or.kr/fhir/krcore/ValueSet/krcore-patient-identifier-systems" {
+        return bool_to_status(is_valid_krcore_id_system(code));
+    }
+    if value_set_url == "http://hl7.org/fhir/ValueSet/observation-vitalsignresult" {
+        return bool_to_status(is_valid_vitalsign_loinc(code));
+    }
+    return -1;
+}
+
+fn validate_base_r4_resource(doc: str, expected_type: str) -> str {
+    let rt = json::try_get_str(doc, "resourceType").unwrap_or("");
+    if rt != expected_type {
+        return "ERR_BASE_INVALID_RESOURCE_TYPE";
+    }
+    if json::has_path(doc, "id") {
+        let id = json::try_get_str(doc, "id").unwrap_or("");
+        if !validate_fhir_id(id) {
+            return "ERR_BASE_INVALID_ID";
+        }
+    }
+    if expected_type == "Patient" {
+        if json::has_path(doc, "gender") {
+            let gender = json::try_get_str(doc, "gender").unwrap_or("");
+            if strings::is_empty(gender) || !validate_gender(gender) {
+                return "ERR_BASE_INVALID_GENDER";
+            }
+        }
+        if json::has_path(doc, "birthDate") {
+            let bd = json::try_get_str(doc, "birthDate").unwrap_or("");
+            if strings::is_empty(bd) || !validate_fhir_date(bd) {
+                return "ERR_BASE_INVALID_DATE";
+            }
+        }
+        return "OK";
+    }
+    if expected_type == "Observation" {
+        let status = json::try_get_str(doc, "status").unwrap_or("");
+        if !validate_observation_status(status) {
+            return "ERR_BASE_INVALID_OBS_STATUS";
+        }
+        let code_val = json::try_get_str(doc, "code.coding.0.code").unwrap_or("");
+        let code_text = json::try_get_str(doc, "code.text").unwrap_or("");
+        if strings::is_empty(code_val) && strings::is_empty(code_text) {
+            return "ERR_BASE_MISSING_OBS_CODE";
+        }
+        if json::has_path(doc, "valueQuantity.value") {
+            let num_raw = json::try_get_num_str(doc, "valueQuantity.value").unwrap_or("");
+            match parse_decimal_f64(num_raw) {
+                Some(_) => {},
+                None => return "ERR_BASE_INVALID_VALUE",
+            }
+        }
+        return "OK";
+    }
+    if expected_type == "ImagingStudy" {
+        let st = json::try_get_str(doc, "status").unwrap_or("");
+        if !validate_imaging_study_status(st) {
+            return "ERR_BASE_INVALID_STUDY_STATUS";
+        }
+        let subj = json::try_get_str(doc, "subject.reference").unwrap_or("");
+        if strings::is_empty(subj) {
+            return "ERR_BASE_MISSING_STUDY_SUBJECT";
+        }
+        return "OK";
+    }
+    return "OK";
+}
+
+fn make_profile_invalid(profile_url: str, profile_status: str, detail: str) -> FhirIgReport {
+    FhirIgReport {
+        profile_url: profile_url,
+        base_status: "SKIPPED",
+        profile_status: profile_status,
+        outcome_class: "PROFILE_INVALID",
+        detail: detail,
+    }
+}
+
+fn extract_structure_def_elements(structure_def_json: str) -> Vec<str>? {
+    match parse_json_object_members(structure_def_json) {
+        Some(sd_members) => {
+            let diff_raw = find_json_member_raw(&sd_members, "differential");
+            if strings::is_empty(diff_raw) {
+                return None;
+            }
+            match parse_json_object_members(diff_raw) {
+                Some(diff_members) => {
+                    let elem_raw = find_json_member_raw(&diff_members, "element");
+                    if strings::is_empty(elem_raw) {
+                        return None;
+                    }
+                    return parse_json_array_elements(elem_raw);
+                },
+                None => return None,
+            }
+        },
+        None => return None,
+    }
+}
+
+fn fixed_constraint_of(elem: str) -> str? {
+    match json::try_get_str(elem, "fixedUri") {
+        Some(v) => return Some(v),
+        None => {},
+    }
+    match json::try_get_str(elem, "fixedCode") {
+        Some(v) => return Some(v),
+        None => {},
+    }
+    return json::try_get_str(elem, "fixedString");
+}
+
+/// Validates a FHIR R4 JSON resource against a StructureDefinition JSON (Issue #95, CL-22).
+#[req("REQ-MED-FHIR")]
+export fn validate_against_structure_definition(resource_json: str, structure_def_json: str) -> FhirIgReport {
+    if !json::is_valid(structure_def_json) || contains_modifier_extension_key(structure_def_json) {
+        return make_profile_invalid("", "ERR_IG_PROFILE_SCHEMA", "invalid StructureDefinition JSON");
+    }
+    let sd_rt = json::try_get_str(structure_def_json, "resourceType").unwrap_or("");
+    let sd_url = json::try_get_str(structure_def_json, "url").unwrap_or("");
+    let sd_type = json::try_get_str(structure_def_json, "type").unwrap_or("");
+    if sd_rt != "StructureDefinition" || strings::is_empty(sd_url) || strings::is_empty(sd_type) {
+        return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", "missing StructureDefinition resourceType/url/type");
+    }
+    var elems: Vec<str> = Vec::<str>::new();
+    match extract_structure_def_elements(structure_def_json) {
+        Some(arr) => {
+            elems = arr;
+        },
+        None => return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", "missing differential.element array"),
+    }
+    if elems.len() == 0 {
+        return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", "empty differential.element array");
+    }
+
+    // Fail closed up front if any differential element schema or required ValueSet binding is unrecognized.
+    let type_prefix = f"{sd_type}.";
+    var si: i32 = 0;
+    let sn = elems.len();
+    while si < sn {
+        let elem = elems[si];
+        let path = json::try_get_str(elem, "path").unwrap_or("");
+        if path != sd_type &&
+        (!strings::starts_with(path, type_prefix) ||
+            text::byte_len(path) <= text::byte_len(type_prefix)) {
+            return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", f"invalid element path {path}");
+        }
+        match json::try_get_i64(elem, "min") {
+            Some(min_v) => {
+                if min_v < 0 {
+                    return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", f"negative min on {path}");
+                }
+            },
+            None => {},
+        }
+        match json::try_get_str(elem, "max") {
+            Some(max_s) => {
+                if max_s != "*" && (strings::is_empty(max_s) || !strings::is_ascii_digit(max_s)) {
+                    return make_profile_invalid(sd_url, "ERR_IG_PROFILE_SCHEMA", f"invalid max on {path}");
+                }
+            },
+            None => {},
+        }
+        let strength = json::try_get_str(elem, "binding.strength").unwrap_or("");
+        if strength == "required" {
+            let vs = json::try_get_str(elem, "binding.valueSet").unwrap_or("");
+            if strings::is_empty(vs) || validate_ig_valueset(vs, "") == -1 {
+                return make_profile_invalid(sd_url, "ERR_IG_UNKNOWN_VALUESET", f"{path} valueSet={vs}");
+            }
+        }
+        si += 1;
+    }
+
+    if !json::is_valid(resource_json) {
+        return FhirIgReport {
+            profile_url: sd_url,
+            base_status: "ERR_FHIR_JSON",
+            profile_status: "SKIPPED_BASE_FAILED",
+            outcome_class: "BASE_FAIL",
+            detail: "invalid FHIR JSON document",
+        };
+    }
+    if contains_modifier_extension_key(resource_json) {
+        return FhirIgReport {
+            profile_url: sd_url,
+            base_status: "ERR_MODIFIER_EXTENSION_UNSUPPORTED",
+            profile_status: "ERR_MODIFIER_EXTENSION_UNSUPPORTED",
+            outcome_class: "MODEXT_REJECTED",
+            detail: "modifierExtension",
+        };
+    }
+    let base_err = validate_base_r4_resource(resource_json, sd_type);
+    if base_err != "OK" {
+        return FhirIgReport {
+            profile_url: sd_url,
+            base_status: base_err,
+            profile_status: "SKIPPED_BASE_FAILED",
+            outcome_class: "BASE_FAIL",
+            detail: base_err,
+        };
+    }
+
+    var ei: i32 = 0;
+    let en = elems.len();
+    let prefix_len = text::byte_len(type_prefix);
+    while ei < en {
+        let elem = elems[ei];
+        let path = json::try_get_str(elem, "path").unwrap_or("");
+        if path != sd_type {
+            let rel_path = text::slice(path, prefix_len, text::byte_len(path));
+            let vals = collect_fhir_path_values(resource_json, rel_path);
+            let actual = vals.len();
+            match json::try_get_i64(elem, "min") {
+                Some(min_v) => {
+                    if (actual as i64) < min_v {
+                        return FhirIgReport {
+                            profile_url: sd_url,
+                            base_status: "OK",
+                            profile_status: "ERR_IG_MIN_CARDINALITY",
+                            outcome_class: "BASE_PASS_PROFILE_FAIL",
+                            detail: f"{path} min={min_v} actual={actual}",
+                        };
+                    }
+                },
+                None => {},
+            }
+            match json::try_get_str(elem, "max") {
+                Some(max_s) => {
+                    if max_s != "*" {
+                        let max_v = text::parse_i32(max_s);
+                        if actual > max_v {
+                            return FhirIgReport {
+                                profile_url: sd_url,
+                                base_status: "OK",
+                                profile_status: "ERR_IG_MAX_CARDINALITY",
+                                outcome_class: "BASE_PASS_PROFILE_FAIL",
+                                detail: f"{path} max={max_s} actual={actual}",
+                            };
+                        }
+                    }
+                },
+                None => {},
+            }
+            match fixed_constraint_of(elem) {
+                Some(fixed) => {
+                    var matched_fixed: bool = false;
+                    var vi: i32 = 0;
+                    while vi < actual {
+                        if unquote_json_scalar(vals[vi]) == fixed {
+                            matched_fixed = true;
+                            break;
+                        }
+                        vi += 1;
+                    }
+                    if !matched_fixed {
+                        return FhirIgReport {
+                            profile_url: sd_url,
+                            base_status: "OK",
+                            profile_status: "ERR_IG_FIXED_VALUE",
+                            outcome_class: "BASE_PASS_PROFILE_FAIL",
+                            detail: f"{path} expected={fixed}",
+                        };
+                    }
+                },
+                None => {},
+            }
+            let strength = json::try_get_str(elem, "binding.strength").unwrap_or("");
+            if strength == "required" {
+                let vs = json::try_get_str(elem, "binding.valueSet").unwrap_or("");
+                var vi: i32 = 0;
+                while vi < actual {
+                    let code = unquote_json_scalar(vals[vi]);
+                    let vs_status = validate_ig_valueset(vs, code);
+                    if vs_status == -1 {
+                        return make_profile_invalid(sd_url, "ERR_IG_UNKNOWN_VALUESET", f"{path} valueSet={vs}");
+                    }
+                    if vs_status == 0 {
+                        return FhirIgReport {
+                            profile_url: sd_url,
+                            base_status: "OK",
+                            profile_status: "ERR_IG_BINDING_VIOLATION",
+                            outcome_class: "BASE_PASS_PROFILE_FAIL",
+                            detail: f"{path} valueSet={vs}",
+                        };
+                    }
+                    vi += 1;
+                }
+            }
+        }
+        ei += 1;
+    }
+
+    return FhirIgReport {
+        profile_url: sd_url,
+        base_status: "OK",
+        profile_status: "OK",
+        outcome_class: "PASS",
+        detail: "OK",
+    };
+}
+
+/// Looks up `profile_url` inside a pinned FHIR Bundle JSON and validates `resource_json` against it (Issue #95).
+#[req("REQ-MED-FHIR")]
+export fn validate_against_profile_bundle(resource_json: str, bundle_json: str, profile_url: str) -> FhirIgReport {
+    if !json::is_valid(bundle_json) || contains_modifier_extension_key(bundle_json) {
+        return make_profile_invalid(profile_url, "ERR_IG_PROFILE_SCHEMA", "invalid Bundle JSON");
+    }
+    let brt = json::try_get_str(bundle_json, "resourceType").unwrap_or("");
+    if brt != "Bundle" {
+        return make_profile_invalid(profile_url, "ERR_IG_PROFILE_SCHEMA", "expected resourceType Bundle");
+    }
+    var entries: Vec<str> = Vec::<str>::new();
+    match parse_json_object_members(bundle_json) {
+        Some(bm) => {
+            let entry_raw = find_json_member_raw(&bm, "entry");
+            if strings::is_empty(entry_raw) {
+                return make_profile_invalid(profile_url, "ERR_IG_PROFILE_SCHEMA", "missing Bundle.entry array");
+            }
+            match parse_json_array_elements(entry_raw) {
+                Some(arr) => {
+                    entries = arr;
+                },
+                None => return make_profile_invalid(profile_url, "ERR_IG_PROFILE_SCHEMA", "invalid Bundle.entry array"),
+            }
+        },
+        None => return make_profile_invalid(profile_url, "ERR_IG_PROFILE_SCHEMA", "invalid Bundle JSON object"),
+    }
+    var i: i32 = 0;
+    let n = entries.len();
+    while i < n {
+        match parse_json_object_members(entries[i]) {
+            Some(em) => {
+                let res_raw = find_json_member_raw(&em, "resource");
+                if !strings::is_empty(res_raw) {
+                    let rtype = json::try_get_str(res_raw, "resourceType").unwrap_or("");
+                    let rurl = json::try_get_str(res_raw, "url").unwrap_or("");
+                    if rtype == "StructureDefinition" && rurl == profile_url {
+                        return validate_against_structure_definition(resource_json, res_raw);
+                    }
+                }
+            },
+            None => {},
+        }
+        i += 1;
+    }
+    return make_profile_invalid(profile_url, "ERR_IG_PROFILE_NOT_FOUND", profile_url);
 }

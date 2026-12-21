@@ -1,0 +1,4 @@
+module proof;
+import codec;
+// expect-error: E_TYPE in codec.sal:2:30 default for parameter `value`
+fn main() { codec::score(3); }

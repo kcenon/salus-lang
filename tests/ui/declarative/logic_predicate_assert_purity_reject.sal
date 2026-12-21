@@ -1,0 +1,4 @@
+// forbid-output: PRIVATE-SENTINEL
+module logic_purity_assert;
+fn effect() -> bool { io::println("PRIVATE-SENTINEL"); true }
+fn main() { assert(true || effect()); } // expect-error: E_TYPE

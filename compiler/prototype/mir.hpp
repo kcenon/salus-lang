@@ -33,7 +33,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, PointSpace, F32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, RawPtr, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -59,13 +59,28 @@ constexpr const char* spatial_label(Type type) {
 struct ArrayShape {
     Type element;
     std::int32_t length;
+    std::string element_unit{};
+    bool element_protected = false;
 };
 
 struct StructShape {
+    std::string name{};
     std::vector<Type> fields; // 선언 순서이다.
+    std::vector<std::string> field_names{};
+    std::vector<std::string> field_units{};
+    std::vector<bool> field_protected{};
     Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
     std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
+    std::vector<std::string> variant_names{};
+    std::vector<bool> variant_is_struct{};
+    std::vector<std::vector<std::string>> variant_field_names{};
+    std::vector<std::vector<std::string>> variant_field_units{};
+    std::vector<std::vector<bool>> variant_field_protected{};
     std::optional<Type> vector_element{}; // Vec의 길이는 프레임 타입이 아닌 객체에 있다.
+    std::string vector_element_unit{};
+    bool vector_element_protected = false;
+    bool is_tuple = false;
+    bool is_closure = false;
     bool opaque_resource = false;
     bool is_arc = false;
     bool repr_c = false;
@@ -229,6 +244,7 @@ struct Function {
 struct DebugLocal {
     std::string name, type, value;
     std::int32_t atomic = 0; // 이번 실행에서 살아 있는 AtomicI32 핸들이며, 다른 바인딩에서는 0이다.
+    std::vector<DebugLocal> children{};
 };
 
 class LiveCode;
@@ -321,6 +337,7 @@ struct Module {
         std::string name;
         std::vector<Type> params;
         std::vector<bool> param_borrowed;
+        std::vector<bool> param_exclusive;
         Type result = Type::Unit;
     };
     std::vector<ExternDecl> externs{};

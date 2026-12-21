@@ -1,0 +1,10 @@
+// engines: both
+// expect-stdout: 8
+// expect-stdout: 7
+module proof;
+struct Token { n: i32; ~Token() { io::println(self.n); } }
+fn make() -> Result < _ > { Result::Ok(Token { n: 7 }) }
+fn pass() -> Result<_> { let t = make()?; Result::Ok(t) }
+fn main() {
+    match pass() { Result::Ok(t) => io::println(t.n + 1), Result::Err(_) => io::println("error") };
+}

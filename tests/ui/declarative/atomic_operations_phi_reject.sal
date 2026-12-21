@@ -1,0 +1,19 @@
+// forbid-output: PRIVATE-SENTINEL
+module atomic_reject;
+
+fn c01() { let c = AtomicI32::new(0); c.store(true); } // expect-error: E_TYPE
+fn c02() { let c = AtomicI32::new(0); c.store(); } // expect-error: E_TYPE
+fn c03() { let c = AtomicI32::new(0); c.store(1, 0); } // expect-error: E_TYPE
+fn c04() { let c = AtomicI32::new(0); let _ = c.load(0); } // expect-error: E_TYPE
+fn c05() { let c = AtomicI32::new(0); c.store_relaxed(1); } // expect-error: E_NAME
+fn c06() { let _ = AtomicI32::new(1.5); } // expect-error: E_TYPE
+fn c07() { let _ = AtomicI32::new(2147483648); } // expect-error: E_TYPE
+fn c08() { let c = AtomicI32::new(0); c.store(Phi::new("PRIVATE-SENTINEL")); } // expect-error: E_PHI
+fn c09() { let _ = AtomicI32::new(Phi::new("PRIVATE-SENTINEL")); } // expect-error: E_PHI
+fn c10() { let c = AtomicI32::new(0); io::println(c); } // expect-error: E_TYPE
+fn c11() { let c = AtomicI32::new(0); log::info(f"{c}"); } // expect-error: E_TYPE
+fn c12() { let c = AtomicI32::new(0); let _n = c as i32; } // expect-error: E_TYPE
+fn c13() { let c = AtomicI32::new(0); let _yes = c == c; } // expect-error: E_TYPE
+fn c14() { let c = AtomicI32::new(0); assert(c.load() == 0); } // expect-error: E_TYPE
+fn c15() { let c = AtomicI32::new(0); assert({ c.store(2); true }); } // expect-error: E_TYPE
+fn main() {}

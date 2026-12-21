@@ -1,0 +1,3 @@
+module experiment;
+const N: str = io::read_line(); // expect-error: E_TYPE compile-time scalar
+fn main() {}

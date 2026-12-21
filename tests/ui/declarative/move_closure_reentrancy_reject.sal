@@ -1,0 +1,16 @@
+module proof;
+
+struct Queue {
+    n: i32;
+    fn push(&mut self, n: i32) -> i32 { self.n += n; self.n }
+    fn count(&self) -> i32 { self.n }
+}
+
+fn c01() { var q = Queue { n: 0 }; let f = move |n: i32| q.push(n); } // expect-error: E_TYPE FnMut closure
+fn c02() { var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); f(f(1)); } // expect-error: E_BORROW borrowed
+fn c03() { var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); q.count(); } // expect-error: E_MOVE moved value
+fn c04() { let q = Queue { n: 0 }; let f = move || q; let _ = f(); let _ = f(); } // expect-error: E_MOVE moved value
+fn c05() { var q = Queue { n: 0 }; var f = move || { q = Queue { n: 1 }; }; } // expect-error: E_TYPE reassignment of a captured binding
+fn c06() { var n: i32 = 0; var f = move || { n += 1; }; } // expect-error: E_TYPE reassignment of a captured binding
+
+fn main() {}

@@ -1,0 +1,6 @@
+// forbid-output: PRIVATE-SENTINEL
+// forbid-output: before
+module c;
+
+fn main() { io::println("before"); }
+fn f1() pre(if false { io::println("PRIVATE-SENTINEL"); true } else { true }) {} // expect-error: E_TYPE

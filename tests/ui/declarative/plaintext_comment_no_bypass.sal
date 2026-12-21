@@ -1,0 +1,9 @@
+#![safety_class(B)]
+module ui.plaintext_comment_no_bypass;
+
+fn main() {
+    // #[allow(plaintext, risk = "RC-01", phi = "no-phi", reason = "commented out")]
+    /* #[allow(plaintext, risk = "RC-01", phi = "no-phi", reason = "block comment")] */
+    let listener = tcp::listen_loopback_plaintext(0); // expect-error: E_PHI
+    tcp::close_listener(listener);
+}

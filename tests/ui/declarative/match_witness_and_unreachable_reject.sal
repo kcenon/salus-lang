@@ -1,0 +1,11 @@
+module experiment;
+
+fn c01() { match true { true => 1 }; } // expect-error: E_MATCH missing false
+fn c02() { match false { _ if true => 1 }; } // expect-error: E_MATCH missing false
+fn c03() { match 7 { }; } // expect-error: E_MATCH missing -2147483648
+fn c04() { match 7 { -2147483648..-1 | 0..=2147483647 => 1 }; } // expect-error: E_MATCH missing -1
+fn c05() { match 7 { -2147483648..2147483647 => 1 }; } // expect-error: E_MATCH missing 2147483647
+fn c06() { match 7 { -3..0 => 1, 0..=8 => 2, -3..9 => 3, _ => 4 }; } // expect-error: E_MATCH unreachable
+fn c07() { match true { false | true => 1, false if true => 2 }; } // expect-error: E_MATCH unreachable
+
+fn main() {}

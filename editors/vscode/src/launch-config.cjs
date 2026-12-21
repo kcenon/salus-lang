@@ -1,5 +1,6 @@
 const { isDeepStrictEqual } = require("node:util");
 const { parseTree, getNodeValue, createScanner, SyntaxKind } = require("jsonc-parser");
+const { t } = require("./i18n.cjs");
 
 // 오프셋은 VS Code의 TextDocument와 같이 UTF-16 기준이다. 새 쉼표를 줄 주석 앞에 두기 위해
 // 마지막 항목 뒤의 간격만 바꿔야 할 수 있다.
@@ -10,7 +11,7 @@ function planLaunch(text, profile, {insertSpaces, tabSize, eol}) {
   const root = parseTree(source, errors, {allowTrailingComma: true, allowEmptyContent: true});
   if (errors.length) {
     const line = source.slice(0, errors[0].offset).split(/\r\n|\r|\n/).length;
-    throw new Error(`launch.json ${line}행의 JSON 구문을 확인하세요.`);
+    throw new Error(t("Check JSON syntax on line {0} of launch.json.", line));
   }
   const unit = insertSpaces ? " ".repeat(Math.min(10, Math.max(1, tabSize))) : "\t";
   const render = (value, indent) => JSON.stringify(value, null, unit).replace(/\n/g, () => eol + indent);
@@ -18,23 +19,23 @@ function planLaunch(text, profile, {insertSpaces, tabSize, eol}) {
     const before = source && !/[\r\n]$/.test(source) ? eol : "";
     return {offset: text.length, length: 0, content: before + render({version: "0.2.0", configurations: [profile]}, "") + eol};
   }
-  if (root.type !== "object") throw new Error("launch.json의 최상위 값은 객체여야 합니다.");
+  if (root.type !== "object") throw new Error(t("The top-level value of launch.json must be an object."));
   function array(name) {
     const entries = root.children.filter(p => p.children[0].value === name);
-    if (entries.length > 1) throw new Error(`launch.json에 ${name} 속성이 중복되어 있습니다.`);
+    if (entries.length > 1) throw new Error(t("Duplicate property '{0}' in launch.json.", name));
     const value = entries[0]?.children[1];
-    if (value && value.type !== "array") throw new Error(`launch.json의 ${name} 값은 배열이어야 합니다.`);
+    if (value && value.type !== "array") throw new Error(t("Property '{0}' in launch.json must be an array.", name));
     return value;
   }
   const configs = array("configurations"), compounds = array("compounds");
   const named = list => (list?.children || []).filter(n => n.type === "object").map(getNodeValue)
     .filter(value => value.name === profile.name);
   const existing = named(configs);
-  if (named(compounds).length || existing.length > 1) throw new Error(`실행 구성 이름 ‘${profile.name}’이 중복됩니다.`);
+  if (named(compounds).length || existing.length > 1) throw new Error(t("Duplicate launch configuration name '{0}'.", profile.name));
   if (existing.length) {
     // getNodeValue는 프로토타입 없는 객체를 만든다. 일반 JSON 값으로 비교한다.
     if (isDeepStrictEqual(JSON.parse(JSON.stringify(existing[0])), profile)) return;
-    throw new Error(`다른 실행 구성이 ‘${profile.name}’ 이름을 사용 중입니다.`);
+    throw new Error(t("Another launch configuration already uses the name '{0}'.", profile.name));
   }
 
   const target = configs || root;

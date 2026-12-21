@@ -1,0 +1,61 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 11
+// expect-stdout: 14
+// expect-stdout: 7
+// expect-stdout: 7
+// expect-stdout: 9
+// expect-audit: queue
+// expect-audit: second
+// expect-audit: first
+// expect-audit: queue
+// expect-audit: queue
+// expect-audit: queue
+module proof;
+struct Item {
+    label: str;
+    ~Item() { trace::audit(self.label); }
+}
+struct Queue {
+    items: Vec<Item>;
+    count: i32;
+    fn push(&mut self, item: Item) -> i32 {
+        self.count += 1;
+        self.items.push(item);
+        self.count
+    }
+    fn size(&self) -> i32 { self.count }
+    ~Queue() { trace::audit("queue"); }
+}
+fn main() {
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 0 };
+        var sender = move |msg: Item| queue.push(msg);
+        io::println(sender(Item { label: "first" }));
+        io::println(sender(Item { label: "second" }));
+    }
+    {
+        var queue = Queue { items: Vec::<Item>::new(), count: 10 };
+        var update = move |step: i32| -> i32 {
+            queue.count += step;
+            if step == 1 { return queue.size(); }
+            queue.count += 1;
+            queue.size()
+        };
+        io::println(update(1));
+        io::println(update(2));
+    }
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 7 };
+        let read = move || queue.size();
+        io::println(read());
+        io::println(read());
+    }
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 9 };
+        let consume = move || queue;
+        let returned = consume();
+        io::println(returned.size());
+    }
+}

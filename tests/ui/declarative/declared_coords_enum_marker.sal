@@ -1,0 +1,3 @@
+module geometry;
+enum Ras { Value }
+fn main() { let _ = Point3::<Ras>::new(0[mm], 0[mm], 0[mm]); } // expect-error: E_TYPE not a coordinate marker

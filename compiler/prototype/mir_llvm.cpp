@@ -113,6 +113,8 @@ struct UnboxedArrayLayout {
 struct UnboxedInfo {
     std::vector<UnboxedStructLayout> structs;
     std::vector<UnboxedArrayLayout> arrays;
+    std::vector<std::string> repr_c_structs;
+    std::vector<std::string> repr_c_arrays;
     bool has_boxed_struct = false;
 
     bool is_unboxed_struct(Type t) const {
@@ -448,9 +450,9 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
             sz = 4; al = 4; ty = "i32"; return true;
         case Type::F32:
             sz = 4; al = 4; ty = "float"; return true;
-        case Type::I64: case Type::U64: case Type::CellRef:
+        case Type::I64: case Type::U64: case Type::CellRef: case Type::RawPtr:
             sz = 8; al = 8; ty = "i64";
-            if (t.kind == Type::CellRef) ty = "ptr";
+            if (t.kind == Type::CellRef || t.kind == Type::RawPtr) ty = "ptr";
             return true;
         case Type::F64:
             sz = 8; al = 8; ty = "double"; return true;
@@ -633,6 +635,22 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
         }
 
         // Enforce 24-byte salus::native::Cell invariant: unboxed items stored inside boxed structs/arrays must fit in 24 bytes.
+        if (info.repr_c_structs.empty()) {
+            info.repr_c_structs.resize(ns);
+            for (std::size_t s = 0; s < ns; ++s) {
+                if (module.structures[s].repr_c && !info.structs[s].llvm_type.empty()) {
+                    info.repr_c_structs[s] = info.structs[s].llvm_type;
+                }
+            }
+        }
+        if (info.repr_c_arrays.empty()) {
+            info.repr_c_arrays.resize(na);
+            for (std::size_t a = 0; a < na; ++a) {
+                if (repr_c_array[a] && !info.arrays[a].llvm_type.empty()) {
+                    info.repr_c_arrays[a] = info.arrays[a].llvm_type;
+                }
+            }
+        }
         auto check_cell_limit = [&](Type member) {
             if (member.kind == Type::Struct && member.shape < ns && struct_ok[member.shape] &&
                 info.structs[member.shape].size > 24u) {
@@ -756,10 +774,23 @@ public:
             if (is_counted(type)) has_counted_slots_ = true;
         }
         suspend_id_.assign(fn_.code.size(), 0);
+        ffi_marshals_.clear();
         Index next_suspend_id = 1;
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const Instruction& ins = fn_.code[pc];
             if (ins.op == Op::Format) format_slot_ = true;
+            if (ins.op == Op::ExternCall && ins.target < ctx_.module.externs.size()) {
+                const auto& ext = ctx_.module.externs[ins.target];
+                for (std::size_t i = 0; i < ext.params.size(); ++i) {
+                    const Type pt = ext.params[i];
+                    const bool borrowed = i < ext.param_borrowed.size() && ext.param_borrowed[i];
+                    if (borrowed && !ctx_.unboxed.is_unboxed(pt) && pt.kind == Type::Struct &&
+                        pt.shape < ctx_.unboxed.repr_c_structs.size() &&
+                        !ctx_.unboxed.repr_c_structs[pt.shape].empty()) {
+                        ffi_marshals_.push_back({pc, i, ctx_.unboxed.repr_c_structs[pt.shape]});
+                    }
+                }
+            }
             if (ins.op == Op::MutexLock || ins.op == Op::MutexTryLock || ins.op == Op::MutexIntoInner ||
                 ins.op == Op::RwLockRead || ins.op == Op::RwLockTryRead ||
                 ins.op == Op::RwLockWrite || ins.op == Op::RwLockTryWrite ||
@@ -868,6 +899,9 @@ public:
             line("%sync.guard = alloca ptr, align 8");
             line("%sync.cell = alloca [3 x i64], align 8");
         }
+        for (const auto& m : ffi_marshals_) {
+            line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
+        }
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
             if (is_counted(fn_.slots[s]) || (owns_type(fn_.slots[s]) && !ctx_.unboxed.is_unboxed(fn_.slots[s])) ||
                 is_unboxed_borrowed_slot(s)) {
@@ -957,6 +991,9 @@ public:
             line("%sync.guard = alloca ptr, align 8");
             line("%sync.cell = alloca [3 x i64], align 8");
         }
+        for (const auto& m : ffi_marshals_) {
+            line("%ffi.tmp." + std::to_string(m.pc) + "." + std::to_string(m.param) + " = alloca " + m.llvm_type);
+        }
         for (Index s = 0; s < fn_.slots.size(); ++s) {
             if (fn_.slots[s] == Type::Unit) continue;
             line(slot_name(s) + " = getelementptr inbounds " + fty + ", ptr %frame, i32 0, i32 " +
@@ -995,6 +1032,12 @@ private:
     bool has_supervise_ = false;
     bool has_sync_ops_ = false;
     Index current_pc_ = 0;
+    struct FfiMarshalAlloca {
+        Index pc = 0;
+        std::size_t param = 0;
+        std::string llvm_type;
+    };
+    std::vector<FfiMarshalAlloca> ffi_marshals_;
     std::vector<Index> suspend_id_;
     std::vector<Index> slot_field_;
     std::vector<bool> owner_slot_;
@@ -1295,9 +1338,8 @@ private:
         line("call void @salus_hit(ptr " + ctx_.pool.c_string(point) + ", " + position_args(pos) + ")");
     }
 
-    void fail(Position pos, std::string_view message) {
+    void fail_ptr(Position pos, const std::string& text) {
         const std::string source = ctx_.pool.c_string(ctx_.source_of(pos));
-        const std::string text = ctx_.pool.c_string(message);
         const std::string arguments = "ptr " + source + ", " + position_args(pos) + ", ptr " + text;
         if (ctx_.owning && !ctx_.repl) {
             ctx_.runtime.raise = true;
@@ -1309,6 +1351,10 @@ private:
         }
         line("unreachable");
         open_ = false;
+    }
+
+    void fail(Position pos, std::string_view message) {
+        fail_ptr(pos, ctx_.pool.c_string(message));
     }
 
     // `ok`가 성립하면 새 블록에서 계속하고, 그렇지 않으면 보고 후 종료한다.
@@ -1365,7 +1411,13 @@ private:
     void instruction(const Instruction& ins) {
         switch (ins.op) {
         case Op::Integer:
-            store(ins.dst, slot_type(ins.dst), std::to_string(ins.integer));
+            if (slot_type(ins.dst) == Type::RawPtr) {
+                store(ins.dst, Type::RawPtr,
+                      ins.integer == 0 ? std::string("null")
+                                       : ("inttoptr (i64 " + std::to_string(ins.integer) + " to ptr)"));
+            } else {
+                store(ins.dst, slot_type(ins.dst), std::to_string(ins.integer));
+            }
             return;
         case Op::Float:
             if (slot_type(ins.dst) == Type::F32) {
@@ -1911,16 +1963,34 @@ private:
         case Op::ExternCall: {
             const auto& ext = ctx_.module.externs.at(ins.target);
             if (ins.args.size() != ext.params.size()) invalid("extern call arity mismatch");
+            struct BorrowedMarshal {
+                Index slot = none;
+                Type type{};
+                std::string tmp_ptr;
+                bool exclusive = false;
+            };
             std::string args;
             std::vector<std::string> allocated_cstrs;
+            std::vector<BorrowedMarshal> marshals;
             for (Index i = 0; i < ext.params.size(); ++i) {
                 if (i > 0) args += ", ";
                 const Type pt = ext.params[i];
                 const bool borrowed = i < ext.param_borrowed.size() && ext.param_borrowed[i];
                 if (borrowed) {
                     const Index src = arg(ins, i);
-                    if (!ctx_.unboxed.is_unboxed(pt)) invalid("extern \"C\" struct reference must be unboxed");
-                    args += "ptr " + unboxed_ptr(src);
+                    if (ctx_.unboxed.is_unboxed(pt)) {
+                        args += "ptr " + unboxed_ptr(src);
+                    } else if (pt.kind == Type::Struct && pt.shape < ctx_.unboxed.repr_c_structs.size() &&
+                               !ctx_.unboxed.repr_c_structs[pt.shape].empty()) {
+                        const std::string tmp_ptr =
+                            "%ffi.tmp." + std::to_string(current_pc_) + "." + std::to_string(i);
+                        marshal_boxed_struct_to_c(load(src), pt, tmp_ptr);
+                        args += "ptr " + tmp_ptr;
+                        const bool exclusive = i < ext.param_exclusive.size() && ext.param_exclusive[i];
+                        if (exclusive) marshals.push_back({src, pt, tmp_ptr, true});
+                    } else {
+                        invalid("extern \"C\" struct reference must be unboxed or repr(C)");
+                    }
                 } else {
                     std::string val = load(arg(ins, i));
                     if (pt == Type::Text) {
@@ -1939,15 +2009,22 @@ private:
                     line("call void @salus_text_cstr_free(ptr " + cptr + ")");
                 }
             };
+            const auto write_back_marshals = [&] {
+                for (const auto& m : marshals) {
+                    if (m.exclusive) marshal_c_to_boxed_struct(m.tmp_ptr, m.type, load(m.slot));
+                }
+            };
             if (ext.result == Type::Unit) {
                 line("call void @" + ext.name + "(" + args + ")");
                 free_cstrs();
+                write_back_marshals();
             } else if (ext.result == Type::Text) {
                 ctx_.runtime.text_from_cstr = true;
                 const std::string raw = temp();
                 line(raw + " = call ptr @" + ext.name + "(" + args + ")");
-                free_cstrs();
                 const std::string wrapped = throwing_call("ptr", "@salus_text_from_cstr", "ptr " + raw);
+                free_cstrs();
+                write_back_marshals();
                 const std::string ok = temp();
                 line(ok + " = icmp ne ptr " + wrapped + ", null");
                 check(ok, ins.pos, "", "extern \"C\" call returned invalid UTF-8");
@@ -1956,6 +2033,7 @@ private:
                 const std::string res = temp();
                 line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
                 free_cstrs();
+                write_back_marshals();
                 if (ext.result == Type::F64) {
                     require_finite(res, ins.pos, "numeric overflow: extern \"C\" call returned non-finite f64");
                 } else if (ext.result == Type::F32) {
@@ -1976,64 +2054,40 @@ private:
             if (slot_type(src) != Type::Text) {
                 invalid("Audit operand must be text");
             }
-            ctx_.runtime.audit = true;
             const bool validate_reason = ins.text == "phi_reveal";
-            std::string data;
-            std::string size;
-            if (validate_reason || !ctx_.repl) {
-                const auto parts = text_parts(load(src));
-                data = parts.first;
-                size = parts.second;
-            }
+            const auto parts = text_parts(load(src));
+            const std::string& data = parts.first;
+            const std::string& size = parts.second;
             if (validate_reason) {
-                const std::string pre = fresh_label();
-                const std::string loop = fresh_label();
-                const std::string body = fresh_label();
-                const std::string step = fresh_label();
+                ctx_.runtime.audit_validate = true;
+                const std::string err = temp();
+                const std::string ok = temp();
                 const std::string pass = fresh_label();
                 const std::string reject = fresh_label();
-                line("br label %" + pre);
-                start_block(pre);
-                line("br label %" + loop);
-                start_block(loop);
-                const std::string idx = temp();
-                const std::string next_idx = temp();
-                line(idx + " = phi i64 [ 0, %" + pre + " ], [ " + next_idx + ", %" + step + " ]");
-                const std::string end = temp();
-                line(end + " = icmp sge i64 " + idx + ", " + size);
-                line("br i1 " + end + ", label %" + reject + ", label %" + body);
-                start_block(body);
-                const std::string ptr = temp();
-                const std::string ch = temp();
-                const std::string is_sp = temp();
-                const std::string is_tab = temp();
-                const std::string is_cr = temp();
-                const std::string is_lf = temp();
-                const std::string ws1 = temp();
-                const std::string ws2 = temp();
-                const std::string is_ws = temp();
-                line(ptr + " = getelementptr inbounds i8, ptr " + data + ", i64 " + idx);
-                line(ch + " = load i8, ptr " + ptr);
-                line(is_sp + " = icmp eq i8 " + ch + ", 32");
-                line(is_tab + " = icmp eq i8 " + ch + ", 9");
-                line(is_cr + " = icmp eq i8 " + ch + ", 13");
-                line(is_lf + " = icmp eq i8 " + ch + ", 10");
-                line(ws1 + " = or i1 " + is_sp + ", " + is_tab);
-                line(ws2 + " = or i1 " + is_cr + ", " + is_lf);
-                line(is_ws + " = or i1 " + ws1 + ", " + ws2);
-                line("br i1 " + is_ws + ", label %" + step + ", label %" + pass);
-                start_block(step);
-                line(next_idx + " = add nuw nsw i64 " + idx + ", 1");
-                line("br label %" + loop);
+                line(err + " = call ptr @salus_audit_validate_phi_reason(ptr " + data + ", i64 " + size + ")");
+                line(ok + " = icmp eq ptr " + err + ", null");
+                line("br i1 " + ok + ", label %" + pass + ", label %" + reject);
                 start_block(reject);
-                fail(ins.pos, "Phi.reveal() requires a non-empty audit reason [CL-10]");
+                fail_ptr(ins.pos, err);
                 start_block(pass);
             }
             if (ctx_.repl) {
                 // 라벨 식은 이미 실행됐다. 네이티브 프롬프트의 감사 출력은 마스킹한다.
+                ctx_.runtime.audit = true;
                 throwing_call("void", "@salus_write_audit", "");
             } else {
-                line("call void @salus_audit(ptr " + data + ", i64 " + size + ")");
+                ctx_.runtime.audit_event = true;
+                const std::string kind = ctx_.pool.c_string(validate_reason ? "phi_reveal" : "trace_audit");
+                const std::string err = temp();
+                const std::string ok = temp();
+                const std::string pass = fresh_label();
+                const std::string reject = fresh_label();
+                line(err + " = call ptr @salus_audit_event(ptr " + kind + ", ptr " + data + ", i64 " + size + ")");
+                line(ok + " = icmp eq ptr " + err + ", null");
+                line("br i1 " + ok + ", label %" + pass + ", label %" + reject);
+                start_block(reject);
+                fail_ptr(ins.pos, err);
+                start_block(pass);
             }
             return;
         }
@@ -2433,6 +2487,12 @@ private:
             line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
+        case Type::RawPtr: {
+            const std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "ult"
+                                   : op == "<=" ? "ule" : op == ">" ? "ugt" : "uge";
+            line(result + " = icmp " + pred + " ptr " + a + ", " + b);
+            break;
+        }
         case Type::F64: case Type::F32: {
             const std::string pred = op == "==" ? "oeq" : op == "!=" ? "une" : op == "<" ? "olt"
                                    : op == "<=" ? "ole" : op == ">" ? "ogt" : "oge";
@@ -2486,6 +2546,179 @@ private:
         const std::string cell = temp();
         line(cell + " = call ptr @salus_array_at(ptr " + handle + ", i32 " + index + ")");
         return cell;
+    }
+
+    void marshal_boxed_struct_to_c(const std::string& obj_ptr, Type struct_ty, const std::string& c_ptr) {
+        const auto& sh = structure_of(ctx_.module, struct_ty);
+        const std::string& c_struct_ty = ctx_.unboxed.repr_c_structs.at(struct_ty.shape);
+        line("store " + c_struct_ty + " zeroinitializer, ptr " + c_ptr);
+        for (std::size_t k = 0; k < sh.fields.size(); ++k) {
+            const Type ft = sh.fields[k];
+            const std::string src_cell = owned_cell(obj_ptr, std::to_string(k));
+            const std::string dst_c = temp();
+            line(dst_c + " = getelementptr inbounds " + c_struct_ty + ", ptr " + c_ptr + ", i32 0, i32 " +
+                 std::to_string(k));
+            if (ctx_.unboxed.is_unboxed(ft)) {
+                const std::string v = temp();
+                line(v + " = load " + val_llvm_type(ft) + ", ptr " + src_cell);
+                line("store " + val_llvm_type(ft) + ' ' + v + ", ptr " + dst_c);
+            } else if (ft.kind == Type::Struct) {
+                const std::string inner_obj = temp();
+                line(inner_obj + " = load ptr, ptr " + src_cell);
+                marshal_boxed_struct_to_c(inner_obj, ft, dst_c);
+            } else if (ft.kind == Type::Array) {
+                const std::string arr_handle = temp();
+                line(arr_handle + " = load ptr, ptr " + src_cell);
+                marshal_boxed_array_to_c(arr_handle, ft, dst_c);
+            } else if (ft == Type::Bool) {
+                const std::string b = temp();
+                const std::string w = temp();
+                line(b + " = load i1, ptr " + src_cell);
+                line(w + " = zext i1 " + b + " to i8");
+                line("store i8 " + w + ", ptr " + dst_c);
+            } else {
+                const std::string v = temp();
+                line(v + " = load " + llvm_type(ft) + ", ptr " + src_cell);
+                line("store " + llvm_type(ft) + ' ' + v + ", ptr " + dst_c);
+            }
+        }
+    }
+
+    void marshal_boxed_array_to_c(const std::string& arr_handle, Type arr_ty, const std::string& c_ptr) {
+        const auto& ash = shape_of(ctx_.module, arr_ty);
+        const std::string& c_arr_ty = ctx_.unboxed.repr_c_arrays.at(arr_ty.shape);
+        const std::string pre = fresh_label();
+        const std::string loop = fresh_label();
+        const std::string body = fresh_label();
+        const std::string latch = fresh_label();
+        const std::string done = fresh_label();
+        const std::string idx = temp();
+        const std::string next_idx = temp();
+        const std::string cond = temp();
+        line("br label %" + pre);
+        start_block(pre);
+        line("br label %" + loop);
+        start_block(loop);
+        line(idx + " = phi i32 [ 0, %" + pre + " ], [ " + next_idx + ", %" + latch + " ]");
+        line(cond + " = icmp slt i32 " + idx + ", " + std::to_string(ash.length));
+        line("br i1 " + cond + ", label %" + body + ", label %" + done);
+        start_block(body);
+        const std::string dst_elem = temp();
+        line(dst_elem + " = getelementptr inbounds " + c_arr_ty + ", ptr " + c_ptr + ", i32 0, i32 " + idx);
+        const std::string src_cell = owns_type(arr_ty) ? owned_cell(arr_handle, idx) : array_at(arr_handle, idx);
+        if (ctx_.unboxed.is_unboxed(ash.element)) {
+            const std::string v = temp();
+            line(v + " = load " + val_llvm_type(ash.element) + ", ptr " + src_cell);
+            line("store " + val_llvm_type(ash.element) + ' ' + v + ", ptr " + dst_elem);
+        } else if (ash.element.kind == Type::Struct) {
+            const std::string inner_obj = temp();
+            line(inner_obj + " = load ptr, ptr " + src_cell);
+            marshal_boxed_struct_to_c(inner_obj, ash.element, dst_elem);
+        } else if (ash.element.kind == Type::Array) {
+            const std::string inner_arr = temp();
+            line(inner_arr + " = load ptr, ptr " + src_cell);
+            marshal_boxed_array_to_c(inner_arr, ash.element, dst_elem);
+        } else {
+            const std::string v = temp();
+            line(v + " = load " + llvm_type(ash.element) + ", ptr " + src_cell);
+            line("store " + llvm_type(ash.element) + ' ' + v + ", ptr " + dst_elem);
+        }
+        line("br label %" + latch);
+        start_block(latch);
+        line(next_idx + " = add nuw nsw i32 " + idx + ", 1");
+        line("br label %" + loop);
+        start_block(done);
+    }
+
+    void marshal_c_to_boxed_struct(const std::string& c_ptr, Type struct_ty, const std::string& obj_ptr) {
+        const auto& sh = structure_of(ctx_.module, struct_ty);
+        const std::string& c_struct_ty = ctx_.unboxed.repr_c_structs.at(struct_ty.shape);
+        for (std::size_t k = 0; k < sh.fields.size(); ++k) {
+            const Type ft = sh.fields[k];
+            const std::string dst_cell = owned_cell(obj_ptr, std::to_string(k));
+            const std::string src_c = temp();
+            line(src_c + " = getelementptr inbounds " + c_struct_ty + ", ptr " + c_ptr + ", i32 0, i32 " +
+                 std::to_string(k));
+            if (ctx_.unboxed.is_unboxed(ft)) {
+                const std::string v = temp();
+                line(v + " = load " + val_llvm_type(ft) + ", ptr " + src_c);
+                line("store " + val_llvm_type(ft) + ' ' + v + ", ptr " + dst_cell);
+            } else if (ft.kind == Type::Struct) {
+                const std::string inner_obj = temp();
+                line(inner_obj + " = load ptr, ptr " + dst_cell);
+                marshal_c_to_boxed_struct(src_c, ft, inner_obj);
+            } else if (ft.kind == Type::Array) {
+                marshal_c_to_boxed_array(src_c, ft, dst_cell);
+            } else if (ft == Type::Bool) {
+                const std::string raw = temp();
+                const std::string b = temp();
+                line(raw + " = load i8, ptr " + src_c);
+                line(b + " = icmp ne i8 " + raw + ", 0");
+                line("store i1 " + b + ", ptr " + dst_cell);
+            } else {
+                const std::string v = temp();
+                line(v + " = load " + llvm_type(ft) + ", ptr " + src_c);
+                line("store " + llvm_type(ft) + ' ' + v + ", ptr " + dst_cell);
+            }
+        }
+    }
+
+    void marshal_c_to_boxed_array(const std::string& c_ptr, Type arr_ty, const std::string& slot_cell) {
+        const auto& ash = shape_of(ctx_.module, arr_ty);
+        const std::string& c_arr_ty = ctx_.unboxed.repr_c_arrays.at(arr_ty.shape);
+        std::string arr_handle;
+        if (owns_type(arr_ty)) {
+            arr_handle = temp();
+            line(arr_handle + " = load ptr, ptr " + slot_cell);
+        } else {
+            ctx_.runtime.array_for_write = true;
+            const std::string old_arr = temp();
+            line(old_arr + " = load ptr, ptr " + slot_cell);
+            arr_handle = temp();
+            line(arr_handle + " = call ptr @salus_array_for_write(ptr " + old_arr + ", i32 " +
+                 std::to_string(ash.length) + ", i32 0)");
+            line("store ptr " + arr_handle + ", ptr " + slot_cell);
+            release(old_arr, arr_ty);
+        }
+        const std::string pre = fresh_label();
+        const std::string loop = fresh_label();
+        const std::string body = fresh_label();
+        const std::string latch = fresh_label();
+        const std::string done = fresh_label();
+        const std::string idx = temp();
+        const std::string next_idx = temp();
+        const std::string cond = temp();
+        line("br label %" + pre);
+        start_block(pre);
+        line("br label %" + loop);
+        start_block(loop);
+        line(idx + " = phi i32 [ 0, %" + pre + " ], [ " + next_idx + ", %" + latch + " ]");
+        line(cond + " = icmp slt i32 " + idx + ", " + std::to_string(ash.length));
+        line("br i1 " + cond + ", label %" + body + ", label %" + done);
+        start_block(body);
+        const std::string src_elem = temp();
+        line(src_elem + " = getelementptr inbounds " + c_arr_ty + ", ptr " + c_ptr + ", i32 0, i32 " + idx);
+        const std::string dst_cell = owns_type(arr_ty) ? owned_cell(arr_handle, idx) : array_at(arr_handle, idx);
+        if (ctx_.unboxed.is_unboxed(ash.element)) {
+            const std::string v = temp();
+            line(v + " = load " + val_llvm_type(ash.element) + ", ptr " + src_elem);
+            line("store " + val_llvm_type(ash.element) + ' ' + v + ", ptr " + dst_cell);
+        } else if (ash.element.kind == Type::Struct) {
+            const std::string inner_obj = temp();
+            line(inner_obj + " = load ptr, ptr " + dst_cell);
+            marshal_c_to_boxed_struct(src_elem, ash.element, inner_obj);
+        } else if (ash.element.kind == Type::Array) {
+            marshal_c_to_boxed_array(src_elem, ash.element, dst_cell);
+        } else {
+            const std::string v = temp();
+            line(v + " = load " + llvm_type(ash.element) + ", ptr " + src_elem);
+            line("store " + llvm_type(ash.element) + ' ' + v + ", ptr " + dst_cell);
+        }
+        line("br label %" + latch);
+        start_block(latch);
+        line(next_idx + " = add nuw nsw i32 " + idx + ", 1");
+        line("br label %" + loop);
+        start_block(done);
     }
 
     // 인라인 {first, exclusive stop, inclusive spelling}이다. 비공개
@@ -3675,6 +3908,8 @@ private:
             invalid("print of struct value");
         case Type::CellRef:
             invalid("print of shared Cell reference");
+        case Type::RawPtr:
+            invalid("print of raw pointer");
         case Type::Channel:
         case Type::TaskScope:
         case Type::Atomic:
@@ -5023,6 +5258,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_arc_wrap", "ptr", "ptr %box"},
         {"salus_arc_clone", "ptr", "ptr %source"},
         {"salus_arc_borrow", "ptr", "ptr %source"},
+        {"salus_audit_validate_phi_reason", "ptr", "ptr %data, i64 %size"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -5128,6 +5364,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const bool write_text = std::exchange(runtime.write_text, false);
     const bool write_point = std::exchange(runtime.write_point, false);
     const bool audit = std::exchange(runtime.audit, false);
+    runtime.audit_validate = false;
     runtime.hypot3 = false;
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;

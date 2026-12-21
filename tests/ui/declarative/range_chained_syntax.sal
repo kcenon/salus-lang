@@ -1,0 +1,1 @@
+module r_syn_3; fn main() { let _r = 0..2..3; } // expect-error: E_SYNTAX chained

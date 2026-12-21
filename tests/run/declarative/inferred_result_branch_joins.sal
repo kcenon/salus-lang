@@ -1,0 +1,45 @@
+// engines: both
+// expect-stdout: 1 mg
+// expect-stdout: range
+// expect-stdout: range
+// expect-stdout: 1 mg
+// expect-stdout: 1 mg
+// expect-stdout: range
+// expect-stdout: range
+// expect-stdout: 1 mg
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 2
+// expect-stdout: 1
+module proof;
+fn one() -> Result<_> { Result::Ok(1[mg]) }
+fn branch_2(b: bool) -> Result<_> { if b { one() } else { Result::Err(Error::OutOfRange(0, 0, 0)) } }
+fn branch_3(b: bool) -> Result<_> { if b { Result::Err(Error::OutOfRange(0, 0, 0)) } else { one() } }
+fn branch_4(b: bool) -> Result<_> { match b { true => one(), false => Result::Err(Error::OutOfRange(0, 0, 0)) } }
+fn branch_5(b: bool) -> Result<_> { match b { true => Result::Err(Error::OutOfRange(0, 0, 0)), false => one() } }
+fn branch_6(b: bool) -> Result<_> { if b { u8::try_from(1) } else { Result::Ok(2) } }
+fn branch_7(b: bool) -> Result<_> { if b { Result::Ok(2) } else { u8::try_from(1) } }
+fn branch_8(b: bool) -> Result<_> { match b { true => u8::try_from(1), false => Result::Ok(2) } }
+fn branch_9(b: bool) -> Result<_> { match b { true => Result::Ok(2), false => u8::try_from(1) } }
+fn main() {
+match branch_2(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_2(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_3(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_3(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_4(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_4(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_5(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_5(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_6(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_6(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_7(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_7(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_8(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_8(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_9(true) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+match branch_9(false) { Result::Ok(v) => io::println(v), Result::Err(_) => io::println("range") };
+}

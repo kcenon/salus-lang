@@ -1,0 +1,3 @@
+module contract_pre_binder;
+fn main() {}
+fn f() pre(r: true) {} // expect-error: E_SYNTAX

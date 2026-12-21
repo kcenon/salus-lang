@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: b
+module resources;
+struct Guard { label: str; ~Guard() { } }
+fn make(label: str) -> Guard { Guard { label } }
+struct Pair { a: Guard; b: Guard; }
+fn take(g: Guard) {}
+fn visit(p: Pair, flag: bool) {
+    while false { take(p.a); }
+    while flag { if flag { take(p.a); break; } return; }
+    io::println(p.b.label);
+}
+fn main() { visit(Pair { a: make("a"), b: make("b") }, true); }

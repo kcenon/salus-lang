@@ -35,9 +35,9 @@ The scope verified against publicly available IEC/ISO texts and tables of conten
 ## 7.2 Safety Class Profiles
 
 ```salus
-// doc: roadmap(Class C 제품 적용, Class C 안전 등급을 선언한다, Codex)
+// doc: roadmap(Class C 제품 적용, "Declares Class C safety class", Codex)
 #![safety_class(C)]
-module pump.control; // 위 등급은 이 모듈의 공개 경계와 검사 규칙에 적용하는 설계 선언이다.
+module pump.control; // The class above is a design declaration applied to this module's public boundary and check rules.
 ```
 
 The table below defines **Salus's default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18].
@@ -84,44 +84,44 @@ The table below defines **Salus's default profiles**. These are not items mandat
 The five functions below from the infusion-rate example must each be rejected on the marked line. The first two validate quantity and type rules, and the last three serve as inputs to verify the Class C profile. [Valid example](../examples/infusion_rate.sal) · [Diagnostic IDs](../spec/diagnostics.md)
 
 ```salus
-// doc: roadmap(Class C 제품 적용, Class C 프로파일의 예상 진단을 기록한다, Codex)
+// doc: roadmap(Class C 제품 적용, "Records expected diagnostics for Class C profile", Codex)
 #![safety_class(C)]
 module pump.invalid_examples;
 import pump.dosing.{Dose, Weight, Concentration, PumpRate, infusion_rate};
 
 fn unchecked_dose(dose_ug: f64[ug/kg/min], w: Weight, c: Concentration) {
-    let _ = infusion_rate(dose_ug, w, c);  // Dose 타입이 필요하다 // expect-error: E_TYPE
+    let _ = infusion_rate(dose_ug, w, c);  // Needs Dose type // expect-error: E_TYPE
 }
 fn dose_with_wrong_unit() {
-    let _ = Dose::new(5.0[mg/h]);          // 체중 차원이 빠졌다 // expect-error: E_UNIT
+    let _ = Dose::new(5.0[mg/h]);          // Missing body-weight dimension // expect-error: E_UNIT
 }
 fn unchecked_weight(raw: f64[kg]) {
-    let _ = Weight::new(raw).unwrap();     // 실패를 명시적으로 처리해야 한다 // expect-error: E_PROFILE
+    let _ = Weight::new(raw).unwrap();     // Failure must be handled explicitly // expect-error: E_PROFILE
 }
 fn extend_history(history: &mut Vec<PumpRate>, rate: PumpRate) {
-    history.push(rate);                   // 초기화 이후의 동적 확장 // expect-error: E_PROFILE
+    history.push(rate);                   // Dynamic growth after initialization // expect-error: E_PROFILE
 }
-export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 반환에 범위 보장이 없다 // expect-error: E_PROFILE
+export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // Public float return lacks range guarantee // expect-error: E_PROFILE
 ```
 
 ## 7.3 Traceability
 
 In the executable example, `REQ-BATCH-SIZE` links to the implementation function and boundary tests, while risk control `RC-CAPACITY` links to a hazard and two tests. The project's `requirements` entry points to an external requirements list. `salus trace --json` outputs locations and gaps, and `salus verify` checks links and then runs the actual tests. The evidence produced by this output pertains to the selected sources, tests, and that specific run. [Project example](../examples/traceability.salproj) · [Reading the output](usage.md#checking-requirements-and-test-traceability)
 
-In the prototype, functions can be annotated with requirement, risk-control, and verification IDs, and `salus trace` checks cross-file links and omissions. `salus test --verifies ID --engines=both` runs tests for the selected ID across all three execution engines. In 0.20.0, `salus trace --impact BASE..TIP` identifies impacted IDs and the target commit's re-run list from changed functions and call graphs. The adequacy of boundary and abnormal-value choices is judged by reviewing test assertions. MC/DC measurement in the integrated report below belongs to the product design. [Traceability check](usage.md#checking-requirements-and-test-traceability) · [Change impact analysis](usage.md#analyzing-change-impact-between-commits)
+In the prototype, functions can be annotated with requirement, risk-control, and verification IDs, and `salus trace` checks cross-file links and omissions. `salus test --verifies ID --engines=both` runs tests for the selected ID across all three execution engines, and `salus trace --impact BASE..TIP` identifies impacted IDs and the target commit's re-run list from changed functions and call graphs. The adequacy of boundary and abnormal-value choices is judged by reviewing test assertions; prototype `salus trace` outputs IDs, locations, PASS/FAIL statuses, and gaps without coverage percentages, so the `MC/DC 100%` column in the illustrative report below represents planned product-level coverage integration rather than current tool output. [Traceability check](usage.md#checking-requirements-and-test-traceability) · [Change impact analysis](usage.md#analyzing-change-impact-between-commits)
 
 ```salus
 #[req("SRS-PUMP-012")]
-#[risk_control("RC-031", hazard = "HAZ-007")]        // 과주입 위험의 부분 통제: 펌프의 기계 한계
+#[risk_control("RC-031", hazard = "HAZ-007")]        // Partial over-infusion control: pump mechanical limit
 export fn check_rate(r: f64[mL/h]) -> Result<f64[mL/h], RateError>
     post(out: out.map_or(true, |v| v >= 0.0[mL/h] && v <= MAX_RATE))
 {
-    // 잘라 내지 않고 거부한다. 상한으로 잘라 주입하면 입력 오류를 숨기고 처방과 다른 속도로 주입하게 된다
+    // Reject instead of clamping. Clamping to the limit hides input errors and infuses at a rate different from the prescription
     if !r.is_finite() || r < 0.0[mL/h] {
-        return Err(RateError::Invalid);              // NaN·Inf·음수
+        return Err(RateError::Invalid);              // NaN, Inf, or negative
     }
     if r > MAX_RATE {
-        return Err(RateError::AboveLimit);           // 호출하는 쪽이 경보를 내고 사용자의 확인을 받는다
+        return Err(RateError::AboveLimit);           // Caller raises alarm and prompts user confirmation
     }
     Ok(r)
 }
@@ -130,26 +130,26 @@ export fn check_rate(r: f64[mL/h]) -> Result<f64[mL/h], RateError>
 #[verifies("SRS-PUMP-012", "RC-031")]
 fn check_rate_rejects_above_max() {
     assert(check_rate(9999.0[mL/h]) == Err(RateError::AboveLimit));
-    assert(check_rate(MAX_RATE) == Ok(MAX_RATE));     // 경계값은 통과한다
+    assert(check_rate(MAX_RATE) == Ok(MAX_RATE));     // Boundary value passes
 }
 
 #[test]
 #[verifies("RC-031")]
 fn check_rate_rejects_invalid_input() {
-    assert(check_rate(f64::NAN as f64[mL/h]).is_err());        // 위험 통제는 비정상값으로도 검증한다
+    assert(check_rate(f64::NAN as f64[mL/h]).is_err());        // Risk controls are verified with abnormal values too
     assert(check_rate(f64::INFINITY as f64[mL/h]).is_err());
     assert(check_rate(-1.0[mL/h]).is_err());
 }
 ```
 
-Example output of `salus trace`:
+Illustrative integrated target output (prototype `salus trace` outputs IDs, locations, tests, and PASS/FAIL gaps without MC/DC percentages):
 
 ```text
-ID             구현                              검증 테스트                         결과(인터프리터/네이티브)  커버리지
-SRS-PUMP-012   pump/control.sal:41 check_rate    check_rate_rejects_above_max        PASS / PASS                MC/DC 100%
-RC-031         〃                                check_rate_rejects_above_max,       PASS / PASS
+ID             Implementation                    Verification Tests                  Result (Interp/Native)     Target Coverage
+SRS-PUMP-012   pump/control.sal:41 check_rate    check_rate_rejects_above_max        PASS / PASS                MC/DC 100% (planned)
+RC-031         "                                 check_rate_rejects_above_max,       PASS / PASS
                                                  check_rate_rejects_invalid_input
-SRS-PUMP-013   (구현 없음)                       —                                   —                          ⚠ 누락
+SRS-PUMP-013   (no implementation)               -                                   -                          ! MISSING
 ```
 
 ![IEC 62304 Traceability & Release Evidence Pipeline](images/diagrams/regulatory-traceability.svg)
@@ -158,7 +158,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
 |---|---|---|
 | Requirements & Hazard Tagging | `#[req("...")]`, `#[risk_control("...", hazard = "...")]` | Connects implementation functions and boundary tests directly in source |
 | Bidirectional Trace & Impact | `salus trace`, `salus trace --impact <rev>` | Detects unimplemented IDs, untested controls, and re-run targets per commit [CL-60] |
-| Evidence & Provenance Archive | `salus evidence --release`, `salus sbom`, `salus audit` | Bundles deterministic hashes, SLSA provenance, SBOM/SOUP metadata, and MIR coverage refs [CL-59][CL-64] |
+| Evidence & Provenance Archive | `salus evidence`, `salus provenance`, `salus sbom`, `salus audit` | Bundles deterministic hashes, `salus.provenance.v1` JSON metadata, CycloneDX/SPDX SBOM/SOUP metadata, and MIR identity checks [CL-59][CL-64] (CI OIDC attestations run in release workflows) |
 
 - **Verification of risk controls**: Functions annotated with `#[risk_control]` are linked to tests verifying boundary and abnormal values appropriate to the hazard. `salus trace` reports an omission if no verification test is linked [CL-60]. Reviewers inspect the value selection and assertions of the linked tests.
 - **Defects in the initial version**: The first version of this example was a one-liner named `clamp_rate` computing `r.min(MAX_RATE)`. It had two defects:
@@ -166,7 +166,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - Requests above the upper limit were clamped to the limit, hiding input errors and infusing at a rate different from the prescription.
 - **Scope of this control**: Mechanical limit checking is only part of over-infusion control. Errors such as a 10x dosing mistake still fall within mechanical limits (`0.1 -> 1.0 mg/kg/h` yields `7 -> 70 mL/h`). Such errors are controlled separately through drug- and care-area-specific soft/hard limits (drug library, DERS) and confirmation procedures.
 
-- **Export**: Exports to CSV, HTML, and ReqIF formats for integration with requirements management tools.
+- **Export (Planned / Roadmap)**: Target export formats are CSV, HTML, and ReqIF for integration with external requirements management tools (prototype `salus trace` currently outputs human-readable text and `--json`).
 - **Bidirectional gap analysis**: Imports a list of requirement IDs from an external tool and detects gaps in both directions [CL-60]:
   - Requirements with no implementation
   - Public functions not linked to any requirement
@@ -202,25 +202,25 @@ The safety class is determined from the dependency graph by checking the class o
 - **Reproducible builds**: The goal is **bit-for-bit identical binaries** from identical sources and hash-pinned compiler, linker, and runtime.
   - Timestamps, build paths, and random seeds are excluded from outputs.
   - Signatures are detached from the binary so they do not break reproducibility.
-  - Compliance is checked in CI by comparing two builds from different environments.
-- **Signing and provenance**: Artifacts are signed and accompanied by build provenance attestations (SLSA/in-toto format).
+  - In CI, `.github/workflows/reproducible-build.yml` currently verifies byte-identical compiler/runtime/sample rebuilds across two independent builds on the **same** runner architecture (`ubuntu-24.04` `x86_64`), and `salus provenance` emits `host_release_comparison`; cross-host reproducibility across distinct OS/architecture environments remains future work.
+- **Signing and provenance**: Release workflows attach detached signatures and GitHub OIDC build provenance attestations (SLSA/in-toto style) as CI release steps, while native `salus provenance` emits custom JSON provenance (`salus.provenance.v1`, validated fail-closed by `salus verify-binary`).
 - **Identity proof**: Proves via hash that "the verified binary and the deployed binary are identical." [CL-59]
 
 ## 7.6 Evidence Package
 
-`salus evidence --release v1.4.0` produces a signed archive with the following layout:
+`salus evidence --release v1.4.0` illustrates the **target v1** signed evidence archive layout (the prototype implements `salus evidence --usability-handoff <file> --binary <path>` emitting `evidence/manifest.json` (`salus.evidence.v1`) and `evidence/usability/handoff.json`, alongside sibling `salus` JSON outputs via `tools/qualification_kit.py`):
 
 ```text
 evidence-v1.4.0/
-├── build/      바이너리 해시, 툴체인 버전, 출처 증명
-├── tests/      단위·통합 테스트 결과(인터프리터/네이티브 각각), 차등 테스트 보고서
-├── coverage/   등급별 기준(문장·분기·MC/DC) 측정 결과(계측 빌드 기준)
-├── trace/      추적성 매트릭스, 누락 보고서, 변경 영향 분석
-├── risk/       위험 통제의 구현·검증 목록, unsafe 근거 보고서, 평문 구간 목록
-├── soup/       SBOM(CycloneDX·SPDX), SOUP 목록, 취약점 점검 결과
-├── security/   보안 이벤트 범주, SIEM 내보내기 설정, 로그 보관 정책
-├── analysis/   안전 등급 규칙 검사 결과, 퍼징 이력
-└── usability/  사용적합성 공학 파일(자동 생성 대상이 아니다). 제품 화면은 제품이, 조정 CLI는 Salus가 채운다(형성 평가를 하지 않았으면 그 사실을 적는다)
+├── build/      Binary hashes, toolchain version, provenance metadata
+├── tests/      Unit & integration test results (interpreter/native), differential test reports
+├── coverage/   Class-specific coverage results (statement/branch/MC/DC, instrumented builds — planned)
+├── trace/      Traceability matrix, gap reports, change-impact analysis
+├── risk/       Implemented/verified risk controls, unsafe rationale report, plaintext channel list
+├── soup/       SBOM (CycloneDX/SPDX), SOUP inventory, vulnerability screening results
+├── security/   Security event categories, SIEM export settings, log retention policy
+├── analysis/   Safety-class profile checks, fuzzing history
+└── usability/  Usability engineering file (not auto-generated; product fills product UI, Salus hands off reconciliation CLI and records "not measured" if formative evaluation was omitted)
 ```
 
 The relationship between coverage measurement and release builds is structured as follows:

@@ -1,0 +1,5 @@
+module assert_shadow;
+fn assert(b: bool) {} // expect-error: E_NAME
+fn main() {
+    assert(false);
+}

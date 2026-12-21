@@ -1,0 +1,17 @@
+module sample;
+import left as l;
+import right as r;
+import hidden;
+
+struct Protected { value: Phi<str>; }
+
+fn c01() -> Result<l::Volume> { Result::Ok(r::Volume { id: 1 }) } // expect-error: E_TYPE right::Volume
+fn c02(x: Result<l::Volume>) -> Result<r::Volume> { x } // expect-error: E_TYPE Result<left::Volume>
+fn c04() { let _ = hidden::load(); } // expect-error: E_MODULE_PRIVATE the result of `hidden::load`
+fn c05() { hidden::accept(Result::Err(Error::OutOfRange(0, 0, 0))); } // expect-error: E_MODULE_PRIVATE parameter `value`
+fn finish(v: Result<l::Volume>) {}
+fn c07() { let r = Result::Ok(l::Volume { id: 1 }); finish(r); } // expect-error: E_TYPE needs an expected Result type
+fn c08() { let r: Result<l::Volume> = Result::Ok(l::Volume { id: 1 }); finish(r); finish(r); } // expect-error: E_MOVE moved
+fn read() -> Result<Protected> { Result::Ok(Protected { value: Phi::new("synthetic") }) }
+fn c09() { io::println(read()); } // expect-error: E_PHI would output protected Result<Protected>
+fn main() {}

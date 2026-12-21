@@ -1,0 +1,15 @@
+module proof;
+
+enum io { println(String) }
+
+fn c_move() {
+    let value = String::from("owned");
+    let _ = io::println(value); let _ = value; // expect-error: E_MOVE use of moved value 'value'
+}
+
+fn c_capture() {
+    let value = String::from("owned");
+    let _ = async || io::println(value); // expect-error: E_TYPE:13 capturing owned value `value`
+}
+
+fn main() {}

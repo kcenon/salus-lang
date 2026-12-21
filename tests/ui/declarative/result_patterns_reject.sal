@@ -1,0 +1,17 @@
+module sample;
+
+enum Other { Ok(i32), Err }
+enum Issue { Broken }
+
+fn c01() { if let Ok(_) = Other::Ok(1) {} } // expect-error: E_TYPE:19 requires a Result subject
+fn c02() { while let Err(_) = 1 {} } // expect-error: E_TYPE:22 requires a Result subject
+fn c03(x: Result<i32, Issue>) { if let Ok(Err(_)) = x {} } // expect-error: E_TYPE:43 requires a Result subject
+fn c04(x: Result<i32, Issue>) { let Ok(()) = x else { return; }; } // expect-error: E_TYPE:40 unit payload pattern `()` requires
+fn c05(x: Result<void, Issue>) { if let Err(()) = x {} } // expect-error: E_TYPE:45 unit payload pattern `()` requires
+fn c06(x: Other) { if let Other::Ok(()) = x {} } // expect-error: E_TYPE:37 unit payload pattern `()` requires
+fn c07(x: Result<i32, Issue>) { if let Ok() = x {} } // expect-error: E_TYPE:40 missing payload
+fn c08(x: Result<void, Issue>) { if let Err() = x {} } // expect-error: E_TYPE:41 missing payload
+fn c09(x: Other) { if let Other::Err() = x {} } // expect-error: E_TYPE:27 pattern form does not match
+fn c10(x: Result<void, Issue>) { if let Ok(_) = x {} } // expect-error: E_TYPE:41 pattern form does not match
+
+fn main() {}

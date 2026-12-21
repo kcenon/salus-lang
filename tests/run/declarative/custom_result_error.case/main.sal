@@ -1,0 +1,40 @@
+// engines: both
+// expect-stdout: 2 mL/h
+// expect-stdout: 22
+// expect-stdout: 33
+// expect-stdout: 44
+// expect-audit: caller
+// expect-audit: caller
+// expect-audit: detail
+module sample;
+
+import faults;
+import bridge.{Issue};
+
+struct Local { ~Local() { trace::audit("caller"); } }
+enum Error { LocalError(i32) }
+
+fn pass(ok: bool) -> Result<u8, Issue> {
+    let value = faults::read(ok)?;
+    Result::Ok(value)
+}
+
+fn rate(ok: bool) -> Result<f64[mL/h], Issue> {
+    let _guard = Local {};
+    let _ = pass(ok)?;
+    Result::Ok(2.0[mL/h])
+}
+
+fn custom() -> Result<void, Error> { Result::Err(Error::LocalError(33)) }
+fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
+
+fn main() {
+    match rate(true) { Result::Ok(value) => io::println(value), Result::Err(_) => assert(false) };
+    match rate(false) {
+        Result::Ok(_) => assert(false),
+        Result::Err(Issue::Refused(detail)) => io::println(detail.code),
+        Result::Err(Issue::Empty) => assert(false),
+    };
+    match custom() { Result::Ok => assert(false), Result::Err(Error::LocalError(n)) => io::println(n) };
+    match builtin() { Result::Ok => assert(false), Result::Err(_) => io::println(44) };
+}

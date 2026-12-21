@@ -144,6 +144,7 @@ std::unique_ptr<AsyncOp> start_async(Op op, const Scalars& scalars, const Resour
 std::optional<bool> json_get_bool(std::string_view text, std::string_view path);
 std::optional<std::string> json_get_string(std::string_view text, std::string_view path);
 std::optional<std::int64_t> json_get_int(std::string_view text, std::string_view path);
+std::optional<std::size_t> json_array_len(std::string_view text, std::string_view path);
 std::optional<std::vector<std::string>> json_object_keys(std::string_view text, std::string_view path);
 
 } // namespace salus::live_io

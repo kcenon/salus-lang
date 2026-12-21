@@ -1,0 +1,9 @@
+module proof;
+
+fn c02() { let _ = snomed!("22298006") as str; } // expect-error: E_TYPE code cast
+fn c03() { let raw = "22298006"; let _ = raw as Code<Snomed>; } // expect-error: E_TYPE code cast
+fn c04() { let _ = snomed!("22298006") as Code<Loinc>; } // expect-error: E_TYPE code cast
+fn c05() { let _ = snomed!("22298006") == loinc!("2345-7"); } // expect-error: E_TYPE comparison
+fn c06() { let _ = String::from(snomed!("22298006")); } // expect-error: E_TYPE String::from
+
+fn main() {}

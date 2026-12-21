@@ -740,6 +740,8 @@ private:
                 with_loaded(task_effects_, &Effects::tasks), with_loaded(live_io_effects_, &Effects::live_io),
                 with_loaded(cell_writes_, &Effects::cell_writes), with_loaded(ffi_effects_, &Effects::ffi),
                 with_loaded(phi_reveal_effects_, &Effects::phi_reveals),
+                with_loaded(phi_map_effects_, &Effects::phi_maps),
+                with_loaded(assertion_effects_, &Effects::assertions),
                 with_loaded(debug_hook_effects_, &Effects::debug_hooks),
                 with_loaded(unsafe_block_effects_, &Effects::unsafe_blocks), {}, {}};
     }
@@ -1859,6 +1861,8 @@ private:
     FunctionSet live_io_effects_;
     FunctionSet ffi_effects_;
     FunctionSet phi_reveal_effects_;
+    FunctionSet phi_map_effects_;
+    FunctionSet assertion_effects_;
     FunctionSet debug_hook_effects_;
     FunctionSet unsafe_block_effects_;
     std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
@@ -1869,8 +1873,14 @@ private:
         const char* context;
         std::string display_name{};
     };
+    struct SupervisedChild {
+        Position pos;
+        const Function* callee;
+        std::string name;
+    };
     std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
+    std::vector<SupervisedChild> supervised_children_;
     std::vector<Diagnostic> prefix_diagnostics_;
     std::unordered_map<const Statement*, BindingUse> binding_uses_;
     std::unordered_map<const Statement*, MoveQueries::CheckedValue> checked_vars_; // 다시 대입할 수 있는 검사 대상 선언이다.

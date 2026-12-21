@@ -1,0 +1,4 @@
+module chained_compare;
+fn main() {
+    io::println(1 < 2 < 3); // expect-error: E_SYNTAX
+}

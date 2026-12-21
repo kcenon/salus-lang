@@ -1,0 +1,5 @@
+module experiment;
+
+fn main() {
+    let a = [1; 2.0]; // expect-error: E_SYNTAX
+}

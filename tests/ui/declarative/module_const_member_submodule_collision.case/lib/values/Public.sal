@@ -1,0 +1,2 @@
+module lib.values.Public;
+export fn other() {}

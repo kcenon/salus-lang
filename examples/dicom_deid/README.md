@@ -26,13 +26,13 @@ A multi-module example project that, before exporting DICOM images to a research
 ## Run and Verify
 
 ```sh
-# 1. 프로그램 실행 (AST / MIR / LLVM 네이티브)
+# 1. Run the program (AST / MIR / LLVM native)
 compiler/prototype/build/salus run examples/dicom_deid/main.sal
 compiler/prototype/build/salus run --engine mir examples/dicom_deid/main.sal
 
-# 2. 세 실행기에서 단위 테스트 대조
+# 2. Cross-check unit tests across all three engines
 compiler/prototype/build/salus test --engines=both examples/dicom_deid
 
-# 3. 프로젝트 구조 및 요구사항 추적성 검증
+# 3. Verify project structure and requirement traceability
 compiler/prototype/build/salus verify examples/dicom_deid/dicom_deid.salproj
 ```

@@ -22,8 +22,7 @@ TOOLS_DIR = ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import net_audit_policy  # noqa: E402
-import salus_sbom_provenance as sp  # noqa: E402
+import drill_audit  # noqa: E402
 
 DRILL_ID = "G4-SEALED-DRILL-2026-001"
 DEFAULT_SALUS = ROOT / "compiler/prototype/build/salus"
@@ -231,53 +230,89 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         if not (native_ttl_expired and native_ttl_capped):
             raise AssertionError("native CLI retention TTL bounds or expiration check failed")
 
-    # 5. Native-delegated Python wrapper parity check (1..=90 days, Argon2id + XChaCha20-Poly1305).
-    ttl_key = "g4-sealed-ttl-policy-key-32bytes"
-    envelope, wrap_meta = sp.seal_diagnostic(
-        diag_payload.encode("utf-8"),
-        consent="DRILL-TTL-WRAP",
-        key=ttl_key,
-        retention_days=14,
-        now_unix=1766000000,
-        salus_path=binary,
-    )
-    opened_in_window = (
-        wrap_meta.get("schema") == "salus.sealed_diag.v3"
-        and sp.unseal_diagnostic(
-            envelope, key=ttl_key, now_unix=1766000000 + 10 * 86400, salus_path=binary
-        ) == diag_payload.encode("utf-8")
-    )
-    expired_rejected = False
-    try:
-        sp.unseal_diagnostic(envelope, key=ttl_key, now_unix=1766000000 + 15 * 86400, salus_path=binary)
-    except PermissionError as exc:
-        expired_rejected = "E_SEALED_EXPIRED" in str(exc)
-
-    excess_ttl_rejected = False
-    try:
-        sp.seal_diagnostic(
-            diag_payload.encode("utf-8"),
-            consent="DRILL-TTL-WRAP",
-            key=ttl_key,
-            retention_days=91,
-            now_unix=1766000000,
-            salus_path=binary,
+        # 5. Native CLI retention TTL bounds check (1..=90 days, Argon2id + XChaCha20-Poly1305).
+        ttl_bundle = td / "ttl-window.saldiag"
+        r_ttl_seal = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            "DRILL-TTL-NATIVE",
+            "--retention",
+            "14",
+            "--now-unix",
+            str(fixed_now),
+            "--channel",
+            "diag",
+            "--key-file",
+            str(key_file),
+            "-o",
+            str(ttl_bundle),
+            str(raw_diag),
         )
-    except ValueError as exc:
-        excess_ttl_rejected = "E_SEALED_TTL" in str(exc)
+        ttl_meta = json.loads(r_ttl_seal.stdout) if r_ttl_seal.returncode == 0 else {}
+        r_ttl_open = _run_salus(
+            binary,
+            "unseal",
+            "--key-file",
+            str(key_file),
+            "--now-unix",
+            str(fixed_now + 10 * 86400),
+            str(ttl_bundle),
+        )
+        opened_in_window = (
+            r_ttl_seal.returncode == 0
+            and ttl_meta.get("schema") == "salus.sealed_diag.v3"
+            and r_ttl_open.returncode == 0
+            and r_ttl_open.stdout == diag_payload
+        )
+        r_ttl_expired = _run_salus(
+            binary,
+            "unseal",
+            "--key-file",
+            str(key_file),
+            "--now-unix",
+            str(fixed_now + 15 * 86400),
+            str(ttl_bundle),
+        )
+        expired_rejected = r_ttl_expired.returncode == 1 and "E_SEALED_EXPIRED" in r_ttl_expired.stderr
+
+        zero_ttl_bundle = td / "zero-ttl.saldiag"
+        r_zero_ttl = _run_salus(
+            binary,
+            "seal",
+            "--consent",
+            "DRILL-TTL-NATIVE",
+            "--retention",
+            "0",
+            "--now-unix",
+            str(fixed_now),
+            "--channel",
+            "diag",
+            "--key-file",
+            str(key_file),
+            "-o",
+            str(zero_ttl_bundle),
+            str(raw_diag),
+        )
+        excess_ttl_rejected = (
+            native_ttl_capped
+            and r_zero_ttl.returncode == 1
+            and "E_SEALED_TTL" in r_zero_ttl.stderr
+            and not zero_ttl_bundle.exists()
+        )
 
     retention_ttl_enforced = native_ttl_expired and native_ttl_capped and opened_in_window and expired_rejected and excess_ttl_rejected
     if not retention_ttl_enforced:
         raise AssertionError("retention TTL window/expiry enforcement failed")
 
     # 6. Tamper-evident hash-chained security audit trail.
-    bus = net_audit_policy.SeparatedTelemetryBus()
-    bus.security.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
-    bus.security.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
-    bus.security.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['seal_tag']}")
-    bus.security.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
-    bus.security.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
-    bus.security.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")
+    audit_chain = drill_audit.SecurityAuditChain()
+    audit_chain.append("kcenon", "SEALED_DRILL_CONSENT_DENIED", DRILL_ID)
+    audit_chain.append("kcenon", "SEALED_DRILL_PHI_BLOCKED", f"{consent_id}:ops,diag")
+    audit_chain.append("kcenon", "SEALED_DRILL_CAPTURED", f"{consent_id}:{seal_meta['seal_tag']}")
+    audit_chain.append("kcenon", "SEALED_DRILL_RECOVERED", consent_id)
+    audit_chain.append("kcenon", "SEALED_DRILL_TAMPER_REJECTED", consent_id)
+    audit_chain.append("kcenon", "SEALED_DRILL_TTL_ENFORCED", "retention_days=14")
 
     return {
         "status": "pass",
@@ -291,8 +326,8 @@ def run_field_failure_drill(salus_path: Path | None = None) -> dict[str, Any]:
         "wrong_key_rejected": wrong_key_rejected,
         "tamper_rejected": tamper_rejected,
         "retention_ttl_enforced": retention_ttl_enforced,
-        "audit_chain_valid": bus.security.verify_integrity(),
-        "audit_events": len(bus.security.records),
+        "audit_chain_valid": audit_chain.verify_integrity(),
+        "audit_events": len(audit_chain.records),
         "soup_inventory": "spec/soup-inventory.md",
         "internal_record": "docs/prereg/g4-decision-package.md",
         "completed_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

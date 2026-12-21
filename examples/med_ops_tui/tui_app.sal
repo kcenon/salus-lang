@@ -1,77 +1,270 @@
-// ADR-011 Phase 2/3: term::* 선형 리소스 기반 풀스크린 고정 레이아웃 med.ops TUI 진입점이다.
-// 대체 화면(\x1b[?1049h)과 raw mode로 진입해 헤더·좌우 분할 패널·하단 단축키 바를 고정 유지하고,
-// 단일 키 입력(Up/Down/j/k/a/y/n/l/u/q/Ctrl-C)마다 커서를 (1,1)으로 옮겨 제자리에서 갱신한다.
-// 실행: compiler/prototype/build/salus run --engine mir examples/med_ops_tui/tui_app.sal
+// ADR-011 / Hybrid CLI+TUI: pure-Salus salus.tui cell-diff TUI + non-TTY/CLI fallback for med.ops.
+// Run live TTY: compiler/prototype/build/salus run --engine mir examples/med_ops_tui/tui_app.sal
+// Run CLI mode: compiler/prototype/build/salus run examples/med_ops_tui/tui_app.sal -- --no-tui
 module med_ops_tui.tui_app;
 
 import tui.model;
 import tui.render;
+import salus.tui;
 
-fn write_frame(t: &mut Terminal, frame: str) {
-    let size = text::byte_len(frame);
-    let buf = bytes::from_text(frame, size);
-    let _ = term::write(t, buf);
-    bytes::drop(buf);
+fn med_hints() -> Vec<tui::KeyHint> {
+    var hints: Vec<tui::KeyHint> = Vec::<tui::KeyHint>::new();
+    hints.push(tui::key_hint("Up/Dn", "Select"));
+    hints.push(tui::key_hint("a", "Assign"));
+    hints.push(tui::key_hint("y/n", "Confirm"));
+    hints.push(tui::key_hint("l/u", "Lock/Unlock"));
+    hints.push(tui::key_hint("q", "Quit"));
+    hints
 }
 
-fn event_to_cmd(ev: i32) -> str {
-    if ev == 1010 || ev == 107 { // Up or 'k'
-        return "k";
+fn draw_med_ops(scr: &mut tui::Screen, s: &model::OpsState) {
+    tui::screen_clear(scr);
+    let cols = scr.cols;
+    let rows = scr.rows;
+    let full = tui::rect_new(0, 0, cols, rows);
+    let chrome = tui::split_chrome(&full, 1, 2);
+
+    let hdr_st = tui::style_highlight(tui::color_white(), tui::color_blue());
+    tui::draw_status_bar(
+        &mut scr.back,
+        &chrome.header,
+        "SALUS MED.OPS TUI  |  CASE-PROXY-01",
+        f"Quarantine Reconciliation  {cols}x{rows}",
+        &hdr_st,
+    );
+
+    let plain = tui::style_plain();
+    let cyan_b = tui::style_bold(tui::color_cyan());
+    let red_b = tui::style_bold(tui::color_red());
+    let green_b = tui::style_bold(tui::color_green());
+    let yellow_b = tui::style_bold(tui::color_yellow());
+
+    if s.mode == 2 {
+        let locked_box = tui::draw_box(
+            &mut scr.back,
+            &chrome.body,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "Session Locked",
+            &red_b,
+            &red_b,
+        );
+        if locked_box.width > 0 && locked_box.height >= 2 {
+            tui::buffer_draw_text(
+                &mut scr.back,
+                locked_box.x,
+                locked_box.y,
+                "[LOCKED] IDLE SESSION LOCKED - CLINICAL DATA HIDDEN",
+                &red_b,
+                locked_box.width,
+            );
+            tui::buffer_draw_text(
+                &mut scr.back,
+                locked_box.x,
+                locked_box.y + 1,
+                "Press [u] to unlock session, [q] to quit",
+                &plain,
+                locked_box.width,
+            );
+        }
+    } else {
+        let panes = tui::split_horizontal_pct(&chrome.body, 50);
+        let left_in = tui::draw_box(
+            &mut scr.back,
+            &panes.first,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "IMAGE SIDE (PACS QUARANTINE)",
+            &cyan_b,
+            &cyan_b,
+        );
+        let right_in = tui::draw_box(
+            &mut scr.back,
+            &panes.second,
+            tui::border_for_caps(tui::BorderStyle::Round, &scr.caps),
+            "ORDER SIDE (HIS WORKLIST)",
+            &cyan_b,
+            &cyan_b,
+        );
+        let sel0: str = if s.selected == 0 {
+            ">"
+        } else {
+            " "
+        };
+        let sel1: str = if s.selected == 1 {
+            ">"
+        } else {
+            " "
+        };
+        let st0: str = if s.assigned_0 {
+            "[OK]  "
+        } else {
+            "[WARN]"
+        };
+        let st1: str = if s.assigned_1 {
+            "[OK]  "
+        } else {
+            "[WARN]"
+        };
+
+        if left_in.width > 0 && left_in.height >= 2 {
+            if s.assigned_0 {
+                tui::buffer_draw_text(
+                    &mut scr.back,
+                    left_in.x,
+                    left_in.y,
+                    f"{sel0} 0: IMG-ACC-101(CT) {st0}",
+                    &green_b,
+                    left_in.width,
+                );
+            } else {
+                tui::buffer_draw_text(
+                    &mut scr.back,
+                    left_in.x,
+                    left_in.y,
+                    f"{sel0} 0: IMG-ACC-101(CT) {st0}",
+                    &red_b,
+                    left_in.width,
+                );
+            }
+            if s.assigned_1 {
+                tui::buffer_draw_text(
+                    &mut scr.back,
+                    left_in.x,
+                    left_in.y + 1,
+                    f"{sel1} 1: IMG-ACC-102(MR) {st1}",
+                    &green_b,
+                    left_in.width,
+                );
+            } else {
+                tui::buffer_draw_text(
+                    &mut scr.back,
+                    left_in.x,
+                    left_in.y + 1,
+                    f"{sel1} 1: IMG-ACC-102(MR) {st1}",
+                    &red_b,
+                    left_in.width,
+                );
+            }
+        }
+        if right_in.width > 0 && right_in.height >= 2 {
+            tui::buffer_draw_text(
+                &mut scr.back,
+                right_in.x,
+                right_in.y,
+                f"{sel0} 0: ORD-ACC-101(CT) [MATCHED]",
+                &plain,
+                right_in.width,
+            );
+            tui::buffer_draw_text(
+                &mut scr.back,
+                right_in.x,
+                right_in.y + 1,
+                f"{sel1} 1: ORD-ACC-102(MR) [MATCHED]",
+                &plain,
+                right_in.width,
+            );
+            if right_in.height >= 4 {
+                tui::buffer_draw_text(
+                    &mut scr.back,
+                    right_in.x,
+                    right_in.y + 3,
+                    "AUDIT: Non-PHI proxy ID only",
+                    &plain,
+                    right_in.width,
+                );
+            }
+        }
     }
-    if ev == 1011 || ev == 106 { // Down or 'j'
-        return "j";
+
+    let ftr = tui::split_vertical(&chrome.footer, 1);
+    if s.mode == 2 {
+        tui::draw_status_bar(
+            &mut scr.back,
+            &ftr.first,
+            f"STATUS: [LOCKED] notice={s.last_notice}",
+            "IDLE_GUARD",
+            &red_b,
+        );
+    } else if s.mode == 1 {
+        let img = model::image_proxy_id(s.selected);
+        let ord = model::order_proxy_id(s.selected);
+        tui::draw_status_bar(
+            &mut scr.back,
+            &ftr.first,
+            f"STATUS: [CONFIRM y/n] Assign {img} -> {ord}?",
+            f"notice={s.last_notice}",
+            &yellow_b,
+        );
+    } else {
+        tui::draw_status_bar(
+            &mut scr.back,
+            &ftr.first,
+            f"STATUS: [READY] sel={s.selected} notice={s.last_notice}",
+            "CASE-PROXY-01",
+            &green_b,
+        );
     }
-    if ev == 97 { // 'a'
-        return "a";
+    let hints = med_hints();
+    tui::draw_keymap_bar(&mut scr.back, &ftr.second, &hints, &yellow_b, &plain);
+}
+
+fn event_to_cmd(ev: &tui::Event) -> str {
+    match tui::event_kind(ev) {
+        tui::EventKind::Up => "k",
+        tui::EventKind::Down => "j",
+        tui::EventKind::Char(107) => "k",
+        tui::EventKind::Char(106) => "j",
+        tui::EventKind::Char(97) => "a",
+        tui::EventKind::Char(121) => "y",
+        tui::EventKind::Enter => "y",
+        tui::EventKind::Char(110) => "n",
+        tui::EventKind::Esc => "n",
+        tui::EventKind::Char(108) => "idle",
+        tui::EventKind::Char(117) => "unlock",
+        _ => "",
     }
-    if ev == 121 || ev == 1001 { // 'y' or Enter
-        return "y";
-    }
-    if ev == 110 || ev == 1002 { // 'n' or Esc
-        return "n";
-    }
-    if ev == 108 { // 'l' (idle lock)
-        return "idle";
-    }
-    if ev == 117 { // 'u' (unlock)
-        return "unlock";
-    }
-    ""
 }
 
 fn main() {
-    if term::is_tty() == 0 {
-        io::println("med_ops_tui/tui_app.sal requires an interactive TTY");
-        return;
+    var state = model::initial_state();
+    match tui::resolve_mode(false) {
+        tui::UiMode::Cli => {
+            io::println(render::render_frame(&state, false));
+            return;
+        },
+        tui::UiMode::Tui => {},
     }
 
     let term = term::open();
-    var state = model::initial_state();
-    var cols = term::cols(term);
-    var rows = term::rows(term);
-    write_frame(term, render::render_fullscreen(&state, cols, rows, true));
+    let _ = tui::set_title(term, "salus med.ops");
+    let caps = tui::detect_caps();
+    var scr = tui::screen_new_with_caps(term::cols(term), term::rows(term), &caps);
+    draw_med_ops(&mut scr, &state);
+    let _ = tui::present(term, &mut scr);
 
     while true {
-        let ev = term::read_event(term, 500);
-        if ev == -1 || ev == 113 || ev == 1099 { // EOF, 'q', Ctrl-C
+        let ev = tui::poll_event(term, 500);
+        if tui::is_quit(&ev) {
             break;
         }
-        if ev == 0 { // 타임아웃: 변경 없으면 화면 유지
+        if ev.raw == 0 {
             continue;
         }
-        if ev == 2000 { // SIGWINCH 창 크기 변경
-            cols = term::cols(term);
-            rows = term::rows(term);
-            write_frame(term, render::render_fullscreen(&state, cols, rows, true));
-            continue;
+        match tui::event_kind(&ev) {
+            tui::EventKind::Resize(new_c, new_r) => {
+                tui::screen_resize(&mut scr, new_c, new_r);
+                draw_med_ops(&mut scr, &state);
+                let _ = tui::present(term, &mut scr);
+                continue;
+            },
+            _ => {},
         }
-        let cmd = event_to_cmd(ev);
+        let cmd = event_to_cmd(&ev);
         if cmd != "" {
             state = model::apply_command(&state, cmd);
-            write_frame(term, render::render_fullscreen(&state, cols, rows, true));
+            draw_med_ops(&mut scr, &state);
+            let _ = tui::present(term, &mut scr);
         }
     }
 
-    // 대체 화면 해제·커서 복원·termios 원복을 보장한다.
     term::close(term);
 }

@@ -1,0 +1,2 @@
+module proof;
+fn main() { let _ = 1 |> loinc!("2345-7"); } // expect-error: E_SYNTAX must end with a call

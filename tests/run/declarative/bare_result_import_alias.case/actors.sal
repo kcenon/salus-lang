@@ -1,0 +1,2 @@
+module actors;
+export fn Ok(n: u8) -> Result<u8> { Result::Ok(n) }

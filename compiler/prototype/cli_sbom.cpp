@@ -82,47 +82,98 @@ std::optional<std::filesystem::path> locate_proto_root(const std::filesystem::pa
     return std::nullopt;
 }
 
+std::filesystem::path locate_invoked_binary(const char* driver) {
+    std::error_code ec;
+    const std::filesystem::path resolved = salus::modules::resolve_invoked_executable(
+        driver && *driver ? std::filesystem::path(driver) : std::filesystem::path{});
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec) && !ec) {
+        return resolved;
+    }
+    return {};
+}
+
 std::optional<std::filesystem::path> locate_repo_root(const std::filesystem::path& compiler_bin,
-                                                      const std::optional<std::filesystem::path>& proto_root) {
+                                                      const std::optional<std::filesystem::path>& proto_root,
+                                                      const std::filesystem::path& invoked_bin = {}) {
     std::error_code ec;
     auto has_stdlib_shims = [&](const std::filesystem::path& candidate) {
         std::error_code lec;
-        return std::filesystem::is_regular_file(candidate / "stdlib" / "salus" / "tls_http_shim.c", lec) && !lec;
+        return !candidate.empty() &&
+               std::filesystem::is_regular_file(candidate / "stdlib" / "salus" / "tls_http_shim.c", lec) && !lec;
     };
     if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
         const std::filesystem::path env_p(env_dir);
-        if (has_stdlib_shims(env_p)) return weakly_canonical_fallback(env_p);
-        if (env_p.has_parent_path() && has_stdlib_shims(env_p.parent_path())) {
-            return weakly_canonical_fallback(env_p.parent_path());
+        for (const auto& cand : {env_p, env_p / "share" / "salus", env_p.parent_path(), env_p.parent_path().parent_path()}) {
+            if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+        }
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const std::filesystem::path home_p(home_dir);
+        for (const auto& cand : {home_p / "share" / "salus", home_p}) {
+            if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
         }
     }
     if (proto_root) {
         const auto cand = proto_root->parent_path().parent_path();
         if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
     }
-    if (compiler_bin.empty()) return std::nullopt;
-    std::filesystem::path cur = compiler_bin.parent_path();
-    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
-        if (has_stdlib_shims(cur)) return weakly_canonical_fallback(cur);
-        const auto share = cur / "share" / "salus";
-        if (has_stdlib_shims(share)) return weakly_canonical_fallback(share);
-        const auto parent = cur.parent_path();
-        if (parent == cur) break;
-        cur = parent;
+    for (const auto& bin : {compiler_bin, invoked_bin}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        std::filesystem::path cur = bin.parent_path();
+        for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+            if (has_stdlib_shims(cur)) return weakly_canonical_fallback(cur);
+            const auto share = cur / "share" / "salus";
+            if (has_stdlib_shims(share)) return weakly_canonical_fallback(share);
+            const auto parent = cur.parent_path();
+            if (parent == cur) break;
+            cur = parent;
+        }
+    }
+    if (const char* xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && *xdg_data) {
+        const auto cand = std::filesystem::path(xdg_data) / "salus";
+        if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        const auto cand = std::filesystem::path(user_home) / ".local" / "share" / "salus";
+        if (has_stdlib_shims(cand)) return weakly_canonical_fallback(cand);
+    }
+    for (const char* sys_dir : {"/usr/local/share/salus", "/usr/local/lib/salus/share/salus",
+                                "/opt/homebrew/share/salus", "/usr/share/salus"}) {
+        if (has_stdlib_shims(sys_dir)) return weakly_canonical_fallback(sys_dir);
     }
     return std::nullopt;
 }
 
 std::filesystem::path resolve_runtime_archive(const std::filesystem::path& compiler_bin,
-                                              const std::optional<std::filesystem::path>& proto_root) {
+                                              const std::optional<std::filesystem::path>& proto_root,
+                                              const std::filesystem::path& invoked_bin = {}) {
     std::error_code ec;
     std::vector<std::filesystem::path> candidates;
-    if (!compiler_bin.empty()) {
-        candidates.push_back(compiler_bin.parent_path() / "libsalus_rt.a");
-        candidates.push_back(compiler_bin.parent_path().parent_path() / "lib" / "libsalus_rt.a");
+    for (const auto& bin : {compiler_bin, invoked_bin}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        const auto bin_dir = bin.parent_path();
+        const auto prefix = bin_dir.parent_path();
+        candidates.push_back(bin_dir / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib" / "salus" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib64" / "salus" / "libsalus_rt.a");
+        candidates.push_back(prefix / "lib64" / "libsalus_rt.a");
     }
     if (proto_root) {
         candidates.push_back(*proto_root / "build" / "libsalus_rt.a");
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const std::filesystem::path base(home_dir);
+        candidates.push_back(base / "bin" / "libsalus_rt.a");
+        candidates.push_back(base / "lib" / "salus" / "libsalus_rt.a");
+        candidates.push_back(base / "lib" / "libsalus_rt.a");
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        candidates.push_back(std::filesystem::path(user_home) / ".local" / "lib" / "salus" / "libsalus_rt.a");
+    }
+    for (const char* sys_dir : {"/usr/local/lib/salus", "/usr/local/lib",
+                                "/opt/homebrew/lib/salus", "/opt/homebrew/lib", "/usr/lib/salus"}) {
+        candidates.push_back(std::filesystem::path(sys_dir) / "libsalus_rt.a");
     }
     for (const auto& cand : candidates) {
         if (!cand.empty() && std::filesystem::is_regular_file(cand, ec) && !ec) {
@@ -450,7 +501,8 @@ std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
     const auto local_lock = std::filesystem::path(raw_arg).parent_path() / "kcenon.lock.json";
     if (std::filesystem::is_regular_file(local_lock, ec) && !ec) return local_lock.string();
     const auto compiler_bin = locate_compiler_binary(driver);
-    if (const auto repo_root = locate_repo_root(compiler_bin, locate_proto_root(compiler_bin))) {
+    const auto invoked_bin = locate_invoked_binary(driver);
+    if (const auto repo_root = locate_repo_root(compiler_bin, locate_proto_root(compiler_bin), invoked_bin)) {
         const auto repo_lock = *repo_root / "runtime" / "adapters" / "kcenon.lock.json";
         if (std::filesystem::is_regular_file(repo_lock, ec) && !ec) return repo_lock.string();
     }
@@ -536,9 +588,10 @@ int sbom_command(int argc, char** argv) {
         }
 
         const auto compiler_bin = locate_compiler_binary(argv[0]);
+        const auto invoked_bin = locate_invoked_binary(argv[0]);
         const auto proto_root = locate_proto_root(compiler_bin);
-        const auto repo_root = locate_repo_root(compiler_bin, proto_root);
-        const auto rt_archive = resolve_runtime_archive(compiler_bin, proto_root);
+        const auto repo_root = locate_repo_root(compiler_bin, proto_root, invoked_bin);
+        const auto rt_archive = resolve_runtime_archive(compiler_bin, proto_root, invoked_bin);
 
         struct SbomComponent {
             std::string bom_ref;
@@ -615,6 +668,8 @@ int sbom_command(int argc, char** argv) {
         }
 
         const std::string salus_ver(salus::kSalusVersion);
+        const std::string salus_support =
+            salus_ver.find('-') != std::string::npos ? "pre-release" : "active";
         const auto compiler_sha = digest_single_file_exact(compiler_bin);
         components.push_back({
             unique_name("salus", compiler_sha.value_or("")),
@@ -627,8 +682,8 @@ int sbom_command(int argc, char** argv) {
             compiler_sha.value_or(""),
             "",
             "toolchain",
-            "supported",
-            "2029-12-31",
+            salus_support,
+            "unknown",
             compiler_sha ? "" : "unavailable",
         });
 
@@ -652,8 +707,8 @@ int sbom_command(int argc, char** argv) {
             mono_sha,
             "",
             "soup",
-            "supported",
-            "2028-12-31",
+            "unknown",
+            "unknown",
             "",
         });
         components.push_back({
@@ -667,8 +722,8 @@ int sbom_command(int argc, char** argv) {
             pico_sha,
             "",
             "soup",
-            "supported",
-            "2028-12-31",
+            "unmaintained",
+            "unknown",
             "",
         });
         components.push_back({
@@ -682,9 +737,39 @@ int sbom_command(int argc, char** argv) {
             rt_sha.value_or(""),
             "",
             "runtime",
-            "supported",
-            "2029-12-31",
+            salus_support,
+            "unknown",
             rt_sha ? "" : "unavailable-relocated",
+        });
+        components.push_back({
+            unique_name("host-clang-llvm", ""),
+            "application",
+            "host-clang-llvm",
+            "host-provided",
+            "",
+            "required",
+            "Apache-2.0 WITH LLVM-exception",
+            "",
+            "",
+            "host-toolchain",
+            "host-managed",
+            "unknown",
+            "host-dynamic-library",
+        });
+        components.push_back({
+            unique_name("host-libc-libcxx", ""),
+            "library",
+            "host-libc-libcxx",
+            "host-provided",
+            "",
+            "required",
+            "NOASSERTION",
+            "",
+            "",
+            "host-runtime",
+            "host-managed",
+            "unknown",
+            "host-dynamic-library",
         });
 
         const bool kcenon_active = !kcenon_soup.empty() || force_kcenon;
@@ -706,8 +791,8 @@ int sbom_command(int argc, char** argv) {
                     shim_sha.value_or(""),
                     "",
                     "runtime-shim",
-                    "supported",
-                    "2029-12-31",
+                    salus_support,
+                    "unknown",
                     shim_sha ? "" : "unavailable-relocated",
                 });
             };
@@ -730,9 +815,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2030-12-31",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
         if (uses_openssl || uses_icu || !kcenon_soup.empty()) {
@@ -747,9 +832,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2029-09-07",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
         if (uses_icu && !kcenon_soup.empty()) {
@@ -764,9 +849,9 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
-                "",
+                "host-managed",
+                "unknown",
+                "host-dynamic-library",
             });
         }
 
@@ -783,8 +868,8 @@ int sbom_command(int argc, char** argv) {
                 p.digest,
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -804,8 +889,8 @@ int sbom_command(int argc, char** argv) {
                 k.tree_sha256,
                 k.commit_sha,
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -829,8 +914,8 @@ int sbom_command(int argc, char** argv) {
                 t.tree_sha256,
                 t.commit_sha,
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -846,8 +931,8 @@ int sbom_command(int argc, char** argv) {
                 "",
                 "",
                 "soup",
-                "supported",
-                "2028-12-31",
+                "unknown",
+                "unknown",
                 "",
             });
         }
@@ -1534,7 +1619,8 @@ int coverage_matrix_command(int argc, char** argv) {
 
 int evidence_command(int argc, char** argv) {
     std::string binary_path, out_dir;
-    std::string cli_backend, cli_kcenon_prefix, cli_kcenon_adapters, kcenon_lock_arg;
+    std::string cli_backend, cli_kcenon_prefix, cli_kcenon_adapters, kcenon_lock_arg, usability_handoff_path;
+    bool has_usability_handoff = false;
     char safety_class = 0;
     int i = 2;
     while (i + 1 < argc) {
@@ -1547,7 +1633,15 @@ int evidence_command(int argc, char** argv) {
         else if (flag == "--kcenon-adapters" && cli_kcenon_adapters.empty() && i + 2 < argc) { cli_kcenon_adapters = argv[i + 1]; i += 2; }
         else if (flag.starts_with("--kcenon-adapters=") && cli_kcenon_adapters.empty()) { cli_kcenon_adapters = std::string(flag.substr(18)); ++i; }
         else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) { kcenon_lock_arg = argv[i + 1]; i += 2; }
-        else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
+        else if (flag == "--usability-handoff" && !has_usability_handoff && i + 2 < argc) {
+            usability_handoff_path = argv[i + 1];
+            has_usability_handoff = true;
+            i += 2;
+        } else if (flag.starts_with("--usability-handoff=") && !has_usability_handoff) {
+            usability_handoff_path = std::string(flag.substr(20));
+            has_usability_handoff = true;
+            ++i;
+        } else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
             const std::string_view cls = argv[i + 1];
             if (cls != "A" && cls != "B")
                 return usage_error("evidence --safety-class supports release Class A or B");
@@ -1556,8 +1650,9 @@ int evidence_command(int argc, char** argv) {
         } else if (flag == "-o" && out_dir.empty() && i + 2 < argc) { out_dir = argv[i + 1]; i += 2; }
         else break;
     }
-    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1)
-        return usage_error("expected evidence --binary BIN --safety-class A|B [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] -o OUT_DIR FILE.salproj|FILE.sal");
+    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1 ||
+        (has_usability_handoff && usability_handoff_path.empty()))
+        return usage_error("expected evidence --binary BIN --safety-class A|B [--backend standalone|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] [--usability-handoff FILE] -o OUT_DIR FILE.salproj|FILE.sal");
     if (!cli_backend.empty() && cli_backend != "standalone" && cli_backend != "kcenon")
         return usage_error("--backend expects standalone or kcenon");
     if (cli_backend == "standalone" && !kcenon_lock_arg.empty())
@@ -1602,6 +1697,37 @@ int evidence_command(int argc, char** argv) {
         } catch (const std::exception& e) {
             return usage_error("cannot verify " + backend.backend + " host --release build: " + std::string(e.what()));
         }
+
+        std::optional<std::string> handoff_text;
+        std::optional<std::string> handoff_digest;
+        if (has_usability_handoff) {
+            handoff_text = salus::cli::read_file(usability_handoff_path);
+            if (!handoff_text)
+                return usage_error("cannot read usability handoff '" + usability_handoff_path + "'");
+            const auto trim_ascii = [](std::string_view s) {
+                const auto first = s.find_first_not_of(" \t\r\n");
+                if (first == std::string_view::npos) return std::string_view{};
+                return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+            };
+            const auto formative = salus::live_io::json_get_string(*handoff_text, "formative_usability");
+            if (!formative || trim_ascii(*formative).empty()) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty formative_usability");
+            }
+            const auto participants = salus::live_io::json_get_int(*handoff_text, "representative_user_participants");
+            if (!participants || *participants < 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-negative integer representative_user_participants");
+            }
+            const auto residual_len = salus::live_io::json_array_len(*handoff_text, "residual_use_risks");
+            if (!residual_len || *residual_len == 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty residual_use_risks");
+            }
+            const auto duties_len = salus::live_io::json_array_len(*handoff_text, "manufacturer_duties");
+            if (!duties_len || *duties_len == 0) {
+                return usage_error("E_EVIDENCE_USABILITY: usability_notes requires non-empty manufacturer_duties");
+            }
+            handoff_digest = salus::replay::source_digest(*handoff_text);
+        }
+
         std::size_t total_decisions = 0;
         for (const auto& mfn : mod.functions) {
             for (const auto& ins : mfn.code) {
@@ -1636,6 +1762,10 @@ int evidence_command(int argc, char** argv) {
         if (kcenon_lock_digest) {
             core += ",\"kcenon_lock_digest\":" + json_escape(*kcenon_lock_digest);
         }
+        if (handoff_digest) {
+            core += ",\"usability_handoff\":\"usability/handoff.json\""
+                    ",\"usability_handoff_sha256\":" + json_escape(*handoff_digest);
+        }
         const std::string bundle_digest = salus::replay::source_digest(core);
         const std::string manifest = core + ",\"bundle_digest\":" + json_escape(bundle_digest) + "}\n";
 
@@ -1643,12 +1773,27 @@ int evidence_command(int argc, char** argv) {
         std::filesystem::create_directories(out_dir, ec);
         if (ec) return usage_error("cannot create evidence directory '" + out_dir + "'");
         const auto manifest_path = std::filesystem::path(out_dir) / "manifest.json";
-        const auto aliases_manifest = [&](const std::string& path) {
-            return std::filesystem::equivalent(manifest_path, path, ec);
+        const auto handoff_out_path = std::filesystem::path(out_dir) / "usability" / "handoff.json";
+        const auto aliases_output = [&](const std::filesystem::path& output, const std::string& input) {
+            return std::filesystem::equivalent(output, input, ec);
         };
-        if (aliases_manifest(binary_path) || aliases_manifest(argv[i]) ||
-            std::ranges::any_of(files, [&](const auto& file) { return aliases_manifest(file.path); }))
+        if (aliases_output(manifest_path, binary_path) || aliases_output(manifest_path, argv[i]) ||
+            (has_usability_handoff && aliases_output(manifest_path, usability_handoff_path)) ||
+            std::ranges::any_of(files, [&](const auto& file) { return aliases_output(manifest_path, file.path); })) {
             return usage_error("evidence manifest would overwrite an input");
+        }
+        if (has_usability_handoff) {
+            if (aliases_output(handoff_out_path, binary_path) || aliases_output(handoff_out_path, argv[i]) ||
+                aliases_output(handoff_out_path, usability_handoff_path) ||
+                std::ranges::any_of(files, [&](const auto& file) { return aliases_output(handoff_out_path, file.path); })) {
+                return usage_error("evidence usability handoff would overwrite an input");
+            }
+            ec.clear();
+            std::filesystem::create_directories(handoff_out_path.parent_path(), ec);
+            if (ec) return usage_error("cannot create evidence usability directory");
+            if (!salus::cli::write_file_atomic(handoff_out_path.string(), *handoff_text, false))
+                return usage_error("cannot write evidence usability handoff");
+        }
         if (!salus::cli::write_file_atomic(manifest_path.string(), manifest, false))
             return usage_error("cannot write evidence manifest");
         std::cout << manifest;

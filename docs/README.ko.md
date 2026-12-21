@@ -3,7 +3,7 @@
 > **언어**: [English](README.md) | **한국어**
 
 > [!NOTE]
-> **프로토타입 동작과 제품 목표의 구분**: Salus 문서는 **현재 프로토타입에서 바로 실행할 수 있는 기능**과 **v1 및 장기 제품 설계 목표**를 혼동하지 않도록 계층화되어 있습니다. Salus는 설계 초안이자 실험용 C++20/LLVM 프로토타입(`v0.2.0-alpha.1`)으로, 합성 데이터 기반의 학습·평가·프로토타이핑에만 사용해야 하며 **실제 의료기기나 환자 데이터에는 사용할 수 없습니다**.
+> **프로토타입 동작과 제품 목표의 구분**: Salus 문서는 **현재 프로토타입에서 바로 실행할 수 있는 기능**과 **v1 및 장기 제품 설계 목표**를 혼동하지 않도록 계층화되어 있습니다. Salus는 설계 초안이자 실험용 C++20/LLVM 프로토타입(`v0.2.0-alpha.2`)으로, 합성 데이터 기반의 학습·평가·프로토타이핑에만 사용해야 하며 **실제 의료기기나 환자 데이터에는 사용할 수 없습니다**.
 
 ![Salus 문서 구조 및 읽기 경로](images/diagrams/docs-navigation-map.ko.svg)
 
@@ -11,10 +11,10 @@
 
 | 독자 유형 | 권장 읽기 순서 | 핵심 목표 |
 |---|---|---|
-| **처음 시작하는 개발자** | [시작하기](guide/getting-started.ko.md) → [실습 튜토리얼](guide/tutorial.ko.md) → [예제 모음](../examples/README.ko.md) | `salus` 빌드 후 `check` · `run` · `test` 실행 및 10종 의료 프로젝트 탐색 |
+| **처음 시작하는 개발자** | [시작하기](guide/getting-started.ko.md) → [실습 튜토리얼](guide/tutorial.ko.md) → [예제 모음](../examples/README.ko.md) | `salus` 빌드 후 `check` · `run` · `test` 실행 및 11종 의료 프로젝트 탐색 |
 | **C++ / Rust 경험자** | [C++·Rust 개발자 안내](guide/from-cpp-rust.ko.md) → [안전 타입](guide/safety.ko.md) → [언어 둘러보기](guide/language.ko.md) | 소유권·NLL borrow·RAII `~T()`·`Result`·물리 단위·`Phi<T>`·`Lps`/`Ras` 대응 이해 |
 | **시스템 아키텍트** | [시스템 아키텍처 가이드](architecture.ko.md) → [kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md) → [이중 실행 모델](04-dual-execution.ko.md) | 4계층 스택, 3-엔진 실행 구조, Python 없는 코어 경계, flat C ABI 파악 |
-| **안전성·품질·규제 평가자** | [현재 상태](guide/status.ko.md) → [안전 매뉴얼](safety-manual.ko.md) → [Claim Ledger](../spec/claims.ko.md) → [로드맵](08-roadmap.ko.md) | 검증 게이트(`G0` 통과, `G1` 대기), TCB 경계, 적격성 검증 키트, 교차 감사 근거 검토 |
+| **안전성·품질·규제 평가자** | [현재 상태](guide/status.ko.md) → [안전 매뉴얼](safety-manual.ko.md) → [Claim Ledger](../spec/claims.ko.md) → [로드맵](08-roadmap.ko.md) | 검증 게이트(`G0`–`G2` 통과·`P3` 진입, `G3`–`G4` 대기), TCB 경계, 적격성 검증 키트, 교차 감사 근거 검토 |
 
 ---
 
@@ -25,7 +25,7 @@
 | 문서 | 다루는 내용 |
 |---|---|
 | [시스템 아키텍처 가이드](architecture.ko.md) | 4계층 전체 스택, C++20 컴파일러 파이프라인, 3-엔진 실행 모델, 표준 라이브러리 계층, 상시 검증 레일 |
-| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 6종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20 정적 어댑터 비교 |
+| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 9종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터 비교 |
 | [TUI 아키텍처 (`ADR-011`)](tui-architecture.ko.md) | 결정론적 Tier-0 ANSI 프레임버퍼와 패닉 시 터미널 복원 보장을 갖춘 Tier-1 `term::*` 선형 RAII 드라이버 |
 | [저장소 언어·의존성 경계](python-dependencies.ko.md) | Python 없는(Zero-Python) 컴파일러·런타임 코어(0%)와 Python QA 도구·독립 검증 오라클을 분리하는 4계층 아키텍처 |
 | [C 및 C++ 툴체인 의존성](cpp-dependencies.ko.md) | 외부 의존성 없는 C++20 컴파일러 빌드 요건, Clang 네이티브 링크 경로, 내장 암호 라이브러리 구성 |

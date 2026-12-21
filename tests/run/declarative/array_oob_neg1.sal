@@ -1,0 +1,16 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: 5
+// expect-stdout: before
+// expect-stderr: array_oob_neg1.sal:14:16: [E_RUNTIME] array index out of bounds
+// forbid-output: after
+module array_oob;
+
+fn main() {
+    let ok: [i32; 2] = [4, 5];
+    io::println(if false { ok[2] } else { ok[1] });
+    let xs = [3, 7];
+    io::println("before");
+    let _x = xs[-1];
+    io::println("after");
+}

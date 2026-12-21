@@ -1,0 +1,13 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: 2
+// expect-stdout: 1
+// expect-stderr: vector_remove_oob_len_panic.sal:12:11: [E_RUNTIME] Vec index out of bounds
+module work;
+struct Token { value: i32; ~Token() { io::println(self.value); } }
+fn main() {
+    var items = Vec::<Token>::new();
+    items.push(Token { value: 1 });
+    items.push(Token { value: 2 });
+    items.remove(2);
+}

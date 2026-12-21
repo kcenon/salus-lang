@@ -1,0 +1,2 @@
+module experiment;
+fn main() { var n = 1; n + = 2; } // expect-error: E_SYNTAX

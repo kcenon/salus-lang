@@ -1,0 +1,159 @@
+// DICOM Modality Worklist (MWL) C-FIND SCU 클라이언트다.
+// 표준 입력으로 <port>, <called_ae>, <syntax_mode(explicit|implicit|both)>, 그리고 Keyword=Value 줄을 받아
+// MWL C-FIND-RQ를 전송하고 매치 결과와 최종 DIMSE 상태를 출력한다.
+module mwl_scu;
+
+import mwl.wire;
+
+fn syntax_code(name: str) -> i32 {
+    match name {
+        "implicit" => 0,
+        "explicit" => 1,
+        "both" => 2,
+        _ => -1,
+    }
+}
+
+fn main() -> i32 {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    let syntax = syntax_code(wire::input_line());
+    if port == 0 || title == "" || syntax < 0 {
+        io::println("invalid endpoint or query");
+        return 2;
+    }
+
+    var charset = "";
+    var accession_no = "";
+    var patient_name = "";
+    var patient_id = "";
+    var birth_date = "";
+    var study_uid = "";
+    var modality = "";
+    var station_aet = "";
+    var start_date = "";
+    var sps_id = "";
+
+    var seen_charset = false;
+    var seen_acc = false;
+    var seen_pn = false;
+    var seen_pid = false;
+    var seen_dob = false;
+    var seen_uid = false;
+    var seen_mod = false;
+    var seen_aet = false;
+    var seen_date = false;
+    var seen_sps = false;
+
+    var count: i32 = 0;
+    while true {
+        let line = wire::input_line();
+        if line == "" {
+            break;
+        }
+        let line_len = text::byte_len(line);
+        let eq = text::index_of(line, "=");
+        if line_len > wire::maximum_identifier() || eq <= 0 || count >= 10 {
+            io::println("invalid endpoint or query");
+            return 2;
+        }
+        let key = text::slice(line, 0, eq);
+        let val = text::slice(line, eq + 1, line_len);
+        if key == "SpecificCharacterSet" {
+            if seen_charset {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_charset = true;
+            charset = val;
+        } else if key == "AccessionNumber" {
+            if seen_acc {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_acc = true;
+            accession_no = val;
+        } else if key == "PatientName" {
+            if seen_pn {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_pn = true;
+            patient_name = val;
+        } else if key == "PatientID" {
+            if seen_pid {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_pid = true;
+            patient_id = val;
+        } else if key == "PatientBirthDate" {
+            if seen_dob {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_dob = true;
+            birth_date = val;
+        } else if key == "StudyInstanceUID" {
+            if seen_uid {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_uid = true;
+            study_uid = val;
+        } else if key == "Modality" {
+            if seen_mod {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_mod = true;
+            modality = val;
+        } else if key == "ScheduledStationAETitle" {
+            if seen_aet {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_aet = true;
+            station_aet = val;
+        } else if key == "ScheduledProcedureStepStartDate" {
+            if seen_date {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_date = true;
+            start_date = val;
+        } else if key == "ScheduledProcedureStepID" {
+            if seen_sps {
+                io::println("invalid endpoint or query");
+                return 2;
+            }
+            seen_sps = true;
+            sps_id = val;
+        } else {
+            io::println("invalid endpoint or query");
+            return 2;
+        }
+        count += 1;
+    }
+
+    let query = wire::WireQueryInput {
+        charset,
+        accession_no,
+        patient_name,
+        patient_id,
+        birth_date,
+        study_uid,
+        modality,
+        station_aet,
+        start_date,
+        sps_id,
+    };
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let ok = wire::send_mwl_find(stream, title, syntax, &query);
+    tcp::close_stream(stream);
+    if !ok {
+        io::println("mwl find failed");
+        return 1;
+    }
+    0
+}

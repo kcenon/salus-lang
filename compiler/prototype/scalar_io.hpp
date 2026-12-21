@@ -15,6 +15,9 @@ std::string format_number(double value);
 std::string format_float32(float value);
 std::string format_point(std::string_view type_name, const std::array<double, 3>& mm);
 std::string audit_line(std::string_view label);
+const char* validate_phi_reveal_reason(std::string_view reason);
+bool write_structured_audit_sink(std::string_view event_kind, std::string_view detail,
+                                 std::string* error = nullptr);
 
 struct EntryOutcome;
 void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream* trace);
@@ -40,3 +43,5 @@ bool text_parse_int_ok(std::string_view value, std::int32_t scalar_kind);
 std::int64_t text_parse_int_value(std::string_view value, std::int32_t scalar_kind);
 
 } // namespace salus
+
+extern "C" const char* salus_audit_validate_phi_reason(const char* text, std::int64_t size);

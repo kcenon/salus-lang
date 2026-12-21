@@ -1,0 +1,4 @@
+module geometry;
+import frames.builtin;
+struct Lps;
+fn main() { let _local: Point3<Lps> = builtin::point(); } // expect-error: E_SPACE Point3<geometry::Lps>

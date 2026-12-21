@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: i32 = caller_local) {} // expect-error: E_NAME:24 unknown name
+fn compute_bool() -> bool { true }
+fn main() {}

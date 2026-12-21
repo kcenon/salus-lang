@@ -116,6 +116,7 @@ Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, cons
     discarded_call_ = nullptr;
     scope_depth_ = 0;
     restricted_calls_.clear();
+    supervised_children_.clear();
     if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
     const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
                         st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
@@ -147,6 +148,25 @@ MoveQueries Checker::move_queries() const {
     return queries;
 }
 
+namespace {
+
+bool contains_sync_guard(const Type& t, std::unordered_set<const StructInfo*>& seen) {
+    if (is_sync_guard(t)) return true;
+    if (t.element) return contains_sync_guard(*t.element, seen);
+    if (t.kind == Kind::Struct && t.structure) {
+        if (!seen.insert(t.structure).second) return false;
+        if (t.structure->vector_element && contains_sync_guard(*t.structure->vector_element, seen)) return true;
+        for (const Type& f : t.structure->fields)
+            if (contains_sync_guard(f, seen)) return true;
+        for (const VariantInfo& v : t.structure->variants)
+            for (const Type& f : v.fields)
+                if (contains_sync_guard(f, seen)) return true;
+    }
+    return false;
+}
+
+} // namespace
+
 MoveFacts Checker::move_facts(const Expr& expr) const {
     if (expr.kind == Expr::Kind::Number) {
         const auto it = analysis_.exprs.find(&expr);
@@ -171,6 +191,15 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
         !expr.args.empty() &&
         (expr.args.front().kind == Expr::Kind::Name || expr.args.front().kind == Expr::Kind::Field ||
          expr.args.front().kind == Expr::Kind::Index);
+    const bool acquires_lock_guard = !info.arc_receiver &&
+        (info.method == Method::MutexLock || info.method == Method::MutexTryLock ||
+         info.method == Method::RwLockRead || info.method == Method::RwLockTryRead ||
+         info.method == Method::RwLockWrite || info.method == Method::RwLockTryWrite);
+    std::unordered_set<const StructInfo*> guard_seen;
+    const bool returns_sync_guard = contains_sync_guard(t, guard_seen);
+    std::unordered_set<const StructInfo*> err_seen;
+    const bool err_variant_lock_free =
+        is_checked_result(t) && !contains_sync_guard(result_error_type(*t.structure), err_seen);
     return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                      t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                      expr.kind == Expr::Kind::MoveClosure || expr.kind == Expr::Kind::AsyncMove
@@ -208,7 +237,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.method == Method::PhiReveal || info.method == Method::PhiMap ||
                      info.method == Method::CellIntoInner || info.method == Method::MutexIntoInner ||
                      info.method == Method::RwLockIntoInner,
-                     info.forwards_mutable_borrow, t.exclusive_structure, &info.exclusive_structure_args};
+                     info.forwards_mutable_borrow, t.exclusive_structure, &info.exclusive_structure_args,
+                     acquires_lock_guard, returns_sync_guard, err_variant_lock_free};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -1299,24 +1329,35 @@ void Checker::collect_structures() {
             if (const Function* dtor = info.effective_destructor())
                 fail(dtor->pos, "E_TYPE",
                      "#[repr(C)] struct `" + info.decl->name + "` cannot declare a destructor");
+            auto align_up = [](std::size_t value, std::size_t align) -> std::size_t {
+                const std::size_t mask = align - 1u;
+                if (value > std::numeric_limits<std::size_t>::max() - mask) {
+                    return std::numeric_limits<std::size_t>::max();
+                }
+                return (value + mask) & ~mask;
+            };
             auto check_repr_c_field = [&](auto& self, Position fpos, std::string_view fname, const Type& t,
-                                          std::unordered_set<const StructInfo*>& seen) -> void {
+                                          std::unordered_set<const StructInfo*>& seen) -> std::pair<std::size_t, std::size_t> {
                 if (is_protected(t)) {
                     fail(fpos, "E_PHI",
                          "#[repr(C)] field `" + std::string(fname) + "` cannot use protected type `" + type_text(t) + "`");
                 }
                 switch (t.kind) {
-                case Kind::Int32: case Kind::Int64:
-                case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64:
-                case Kind::Number: case Kind::Float32: case Kind::Bool:
-                    return;
+                case Kind::UInt8: case Kind::Bool:
+                    return {1u, 1u};
+                case Kind::UInt16:
+                    return {2u, 2u};
+                case Kind::Int32: case Kind::UInt32: case Kind::Float32:
+                    return {4u, 4u};
+                case Kind::Int64: case Kind::UInt64: case Kind::Number:
+                    return {8u, 8u};
                 case Kind::RawPtr:
                     if (t.element && is_protected(*t.element)) {
                         fail(fpos, "E_PHI",
                              "#[repr(C)] pointer field `" + std::string(fname) + "` cannot point to protected type `" + type_text(*t.element) + "`");
                     }
-                    return;
-                case Kind::Array:
+                    return {8u, 8u};
+                case Kind::Array: {
                     if (t.length <= 0) {
                         fail(fpos, "E_TYPE",
                              "#[repr(C)] array field `" + std::string(fname) + "` must have positive length");
@@ -1325,28 +1366,59 @@ void Checker::collect_structures() {
                         fail(fpos, "E_TYPE",
                              "#[repr(C)] array field `" + std::string(fname) + "` has no element type");
                     }
-                    self(self, fpos, fname, *t.element, seen);
-                    return;
-                case Kind::Struct:
+                    const auto [esz, eal] = self(self, fpos, fname, *t.element, seen);
+                    const std::size_t stride = align_up(esz, eal);
+                    const std::size_t len = static_cast<std::size_t>(t.length);
+                    if (stride == std::numeric_limits<std::size_t>::max() ||
+                        (len > 0u && stride > 4096u / len) || (stride * len) > 4096u) {
+                        fail(fpos, "E_TYPE",
+                             "#[repr(C)] array field `" + std::string(fname) + "` exceeds maximum C-ABI array size of 4096 bytes");
+                    }
+                    return {stride * len, eal};
+                }
+                case Kind::Struct: {
                     if (!t.structure || !t.structure->repr_c || t.structure->vector_element ||
                         t.structure->arc || t.structure->tuple || !t.structure->variants.empty()) {
                         fail(fpos, "E_TYPE",
                              "#[repr(C)] field `" + std::string(fname) + "` has non-C-ABI type `" + type_text(t) + "`");
                     }
-                    if (!seen.insert(t.structure).second) return;
+                    if (!seen.insert(t.structure).second) return {1u, 1u};
+                    std::size_t off = 0;
+                    std::size_t max_al = 1u;
                     for (std::size_t k = 0; k < t.structure->fields.size(); ++k) {
-                        self(self, fpos, t.structure->decl->fields[k].name, t.structure->fields[k], seen);
+                        const auto [fsz, fal] = self(self, fpos, t.structure->decl->fields[k].name, t.structure->fields[k], seen);
+                        off = align_up(off, fal);
+                        if (off > 65536u || fsz > 65536u - off) off = 65537u;
+                        else off += fsz;
+                        max_al = std::max(max_al, fal);
                     }
                     seen.erase(t.structure);
-                    return;
+                    const std::size_t sub_sz = align_up(off, max_al);
+                    if (sub_sz > 65536u) {
+                        fail(fpos, "E_TYPE",
+                             "#[repr(C)] struct `" + t.structure->decl->name + "` exceeds maximum C-ABI struct size of 65536 bytes");
+                    }
+                    return {sub_sz, max_al};
+                }
                 default:
                     fail(fpos, "E_TYPE",
                          "#[repr(C)] field `" + std::string(fname) + "` has non-C-ABI type `" + type_text(t) + "`");
                 }
             };
             std::unordered_set<const StructInfo*> seen{&info};
+            std::size_t off = 0;
+            std::size_t max_al = 1u;
             for (std::size_t i = 0; i < info.fields.size(); ++i) {
-                check_repr_c_field(check_repr_c_field, info.decl->fields[i].pos, info.decl->fields[i].name, info.fields[i], seen);
+                const auto [fsz, fal] = check_repr_c_field(check_repr_c_field, info.decl->fields[i].pos, info.decl->fields[i].name, info.fields[i], seen);
+                off = align_up(off, fal);
+                if (off > 65536u || fsz > 65536u - off) off = 65537u;
+                else off += fsz;
+                max_al = std::max(max_al, fal);
+            }
+            const std::size_t total_sz = align_up(off, max_al);
+            if (total_sz > 65536u) {
+                fail(info.decl->repr_pos.value_or(info.decl->pos), "E_TYPE",
+                     "#[repr(C)] struct `" + info.decl->name + "` exceeds maximum C-ABI struct size of 65536 bytes");
             }
         }
         if (info.decl->destructor) {
@@ -2473,7 +2545,7 @@ void Checker::infer_result(const Function& fn, Position at) try {
 }
 
 void Checker::check_effects(const Effects* loaded_effects) {
-    if (restricted_calls_.empty()) return;
+    if (restricted_calls_.empty() && supervised_children_.empty()) return;
     const bool reuse = loaded_effects && !uses_frozen_defaults_;
     const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
     const auto& effects = reuse ? *loaded_effects : checked;
@@ -2509,6 +2581,9 @@ void Checker::check_effects(const Effects* loaded_effects) {
             fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
                  who + "reveal PHI [CL-72]");
         }
+        if (std::string_view(context) == "Phi.map closure" && effects.assertions.contains(callee)) {
+            fail(pos, "E_PHI", who + "invoke `assert` [CL-72]");
+        }
         if (effects.debug_hooks.contains(callee)) {
             fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
                  who + "invoke dev instrumentation");
@@ -2519,6 +2594,12 @@ void Checker::check_effects(const Effects* loaded_effects) {
         }
         if (unknown_effects.contains(callee))
             fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
+    }
+    for (const auto& [pos, callee, name] : supervised_children_) {
+        if (effects.phi_maps.contains(callee)) {
+            fail(pos, "E_PHI",
+                 "supervised task or failure handler `" + name + "` cannot call `Phi.map` [CL-72]");
+        }
     }
 }
 

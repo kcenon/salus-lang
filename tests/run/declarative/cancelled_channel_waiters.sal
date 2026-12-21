@@ -1,0 +1,20 @@
+// engines: both
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: 10
+// expect-stdout: 23
+module channels;
+
+async fn put(ch: Channel<i32>) { ch.send(77).await; io::println("late"); }
+
+async fn main() {
+    let ch = channel::bounded(1);
+    let received = task::timeout_at(2, async |s| { ch.recv().await; }).await;
+    ch.send(10).await;
+    let sent = task::timeout_at(4, async |s| { s.spawn(put(ch)); }).await;
+    io::println(received);
+    io::println(sent);
+    io::println(ch.recv().await);
+    ch.send(23).await;
+    io::println(ch.recv().await);
+}

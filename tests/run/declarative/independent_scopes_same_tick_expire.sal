@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: a
+// expect-stdout: false
+// expect-stdout: b
+// expect-stdout: false
+module peers;
+
+async fn wait(name: str) {
+    let ok = task::timeout_at(3, async |s| { time::sleep_until(3).await; io::println("late"); }).await;
+    io::println(name);
+    io::println(ok);
+}
+
+async fn main() {
+    task::scope(async |s| { s.spawn(wait("a")); s.spawn(wait("b")); }).await;
+}

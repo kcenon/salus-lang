@@ -1,0 +1,15 @@
+module proof;
+
+struct text { fn byte_len(value: String) -> i32 { 7 } }
+
+fn c_move() {
+    let value = String::from("owned");
+    let _ = text::byte_len(value); let _ = value; // expect-error: E_MOVE use of moved value 'value'
+}
+
+fn c_capture() {
+    let value = String::from("owned");
+    let _ = async || text::byte_len(value); // expect-error: E_TYPE:13 capturing owned value `value`
+}
+
+fn main() {}

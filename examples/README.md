@@ -10,19 +10,19 @@ Build, execute, and verify all examples from the repository root:
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-engine parity check
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
-python3 -IB tests/prototype/test_examples_e2e.py                             # Build, execute & verify all 78 runnable examples
+python3 -IB tests/prototype/test_examples_e2e.py                             # Build, execute & verify all 85 runnable examples
 make -C compiler/prototype test                                              # Full compiler, example & E2E verification target
 python3 -IB tools/verify.py --full                                           # Full repository verification (includes examples & examples-e2e)
 ```
 
-`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (Debug & `--release`), executes, and verifies outputs across all **78 runnable examples** (`57` `run` + `21` loopback MLLP/DICOM/hospital gateway, real `.dcm` de-identification CLI, `salus.db` StgCmt journal CLI, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
+`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (Debug & `--release`), executes, and verifies outputs across all **85 runnable examples** (`58` `run` + `27` loopback MLLP/DICOM/hospital gateway, real `.dcm` de-identification CLI, `salus.db` StgCmt journal CLI, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
 
 | Tier | Verification Command | What It Demonstrates |
 |---|---|---|
 | **1. Single-file exercises** | `salus test --engines=both <file.sal>` | Syntax, contracts, RAII drop ordering, async channels, CPU jobs, traceability |
 | **2. Medical `.salproj` projects (11)** | `salus verify <dir/proj.salproj>` | Multi-module UCUM units, `Lps`/`Ras` frames, `Phi<T>`, coding validators, `task::supervise`, `stdlib/salus/` |
 | **3. Architecture archetypes (6)** | `salus verify` / `emit-llvm --no-salus-runtime` | Embedded kernel, pure library, replayable CLI, MLLP bridge, atomic vault, batch workers |
-| **4. Tier-0 TUI apps (3)** | `salus verify <tui.salproj>` | Deterministic framebuffer UI (`ADR-011`) decoupled from raw terminal drivers |
+| **4. TUI & Hybrid CLI/TUI apps (4)** | `salus verify <tui.salproj>` | Deterministic framebuffer UI (`ADR-011`) and pure-Salus [`salus.tui`](../stdlib/salus/tui.sal) cell-diff / hybrid CLI+TUI |
 | **5. DICOM & v1.1/v1.2 suites** | `salus verify` / `tests/dicom/` | Loopback DIMSE C-ECHO/C-STORE/Q-R plus MWL, StgCmt, MPPS, FHIR IG/R5 & 3D volume |
 | **6. Design illustrations (3)** | `python3 -B tools/doccheck/check.py --syntax` | Future target product syntax (non-runnable) |
 
@@ -75,9 +75,10 @@ All eleven multi-module domain projects verify across AST, MIR, and native via `
 
 | Project | Highlights |
 |---|---|
-| [med_ops_tui/](med_ops_tui/README.md) | Quarantine reconciliation TUI with `Phi<str>` surrogates, side-by-side gates, idle lock |
-| [icu_dashboard_tui/](icu_dashboard_tui/README.md) | Multi-bed ICU vital monitor with alarm priorities, CJK width calculation, paired badges |
-| [viewer_state_tui/](viewer_state_tui/README.md) | 4-panel image viewer state model with `Lps`/`Ras` transforms, W/L presets, patient-switch masking |
+| [med_ops_tui/](med_ops_tui/README.md) | Quarantine reconciliation TUI with `Phi<str>` surrogates, side-by-side gates, idle lock, and `salus.tui` live cell-diff UI |
+| [icu_dashboard_tui/](icu_dashboard_tui/README.md) | Multi-bed ICU vital monitor with alarm priorities, CJK width calculation, paired badges, and `salus.tui` live UI |
+| [viewer_state_tui/](viewer_state_tui/README.md) | 4-panel image viewer state model with `Lps`/`Ras` transforms, W/L presets, patient-switch masking, and `salus.tui` live UI |
+| [hybrid_tui/](hybrid_tui/README.md) | Pure-Salus hybrid CLI + TUI deploy picker (`salus.tui` + `salus.cli`) switching cleanly between scripted CLI and interactive cell-diff TUI |
 
 ## 5. DICOM Loopback & v1.1/v1.2 Acceptance Examples
 

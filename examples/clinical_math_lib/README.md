@@ -25,12 +25,12 @@ An example project demonstrating reusable **library-only modules (`--library`)**
 ## Run and Verify
 
 ```sh
-# 1. 라이브러리 모듈 독립 정적 검사
+# 1. Standalone static check of library modules
 compiler/prototype/build/salus check --library --project examples/clinical_math_lib/clinical_math_lib.salproj examples/clinical_math_lib/pk/bsa.sal
 compiler/prototype/build/salus check --library --project examples/clinical_math_lib/clinical_math_lib.salproj examples/clinical_math_lib/pk/clearance.sal
 compiler/prototype/build/salus check --library --project examples/clinical_math_lib/clinical_math_lib.salproj examples/clinical_math_lib/pk/dosing.sal
 
-# 2. REPL에서 라이브러리 모듈 직접 불러와 대화형 계산
+# 2. Import library modules directly in the REPL for interactive calculation
 printf 'mosteller_bsa(160.0[cm], 90.0[kg])\ndevine_ibw(177.8[cm], 0)\n:quit\n' \
   | compiler/prototype/build/salus repl examples/clinical_math_lib/pk/bsa.sal
 printf 'cockcroft_gault(68.0, 72.0[kg], 1.0, 0)\nrenal_tier(20.0[mL/min])\n:quit\n' \
@@ -38,6 +38,6 @@ printf 'cockcroft_gault(68.0, 72.0[kg], 1.0, 0)\nrenal_tier(20.0[mL/min])\n:quit
 printf 'dosing::vancomycin_loading(70.0[kg])\nevaluate_patient_tier(50.0, 172.0[cm], 70.0[kg], 0.9, 0)\n:quit\n' \
   | compiler/prototype/build/salus repl --engine native examples/clinical_math_lib/demo.sal
 
-# 3. 전체 프로젝트 검증 (추적 + AST/MIR/네이티브 테스트 대조)
+# 3. Verify the full project (traceability + AST/MIR/native test parity)
 compiler/prototype/build/salus verify examples/clinical_math_lib/clinical_math_lib.salproj
 ```

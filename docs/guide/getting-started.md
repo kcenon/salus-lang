@@ -17,6 +17,18 @@ This guide covers building the prototype and checking, running, testing, and bui
 
 The tested environments are macOS arm64 and Linux x86-64. Behavior on other platforms has not been verified.
 
+## Installing a Prebuilt Release
+
+Extract the release archive for your platform and run `install.sh` from the extracted directory:
+
+```sh
+tar -xzf salus-<platform>.tar.gz
+cd salus-<platform>
+./install.sh                  # Installs into ~/.local (or pass --prefix /usr/local)
+```
+
+If you prefer not to run `install.sh`, keep `bin/` and `share/salus/` together inside the extracted directory and add `<extracted>/bin` to `PATH`. Copying only `bin/salus` without `share/salus/` causes `E_MODULE_NOT_FOUND` for `salus.*` modules unless `share/salus/` is installed under a standard prefix or `SALUS_STDLIB_DIR` / `SALUS_HOME` is set.
+
 ## Building
 
 Run these commands from the repository root (the directory containing `README.md` and `compiler/`).
@@ -29,7 +41,7 @@ salus --help
 
 All commands in this guide assume you run them from the repository root with the alias above. If you do not set the alias, use `compiler/prototype/build/salus` in place of `salus`.
 
-To verify your installation in one step, run the verification script. Your setup is ready if it finishes reporting that automated verification passed with 55/55 verification cases passing (as of 2026-11-26).
+To verify your installation in one step, run the verification script. Your setup is ready if it finishes reporting that automated verification passed with 58/58 verification cases passing.
 
 ```sh
 python3 -IB tools/verify.py
@@ -44,12 +56,12 @@ module hello;
 
 fn main() {
     let name = "Salus";
-    io::println(f"안녕, {name}!");
+    io::println(f"Hello, {name}!");
 }
 ```
 
 ```text
-안녕, Salus!
+Hello, Salus!
 ```
 
 - The first declaration in a file must be `module name;`. Omitting it produces `E_SYNTAX`.
@@ -130,9 +142,18 @@ salus test --engines=both rate.sal    # Cross-check AST, MIR, and native outputs
 
 If the last line reads `1 passed, 0 failed, 0 errors`, the test passed. `--engines=both` reports `E_TEST_DIFF` if output, return value, or panic location differs across any of the three engines.
 
-## Using VS Code
+## Using VS Code and Antigravity
 
-The extension package (VSIX) is not tracked in Git, so it is not present in a fresh clone. Build and install it with Node.js 22 or later and npm. The packaging command rebuilds `salus` for the current machine and bundles it into the extension.
+The repository provides shared IDE launch, task, and extension configuration in [`.vscode/launch.json`](../../.vscode/launch.json), [`.vscode/tasks.json`](../../.vscode/tasks.json), and [`.vscode/extensions.json`](../../.vscode/extensions.json). Release archives also bundle the platform `.vsix` package under `editors/vscode/` and these IDE templates under `share/salus/vscode/`, and GitHub Releases publish signed `.vsix` packages (`linux-x64`, `linux-arm64`, `darwin-arm64`).
+
+To install a prebuilt `.vsix` package from a release archive or GitHub Releases:
+
+```sh
+code --install-extension salus-<platform>-<version>.vsix   # VS Code
+agy --install-extension salus-<platform>-<version>.vsix    # Antigravity (or Extensions -> Install from VSIX)
+```
+
+To build the extension package from source (Node.js 22+ and npm required; rebuilds `salus`, `libsalus_rt.a`, and bundles `share/salus/stdlib` + `runtime/abi`):
 
 ```sh
 cd editors/vscode
@@ -143,9 +164,10 @@ code --install-extension "$(ls -t salus-*.vsix | head -n 1)"    # Installs the n
 
 Pass only a single file to `--install-extension`. If older VSIX files are present in the directory, a glob like `salus-*.vsix` can install the wrong version; pick the newest file as shown above or pass the exact filename printed by the package command.
 
-If you already have a distributed VSIX file, install it directly with `code --install-extension file.vsix`.
+When you open the repository or a `.sal` / `.salproj` file in VS Code or Antigravity:
 
-When you open a `.sal` file, diagnostics appear in the **Problems** panel as you edit, and you can run the file with the **▶ Run Current File** button in the top right. **F5** launches the MIR debugger. See the [extension README](../../editors/vscode/README.md) for full details.
+- Diagnostics appear in the **Problems** panel as you edit, and you can run the file with the **▶ Run Current File** button in the top right.
+- Open the **Run and Debug** panel (`Cmd/Ctrl+Shift+D`) and select preconfigured `.vscode/launch.json` profiles such as **Salus: Debug Active File (MIR)** (**F5**), **Salus: Run Active File (AST)**, **Salus: Build & Run Active File (Native)**, **Salus Extension: Launch Extension Host**, or **C++ Compiler: Debug salus CLI (LLDB)**. See the [extension README](../../editors/vscode/README.md) for full details.
 
 ## What to Read Next
 

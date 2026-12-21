@@ -1,0 +1,4 @@
+module proof;
+struct Failure { ~Failure() { io::println(1); } }
+fn ordinary() -> bool { let r: Result<void, Failure> = Result::Ok(); let _ = r; true }
+fn main() { assert(ordinary()); } // expect-error: E_TYPE can write output

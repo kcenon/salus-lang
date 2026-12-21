@@ -2,7 +2,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 114,
-    "snippet_sha256": "618864074a76d4b2d77f5c0d814c2e70674903fcc95caa621b0366e5ab1cf881",
+    "snippet_sha256": "cdae48d72c30645749667186677a9dd2c2c6d9b7c7682c491aee38fd538a6e26",
     "doc_modules": [
       {"module": "med.doc_connect", "source": "tests/doc/prelude/med/doc_connect.sal"}
     ],
@@ -13,7 +13,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 138,
-    "snippet_sha256": "daa5114e92c64b28ac70494bf27ada9dab295671e2967a0e649f47959f5a9580",
+    "snippet_sha256": "3b14e931bf2b4d4386e044a21674fd83dc89a269e480a2ca80834cd4c244fbb3",
     "doc_modules": [
       {"module": "med.doc_association", "source": "tests/doc/prelude/med/doc_association.sal"}
     ],
@@ -27,7 +27,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 219,
-    "snippet_sha256": "80ee33aaa169c272178cb6b0bedad25ddf043ce5d519ed6cf04e6e0ae10766d6",
+    "snippet_sha256": "ecaaed923249c08280dced6e2f16e0bd8de40dff85741a4d4f273deaa35611e5",
     "project": "tests/doc/prelude/db.salproj",
     "module": "med.db",
     "source": "tests/doc/prelude/med/db.sal",
@@ -37,7 +37,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 245,
-    "snippet_sha256": "726ff2d08738dd8e806bc705d7fa68ab559dc924706de7fe2823927e15a6d12d",
+    "snippet_sha256": "7d586514872d689c1eb028c7910239fb6061373536cc624a16e3e144e6f2cf3b",
     "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>",
     "doc_modules": [
       {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"}
@@ -49,7 +49,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 281,
-    "snippet_sha256": "e65fb8d337be580d41bd72ac37892a7c98e3c5e9d9cdfd73ffd5993212b3032d",
+    "snippet_sha256": "1a64b32b791eae017bb4213e04f17b383ef187d442ff994393d941710b2a927d",
     "parameters": "pacs: PacsClient, pid: PatientId, ris: RisClient, mllp_stream: MllpStream",
     "doc_modules": [
       {"module": "med.doc_priors", "source": "tests/doc/prelude/med/doc_priors.sal"}
@@ -61,7 +61,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 471,
-    "snippet_sha256": "85cf24ee160c28f442c0f45d5a5c41efa61b724f1e7ab00f0dada6b6875afb6b",
+    "snippet_sha256": "ecd985f734a6605c0275e2c715d4b92b0740839f230043fae4cf2194aa6d2a16",
     "doc_modules": [
       {"module": "med.fixtures", "source": "tests/doc/prelude/med/fixtures.sal"}
     ],
@@ -72,7 +72,7 @@
   {
     "path": "docs/03-safety.md",
     "line": 34,
-    "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",
+    "snippet_sha256": "5cff3d19b92ad9444fd41c2a535af6e6b19787685dd3678a766126e52c00435f",
     "project": "tests/doc/prelude/ownership.salproj",
     "module": "med.doc_ownership",
     "source": "tests/doc/prelude/med/doc_ownership.sal",
@@ -83,7 +83,7 @@
   {
     "path": "docs/03-safety.md",
     "line": 82,
-    "snippet_sha256": "a6cab52590d44e5828a886222ec77ffd4e2137d5d950714dca98b343cb61e95a",
+    "snippet_sha256": "33956c141a5a84b86ad3b390e0c5c4574401cd07a5c787c3b0195ecef008e69c",
     "doc_modules": [
       {"module": "med.doc_pump", "source": "tests/doc/prelude/med/doc_pump.sal"}
     ],
@@ -97,7 +97,7 @@
   {
     "path": "docs/03-safety.md",
     "line": 98,
-    "snippet_sha256": "3773d71ce2219c19f82e4a1c7cd95662fe5b074fedd9ba4d655da31340a42008",
+    "snippet_sha256": "e3ea424e720b05be273bdd24c85db6bf8d9945aa97cff05d441c79cdf4cb5fc9",
     "project": "tests/doc/prelude/pressure.salproj",
     "module": "med.units",
     "source": "tests/doc/prelude/med/units.sal",
@@ -106,13 +106,13 @@
   {
     "path": "docs/03-safety.md",
     "line": 129,
-    "snippet_sha256": "a53d500d4b298749c41e5ce8ee45f1f6289dabba9ea4a26570bc756acf1087d7",
+    "snippet_sha256": "5d740944705f3ed73826db40141cec54c49df9a0bbc1fcedc34a06c3576d0b38",
     "parameters": "raw: u16"
   },
   {
     "path": "docs/03-safety.md",
     "line": 159,
-    "snippet_sha256": "c66a92bcfaf8ec446826c70a8b1b6d9a0a1b117fe6291b54a140a44ff7de1d88",
+    "snippet_sha256": "bf8101d441f548408c7d5f4c6f0d6ce3e2a00661f4ccab8b1593464425c33d32",
     "parameters": "p: Patient",
     "doc_modules": [
       {"module": "med.doc_phi", "source": "tests/doc/prelude/med/doc_phi.sal"}
@@ -124,7 +124,7 @@
   {
     "path": "docs/06-pacs-3d.md",
     "line": 14,
-    "snippet_sha256": "ec89983e109d6f2fedfd3773eb9afc88647f3b6f65514a51f6fde3f68c4939be",
+    "snippet_sha256": "08e16c0f212ee6b483177dc7b30cb172c629ce905f9f6bf047bb5c467d22335f",
     "doc_modules": [
       {"module": "med.dicom", "source": "tests/doc/prelude/med/dicom.sal"},
       {"module": "med.dicom.tag", "source": "tests/doc/prelude/med/dicom/tag.sal", "public": true}
@@ -133,7 +133,7 @@
   {
     "path": "docs/06-pacs-3d.md",
     "line": 141,
-    "snippet_sha256": "8fffd3c95b9be402fc73d989601a9821fc3d6d0c5f377cada743c3019313e281",
+    "snippet_sha256": "48fc26e92a2ba3ba2bcb3b95fda85feea8b99f5586c81b21e272c960c161a294",
     "project": "tests/doc/prelude/deid.salproj",
     "module": "med.doc_deid",
     "source": "tests/doc/prelude/med/doc_deid.sal",
@@ -143,7 +143,7 @@
   {
     "path": "docs/06-pacs-3d.md",
     "line": 173,
-    "snippet_sha256": "185532c051812f748bf761793434da9a2f447670e70cb204d8c9bb1d6d4eca5e",
+    "snippet_sha256": "682e949d0ec5bd8515babe160f42b0b362660e8968c0fea0cafd436ac8c6d1af",
     "project": "tests/doc/prelude/coordinates.salproj",
     "module": "med.doc_coordinates",
     "source": "tests/doc/prelude/med/doc_coordinates.sal",
@@ -153,7 +153,7 @@
   {
     "path": "README.md",
     "line": 47,
-    "snippet_sha256": "efb7e238a261df92bd24bbf48842b3843fb1b61a01aa7ce697c6ee0a29482cb3",
+    "snippet_sha256": "17126b5b735c71049a5f69b25dc4c76f1d96bec4d5e5eddc0166ccff67814af1",
     "doc_modules": [
       {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
       {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
@@ -167,7 +167,7 @@
   {
     "path": "docs/06-pacs-3d.md",
     "line": 77,
-    "snippet_sha256": "1723b793f337a5bafa33354d7647f47bc75916256062acb5715947364ceea6c8",
+    "snippet_sha256": "6fc96822510c63f7d65a1be527dd8ae0e473ec67128ed4f19441c7142bfac8ff",
     "doc_modules": [
       {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
       {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
@@ -179,7 +179,7 @@
   {
     "path": "docs/05-network-hl7.md",
     "line": 37,
-    "snippet_sha256": "9de8b42e3d8cf7280e99d9b4740d1a96bff74813d0656c76bdaa3e80d9597d3a",
+    "snippet_sha256": "891d64f6df6c0d8aa9016bd90c2d16166d84b37c02e10ff8320c5f40664b864c",
     "doc_modules": [
       {"module": "std.net", "source": "tests/doc/prelude/std/doc_tls_listener.sal"},
       {"module": "std.net.tls", "source": "tests/doc/prelude/std/net/tls.sal", "public": true}
@@ -188,7 +188,7 @@
   {
     "path": "docs/05-network-hl7.md",
     "line": 121,
-    "snippet_sha256": "a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4",
+    "snippet_sha256": "807a24765716c9c9c275026268a2cd5a23e7aebcb773da44401876516372b445",
     "doc_modules": [
       {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
       {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
@@ -201,7 +201,7 @@
   {
     "path": "docs/05-network-hl7.md",
     "line": 165,
-    "snippet_sha256": "4d457bf6411efc04258107d777344bb65f72605f2482a8fdbfcdfee78015cfea",
+    "snippet_sha256": "2dcb5cb374931e43bfc6b96c735feb24bd8990932a2f9b60aca5fe82e756d10f",
     "doc_modules": [
       {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"}
     ],
@@ -210,7 +210,7 @@
   {
     "path": "docs/05-network-hl7.md",
     "line": 238,
-    "snippet_sha256": "2d1165620970b262c49ae930a3bd31771eb9a2fb186c0829549e61e03a78333a",
+    "snippet_sha256": "d7ce205c74c5884d2b7ba62f068885f283392a756fb094e64de6613538545279",
     "parameters": "user: audit::User, session: audit::Session, p: audit::Patient",
     "doc_modules": [
       {"module": "med.audit", "source": "tests/doc/prelude/med/doc_audit_access.sal"}
@@ -220,7 +220,7 @@
   {
     "path": "docs/07-regulatory.md",
     "line": 114,
-    "snippet_sha256": "a53fbaee3c9eb79b5ced447f2311bfa4dce612667a0c09b27691b25615198c58",
+    "snippet_sha256": "e292e8f26c98c4a767979ca76d6b718f909e266da1a56f0b54997d5eb469653b",
     "doc_modules": [
       {"module": "med.doc_rate", "source": "tests/doc/prelude/med/doc_rate.sal"}
     ],

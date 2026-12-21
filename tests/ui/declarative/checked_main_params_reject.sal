@@ -1,0 +1,2 @@
+module main_test;
+fn main(x: i32) -> Result<void> { Ok() } // expect-error: E_TYPE must take no parameters

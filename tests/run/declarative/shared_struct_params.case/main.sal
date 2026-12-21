@@ -1,0 +1,22 @@
+// engines: both
+// expect-stdout: 2
+// expect-stdout: 7
+// expect-stdout: 16
+module work;
+
+import models as model;
+import facade.{Sample};
+
+fn positive(series: &Sample) -> bool { series.meta.id > 0 }
+
+fn render() -> Result<model::Volume> {
+    let series = Sample { label: String::from("ct"), meta: model::Metadata { id: 7 }, values: [2, 3] };
+    assert(positive(&series));
+    let vol = model::Volume::load(add: 4, series: &series)?;
+    io::println(series.values[0]);
+    Result::Ok(vol)
+}
+
+fn main() {
+    match render() { Result::Ok(v) => io::println(v.dims), Result::Err(_) => io::println("error") };
+}

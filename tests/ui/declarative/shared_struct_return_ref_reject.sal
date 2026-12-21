@@ -1,0 +1,5 @@
+module sample;
+struct Series { id: i32; label: String; }
+fn make() -> Series { Series { id: 1, label: String::from("owned") } }
+fn invalid() -> &Series { &make() } // expect-error: E_TYPE only allowed as a function or method parameter
+fn main() {}

@@ -192,7 +192,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    io::println(fhir::validate_fhir_date(\"1980-05\"));\n"
             "    io::println(fhir::validate_fhir_date(\"2026-02-31\"));\n"
             "    io::println(fhir::validate_fhir_date(\"2024-02-29\"));\n"
-            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", loinc_code: \"8867-4\", display: \"\", subject_ref: \"\", value_num: 72.0, unit: \"\" };\n"
+            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", loinc_code: \"8867-4\", display: \"\", subject_ref: \"\", has_value_quantity: true, value_num: 72.0, unit: \"\" };\n"
             "    let oj = fhir::build_observation_json(&obs).unwrap_or(\"\");\n"
             "    io::println(strings::contains(oj, \"display\") || strings::contains(oj, \"subject\") || strings::contains(oj, \"unit\"));\n"
             "    // N-L7: subnormal median must not underflow to 0.0\n"

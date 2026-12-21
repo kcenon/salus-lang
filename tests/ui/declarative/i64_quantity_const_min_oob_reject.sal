@@ -1,0 +1,3 @@
+module proof;
+const N: i64[s] = -9223372036854775809[s]; // expect-error: E_TYPE i64 literal is out of range
+fn main() {}

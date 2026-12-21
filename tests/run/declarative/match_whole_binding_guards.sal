@@ -1,0 +1,43 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 11
+// expect-stdout: 0
+// expect-stdout: 1
+// expect-stdout: 20
+// expect-stdout: 4
+// expect-stdout: 5
+// expect-stdout: 4
+// expect-stdout: 7
+// expect-audit: evaluated
+// expect-audit: first
+// expect-audit: evaluated
+// expect-audit: second
+// expect-audit: evaluated
+// expect-audit: fallback
+// expect-audit: evaluated
+// expect-audit: enum
+module proof;
+struct Token { id: i32; label: str; ~Token() { trace::audit(self.label); } }
+enum Packet { Data(Token), Missing }
+fn load(n: i32, label: str) -> Packet {
+    trace::audit("evaluated");
+    Packet::Data(Token { id: n, label: label })
+}
+fn take(packet: Packet) -> i32 {
+    match packet { Packet::Data(token) => token.id, Packet::Missing => -1 }
+}
+fn inspect(id: i32) -> bool { io::println(id); id == 1 }
+fn route(n: i32, label: str) -> i32 {
+    match (n, load(n, label)) {
+        whole if inspect(whole.0) => take(whole.1) + 10,
+        whole if inspect(whole.0 + 1) => take(whole.1) + 20,
+        remaining => take(remaining.1),
+    }
+}
+fn main() {
+    io::println(route(1, "first"));
+    io::println(route(0, "second"));
+    io::println(route(4, "fallback"));
+    let message = load(7, "enum");
+    io::println(match message { Packet::Missing => -1, whole => take(whole) });
+}

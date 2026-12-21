@@ -1,0 +1,5 @@
+module work;
+import assets;
+struct Item;
+fn consume(values: Vec<Item>) {}
+fn main() { consume(Vec::<assets::Item>::new()); } // expect-error: E_TYPE:21 expects Vec<Item> but receives Vec<assets::Item>

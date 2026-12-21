@@ -1,0 +1,7 @@
+module sample;
+
+enum Issue { Failed }
+fn Ok() {}
+fn make() -> Result<void, Issue> { Ok(()) } // expect-error: E_TYPE `Ok` expects 0 arguments
+
+fn main() {}

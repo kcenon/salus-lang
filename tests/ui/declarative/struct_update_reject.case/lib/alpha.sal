@@ -1,0 +1,3 @@
+module lib.alpha;
+export struct Data { export value: i32; }
+export struct Secret { export value: i32; private_value: i32; }

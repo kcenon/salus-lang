@@ -5,25 +5,27 @@ on:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "stdlib/salus/**"
+      - "runtime/abi/**"
+      - "tests/fuzz/**"
+      - "tools/product_fuzz_evidence.py"
+      - "tests/prototype/test_g3_product_fuzz.py"
+      - "tests/prototype/test_stdlib_medical_modules.py"
       - "review/m2-equivalence/**"
       - "tests/m2/**"
-      - "tests/prototype/test_hl7_fhir_g3.py"
-      - "tests/prototype/test_g3_defensive_fuzz.py"
-      - "tools/med_hl7_fhir.py"
-      - "tools/med_core.py"
-      - "tools/net_audit_policy.py"
       - ".github/workflows/linux-x86-64-g3.yml"
   pull_request:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "stdlib/salus/**"
+      - "runtime/abi/**"
+      - "tests/fuzz/**"
+      - "tools/product_fuzz_evidence.py"
+      - "tests/prototype/test_g3_product_fuzz.py"
+      - "tests/prototype/test_stdlib_medical_modules.py"
       - "review/m2-equivalence/**"
       - "tests/m2/**"
-      - "tests/prototype/test_hl7_fhir_g3.py"
-      - "tests/prototype/test_g3_defensive_fuzz.py"
-      - "tools/med_hl7_fhir.py"
-      - "tools/med_core.py"
-      - "tools/net_audit_policy.py"
       - ".github/workflows/linux-x86-64-g3.yml"
   workflow_dispatch:
 
@@ -54,14 +56,18 @@ jobs:
         run: make -C compiler/prototype -j$(nproc) CXX=clang++ CXXFLAGS=-O2
 
       # The network and restart tests call make. Keep them with the original object files.
-      - name: Run M2 and G3 regression suites
+      - name: Run M2 and G3 product regression and fuzz suites
         run: |
           set -euo pipefail
+          if ! pkg-config --exists openssl 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libssl-dev
+          fi
           mkdir "$RUNNER_TEMP/g3-build"
           python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
             | tee "$RUNNER_TEMP/g3-build/m2-suite.txt"
-          python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
-          python3 -IB tests/prototype/test_g3_defensive_fuzz.py -v \
+          python3 -IB tests/prototype/test_stdlib_medical_modules.py -v
+          python3 -IB tests/prototype/test_g3_product_fuzz.py -v --runs 300 \
             --report-json "$RUNNER_TEMP/g3-build/g3-defensive-fuzz.json"
 
       - name: Compare both cases and package the exact binaries for measurement

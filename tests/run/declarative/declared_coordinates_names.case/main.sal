@@ -1,0 +1,9 @@
+// engines: both
+// expect-stdout: Point3<Lps>(0 mm, 0 mm, 0 mm)
+module geometry;
+
+import frames.names;
+
+fn main() {
+    io::println(Point3::<Lps>::new(0[mm], 0[mm], 0[mm]));
+}

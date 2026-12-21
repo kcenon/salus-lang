@@ -3,13 +3,13 @@
 ## 2.1 First Program
 
 ```salus
-module hello;                 // 소스의 첫 선언은 모듈 이름이다
+module hello;                 // First declaration in a source file is the module name
 
 import std.io;
 
 export fn main() {
-    let name = "Salus";       // 시제품은 이 불변 바인딩의 타입을 str로 추론한다
-    io::println(f"안녕, {name}!");
+    let name = "Salus";       // Prototype infers this immutable binding as str
+    io::println(f"Hello, {name}!");
 }
 ```
 
@@ -80,14 +80,14 @@ In an Opus rehearsal implementing the same tasks in two Salus notations, all fou
 ## 2.3 Bindings and Primitive Types
 
 ```salus
-let a = 10;                    // 불변이 기본이다. 재대입할 수 없다
-var b = 0;                     // 가변은 명시한다
-const MAX_BED: u32 = 600;      // 컴파일 타임 상수
+let a = 10;                    // Immutable by default; cannot be reassigned
+var b = 0;                     // Mutability is explicit
+const MAX_BED: u32 = 600;      // Compile-time constant
 
 let x: i32 = 300;
-let y: u8 = x as u8;           // ❌ 오류: 값을 잃을 수 있는 변환에는 as를 쓸 수 없다 // expect-error: E_TYPE
-let y: u8 = u8::try_from(x)?;  // ✅ 범위를 벗어나면 Err
-let z: i64 = x.into();         // ✅ 값을 잃지 않는 확장은 into()
+let y: u8 = x as u8;           // ❌ Error: lossy conversions cannot use `as` // expect-error: E_TYPE
+let y: u8 = u8::try_from(x)?;  // ✅ Err when out of range
+let z: i64 = x.into();         // ✅ Widening without loss uses `into()`
 ```
 
 In prototype 0.26.0, `var` infers its type from the initializer or uses an explicit type annotation. Whole names can be reassigned with `=`, and the result of compound arithmetic assignment must satisfy that type and unit. `var` on a pattern declaration applies to each name introduced by that declaration. [Mutable binding runnable example](usage.md#aggregating-batch-latencies-with-var)
@@ -112,14 +112,14 @@ In prototype 0.26.0, `var` infers its type from the initializer or uses an expli
 
 ```salus
 fn bmi(weight: f64[kg], height: f64[m]) -> f64[kg/m2] {
-    weight / (height * height)              // 마지막 식이 반환값이다(return도 쓸 수 있다)
+    weight / (height * height)              // Final expression is the return value (`return` is also allowed)
 }
 
-// 이름 있는 인자와 기본값. 같은 타입 인자의 순서를 헷갈리는 실수를 줄인다
+// Named arguments and defaults prevent mixing up parameters of the same type
 fn connect(host: &str, port: u16 = 104, timeout: Duration = 30[s]) -> Result<Conn> { ... }
-let c = connect("pacs.local", port: 11112)?;   // 이름 있는 인자는 위치 인자 뒤에 쓴다
+let c = connect("pacs.local", port: 11112)?;   // Named arguments follow positional arguments
 
-// 계약(C++26 표기). 두 실행 모드 모두에서 항상 검사한다 [CL-35]
+// Contracts (C++26 syntax); always enforced in all execution engines [CL-35]
 fn dilute(dose: f64[mg], volume: f64[mL]) -> f64[mg/mL]
     pre(volume > 0.0[mL])
     post(r: r >= 0.0[mg/mL])
@@ -127,7 +127,7 @@ fn dilute(dose: f64[mg], volume: f64[mL]) -> f64[mg/mL]
     dose / volume
 }
 
-constexpr fn crc_table() -> [u32; 256] { ... }   // 컴파일 타임에 인터프리터 엔진으로 평가한다
+constexpr fn crc_table() -> [u32; 256] { ... }   // Evaluated at compile time by the interpreter engine
 ```
 
 Time is also a unit. `Duration` is an alias for `i64[ns]`. `30[s]` and `500[ms]` convert to `ns` without loss and can be passed directly. Floating-point literals like `0.5[s]` are rejected; convert them with an explicit rounding mode such as `Duration::from_secs_f64(0.5, round: Nearest)`.
@@ -139,15 +139,15 @@ export struct Association {
     sock: TlsStream;
     pcs:  Vec<PresentationContext>;
 
-    // 연관 함수: 생성자 역할을 한다
+    // Associated function acting as a constructor
     fn request(addr: SocketAddr, ae: AeTitle, pcs: Vec<PresentationContext>)
         -> Result<Association> { ... }
 
-    fn echo(&mut self) -> Result<void> { ... }    // C-ECHO로 상대 노드가 응답하는지 확인한다.
+    fn echo(&mut self) -> Result<void> { ... }    // Verifies peer response via C-ECHO.
     fn is_open(&self) -> bool { ... }
-    async fn close(self) -> Result<void> { ... }  // 정상 종료: A-RELEASE 왕복(타임아웃 있음)
+    async fn close(self) -> Result<void> { ... }  // Normal shutdown: A-RELEASE handshake (with timeout)
 
-    ~Association() { self.abort_quietly(); }      // 닫지 않고 스코프를 벗어나면 A-ABORT만 보낸다
+    ~Association() { self.abort_quietly(); }      // Leaving scope without closing sends only A-ABORT
 }
 ```
 
@@ -179,18 +179,18 @@ enum Alarm {
     BatteryLow(Percent),
 }
 
-// 아래 우선순위 규칙은 문법을 보이기 위한 예시다. 실제 경보 우선순위는 제품의 위험 분석이 정한다
+// Priority rules below illustrate syntax only; actual alarm priorities follow product risk analysis
 fn priority(a: &Alarm) -> AlarmPriority {
     match a {
         Alarm::HighRate { measured, limit } if *measured > *limit * 1.5 => AlarmPriority::High,
         Alarm::HighRate { .. } => AlarmPriority::Medium,
         Alarm::Occlusion       => AlarmPriority::High,
         Alarm::BatteryLow(p)   => if p.get() < 10 { AlarmPriority::Medium } else { AlarmPriority::Low },
-    }   // 경우를 하나라도 빠뜨리면 컴파일 오류(전수 검사)
+    }   // Omitting any case is a compile error (exhaustiveness check)
 }
 
 fn order_of(orders: &Map<AccessionNo, Order>, acc: &AccessionNo) -> Order? {
-    let Some(order) = orders.get(acc) else { return None; };   // let-else: 값이 없으면 else 블록에서 빠져나간다
+    let Some(order) = orders.get(acc) else { return None; };   // let-else exits via the else block when absent
     Some(order.clone())
 }
 ```
@@ -206,8 +206,8 @@ impl Identified for Instance {
     fn id(&self) -> Uid { self.sop_instance_uid.clone() }
 }
 
-fn index<T: Identified>(items: &[T]) -> Map<Uid, &T> { ... }   // 단형화(템플릿처럼 생성)
-fn audit_all(items: &[&dyn Identified]) { ... }                 // 필요할 때만 동적 디스패치
+fn index<T: Identified>(items: &[T]) -> Map<Uid, &T> { ... }   // Monomorphized (generated like templates)
+fn audit_all(items: &[&dyn Identified]) { ... }                 // Dynamic dispatch only when needed
 ```
 
 - C++20 concepts are structural: any type matching the constraints satisfies them automatically. Salus concepts require an **explicit `impl`**, preventing accidental conformance.
@@ -217,11 +217,11 @@ fn audit_all(items: &[&dyn Identified]) { ... }                 // 필요할 때
 
 ```salus
 fn ward_name(id: &PatientId) -> Result<String?> {
-    let p = db::find_patient(id)?;             // Err이면 즉시 반환한다(예외 대신)
-    Ok(p?.admission?.ward.name.clone())        // 옵셔널 체이닝: 중간이 None이면 결과도 None
+    let p = db::find_patient(id)?;             // Returns Err immediately on failure (no exceptions)
+    Ok(p?.admission?.ward.name.clone())        // Optional chaining: None if any step is None
 }
 
-let name = ward_name(&id)? ?? "미배정".into();  // ?? : None일 때 쓸 기본값
+let name = ward_name(&id)? ?? "unassigned".into();  // ?? : default value when None
 ```
 
 - `T?` is shorthand for `Option<T>`. Null pointers do not exist.
@@ -243,20 +243,20 @@ let name = ward_name(&id)? ?? "미배정".into();  // ?? : None일 때 쓸 기�
 
 ```salus
 let doubled = values.map(|x| x * 2);
-var sender  = move |msg: Message| queue.push(msg);   // queue의 소유권을 가져간다. 캡처한 값을 바꾸므로 FnMut이고, var로 받는다
+var sender  = move |msg: Message| queue.push(msg);   // Takes ownership of queue; mutating capture makes it FnMut (`var` required)
 
-// x |> f(a, b) 는 f(x, a, b) 와 같다(순수한 문법 설탕)
+// x |> f(a, b) is equivalent to f(x, a, b) (pure syntactic sugar)
 let report = instances
     |> sort_by_position()
     |> check_spacing(tolerance: 0.1[mm])
     |> summarize();
 
-// 스트림 파이프라인. 단계를 동시에 실행할지는 함수 이름으로 드러난다
+// Stream pipelines: whether stages run concurrently is shown by the function name
 hl7_in.messages()
     |> stream::filter(|m| m.event() == Event::ORU_R01)
     |> stream::stage(parse_results, workers: 4, partition_by: |m| m.patient_key())
     |> stream::sink(store);
-// 같은 환자의 메시지는 같은 작업자가 받은 순서대로 처리한다
+// Messages for the same patient are processed in arrival order on a sticky worker
 ```
 
 In Streem, the pipeline itself expressed concurrency. In Salus, `|>` is pure syntactic sugar, and concurrent execution cost is made **explicit in the function name** such as `stream::stage`. Ownership moves between stages, preventing data races. Only a call expression may appear on the right-hand side of `|>` (`x |> f(a) + 1` is an error).
@@ -280,16 +280,16 @@ The CLI prototype executes `async fn`, `.await`, `task::scope`, `.spawn(...)`, b
 ```salus
 // doc: requires borrowck-2
 async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> {
-    let studies = pacs.find_studies(pid).await?;    // 후위 .await라서 ?와 자연스럽게 이어진다
+    let studies = pacs.find_studies(pid).await?;    // Postfix .await composes cleanly with ?
     Ok(studies.into_iter().filter(|s| s.modality == Modality::CT).collect())
 }
 
-task::scope(async |s| {                // 스코프가 끝나기 전에 모든 자식 태스크가 끝난다
-    s.spawn(fetch_priors(&pacs, &pid)); // 스코프 밖의 대여는 2차부터 허용된다 [CL-15] // expect-error: E_BORROW
+task::scope(async |s| {                // All child tasks complete before the scope exits
+    s.spawn(fetch_priors(&pacs, &pid)); // Outer borrows require borrowck pass 2 [CL-15] // expect-error: E_BORROW
     s.spawn(load_reports(&ris, &pid)); // expect-error: E_BORROW
 }).await?;
 
-for await msg in mllp_stream { ... }   // 비동기 스트림 순회
+for await msg in mllp_stream { ... }   // Async stream iteration
 ```
 
 - **No orphan tasks.** Every task belongs to a scope. [CL-39]
@@ -310,10 +310,10 @@ for await msg in mllp_stream { ... }   // 비동기 스트림 순회
 
 ```salus
 #[derive(Debug, Clone, DicomIod)]
-#[req("SRS-IMG-014")]                       // 요구사항 추적([07](07-regulatory.md))
+#[req("SRS-IMG-014")]                       // Requirements traceability ([07](07-regulatory.md))
 struct CtSlice { ... }
 
-let glucose = loinc!("2345-7");             // 이름!(...) 형태는 컴파일 타임 매크로다
+let glucose = loinc!("2345-7");             // name!(...) denotes a compile-time macro
 let path    = fhirpath!("Patient.name.where(use='official').family");
 ```
 
@@ -329,9 +329,9 @@ Macros are hygienic and restricted to compile-time tasks such as literal validat
 - In the prototype, `module` names a single source file. Team-shared programs and verification inputs are declared in an arbitrarily named `.salproj` file. For single-file experiments, `salus run hello.sal` suffices.
 
 ```salproj
-entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
-requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
-// checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.
+entry "traceability.sal"; // Locates the entry source relative to the project file directory.
+requirements "traceability.requirements.txt"; // Cross-checks list IDs against source implementations and tests.
+// Omitting `checks` inspects the entry source above for `trace` and `test`.
 ```
 
 A single `entry` line forms a valid project. `checks` names a file or directory scanned by tests and requirement tracing, defaulting to the entry file. `requirements` points to the requirement ID list checked against implementation and tests. Each directive may appear at most once. Strings, semicolons, and comments follow standard Salus syntax. Units, per-job priorities, await sites, and per-requirement verification functions are read from the source files themselves. [Running and verifying with `.salproj`](usage.md#sharing-programs-and-verification-materials-with-salproj)
@@ -347,7 +347,7 @@ The prototype checks and executes local modules imported by the entry source tog
 
 ```salus
 module dose.rate;
-import dose.round; // 이 파일에서 dose.round의 한정자는 마지막 성분인 round다.
+import dose.round; // In this file, the qualifier for `dose.round` is its final segment `round`.
 
 export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32 {
     round::nearest(volume_ml * 60, minutes)
@@ -370,7 +370,7 @@ module dose.order;
 
 export struct Order { export volume_ml: i32; export minutes: i32; }
 export enum Verdict { Empty, Accepted(i32), TooFast { rate: i32, maximum: i32 } }
-export struct Label { export order_id: i32; check: i32; } // check는 이 모듈만 읽고 쓴다.
+export struct Label { export order_id: i32; check: i32; } // Only this module reads and writes `check`.
 ```
 
 ```salus
@@ -408,9 +408,9 @@ Deployable packages require dependency versions, safety classes, SOUP metadata, 
 In v1, C libraries are called via the C ABI. Declarations are generated from C headers by a binding generator and wrapped in safe wrappers before being exposed to regular code.
 
 ```salus
-struct CodecHandle;                      // C 쪽의 불투명 타입
+struct CodecHandle;                      // Opaque C-side type
 
-extern "C" {                             // 바인딩 생성기가 C 헤더에서 만든 선언(호출은 모두 unsafe)
+extern "C" {                             // Declarations generated from C headers by bindgen (all calls are unsafe)
     fn codec_open(path: *const u8, len: usize) -> *mut CodecHandle;
     fn codec_close(h: *mut CodecHandle);
 }
@@ -418,12 +418,12 @@ extern "C" {                             // 바인딩 생성기가 C 헤더에�
 #[derive(Debug, Error)]
 enum CodecError { OpenFailed }
 
-/// 안전 래퍼: 수명은 RAII로 묶고, 널 반환은 Result로 바꾼다
+/// Safe wrapper: binds lifetime via RAII and turns null returns into Result
 export struct Codec {
     raw: *mut CodecHandle;
 
     export fn open(path: &str) -> Result<Codec> {
-        #[safety("path는 len 바이트 동안 유효하고, codec_open은 이를 복사만 한다(라이브러리 문서). 널 반환은 실패로 본다")]
+        #[safety("`path` is valid for `len` bytes and `codec_open` only copies it per library docs; null return indicates failure")]
         unsafe {
             let raw = codec_open(path.as_ptr(), path.len());
             if raw.is_null() { return Err(CodecError::OpenFailed.into()); }
@@ -432,7 +432,7 @@ export struct Codec {
     }
 
     ~Codec() {
-        #[safety("raw는 open에서 받은 유효한 포인터이고, 소멸자는 한 번만 불린다")]
+        #[safety("`raw` is a valid pointer returned by `open`, and the destructor runs once")]
         unsafe { codec_close(self.raw); }
     }
 }
@@ -441,18 +441,18 @@ export struct Codec {
 `import cpp` for reading C++ headers directly is on the long-term roadmap ([08](08-roadmap.md) 8.13). The example below illustrates that design.
 
 ```salus
-// doc: roadmap(import cpp, C++ 헤더 바인딩을 사용한다, Codex)
-import cpp "vtkImageData.h" as vtk;     // Clang으로 헤더를 읽어 바인딩을 생성한다(전부 unsafe)
+// doc: roadmap(import cpp, "Uses C++ header binding", Codex)
+import cpp "vtkImageData.h" as vtk;     // Reads the header via Clang to generate bindings (all unsafe)
 
 export fn to_vtk(v: &Volume) -> Result<vtk::Ptr<vtk::ImageData>> {
     let (x, y, z) = (i32::try_from(v.dims.x)?, i32::try_from(v.dims.y)?, i32::try_from(v.dims.z)?);
-    #[safety("복사하기 전에 대상 버퍼의 원소 수가 voxels.len()과 같은지 확인한다. vtk 소유 버퍼로 복사하므로 반환 후 v의 수명과 무관하다")]
+    #[safety("Verifies target buffer element count equals `v.voxels.len()` before copying; copied into a vtk-owned buffer so lifetime decouples from `v`")]
     unsafe {
         let img = vtk::ImageData::New();
         img.SetDimensions(x, y, z);
         img.AllocateScalars(vtk::VTK_SHORT, 1);
         if usize::try_from(img.GetNumberOfPoints())? != v.voxels.len() {
-            return Err(VtkError::SizeMismatch.into());   // 크기가 다르면 복사하지 않는다. 불변식을 믿지 않고 확인한다
+            return Err(VtkError::SizeMismatch.into());   // Refuse to copy on size mismatch; verify invariants instead of assuming
         }
         ptr::copy(v.voxels.as_ptr(), img.GetScalarPointer().cast::<i16>(), v.voxels.len());
         Ok(img)
@@ -471,9 +471,9 @@ export fn to_vtk(v: &Volume) -> Result<vtk::Ptr<vtk::ImageData>> {
 #[test]
 fn reconstruct_rejects_too_few_slices() {
     let slices = fixtures::ct_slices(2);
-    dev::breakpoint_if(slices.len() < 3);   // 테스트·실험 모듈에서만 쓸 수 있다
-    dev::trace(f"슬라이스 {slices.len()}장");
-    assert(reconstruct(&slices).is_err());  // 3장 미만으로는 볼륨을 만들 수 없다
+    dev::breakpoint_if(slices.len() < 3);   // Permitted in test and experiment modules only
+    dev::trace(f"slices: {slices.len()}");
+    assert(reconstruct(&slices).is_err());  // Cannot reconstruct a volume from fewer than 3 slices
 }
 ```
 

@@ -369,6 +369,48 @@ fn main() -> i32 {
             self.assertEqual(nat.returncode, 0, f"native failed:\n{nat.stderr}")
             self.assertEqual(nat.stdout.strip(), "ok")
 
+    def test_salus_crypto_three_engines(self) -> None:
+        src = """module crypto_three_engines;
+import salus.crypto;
+
+fn main() -> i32 {
+    io::println(crypto::blake2b_hex("abc"));
+    io::println(crypto::hmac_blake2b_hex("secret-key", "MSH|^~\\\\&|SALUS"));
+    io::println(crypto::sha256_hex("abc"));
+    io::println(crypto::hmac_sha256_hex("Jefe", "what do ya want for nothing?"));
+    io::println(crypto::constant_time_eq("tok\\0AAA", "tok\\0AAA"));
+    io::println(crypto::constant_time_eq("tok\\0AAA", "tok\\0BBB"));
+    let k: str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let n: str = "000102030405060708090a0b0c0d0e0f1011121314151617";
+    let sealed: str = crypto::aead_seal_hex(k, n, "hdr", "PID|9001").unwrap_or("");
+    let opened: str = crypto::aead_open_str(k, n, "hdr", sealed).unwrap_or("");
+    io::println(opened);
+    return 0;
+}
+"""
+        expected = (
+            "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319\n"
+            "fdaa99a00a4e81cd4b7f0a38c6da64dd506b137b362383f241db7cb9b66faf3d\n"
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\n"
+            "true\n"
+            "false\n"
+            "PID|9001\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "crypto_3e.sal"
+            exe = tmp_path / "crypto_3e"
+            prog.write_text(src, encoding="utf-8")
+            ast = subprocess.run([str(SALUS), "run", "--engine", "ast", str(prog)], capture_output=True, text=True)
+            mir = subprocess.run([str(SALUS), "run", "--engine", "mir", str(prog)], capture_output=True, text=True)
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+                self.assertEqual(res.returncode, 0, f"{label} failed:\n{res.stderr}")
+                self.assertEqual(res.stdout, expected, f"{label} stdout mismatch: {res.stdout!r}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

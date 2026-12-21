@@ -550,21 +550,16 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_coding_parse.py", "tests/prototype/test_cli_sbom_provenance.py",
                      "tests/prototype/test_cli_seal_diagnostics.py", "tests/prototype/test_cli_evidence_coverage.py",
                      "tests/prototype/test_units_display_entry.py", "tests/prototype/test_scoped_async_borrow.py",
-                     "tests/prototype/test_p3_runtime_hardening.py", "tests/prototype/test_p3b_p4_e2e_hardening.py",
                      "tests/prototype/test_multiplatform_docker.py", "tests/prototype/test_devcontainer_contract.py",
                      "tests/prototype/test_cli_cross_target.py", "tests/prototype/test_semantic_units.py",
                      "tests/prototype/test_release_security.py", "tests/g2/test_native_lifecycle_asan.py",
                      "tests/g2/test_g2_evidence_contract.py",
-                     "tests/prototype/test_net_audit_plaintext.py", "tests/prototype/test_med_core.py",
-                     "tests/prototype/test_hl7_fhir_g3.py", "tests/prototype/test_g3_defensive_fuzz.py",
                      "tests/prototype/test_m2_a08_a40.py", "tests/m2/test_ack_measure_summary.py",
-                     "tests/m2/test_g3_evidence_contract.py", "tests/prototype/test_dicom_gateway.py",
+                     "tests/m2/test_g3_evidence_contract.py",
                      "tests/prototype/test_g3b_reconcile_and_hu.py", "tests/prototype/test_m4_gateway_differential.py",
-                     "tests/prototype/test_g3b_dicom_defensive_fuzz.py",
                      "tests/prototype/test_sbom_sealed_integrity.py", "tests/prototype/test_m5_and_evidence.py",
                      "tests/prototype/test_cvd_drill.py", "tests/prototype/test_qualification_kit.py",
                      "tests/prototype/test_g4_review_dossier.py",
-                     "tests/prototype/test_p4_pacs.py",
                      "tests/dicom/test_echo.py", "tests/dicom/test_store.py", "tests/dicom/test_query_retrieve.py",
                      "tests/dicom/test_mwl_acceptance.py", "tests/dicom/test_stgcmt_acceptance.py", "tests/prototype/test_fhir_ig_acceptance.py", "tests/prototype/test_volume_3d_acceptance.py", "tests/g2/test_target_approval_contract.py", "tests/dicom/test_mpps_acceptance.py", "tests/prototype/test_fhirpath_acceptance.py", "tests/prototype/test_fhir_r5_acceptance.py", "tests/prototype/test_process_env_time_io.py", "tests/prototype/test_filesystem_io.py", "tests/prototype/test_ergonomics_text_dx.py", "tests/prototype/test_map_and_json.py", "tests/prototype/test_native_extern_c.py", "tests/prototype/test_general_net_and_stdlib.py", "tests/prototype/test_sqlite_and_gateway_live.py", "tests/prototype/test_rt_pool_abi.py", "tests/prototype/test_rt_exec_abi.py", "tests/prototype/test_rt_tls_http_abi.py", "tests/prototype/test_rt_framing_abi.py", "tests/prototype/test_rt_db_crash_recovery.py", "tests/prototype/test_rt_observability_abi.py", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_build_autolink.py", "tests/prototype/test_i64_arithmetic.py", "tests/prototype/test_pkg_lock_imports.py", "tests/prototype/test_cli_lsp.py", "tests/prototype/test_u32_and_bitwise.py", "tests/prototype/test_stdlib_codec_datetime_worker.py", "tests/prototype/test_stdlib_crypto_and_doc.py", "tests/prototype/test_stdlib_path_cli.py",
                      "tests/backends/test_c99_vs_kcenon_parity.py",
@@ -589,8 +584,11 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_safety_class_and_phi_map.py",
                      "tests/prototype/test_stdlib_core_modules.py",
                      "tests/prototype/test_stdlib_medical_modules.py",
+                     "tests/prototype/test_stdlib_tui.py",
                      "tests/prototype/test_sync_and_collections.py",
                      "tests/prototype/test_three_engine_fuzz.py",
+                     "tests/prototype/test_g3_product_fuzz.py",
+                     "tests/prototype/test_g3b_product_fuzz.py",
                      "tests/prototype/test_validate_ref.py",
                      "tests/acceptance/test_acceptance.py",
                      "tests/claims/test_claims_harness.py", "tests/prototype/test_g1_comparison.py",
@@ -640,12 +638,11 @@ class VerificationCLI(unittest.TestCase):
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
-            "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
+            "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
-            "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
-            "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
-            "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-echo", "dicom-store", "dicom-query-retrieve", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
+            "g3b-reconcile-hu", "m4-gateway-differential",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "dicom-echo", "dicom-store", "dicom-query-retrieve", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -653,7 +650,7 @@ class VerificationCLI(unittest.TestCase):
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
             "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
             "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
-            "stdlib-medical-modules", "sync-collections", "three-engine-fuzz", "validate-ref",
+            "stdlib-medical-modules", "stdlib-tui", "sync-collections", "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
             "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
@@ -801,12 +798,11 @@ class VerificationCLI(unittest.TestCase):
             "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class",
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
-            "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
+            "multiplatform-docker", "devcontainer-contract",
             "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
-            "g2-linux-evidence-contract", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
-            "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
-            "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
-            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "p4-pacs", "dicom-echo", "dicom-store", "dicom-query-retrieve", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "g2-linux-evidence-contract", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract",
+            "g3b-reconcile-hu", "m4-gateway-differential",
+            "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "g4-review-dossier", "dicom-echo", "dicom-store", "dicom-query-retrieve", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
             "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
@@ -814,7 +810,7 @@ class VerificationCLI(unittest.TestCase):
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
             "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
             "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
-            "stdlib-medical-modules", "sync-collections", "three-engine-fuzz", "validate-ref",
+            "stdlib-medical-modules", "stdlib-tui", "sync-collections", "three-engine-fuzz", "g3-product-fuzz", "g3b-product-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
             "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
@@ -918,8 +914,9 @@ class VerificationCLI(unittest.TestCase):
     def test_ci_profile_runs_only_selected_stages_and_matches_workflow(self):
         env = self.staged_environment()
         verify = load_verify()
-        self.assertTrue(set(verify.CI_PROFILES["safety-pr"]).isdisjoint(verify.CI_PROFILES["model-sim"]))
-        for profile in ("safety-pr", "model-sim", "safety-pr-sanitizers"):
+        self.assertTrue(set(verify.CI_PROFILES["safety-pr"]).isdisjoint(verify.CI_PROFILES["track-m-reference"]))
+        self.assertTrue(set(verify.CI_PROFILES["safety-pr"]).isdisjoint(verify.CI_PROFILES["kcenon-live"]))
+        for profile in ("safety-pr", "track-m-reference", "safety-pr-sanitizers", "dicom-interop", "kcenon-live"):
             with self.subTest(profile=profile):
                 result = self.report("--ci-profile", profile, code=0, env=env, status="selective")
                 self.assertEqual(result["mode"], "ci-profile")
@@ -936,6 +933,7 @@ class VerificationCLI(unittest.TestCase):
                 self.assertEqual(result["skipped_stages"],
                                  [{"id": s["id"], "reason": s["reason"]} for s in skipped])
                 self.assertEqual(result["unavailable_stages"], [])
+                self.assertEqual(result["partial_skip_stages"], [])
                 self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
 
         listed = subprocess.run([sys.executable, "-IB", str(self.script), "--list-profile", "safety-pr"],
@@ -949,16 +947,64 @@ class VerificationCLI(unittest.TestCase):
 
         reg_yml = (ROOT / ".github/workflows/prototype-regression.yml").read_text(encoding="utf-8")
         self.assertIn("--ci-profile safety-pr", reg_yml)
-        self.assertIn("--ci-profile model-sim", reg_yml)
+        self.assertIn("--ci-profile track-m-reference", reg_yml)
         self.assertIn("--ci-profile safety-pr-sanitizers", reg_yml)
         self.assertNotIn("for suite in", reg_yml)
         covered = verify.workflow_covered_suites(ROOT)
-        for profile in ("safety-pr", "model-sim", "safety-pr-sanitizers"):
+        for profile in ("safety-pr", "track-m-reference", "safety-pr-sanitizers"):
             for entry in verify.resolve_ci_profile(profile):
                 if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
                     self.assertIn(entry["suite"], covered["prototype-regression.yml"], f"{profile}:{entry['id']}")
+        for entry in verify.resolve_ci_profile("dicom-interop"):
+            if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                self.assertIn(entry["suite"], covered["prototype-units.yml"], f"dicom-interop:{entry['id']}")
+        for entry in verify.resolve_ci_profile("kcenon-live"):
+            if entry["suite"] and entry["suite"].startswith(("tests/", "review/")):
+                self.assertIn(entry["suite"], covered["kcenon-live-link.yml"], f"kcenon-live:{entry['id']}")
+        for orphan_suite in (
+            "review/gateway-model/test_gwmodel.py",
+            "tests/prototype/test_comparison.py",
+            "tests/prototype/test_pilot.py",
+        ):
+            self.assertIn(orphan_suite, covered["prototype-regression.yml"])
         self.assertIn("tests/acceptance/test_acceptance.py", covered["prototype-quality.yml"])
         self.assertEqual(list((ROOT / "compiler/prototype").glob("build-verify-*")), [])
+
+    def test_ci_profile_fails_closed_when_required_stage_is_unavailable(self):
+        env = self.staged_environment()
+        (self.project / "tests/prototype/test_m2_a08_a40.py").write_text(
+            "import sys, unittest\nclass Sample(unittest.TestCase):\n"
+            "    @unittest.skip('missing dependency')\n"
+            "    def test_one(self): self.fail()\n"
+            "unittest.main(argv=[sys.argv[0]])\n",
+            encoding="utf-8",
+        )
+        rep = self.report("--ci-profile", "track-m-reference", code=1, env=env, status="failed")
+        self.assertEqual([s["id"] for s in rep["unavailable_stages"]], ["m2-a08-a40"])
+        console = subprocess.run([sys.executable, "-IB", str(self.script), "--ci-profile", "track-m-reference"],
+                                 cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(console.returncode, 1)
+        self.assertIn("CI 프로필 실패", console.stdout)
+        self.assertIn("m2-a08-a40", console.stdout)
+
+    def test_partial_skips_are_reported_in_console_and_json(self):
+        env = self.staged_environment()
+        (self.project / "tests/prototype/test_m2_a08_a40.py").write_text(
+            "import sys, unittest\nclass Sample(unittest.TestCase):\n"
+            "    def test_one(self): self.assertTrue(True)\n"
+            "    def test_two(self): self.assertTrue(True)\n"
+            "    @unittest.skip('optional fixture')\n"
+            "    def test_three(self): self.fail()\n"
+            "unittest.main(argv=[sys.argv[0]])\n",
+            encoding="utf-8",
+        )
+        rep = self.report("--ci-profile", "track-m-reference", code=0, env=env, status="selective")
+        self.assertEqual(rep["partial_skip_stages"], [{"id": "m2-a08-a40", "tests": 3, "skipped": 1}])
+        console = subprocess.run([sys.executable, "-IB", str(self.script), "--ci-profile", "track-m-reference"],
+                                 cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(console.returncode, 0)
+        self.assertIn("m2-a08-a40  (3건, 건너뜀 1건)", console.stdout)
+        self.assertIn("부분 건너뜀 · 1개 단계에서 1건 건너뜀 (m2-a08-a40=1/3)", console.stdout)
 
 
 def load_verify():
@@ -1314,11 +1360,36 @@ class StageInputsCoverReads(unittest.TestCase):
         ("g1-comparison", "README.md"): "prepare.py가 만드는 묶음 안의 파일 이름이다(내용은 review/g1-comparison/participant.md)",
         ("suite-registry", "compiler/prototype"): "격리된 사본에 만드는 빈 디렉터리 이름이다",
         ("multiplatform-docker", "default.profraw"): ".dockerignore에 포함되어야 하는 패턴 문자열을 검증할 뿐 파일을 읽지 않는다",
-        **{(sid, "README.md"): "확장 package.json의 파일 목록이다(editors/vscode/README.md, 항목 editors/vscode/에 든다)"
-           for sid in ("editor-lint", "debug-adapter", "test-explorer", "editor-modules")},
+        **{(sid, name): "확장 package.json/package.cjs의 파일 목록이다(패키징 산출물이며 해당 시험 단계가 직접 읽지 않는다)"
+           for sid in ("editor-lint", "debug-adapter", "test-explorer", "editor-modules")
+           for name in ("README.md", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt")},
+        ("cli-cross-target", "README.md"): "확장 package.json/package.cjs가 가리키는 editors/vscode/README.md다(editors/vscode/에 든다)",
+        ("cli-cross-target", "tools/verify.py"): "standalone VS Code 템플릿에 저장소 내부 경로가 없는지 검증하는 금지 토큰 문자열이며 파일을 읽지 않는다",
         ("verify-tests", "README.md"): "가져온 tools/doccheck 모듈이 받은 root 아래에서 찾는 이름이다(가짜 체크아웃)",
+        ("verify-tests", "README.ko.md"): "가져온 tools/doccheck/parity.py가 받은 root 아래에서 찾는 이름이다(가짜 체크아웃)",
+        ("verify-tests", "spec/claims.ko.md"): "위와 같다",
         ("verify-tests", "spec/diagnostics.md"): "위와 같다",
         ("verify-tests", "spec/korean-terminology.json"): "위와 같다",
+        ("verify-tests", "runtime/abi"): "위와 같다",
+        **{("verify-tests", path): "가져온 tools/doccheck/parity.py가 받은 root 아래에서 확인하는 문서다(가짜 체크아웃)"
+           for path in (
+               "docs/07-regulatory.ko.md",
+               "docs/architecture.md",
+               "docs/architecture.ko.md",
+               "docs/guide/faq.md",
+               "docs/guide/faq.ko.md",
+               "docs/guide/status.md",
+               "docs/guide/status.ko.md",
+               "docs/guide/stdlib.md",
+               "docs/guide/stdlib.ko.md",
+               "docs/korean-terminology.md",
+               "docs/runtime/kcenon-runtime-abi.md",
+               "docs/runtime/kcenon-runtime-abi.ko.md",
+               "docs/safety-manual.md",
+               "docs/safety-manual.ko.md",
+               "docs/tui-architecture.md",
+               "docs/tui-architecture.ko.md",
+           )},
         **{("verify-tests", path): "ChangeSelection이 select_for_changes·path_matches에 넘기는 가상의 경로다(읽지 않는다)"
            for path in ("docs/usage.md", "docs/07-regulatory.md", "docs/guide")},
     }

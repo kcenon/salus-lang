@@ -1,0 +1,10 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr-contains: the numeric literal is not a finite f32
+module f32_panic;
+
+fn main() {
+    io::println("before");
+    let _: f32 = 1e39;
+}

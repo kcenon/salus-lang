@@ -1,0 +1,3 @@
+module proof;
+fn f() pre((return)) {} // expect-error: E_TYPE a contract predicate cannot return
+fn main() {}

@@ -1,0 +1,22 @@
+// engines: both
+// expect-stdout: 2
+// expect-stdout: 1.5 mg
+// expect-stdout: 4
+module sample;
+
+import model as alias;
+
+fn from_void() -> Result<void> {
+    (Ok(()) as Result<void>)?;
+    Ok(())
+}
+
+fn main() {
+    let array = Some([1, 2]) as Option<[i32; 2]>;
+    if let Some(values) = array { io::println(values[1]); }
+    let scalar = Some(1.5[mg]) as Option<f64[mg]>;
+    if let Some(n) = scalar { io::println(n); }
+    let nested = Some(Some(alias::Public { id: 4 })) as Option<alias::Public?>;
+    if let Some(Some(value)) = nested { io::println(value.id); }
+    match from_void() { Ok(()) => {}, Err(_) => assert(false) };
+}

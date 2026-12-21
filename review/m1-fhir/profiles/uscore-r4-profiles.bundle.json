@@ -1,0 +1,158 @@
+{
+  "resourceType": "Bundle",
+  "id": "uscore-r4-profiles",
+  "type": "collection",
+  "entry": [
+    {
+      "fullUrl": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient",
+      "resource": {
+        "resourceType": "StructureDefinition",
+        "id": "us-core-patient",
+        "url": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient",
+        "version": "6.1.0",
+        "name": "USCorePatientProfile",
+        "status": "active",
+        "fhirVersion": "4.0.1",
+        "kind": "resource",
+        "abstract": false,
+        "type": "Patient",
+        "baseDefinition": "http://hl7.org/fhir/StructureDefinition/Patient",
+        "derivation": "constraint",
+        "differential": {
+          "element": [
+            {
+              "id": "Patient",
+              "path": "Patient"
+            },
+            {
+              "id": "Patient.identifier",
+              "path": "Patient.identifier",
+              "min": 1,
+              "max": "*",
+              "mustSupport": true
+            },
+            {
+              "id": "Patient.identifier.system",
+              "path": "Patient.identifier.system",
+              "min": 1,
+              "max": "*",
+              "mustSupport": true
+            },
+            {
+              "id": "Patient.identifier.value",
+              "path": "Patient.identifier.value",
+              "min": 1,
+              "max": "*",
+              "mustSupport": true
+            },
+            {
+              "id": "Patient.name",
+              "path": "Patient.name",
+              "min": 1,
+              "max": "*",
+              "mustSupport": true
+            },
+            {
+              "id": "Patient.gender",
+              "path": "Patient.gender",
+              "min": 1,
+              "max": "1",
+              "mustSupport": true,
+              "binding": {
+                "strength": "required",
+                "valueSet": "http://hl7.org/fhir/ValueSet/administrative-gender"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "fullUrl": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-vital-signs",
+      "resource": {
+        "resourceType": "StructureDefinition",
+        "id": "us-core-vital-signs",
+        "url": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-vital-signs",
+        "version": "6.1.0",
+        "name": "USCoreVitalSignsProfile",
+        "status": "active",
+        "fhirVersion": "4.0.1",
+        "kind": "resource",
+        "abstract": false,
+        "type": "Observation",
+        "baseDefinition": "http://hl7.org/fhir/StructureDefinition/vitalsigns",
+        "derivation": "constraint",
+        "differential": {
+          "element": [
+            {
+              "id": "Observation",
+              "path": "Observation"
+            },
+            {
+              "id": "Observation.status",
+              "path": "Observation.status",
+              "min": 1,
+              "max": "1",
+              "binding": {
+                "strength": "required",
+                "valueSet": "http://hl7.org/fhir/ValueSet/observation-status"
+              }
+            },
+            {
+              "id": "Observation.category",
+              "path": "Observation.category",
+              "min": 1,
+              "max": "*",
+              "mustSupport": true
+            },
+            {
+              "id": "Observation.category.coding.system",
+              "path": "Observation.category.coding.system",
+              "min": 1,
+              "max": "*",
+              "fixedUri": "http://terminology.hl7.org/CodeSystem/observation-category"
+            },
+            {
+              "id": "Observation.category.coding.code",
+              "path": "Observation.category.coding.code",
+              "min": 1,
+              "max": "*",
+              "fixedCode": "vital-signs"
+            },
+            {
+              "id": "Observation.code.coding.system",
+              "path": "Observation.code.coding.system",
+              "min": 1,
+              "max": "*",
+              "fixedUri": "http://loinc.org"
+            },
+            {
+              "id": "Observation.code.coding.code",
+              "path": "Observation.code.coding.code",
+              "min": 1,
+              "max": "*",
+              "binding": {
+                "strength": "required",
+                "valueSet": "http://hl7.org/fhir/ValueSet/observation-vitalsignresult"
+              }
+            },
+            {
+              "id": "Observation.subject",
+              "path": "Observation.subject",
+              "min": 1,
+              "max": "1",
+              "mustSupport": true
+            },
+            {
+              "id": "Observation.effectiveDateTime",
+              "path": "Observation.effectiveDateTime",
+              "min": 1,
+              "max": "1",
+              "mustSupport": true
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

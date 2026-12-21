@@ -1,0 +1,3 @@
+module proof;
+fn boxed(input: i32) -> [i32; 1] { [input] }
+fn main() { let _ = 1 |> boxed(0)[0]; } // expect-error: E_SYNTAX must end with a call

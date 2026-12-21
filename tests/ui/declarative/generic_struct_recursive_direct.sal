@@ -1,0 +1,3 @@
+module proof;
+struct Bad<T> { next: Bad<T>; } // expect-error: E_TYPE recursive generic
+fn main() { let _x = Bad::<i32> {}; }

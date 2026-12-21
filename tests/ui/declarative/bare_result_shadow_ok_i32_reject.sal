@@ -1,0 +1,7 @@
+module sample;
+
+enum Issue { Failed }
+fn Ok() -> i32 { 1 }
+fn make() -> Result<u8, Issue> { Ok(1) } // expect-error: E_TYPE `Ok` expects 0 arguments
+
+fn main() {}

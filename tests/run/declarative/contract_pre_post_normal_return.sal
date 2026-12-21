@@ -1,0 +1,17 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 3
+module contract;
+
+fn pre(n: i32) -> bool { n >= 0 }
+fn post(n: i32) -> i32
+    post(r: r == n + 1) pre(pre(n)) post(pre(n))
+{
+    if n == 0 { return 1; }
+    n + 1
+}
+
+fn main() post(true) {
+    io::println(post(0));
+    io::println(post(2));
+}

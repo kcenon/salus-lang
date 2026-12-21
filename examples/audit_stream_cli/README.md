@@ -25,19 +25,19 @@ It supports `io::read_line()`, `--input FILE`, cryptographic execution recording
 ## Run and Verify
 
 ```sh
-# 1. 표준 입력 파이프로 실행
+# 1. Run via stdin pipe
 printf 'ALARM|CRIT|VENT-02|apnea-15s\nACCESS|INFO|PUMP-01|ok\nBADLINE\nEND\n' \
   | compiler/prototype/build/salus run examples/audit_stream_cli/main.sal
 
-# 2. 실행 기록(--record --embed-input) 후 결정적 재생(replay)
+# 2. Record execution (--record --embed-input) and replay deterministically
 printf 'ALARM|CRIT|VENT-02|apnea-15s\nEND\n' > /tmp/audit_in.txt
 compiler/prototype/build/salus run --record /tmp/audit.salrec --embed-input --input /tmp/audit_in.txt examples/audit_stream_cli/main.sal
 compiler/prototype/build/salus replay /tmp/audit.salrec --source examples/audit_stream_cli/audit_stream_cli.salproj
 
-# 3. 단독 네이티브 CLI 바이너리 빌드
+# 3. Build standalone native CLI binary
 compiler/prototype/build/salus build -o /tmp/audit_stream_cli examples/audit_stream_cli/audit_stream_cli.salproj
 /tmp/audit_stream_cli < /tmp/audit_in.txt
 
-# 4. 전체 프로젝트 검증
+# 4. Verify the full project
 compiler/prototype/build/salus verify examples/audit_stream_cli/audit_stream_cli.salproj
 ```

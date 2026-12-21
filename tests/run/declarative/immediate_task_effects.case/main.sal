@@ -1,0 +1,10 @@
+// engines: both
+// expect-stdout: 7
+// expect-audit: tick 0
+module experiment;
+
+import lib.now;
+
+fn main() {
+    io::println(now::seven());
+}

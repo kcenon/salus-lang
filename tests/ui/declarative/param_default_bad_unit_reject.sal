@@ -1,0 +1,4 @@
+module proof;
+fn choose(value: f64[mg] = 30[s]) {} // expect-error: E_UNIT:28 default for parameter `value`
+fn compute_bool() -> bool { true }
+fn main() {}

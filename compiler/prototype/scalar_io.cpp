@@ -1,17 +1,28 @@
 #include "scalar_io.hpp"
 #include "syntax.hpp"
+#include "../../runtime/abi/salus_rt_sha256.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cerrno>
 #include <cfenv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <istream>
 #include <limits>
 #include <locale>
 #include <locale.h>
+#include <mutex>
 #include <sstream>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <xlocale.h>
 #endif
@@ -101,6 +112,248 @@ std::string audit_line(std::string_view label) {
     }
     line += '\n';
     return line;
+}
+
+namespace {
+
+std::mutex& audit_sink_mutex() {
+    static std::mutex* mu = new std::mutex();
+    return *mu;
+}
+
+std::string sha256_hex_string(std::string_view data) {
+    std::array<std::uint8_t, 32> digest{};
+    char hex[65]{};
+    salus_sha256_oneshot(reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), digest.data());
+    salus_sha256_to_hex(digest.data(), digest.size(), hex);
+    return std::string(hex, 64);
+}
+
+void append_json_escaped(std::string& out, std::string_view text) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (const char ch : text) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (ch == '\\') {
+            out += "\\\\";
+        } else if (ch == '"') {
+            out += "\\\"";
+        } else if (byte < 0x20u || byte == 0x7fu) {
+            out += "\\u00";
+            out.push_back(kHex[byte >> 4]);
+            out.push_back(kHex[byte & 0x0fu]);
+        } else {
+            out.push_back(ch);
+        }
+    }
+}
+
+bool is_lower_hex_64(std::string_view sv) {
+    if (sv.size() != 64u) return false;
+    return std::ranges::all_of(sv, [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+#if !defined(_WIN32)
+bool read_fd_all(int fd, std::string& out, std::string& err) {
+    if (::lseek(fd, 0, SEEK_SET) == -1) {
+        err = std::string("failed to seek SALUS_AUDIT_LOG: ") + std::strerror(errno);
+        return false;
+    }
+    std::array<char, 512> buf{};
+    for (;;) {
+        const ssize_t n = ::read(fd, buf.data(), buf.size());
+        if (n > 0) {
+            out.append(buf.data(), static_cast<std::size_t>(n));
+        } else if (n == 0) {
+            return true;
+        } else if (errno != EINTR) {
+            err = std::string("failed to read SALUS_AUDIT_LOG: ") + std::strerror(errno);
+            return false;
+        }
+    }
+}
+
+bool verify_audit_chain(std::string_view content, std::uint64_t& next_seq, std::string& prev_hex,
+                        std::string& err) {
+    std::uint64_t expected_seq = 1;
+    std::string expected_prev(64, '0');
+    std::size_t pos = 0;
+    while (pos < content.size()) {
+        const std::size_t nl = content.find('\n', pos);
+        if (nl == std::string_view::npos) {
+            err = "SALUS_AUDIT_LOG hash chain verification failed: truncated trailing record";
+            return false;
+        }
+        const std::string_view line = content.substr(pos, nl - pos);
+        constexpr std::string_view kHashPrefix = ",\"hash\":\"";
+        constexpr std::string_view kHashSuffix = "\"}";
+        constexpr std::size_t kTailLen = kHashPrefix.size() + 64u + kHashSuffix.size();
+        if (line.size() <= kTailLen || !line.ends_with(kHashSuffix) ||
+            line.substr(line.size() - kTailLen, kHashPrefix.size()) != kHashPrefix) {
+            err = "SALUS_AUDIT_LOG hash chain verification failed: malformed record format";
+            return false;
+        }
+        const std::string_view stored_hash = line.substr(line.size() - 66u, 64u);
+        if (!is_lower_hex_64(stored_hash)) {
+            err = "SALUS_AUDIT_LOG hash chain verification failed: malformed record digest";
+            return false;
+        }
+        std::string core(line.substr(0, line.size() - kTailLen));
+        core.push_back('}');
+        const std::string seq_prefix = "{\"seq\":" + std::to_string(expected_seq) + ",";
+        const std::string prev_suffix = ",\"prev\":\"" + expected_prev + "\"}";
+        if (!core.starts_with(seq_prefix) || !core.ends_with(prev_suffix)) {
+            err = "SALUS_AUDIT_LOG hash chain verification failed: broken chain at seq " +
+                  std::to_string(expected_seq);
+            return false;
+        }
+        const std::string computed = sha256_hex_string(core);
+        if (computed != stored_hash) {
+            err = "SALUS_AUDIT_LOG hash chain verification failed: SHA-256 mismatch at seq " +
+                  std::to_string(expected_seq);
+            return false;
+        }
+        expected_prev = computed;
+        ++expected_seq;
+        pos = nl + 1;
+    }
+    next_seq = expected_seq;
+    prev_hex = std::move(expected_prev);
+    return true;
+}
+
+bool write_fd_all(int fd, std::string_view data, std::string& err) {
+    std::size_t offset = 0;
+    while (offset < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + offset, data.size() - offset);
+        if (n > 0) {
+            offset += static_cast<std::size_t>(n);
+        } else if (n == 0) {
+            err = "failed to write SALUS_AUDIT_LOG: zero-byte write";
+            return false;
+        } else if (errno != EINTR) {
+            err = std::string("failed to write SALUS_AUDIT_LOG: ") + std::strerror(errno);
+            return false;
+        }
+    }
+    while (::fsync(fd) != 0) {
+        if (errno != EINTR) {
+            err = std::string("failed to fsync SALUS_AUDIT_LOG: ") + std::strerror(errno);
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
+} // namespace
+
+const char* validate_phi_reveal_reason(std::string_view reason) {
+    const auto first = reason.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) {
+        return "Phi.reveal() requires a non-empty audit reason [CL-10]";
+    }
+    const auto last = reason.find_last_not_of(" \t\r\n");
+    const std::string_view trimmed = reason.substr(first, last - first + 1);
+    if (!valid_utf8(trimmed)) {
+        return "Phi.reveal() audit reason must be valid UTF-8 [CL-10]";
+    }
+    bool has_alnum = false;
+    for (const unsigned char ch : trimmed) {
+        if (ch < 0x20u || ch == 0x7fu) {
+            return "Phi.reveal() audit reason cannot contain control characters [CL-10]";
+        }
+        if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= 'a' && ch <= 'z') || ch >= 0x80u) {
+            has_alnum = true;
+        }
+    }
+    if (trimmed.size() < 4) {
+        return "Phi.reveal() requires a descriptive audit reason (at least 4 characters) [CL-10]";
+    }
+    if (!has_alnum) {
+        return "Phi.reveal() requires a descriptive alphanumeric audit reason [CL-10]";
+    }
+    return nullptr;
+}
+
+bool write_structured_audit_sink(std::string_view event_kind, std::string_view detail, std::string* error) {
+    const char* path = std::getenv("SALUS_AUDIT_LOG");
+    if (!path || *path == '\0') return true;
+    const auto fail_sink = [&](std::string msg) {
+        if (error) *error = std::move(msg);
+        return false;
+    };
+#if defined(_WIN32)
+    (void)event_kind;
+    (void)detail;
+    return fail_sink("SALUS_AUDIT_LOG requires a POSIX host");
+#else
+    std::lock_guard<std::mutex> mem_lock(audit_sink_mutex());
+    int flags = O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int raw_fd = ::open(path, flags, 0600);
+    if (raw_fd < 0) {
+        return fail_sink(std::string("failed to open SALUS_AUDIT_LOG: ") + std::strerror(errno));
+    }
+    struct FdGuard {
+        int fd = -1;
+        bool locked = false;
+        ~FdGuard() {
+            if (fd >= 0) {
+                if (locked) {
+                    while (::flock(fd, LOCK_UN) != 0 && errno == EINTR) {}
+                }
+                (void)::close(fd);
+            }
+        }
+    } guard{raw_fd, false};
+
+    while (::flock(guard.fd, LOCK_EX) != 0) {
+        if (errno != EINTR) {
+            return fail_sink(std::string("failed to lock SALUS_AUDIT_LOG: ") + std::strerror(errno));
+        }
+    }
+    guard.locked = true;
+
+    struct stat st{};
+    if (::fstat(guard.fd, &st) != 0) {
+        return fail_sink(std::string("failed to stat SALUS_AUDIT_LOG: ") + std::strerror(errno));
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return fail_sink("SALUS_AUDIT_LOG must refer to a regular file");
+    }
+    if (st.st_size == 0) {
+        (void)::fchmod(guard.fd, 0600);
+    }
+
+    std::string existing;
+    std::string err;
+    if (!read_fd_all(guard.fd, existing, err)) return fail_sink(std::move(err));
+
+    std::uint64_t next_seq = 1;
+    std::string prev_hex;
+    if (!verify_audit_chain(existing, next_seq, prev_hex, err)) return fail_sink(std::move(err));
+
+    std::string record = "{\"seq\":" + std::to_string(next_seq) + ",\"event\":\"";
+    append_json_escaped(record, event_kind);
+    record += "\",\"detail\":\"";
+    append_json_escaped(record, detail);
+    record += "\",\"prev\":\"";
+    record += prev_hex;
+    record += "\"}";
+    const std::string hash = sha256_hex_string(record);
+    record.pop_back();
+    record += ",\"hash\":\"";
+    record += hash;
+    record += "\"}\n";
+
+    if (!write_fd_all(guard.fd, record, err)) return fail_sink(std::move(err));
+    return true;
+#endif
 }
 
 namespace {
@@ -396,3 +649,12 @@ std::int64_t text_parse_int_value(std::string_view value, std::int32_t scalar_ki
 }
 
 } // namespace salus
+
+extern "C" const char* salus_audit_validate_phi_reason(const char* text, std::int64_t size) {
+    if (size < 0 || (size > 0 && !text)) {
+        return "Phi.reveal() requires a non-empty audit reason [CL-10]";
+    }
+    const std::string_view reason =
+        size == 0 ? std::string_view{} : std::string_view(text, static_cast<std::size_t>(size));
+    return salus::validate_phi_reveal_reason(reason);
+}

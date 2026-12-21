@@ -3,11 +3,13 @@ module hospital_gateway;
 
 import gw.ingest;
 import gw.policy;
+import salus.crypto;
 import salus.workflow;
 
 fn main() {
     let sample_hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-GW-001|P|2.5.1\rPID|1||MRN-9001||HONG^GILDONG||19850412|M";
-    match ingest::ingest_hl7_to_fhir(sample_hl7) {
+    let demo_key = "salus-demo-mrn-hmac-key-not-for-prod-01";
+    match ingest::ingest_hl7_to_fhir(sample_hl7, demo_key) {
         Err(e) => {
             io::println(f"ingest-err {e.code}");
         },
@@ -35,26 +37,35 @@ fn main() {
 #[verifies("RC-GW-PHI-ISOLATION")]
 fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
     let hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T01|P|2.5.1\rPID|1||MRN-7788||KIM^MINSU||19900102|F";
-    let res = ingest::ingest_hl7_to_fhir(hl7);
+    let key_a = "salus-test-mrn-hmac-key-alpha-0001";
+    let key_b = "salus-test-mrn-hmac-key-beta-00002";
+    let expected_mac = crypto::hmac_sha256_hex(key_a, "salus-gw-mrn-v1|8:MRN-7788|0:");
+    let expected_id = f"pat-{text::slice(expected_mac, 0, 32)}";
+    let res = ingest::ingest_hl7_to_fhir(hl7, key_a);
     match res {
         Err(_) => assert(false),
         Ok(rec) => {
             assert(rec.has_phi_mrn);
             assert(rec.resource_type == "Patient");
-            assert(rec.fhir_id == "pat-2448cf1585dc");
+            assert(rec.fhir_id == expected_id);
+            assert(text::byte_len(rec.fhir_id) == 36);
             assert(!text::contains(rec.fhir_json, "MRN-7788"));
             assert(!text::contains(rec.fhir_json, "KIM"));
             assert(!text::contains(rec.fhir_json, "MINSU"));
             assert(!text::contains(rec.fhir_json, "19900102"));
             let summary = ingest::summarize_fhir_json(rec.fhir_json);
-            assert(summary == "Patient/pat-2448cf1585dc(female)");
+            assert(summary == f"Patient/{expected_id}(female)");
             let aid = ingest::audit_resource_id(rec.fhir_id);
-            assert(aid == "Patient/pat-2448cf1585dc");
+            assert(aid == f"Patient/{expected_id}");
             assert(!text::contains(aid, "|"));
             let hl7_2 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090500||ORM^O01|MSG-T09|P|2.5.1\rPID|1||MRN-7788||KIM^MINSU||19900102|F";
-            match ingest::ingest_hl7_to_fhir(hl7_2) {
+            match ingest::ingest_hl7_to_fhir(hl7_2, key_a) {
                 Err(_) => assert(false),
                 Ok(rec2) => assert(rec2.fhir_id == rec.fhir_id),
+            }
+            match ingest::ingest_hl7_to_fhir(hl7_2, key_b) {
+                Err(_) => assert(false),
+                Ok(rec3) => assert(rec3.fhir_id != rec.fhir_id),
             }
         },
     }
@@ -63,17 +74,27 @@ fn ingests_hl7_into_deidentified_fhir_json_without_leaking_phi() {
 #[test]
 #[verifies("REQ-GW-INGEST")]
 fn rejects_malformed_and_unsupported_hl7_messages() {
-    match ingest::ingest_hl7_to_fhir("BAD|HEADER") {
+    let test_key = "salus-test-mrn-hmac-key-alpha-0001";
+    let valid_hl7 = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T00|P|2.5.1\rPID|1||MRN-1122||KIM^MINSU";
+    match ingest::ingest_hl7_to_fhir(valid_hl7, "") {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == "E_GW_WEAK_KEY"),
+    }
+    match ingest::ingest_hl7_to_fhir(valid_hl7, "short-key") {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == "E_GW_WEAK_KEY"),
+    }
+    match ingest::ingest_hl7_to_fhir("BAD|HEADER", test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_HL7_NO_MSH"),
     }
     let unsupported = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ZZZ^Z99|MSG-T02|P|2.5.1";
-    match ingest::ingest_hl7_to_fhir(unsupported) {
+    match ingest::ingest_hl7_to_fhir(unsupported, test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_UNSUPPORTED_TYPE"),
     }
     let no_mrn = "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261218090000||ADT^A01|MSG-T03|P|2.5.1\rPID|1||||KIM^MINSU";
-    match ingest::ingest_hl7_to_fhir(no_mrn) {
+    match ingest::ingest_hl7_to_fhir(no_mrn, test_key) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == "E_GW_MISSING_MRN"),
     }

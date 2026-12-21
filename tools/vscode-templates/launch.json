@@ -1,0 +1,39 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Salus: Debug Active File (MIR)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "mir",
+      "stopOnEntry": false,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Debug Active File (Stop on Entry)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "mir",
+      "stopOnEntry": true,
+      "stopOnPanic": true
+    },
+    {
+      "name": "Salus: Run Active File (AST)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "ast",
+      "noDebug": true
+    },
+    {
+      "name": "Salus: Build & Run Active File (Native)",
+      "type": "salus",
+      "request": "launch",
+      "program": "${file}",
+      "runMode": "native",
+      "noDebug": true
+    }
+  ]
+}

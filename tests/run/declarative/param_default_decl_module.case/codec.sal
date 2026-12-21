@@ -1,0 +1,6 @@
+module codec;
+fn triple(value: i32) -> i32 { io::println(20); 3 * value }
+fn panic_value() -> i32 { assert(false); 0 }
+export fn distance(x: i32 = triple(2)) -> i32 { x }
+export fn safe(x: i32 = panic_value()) -> i32 { x }
+export fn dose(weight: f64[mg] = 2[mg] + 4[mg]) -> f64[mg] { weight }

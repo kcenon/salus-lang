@@ -244,7 +244,9 @@ Claude Code `claude-opus-5-5` calls for MIR lowering, MIR interpreter, LLVM gene
 
 ## 2026-11-19 String Interpolation and Value Lifetimes
 
+<!-- doccheck-allow-start: hangul -->
 Previously, `f"안녕, {name}!"` from the syntax guide halted with `E_MIR` in MIR execution and native build. Running the same source across AST, MIR, and LLVM native confirmed stdout `안녕, Salus!`. Returning interpolated strings from functions, storing them in arrays and structs, and joining or cancelling tasks that capture strings were also tested. [How to Run the Example](../usage.md#printing-interpolated-strings-across-all-three-executors)
+<!-- doccheck-allow-end: hangul -->
 
 Regression tests compare unit/coordinate formatting, Korean text, nested interpolation, NUL bytes, and audit-log escaping against independent expectations. A test interpolating 512 expressions verifies order and output bytes. If an earlier hole returns from the function, panics, or is cancelled by a virtual-clock timeout, no audit entry from later holes may appear. Programs interpolating protected values must emit `E_PHI` at the same location across all entry points. [Engine Regression Tests](../../tests/g2/test_engines.py)
 

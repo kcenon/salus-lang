@@ -3,6 +3,7 @@
 #include "modules.hpp"
 #include "native_object.hpp"
 #include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
 #include "spatial.hpp"
 
 #include <stdexcept>
@@ -304,6 +305,26 @@ bool target_matches_host(std::string_view target_triple) {
 #endif
 }
 
+[[noreturn]] void throw_spawn_error(int error, std::string_view tool, std::string_view env_var) {
+    if (error == ENOENT) {
+        throw std::runtime_error("compiler tool not found on PATH: " + std::string(tool) +
+                                 " (install Clang/LLVM or set " + std::string(env_var) + ")");
+    }
+    throw std::system_error(error, std::generic_category(), "starting " + std::string(tool));
+}
+
+std::string link_prereq_hint(const std::vector<std::string>& extra_flags) {
+    std::string hint;
+    if (std::find(extra_flags.begin(), extra_flags.end(), "-lsqlite3") != extra_flags.end()) {
+        hint += " (ensure SQLite3 library/headers are installed: -lsqlite3 / sqlite3.h)";
+    }
+    if (std::find(extra_flags.begin(), extra_flags.end(), "-lssl") != extra_flags.end() ||
+        std::find(extra_flags.begin(), extra_flags.end(), "-lcrypto") != extra_flags.end()) {
+        hint += " (ensure OpenSSL 3 library/headers are installed or set OPENSSL_ROOT_DIR)";
+    }
+    return hint;
+}
+
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
           const fs::path& companion = {}, bool release = false,
@@ -350,13 +371,13 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     }
     pid_t pid;
     int error = posix_spawnp(&pid, argv[0], files ? &files->actions : nullptr, nullptr, argv.data(), environ);
-    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    if (error != 0) throw_spawn_error(error, words.front(), "SALUS_CLANGXX");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw std::runtime_error("native compilation or linking failed");
+        throw std::runtime_error("native compilation or linking failed" + link_prereq_hint(extra_flags));
 }
 
 void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize, bool release,
@@ -379,7 +400,7 @@ void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize,
     argv.push_back(nullptr);
     pid_t pid;
     const int error = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
-    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    if (error != 0) throw_spawn_error(error, words.front(), "SALUS_CLANGXX");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
@@ -479,41 +500,124 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
     return std::nullopt;
 }
 
-std::optional<fs::path> find_stdlib_root(const fs::path& compiler) {
+fs::path trim_env_path(const char* env_val) {
+    std::string raw(env_val);
+    while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+    return fs::path(raw).lexically_normal();
+}
+
+bool has_stdlib_and_abi(const fs::path& dir) {
+    std::error_code ec;
+    return !dir.empty() &&
+           fs::is_directory(dir / "stdlib" / "salus", ec) && !ec &&
+           fs::is_directory(dir / "runtime" / "abi", ec) && !ec;
+}
+
+std::optional<fs::path> find_stdlib_root(const fs::path& compiler, const fs::path& invoked_compiler = {}) {
     if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
-        std::error_code ec;
-        std::string raw(env_dir);
-        while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
-        const fs::path p = fs::path(raw).lexically_normal();
-        if (fs::is_directory(p / "stdlib" / "salus", ec) && fs::is_directory(p / "runtime" / "abi", ec)) {
-            return p;
+        const fs::path p = trim_env_path(env_dir);
+        for (const fs::path& cand : {p, p / "share" / "salus", p.parent_path(), p.parent_path().parent_path()}) {
+            if (has_stdlib_and_abi(cand)) return cand;
         }
-        if (p.has_parent_path()) {
-            const fs::path parent = p.parent_path();
-            if (fs::is_directory(parent / "stdlib" / "salus", ec) &&
-                fs::is_directory(parent / "runtime" / "abi", ec)) {
-                return parent;
-            }
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const fs::path p = trim_env_path(home_dir);
+        for (const fs::path& cand : {p / "share" / "salus", p}) {
+            if (has_stdlib_and_abi(cand)) return cand;
         }
     }
     if (auto repo = find_repo_root(compiler)) return repo;
-    fs::path cur = compiler.parent_path();
-    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
-        std::error_code ec;
-        const fs::path installed_share = cur / "share" / "salus";
-        if (fs::is_directory(installed_share / "stdlib" / "salus", ec) &&
-            fs::is_directory(installed_share / "runtime" / "abi", ec)) {
-            return installed_share;
+    for (const fs::path& bin : {compiler, invoked_compiler}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        fs::path cur = bin.parent_path();
+        for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+            if (has_stdlib_and_abi(cur / "share" / "salus")) return cur / "share" / "salus";
+            if (has_stdlib_and_abi(cur)) return cur;
+            const fs::path parent = cur.parent_path();
+            if (parent == cur) break;
+            cur = parent;
         }
-        if (fs::is_directory(cur / "stdlib" / "salus", ec) &&
-            fs::is_directory(cur / "runtime" / "abi", ec)) {
-            return cur;
-        }
-        const fs::path parent = cur.parent_path();
-        if (parent == cur) break;
-        cur = parent;
+    }
+    if (const char* xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && *xdg_data) {
+        const fs::path cand = trim_env_path(xdg_data) / "salus";
+        if (has_stdlib_and_abi(cand)) return cand;
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        const fs::path cand = trim_env_path(user_home) / ".local" / "share" / "salus";
+        if (has_stdlib_and_abi(cand)) return cand;
+    }
+    for (const char* sys_dir : {"/usr/local/share/salus",
+                                "/usr/local/lib/salus/share/salus",
+                                "/opt/homebrew/share/salus",
+                                "/usr/share/salus"}) {
+        const fs::path cand(sys_dir);
+        if (has_stdlib_and_abi(cand)) return cand;
     }
     return std::nullopt;
+}
+
+fs::path find_runtime_archive(const fs::path& compiler, const fs::path& invoked_compiler,
+                              bool sanitize_native, const std::string& target_triple) {
+    const char* archive_name = sanitize_native ? "libsalus_rt_sanitized.a" : "libsalus_rt.a";
+    std::error_code ec;
+    auto first_existing = [&](const std::vector<fs::path>& candidates) -> std::optional<fs::path> {
+        for (const auto& cand : candidates) {
+            if (!cand.empty() && fs::is_regular_file(cand, ec) && !ec) return cand;
+            ec.clear();
+        }
+        return std::nullopt;
+    };
+
+    if (!target_triple.empty()) {
+        std::vector<fs::path> cross_candidates;
+        for (const fs::path& bin : {compiler, invoked_compiler}) {
+            if (bin.empty() || !bin.has_parent_path()) continue;
+            const fs::path bin_dir = bin.parent_path();
+            const fs::path prefix = bin_dir.parent_path();
+            cross_candidates.push_back(bin_dir / "lib" / target_triple / archive_name);
+            cross_candidates.push_back(prefix / "lib" / "salus" / target_triple / archive_name);
+            cross_candidates.push_back(prefix / "lib" / target_triple / archive_name);
+        }
+        if (const auto found = first_existing(cross_candidates)) return *found;
+        if (!target_matches_host(target_triple)) {
+            const fs::path primary_cross = compiler.parent_path() / "lib" / target_triple / archive_name;
+            throw std::runtime_error("cross-target runtime missing: " + primary_cross.string() +
+                                     " (install or provide libsalus_rt.a for target " + target_triple +
+                                     " under SALUS_HOME/lib/salus/" + target_triple + "/)");
+        }
+    }
+
+    std::vector<fs::path> candidates;
+    for (const fs::path& bin : {compiler, invoked_compiler}) {
+        if (bin.empty() || !bin.has_parent_path()) continue;
+        const fs::path bin_dir = bin.parent_path();
+        const fs::path prefix = bin_dir.parent_path();
+        candidates.push_back(bin_dir / archive_name);
+        candidates.push_back(prefix / "lib" / "salus" / archive_name);
+        candidates.push_back(prefix / "lib" / archive_name);
+        candidates.push_back(prefix / "lib64" / "salus" / archive_name);
+        candidates.push_back(prefix / "lib64" / archive_name);
+    }
+    if (const char* home_dir = std::getenv("SALUS_HOME"); home_dir && *home_dir) {
+        const fs::path base = trim_env_path(home_dir);
+        candidates.push_back(base / "bin" / archive_name);
+        candidates.push_back(base / "lib" / "salus" / archive_name);
+        candidates.push_back(base / "lib" / archive_name);
+    }
+    if (const char* user_home = std::getenv("HOME"); user_home && *user_home) {
+        candidates.push_back(trim_env_path(user_home) / ".local" / "lib" / "salus" / archive_name);
+    }
+    for (const char* sys_dir : {"/usr/local/lib/salus", "/usr/local/lib",
+                                "/opt/homebrew/lib/salus", "/opt/homebrew/lib", "/usr/lib/salus"}) {
+        candidates.push_back(fs::path(sys_dir) / archive_name);
+    }
+    if (const auto found = first_existing(candidates)) return *found;
+
+    const fs::path primary = compiler.parent_path() / archive_name;
+    const char* hint = sanitize_native
+                           ? " (install or provide libsalus_rt_sanitized.a alongside salus or under SALUS_HOME/lib/salus/)"
+                           : " (install or provide libsalus_rt.a alongside salus or under SALUS_HOME/lib/salus/)";
+    throw std::runtime_error("native runtime missing: " + primary.string() + hint);
 }
 
 bool has_link_flag_containing(const std::vector<std::string>& flags, std::string_view needle) {
@@ -593,13 +697,22 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     argv.push_back(nullptr);
     pid_t pid;
     const int err = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
-    if (err != 0) throw std::system_error(err, std::generic_category(), "starting " + words.front());
+    if (err != 0) throw_spawn_error(err, words.front(), "SALUS_CC");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for C shim compiler");
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string());
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        const std::string fname = src_c.filename().string();
+        std::string hint;
+        if (fname.find("db") != std::string::npos) {
+            hint = " (ensure SQLite3 development headers are installed: sqlite3.h)";
+        } else if (fname.find("tls") != std::string::npos || fname.find("http") != std::string::npos ||
+                   fname.find("audit") != std::string::npos || fname.find("crypto") != std::string::npos) {
+            hint = " (ensure OpenSSL development headers are installed or set OPENSSL_ROOT_DIR)";
+        }
+        throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string() + hint);
+    }
 }
 
 struct KcenonAdapterSpec {
@@ -891,7 +1004,7 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
     if (!fs::is_directory(prefix, ec) || ec) {
         throw std::runtime_error(
             "kcenon adapter prefix directory not found: " + prefix.string() +
-            " (pre-build adapters with CMake runtime/adapters or pass --kcenon-prefix DIR / SALUS_KCENON_PREFIX)");
+            " (provide a pre-built kcenon adapter prefix directory via --kcenon-prefix DIR or SALUS_KCENON_PREFIX)");
     }
 
     const auto adapters = expand_kcenon_adapters(raw_adapters);
@@ -1002,26 +1115,13 @@ void build_native(const Module& module, const std::string& source, const std::st
     validate_target_triple(target_triple);
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
+    const fs::path invoked_compiler = salus::modules::resolve_invoked_executable(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
     const fs::path sanitized = compiler.parent_path() / "libsalus_rt_sanitized.a";
-    fs::path archive = sanitize_native ? sanitized : runtime;
-    if (!target_triple.empty()) {
-        const char* archive_name = sanitize_native ? "libsalus_rt_sanitized.a" : "libsalus_rt.a";
-        const fs::path cross_archive = compiler.parent_path() / "lib" / target_triple / archive_name;
-        if (fs::is_regular_file(cross_archive)) {
-            archive = cross_archive;
-        } else if (!target_matches_host(target_triple)) {
-            throw std::runtime_error("cross-target runtime missing: " + cross_archive.string() +
-                                     " (build with: make -C compiler/prototype TARGET_TRIPLE=" + target_triple +
-                                     " target-runtime)");
-        }
-    }
-    if (!fs::is_regular_file(archive)) {
-        const char* hint = sanitize_native ? " (run make sanitized-runtime with the compiler's BUILD_DIR)" : "";
-        throw std::runtime_error("native runtime missing: " + archive.string() + hint);
-    }
+    const fs::path archive = find_runtime_archive(compiler, invoked_compiler, sanitize_native, target_triple);
     const fs::path resolved_dest = fs::weakly_canonical(dest);
     std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized, archive};
+    if (!invoked_compiler.empty()) inputs.push_back(invoked_compiler);
     for (const auto& imported : module.sources) inputs.emplace_back(imported); // 가져온 모듈도 덮어쓰지 않는다.
     for (const auto& input : inputs) {
         if (resolved_dest == input || (fs::exists(dest) && fs::exists(input) && fs::equivalent(input, dest)))
@@ -1076,7 +1176,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     }
     std::vector<std::string> effective_link_flags = link_flags;
     const auto repo_root = find_repo_root(compiler);
-    const auto stdlib_root = find_stdlib_root(compiler);
+    const auto stdlib_root = find_stdlib_root(compiler, invoked_compiler);
     const auto detected_domains = detect_stdlib_domains(module);
     if (backend.backend == "kcenon") {
         const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
@@ -1088,7 +1188,16 @@ void build_native(const Module& module, const std::string& source, const std::st
         if (adapters.empty()) adapters.emplace_back("pool");
         const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
-    } else if (stdlib_root && !detected_domains.empty()) {
+    } else if (!detected_domains.empty()) {
+        if (!stdlib_root) {
+            if (std::any_of(detected_domains.begin(), detected_domains.end(),
+                            [](const std::string& d) { return d != "pool"; })) {
+                throw std::runtime_error(
+                    "stdlib C shims/ABI headers not found for imported `salus.*` modules; "
+                    "ensure `share/salus/stdlib/salus` and `share/salus/runtime/abi` exist next to the `salus` binary, "
+                    "run `install.sh`, or set `SALUS_STDLIB_DIR` / `SALUS_HOME`");
+            }
+        } else {
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
         const std::string abi_digest = abi_headers_digest(*stdlib_root);
         auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
@@ -1143,6 +1252,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         maybe_add_shim("database", "sqlite_shim", nullptr, "libsalus_rt_kcenon_db", "sqlite_shim.o", true, false);
         maybe_add_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net", "tls_http_shim.o", false, true);
         maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, true);
+        }
     }
     link(mod_input, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
 #if defined(__APPLE__)
@@ -1326,7 +1436,8 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_vector_erase), decltype(&salus_vector_swap_erase),
                                 decltype(&salus_vector_retain_keep),
                                 decltype(&salus_vector_retain_reject), decltype(&salus_vector_retain_finish),
-                                decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow));
+                                decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow),
+                                decltype(&salus_audit_validate_phi_reason));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
@@ -1355,7 +1466,7 @@ __attribute__((destructor)) static void unregister_globals() {
                 salus_array_retain, salus_array_release, salus_array_for_write, new_object, salus_owned_cell, salus_owned_tag,
                 drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase,
                 salus_vector_swap_erase, salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
-                salus_arc_wrap, salus_arc_clone, salus_arc_borrow);
+                salus_arc_wrap, salus_arc_clone, salus_arc_borrow, salus_audit_validate_phi_reason);
     handle_ = candidate.release();
 #else
     (void)module;

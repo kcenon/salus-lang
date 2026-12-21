@@ -1,0 +1,21 @@
+// forbid-output: PRIVATE-SENTINEL
+module proof;
+import lib.hidden;
+
+struct Box<T> { value: T; }
+struct State<T>;
+struct Raw;
+struct Anonymized;
+
+fn c01() { let _x: State<Raw> = State::<Anonymized> {}; } // expect-error: E_TYPE expects State<Raw>
+fn c02() { let _x: Box<str> = Box::<String> { value: "owned" }; } // expect-error: E_TYPE the struct type arguments must match
+fn c03() { let _x = State::<Anonymized> {} as State<Raw>; } // expect-error: E_TYPE aggregate cast expects State<Raw>
+fn c04() { let _x = Box { value: 1 }; } // expect-error: E_TYPE requires one type argument
+fn c05() { let _x: Box = Box::<i32> { value: 1 }; } // expect-error: E_TYPE requires one type argument
+fn c06() { let _x = Raw::<i32> {}; } // expect-error: E_TYPE does not take a type argument
+fn c07() { let _x = State::<void> {}; } // expect-error: E_TYPE must be a storable value type
+fn c08() { let _x = Box::<i32> { value: true }; } // expect-error: E_TYPE expects i32
+fn c09() { let _x = hidden::reveal(); } // expect-error: E_MODULE_PRIVATE whose struct is private
+fn c10() { let _x = hidden::Secret::<i32> { payload: 1 }; } // expect-error: E_MODULE_PRIVATE private field
+fn c11() { let x = Box::<Phi<str>> { value: Phi::new("PRIVATE-SENTINEL") }; io::println(x); } // expect-error: E_PHI protected
+fn main() {}

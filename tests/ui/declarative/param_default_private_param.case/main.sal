@@ -1,0 +1,3 @@
+module proof;
+import codec;
+fn main() { io::println(codec::consume()); } // expect-error: E_MODULE_PRIVATE parameter `token`

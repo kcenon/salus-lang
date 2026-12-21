@@ -10,11 +10,13 @@
   "host": "Darwin-arm64",
   "paths": {
     "mir": {
+      "executed_in_salus": 42,
       "matched": 42,
       "mismatches": [],
       "rejected": 23
     },
     "native": {
+      "executed_in_salus": 42,
       "matched": 42,
       "mismatches": [],
       "rejected": 23

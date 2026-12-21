@@ -1,0 +1,5 @@
+module foreign;
+
+export struct Series { export id: i32; secret: i32; }
+struct Hidden {}
+export fn private_input(s: &Hidden) {}

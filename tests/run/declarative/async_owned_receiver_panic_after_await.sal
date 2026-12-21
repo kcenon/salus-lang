@@ -1,0 +1,20 @@
+// engines: both
+// expect-exit: 1
+// expect-audit: receiver
+// expect-audit: caller
+// expect-stderr: audit:receiver
+// expect-stderr: audit:caller
+// expect-stderr: async_owned_receiver_panic_after_await.sal:13:9: [E_RUNTIME] assertion failed
+module sample;
+struct Token {
+    label: str;
+    async fn close(self) {
+        time::sleep_until(1).await;
+        assert(false);
+    }
+    ~Token() { trace::audit(self.label); }
+}
+async fn main() {
+    let outer = Token { label: "caller" };
+    (Token { label: "receiver" }).close().await;
+}

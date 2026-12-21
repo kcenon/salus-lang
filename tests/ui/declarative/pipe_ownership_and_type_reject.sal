@@ -1,0 +1,15 @@
+module proof;
+
+struct Item {}
+struct Receiver {
+    fn take(&self, item: Item) {}
+    fn exclusive(&mut self, n: i32) {}
+}
+fn value(input: i32) -> i32 { input }
+
+fn c01() { let _ = 1 |> value(input: 2); } // expect-error: E_TYPE more than once
+fn c02() { let _ = true |> value(); } // expect-error: E_TYPE expects i32
+fn c03() { let r = Receiver {}; let x = Item {}; x |> r.take(); x |> r.take(); } // expect-error: E_MOVE moved value
+fn c04() { var r = Receiver {}; { r.exclusive(1); 0 } |> r.exclusive(); } // expect-error: E_BORROW mutable method receiver
+
+fn main() {}

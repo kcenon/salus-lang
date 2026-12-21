@@ -1,0 +1,2 @@
+module c; fn f() post(local) { let local = true; } // expect-error: E_NAME
+fn main() {}

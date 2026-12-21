@@ -5,6 +5,13 @@ on:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "stdlib/salus/pacs_bridge_shim.c"
+      - "stdlib/salus/framing_shim.c"
+      - "runtime/abi/**"
+      - "tests/fuzz/pacs_bridge_fuzz.cc"
+      - "tests/fuzz/framing_fuzz.cc"
+      - "tests/fuzz/corpus/pacs_bridge/**"
+      - "tests/fuzz/corpus/framing/**"
       - "review/m1-hu/**"
       - "review/m1-seeds.tsv"
       - "review/m1-hl7/**"
@@ -17,6 +24,7 @@ on:
       - "tests/m2/test_equivalence.py"
       - "tests/prototype/test_g3b_*.py"
       - "tests/prototype/test_m4_gateway_differential.py"
+      - "tests/prototype/test_rt_pacs_bridge_abi.py"
       - "docs/prereg/g1-decision-package.md"
       - "docs/prereg/m1-readiness.md"
       - "docs/prereg/m3-mvp-hazards.md"
@@ -26,14 +34,20 @@ on:
       - "spec/gateway-transitions.md"
       - "tools/gateway_journal.py"
       - "tools/quarantine_cli.py"
-      - "tools/med_dicom.py"
+      - "tools/product_fuzz_evidence.py"
       - "tools/g3b_reconcile_walkthrough.py"
-      - "tools/salus_evidence.py"
       - ".github/workflows/linux-x86-64-g3b.yml"
   pull_request:
     branches: [develop, main]
     paths:
       - "compiler/prototype/**"
+      - "stdlib/salus/pacs_bridge_shim.c"
+      - "stdlib/salus/framing_shim.c"
+      - "runtime/abi/**"
+      - "tests/fuzz/pacs_bridge_fuzz.cc"
+      - "tests/fuzz/framing_fuzz.cc"
+      - "tests/fuzz/corpus/pacs_bridge/**"
+      - "tests/fuzz/corpus/framing/**"
       - "review/m1-hu/**"
       - "review/m1-seeds.tsv"
       - "review/m1-hl7/**"
@@ -46,6 +60,7 @@ on:
       - "tests/m2/test_equivalence.py"
       - "tests/prototype/test_g3b_*.py"
       - "tests/prototype/test_m4_gateway_differential.py"
+      - "tests/prototype/test_rt_pacs_bridge_abi.py"
       - "docs/prereg/g1-decision-package.md"
       - "docs/prereg/m1-readiness.md"
       - "docs/prereg/m3-mvp-hazards.md"
@@ -55,9 +70,8 @@ on:
       - "spec/gateway-transitions.md"
       - "tools/gateway_journal.py"
       - "tools/quarantine_cli.py"
-      - "tools/med_dicom.py"
+      - "tools/product_fuzz_evidence.py"
       - "tools/g3b_reconcile_walkthrough.py"
-      - "tools/salus_evidence.py"
       - ".github/workflows/linux-x86-64-g3b.yml"
   workflow_dispatch:
 
@@ -94,19 +108,24 @@ jobs:
       - name: Build Salus prototype (#25)
         run: make -C compiler/prototype -j$(nproc) CXX=clang++
 
-      - name: Run classic CT HU 42-case independent oracle and MIR/native two-path comparison (#25)
+      - name: Run classic CT HU 42-case independent oracle, PACS bridge checks, and product fuzz suites (#25, #531)
         run: |
           set -euo pipefail
           python3 -IB review/m1-hu/oracle.py | tee artifacts/g3b-linux-x86-64/hu-oracle-42.txt
           python3 -IB review/m1-hu/compare_engines.py \
             --report-json artifacts/g3b-linux-x86-64/hu-two-paths-42.json
+          python3 -IB tests/m1/test_hu_oracle.py -v
           python3 -IB tests/m1/test_hu_two_paths.py -v
+          python3 -IB tests/prototype/test_rt_pacs_bridge_abi.py -v
           python3 -IB tests/prototype/test_g3b_reconcile_and_hu.py -v
           python3 -IB review/m4-gateway/diff_verify.py \
             --report-json artifacts/g3b-linux-x86-64/m4-gateway-diff.json
           python3 -IB tests/prototype/test_m4_gateway_differential.py -v
-          python3 -IB tests/prototype/test_g3b_dicom_defensive_fuzz.py -v \
+          python3 -IB tests/prototype/test_g3b_product_fuzz.py -v --runs 300 \
             --report-json artifacts/g3b-linux-x86-64/g3b-dicom-fuzz.json
+          python3 -IB tools/product_fuzz_evidence.py \
+            --validate g3b artifacts/g3b-linux-x86-64/g3b-dicom-fuzz.json \
+            --salus compiler/prototype/build/salus
 
       - name: Upload G3b Linux x86-64 evidence
         if: always()

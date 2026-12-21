@@ -1,0 +1,9 @@
+module experiment;
+
+fn c01() { let n: i32 = 16777217; let _ = n as f32; } // expect-error: E_TYPE cannot cast i32 to f32 without losing values
+fn c02() { let n: u32 = 4294967295; let _ = n as f32; } // expect-error: E_TYPE cannot cast u32 to f32 without losing values
+fn c03() { let n: i64 = 9007199254740993; let _ = n as f32; } // expect-error: E_TYPE cannot cast i64 to f32 without losing values
+fn c04() { let n: i64 = 9007199254740993; let _ = n as f64; } // expect-error: E_TYPE cannot cast i64 to f64 without losing values
+fn c05() { let n: i32 = 1; let _ = n as f32; } // expect-error: E_TYPE cannot cast i32 to f32 without losing values
+
+fn main() {}

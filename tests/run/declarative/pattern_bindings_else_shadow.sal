@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: 5
+// expect-stdout: 7
+module m;
+
+enum E { A(i32), B { n: i32 }, C }
+
+fn f(e: E) -> i32 {
+    let n: i32 = 5;
+    { let E::A(n) = e else { return n; }; n }
+}
+
+fn main() {
+    io::println(f(E::C));
+    io::println(f(E::A(7)));
+}

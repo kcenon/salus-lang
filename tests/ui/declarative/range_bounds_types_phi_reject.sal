@@ -1,0 +1,12 @@
+// forbid-output: PRIVATE-SENTINEL
+module range_reject;
+
+fn c1() { let n = 2; let _r = 0..n; } // expect-error: E_TYPE range end
+fn c2() { let _r = 0.5..3; } // expect-error: E_TYPE range start
+fn c3() { let _r = 0..1[ms]; } // expect-error: E_TYPE range end
+fn c4() { let _r = Phi::new("PRIVATE-SENTINEL")..0; } // expect-error: E_PHI range start
+fn c5() { let _r = true || false..2; } // expect-error: E_TYPE range start
+fn c6() { let _r = 0..2 < 3; } // expect-error: E_TYPE range end
+fn c7() { let _r: Range<f64> = 0..2; } // expect-error: E_TYPE Range<i32>
+fn c8() { for 1 in 0..2 {} } // expect-error: E_MATCH refutable
+fn main() {}

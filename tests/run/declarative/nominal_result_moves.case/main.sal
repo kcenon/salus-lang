@@ -1,0 +1,35 @@
+// engines: both
+// expect-stdout: 7
+// expect-stdout: 7
+// expect-stdout: 8
+// expect-stdout: 8
+// expect-stdout: 3
+// expect-stdout: 7
+// expect-stdout: 7
+module sample;
+
+import assets as api;
+import bridge.{Picked, Outcome};
+
+struct Received { item: Result<Picked>; }
+
+fn read(value: Result<Picked, Error>) -> i32 {
+    let packet = Received { item: value };
+    match packet.item { Result::Ok(volume) => volume.id, Result::Err(_) => 0 }
+}
+
+fn report(value: Result<Outcome>) {
+    match value {
+        Result::Ok(Outcome::Ready(id)) => io::println(id),
+        Result::Err(Error::OutOfRange(actual, _, _)) => io::println(actual),
+    };
+}
+
+fn main() {
+    let _: [Result<Picked>; 0] = [];
+    let sample: Result<api::Volume> = Picked::load(true);
+    io::println(read(sample));
+    io::println(read(api::inferred()));
+    report(api::wrap(false));
+    report(api::wrap(true));
+}

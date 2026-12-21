@@ -18,8 +18,56 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
-import net_audit_policy  # noqa: E402
-import salus_sbom_provenance as sp  # noqa: E402
+import drill_audit  # noqa: E402
+
+
+def _resolve_salus_binary(salus_path: Path | None = None) -> Path:
+    if salus_path is not None:
+        return Path(salus_path).resolve()
+    env_bin = os.environ.get("SALUS_BIN")
+    if env_bin:
+        return Path(env_bin).resolve()
+    return (ROOT / "compiler" / "prototype" / "build" / "salus").resolve()
+
+
+def _run_salus_sbom(
+    source_path: Path, *, kcenon_lock: Path | None = None, salus_path: Path
+) -> dict:
+    cmd = [str(salus_path), "sbom", "--json", "--format", "cyclonedx"]
+    if kcenon_lock is not None:
+        cmd.extend(["--kcenon-lock", str(kcenon_lock)])
+    cmd.append(str(source_path))
+    res = subprocess.run(cmd, text=True, capture_output=True, timeout=60, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"salus sbom failed: {res.stderr.strip() or res.stdout.strip()}")
+    return json.loads(res.stdout)
+
+
+def _run_salus_provenance(
+    binary_path: Path, source_path: Path, *, kcenon_lock: Path | None = None, salus_path: Path
+) -> dict:
+    cmd = [str(salus_path), "provenance", "-b", str(binary_path), "--json"]
+    if kcenon_lock is not None:
+        cmd.extend(["--kcenon-lock", str(kcenon_lock)])
+    cmd.append(str(source_path))
+    res = subprocess.run(cmd, text=True, capture_output=True, timeout=90, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"salus provenance failed: {res.stderr.strip() or res.stdout.strip()}")
+    return json.loads(res.stdout)
+
+
+def _check_deployment_integrity(binary_path: Path, prov: dict, *, salus_path: Path) -> str:
+    with tempfile.NamedTemporaryFile("w", suffix=".prov.json", delete=False, encoding="utf-8") as tf:
+        json.dump(prov, tf)
+        prov_path = Path(tf.name)
+    try:
+        res = subprocess.run(
+            [str(salus_path), "verify-binary", "--provenance", str(prov_path), str(binary_path)],
+            text=True, capture_output=True, timeout=30, check=False,
+        )
+        return "OK" if res.returncode == 0 else "HALT_AND_QUARANTINE"
+    finally:
+        prov_path.unlink(missing_ok=True)
 
 MAX_ACK_HOURS = 48.0
 MAX_SOUP_TRIAGE_HOURS = 72.0
@@ -229,7 +277,7 @@ def _release_build(binary: Path, src: Path, out_bin: Path, cache_dir: Path) -> N
 def run_simulated_drill(salus_path: Path | None = None) -> dict:
     started_mono = time.monotonic()
     reported_utc = _utc_now()
-    binary = sp.resolve_salus_binary(salus_path)
+    binary = _resolve_salus_binary(salus_path)
 
     if not KCENON_LOCK_PATH.is_file():
         raise FileNotFoundError(f"E_KCENON_LOCK: missing {KCENON_LOCK_PATH}")
@@ -290,9 +338,9 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
             raise RuntimeError("E_CVD_BUILD: empty patched binary")
         tampered.write_bytes(bin_bytes[:-1] + bytes([bin_bytes[-1] ^ 0xFF]))
 
-        sbom_prepatch = sp.run_salus_sbom(src_prepatch, kcenon_lock=vuln_lock_path, salus_path=binary)
-        sbom_patched = sp.run_salus_sbom(src_patched, kcenon_lock=KCENON_LOCK_PATH, salus_path=binary)
-        sbom_standalone = sp.run_salus_sbom(src_patched, salus_path=binary)
+        sbom_prepatch = _run_salus_sbom(src_prepatch, kcenon_lock=vuln_lock_path, salus_path=binary)
+        sbom_patched = _run_salus_sbom(src_patched, kcenon_lock=KCENON_LOCK_PATH, salus_path=binary)
+        sbom_standalone = _run_salus_sbom(src_patched, salus_path=binary)
 
         soup_info = _verify_real_soup_inventory_and_sbom(sbom_patched, sbom_standalone, fixed_commit)
         sboms = {"1.0.1": sbom_prepatch, "1.0.2": sbom_patched}
@@ -302,19 +350,19 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
         triaged_utc = _utc_now()
         soup_triage_hours = validate_soup_triage_sla(reported_utc, triaged_utc)
 
-        reproducible = sp.verify_reproducible(build_a, build_b)
+        reproducible = build_a.read_bytes() == build_b.read_bytes()
         if not reproducible:
             raise RuntimeError("E_CVD_REPRO: patched --release builds were not bit-identical")
 
-        prov_prepatch = sp.run_salus_provenance(build_prepatch, src_prepatch, salus_path=binary)
-        prov_patched = sp.run_salus_provenance(build_a, src_patched, salus_path=binary)
+        prov_prepatch = _run_salus_provenance(build_prepatch, src_prepatch, salus_path=binary)
+        prov_patched = _run_salus_provenance(build_a, src_patched, salus_path=binary)
         if prov_patched.get("host_release_comparison") != "match" or prov_patched.get("reproducible") is not True:
             raise RuntimeError(f"E_CVD_PROVENANCE: unexpected patched provenance {prov_patched}")
 
-        prov_kcenon_pre = sp.run_salus_provenance(
+        prov_kcenon_pre = _run_salus_provenance(
             build_prepatch, src_prepatch, kcenon_lock=vuln_lock_path, salus_path=binary
         )
-        prov_kcenon_patched = sp.run_salus_provenance(
+        prov_kcenon_patched = _run_salus_provenance(
             build_a, src_patched, kcenon_lock=KCENON_LOCK_PATH, salus_path=binary
         )
         provenance_diff = diff_provenance(
@@ -326,15 +374,15 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
         if not provenance_diff["binary_digest_changed"] or not provenance_diff.get("kcenon_lock_digest_changed"):
             raise RuntimeError(f"E_CVD_DIFF: expected provenance & lockfile digests to change: {provenance_diff}")
 
-        integrity_ok = sp.check_deployment_integrity(build_b, prov_patched, salus_path=binary)
-        integrity_prepatch = sp.check_deployment_integrity(build_prepatch, prov_patched, salus_path=binary)
-        integrity_tampered = sp.check_deployment_integrity(tampered, prov_patched, salus_path=binary)
+        integrity_ok = _check_deployment_integrity(build_b, prov_patched, salus_path=binary)
+        integrity_prepatch = _check_deployment_integrity(build_prepatch, prov_patched, salus_path=binary)
+        integrity_tampered = _check_deployment_integrity(tampered, prov_patched, salus_path=binary)
 
-    bus = net_audit_policy.SeparatedTelemetryBus()
-    bus.security.append("kcenon", "CVD_INTAKE_ACK", report.defect_id)
-    bus.security.append("kcenon", "CVD_SBOM_IMPACT_IDENTIFIED", ",".join(affected))
-    bus.security.append("kcenon", "CVD_SOUP_ADVISORY_TRIAGED", f"{TARGET_SOUP_COMPONENT}@{fixed_commit[:12]}")
-    bus.security.append("kcenon", "CVD_PATCH_VERIFIED", prov_patched["binary_digest"])
+    audit_chain = drill_audit.SecurityAuditChain()
+    audit_chain.append("kcenon", "CVD_INTAKE_ACK", report.defect_id)
+    audit_chain.append("kcenon", "CVD_SBOM_IMPACT_IDENTIFIED", ",".join(affected))
+    audit_chain.append("kcenon", "CVD_SOUP_ADVISORY_TRIAGED", f"{TARGET_SOUP_COMPONENT}@{fixed_commit[:12]}")
+    audit_chain.append("kcenon", "CVD_PATCH_VERIFIED", prov_patched["binary_digest"])
 
     elapsed_seconds = round(time.monotonic() - started_mono, 3)
     return {
@@ -361,8 +409,8 @@ def run_simulated_drill(salus_path: Path | None = None) -> dict:
         "sbom_diff": sbom_diff,
         "provenance_diff": provenance_diff,
         "runtime_output": runtime_out,
-        "audit_chain_valid": bus.security.verify_integrity(),
-        "audit_events": len(bus.security.records),
+        "audit_chain_valid": audit_chain.verify_integrity(),
+        "audit_events": len(audit_chain.records),
         "runtime_soup_drill": {
             "defect_id": report.defect_id,
             "linked_component": "monocypher",

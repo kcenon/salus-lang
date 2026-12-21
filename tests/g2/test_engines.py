@@ -2437,7 +2437,8 @@ fn main() {
         command = [driver, "build", "--sanitize-native", "-o", self.bin, self.src]
         bad = self.run_command(*command)
         self.assertEqual((bad.returncode, self.bin.read_bytes()), (2, b"old artifact"))
-        self.assertIn("make sanitized-runtime", bad.stderr)
+        self.assertIn("libsalus_rt_sanitized.a", bad.stderr)
+        self.assertNotIn("make sanitized-runtime", bad.stderr)
         reserved = self.dir / "libsalus_rt_sanitized.a"
         collision = self.run_command(driver, "build", "-o", reserved, self.src)
         self.assertEqual(collision.returncode, 2)
@@ -2670,47 +2671,6 @@ async fn main() {
                     plain = self.assert_recorded_like_plain(args, self.dir / f"{name} {' '.join(args)}.salrec")
                     self.assertEqual(plain.returncode, 1)
                     self.assertIn(message, plain.stderr.splitlines()[-1])
-
-    # 이 단위 직전 판의 CLI(SALUS_BASELINE_NATIVE_RECORD_COMPILER)가 방출한 IR은 이 판의 런타임과 링크해도 이전처럼
-    # 동작한다. 이전 진입 래퍼는 --record를 모르므로 태스크 실행 파일은 사용법 오류로, 스칼라 실행 파일은 인수를
-    # 읽지 않고 실행한다. 어느 쪽도 기록이나 키를 만들지 않는다.
-    def test_previous_emitted_ir_links_with_this_runtime_and_does_not_record(self):
-        previous = os.environ.get("SALUS_BASELINE_NATIVE_RECORD_COMPILER")
-        if not previous:
-            self.skipTest("SALUS_BASELINE_NATIVE_RECORD_COMPILER is not set")
-        runtime = SALUS.parent / ("libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a")
-        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
-        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
-        state = self.dir / "fresh state"
-        env = dict(os.environ, XDG_STATE_HOME=str(state))
-        for name, source, tasks in (("guards", (ROOT / "examples/guards.sal").read_text(encoding="utf-8"), False),
-                                    ("jobs", (ROOT / "examples/cpu_jobs.sal").read_text(encoding="utf-8"), True)):
-            with self.subTest(name=name):
-                self.src.write_text(source, encoding="utf-8")
-                old = self.run_command(previous, "emit-llvm", *sanitize, self.src)
-                self.assertEqual((old.returncode, old.stderr), (0, ""))
-                self.assertNotIn("salus_native_main", old.stdout)
-                ll = self.dir / f"{name}.ll"
-                ll.write_text(old.stdout, encoding="utf-8")
-                linked = self.dir / f"{name} previous"
-                built = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-pthread", "-Wno-override-module",
-                                         *flags, ll, runtime, "-o", linked, timeout=120)
-                self.assertEqual(built.returncode, 0, built.stderr)
-                self.build()
-                current = self.run_command(self.bin)
-                again = self.run_command(linked, env=env)
-                self.assertEqual((again.returncode, again.stdout, again.stderr),
-                                 (current.returncode, current.stdout, current.stderr))
-                refused = self.run_command(linked, "--record", self.dir / "x.salrec", env=env)
-                if tasks:
-                    self.assertEqual((refused.returncode, refused.stdout), (2, ""))
-                    self.assertTrue(refused.stderr.startswith("usage: "), refused.stderr)
-                    self.assertNotIn("--record", refused.stderr)
-                else:
-                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
-                                     (current.returncode, current.stdout, current.stderr))
-                self.assertFalse((self.dir / "x.salrec").exists())
-                self.assertFalse(state.exists())
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():

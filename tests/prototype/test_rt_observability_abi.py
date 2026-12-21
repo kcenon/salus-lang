@@ -55,6 +55,18 @@ export fn main() -> i32 {
 
     if audit::append(ah, "gateway-svc", "FHIR_CREATE", "Patient/pat-01", 1000) != 0 { return 14; }
     if audit::append(ah, "gateway-svc", "DICOM_STORE", "SOP/1.2.3", 1005) != 0 { return 15; }
+    // Audit channel must refuse raw PHI, credential tokens, SSN/RRN, and record delimiters (-1).
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "PHI:HongGilDong", 1006) != -1 { return 37; }
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "PatientName=Kim", 1006) != -1 { return 38; }
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "patient_name=Kim", 1006) != -1 { return 39; }
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "123-45-6789", 1006) != -1 { return 40; }
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "9001011234567", 1006) != -1 { return 41; }
+    if audit::append(ah, "gateway-svc", "PHI_TEST", "Bearer secret-token", 1006) != -1 { return 42; }
+    if audit::append(ah, "PHI:Actor", "READ", "Study/1", 1006) != -1 { return 43; }
+    if audit::append(ah, "gateway-svc", "BAD\\nACT", "Study/1", 1006) != -1 { return 44; }
+    if audit::append(ah, "gateway-svc", "BAD|ACT", "Study/1", 1006) != -1 { return 45; }
+    if audit::append(ah, "gateway-svc", "BAD_RES", "Study\\r1", 1006) != -1 { return 46; }
+    if audit::append(ah, "gateway-svc", "BAD_RES", "Study|1", 1006) != -1 { return 47; }
     if audit::close(ah) != 0 { return 16; }
 
     // H3 regression (#241): reopen existing audit log, append, and verify full chain across restart.
@@ -175,6 +187,9 @@ class TestRtObservabilityAbi(unittest.TestCase):
             run = subprocess.run([str(obs_bin), str(audit_file), str(log_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"obs run failed rc={run.returncode}: {run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"obs assertions failed:\n{run.stdout}\n{run.stderr}")
+            audit_text = audit_file.read_text(encoding="utf-8")
+            for forbidden_secret in ("HongGilDong", "PatientName", "123-45-6789", "9001011234567", "secret-token"):
+                self.assertNotIn(forbidden_secret, audit_text)
             if os.name == "posix":
                 self.assertEqual(audit_file.stat().st_mode & 0o777, 0o600, "audit log must be 0600")
                 self.assertEqual(log_file.stat().st_mode & 0o777, 0o600, "operational log must be 0600")

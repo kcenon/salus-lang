@@ -4,6 +4,7 @@ module gw.ingest;
 import salus.hl7;
 import salus.fhir;
 import salus.json;
+import salus.crypto;
 
 export struct IngestError {
     export code: str;
@@ -39,11 +40,17 @@ fn is_supported_event(msg_type: str) -> bool {
     msg_type == "ADT^A01" || msg_type == "ORM^O01" || msg_type == "ORU^R01"
 }
 
-// HL7 v2 원문을 검증·파싱하고 PHI를 Phi<str>로 격리한 뒤 비식별 FHIR R4 JSON을 생성한다.
+// HL7 v2 원문을 검증·파싱하고 PHI를 Phi<str>로 격리한 뒤 HMAC-SHA256 가명화 기반 비식별 FHIR R4 JSON을 생성한다.
 #[req("REQ-GW-INGEST")]
 #[req("REQ-GW-PHI")]
 #[risk_control("RC-GW-PHI-ISOLATION", hazard = "HAZ-GW-PHI-LEAK")]
-export fn ingest_hl7_to_fhir(raw_hl7: str) -> Result<IngestResult, IngestError> {
+export fn ingest_hl7_to_fhir(raw_hl7: str, mrn_hmac_key: str) -> Result<IngestResult, IngestError> {
+    if text::byte_len(mrn_hmac_key) < 16 {
+        return Err(IngestError {
+            code: "E_GW_WEAK_KEY",
+            detail: "MRN HMAC pseudonymization key must be at least 16 bytes",
+        });
+    }
     let parsed = hl7::parse(raw_hl7);
     match parsed {
         Err(e) => return Err(IngestError { code: e.code, detail: e.detail }),
@@ -65,7 +72,7 @@ export fn ingest_hl7_to_fhir(raw_hl7: str) -> Result<IngestResult, IngestError> 
             let assign_auth = msg.component("PID", 3, 4).unwrap_or("");
             let patient_mrn: Phi<str> = Phi::new(raw_mrn);
             let patient_name: Phi<str> = Phi::new(msg.component("PID", 5, 1).unwrap_or(""));
-            let fhir_id = pseudonymize_mrn(raw_mrn, assign_auth);
+            let fhir_id = pseudonymize_mrn(raw_mrn, assign_auth, mrn_hmac_key);
             let patient = fhir::FhirPatient { id: fhir_id, family: "", given: "", birth_date: "", gender: map_hl7_gender(msg.field("PID", 8).unwrap_or("")) };
             let json_res = fhir::build_patient_json(&patient);
             match json_res {
@@ -119,49 +126,11 @@ export fn summarize_fhir_json(fhir_json: str) -> str {
     f"{rt}/{id}({gender})"
 }
 
-fn hex_nibble(v: i64) -> str {
-    let digits = "0123456789abcdef";
-    let idx = if v >= 0 && v < 16 {
-        text::parse_i32(f"{v}")
-    } else {
-        0
-    };
-    text::slice(digits, idx, idx + 1)
-}
-
-fn hex6(v: i64) -> str {
-    var x = v % 16777216;
-    if x < 0 {
-        x += 16777216;
-    }
-    var out = "";
-    var p: i64 = 1048576;
-    let radix: i64 = 16;
-    var step: i32 = 0;
-    while step < 6 {
-        let q = x / p;
-        out = f"{out}{hex_nibble(q % radix)}";
-        x = x % p;
-        if p > 1 {
-            p = p / radix;
-        }
-        step += 1;
-    }
-    out
-}
-
-fn pseudonymize_mrn(raw_mrn: str, assign_auth: str) -> str {
-    let key = f"{raw_mrn}:{assign_auth}";
-    let n = text::byte_len(key);
-    var h1: i64 = 146527;
-    var h2: i64 = 987653;
-    var i: i32 = 0;
-    while i < n {
-        let bi: i32 = text::byte_at(key, i);
-        let b: i64 = bi.into();
-        h1 = (h1 * 131 + b + 1) % 2147483647;
-        h2 = (h2 * 257 + b * 3 + 7) % 2147483629;
-        i += 1;
-    }
-    f"pat-{hex6(h1)}{hex6(h2)}"
+fn pseudonymize_mrn(raw_mrn: str, assign_auth: str, mrn_hmac_key: str) -> str {
+    let mrn_len = text::byte_len(raw_mrn);
+    let auth_len = text::byte_len(assign_auth);
+    let canonical = f"salus-gw-mrn-v1|{mrn_len}:{raw_mrn}|{auth_len}:{assign_auth}";
+    let mac = crypto::hmac_sha256_hex(mrn_hmac_key, canonical);
+    let tag = text::slice(mac, 0, 32);
+    f"pat-{tag}"
 }

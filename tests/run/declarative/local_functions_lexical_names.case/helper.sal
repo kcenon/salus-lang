@@ -1,0 +1,7 @@
+module helper;
+fn tax(n: i32) -> i32 { n + 1 }
+export fn work(n: i32) -> i32 {
+    fn prepare(x: i32) -> i32 { tax(x) }
+    fn choose(value: i32 = prepare(2)) -> i32 { prepare(value) }
+    choose() + choose(value: n)
+}

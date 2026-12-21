@@ -1,0 +1,10 @@
+module sample;
+
+struct Series { id: i32; }
+fn read(s: &Series, following: i32) -> i32 { s.id + following }
+async fn later() -> i32 { 2 }
+
+async fn c01() { let series = Series { id: 7 }; task::scope(async |group| { group.spawn_parallel(read(&series, 0)); }).await; } // expect-error: E_BORROW child task cannot capture
+async fn c02() { let series = Series { id: 7 }; let n = read(&series, later().await); } // expect-error: E_BORROW cannot live across a suspension
+
+fn main() {}

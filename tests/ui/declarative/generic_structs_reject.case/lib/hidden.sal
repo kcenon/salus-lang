@@ -1,0 +1,5 @@
+module lib.hidden;
+struct Unseen;
+export struct Public<T>;
+export fn reveal() -> Public<Unseen> { Public::<Unseen> {} }
+export struct Secret<T> { payload: T; }

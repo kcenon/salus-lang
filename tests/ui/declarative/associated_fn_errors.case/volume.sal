@@ -1,0 +1,9 @@
+module volume;
+
+export struct Volume { export id: i32; export fn sample() -> Volume { Volume { id: 1 } } }
+export struct RenderJob {
+    volume: Volume;
+    export fn new(volume: Volume) -> RenderJob { RenderJob { volume: volume } }
+    fn hidden() -> i32 { 2 }
+}
+struct Hidden { export fn run() -> i32 { 3 } }

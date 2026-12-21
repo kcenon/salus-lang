@@ -1,0 +1,46 @@
+// engines: both
+// expect-stdout: 코드
+// expect-stdout: 코드
+// expect-stdout: argument
+// expect-stdout: field
+// expect-stdout: borrowed
+// expect-stdout: fallback
+// expect-stdout: original
+// expect-stdout: replacement
+// expect-stdout: 17
+// expect-stdout: 19
+// expect-stdout: -5
+module demo;
+struct Display {
+    fn into(&self) -> i32 { 17 }
+    fn clone(&self) -> i32 { 19 }
+}
+struct Data { text: String; }
+fn result() -> Result<String> {
+    let owner = String::from("borrowed");
+    let view: &str = &owner;
+    Ok(view.into())
+}
+fn take(value: String) { io::println(value); }
+fn main() {
+    let typed: String = "코드".into();
+    take(typed.clone());
+    take(typed);
+    take("argument".into());
+    let data = Data { text: "field".into() };
+    io::println(data.text);
+    match result() { Ok(text) => take(text), Err(_) => assert(false) };
+    let empty: String? = None;
+    take(empty ?? "fallback".into());
+    var owner: String = "original".into();
+    let copied: String = (&owner).into();
+    owner = "replacement".into();
+    take(copied);
+    take(owner);
+    let shown = Display {};
+    io::println(shown.into());
+    io::println(shown.clone());
+    let n: i32 = -5;
+    let wide: i64 = n.into();
+    io::println(wide);
+}

@@ -1,0 +1,25 @@
+module proof;
+
+struct Feed { async fn next(&self) -> bool? { Some(false) } }
+struct FeedEmpty;
+struct FeedSync { fn next(&self) -> bool? { None } }
+struct FeedByVal { async fn next(self) -> bool? { None } }
+struct FeedDefault { async fn next(&self, n: i32 = 0) -> bool? { None } }
+struct FeedInt { async fn next(&self) -> i32 { 1 } }
+struct Box {
+    field: Feed;
+    async fn consume(&self) { for await _ in self.field {} } // expect-error: E_BORROW needs an owned producer
+}
+
+fn c01() { for await _ in (Feed {}) {} } // expect-error: E_TYPE only available in an async function
+async fn c02() { for await _ in (FeedEmpty {}) {} } // expect-error: E_TYPE async fn next(&self)
+async fn c03() { for await _ in (FeedSync {}) {} } // expect-error: E_TYPE async fn next(&self)
+async fn c04() { for await _ in (FeedByVal {}) {} } // expect-error: E_TYPE async fn next(&self)
+async fn c05() { for await _ in (FeedDefault {}) {} } // expect-error: E_TYPE async fn next(&self)
+async fn c06() { for await _ in (FeedInt {}) {} } // expect-error: E_TYPE to return Option<T>
+async fn c07() { for await true in (Feed {}) {} } // expect-error: E_MATCH refutable for pattern
+async fn c08() { let feed = Feed {}; for await _ in feed {} feed.next().await; } // expect-error: E_MOVE use of moved value
+async fn c09() { for await _ in (Arc::new(Feed {})) {} } // expect-error: E_TYPE async fn next(&self)
+async fn c11() { let xs = Vec::<i32>::new(); for _ in &xs { for await _ in (Feed {}) {} } } // expect-error: E_BORROW shared Vec iteration cannot live across a suspension
+
+fn main() {}

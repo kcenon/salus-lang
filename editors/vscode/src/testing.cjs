@@ -5,6 +5,7 @@ const { resolveCompiler, resolveClang, savedSource } = require("./compiler.cjs")
 const { inspectSource } = require("./inspect.cjs");
 const { diagnosticOffsets, findProject } = require("./lint.cjs");
 const { runSuite } = require("./test-process.cjs");
+const { t } = require("./i18n.cjs");
 
 function activateTesting(context) {
   const controller = vscode.tests.createTestController("salus-tests", "Salus");
@@ -75,7 +76,7 @@ function activateTesting(context) {
       if (error.code === "FileNotFound" || error.code === "ENOENT") { controller.items.delete(key); return; }
       const file = fileItem(uri);
       file.children.replace([]);
-      file.error = "테스트를 검색할 수 없습니다. 컴파일러 경로와 확장 0.17.0 이상에 포함된 Salus 처리계를 확인하세요.";
+      file.error = t("Cannot discover tests. Verify compiler path and Salus 0.17.0+ toolchain.");
       return file;
     } finally {
       if (jobs.get(key) === job) jobs.delete(key);
@@ -109,7 +110,7 @@ function activateTesting(context) {
   function failureMessage(issue, document, version) {
     const other = issue.origin || (issue.file && path.resolve(issue.file) !== path.resolve(document.uri.fsPath) ? issue : undefined);
     const where = other ? ` (${other.file}:${other.line}:${other.column})` : "";
-    const message = new vscode.TestMessage(issue.code === "E_TEST_TOOL" ? "Salus 컴파일러와 네이티브 링커를 확인하세요." :
+    const message = new vscode.TestMessage(issue.code === "E_TEST_TOOL" ? t("Check Salus compiler and native linker.") :
       "[" + issue.code + "] " + issue.message + where);
     if (document.version !== version || (other && !issue.origin)) return message;
     const row = Math.min(issue.line - 1, document.lineCount - 1);
@@ -188,8 +189,8 @@ function activateTesting(context) {
   }
 
   const profiles = new Map();
-  for (const [engine, name] of [["ast", "AST 인터프리터"], ["both", "인터프리터와 네이티브 비교"],
-    ["mir", "MIR 인터프리터"], ["native", "네이티브"]]) {
+  for (const [engine, name] of [["ast", t("AST Interpreter")], ["both", t("Compare AST, MIR & Native")],
+    ["mir", t("MIR Interpreter")], ["native", t("Native")]]) {
     profiles.set(engine, controller.createRunProfile(name, vscode.TestRunProfileKind.Run,
       (request, token) => runTests(request, token, engine), engine === "ast"));
   }
@@ -197,7 +198,7 @@ function activateTesting(context) {
     const uri = await savedSource(arg);
     if (!uri) return;
     const file = await currentFile(uri);
-    if (!file) { vscode.window.showInformationMessage("이 파일에서 #[test] 함수를 찾지 못했습니다."); return; }
+    if (!file) { vscode.window.showInformationMessage(t("No #[test] functions found in this file.")); return; }
     let include = [file], verifies;
     if (chooseId && !file.error) {
       const byId = new Map();
@@ -207,8 +208,8 @@ function activateTesting(context) {
           byId.get(tag.id).push(item);
         }
       });
-      if (!byId.size) { vscode.window.showInformationMessage("이 파일에 #[verifies]로 연결한 테스트가 없습니다."); return; }
-      verifies = await vscode.window.showQuickPick([...byId.keys()].sort(), {title: "테스트할 요구사항 또는 위험 통제 ID"});
+      if (!byId.size) { vscode.window.showInformationMessage(t("No #[verifies] tests found in this file.")); return; }
+      verifies = await vscode.window.showQuickPick([...byId.keys()].sort(), {title: t("Requirement or Risk Control ID to Test")});
       if (!verifies) return;
       include = byId.get(verifies);
     }

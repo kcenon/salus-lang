@@ -1,0 +1,4 @@
+module ax;
+fn active(c: AtomicI32) -> bool { c.load() == 1 }
+fn test_fn(c: AtomicI32) pre(active(c)) {} // expect-error: E_TYPE
+fn main() {}

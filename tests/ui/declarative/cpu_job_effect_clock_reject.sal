@@ -1,0 +1,8 @@
+module jobs;
+
+fn clock() -> i32 { time::now() }
+fn read() -> i32 { clock() }
+
+async fn main() {
+    task::scope(async |s| { s.spawn_parallel(read()); }).await; // expect-error: E_TYPE read the clock
+}

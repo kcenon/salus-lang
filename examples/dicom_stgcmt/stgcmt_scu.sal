@@ -1,0 +1,224 @@
+// DICOM Storage Commitment Push Model (SOP Class 1.2.840.10008.1.20.1) SCU 및 지연 복구 리스너 CLI다.
+// 모드:
+// - same <port> <called_ae> <syntax> <role_mode(default|scu|scp|both)> <tx_uid> <class|inst lines...> ""
+// - request <port> <called_ae> <syntax> <scu_journal_path> <tx_uid> <created_tick> <max_delay_ticks> <class|inst lines...> ""
+// - listen <scu_journal_path> <reply_tick> <restarted(0|1)> <require_scp_role(0|1)>
+module stgcmt_scu;
+
+import stgcmt.wire;
+
+fn syntax_code(name: str) -> i32 {
+    match name {
+        "implicit" => 0,
+        "explicit" => 1,
+        "both" => 2,
+        _ => -1,
+    }
+}
+
+fn role_code(name: str) -> i32 {
+    match name {
+        "default" => 0,
+        "scu" => 1,
+        "scp" => 2,
+        "both" => 3,
+        _ => -1,
+    }
+}
+
+fn read_sop_items() -> (bool, Vec<wire::SopRef>) {
+    var items = Vec::<wire::SopRef>::new();
+    while true {
+        let line = wire::input_line();
+        if line == "" {
+            break;
+        }
+        if items.len() >= 16 || text::byte_len(line) > 256 || text::field_count(line, "|") != 2 {
+            return (false, items);
+        }
+        let cls = text::field(line, "|", 0);
+        let inst = text::field(line, "|", 1);
+        if !wire::valid_uid(cls) || !wire::valid_uid(inst) {
+            return (false, items);
+        }
+        items.push(wire::SopRef { sop_class_uid: cls, sop_instance_uid: inst });
+    }
+    (items.len() >= 1, items)
+}
+
+fn syntax_name(explicit_used: bool) -> str {
+    if explicit_used {
+        "explicit"
+    } else {
+        "implicit"
+    }
+}
+
+fn run_same() -> i32 {
+    let port = wire::read_port();
+    let called_ae = wire::read_called_title();
+    let syntax = syntax_code(wire::input_line());
+    let role = role_code(wire::input_line());
+    let tx_uid = wire::input_line();
+    let (items_ok, items) = read_sop_items();
+    if port == 0 || called_ae == "" || syntax < 0 || role < 0 || !wire::valid_uid(tx_uid) || !items_ok {
+        io::println("invalid scu configuration");
+        return 2;
+    }
+
+    let req = wire::ActionRequest { error_code: 0, transaction_uid: tx_uid, items };
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let (ok, act_status, explicit_used, rep) = wire::send_action_request_session(
+        stream,
+        called_ae,
+        syntax,
+        role,
+        &req,
+        true,
+    );
+    tcp::close_stream(stream);
+    if !ok {
+        io::println("stgcmt same failed");
+        return 1;
+    }
+    let syn_label = syntax_name(explicit_used);
+    if act_status != 0 {
+        io::println(f"action_error tx={tx_uid} status={act_status} syntax={syn_label} released");
+        return 0;
+    }
+    wire::print_event_items(tx_uid, &rep, true);
+    let gate = if rep.event_type_id == 1 && rep.failed.len() == 0 {
+        "ALLOW_ALL"
+    } else {
+        "HOLD"
+    };
+    let c_cnt = rep.committed.len();
+    let f_cnt = rep.failed.len();
+    io::println(
+        f"report tx={rep.transaction_uid} event={rep.event_type_id} committed={c_cnt} failed={f_cnt} gate={gate} syntax={syn_label} released",
+    );
+    0
+}
+
+fn run_request() -> i32 {
+    let port = wire::read_port();
+    let called_ae = wire::read_called_title();
+    let syntax = syntax_code(wire::input_line());
+    let journal_path = wire::input_line();
+    let tx_uid = wire::input_line();
+    let created_tick = wire::parse_decimal(wire::input_line(), 100000000);
+    let max_delay_ticks = wire::parse_decimal(wire::input_line(), 100000000);
+    let (items_ok, items) = read_sop_items();
+    if port == 0 || called_ae == "" || syntax < 0 || journal_path == "" ||
+    !wire::valid_uid(tx_uid) || created_tick < 0 || max_delay_ticks <= 0 || !items_ok {
+        io::println("invalid request configuration");
+        return 2;
+    }
+
+    var saved_items = Vec::<wire::SopRef>::new();
+    var idx: i32 = 0;
+    while idx < items.len() {
+        saved_items.push(wire::SopRef {
+            sop_class_uid: items[idx].sop_class_uid,
+            sop_instance_uid: items[idx].sop_instance_uid,
+        });
+        idx += 1;
+    }
+    let req = wire::ActionRequest { error_code: 0, transaction_uid: tx_uid, items };
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let (ok, act_status, explicit_used, _) = wire::send_action_request_session(
+        stream,
+        called_ae,
+        syntax,
+        0,
+        &req,
+        false,
+    );
+    tcp::close_stream(stream);
+    if !ok {
+        io::println("stgcmt request failed");
+        return 1;
+    }
+    if act_status == 0 {
+        let jr = wire::JournalRecord {
+            ok: true,
+            transaction_uid: tx_uid,
+            created_tick,
+            max_delay_ticks,
+            resolved: false,
+            items: saved_items,
+        };
+        if !wire::save_scu_journal(journal_path, &jr) {
+            io::println("journal write failed");
+            return 1;
+        }
+    }
+    let syn_label = syntax_name(explicit_used);
+    io::println(f"requested tx={tx_uid} status={act_status} syntax={syn_label} released");
+    0
+}
+
+fn run_listen() -> i32 {
+    let journal_path = wire::input_line();
+    let reply_tick = wire::parse_decimal(wire::input_line(), 100000000);
+    let restart_flag = wire::input_line();
+    let role_flag = wire::input_line();
+    if journal_path == "" || reply_tick < 0 ||
+    (restart_flag != "0" && restart_flag != "1") ||
+    (role_flag != "0" && role_flag != "1") {
+        io::println("invalid listen configuration");
+        return 2;
+    }
+    let jr = wire::load_scu_journal(journal_path);
+    if !jr.ok {
+        io::println("invalid scu journal");
+        return 2;
+    }
+    let restarted = restart_flag == "1";
+    let require_scp_role = role_flag == "1";
+
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+    let (outcome, role_scp, rep, rec) = wire::listen_event_report(
+        stream,
+        journal_path,
+        &jr,
+        reply_tick,
+        restarted,
+        require_scp_role,
+    );
+    tcp::close_stream(stream);
+    if outcome != "released" {
+        io::println(outcome);
+        return 0;
+    }
+    let gate_items = rec.phase_code == "DELAYED_RESOLVED" ||
+    rec.phase_code == "PARTIAL_RESOLVED" ||
+    rec.phase_code == "RECOVERED_AFTER_BOOT";
+    wire::print_event_items(jr.transaction_uid, &rep, gate_items);
+    let gate = if rec.allow_delete_all {
+        "ALLOW_ALL"
+    } else {
+        "HOLD"
+    };
+    io::println(
+        f"reconciled tx={rec.transaction_uid} phase={rec.phase_code} event={rec.event_type_id} committed={rec.committed_count} failed={rec.failed_count} gate={gate} role_scp={role_scp} released",
+    );
+    0
+}
+
+fn main() -> i32 {
+    let mode = wire::input_line();
+    match mode {
+        "same" => run_same(),
+        "request" => run_request(),
+        "listen" => run_listen(),
+        _ => {
+            io::println("invalid mode");
+            2
+        },
+    }
+}

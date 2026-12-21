@@ -62,15 +62,15 @@ By default, `--full` stops with exit code 2 at the first missing tool. When the 
 
 ```sh
 python3 -IB tools/verify.py --full --json \
-  --allow-missing-tool "cargo=이 기계에 Rust 도구 체인이 없다" \
-  --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
+  --allow-missing-tool "cargo=Rust toolchain is not installed on this machine" \
+  --allow-missing-tool "rustc=Rust toolchain is not installed on this machine" > /tmp/salus-verify.json
 ```
 
 - The runner records a declared missing tool and its reason as `unavailable`, then continues. A dependent stage also records its missing prerequisite. `native-runtime` prepares the sanitized archive beside the regular compiler for `native-lifecycle-asan` and `array-assign-and-float-range`. `sanitizer-build` builds the instrumented compiler and its runtime in a separate directory for four `sanitizer-*` suites. The Python regressions and qualification kit use the selected compiler even if the caller sets `SALUS_BIN`.
 - Declare each **missing** tool required by a stage. For example, `m2-network` needs `rustc` and `clang++`. When only `rustc` is missing, declare only `rustc`. An undeclared missing tool stops the run.
-- If a successful Python suite reports as many or more skips than tests, the summary cannot confirm an executed test. The runner records the stage as `unavailable` with its counts. A smaller number of skips remains visible on a passing stage.
-- If the reason is empty, the tool is not required by any stage, the same tool is declared twice, the tool is actually present on this machine, or the flag is used without a stage-running mode (`--full`, `--fast`, `--changed`), the script builds and runs nothing and exits with a `missing-tools` error in `stages` (exit code 2). This prevents using the option to skip stages in an environment where the tool is installed.
-- When all executed stages pass and some stages are unavailable, the exit code is 0, but `status` is `incomplete` rather than `passed`. The top-level JSON records unavailable stages and reasons in `unavailable_stages` and declarations in `declared_missing_tools`, and the last line of human-readable output reads `부분 실행 · 빠진 단계 N개(…)`.
+- If a successful Python suite reports as many or more skips than tests, the summary cannot confirm an executed test. The runner records the stage as `unavailable` with its counts. A smaller number of skips remains visible on the passing stage (`부분 건너뜀` <!-- doccheck-allow: hangul --> summary line and top-level `partial_skip_stages` in JSON).
+- If the reason is empty, the tool is not required by any stage, the same tool is declared twice, the tool is actually present on this machine, or the flag is used without a stage-running mode (`--full`, `--fast`, `--changed`, `--ci-profile`), the script builds and runs nothing and exits with a `missing-tools` error in `stages` (exit code 2). This prevents using the option to skip stages in an environment where the tool is installed.
+- Under `--full`, `--fast`, or `--changed`, if all executed stages pass and some stages are unavailable, the exit code is 0, `status` is `incomplete` (or `selective` when stages were also skipped by `--fast`/`--changed`), top-level `unavailable_stages` records them, and console output ends with `부분 실행 · 빠진 단계 N개(…)`. <!-- doccheck-allow: hangul --> Under an explicit `--ci-profile` (`safety-pr`, `safety-pr-sanitizers`, `track-m-reference`, `dicom-interop`, `kcenon-live`), any `unavailable` stage fails closed (`status: "failed"`, exit code 1, `CI 프로필 실패`). <!-- doccheck-allow: hangul --> Externally dependent suites (`pynetdicom` interop and live `kcenon` static-link parity) live in `dicom-interop` and `kcenon-live` so `safety-pr` runs on PR runners without dependency-missing `unavailable` stages.
 - Runs with unavailable stages are only for routine checks and partial quality baselines. Gate evaluations and stage-exit checklist `--full` passes must have no unavailable stages (`status` must be `passed`). [Defect and change handling](08-roadmap.md#handling-defects-and-changes)
 
 In the report, `cases` contains per-case exit codes and outputs, and `stages` contains executed stages, test counts, or failure reasons. `git_head` is the checkout's base commit, or `null` if Git metadata is unavailable.
@@ -82,21 +82,21 @@ In the report, `cases` contains per-case exit codes and outputs, and `stages` co
 Local verification is split into three tiers by cost: cheap checks on every edit, change-scoped checks at commit time, and full verification right before opening a pull request.
 
 ```sh
-python3 -IB tools/verify.py --fast                  # 수정할 때마다: 빌드, 검수 사례, 린트와 싼 시험
-python3 -IB tools/verify.py --changed               # 커밋할 때: 바뀐 경로가 걸리는 단계만
-python3 -IB tools/verify.py --changed --base main   # 비교 기준을 바꾼다(기본 origin/develop, 없으면 develop)
-python3 -IB tools/verify.py --full                  # pull request 직전에 한 번: 모든 단계
+python3 -IB tools/verify.py --fast                  # Per edit: build, verification cases, lint, and fast checks
+python3 -IB tools/verify.py --changed               # At commit time: stages covering changed paths only
+python3 -IB tools/verify.py --changed --base main   # Override diff base (default: origin/develop, else develop)
+python3 -IB tools/verify.py --full                  # Before pull request: all verification stages
 ```
 
-- `--fast` runs the basic verification (build and verification cases) followed only by the stages in `FAST_STAGES` in `tools/verify.py`. Currently these are `lint` (`clang++` warning checks on toolchain C++), frontend golden output and C++ unit tests, diagnostic catalog, CLI contract, doccheck and its tests, design syntax, test suite registry check, M1 corpora and dictionaries, M2 comparison, G2 audit and prototype observation, G1 rehearsal export boundary, and four tool tests (`coverage-tool`, `mutate-tool`, `acceptance-tool`, `quality-tool`). Full CLI (`cli`), examples, guide and design-doc example execution, unit oracle, dual-engine parity, claims and acceptance scenarios, sanitizer stages, Rust comparison, M2 live runs, pilot, editor tests, and verification script self-tests are skipped; skipped stage names appear in the `건너뜀 N개 · …` output line and in `skipped_stages` in JSON.
+- `--fast` runs the basic verification (build and verification cases) followed only by the stages in `FAST_STAGES` in `tools/verify.py`. Currently these are `lint` (`clang++` warning checks on toolchain C++), frontend golden output and C++ unit tests, diagnostic catalog, CLI contract, doccheck and its tests, design syntax, test suite registry check, M1 corpora and dictionaries, M2 comparison, G2 audit and prototype observation, G1 rehearsal export boundary, and four tool tests (`coverage-tool`, `mutate-tool`, `acceptance-tool`, `quality-tool`). Full CLI (`cli`), examples, guide and design-doc example execution, unit oracle, dual-engine parity, claims and acceptance scenarios, sanitizer stages, Rust comparison, M2 live runs, pilot, editor tests, and verification script self-tests are skipped; skipped stage names appear in the `건너뜀 N개 · …` <!-- doccheck-allow: hangul --> output line and in `skipped_stages` in JSON.
 - `--changed` selects stages using the union of paths changed in `base...HEAD`, uncommitted changes, and untracked new files. Renamed files are checked under both their old and new paths. Each stage's input paths are listed in `STAGE_INPUTS` in `tools/verify.py`, and only stages matching at least one changed path run. For example, if only Markdown files under `docs/` change, stages that scan repository documentation (`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`) run while toolchain-only stages (`cli`, sanitizer stages, etc.) are skipped. Because `examples` checks that phrases quoted in `docs/usage.md` match verbatim along with their line and byte counts, it also runs whenever `docs/usage.md` or `README.md` changes.
-- When in doubt, selection errs on the side of running more. Nothing is skipped if `tools/verify.py` (which holds the stage definitions and mapping table), `compiler/prototype/Makefile`, the Rust comparison crate's `Cargo.toml`/`Cargo.lock`, or the VS Code extension's `package.json`/`package-lock.json` changed, or if any changed path is not matched by a content-reading stage in the mapping table. Paths that only match broad entries (`Broad`)—such as `tests/` and `review/` in `suite-registry`, which only scans test file names—also trigger a full run; those entries run their stage but do not count as knowing the path. For instance, a new helper under `tests/`, a new directory under `review/`, or a new non-`.sal`/`.md`/`.salproj` file under `examples/` triggers a full run. The reason appears in the `전체 실행 · …` output line and in `selection.full_reason` in JSON. Stages whose input paths have not been fully audited (`coverage-tool`, `mutate-tool`, `quality-tool`) always run. `verify-tests` includes a check that the mapping table covers all test file paths, so changes under `tests/`, `review/`, `editors/vscode/`, or `tools/` also run `verify-tests`. If no paths changed, only always-run stages execute, and `경고 · … 바뀐 경로가 없다` (human output) and `selection.warning` (JSON) make a misconfigured base branch obvious. The top-level `.vscode/` directory is listed in `.gitignore` so editor config files are not treated as untracked new files.
-- Stages skipped by `--fast` or `--changed` are recorded with status `skipped` ("skipped") and a reason, and are not counted as passed. If all executed stages pass, the exit code is 0, `status` is `selective` rather than `passed`, and near the end of human-readable output appears `선택 실행 · 건너뛴 단계 N개`. If unavailable stages (`--allow-missing-tool`) are also present, `status` remains `selective` and unavailable stages are recorded separately in `unavailable_stages`. If `--changed` ran all stages under the fallback rules above, no stages are skipped, so `status` is `passed` or `incomplete` just like `--full`, while `mode` is `changed`. `tools/quality.py` uses only results with `mode` set to `full` for stage metrics.
+- When in doubt, selection errs on the side of running more. Nothing is skipped if `tools/verify.py` (which holds the stage definitions and mapping table), `compiler/prototype/Makefile`, the Rust comparison crate's `Cargo.toml`/`Cargo.lock`, or the VS Code extension's `package.json`/`package-lock.json` changed, or if any changed path is not matched by a content-reading stage in the mapping table. Paths that only match broad entries (`Broad`)—such as `tests/` and `review/` in `suite-registry`, which only scans test file names—also trigger a full run; those entries run their stage but do not count as knowing the path. For instance, a new helper under `tests/`, a new directory under `review/`, or a new non-`.sal`/`.md`/`.salproj` file under `examples/` triggers a full run. The reason appears in the `전체 실행 · …` <!-- doccheck-allow: hangul --> output line and in `selection.full_reason` in JSON. Stages whose input paths have not been fully audited (`coverage-tool`, `mutate-tool`, `quality-tool`) always run. `verify-tests` includes a check that the mapping table covers all test file paths, so changes under `tests/`, `review/`, `editors/vscode/`, or `tools/` also run `verify-tests`. If no paths changed, only always-run stages execute, and `경고 · … 바뀐 경로가 없다` <!-- doccheck-allow: hangul --> (human output) and `selection.warning` (JSON) make a misconfigured base branch obvious. The top-level `.vscode/` directory is listed in `.gitignore` so editor config files are not treated as untracked new files.
+- Stages skipped by `--fast` or `--changed` are recorded with status `skipped` ("skipped") and a reason, and are not counted as passed. If all executed stages pass, the exit code is 0, `status` is `selective` rather than `passed`, and near the end of human-readable output appears `선택 실행 · 건너뛴 단계 N개`. <!-- doccheck-allow: hangul --> If unavailable stages (`--allow-missing-tool`) are also present, `status` remains `selective` and unavailable stages are recorded separately in `unavailable_stages`. If `--changed` ran all stages under the fallback rules above, no stages are skipped, so `status` is `passed` or `incomplete` just like `--full`, while `mode` is `changed`. `tools/quality.py` uses only results with `mode` set to `full` for stage metrics.
 - Stopping on the first failure, handling missing tools (`--allow-missing-tool` also works with `--fast` and `--changed`), and exit codes match `--full`. `--fast`, `--changed`, and `--full` are mutually exclusive, and `--hazard` can only be combined with `--full`. Stages are not run in parallel because some tests enforce execution time limits that are sensitive to system load.
 - Each executed stage in JSON includes `seconds` (elapsed time in seconds), and top-level JSON includes `seconds` (total) and `cases_seconds` (verification cases). Unexecuted stages (unavailable or skipped) omit `seconds`. Because these are wall-clock times, they vary with other load on the same machine. Per-stage measurements are in [Toolchain quality metrics](prereg/toolchain-quality.md#per-stage-duration-and-stage-selection).
 - The final check right before opening a pull request is `--full`. Passing `--fast` or `--changed` does not substitute for it. Additionally, run `python3 -B tools/doccheck/check.py --syntax`, and if you modified documentation or verification tools, also run `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'` and `python3 -IB tests/verify/test_verify.py`.
 
-The `lint` stage runs `python3 -B tools/lint.py`. It checks each `compiler/prototype/*.cpp` file with `clang++ -fsyntax-only`, adding warnings that currently produce zero hits in the source on top of the Makefile's `-Wall -Wextra -Wpedantic` and promoting them to errors (`ENABLED`). Warnings currently emitted by the source are withheld without modifying the source (`WITHHELD`). `python3 -B tools/lint.py --withheld` counts locations per withheld warning. The compiler is `SALUS_CLANGXX` if set, otherwise `clang++`; exit codes are 0 for no warnings, 1 if any enabled warning fires, and 2 for missing compiler or compilation failure. A file with a compilation error counts as 2 even if an enabled warning also fires. The warning list was determined on Apple clang 21. Before linting, it compiles an empty input once to detect warning names unknown to the compiler, excludes them, and prints `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`. The `lint` stage of `verify.py` records those names in the stage's `unsupported_warnings` and human-readable output even when passing. If any base warning (`-Wall -Wextra -Wpedantic`) is missing or none of the enabled warnings are recognized by the compiler, it exits with code 2 rather than passing unchecked. This has not yet been verified on Linux clang or CI (`tests/verify/test_verify.py` run by `prototype-units`). `clang-tidy` and `cppcheck` were not included because neither tool is installed on this machine (untested check configurations are not added).
+The `lint` stage runs `python3 -B tools/lint.py`. It checks each `compiler/prototype/*.cpp` file with `clang++ -fsyntax-only`, adding warnings that currently produce zero hits in the source on top of the Makefile's `-Wall -Wextra -Wpedantic` and promoting them to errors (`ENABLED`). Warnings currently emitted by the source are withheld without modifying the source (`WITHHELD`). `python3 -B tools/lint.py --withheld` counts locations per withheld warning. The compiler is `SALUS_CLANGXX` if set, otherwise `clang++`; exit codes are 0 for no warnings, 1 if any enabled warning fires, and 2 for missing compiler or compilation failure. A file with a compilation error counts as 2 even if an enabled warning also fires. If any base warning (`-Wall -Wextra -Wpedantic`) is missing or none of the enabled warnings are recognized by the compiler, it exits with code 2 rather than passing unchecked; otherwise unknown warning flags print `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …` <!-- doccheck-allow: hangul --> and are recorded in `unsupported_warnings`. This has not yet been verified on Linux clang or CI (`tests/verify/test_verify.py` run by `prototype-units`). `clang-tidy` and `cppcheck` were not included because neither tool is installed on this machine (untested check configurations are not added).
 
 ## Verifying a Single Hazard Control
 
@@ -120,7 +120,7 @@ This is a quality activity for toolchain developers (separate from testing Salus
 ```sh
 python3 -B tools/coverage.py --list-suites
 python3 -B tools/coverage.py --json /tmp/coverage.json
-python3 -B tools/coverage.py --with-cli --exclude-test "cli:클래스.메서드=사유"
+python3 -B tools/coverage.py --with-cli --exclude-test "cli:Class.method=reason"
 ```
 
 It creates an instrumented build in `compiler/prototype/build-coverage`, runs the 8 default suites, and prints per-suite totals and a per-file line/branch table (about 5 minutes). `--with-cli` adds `tests/prototype/test_cli.py`, taking about 7 additional minutes. If any suite fails, it prints the failing test instead of numbers and exits with code 1. Tests that cannot run due to environment constraints are excluded one by one with `--exclude-test` and a reason, and excluded tests are recorded in the report. Files outside the measurement scope (such as native-runtime-only sources) are listed separately below the table with reasons. If the working directory contains non-repository entries (such as `.gitignore`d directories), their count and names are also shown below the table, because directory-scanning tests can vary with those entries. `--compare prev.json` checks whether numbers match a previous report and exits with code 1 if they differ. This is not a stage of `tools/verify.py`, so `--full` does not run it.
@@ -160,13 +160,13 @@ python3 -B tools/quality.py
 python3 -IB tools/verify.py --full --json > /tmp/verify.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
 python3 -IB tools/quality.py --gate --verify-json /tmp/verify.json
-python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
+python3 -B tools/quality.py --compare review/quality/quality-<prev-commit>.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
 
 `--gate` checks the test registry, documentation integrity, guide examples and executed acceptance scenarios against a current build. Run `make -C compiler/prototype` first. If you also supply `--verify-json` or `--run-verify`, the gate requires a complete, passing full run for HEAD. A gate failure returns 1 and still writes the requested reports. Invalid input or output paths return 2. Use distinct files for inputs, JSON and Markdown. See the [gate scope](prereg/toolchain-quality.md#quality-gate).
 
-The status column in the table shows "measured" when the source commit is HEAD, "stale" for older result files, and "not measured" when no source exists. If the table format of the anomaly list or claim ledger is malformed, it exits with code 2 rather than counting partially. `--run-verify` runs full regression right now and uses its result (slow), while `--no-commands` skips even the doc-example check, acceptance scenarios, and suite-registry check. `--compare prev.json` displays increases, decreases, and status transitions without issuing a pass/fail verdict. If there are uncommitted changes, they are noted in `dirty` and the table header. `--save-baseline` saves a baseline to `review/quality/quality-<commit>.json` and `.md`, and only accepts it when the working tree is clean, the HEAD verify result has no failures or errors, and its stage list matches `tools/verify.py`'s stage definitions (runs that failed due to environment limits do not count as baselines). If `verify` was run with `--allow-missing-tool` and has unavailable stages, it is accepted as a "partial baseline" provided every unavailable stage has a reason, recorded in `부분 측정: 빠진 단계 N개(…)` in the table header and in `partial` and `unavailable_stages` in JSON. Metrics derived from unavailable stages (executor parity, sanitizers, etc.) are marked not measured. `--compare` notes when the two results have different sets of unavailable stages. Baseline round 1 is the partial baseline at `8a85a6e` (`review/quality/quality-8a85a6e.md`). This is not a stage of `tools/verify.py`.
+The status column in the table shows "measured" when the source commit is HEAD, "stale" for older result files, and "not measured" when no source exists. If the table format of the anomaly list or claim ledger is malformed, it exits with code 2 rather than counting partially. `--run-verify` runs full regression right now and uses its result (slow), while `--no-commands` skips even the doc-example check, acceptance scenarios, and suite-registry check. `--compare prev.json` displays increases, decreases, and status transitions without issuing a pass/fail verdict. If there are uncommitted changes, they are noted in `dirty` and the table header. `--save-baseline` saves a baseline to `review/quality/quality-<commit>.json` and `.md`, and only accepts it when the working tree is clean, the HEAD verify result has no failures or errors, and its stage list matches `tools/verify.py`'s stage definitions (runs that failed due to environment limits do not count as baselines). If `verify` was run with `--allow-missing-tool` and has unavailable stages, it is accepted as a "partial baseline" provided every unavailable stage has a reason, recorded in `부분 측정: 빠진 단계 N개(…)` <!-- doccheck-allow: hangul --> in the table header and in `partial` and `unavailable_stages` in JSON. Metrics derived from unavailable stages (executor parity, sanitizers, etc.) are marked not measured. `--compare` notes when the two results have different sets of unavailable stages. Baseline round 1 is the partial baseline at `8a85a6e` (`review/quality/quality-8a85a6e.md`). This is not a stage of `tools/verify.py`.
 
 ## Building and Running Examples
 
@@ -198,9 +198,9 @@ The first line adds 250 mg and 750 mg and converts the sum to grams. The second 
 A single file is executed with `salus run hello.sal`. To share the same entry point and verification scope across a team, CI, and VS Code, create a `.salproj` file with any name. Below is an executable example from the repository. [Batch size project](../examples/traceability.salproj) · [Implementation and tests](../examples/traceability.sal)
 
 ```salproj
-entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
-requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
-// checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.
+entry "traceability.sal"; // Locates the entry source relative to the project file directory.
+requirements "traceability.requirements.txt"; // Cross-checks list IDs against source implementations and tests.
+// Omitting `checks` inspects the entry source above for `trace` and `test`.
 ```
 
 | Directive | Meaning |
@@ -241,8 +241,8 @@ examples/modules/
 └── dose/
     ├── rate.sal             module dose.rate;  import dose.round;
     ├── limit.sal            module dose.limit; import dose.round; import dose.rate; import dose.order;
-    ├── order.sal            module dose.order; (공개 구조체 Order·Label, 공개 열거형 Verdict)
-    ├── pump.sal             module dose.pump;  import dose.rate; (스코프·CPU 잡·채널·기한·원자 변수)
+    ├── order.sal            module dose.order; (public structs Order, Label; public enum Verdict)
+    ├── pump.sal             module dose.pump;  import dose.rate; (task scope, CPU jobs, channels, deadlines, atomics)
     └── round.sal            module dose.round;
 ```
 
@@ -343,9 +343,9 @@ For programs with linked local modules, the `run --explore-schedules` report inc
 The unnegotiated report's `"debugger":false` is byte-identical to previous versions, preserving compatibility for older editor extensions that replay exploration results without a debugger. Clients that understand source-list protocol version 1 pass `--fingerprint --debug-sources 1` (in either order) and receive `"linked":{"debugger":true,…}` in linked-program reports. Only that boolean changes; run counts, results, fingerprints, `failure`, diagnostics, exit codes (0, 1, 3), and suppression of program output/audits during exploration are unchanged. Single-source reports are byte-identical even with negotiation. `true` promises that `salus debug --schedule-path path --expect-replay fingerprint [--input FILE]` replays the reported path and fingerprint pinned to the exact set of files loaded by the loader, so it is always used with `--fingerprint`. AST (default engine) and MIR exploration produce the same path tokens, combined fingerprint, and report, so either engine's exploration replays in the same MIR debugger. Omitting `--fingerprint` gives `--debug-sources requires --fingerprint`; without exploration gives `--debug-sources requires --explore-schedules`; any protocol other than 1 gives `unsupported --debug-sources protocol (this salus supports 1)`; repeating or omitting the value gives `unknown, incomplete or repeated option '--debug-sources'`—all with exit code 2. `debug`, `build`, and `emit-llvm` do not accept this option. Metadata inspection `replay R.salrec --info --debug-sources 1` is a separate syntax using the same protocol version number. Toolchains prior to this version reject the option before reading sources with `salus: unknown, incomplete or repeated option '--debug-sources'`, usage text, empty stdout, and exit code 2. The VS Code extension attempts this negotiation first and falls back to plain `--fingerprint` exploration only on that rejection. [Opening and saving in the editor](../editors/vscode/README.md#debugging-and-saving-multi-file-exploration-results)
 
 ```sh
-compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
-compiler/prototype/build/salus build -o pinned --schedule-path 경로 --expect-replay 식별값 app.sal && ./pinned
-compiler/prototype/build/salus debug --schedule-path 경로 --expect-replay 식별값 app.sal
+compiler/prototype/build/salus run --engine mir --schedule-path <path> --expect-replay <id> app.sal
+compiler/prototype/build/salus build -o pinned --schedule-path <path> --expect-replay <id> app.sal && ./pinned
+compiler/prototype/build/salus debug --schedule-path <path> --expect-replay <id> app.sal
 ```
 
 ### Delegating Salus Function Authoring to AI
@@ -377,7 +377,7 @@ The last command finishes with `2 passed, 0 failed, 0 errors`. `both` runs each 
 
 Omitting the path recursively checks `.sal` files under the current directory, resolving each file's local imports from that directory. [Module root rules](#splitting-code-across-multiple-files-into-modules) Narrow the scope by specifying a file path or directory, and repeat `--filter name` to select multiple tests. `--list` prints names and locations after static checking. `--json` outputs per-test status and error locations. Exit codes are 0 on pass, 1 on test failure, source error, or no matching tests, and 2 on tool or argument errors. Listing also succeeds on an empty list. [Running in VS Code](../editors/vscode/README.md#running-in-test-explorer)
 
-`salus test` also runs single-file declarative fixtures without requiring `#[test]` wrappers: annotate compile-failure checks with `// expect-error: E_CODE [substring]` (line-bound when inline after code), or annotate 3-engine runtime checks with standalone `// expect-stdout: LINE`, `// expect-panic: [substring]`, and `// engines: ast|mir|native|both|list` comments before `fn main()`. [Declarative Fixtures & Freeze Policy](../tests/ui/declarative/README.md)
+`salus test` also runs single-file and directory (`<case>.case/main.sal`) declarative fixtures without requiring `#[test]` wrappers: annotate compile-failure checks with `// expect-error: E_CODE[:COL] [in <relpath>:<line>[:<col>]] [substring]` (line-bound when inline after code or file-qualified), or annotate 3-engine runtime checks with standalone `// stdin: LINE`, `// stdin-file: RELPATH`, `// expect-exit: N`, `// expect-stdout: LINE`, `// expect-stderr: LINE`, `// expect-stderr-contains: SUBSTR`, `// forbid-output: SUBSTR`, `// expect-audit: LINE`, `// expect-panic: [substring]`, and `// engines: ast|mir|native|both|list` comments (`// forbid-output:` may also guard compile diagnostics alongside `expect-error:`). [Declarative Fixtures & Freeze Policy](../tests/ui/declarative/README.md)
 
 ## Checking Requirements and Test Traceability
 
@@ -746,7 +746,7 @@ In VS Code, set breakpoints in each module file and press **F5** or **Debug Curr
 
 `io::read_line()` flushes stdout before waiting and synchronously reads one UTF-8 line, preserving the LF and any preceding CR in the string. It returns `"\n"` for an empty line, the read content for a final line without a newline, and `""` at EOF when no bytes remain. Invalid UTF-8 or read errors emit `E_RUNTIME` at the call site. Reading input directly or transitively inside contract or `assert` expressions emits `E_TYPE`. [Valid UTF-8 ranges](https://datatracker.ietf.org/doc/html/rfc3629#section-4)
 
-The program below prints the first field of the input, `검체`. Run from the repository root:
+The program below prints the first field of the input, `검체`. <!-- doccheck-allow: hangul --> Run from the repository root:
 
 ```sh
 make -C compiler/prototype
@@ -758,6 +758,7 @@ fn main() {
     io::println(text::field(line, "|", 0));
 }
 SAL
+# doccheck-allow: hangul
 printf '검체|A01\n' | compiler/prototype/build/salus run --engine mir "$workdir/field.sal"
 ```
 
@@ -814,7 +815,7 @@ Execution recordings distinguish the two `Result<void>` outcomes. `replay --info
 
 ## Printing Interpolated Strings Across All Three Executors
 
-`f"안녕, {name}!"` evaluates the expression inside the braces to produce a `str` value. Running the repository's first program as shown below prints `안녕, Salus!` in all three runs. [Example source](../examples/hello.sal)
+`f"안녕, {name}!"` <!-- doccheck-allow: hangul --> evaluates the expression inside the braces to produce a `str` value. Running the repository's first program as shown below prints `안녕, Salus!` <!-- doccheck-allow: hangul --> in all three runs. [Example source](../examples/hello.sal)
 
 ```sh
 make -C compiler/prototype
@@ -826,7 +827,7 @@ workdir=$(mktemp -d)
 "$workdir/hello"
 ```
 
-Strings, integers, floating-point numbers, booleans, unit-annotated quantities, points, and coordinate transforms can be interpolated. For example, `f"투여량 {125[mg] as f64[g]}"` produces `투여량 0.125 g`. Literal braces are written `{{` and `}}`. Interpolated results can be returned from functions, stored in arrays, or passed to tasks.
+Strings, integers, floating-point numbers, booleans, unit-annotated quantities, points, and coordinate transforms can be interpolated. For example, `f"투여량 {125[mg] as f64[g]}"` <!-- doccheck-allow: hangul --> produces `투여량 0.125 g`. Literal braces are written `{{` and `}}`. Interpolated results can be returned from functions, stored in arrays, or passed to tasks.
 
 Each expression is evaluated once from left to right. If an earlier expression returns from the function or terminates via panic or timeout, subsequent expressions are not evaluated. Interpolating `Phi<str>` or `PatientId` causes the shared checker to report `E_PHI` at that expression's location. [Protected value error example](../tests/prototype/cases/phi.sal) · [Executor regression tests](../tests/g2/test_engines.py)
 
@@ -897,7 +898,7 @@ module mass;
 import std.io;
 
 export fn main() {
-    let total = 250.0[mg] + (0.75[g] as f64[mg]); // 오른쪽을 mg으로 맞춘 뒤 더한다.
+    let total = 250.0[mg] + (0.75[g] as f64[mg]); // Convert right operand to mg before adding.
     io::println(total as f64[g]);
 }
 ```
@@ -931,7 +932,7 @@ module integers;
 fn half(n: i32) -> i32 { n / 2 }
 fn main() {
     io::println(half(-7));
-    io::println(-7 / 2); // 문맥이 요구하는 정수 타입이 없어 -3.5가 출력된다.
+    io::println(-7 / 2); // Without an integer context type, prints -3.5.
     let n: i32 = 10;
     io::println((7 / 2) + n);
 }
@@ -1001,7 +1002,7 @@ Removing the final `_ => "waiting",` from the example makes `E_MATCH` report the
 
 ## Classifying Responses with String Patterns
 
-String patterns compare a `str` value against quoted codes. In the example, `route` selects response records with `let "REPLY" = … else { … };` and handles empty fields with `if let "" = code`. In the subsequent `match`, `"BUSY" | "대기" if retry` is chosen when retry is enabled; if the guard is false, the next arm matching the same codes returns `hold`. [Runnable example](../examples/string_patterns.sal)
+String patterns compare a `str` value against quoted codes. In the example, `route` selects response records with `let "REPLY" = … else { … };` and handles empty fields with `if let "" = code`. In the subsequent `match`, `"BUSY" | "대기" if retry` <!-- doccheck-allow: hangul --> is chosen when retry is enabled; if the guard is false, the next arm matching the same codes returns `hold`. [Runnable example](../examples/string_patterns.sal)
 
 ```sh
 make -C compiler/prototype
@@ -1113,7 +1114,7 @@ fn sum(rows: Range<i32>) -> i32 {
 }
 
 fn main() {
-    let rows = 0..=3; // 끝점 3까지 포함하므로 한 번 순회한 합은 6이다.
+    let rows = 0..=3; // Inclusive upper bound 3 sums to 6 in a single pass.
     io::println(sum(rows) + sum(rows));
 }
 ```
@@ -1324,6 +1325,7 @@ The input format is `kind|payload`: `urgent` submits as High, `batch` as Low, an
 make -C compiler/prototype
 workdir=$(mktemp -d)
 compiler/prototype/build/salus build -o "$workdir/stream" examples/windowed_jobs.sal
+# doccheck-allow: hangul
 printf 'batch|ABC\nurgent|한글\nnormal|Z' |
   "$workdir/stream" --job-worker-order High,Normal --job-worker-order Low,Normal
 python3 -IB tests/g2/test_engines.py -k windowed_stream
@@ -1439,7 +1441,7 @@ Save the source below as `trial.sal` and open it with `./compiler/prototype/buil
 ```salus
 module trial;
 fn pick(x: i32) -> i32 {
-    let n = x + 0; // 이 줄의 상수를 고쳐 현재 호출과 다음 호출에서 보이는 본문을 비교한다.
+    let n = x + 0; // Edit this constant to compare the visible body across the current and next calls.
     n
 }
 fn main() {
@@ -1560,7 +1562,7 @@ MOVED="$WORK/moved-modules"
 cp -R examples/modules "$MOVED"
 "$SALUS" replay "$WORK/infusion.salrec" --source "$MOVED/app.sal"
 printf '\n' >> "$MOVED/dose/round.sal"
-"$SALUS" replay "$WORK/infusion.salrec" --source "$MOVED/infusion.salproj"   # replay source has changed, 종료 코드 2
+"$SALUS" replay "$WORK/infusion.salrec" --source "$MOVED/infusion.salproj"   # replay source has changed, exit code 2
 ```
 
 Programs with a single source file or only built-in library imports like `import std.io;` produce the same v1 recordings (`SALREC01`) as before, and v1 recordings created by earlier versions open and replay in the debugger unchanged. Linked programs produce v2 recordings (`SALREC02`). Both versions bind their header as authenticated associated data, so tampering with only the header is rejected with `recording authentication failed`. v2 stores in its encrypted payload the default entry source path, the file list in loader order (entry source 0 plus each module's logical name relative to the module root and the SHA-256 of its original bytes), the combined fingerprint across all files, and (for panics) the failing file index, line, and column. Source text is never stored in either version. Thus failures at the same line 4, column 21 in `ward/left.sal` and `ward/right.sal` are distinguished, and if replay fails in a different file it exits with `outcome differs from the recording` (exit code 2). The file list is used solely for comparison and never to locate or open files by name. Recordings with invalid list length (2–1024), malformed names, duplicates, invalid hash formats, out-of-range failure file indices, or truncation report `invalid or unsupported recording`. [Regression fixture](../tests/prototype/cases/recording/linked/app.sal)
@@ -1600,7 +1602,7 @@ printf 'sources\nb 2:8\nc\nbt\nd 2:8\nc\n' | "$SALUS" debug --record "$WORK/sess
 "$SALUS" replay "$WORK/session.salrec" --engine ast
 printf 'b 2:8\nc\nq\n' | "$SALUS" debug --record "$WORK/stopped.salrec" examples/modules/infusion.salproj
 "$SALUS" replay "$WORK/stopped.salrec" --info
-"$SALUS" replay "$WORK/stopped.salrec"   # 멈춘 자리까지 재생하고 한 줄로 알린다, 종료 코드 0
+"$SALUS" replay "$WORK/stopped.salrec"   # Replays to the stop point and prints a one-line notice, exit code 0
 ```
 
 The first session stops at line 8 of `dose/round.sal` and runs to completion (`[program finished]`, exit code 0). Because this recording is a completed recording identical to non-debugger `run --engine mir --record`, `--info` prints `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":false}`, it replays with identical output on AST, MIR, and `replay --debug`, and earlier CLI versions open it unchanged. The second session quits with `q` at the same site (`[session ended; program stopped]`, exit code 0). `--info` (even with `--debug-sources 1`) prints `{"version":2,"engine":"mir","input":"empty","events":0,"sources":6,"debugger":false,"replayable":false,"interrupted":true,"reloads":[],"end":{"kind":"site","task":"1","revision":1,"source":2,"line":8,"column":5,"sequence":"7"}}`. The trailing `end` marks the stop site (file 2, line 8, column 5, sequence 7), and replay runs up to that point, prints `salus: reached the end of the interrupted recording: the session stopped at …/examples/modules/dose/round.sal:8:5 (task 1)`, and exits with code 0. [Section below](#replaying-an-interrupted-debug-session-recording-up-to-the-stop-point)
@@ -1641,7 +1643,7 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
   printf 'reload\nd 1:5\nc\n'
 } | "$SALUS" debug --record "$WORK/revised.salrec" "$DEMO/twins.salproj"
 "$SALUS" replay "$WORK/revised.salrec" --info
-"$SALUS" replay "$WORK/revised.salrec"   # --sources-from 없이는 재생하지 않는다, 종료 코드 2
+"$SALUS" replay "$WORK/revised.salrec"   # Refuses replay without --sources-from, exit code 2
 ```
 
 The first `reload` publishes revision 2 while paused in `ward.left::twice(1)`, and the second publishes revision 3 while paused in `left::twice(2)` (started on revision 2). Stdout is `2`, `2`, `20`, `200`, ending with `[program finished]` and exit code 0. `--info` (even with `--debug-sources 1`) outputs:
@@ -2085,7 +2087,7 @@ printf 'c\n' | "$SALUS" replay "$WORK/infusion.salrec" --debug
 | `--schedule ORDER` | Named schedule, defaulting to the `--schedule` passed at build time. |
 | `--job-workers 0`/`N`/`auto`, `--job-worker-order …`, `--job-stats` | Same rules as standard task executables. Runs on the requested physical workers while recording the logical schedule, clock, and outcome (including the panic of the first logically scheduled job) regardless of worker count. |
 
-The default entry source path (absolute), combined fingerprint of the loaded file bundle, and v2 per-file logical names and SHA-256 hashes come from metadata embedded in the executable at build time without embedding source text. Thus recording works even after moving or deleting sources after building, and replay accepts a matching tree via `--source newpath.sal` or `--source project.salproj`; if sources changed since building, replay exits 2 with `replay source has changed`. Panic columns are counted in Unicode scalar values just like other diagnostics: `/` in `    /* 한😀 */ 60 / n` is column 17 (22 in UTF-8 bytes, 18 in VS Code's UTF-16 code units, converted only at the editor boundary). Failures at the same line and column in same-named modules (`west/common.sal`, `east/common.sal`) are distinguished by file index. On a double panic during destructor unwinding, only the second location is recorded once after the effects emitted by the first unwind, exiting with code 1.
+The default entry source path (absolute), combined fingerprint of the loaded file bundle, and v2 per-file logical names and SHA-256 hashes come from metadata embedded in the executable at build time without embedding source text. Thus recording works even after moving or deleting sources after building, and replay accepts a matching tree via `--source newpath.sal` or `--source project.salproj`; if sources changed since building, replay exits 2 with `replay source has changed`. Panic columns are counted in Unicode scalar values just like other diagnostics: `/` in `    /* 한😀 */ 60 / n` <!-- doccheck-allow: hangul --> is column 17 (22 in UTF-8 bytes, 18 in VS Code's UTF-16 code units, converted only at the editor boundary). Failures at the same line and column in same-named modules (`west/common.sal`, `east/common.sal`) are distinguished by file index. On a double panic during destructor unwinding, only the second location is recorded once after the effects emitted by the first unwind, exiting with code 1.
 
 | Case | Result |
 |---|---|
@@ -2110,12 +2112,12 @@ printf 'ACK\nNAK\nEND\n' > "$WORK/zero.txt"
 printf 'END\n' > "$WORK/none.txt"
 "$WORK/balance" --record "$WORK/negative.salrec" --input "$WORK/negative.txt" --embed-input
 "$WORK/balance" --record "$WORK/zero.salrec" --input "$WORK/zero.txt" --embed-input
-"$WORK/balance" --record "$WORK/none.salrec" --input "$WORK/none.txt" --embed-input   # 종료 코드 1
+"$WORK/balance" --record "$WORK/none.salrec" --input "$WORK/none.txt" --embed-input   # exit code 1
 "$SALUS" replay "$WORK/negative.salrec" --info
 "$SALUS" replay "$WORK/negative.salrec" --trace-result
 "$SALUS" replay "$WORK/zero.salrec" --trace-result
 "$SALUS" replay "$WORK/replies.salrec" --trace-result
-"$SALUS" replay "$WORK/none.salrec" --engine ast   # 종료 코드 1
+"$SALUS" replay "$WORK/none.salrec" --engine ast   # exit code 1
 ```
 
 An executable built with `--trace-result` writes a successful `main`'s return value to stderr. Because the return value is not the process exit code, even returning a negative number exits with code 0. All three recorded runs match unrecorded runs:
@@ -2133,9 +2135,9 @@ Double panics—where a destructor fails while unwinding—are recorded the same
 ```sh
 "$SALUS" build -o "$WORK/shift" examples/cleanup_panic.sal
 printf 'bed 1\nbed 2\n' | "$WORK/shift" 2>&1
-"$WORK/shift" --record "$WORK/shift.salrec" < /dev/null 2>&1   # 종료 코드 1
+"$WORK/shift" --record "$WORK/shift.salrec" < /dev/null 2>&1   # exit code 1
 "$SALUS" replay "$WORK/shift.salrec" --info
-"$SALUS" replay "$WORK/shift.salrec" 2>&1   # 종료 코드 1
+"$SALUS" replay "$WORK/shift.salrec" 2>&1   # exit code 1
 ```
 
 The first run prints `night patients 2` followed by `audit:close night`, `audit:night checks per patient 6`, `audit:close day`, `audit:day checks per patient 4` (starting from the later-created `night`) and exits 0. The empty-input recorded run prints `night patients 0`, `audit:close night`, and `examples/cleanup_panic.sal:25:30: [E_RUNTIME] double panic while unwinding: i32 division by zero` with exit code 1: the first panic (assertion on line 46) appears in neither diagnostic nor recording, only the second location is recorded once, and `day`'s destructor does not run. Because the program read only EOF, `--info` reports `{"version":1,"engine":"native","input":"empty","events":0}` and replay needs no `--input`, reproducing identical output, audits, absolute-path diagnostic, and exit code 1. Removing the assertion on line 46 makes the destructor's failure the first panic so unwinding continues through both `day` audit lines and exits with plain `i32 division by zero` rather than a double panic.
@@ -2148,13 +2150,13 @@ The first run prints `night patients 2` followed by `audit:close night`, `audit:
 "$WORK/replies" --record "$WORK/stdin.salrec" < "$WORK/replies.txt"
 "$WORK/replies" --record "$WORK/file.salrec" --input "$WORK/replies.txt"
 "$SALUS" replay "$WORK/stdin.salrec" --info
-"$SALUS" replay "$WORK/stdin.salrec"   # 종료 코드 2
+"$SALUS" replay "$WORK/stdin.salrec"   # exit code 2
 "$SALUS" replay "$WORK/stdin.salrec" --input "$WORK/replies.txt"
 printf 'ACK\r\n\nBUSY\nSTOP\n' > "$WORK/no-tail.txt"
 printf 'ACK\n\nBUSY\nSTOP\nOK\n' > "$WORK/lf.txt"
 "$SALUS" replay "$WORK/file.salrec" --input "$WORK/no-tail.txt"
-"$SALUS" replay "$WORK/file.salrec" --input "$WORK/lf.txt"   # 종료 코드 2
-"$SALUS" replay "$WORK/replies.salrec" --input "$WORK/lf.txt"   # 종료 코드 2
+"$SALUS" replay "$WORK/file.salrec" --input "$WORK/lf.txt"   # exit code 2
+"$SALUS" replay "$WORK/replies.salrec" --input "$WORK/lf.txt"   # exit code 2
 ```
 
 Both recording runs print `accepted`, `retry`, `done`, and both report `{"version":1,"engine":"native","input":"external","events":0}` in `--info`. Because external-input recordings store only the length and hash of consumed bytes, replaying without `--input` exits 2 with `salus: replay requires --input FILE with the original consumed bytes`. Supplying the original file—or `no-tail.txt` with the unread `OK` removed—replays the same three lines. `lf.txt`, which changed the first line's CRLF to LF, differs in the consumed prefix and exits 2 with `salus: replay input has changed` before any program output. Recordings with embedded input (`replies.salrec` above) replay without `--input`, and if `--input` is given, compare it against the embedded bytes and report the same error on mismatch.
@@ -2198,7 +2200,7 @@ The two recording runs write `result i32:1` and `result i32:0` to stderr and exi
 Runs stopped by a native CPU worker pool limit are not published. A priority class accepted by no worker can be reproduced with a single option:
 
 ```sh
-"$WORK/tiles" --job-worker-order High --record "$WORK/limited.salrec"   # 종료 코드 1, 기록 없음
+"$WORK/tiles" --job-worker-order High --record "$WORK/limited.salrec"   # exit code 1, no recording saved
 "$WORK/tiles" --job-workers 0 --record "$WORK/limited.salrec"
 ```
 
@@ -2211,9 +2213,9 @@ Because the first command runs one worker accepting only High jobs, no worker ac
 ```sh
 "$SALUS" build -o "$WORK/bag" examples/bag_timer/bag_timer.salproj
 printf 'RUN\r\nPAUSE\nFAST\n' > "$WORK/states.txt"
-"$WORK/bag" --record "$WORK/bag.salrec" --input "$WORK/states.txt"   # 종료 코드 1
+"$WORK/bag" --record "$WORK/bag.salrec" --input "$WORK/states.txt"   # exit code 1
 "$SALUS" replay "$WORK/bag.salrec" --info --debug-sources 1
-"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --engine ast   # 종료 코드 1
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --engine ast   # exit code 1
 printf 'sources\npanic on\nc\nbt\nlocals\nc\n' |
   "$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --debug
 ```
@@ -2227,15 +2229,15 @@ Built executables contain no source text. The replayer reads the recorded absolu
 ```sh
 MOVED_BAG="$WORK/moved-bag"
 cp -R examples/bag_timer "$MOVED_BAG"
-"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # 종료 코드 1
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # exit code 1
 printf '\n' >> "$MOVED_BAG/pump/settings.sal"
-"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # 종료 코드 2
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # exit code 2
 mkdir "$WORK/src"
 cp examples/reply_balance.sal "$WORK/src/"
 "$SALUS" build -o "$WORK/shipped" "$WORK/src/reply_balance.sal"
 rm "$WORK/src/reply_balance.sal"
 "$WORK/shipped" --record "$WORK/shipped.salrec" --input "$WORK/zero.txt"
-"$SALUS" replay "$WORK/shipped.salrec" --input "$WORK/zero.txt"   # 종료 코드 2
+"$SALUS" replay "$WORK/shipped.salrec" --input "$WORK/zero.txt"   # exit code 2
 "$SALUS" replay "$WORK/shipped.salrec" --input "$WORK/zero.txt" --source examples/reply_balance.sal
 ```
 
@@ -2271,11 +2273,11 @@ An executable linked manually from `emit-llvm` output and the runtime archive re
 clang++ -pthread -Wno-override-module "$WORK/balance.ll" compiler/prototype/build/libsalus_rt.a -o "$WORK/balance-direct"
 "$WORK/balance-direct" --record "$WORK/direct.salrec" --input "$WORK/negative.txt"
 "$SALUS" replay "$WORK/direct.salrec" --input "$WORK/negative.txt" --trace-result
-"$SALUS" emit-llvm --no-salus-runtime examples/reply_balance.sal   # 종료 코드 2
+"$SALUS" emit-llvm --no-salus-runtime examples/reply_balance.sal   # exit code 2
 printf 'module quiet;\nfn main() -> i32 { -12 }\n' > "$WORK/quiet.sal"
 "$SALUS" emit-llvm --no-salus-runtime "$WORK/quiet.sal" > "$WORK/quiet.ll"
 clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
-"$WORK/quiet" --record "$WORK/quiet.salrec"   # 종료 코드 2
+"$WORK/quiet" --record "$WORK/quiet.salrec"   # exit code 2
 ```
 
 Directly linked `balance-direct` prints `replies 3, total -1` and records. Because `--trace-result` was not passed at build time, no `result` line appears; `--info` reports `{"version":1,"engine":"native","input":"external","events":0}`, and `replay --trace-result` prints `result i32:-33`. Passing `--no-salus-runtime` on `reply_balance` (which uses I/O) emits no IR and exits 2 with `salus: --no-salus-runtime: this program calls the Salus runtime; link the ordinary emit-llvm output with libsalus_rt.a or use salus build`. `quiet`, which makes no runtime calls, links without the archive; its entry point checks each argument only against `--record` and `--embed-input`, ignoring other arguments (`anything`, `--input x`) and exiting 0 when neither is present. If `--record` or `--embed-input` appears in any position, it exits 2 without creating a file, printing `salus: this executable was emitted with --no-salus-runtime and cannot record; build it with salus build, or link emit-llvm output without that option to libsalus_rt.a`. Building the same `quiet.sal` with `salus build` supports recording, and `replay --trace-result` prints `result i32:-12`.

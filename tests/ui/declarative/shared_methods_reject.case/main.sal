@@ -1,0 +1,15 @@
+module work;
+import assets;
+
+struct Volume { fn dims(&self, n: i32 = 0) -> i32 { n } }
+struct Count { fn request(&self, extra: i32) {} }
+fn consume(value: Volume) -> i32 { 1 }
+
+fn c1() { let vol = Volume {}; let _ = consume(vol); let _ = vol.dims(); } // expect-error: E_MOVE use of moved value
+fn c2() { let vol = Volume {}; let _ = vol.dims(consume(vol)); } // expect-error: E_MOVE shared structure reference is live
+fn c3() { let vol = assets::Volume::new(); let _ = vol.hidden(); } // expect-error: E_MODULE_PRIVATE private to its defining module
+fn c4() { let vol = Volume {}; let _ = Volume::dims(&vol); } // expect-error: E_TYPE needs a receiver
+fn c5() { let vol = assets::Volume::new(); let _ = vol.new(); } // expect-error: E_NAME has no method
+fn c7() { let v = Count {}; v.request(); } // expect-error: E_TYPE expects 1 argument but 0 were given
+fn c8() { let v = Count {}; v.request(false); } // expect-error: E_TYPE argument 1 (`extra`)
+fn main() {}

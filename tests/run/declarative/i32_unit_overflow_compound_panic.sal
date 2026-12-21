@@ -1,0 +1,9 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr: i32_unit_overflow_compound_panic.sal:7:7: [E_RUNTIME] i32 unit conversion overflow
+module exact_units;
+fn scale(x: i32[kg.kg]) -> i32[ug.ug] {
+    x as i32[ug.ug]
+}
+fn main() { io::println("before"); io::println(scale(-1[kg.kg])); }

@@ -1,0 +1,31 @@
+// engines: both
+// expect-stdout: 3.5
+// expect-stdout: 13
+// expect-stdout: 13
+// expect-stdout: -6
+// expect-stdout: 4
+// expect-stdout: -3
+// expect-stdout: 8
+// expect-stdout: 3
+// expect-stdout: -2147483638
+// expect-stdout: -2147483638
+module experiment;
+
+export fn main() {
+    let n: i32 = 10;
+    let half = 7 / 2;
+    io::println(half);
+    io::println(n + (7 / 2));
+    io::println((7 / 2) + n);
+    let neg: i32 = -(7 / 2) * 2;
+    io::println(neg);
+    io::println(next(7 / 2));
+    io::println(quotient());
+    io::println((9 / 2) * next(1));
+    io::println((7 / 2) as i32);
+    io::println(-2147483648 + n);
+    io::println(n + -2147483648);
+}
+
+fn next(x: i32) -> i32 { x + 1 }
+fn quotient() -> i32 { return -7 / 2; }

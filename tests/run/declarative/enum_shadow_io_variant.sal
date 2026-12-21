@@ -1,0 +1,9 @@
+// engines: both
+// expect-stdout: 7
+module m;
+
+enum io { read_line(i32) }
+
+fn main() {
+    match io::read_line(7) { io::read_line(n) => io::println(n) }
+}

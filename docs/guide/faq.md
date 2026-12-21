@@ -25,7 +25,7 @@ A **design draft and prototype** of a safety-first systems programming language 
 No. Do not use it for medical device software, real patient data, or production environments. The reasons:
 
 - Official stage is P3 (`G0`, `G1`, and `G2` passed; `G3`, `G3b`, and `G4` remain open).
-- Of 78 claim statements in `spec/claims.md`, 23 are "Evidenced" in prototype scope and 55 remain "Design only". Even "Evidenced" applies to prototype-scope verification rather than product-certified binaries.
+- Of 78 claim statements in `spec/claims.md`, 19 are "Evidenced" in prototype scope, 6 are "Tested" (scope stated), and 53 remain "Design only". Even "Evidenced" applies to prototype-scope verification rather than product-certified binaries.
 - Real participant experiments and reviews by medical-domain or regulatory experts stand at 0.
 - Certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) do not exist yet (current standalone C99 shims and `kcenon` adapters are prototype runtime layers for synthetic data only).
 - There are no syntax or behavioral compatibility guarantees.
@@ -68,11 +68,11 @@ Any C++20 compiler (`clang++` or `g++`) can build the `salus` prototype itself. 
 
 ### Are there installers or packages?
 
-No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using in VS Code](getting-started.md#using-vs-code)
+No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using VS Code and Antigravity](getting-started.md#using-vs-code-and-antigravity)
 
 ### How do I verify my installation works?
 
-Run `python3 -IB tools/verify.py` from the repository root. It succeeds when the final summary reports automated verification passing with 55/55 acceptance cases passing.
+Run `python3 -IB tools/verify.py` from the repository root. It succeeds when the final summary reports automated verification passing with all 58/58 verification cases passing.
 
 ### What about editors other than VS Code?
 
@@ -122,7 +122,7 @@ Return `Result` for failures the caller can handle (invalid input, out-of-range 
 
 No certified product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` examples in the README and design docs are design illustrations. For prototyping and synthetic-data testing, the repository provides:
 
-- Standalone C99 runtime shims (`stdlib/salus/*_shim.c`) and optional `kcenon` C++20 static-link adapters (`runtime/adapters/kcenon_*.cpp`) behind `runtime/abi/salus_rt_*.h` covering TLS/HTTPS, SQLite WAL, DICOM Part 10 / PS3.15 de-identification, HL7 v2 / MLLP, framing, and audit/log observability. [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)
+- Standalone C99 runtime shims (`stdlib/salus/*_shim.c`) and optional `kcenon` C++20/C++23 static-link adapters (`runtime/adapters/kcenon_*.cpp`) behind 9 `extern "C"` headers in `runtime/abi/salus_rt_*.h` covering TLS/HTTPS, SQLite WAL, DICOM Part 10 / PS3.15 de-identification, HL7 v2 / MLLP, framing, and audit/log observability. [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)
 - An HL7 ADT A01 rehearsal emitting ACK, FHIR Patient, and audit records. [M2 A01](../prereg/m2-a01-equivalence.md)
 - DICOM loopback exercises (C-ECHO, uncompressed CT C-STORE, Study Root C-FIND/C-MOVE/C-GET) and 7 DICOM/FHIR/3D acceptance projects. [Examples Index](../../examples/README.md) · [`examples/dicom/`](../../examples/dicom/README.md)
 

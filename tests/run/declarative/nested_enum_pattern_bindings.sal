@@ -1,0 +1,25 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: miss
+// expect-stdout: else
+// expect-stdout: 3
+// expect-stdout: 4
+// expect-stdout: 5
+module m;
+enum Inner { A(i32), B { n: i32 } }
+enum Outer { Wrap(Inner) }
+fn print_a(item: Outer) {
+    let Outer::Wrap(Inner::A(n)) = item else { io::println("else"); return; };
+    io::println(n);
+}
+fn main() {
+    let Outer::Wrap(Inner::A(x)) | Outer::Wrap(Inner::B { n: x }) = Outer::Wrap(Inner::A(1));
+    io::println(x);
+    if let Outer::Wrap(Inner::A(n)) = Outer::Wrap((Inner::B { n: 2 })) {
+        io::println(n);
+    } else { io::println("miss"); }
+    print_a(Outer::Wrap((Inner::B { n: 2 })));
+    while let Outer::Wrap(Inner::A(n)) = Outer::Wrap(Inner::A(3)) { io::println(n); break; }
+    for Outer::Wrap(Inner::A(n)) | Outer::Wrap(Inner::B { n }) in
+        [Outer::Wrap(Inner::A(4)), Outer::Wrap(Inner::B { n: 5 })] { io::println(n); }
+}

@@ -1,0 +1,5 @@
+module proof;
+
+fn main() {
+    assert((|| { io::println(3); true })()); // expect-error: E_TYPE:13 can write output
+}

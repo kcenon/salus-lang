@@ -47,6 +47,7 @@ SUITES = {suite.name: suite for suite in (
     Suite("golden", "tests/prototype/test_frontend_golden.py"),
     Suite("diagnostics", "tests/prototype/test_diagnostics_catalog.py"),
     Suite("cli-contract", "tests/prototype/test_cli_contract.py"),
+    Suite("declarative-sal-runner", "tests/prototype/test_declarative_sal_runner.py"),
     Suite("examples", "tests/prototype/test_examples.py"),
     Suite("claims", "tests/claims/test_claims.py"),
     Suite("g2-engines", "tests/g2/test_engines.py"),

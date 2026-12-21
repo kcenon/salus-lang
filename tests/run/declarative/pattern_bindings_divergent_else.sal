@@ -1,0 +1,15 @@
+// engines: both
+// expect-stdout: outer
+// expect-audit: data
+// expect-audit: outer
+module resources;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+enum Item { Hold(Guard), Two(Guard, Guard) }
+fn consume(g: Guard) {}
+fn f(item: Item, other: Guard, flag: bool) {
+    let Item::Hold(x) = item else { if flag { consume(other); return; } else { return; } };
+    if let keep = x { consume(keep); } else { consume(other); }
+    io::println(other.label);
+}
+fn main() { f(Item::Hold(make("data")), make("outer"), true); }

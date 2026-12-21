@@ -1,0 +1,11 @@
+module moves;
+
+struct G;
+fn take(g: G) {}
+
+fn c01() { let g = G {}; for _ in -1..1 { take(g); } } // expect-error: E_MOVE
+fn c02() { let g = G {}; let r = 1..2; for _ in r { take(g); } } // expect-error: E_MOVE
+fn c03() { let g = G {}; for _ in 0..1 { take(g); } take(g); } // expect-error: E_MOVE
+fn c04() { var g = G {}; take(g); let r = 1..1; for _ in r { g = G {}; } take(g); } // expect-error: E_MOVE
+
+fn main() {}

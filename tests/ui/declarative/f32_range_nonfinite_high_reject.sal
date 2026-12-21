@@ -1,0 +1,3 @@
+module proof;
+type N = f32[%] in 0.0..=f32::NAN; // expect-error: E_TYPE bounds must be finite
+fn main() {}

@@ -1,0 +1,2 @@
+module right;
+export struct Volume { export id: i32; }

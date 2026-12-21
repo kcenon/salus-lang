@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/salus-lang
+COPY LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt ./
 COPY runtime/abi ./runtime/abi
 COPY runtime/adapters/kcenon_handle_registry.hpp ./runtime/adapters/kcenon_handle_registry.hpp
 COPY stdlib/salus ./stdlib/salus
@@ -45,12 +46,13 @@ FROM ${BASE_IMAGE} AS cli
 
 ARG TARGETARCH
 ARG TARGETPLATFORM
-ARG SALUS_VERSION=0.2.0-alpha.1
+ARG SALUS_VERSION=0.2.0-alpha.2
 ARG VCS_REF=unknown
 
 LABEL org.opencontainers.image.title="Salus Language Toolchain" \
       org.opencontainers.image.description="Multi-architecture Salus compiler, MIR VM interpreter, and native LLVM builder" \
       org.opencontainers.image.source="https://github.com/kcenon/salus-lang" \
+      org.opencontainers.image.licenses="Apache-2.0 WITH LLVM-exception" \
       org.opencontainers.image.version="${SALUS_VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}"
 
@@ -74,6 +76,7 @@ COPY --from=builder /src/salus-lang/compiler/prototype/build/salus /usr/local/li
 COPY --from=builder /src/salus-lang/compiler/prototype/build/libsalus_rt.a /usr/local/lib/salus/libsalus_rt.a
 COPY --from=builder /src/salus-lang/stdlib/salus /usr/local/lib/salus/share/salus/stdlib/salus
 COPY --from=builder /src/salus-lang/runtime/abi /usr/local/lib/salus/share/salus/runtime/abi
+COPY --from=builder /src/salus-lang/LICENSE /src/salus-lang/NOTICE /src/salus-lang/TRADEMARKS.md /src/salus-lang/THIRD-PARTY-NOTICES.txt /usr/local/lib/salus/share/salus/licenses/
 RUN ln -s /usr/local/lib/salus/salus /usr/local/bin/salus \
     && mkdir -p /workspace \
     && chown salus:salus /workspace

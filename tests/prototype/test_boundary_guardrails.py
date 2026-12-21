@@ -34,12 +34,16 @@ class BoundaryGuardrailTests(unittest.TestCase):
             rc = check_boundary.main(["--root", str(ROOT)])
         self.assertEqual(rc, 0, err.getvalue() + out.getvalue())
         self.assertIn("0 Python invocations", out.getvalue())
+        self.assertIn("safety-pr stage(s)", out.getvalue())
         files_checked, violations = check_boundary.audit_zero_python_boundary(ROOT)
         self.assertGreater(files_checked, 50)
         self.assertEqual(violations, [])
         lines, ratchet_errs = check_boundary.audit_test_cli_ratchet(ROOT)
-        self.assertLessEqual(lines, check_boundary.TEST_CLI_MAX_LINES)
+        self.assertEqual(lines, check_boundary.TEST_CLI_MAX_LINES)
         self.assertEqual(ratchet_errs, [])
+        stage_count, stage_errs = check_boundary.audit_safety_pr_product_boundary(ROOT)
+        self.assertGreater(stage_count, 100)
+        self.assertEqual(stage_errs, [])
 
     def test_detects_python_invocations_and_ignores_comments_and_makefile_test(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -96,6 +100,68 @@ class BoundaryGuardrailTests(unittest.TestCase):
                 rc_bad = check_boundary.main(["--root", str(tmp), "--max-test-cli-lines", str(cap)])
             self.assertEqual(rc_bad, 1)
             self.assertIn("exceeds ratchet baseline 15", err_bad.getvalue())
+
+            (tmp / check_boundary.TEST_CLI_REL).write_text(
+                "".join(f"# line {i}\n" for i in range(cap - 1)),
+                encoding="utf-8",
+            )
+            out_under, err_under = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_under), redirect_stderr(err_under):
+                rc_under = check_boundary.main(["--root", str(tmp), "--max-test-cli-lines", str(cap)])
+            self.assertEqual(rc_under, 1)
+            self.assertIn("below ratchet baseline 15", err_under.getvalue())
+
+    def test_safety_pr_rejects_unallowlisted_binary_free_suite_and_stale_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _make_minimal_repo(tmp, cli_lines=10)
+            (tmp / "tools").mkdir(parents=True, exist_ok=True)
+            (tmp / "tests/prototype").mkdir(parents=True, exist_ok=True)
+            (tmp / "tests/prototype/test_real_bin.py").write_text("# uses binary\n", encoding="utf-8")
+            (tmp / "tests/prototype/test_py_sim.py").write_text("import unittest\n", encoding="utf-8")
+            (tmp / "tests/prototype/test_allow_qa.py").write_text("import unittest\n", encoding="utf-8")
+
+            allowlist_entries = sorted(check_boundary.SAFETY_PR_BINARY_FREE_ALLOWLIST)
+            verify_stub = (
+                "from pathlib import Path\n"
+                "CI_PROFILES = {\n"
+                f"    'safety-pr': ({', '.join(repr(s) for s in [*allowlist_entries, 'real-bin', 'unallowlisted-py-sim'])},),\n"
+                "}\n"
+                "def full_stages(binary):\n"
+                "    yield ('real-bin', 'unittest', ['python3', 'tests/prototype/test_real_bin.py'], binary)\n"
+                "    yield ('unallowlisted-py-sim', 'unittest', ['python3', 'tests/prototype/test_py_sim.py'], None)\n"
+                + "".join(
+                    f"    yield ({s!r}, 'unittest', ['python3', 'tests/prototype/test_allow_qa.py'], None)\n"
+                    for s in allowlist_entries
+                )
+            )
+            verify_file = tmp / "tools/verify.py"
+            verify_file.write_text(verify_stub, encoding="utf-8")
+
+            out_bad, err_bad = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_bad), redirect_stderr(err_bad):
+                rc_bad = check_boundary.main(["--root", str(tmp), "--max-test-cli-lines", "10"])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("unallowlisted-py-sim", err_bad.getvalue())
+
+            # Remove the unallowlisted binary-free suite: passes cleanly.
+            verify_file.write_text(
+                verify_stub.replace(", 'unallowlisted-py-sim'", ""),
+                encoding="utf-8",
+            )
+            clean_count, clean_errs = check_boundary.audit_safety_pr_product_boundary(tmp)
+            self.assertEqual(clean_errs, [])
+            self.assertEqual(clean_count, len(allowlist_entries) + 1)
+
+            # Stale allowlist entries (absent from safety-pr or now exercising a binary) must be flagged.
+            count_stale, errs_stale = check_boundary.audit_safety_pr_product_boundary(
+                tmp,
+                allowlist=frozenset({"real-bin", "nonexistent-stage"}),
+            )
+            self.assertGreater(count_stale, 0)
+            stale_msg = "\n".join(errs_stale)
+            self.assertIn("nonexistent-stage", stale_msg)
+            self.assertIn("real-bin", stale_msg)
 
     def test_gitattributes_excludes_tests_and_review_from_linguist(self) -> None:
         attr_file = ROOT / ".gitattributes"

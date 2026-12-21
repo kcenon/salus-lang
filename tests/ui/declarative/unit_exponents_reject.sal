@@ -1,0 +1,20 @@
+module powers;
+
+fn u01() { let bad = 1[m - 2]; } // expect-error: E_UNIT:22 sign must be followed by decimal digits at character 3
+fn u02() { let bad = 1[m + 2]; } // expect-error: E_UNIT:22 sign must be followed by decimal digits at character 3
+fn u03() { let bad = 1[m2kg]; } // expect-error: E_UNIT:22 unknown unit symbol 'm2kg'
+fn u04() { let bad = 1[m2_0]; } // expect-error: E_UNIT:22 unknown unit symbol 'm2_0'
+fn u05() { let bad = 1[m^2]; } // expect-error: E_UNIT:22 caret exponents are not supported at character 2
+fn u06() { let bad = 1[m64.m]; } // expect-error: E_UNIT:22 would reach 65
+fn u07() { let bad = 1[m-65]; } // expect-error: E_UNIT:22 exceeds the supported range of +/-64 at character 2
+fn u08() { let bad = 1[m99999999999999999999999]; } // expect-error: E_UNIT:22 exceeds the supported range of +/-64 at character 2
+fn u09() { let bad = 1[m2[Hg]]; } // expect-error: E_UNIT:22 missing operator at character 3
+fn u10() { let bad = 1[cc2]; } // expect-error: E_UNIT:22 forbidden unit abbreviation 'cc' at character 1
+fn u11() { let bad = 1[m/cc-2]; } // expect-error: E_UNIT:22 forbidden unit abbreviation 'cc' at character 3
+fn u12() { let bad = 1[Cel0]; } // expect-error: E_UNIT:22 requires exponent 1 at character 4
+fn u13() { let bad = 1[/Cel-1]; } // expect-error: E_UNIT:22 requires exponent 1 at character 5
+fn u14() { let bad = 1[[degF]1/h]; } // expect-error: E_UNIT:22 cannot be part of the compound unit
+fn u15() { let bad = 1[mL 2 h]; } // expect-error: E_UNIT:22 missing operator at character 6
+fn u16() { let area = 100[mm2] as i32[cm2]; } // expect-error: E_UNIT could lose a remainder
+fn u17() { let area = 1[m64.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1]; } // expect-error: E_UNIT more than 64 factors
+fn main() {}

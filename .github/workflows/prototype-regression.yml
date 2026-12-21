@@ -38,6 +38,7 @@ on:
       - "review/m1-hu/**"
       - "review/m1-seeds.tsv"
       - "review/m2-equivalence/**"
+      - "review/gateway-model/**"
       - "review/p1a-semantics/**"
       - "review/ai-authoring/**"
       - "review/g4-llm-proxy/**"
@@ -151,8 +152,8 @@ jobs:
         run: |
           SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile safety-pr-sanitizers
 
-  prototype-model-sim:
-    name: Linux x86-64 Python Reference Model & Drill Simulations
+  prototype-track-m-reference:
+    name: Linux x86-64 Track M Reference Suites
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -166,8 +167,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang g++ make python3 openssl libssl-dev libsqlite3-dev
 
-      - name: Run Python reference model and CVD/evidence simulation profile (tools/verify.py)
-        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile model-sim
+      - name: Install Rust toolchain for Track M comparison/pilot suites
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Run Track M reference reproducibility profile (tools/verify.py)
+        run: SALUS_MAKE_JOBS="$(nproc)" python3 -IB tools/verify.py --ci-profile track-m-reference
+
+      - name: Run Track M gateway model and Rust comparison/pilot reference suites
+        run: |
+          python3 -IB -m unittest discover -s review/gateway-model -v
+          python3 -IB tests/prototype/test_comparison.py -v
+          python3 -IB tests/prototype/test_pilot.py -v
 
   prototype-suites-macos:
     name: macOS arm64 Prototype & Stdlib Regression

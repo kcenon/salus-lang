@@ -1,0 +1,24 @@
+module jobs;
+
+fn id(x: i32) -> i32 { x }
+async fn read_async() -> i32 { 3 }
+fn read_bool() -> bool { true }
+fn read_atomic(x: [[AtomicI32; 1]; 1]) -> i32 { 0 }
+fn read_chan(x: [Channel<i32>; 1]) -> i32 { 0 }
+fn read_ref(x: [&str; 1]) -> i32 { 1 }
+struct G {}
+fn read_g(g: G) -> i32 { 0 }
+
+async fn c01() { task::scope(async |s| { s.spawn_parallel(id(1), 2); }).await; } // expect-error: E_TYPE CPU job priority
+async fn c02() { task::scope(async |s| { s.spawn_parallel(id(1), task::Priority::Urgent); }).await; } // expect-error: E_NAME unknown job priority
+async fn c03() { task::scope(async |s| { s.spawn_parallel(id(1), task::Priority::Low, task::Priority::High); }).await; } // expect-error: E_TYPE one optional
+async fn c04() { task::scope(async |s| { s.spawn(read_async(), task::Priority::High); }).await; } // expect-error: E_TYPE .spawn
+async fn c05() { task::scope(async |s| { s.spawn_parallel(read_async()); }).await; } // expect-error: E_TYPE synchronous
+async fn c06() { task::scope(async |s| { s.spawn_parallel(read_bool()); }).await; } // expect-error: E_TYPE returning i32
+async fn c07() { task::scope(async |s| { s.join_next(); }).await; } // expect-error: E_TYPE join_next().await
+async fn c08() { task::scope(async |s| { s.spawn_parallel(read_atomic([[AtomicI32::new(2)]])); }).await; } // expect-error: E_TYPE shared
+async fn c09() { task::scope(async |s| { s.spawn_parallel(read_chan([channel::bounded(1)])); }).await; } // expect-error: E_TYPE shared
+async fn c10() { task::scope(async |s| { s.spawn_parallel(read_ref(["x"])); }).await; } // expect-error: E_TYPE value parameter
+async fn c11() { task::scope(async |s| { s.spawn_parallel(read_g(G {})); }).await; } // expect-error: E_MOVE move-only
+
+fn main() {}

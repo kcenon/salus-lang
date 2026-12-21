@@ -1,0 +1,32 @@
+// engines: both
+// expect-stdout: 2
+// expect-stdout: 14
+// expect-stdout: 100
+// expect-stdout: 200
+// expect-stdout: 14
+// expect-stdout: 5
+// expect-stdout: inner
+// expect-stdout: kept
+// expect-stdout: 5
+// expect-stdout: inner
+// expect-stdout: 900
+// expect-stdout: result
+// expect-audit: result
+module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn pick() -> i32 { var i: i32 = 0; loop { i += 1; if i == 5 { break i; } } }
+fn word() -> String { loop { break String::from("inner"); } }
+struct Bare { ~Bare() { var n: i32 = 0; loop { n += 1; if n == 2 { break; } } io::println(n); } }
+struct Valued { id: i32; ~Valued() { let s = loop { break self.id * 100; }; io::println(s); } }
+struct Calls { ~Calls() { io::println(pick()); io::println(word()); } }
+fn main() {
+    let a = loop { let d = Bare {}; break 14; };
+    io::println(a);
+    var k: i32 = 0;
+    let b = loop { k += 1; let d = Valued { id: k }; if k == 2 { break k * 7; } };
+    io::println(b);
+    let c = loop { let d = Calls {}; break String::from("kept"); };
+    io::println(c);
+    let g = loop { let d = Valued { id: 9 }; let e = Calls {}; break Guard { label: "result" }; };
+    io::println(g.label);
+}

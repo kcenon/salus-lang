@@ -25,7 +25,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 사용할 수 없습니다. 의료기기 소프트웨어, 실제 환자 데이터, 운영 환경에 사용해서는 안 됩니다. 근거는 다음과 같습니다.
 
 - 공식 단계가 P3(`G0`·`G1`·`G2` 통과, `G3`·`G3b`·`G4` 미완료)입니다.
-- `spec/claims.ko.md`의 보장 항목(Claim) 78개 중 프로토타입 범위에서 "증거 있음(Evidenced)" 상태가 23건이고 55건은 "설계만" 상태입니다. "증거 있음" 역시 제품 인증 바이너리가 아니라 프로토타입 범위의 검증 기준입니다.
+- `spec/claims.ko.md`의 보장 항목(Claim) 78개 중 프로토타입 범위에서 "증거 있음(Evidenced)" 상태가 19건, "시험함(범위 명시)"이 6건이며 53건은 "설계만" 상태입니다. "증거 있음" 역시 제품 인증 바이너리가 아니라 프로토타입 범위의 검증 기준입니다.
 - 실제 참가자 실험과 의료 도메인·규제 전문가의 검토는 0건입니다.
 - 인증된 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`)는 아직 존재하지 않습니다(현재의 독립 C99 shim과 `kcenon` 어댑터는 합성 데이터용 프로토타입 런타임 계층입니다).
 - 문법과 동작에 대한 호환성 보장이 없습니다.
@@ -68,11 +68,11 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 설치 프로그램이나 패키지가 있나요?
 
-없습니다. 저장소에서 `make -C compiler/prototype`로 직접 빌드해 `compiler/prototype/build/salus`를 사용합니다. VS Code 확장 역시 저장소에서 VSIX 패키지로 빌드해 설치합니다. [빌드하기](getting-started.ko.md#빌드하기) · [VS Code에서 쓰기](getting-started.ko.md#vs-code에서-쓰기)
+없습니다. 저장소에서 `make -C compiler/prototype`로 직접 빌드해 `compiler/prototype/build/salus`를 사용합니다. VS Code 확장 역시 저장소에서 VSIX 패키지로 빌드해 설치합니다. [빌드하기](getting-started.ko.md#빌드하기) · [VS Code 및 Antigravity에서 쓰기](getting-started.ko.md#vs-code-및-antigravity에서-쓰기)
 
 ### 설치가 정상적으로 되었는지 어떻게 확인하나요?
 
-저장소 루트에서 `python3 -IB tools/verify.py`를 실행합니다. 마지막 줄에 `자동 검증 통과 · 검수 사례 55/55건 통과`가 출력되면 정상입니다.
+저장소 루트에서 `python3 -IB tools/verify.py`를 실행합니다. 마지막 줄에 `자동 검증 통과 · 검수 사례 58/58건 통과`가 출력되면 정상입니다.
 
 ### VS Code 외의 다른 에디터에서는 어떻게 사용하나요?
 
@@ -122,7 +122,7 @@ MIR lowering 패스가 해당 구문을 아직 lowering하지 못하는 경우�
 
 인증된 제품용 의료 라이브러리는 아직 없습니다. README와 설계 문서의 `med.hl7`·`med.fhir`·`med.pacs` 예제는 설계 설명용 예시입니다. 프로토타이핑과 합성 데이터 검증을 위해 저장소에서는 다음 구성 요소를 제공합니다.
 
-- `runtime/abi/salus_rt_*.h` 아래의 독립 C99 런타임 shim(`stdlib/salus/*_shim.c`)과 선택형 `kcenon` C++20 정적 링크 어댑터(`runtime/adapters/kcenon_*.cpp`): TLS/HTTPS, SQLite WAL, DICOM Part 10·PS3.15 비식별화, HL7 v2/MLLP, 프레이밍, 감사·로그 관찰성 지원. [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)
+- `runtime/abi/salus_rt_*.h` 9종 헤더 뒤의 독립 C99 런타임 shim(`stdlib/salus/*_shim.c`)과 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(`runtime/adapters/kcenon_*.cpp`): TLS/HTTPS, SQLite WAL, DICOM Part 10·PS3.15 비식별화, HL7 v2/MLLP, 프레이밍, 감사·로그 관찰성 지원. [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)
 - HL7 ADT A01을 수신해 ACK·FHIR Patient·감사 기록을 생성하는 사전 점검(dry run). [M2 A01](../prereg/m2-a01-equivalence.ko.md)
 - DICOM 루프백 실습(C-ECHO, 비압축 CT C-STORE, Study Root C-FIND·C-MOVE·C-GET) 및 DICOM/FHIR/3D 수용 예제 7종. [예제 모음](../../examples/README.ko.md) · [`examples/dicom/`](../../examples/dicom/README.ko.md)
 

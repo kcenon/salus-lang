@@ -1,0 +1,5 @@
+module proof;
+
+constexpr fn widen(n: i64) -> f64 { n as f64 } // expect-error: E_TYPE cannot cast i64 to f64 without losing values
+
+fn main() {}

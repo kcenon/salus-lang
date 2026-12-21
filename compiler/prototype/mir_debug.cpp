@@ -817,6 +817,25 @@ private:
         }
     }
 
+    static void append_local_json(std::string& event, const DebugLocal& local) {
+        event += "{\"name\":";
+        json_string(event, local.name);
+        event += ",\"type\":";
+        json_string(event, local.type);
+        event += ",\"value\":";
+        json_string(event, local.value);
+        if (local.atomic) event += ",\"atomic\":" + std::to_string(local.atomic);
+        if (!local.children.empty()) {
+            event += ",\"children\":[";
+            for (std::size_t k = 0; k < local.children.size(); ++k) {
+                if (k > 0) event += ',';
+                append_local_json(event, local.children[k]);
+            }
+            event += ']';
+        }
+        event += '}';
+    }
+
     std::string stack_event(const std::vector<DebugFrame>& frames) const {
         std::string event = R"({"event":"stack","frames":[)";
         for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -828,16 +847,8 @@ private:
                      ",\"column\":" + std::to_string(live->revision(frame.revision)->column(frame.pos)) +
                      (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(frame.revision)) + ",\"locals\":[";
             for (std::size_t j = 0; j < frame.locals.size(); ++j) {
-                const DebugLocal& local = frame.locals[j];
                 if (j > 0) event += ',';
-                event += "{\"name\":";
-                json_string(event, local.name);
-                event += ",\"type\":";
-                json_string(event, local.type);
-                event += ",\"value\":";
-                json_string(event, local.value);
-                if (local.atomic) event += ",\"atomic\":" + std::to_string(local.atomic);
-                event += '}';
+                append_local_json(event, frame.locals[j]);
             }
             event += "]}";
         }
@@ -950,7 +961,7 @@ constexpr std::string_view help_commands =
 constexpr std::string_view help_footer =
     "  q, quit       stop the program and end the session\n"
     "  h, help       show this help\n"
-    "program output stays on standard output; strings are shown as <masked>\n";
+    "program output stays on standard output; strings are shown as <masked> unless --show-strings is passed\n";
 
 class Terminal final : public Session {
 public:

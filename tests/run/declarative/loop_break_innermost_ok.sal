@@ -1,0 +1,54 @@
+// engines: both
+// expect-stdout: 35
+// expect-stdout: 10
+// expect-stdout: 12
+// expect-stdout: owned
+// expect-stdout: chosen
+// expect-audit: temp
+// expect-audit: temp
+// expect-audit: after loop
+// expect-audit: chosen
+module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn first_multiple(values: &Vec<i32>, of: i32) -> i32 {
+    var i: i32 = 0;
+    loop {
+        if values[i] % of == 0 { return values[i]; }
+        i += 1;
+    }
+}
+fn pick(n: i32) -> Guard {
+    var i: i32 = 0;
+    let chosen = loop {
+        i += 1;
+        let temp = Guard { label: "temp" };
+        if i == n { break Guard { label: "chosen" }; }
+    };
+    trace::audit("after loop");
+    chosen
+}
+fn main() {
+    var total: i32 = 0;
+    var i: i32 = 0;
+    loop {
+        i += 1;
+        var j: i32 = 0;
+        loop {
+            j += 1;
+            if j > i { break; }
+            if (i * j) % 3 == 0 { continue; }
+            total += i * j;
+        }
+        if i == 4 { break; }
+    }
+    io::println(total);
+    let nested = loop { let inner = loop { break 5; }; break inner * 2; };
+    io::println(nested);
+    var xs = Vec::<i32>::new();
+    xs.push(7);
+    xs.push(12);
+    io::println(first_multiple(&xs, 4));
+    let label = loop { break String::from("owned"); };
+    io::println(label);
+    io::println(pick(2).label);
+}

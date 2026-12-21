@@ -1,0 +1,4 @@
+module proof;
+fn observe() -> i32 { io::println(30); 3 }
+fn choose_default(value: i32 = observe()) -> i32 { value }
+fn main() { assert(choose_default() == 3); } // expect-error: E_TYPE can write output

@@ -1,0 +1,3 @@
+module proof;
+type N = u8 in -1..=255; // expect-error: E_TYPE range bound is out of range for u8
+fn main() {}

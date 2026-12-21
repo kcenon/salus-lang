@@ -1,0 +1,10 @@
+module experiment;
+
+fn c01() { let _ = Point3::<Late>::new(0[mm], 0[mm], 0[mm]); struct Late; } // expect-error: E_TYPE unknown coordinate frame
+fn c02() { { struct Inside; } let _ = Point3::<Inside>::new(0[mm], 0[mm], 0[mm]); } // expect-error: E_TYPE unknown coordinate frame
+fn c03() { struct Space; struct Space; } // expect-error: E_NAME declared twice in this block
+fn c04() { struct PatientId; } // expect-error: E_NAME conflicts with a built-in type
+fn c05() { struct Ras; let _ = Affine::<Ras,Lps>::flip_xy(); } // expect-error: E_SPACE built-in Lps and Ras
+fn c06() { let a = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; let b = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; io::println(a.distance(b)); } // expect-error: E_SPACE cannot measure distance
+
+fn main() {}

@@ -4,7 +4,7 @@
 
 이 문서는 [G1 판정 패키지 §2.2](../docs/prereg/g1-decision-package.ko.md#22-누락-체크포인트-보완-항목)에 정의된 P3 착수 전 SOUP 목록 고정 체크포인트(이슈 `#36`)를 충족하기 위해 작성되었습니다. [docs/safety-manual.ko.md](../docs/safety-manual.ko.md) 및 [SECURITY.ko.md](../SECURITY.ko.md)에 명시된 **IEC 62304 §8.1.2** 및 **FD&C Act §524B** 수명주기 요건을 기준으로 Salus가 포함하거나 링크하는 모든 외부 구성 요소를 추적합니다.
 
-> **적용 범위 구분**: Salus는 현재 적격성 평가 전 프로토타입 툴체인(`v0.2.0-alpha.1`, [`VERSION`](../VERSION) 기준)입니다. 아래 목록은 프로토타입 컴파일러, 독립 C99 런타임 shim(`libsalus_rt.a`), 선택형 `kcenon` C++20/C++23 어댑터(`--backend kcenon`), 검증 기준 도구가 사용하는 외부 구성 요소를 정리한 것이며, 실제 의료 소프트웨어 제조사는 배포 환경에서 최종 SOUP 적격성을 독립적으로 검증해야 합니다.
+> **적용 범위 구분**: Salus는 현재 적격성 평가 전 프로토타입 툴체인(`v0.2.0-alpha.2`, [`VERSION`](../VERSION) 기준)입니다. 아래 목록은 프로토타입 컴파일러, `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 24개 + `monocypher.c`) 및 자동 링크되는 C99 런타임 shim 5종(`stdlib/salus/*_shim.c`), 선택형 `kcenon` C++20/C++23 어댑터(`--backend kcenon`), 검증 기준 도구가 사용하는 외부 구성 요소를 정리한 것이며, 실제 의료 소프트웨어 제조사는 배포 환경에서 최종 SOUP 적격성을 독립적으로 검증해야 합니다.
 
 ---
 
@@ -22,8 +22,8 @@
 | 구성 요소 | 기준 버전 | 라이선스 | 바인딩 / 경계 | 역할 및 안전 경계 | 통제 및 검증 참고 사항 |
 |---|---|---|---|---|---|
 | **OpenSSL** | `3.x` (호스트 런타임; `kcenon_network`용 정적 PIC `3.5.5` LTS) | `Apache-2.0` | `stdlib/salus/tls_http_shim.c` (`runtime/abi/salus_rt_net.h`), `kcenon` `network_system`·`logger_system` (`-lcrypto`) | `salus.tls`·`salus.http`를 위한 TLS 1.3(TLS 1.2 폴백), mTLS 피어 인증, HTTPS 전송 및 `logger_system` 관측 모듈이 링크하는 `libcrypto` (`_OPENSSL_cleanse`, `OSSL_PARAM`) | `SSLv3` / `TLSv1.0` / `TLSv1.1` 차단, 양수 타임아웃 강제(`CL-09`), 평문 예외 위험 통제 토큰 검증(`CL-49`)을 `tests/prototype/test_rt_tls_http_abi.py`에서 수행합니다. |
-| **SQLite 3** | 호스트 OS `libsqlite3` (`3.x`) | `blessing` (`Public Domain`) | `stdlib/salus/sqlite_shim.c` (`runtime/abi/salus_rt_db.h`) | `salus.db` 및 `GatewayJournal`을 위한 트랜잭션 WAL(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`) 영속 저장 | `SIGKILL` 강제 종료 시 중복 외부 효과 없는 크래시 복구(`CL-29`)를 `tests/prototype/test_rt_db_crash_recovery.py`에서 검증합니다. |
-| **호스트 OS C/C++ 런타임 및 Clang/LLVM** | `glibc` / Darwin `libSystem`, `libstdc++` / `libc++`, Clang/LLVM `16+` | System / `Apache-2.0 WITH LLVM-exception` | `compiler/prototype/Makefile`, `compiler/prototype/native_build.cpp` | 네이티브 AOT IR 컴파일(`clang++`), 정적 링크(`libsalus_rt.a`), OS POSIX 소켓·스레드(`cpu_job_pool.cpp`, `live_io.cpp`) | 컴파일러 코어(`compiler/prototype/`)는 Python 및 외부 C++ 의존성 없이 표준 C++20으로 유지하며, Linux x86-64 CI는 `scripts/ci/pin_apt.sh`로 패키지 버전을 고정 기록합니다. |
+| **SQLite 3** | 호스트 OS `libsqlite3` (`3.x`) | `blessing` (`Public Domain`) | `stdlib/salus/sqlite_shim.c` (`runtime/abi/salus_rt_db.h`) | `salus.db` 및 `GatewayJournal`을 위한 트랜잭션 WAL(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`) 영속 저장 | 원시 SQLite WAL의 `SIGKILL` 크래시 복구를 `tests/prototype/test_rt_db_crash_recovery.py`에서 검증합니다(`CL-29` 주장은 C-STORE·격리·FHIR 종단 간 장애 주입 전까지 `spec/claims.ko.md`에서 `설계만` 유지). |
+| **호스트 OS C/C++ 런타임 및 Clang/LLVM** | `glibc` / Darwin `libSystem`, `libstdc++` / `libc++`, Clang/LLVM `16+` | System / `Apache-2.0 WITH LLVM-exception` | `compiler/prototype/Makefile`, `compiler/prototype/native_build.cpp` | 네이티브 AOT IR 컴파일(`clang++`), 정적 링크(`libsalus_rt.a`), OS POSIX 소켓·스레드(`cpu_job_pool.cpp`, `live_io.cpp`) | 컴파일러 코어(`compiler/prototype/`)는 Python 및 외부 C++ 의존성 없이 표준 C++20으로 유지하며, CI는 `scripts/ci/pin_apt.sh` 및 `scripts/ci/pin_brew.sh`로 실행별 APT·Homebrew 패키지 버전 스냅샷을 기록하고 `--lockfile` 기반 APT 버전 고정을 선택 지원합니다. |
 
 ---
 
@@ -58,7 +58,6 @@
 
 | 구성 요소 | 기준 버전 | 역할 및 범위 | 위치 |
 |---|---|---|---|
-| **rustls (정책 기준 식별자)** | `0.23` (`rustls-0.23`) | `TlsConfig` 호스트 정책 모델 검증에 사용하는 선언된 SOUP 기준 식별자 | `tools/net_audit_policy.py` |
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | DICOM 상호운용성 교차 검증을 위한 독립 외부 SCU/SCP 및 데이터셋 검사 피어 | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
 
 ---
@@ -67,9 +66,9 @@
 
 | 거버넌스 통제 항목 | 활성 규칙 / 기준 근거 | 참조 문서 |
 |---|---|---|
-| **정기 검토 주기** | **90일**마다 SOUP 취약점 및 라이선스 검토를 의무 수행하며, 릴리스 태그 생성 전 최신화를 필수 적용합니다. | [SECURITY.ko.md](../SECURITY.ko.md), [g3-security-dependency-review.ko.md](../docs/prereg/g3-security-dependency-review.ko.md) |
-| **보안 권고 SLA** | 취약점 접수 초기 확인 **48시간** 이내, SOUP 보안 권고 검토 **72시간** 이내, v1 최소 **3년** 보안 지원을 제공합니다. | [SECURITY.ko.md](../SECURITY.ko.md), `tools/cvd_drill.py` |
-| **SBOM 및 출처 결합** | 네이티브 `salus sbom --format cyclonedx\|spdx`(CycloneDX `1.5`·SPDX `2.3`) 단일 진실 원천(single source of truth)이 컴파일러·런타임·shim·SOUP의 SHA-256 해시, SPDX 라이선스, `salus:support_status`, `salus:eol_date`를 기록하며 `tools/salus_sbom_provenance.py`는 네이티브 CLI에 위임합니다. | `compiler/prototype/cli_sbom.cpp`, `tools/salus_sbom_provenance.py` |
+| **정기 검토 주기** | 목표 v1.x GA 정책: **90일**마다 SOUP 취약점·라이선스 검토 및 릴리스 태그 전 최신화. Pre-Alpha `develop`(bus factor = 1)에서는 **구속력 있는 SLA 없이 최선 노력(best-effort)** 으로 수행합니다. | [SECURITY.ko.md](../SECURITY.ko.md), [g3-security-dependency-review.ko.md](../docs/prereg/g3-security-dependency-review.ko.md) |
+| **보안 권고 SLA** | 목표 v1.x GA 약정(v1.0 GA 인력 확보 조건): 취약점 접수 초기 확인 **48시간** 이내, SOUP 보안 권고 검토 **72시간** 이내, v1 최소 **3년** 보안 지원. 현재 Pre-Alpha `develop`에서는 **최선 노력 지원이며 구속력 있는 SLA가 없습니다**. | [SECURITY.ko.md](../SECURITY.ko.md), `tools/cvd_drill.py` |
+| **SBOM 및 출처 결합** | 네이티브 `salus sbom --format cyclonedx\|spdx`(CycloneDX `1.5`·SPDX `2.3`) 단일 진실 원천(single source of truth)이 컴파일러·런타임·shim·SOUP의 SHA-256 해시, SPDX 라이선스, `salus:support_status`, `salus:eol_date`를 직접 기록합니다. | `compiler/prototype/cli_sbom.cpp` |
 | **알려진 이상 대장** | 컴파일러·런타임 이상 `ANO-001`–`ANO-012`는 이상 목록에 추적하며, `2026-12-13` 공식 종결 및 `2026-12-15` P1a 종료 승인 시 재확인을 완료했습니다. | [docs/anomalies.ko.md](../docs/anomalies.ko.md), [docs/prereg/p1a-exit-evidence.ko.md](../docs/prereg/p1a-exit-evidence.ko.md) |
 | **현장 장애 및 봉인 진단 연습** | 동의(`--consent`) 강제, PHI 채널 차단(`[E_PHI]`), Monocypher AEAD 봉인, 변조·키 불일치 거부, 보관 만료(TTL) 차단을 `tools/sealed_diag_drill.py`(`G4-SEALED-DRILL-2026-001`)로 종단 간 검증합니다. | `tools/sealed_diag_drill.py`, [g4-decision-package.ko.md](../docs/prereg/g4-decision-package.ko.md) |
 | **제품 제조사 검증 책임** | 도입 제조사는 `provenance.json`에 타깃 바이너리와 SOUP 해시를 고정하고, 배포 대상 환경에서 `tools/qualification_kit.py`를 실행하며, 자체 IEC 62304 / FD&C Act §524B 취약점 모니터링 체계를 유지해야 합니다. | [docs/safety-manual.ko.md](../docs/safety-manual.ko.md) §5 |

@@ -1,0 +1,6 @@
+module sample;
+import volume as v;
+import volume.{Volume, RenderJob as Job};
+
+struct Bad { fn unused() -> i32 { false } } // expect-error: E_TYPE:35
+fn main() {}

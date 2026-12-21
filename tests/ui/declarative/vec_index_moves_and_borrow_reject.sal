@@ -1,0 +1,15 @@
+module vectors;
+struct Tok { v: i32; }
+struct Named { name: String; }
+fn take(t: Tok) {}
+fn keep(s: String) {}
+
+fn c01() { var v = Vec::<Tok>::new(); let t = v[0]; } // expect-error: E_MOVE out of an indexed Vec
+fn c02() { var v = Vec::<Tok>::new(); take(v[0]); } // expect-error: E_MOVE out of an indexed Vec
+fn c03() { var v = Vec::<String>::new(); let s = v[0]; } // expect-error: E_MOVE out of an indexed Vec
+fn c04() { var v = Vec::<i32>::new(); let i = 0; io::println(v[i]); } // expect-error: E_TYPE Vec index expects i32
+fn c05() { var v = Vec::<Tok>::new(); io::println(v[{ v.push(Tok { v: 1 }); 0 }].v); } // expect-error: E_MOVE while evaluating an index
+fn c06() { var v = Vec::<i32>::new(); for n in &v { let k = v[0]; v.push(k); } } // expect-error: E_BORROW borrowed for iteration
+fn c07() { var v = Vec::<Named>::new(); keep(v[0].name); } // expect-error: E_MOVE cannot move field 'name' out of an indexed Vec element
+
+fn main() {}

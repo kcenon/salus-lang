@@ -5,6 +5,7 @@ const { promisify } = require("node:util");
 const path = require("node:path");
 const os = require("node:os");
 const vscode = require("vscode");
+const { t } = require("./i18n.cjs");
 const execute = promisify(execFile);
 
 const binary = process.platform === "win32" ? "salus.exe" : "salus";
@@ -23,17 +24,17 @@ async function executable(file) {
     return true;
   } catch (error) {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-    throw new Error(`${file}의 실행 권한을 확인하세요.`);
+    throw new Error(t("Check execute permission for {0}.", file));
   }
 }
 
 async function configuredTool(value, folder, setting) {
   if (!path.isAbsolute(value) && !/[\\/]/.test(value)) return value;
   if (!path.isAbsolute(value) && !folder) {
-    throw new Error(`작업 폴더가 없는 문서에는 ${setting}에 절대 경로를 지정하세요.`);
+    throw new Error(t("Specify an absolute path in {0} for a document without a workspace folder.", setting));
   }
   const file = path.resolve(folder ? folder.uri.fsPath : "", value);
-  if (!(await executable(file))) throw new Error(`${setting}에 지정한 실행 파일을 찾을 수 없습니다. ${file}`);
+  if (!(await executable(file))) throw new Error(t("Cannot find executable specified in {0}: {1}", setting, file));
   return file;
 }
 
@@ -62,18 +63,18 @@ async function targetDocument(arg) {
   const uri = arg instanceof vscode.Uri ? arg : undefined;
   if (!uri) {
     const document = vscode.window.activeTextEditor?.document;
-    if (!document) throw new Error("실행할 Salus 파일을 여세요.");
+    if (!document) throw new Error(t("Open a Salus file to run."));
     return document;
   }
   const open = openDocument(uri);
   if (open) return open;
   // 열려 있지 않은 문서를 열기 전에 종류를 본다(열지 않는 stat). FIFO·장치·소켓은 문서 열기가 작성자를 기다리거나 장치를
   // 읽으므로 열지 않고 정의된 오류로 끝낸다. 없는 파일·디렉터리·권한 없음은 이전처럼 문서 열기의 오류다.
-  if (schemes.includes(uri.scheme) && specialFile(uri.fsPath)) throw new Error(NOT_A_FILE + uri.fsPath);
+  if (schemes.includes(uri.scheme) && specialFile(uri.fsPath)) throw new Error(NOT_A_FILE() + uri.fsPath);
   return vscode.workspace.openTextDocument(uri);
 }
 
-const NOT_A_FILE = "Salus 파일이 일반 파일이 아닙니다(FIFO나 장치 파일): ";
+const NOT_A_FILE = () => t("Salus path is not a regular file (FIFO or device): ");
 const openDocument = uri => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
 function specialFile(file) {
   try {
@@ -87,23 +88,23 @@ function specialFile(file) {
 // 저장된 URI를 반환하며, 사용자가 제목 없는 문서의 저장을 취소하면 undefined를 반환한다.
 async function save(document) {
   if (document.isUntitled) {
-    if (!vscode.workspace.save) throw new Error("먼저 파일을 저장하세요.");
+    if (!vscode.workspace.save) throw new Error(t("Save the file first."));
     return vscode.workspace.save(document.uri);
   }
-  if (document.isDirty && !(await document.save())) throw new Error("파일을 저장하지 못해 중단했습니다.");
+  if (document.isDirty && !(await document.save())) throw new Error(t("Cancelled because the file could not be saved."));
   return document.uri;
 }
 
 async function savedSource(arg, language = "salus") {
-  if (!vscode.workspace.isTrusted) throw new Error("신뢰한 작업 공간에서만 Salus 프로그램을 실행할 수 있습니다.");
+  if (!vscode.workspace.isTrusted) throw new Error(t("Salus programs can only run in a trusted workspace."));
   const document = await targetDocument(arg);
-  if (document.languageId !== language) throw new Error("실행할 Salus 파일을 여세요.");
+  if (document.languageId !== language) throw new Error(t("Open a Salus file to run."));
   if (!document.isUntitled && !schemes.includes(document.uri.scheme)) {
-    throw new Error("실행할 문서를 로컬 또는 원격 파일로 저장하세요.");
+    throw new Error(t("Save the document to a local or remote file to run."));
   }
   const uri = await save(document);
   if (!uri) return undefined;
-  if (!schemes.includes(uri.scheme)) throw new Error("로컬 또는 원격 파일로 저장된 Salus 문서만 실행할 수 있습니다.");
+  if (!schemes.includes(uri.scheme)) throw new Error(t("Only Salus documents saved as local or remote files can run."));
   return uri;
 }
 
@@ -115,10 +116,10 @@ async function projectEntry(project, context) {
     const { stdout } = await execute(compiler, ["project", project.fsPath], { timeout: 10000, windowsHide: true });
     info = JSON.parse(stdout);
   } catch {
-    throw new Error(".salproj를 읽을 수 없습니다. 문제 패널의 진단과 salus.compilerPath(0.33 이상)를 확인하세요.");
+    throw new Error(t("Cannot read .salproj. Check diagnostics in the Problems panel and salus.compilerPath (>= 0.33)."));
   }
   if (info?.salusProject !== 1 || typeof info.entry !== "string" || !path.isAbsolute(info.entry)) {
-    throw new Error("컴파일러가 .salproj의 시작 파일 경로를 반환하지 않았습니다.");
+    throw new Error(t("The compiler did not return an entry file path for .salproj."));
   }
   return { compiler, entry: project.with({ path: vscode.Uri.file(info.entry).path }) };
 }

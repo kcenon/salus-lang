@@ -1,0 +1,3 @@
+module contract_kw;
+fn main() {}
+fn f() post(if: true) {} // expect-error: E_SYNTAX

@@ -1,0 +1,13 @@
+module m;
+enum Item { Pair(bool, i32), Text(bool, str) }
+enum E { A(Phi<str>) }
+
+fn f1(v: Item) -> i32 { match v { Item::Pair(true, -2147483648..0) => 1, Item::Pair(false, 0..=2147483647) => 2, Item::Text(_, _) => 3 } } // expect-error: E_MATCH missing a payload of Item::Pair
+fn f2(v: Item) -> i32 { match v { Item::Pair(true, _) if true => 1, Item::Pair(false, _) => 2, Item::Text(_, _) => 3 } } // expect-error: E_MATCH missing a payload of Item::Pair
+fn f3(v: Item) -> i32 { match v { Item::Pair(_, _) => 1, Item::Text(true, _) => 2, Item::Text(false, "a") => 3 } } // expect-error: E_MATCH missing a payload of Item::Text
+fn f4(v: Item) -> i32 { match v { Item::Pair(true, -2..0) => 1, Item::Pair(true, 0..2) => 2, Item::Pair(true, -2..=1) => 3, _ => 4 } } // expect-error: E_MATCH unreachable match arm
+fn f5(v: Item) -> i32 { match v { Item::Text(false, "A\0") => 1, Item::Text(false, "\u{41}\0") => 2, _ => 3 } } // expect-error: E_MATCH unreachable match arm
+fn f6(v: Item) -> i32 { match v { Item::Pair(0, _) => 1, _ => 2 } } // expect-error: E_TYPE expected a bool pattern
+fn f8(v: E) { match v { E::A("x") => {}, _ => {} } } // expect-error: E_PHI a pattern cannot inspect a protected value
+
+fn main() {}

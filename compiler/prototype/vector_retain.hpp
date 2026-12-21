@@ -32,6 +32,10 @@ public:
         first_ = past_ = 0;
     }
 
+    bool is_gap(std::size_t index) const noexcept {
+        return first_ < past_ && index >= first_ && index < past_;
+    }
+
 private:
     std::size_t first_ = 0;
     std::size_t past_ = 0;

@@ -1,0 +1,3 @@
+module proof;
+struct Slot<T> { fn get<U>(&self, v: U) {} } // expect-error: E_SYNTAX cannot declare an additional type parameter
+fn main() {}

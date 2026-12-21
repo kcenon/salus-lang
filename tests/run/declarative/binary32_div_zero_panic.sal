@@ -1,0 +1,11 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: before
+// expect-stderr-contains: division by zero
+module f32_panic;
+
+fn main() {
+    io::println("before");
+    let n: f32 = 1;
+    let _ = n / 0;
+}

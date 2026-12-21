@@ -2,8 +2,9 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { t } = require("./i18n.cjs");
 
-const badReport = "Salus 테스트 결과를 읽지 못했습니다. 설정된 컴파일러와 확장 버전을 확인하세요.";
+const badReport = () => t("Failed to read Salus test report. Check the configured compiler and extension version.");
 const identifier = /^[A-Za-z_][A-Za-z_0-9]*$/;
 function position(d) {
   return d && Number.isSafeInteger(d.line) && d.line > 0 && Number.isSafeInteger(d.column) && d.column > 0;
@@ -34,7 +35,7 @@ function readReport(bytes, status, file, names, engines, verifies) {
       report.errors.length || report.cases.some(t => t.status === "failed") ? 1 : 0;
     if (status !== exit || (!report.errors.length && seen.size !== names.size)) throw new Error();
     return report;
-  } catch { throw new Error(badReport); }
+  } catch { throw new Error(badReport()); }
 }
 
 // 이전 컴파일러가 모르는 옵션을 거부할 때의 문구다. 이때만 --project 없이 다시 실행한다.
@@ -46,7 +47,7 @@ const unknownOption = /^salus test: invalid test option or extra path/m;
 async function runSuite(executable, file, names, engines, clang, signal, inputFile, verifies, project) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "salus-test-"));
   try {
-    if (signal.aborted) throw new Error("테스트를 취소했습니다.");
+    if (signal.aborted) throw new Error(t("Test run cancelled."));
     const args = ["test", "--json", "--engines=" + engines];
     if (inputFile) args.push("--input", inputFile);
     if (verifies) args.push("--verifies", verifies);
@@ -75,12 +76,12 @@ async function runSuite(executable, file, names, engines, clang, signal, inputFi
       // stderr는 옵션 거부를 알아보는 데만 쓰며 앞부분만 보관한다. 프로그램 출력은 보고서에 옮기지 않는다.
       let stderr = "";
       child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk.toString("utf8"); });
-      child.on("error", () => reject(new Error("Salus 테스트 실행 파일을 시작할 수 없습니다.")));
+      child.on("error", () => reject(new Error(t("Cannot launch Salus test runner."))));
       child.on("close", status => {
         signal.removeEventListener("abort", stop);
         try {
-          if (signal.aborted) throw new Error("테스트를 취소했습니다.");
-          if (size > 32 * 1024 * 1024) throw new Error(badReport);
+          if (signal.aborted) throw new Error(t("Test run cancelled."));
+          if (size > 32 * 1024 * 1024) throw new Error(badReport());
           // --project를 모르는 이전 컴파일러는 보고서 없이 사용법 오류로 끝난다. 그 컴파일러는 로컬 모듈도 모르므로
           // 프로젝트 문맥 없이 같은 파일·이름만 다시 실행한다. 새 컴파일러의 소속 거부 등은 그대로 오류다.
           if (project && status === 2 && size === 0 && unknownOption.test(stderr)) {

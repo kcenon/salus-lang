@@ -1,0 +1,17 @@
+module work;
+
+struct Item { value: i32; }
+struct Other { value: i32; }
+struct Wrapper { values: Vec<i32>; }
+
+fn transfer(values: Vec<i32>) -> i32 { values.len() }
+fn write(holder: &Wrapper) { holder.values.push(1); } // expect-error: E_BORROW
+
+fn c01() { var items = Vec::<Item>::new(); let item = Item { value: 7 }; items.push(item); io::println(item.value); } // expect-error: E_MOVE:104
+fn c02() { var items = Vec::<Item>::new(); items.push(Other { value: 7 }); } // expect-error: E_TYPE:55
+fn c03() { let items = Vec::<i32>::new(); items.push(7); } // expect-error: E_TYPE:43
+fn c04() { var items = Vec::<f64>::new(); items.push(7[1]); } // expect-error: E_UNIT:54
+fn c05() { [1, 2].push(3); } // expect-error: E_NAME:19
+fn c06() { var values = Vec::<i32>::new(); values.push(transfer(values)); } // expect-error: E_MOVE:65 cannot change 'values' while it is borrowed by this call
+
+fn main() {}

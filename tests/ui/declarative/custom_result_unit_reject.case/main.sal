@@ -1,0 +1,4 @@
+module sample;
+import left;
+fn check() -> Result<f64[m L], left::Fault> { Result::Ok(2.0[mL]) } // expect-error: E_UNIT unit
+fn main() {}

@@ -3,6 +3,7 @@ const { StringDecoder } = require("node:string_decoder");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
+const { t } = require("./i18n.cjs");
 
 const digest = text => createHash("sha256").update(text).digest("hex");
 
@@ -64,7 +65,7 @@ function validFailureFile(failure, linked) {
     (linked.hexSources?.includes(i) ? "hex" : undefined) === failure.fileEncoding);
 }
 
-const EXPLORE_UPGRADE = "재현 구성을 저장하려면 Salus 실행 파일을 0.9.0 이상으로 갱신하세요.";
+const EXPLORE_UPGRADE = () => t("Update the Salus compiler to 0.9.0 or newer to save replay profiles.");
 
 // 스케줄 탐색의 세 질의 단계다. 앞 단계는 뒤 단계의 옵션을 모두 포함한다.
 //   "negotiated"  --debug-sources 1 --fingerprint. 이 판의 CLI가 연결한 프로그램에 linked.debugger:true로 답한다.
@@ -102,9 +103,9 @@ function parseExploreReport({error, stdout, stderr}, level) {
     }
     return report;
   } catch {
-    let message = "스케줄 탐색을 완료하지 못했습니다. 문제 패널의 소스 진단과 Salus 실행 파일 버전을 확인하세요.";
-    if (String(stderr).includes("cannot read program input file")) message = "스케줄 탐색용 입력 파일을 읽을 수 없습니다.";
-    if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") message = "탐색 보고서가 너무 큽니다. CLI에서 실행하거나 탐색 범위를 줄이세요.";
+    let message = t("Schedule exploration did not finish. Check Problems panel diagnostics and Salus version.");
+    if (String(stderr).includes("cannot read program input file")) message = t("Cannot read input file for schedule exploration.");
+    if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") message = t("Exploration report is too large. Run from the CLI or reduce exploration bounds.");
     throw new Error(message);
   }
 }
@@ -675,9 +676,9 @@ const validRecordFile = record => record.file === undefined ? record.fileEncodin
 // 선택한 스케줄과 그 입력·지문을 한 프로필에 둔다. 경로 문자열만 복사해 다른 소스나 입력으로 실행하는 실수를 줄인다.
 function makeProfile(record, folder) {
   const where = record.panic && record.file !== undefined ? literalName(reportFileName(record.file, record.fileEncoding)) + " " : "";
-  const outcome = record.panic ? `패닉 ${where}${record.line}행` : `반환 ${resultLabel(record)}`;
+  const outcome = record.panic ? t("panic {0}line {1}", where, record.line) : t("return {0}", resultLabel(record));
   return {
-    type: "salus", request: "launch", name: `Salus 재현 · ${literalName(path.basename(record.program))} · ${outcome}`,
+    type: "salus", request: "launch", name: t("Salus Replay - {0} - {1}", literalName(path.basename(record.program)), outcome),
     program: configPath(record.program, folder),
     ...(record.input ? {scheduleInput: configPath(record.input, folder)} : {}),
     schedulePath: record.pathToken, scheduleFingerprint: record.fingerprint,
@@ -713,7 +714,7 @@ async function saveRecord(directory, record) {
 }
 
 async function removeRecord(directory, key) {
-  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("잘못된 재현 구성 식별값입니다.");
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error(t("Invalid replay profile identifier."));
   await fs.rm(path.join(directory, key + ".json"), {force: true});
 }
 

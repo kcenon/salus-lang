@@ -155,6 +155,13 @@ export fn main() -> i32 {
             if sb.push_chunk_hex("0b801c0d").is_err() { return 44; }
             if sb.pop_mllp().is_ok() { return 45; }
             if sb.clear().is_err() { return 46; }
+
+            // Embedded NUL (0x00) inside MLLP frame must fail closed on decode and pop_mllp
+            if sb.push_chunk_hex("0b4100421c0d").is_err() { return 53; }
+            if framing::mllp_validate(sb.raw_handle()) != 0 { return 54; }
+            if framing::mllp_decode(sb.raw_handle()) != "" { return 55; }
+            if sb.pop_mllp().is_ok() { return 56; }
+            if sb.clear().is_err() { return 57; }
         },
         Err(_) => return 47,
     }

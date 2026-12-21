@@ -1,0 +1,3 @@
+module custom;
+export struct Loinc;
+export struct Code<T> {}

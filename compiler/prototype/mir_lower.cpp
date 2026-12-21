@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -54,7 +55,7 @@ public:
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
         case Kind::UInt64: return Type::U64;
-        case Kind::RawPtr:
+        case Kind::RawPtr: return Type::RawPtr;
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {
@@ -103,28 +104,39 @@ public:
             return type.frame == detail::Frame::Lps ? Type::AffineLpsRas : Type::AffineRasLps;
         case Kind::Array: {
             const Type element = lower(*type.element, pos);
-            const auto [it, added] = shapes_.try_emplace({element, type.length}, module_.arrays.size());
-            if (added) module_.arrays.push_back({element, type.length});
+            const std::string elem_unit = unit_suffix(*type.element);
+            const bool elem_protected = detail::is_protected_type(*type.element);
+            const auto [it, added] =
+                shapes_.try_emplace({element, type.length, elem_unit, elem_protected}, module_.arrays.size());
+            if (added) {
+                ArrayShape shape{element, type.length, elem_unit, elem_protected};
+                module_.arrays.push_back(std::move(shape));
+            }
             return {Type::Array, it->second};
         }
         case Kind::Closure: case Kind::Struct: {
             const auto& info = *type.structure;
             const auto [id, added] = [&]() -> std::pair<Index, bool> {
                 if (detail::is_option(type)) {
-                    const Type payload = lower(detail::option_payload(info), pos);
-                    const auto [it, fresh] = options_.try_emplace(payload, module_.structures.size());
+                    const detail::Type& pay = detail::option_payload(info);
+                    const FieldKey key{lower(pay, pos), unit_suffix(pay), detail::is_protected_type(pay)};
+                    const auto [it, fresh] = options_.try_emplace(key, module_.structures.size());
                     return {it->second, fresh};
                 }
                 if (detail::is_checked_result(type)) {
-                    const auto shape = std::pair{
-                        lower(detail::result_success_type(info), pos),
-                        lower(detail::result_error_type(info), pos)};
+                    const detail::Type& ok_type = detail::result_success_type(info);
+                    const detail::Type& err_type = detail::result_error_type(info);
+                    const ResultKey shape{
+                        FieldKey{lower(ok_type, pos), unit_suffix(ok_type), detail::is_protected_type(ok_type)},
+                        FieldKey{lower(err_type, pos), unit_suffix(err_type), detail::is_protected_type(err_type)}};
                     const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
                     return {it->second, fresh};
                 }
                 if (info.tuple) {
-                    std::vector<Type> fields;
-                    for (const auto& field : info.fields) fields.push_back(lower(field, pos));
+                    std::vector<FieldKey> fields;
+                    fields.reserve(info.fields.size());
+                    for (const auto& field : info.fields)
+                        fields.emplace_back(lower(field, pos), unit_suffix(field), detail::is_protected_type(field));
                     const auto [it, fresh] = tuples_.try_emplace(std::move(fields), module_.structures.size());
                     return {it->second, fresh};
                 }
@@ -134,6 +146,9 @@ public:
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
+                layout.is_tuple = info.tuple;
+                layout.is_closure = type.kind == Kind::Closure || info.owned_future != nullptr;
+                if (!info.tuple && info.decl) layout.name = info.decl->name;
                 layout.is_arc = info.arc;
                 layout.repr_c = info.repr_c;
                 switch (info.sync_kind) {
@@ -151,14 +166,43 @@ public:
                     break;
                 }
                 if (info.sync_payload) layout.sync_payload = lower(*info.sync_payload, pos);
-                if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
-                for (Index i = 0; i < info.fields.size(); ++i)
-                    layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
+                if (info.vector_element) {
+                    layout.vector_element = lower(*info.vector_element, pos);
+                    layout.vector_element_unit = unit_suffix(*info.vector_element);
+                    layout.vector_element_protected = detail::is_protected_type(*info.vector_element);
+                }
+                for (Index i = 0; i < info.fields.size(); ++i) {
+                    const Position fpos =
+                        (info.decl && i < info.decl->fields.size()) ? info.decl->fields[i].pos : pos;
+                    layout.fields.push_back(lower(info.fields[i], fpos));
+                    layout.field_names.push_back(
+                        (info.decl && i < info.decl->fields.size() && !info.decl->fields[i].name.empty())
+                            ? info.decl->fields[i].name
+                            : ("_" + std::to_string(i)));
+                    layout.field_units.push_back(unit_suffix(info.fields[i]));
+                    layout.field_protected.push_back(detail::is_protected_type(info.fields[i]));
+                }
                 for (const detail::VariantInfo& v : info.variants) {
+                    layout.variant_names.push_back(v.decl ? v.decl->name.name : std::string{});
+                    layout.variant_is_struct.push_back(v.decl && v.decl->form == VariantForm::Record);
                     std::vector<Type> fields{Type::I32};
-                    for (Index i = 0; i < v.fields.size(); ++i)
-                        fields.push_back(lower(v.fields[i], v.decl->fields[i].pos));
+                    std::vector<std::string> vnames{"_tag"};
+                    std::vector<std::string> vunits{""};
+                    std::vector<bool> vprot{false};
+                    for (Index i = 0; i < v.fields.size(); ++i) {
+                        const Position fpos = (v.decl && i < v.decl->fields.size()) ? v.decl->fields[i].pos : pos;
+                        fields.push_back(lower(v.fields[i], fpos));
+                        vnames.push_back(
+                            (v.decl && i < v.decl->fields.size() && !v.decl->fields[i].name.empty())
+                                ? v.decl->fields[i].name
+                                : ("_" + std::to_string(i)));
+                        vunits.push_back(unit_suffix(v.fields[i]));
+                        vprot.push_back(detail::is_protected_type(v.fields[i]));
+                    }
                     layout.variants.push_back(std::move(fields));
+                    layout.variant_field_names.push_back(std::move(vnames));
+                    layout.variant_field_units.push_back(std::move(vunits));
+                    layout.variant_field_protected.push_back(std::move(vprot));
                 }
                 if (const auto* destructor = info.effective_destructor()) {
                     const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
@@ -175,15 +219,18 @@ public:
 
 private:
     using PointKey = std::pair<std::string, std::shared_ptr<const detail::CoordinateMarker>>;
+    using ShapeKey = std::tuple<Type, std::int32_t, std::string, bool>;
+    using FieldKey = std::tuple<Type, std::string, bool>;
+    using ResultKey = std::pair<FieldKey, FieldKey>;
     Module& module_;
     FunctionIds& ids_;
     std::vector<const salus::Function*>& declarations_;
     std::map<detail::Kind, Index> resources_;
-    std::map<std::pair<Type, std::int32_t>, Index> shapes_;
+    std::map<ShapeKey, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
-    std::map<std::pair<Type, Type>, Index> results_;
-    std::map<Type, Index> options_;
-    std::map<std::vector<Type>, Index> tuples_;
+    std::map<ResultKey, Index> results_;
+    std::map<FieldKey, Index> options_;
+    std::map<std::vector<FieldKey>, Index> tuples_;
     std::map<PointKey, Index> point_spaces_;
 };
 
@@ -3009,6 +3056,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         for (const auto& p : sig.params) {
             decl.params.push_back(types.lower(p, Position{}));
             decl.param_borrowed.push_back(p.shared_structure);
+            decl.param_exclusive.push_back(p.exclusive_structure);
         }
         decl.result = types.lower(sig.result, Position{});
         module.externs.push_back(std::move(decl));
@@ -3017,7 +3065,9 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     module.effectful_functions = analysis.effectful_functions;
     if (debug && module.live_io)
         throw Diagnostic{analysis.main ? analysis.main->pos : Position{}, "E_RUNTIME",
-                         "binary I/O is unavailable in debugging"};
+                         "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "
+                         "use runMode: \"native\" with noDebug: true, `salus run --engine native`, or `salus build` "
+                         "for live I/O and C FFI)"};
     bool timed = false;
     for (const auto& [expr, info] : analysis.exprs) {
         if (info.parameter_default) continue;

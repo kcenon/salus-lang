@@ -1,0 +1,3 @@
+module proof;
+fn value(input: i32) -> i32 { input }
+fn main() { let _ = 1 | > value(); } // expect-error: E_SYNTAX found '>'

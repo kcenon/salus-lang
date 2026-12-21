@@ -23,7 +23,8 @@ RT_FRAME_WARN       := -Wframe-larger-than=8192
 SAN_RT_FRAME_WARN   := -Wframe-larger-than=16384
 DEP_FLAGS   = -MMD -MP
 REPRO_FLAGS := $(if $(or $(SOURCE_DATE_EPOCH),$(filter 1,$(SALUS_REPRODUCIBLE))),-ffile-prefix-map=$(CURDIR)=. -frandom-seed=salus,)
-AR_FLAGS   := $(if $(filter Linux,$(shell uname -s)),rcsD,rcs)
+HOST_OS     := $(shell uname -s)
+AR_FLAGS    := $(if $(filter Linux,$(HOST_OS)),rcsD,rcs)
 
 SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp io_reactor.cpp live_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp cli_lsp.cpp cli_pkg.cpp cli_sbom.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp engine_types.cpp engine_interpreter.cpp engine_checker_decls.cpp engine_checker_expr.cpp engine_checker_calls.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm_support.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
@@ -69,7 +70,11 @@ $(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/mo
 	$(CC) -std=c99 -O2 $(RT_FRAME_WARN) $(REPRO_FLAGS) -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
 
 $(RUNTIME): $(RT_OBJS)
+ifeq ($(HOST_OS),Darwin)
+	/usr/bin/libtool -static -D -o "$@" $(call quote,$(RT_OBJS))
+else
 	$(AR) $(AR_FLAGS) "$@" $(call quote,$(RT_OBJS))
+endif
 
 # 네이티브 테스트가 검사된 런타임을 명시적으로 선택할 수 있도록 일반 아카이브와 다른 이름으로 빌드한다.
 sanitized-runtime: $(SAN_RUNTIME)
@@ -81,7 +86,11 @@ $(BUILD_DIR)/san-rt-monocypher.o: third_party/monocypher/monocypher.c third_part
 	"$${SALUS_RT_CXX:-clang++}" -x c -std=c99 $(SAN_RT_FRAME_WARN) $(SAN_FLAGS) -c -o "$@" "$<"
 
 $(SAN_RUNTIME): $(SAN_RT_OBJS)
-	$(AR) rcs "$@" $(call quote,$(SAN_RT_OBJS))
+ifeq ($(HOST_OS),Darwin)
+	/usr/bin/libtool -static -D -o "$@" $(call quote,$(SAN_RT_OBJS))
+else
+	$(AR) $(AR_FLAGS) "$@" $(call quote,$(SAN_RT_OBJS))
+endif
 
 # 크로스 타깃용 정적 런타임 아카이브($(BUILD_DIR)/lib/$(TARGET_TRIPLE)/libsalus_rt.a)를 빌드한다.
 TARGET_TRIPLE ?=

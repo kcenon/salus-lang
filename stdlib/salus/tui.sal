@@ -1,0 +1,3376 @@
+#![safety_class(B)]
+module salus.tui;
+
+import salus.cli;
+import salus.strings;
+
+// Pure-Salus TUI standard library providing:
+// - CLI vs TUI hybrid mode resolution (`tui-vs-cli`)
+// - Typed keyboard/resize event decoding (`term::*` + `TestInput`)
+// - Styles, ANSI SGR encoding, non-color severity badges, UTF-8 display width
+// - Responsive Rect layout splitting and Chrome partitioning
+// - 2D cell grid (`Buffer`) and double-buffered cell-diff renderer (`Screen`)
+// - Composable widgets (Box, Picker list, TextInput, FocusRing, Keymap, Status, Progress)
+
+// ============================================================================
+// 1. CLI vs TUI Hybrid Mode Resolution
+// ============================================================================
+
+/// Execution mode resolved from TTY status, CLI flags, and positional/one-shot overrides.
+export enum UiMode {
+    Cli,
+    Tui,
+}
+
+/// Returns true when both stdin and stdout are connected to an interactive TTY.
+#[req("REQ-STD-TUI")]
+export fn is_interactive_tty() -> bool {
+    term::is_tty() != 0
+}
+
+/// Pure mode decision core: returns `Cli` when one-shot args/overrides exist,
+/// explicit CLI flags (`--no-tui`/`--cli`) are passed, or stdout/stdin is not a TTY.
+#[req("REQ-STD-TUI")]
+export fn select_mode(is_tty: bool, has_cli_override: bool, force_cli_flag: bool) -> UiMode {
+    if has_cli_override || force_cli_flag || !is_tty {
+        return UiMode::Cli;
+    }
+    UiMode::Tui
+}
+
+/// Resolves `UiMode` for the current process by checking `--no-tui`, `--cli`,
+/// `has_cli_override`, and `is_interactive_tty()`.
+#[req("REQ-STD-TUI")]
+export fn resolve_mode(has_cli_override: bool) -> UiMode {
+    let force_cli = cli::has_flag("--no-tui") || cli::has_flag("--cli");
+    select_mode(is_interactive_tty(), has_cli_override, force_cli)
+}
+
+/// Returns `"cli"` or `"tui"` for a `UiMode`.
+#[req("REQ-STD-TUI")]
+export fn mode_name(mode: UiMode) -> str {
+    match mode {
+        UiMode::Cli => "cli",
+        UiMode::Tui => "tui",
+    }
+}
+
+// ============================================================================
+// 2. Typed Events & Input Decoding
+// ============================================================================
+
+/// Normalized terminal/headless input event (`ev.raw`, `ev.cols`, `ev.rows`).
+/// Borrow via `&Event` across multiple handlers and classify via `event_kind(&ev)`.
+export struct Event {
+    export raw: i32;
+    export cols: i32;
+    export rows: i32;
+}
+
+/// Exhaustive algebraic classification returned by `event_kind(&Event)`.
+export enum EventKind {
+    None,
+    Tick,
+    Eof,
+    CtrlC,
+    Enter,
+    Esc,
+    Tab,
+    Backspace,
+    Delete,
+    Home,
+    End,
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Char(i32),
+    Resize(i32, i32),
+}
+
+fn is_printable_non_ascii_scalar(cp: i32) -> bool {
+    cp >= 0x00a0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+}
+
+fn is_valid_event_code(raw: i32) -> bool {
+    if raw == -1 || raw == 0 || raw == 1099 || raw == 2000 {
+        return true;
+    }
+    if (raw >= 1001 && raw <= 1005) || (raw >= 1010 && raw <= 1013) || (raw >= 1020 && raw <= 1023) {
+        return true;
+    }
+    if raw >= 32 && raw <= 126 {
+        return true;
+    }
+    if raw >= 16777216 {
+        return is_printable_non_ascii_scalar(raw - 16777216);
+    }
+    false
+}
+
+/// Decodes a raw `term::read_event` integer and terminal dimensions into `Event`.
+#[req("REQ-STD-TUI")]
+export fn decode_event(raw: i32, cols: i32, rows: i32) -> Event {
+    if !is_valid_event_code(raw) {
+        return Event { raw: -2, cols: 0, rows: 0 };
+    }
+    if raw == 2000 {
+        return Event { raw: 2000, cols: cols, rows: rows };
+    }
+    Event { raw: raw, cols: 0, rows: 0 }
+}
+
+/// Classifies `ev` into `EventKind` for exhaustive `match` dispatch.
+#[req("REQ-STD-TUI")]
+export fn event_kind(ev: &Event) -> EventKind {
+    let raw = ev.raw;
+    if raw == -1 {
+        return EventKind::Eof;
+    }
+    if raw == 0 {
+        return EventKind::Tick;
+    }
+    if raw == 1001 {
+        return EventKind::Enter;
+    }
+    if raw == 1002 {
+        return EventKind::Esc;
+    }
+    if raw == 1003 {
+        return EventKind::Tab;
+    }
+    if raw == 1004 {
+        return EventKind::Backspace;
+    }
+    if raw == 1005 {
+        return EventKind::Delete;
+    }
+    if raw == 1010 {
+        return EventKind::Up;
+    }
+    if raw == 1011 {
+        return EventKind::Down;
+    }
+    if raw == 1012 {
+        return EventKind::Left;
+    }
+    if raw == 1013 {
+        return EventKind::Right;
+    }
+    if raw == 1020 {
+        return EventKind::PageUp;
+    }
+    if raw == 1021 {
+        return EventKind::PageDown;
+    }
+    if raw == 1022 {
+        return EventKind::Home;
+    }
+    if raw == 1023 {
+        return EventKind::End;
+    }
+    if raw == 1099 {
+        return EventKind::CtrlC;
+    }
+    if raw == 2000 {
+        return EventKind::Resize(ev.cols, ev.rows);
+    }
+    if raw >= 32 && raw <= 126 {
+        return EventKind::Char(raw);
+    }
+    if raw >= 16777216 {
+        let cp = raw - 16777216;
+        if is_printable_non_ascii_scalar(cp) {
+            return EventKind::Char(cp);
+        }
+    }
+    EventKind::None
+}
+
+/// Polls the live `Terminal` with `timeout_ms` and returns a decoded `Event`.
+/// On resize (`SIGWINCH`), queries `term::cols` and `term::rows` immediately.
+#[req("REQ-STD-TUI")]
+export fn poll_event(t: &mut Terminal, timeout_ms: i32) -> Event {
+    let raw = term::read_event(t, timeout_ms);
+    if raw == 2000 {
+        let cols = term::cols(t);
+        let rows = term::rows(t);
+        return decode_event(raw, cols, rows);
+    }
+    decode_event(raw, 0, 0)
+}
+
+/// Returns true on `Eof`, `CtrlC`, or `'q'` / `'Q'`.
+#[req("REQ-STD-TUI")]
+export fn is_quit(ev: &Event) -> bool {
+    ev.raw == -1 || ev.raw == 1099 || ev.raw == 113 || ev.raw == 81
+}
+
+/// Returns true on `Eof`, `CtrlC`, or `Esc`.
+#[req("REQ-STD-TUI")]
+export fn is_cancel(ev: &Event) -> bool {
+    ev.raw == -1 || ev.raw == 1099 || ev.raw == 1002
+}
+
+/// Returns true when `ev` represents printable Unicode character `code`.
+#[req("REQ-STD-TUI")]
+export fn is_char(ev: &Event, code: i32) -> bool {
+    if code >= 32 && code <= 126 {
+        return ev.raw == code;
+    }
+    if is_printable_non_ascii_scalar(code) {
+        return ev.raw == 16777216 + code;
+    }
+    false
+}
+
+/// Returns a deterministic diagnostic label for an `Event`.
+#[req("REQ-STD-TUI")]
+export fn event_name(ev: &Event) -> str {
+    match event_kind(ev) {
+        EventKind::None => "None",
+        EventKind::Tick => "Tick",
+        EventKind::Eof => "Eof",
+        EventKind::CtrlC => "CtrlC",
+        EventKind::Enter => "Enter",
+        EventKind::Esc => "Esc",
+        EventKind::Tab => "Tab",
+        EventKind::Backspace => "Backspace",
+        EventKind::Delete => "Delete",
+        EventKind::Home => "Home",
+        EventKind::End => "End",
+        EventKind::Up => "Up",
+        EventKind::Down => "Down",
+        EventKind::Left => "Left",
+        EventKind::Right => "Right",
+        EventKind::PageUp => "PageUp",
+        EventKind::PageDown => "PageDown",
+        EventKind::Char(c) => f"Char({c})",
+        EventKind::Resize(c, r) => f"Resize({c}x{r})",
+    }
+}
+
+// ============================================================================
+// 2b. Terminal Capabilities & Conservative Fallbacks
+// ============================================================================
+
+#[req("REQ-STD-TUI")]
+export fn color_depth_mono() -> i32 {
+    0
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_depth_16() -> i32 {
+    1
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_depth_256() -> i32 {
+    2
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_depth_truecolor() -> i32 {
+    3
+}
+
+/// Detected or configured terminal capabilities used to downgrade features conservatively.
+export struct TerminalCaps {
+    export color_depth: i32;
+    export unicode_box: bool;
+    export sync_output: bool;
+    export hyperlinks: bool;
+    export in_tmux: bool;
+    export over_ssh: bool;
+    export no_color: bool;
+}
+
+/// Deterministic TrueColor + Unicode default capabilities for headless/offscreen buffers.
+#[req("REQ-STD-TUI")]
+export fn caps_default() -> TerminalCaps {
+    TerminalCaps {
+        color_depth: 3,
+        unicode_box: true,
+        sync_output: false,
+        hyperlinks: false,
+        in_tmux: false,
+        over_ssh: false,
+        no_color: false,
+    }
+}
+
+fn is_modern_terminal(term_lc: str, tp_lc: str) -> bool {
+    if tp_lc == "wezterm" || tp_lc == "iterm.app" || tp_lc == "ghostty" || tp_lc == "vscode" {
+        return true;
+    }
+    if strings::contains(tp_lc, "kitty") || strings::contains(tp_lc, "alacritty") {
+        return true;
+    }
+    strings::contains(term_lc, "kitty") || strings::contains(term_lc, "ghostty") || strings::contains(term_lc, "wezterm")
+}
+
+/// Pure terminal capability resolver over environment inputs (`NO_COLOR`, `TERM`, `COLORTERM`, `TMUX`, `SSH_TTY`).
+#[req("REQ-STD-TUI")]
+export fn caps_from_env(
+    term: str,
+    colorterm: str,
+    term_program: str,
+    tmux: str,
+    ssh_tty: str,
+    no_color_set: bool,
+) -> TerminalCaps {
+    let term_lc = strings::to_lower(strings::trim(term));
+    let ct_lc = strings::to_lower(strings::trim(colorterm));
+    let tp_lc = strings::to_lower(strings::trim(term_program));
+
+    let in_tmux = tmux != "" || strings::starts_with(term_lc, "tmux") || strings::starts_with(term_lc, "screen");
+    let over_ssh = ssh_tty != "";
+    let is_dumb = term_lc == "dumb";
+    let is_vt100 = term_lc == "vt100";
+    let unicode_box = !is_dumb && !is_vt100;
+
+    var depth: i32 = 1;
+    if no_color_set || is_dumb {
+        depth = 0;
+    } else if strings::contains(ct_lc, "truecolor") || strings::contains(ct_lc, "24bit") {
+        depth = 3;
+    } else if strings::contains(term_lc, "256color") {
+        depth = 2;
+    }
+
+    let modern = !in_tmux && !is_dumb && !is_vt100 && is_modern_terminal(term_lc, tp_lc);
+    TerminalCaps {
+        color_depth: depth,
+        unicode_box: unicode_box,
+        sync_output: modern,
+        hyperlinks: modern,
+        in_tmux: in_tmux,
+        over_ssh: over_ssh,
+        no_color: no_color_set,
+    }
+}
+
+fn read_env_or_empty(name: str) -> str {
+    if env::has(name) != 0 {
+        return env::get(name);
+    }
+    ""
+}
+
+/// Detects capabilities from the live process environment.
+#[req("REQ-STD-TUI")]
+export fn detect_caps() -> TerminalCaps {
+    let no_color_val = read_env_or_empty("NO_COLOR");
+    caps_from_env(
+        read_env_or_empty("TERM"),
+        read_env_or_empty("COLORTERM"),
+        read_env_or_empty("TERM_PROGRAM"),
+        read_env_or_empty("TMUX"),
+        read_env_or_empty("SSH_TTY"),
+        no_color_val != "",
+    )
+}
+
+// ============================================================================
+// 3. Colors, Downsampling, Styles & Non-Color Severity Badges
+// ============================================================================
+
+#[req("REQ-STD-TUI")]
+export fn color_default() -> i32 {
+    0
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_black() -> i32 {
+    1
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_red() -> i32 {
+    2
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_green() -> i32 {
+    3
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_yellow() -> i32 {
+    4
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_blue() -> i32 {
+    5
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_magenta() -> i32 {
+    6
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_cyan() -> i32 {
+    7
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_white() -> i32 {
+    8
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_black() -> i32 {
+    9
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_red() -> i32 {
+    10
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_green() -> i32 {
+    11
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_yellow() -> i32 {
+    12
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_blue() -> i32 {
+    13
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_magenta() -> i32 {
+    14
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_cyan() -> i32 {
+    15
+}
+
+#[req("REQ-STD-TUI")]
+export fn color_bright_white() -> i32 {
+    16
+}
+
+fn clamp_range(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo {
+        return lo;
+    }
+    if v > hi {
+        return hi;
+    }
+    v
+}
+
+/// Encodes an xterm 256-palette index (`0..=255`).
+#[req("REQ-STD-TUI")]
+export fn color_256(idx: i32) -> i32 {
+    1000 + clamp_range(idx, 0, 255)
+}
+
+/// Encodes a 24-bit TrueColor RGB triplet (`0..=255` per channel).
+#[req("REQ-STD-TUI")]
+export fn color_rgb(r: i32, g: i32, b: i32) -> i32 {
+    let cr = clamp_range(r, 0, 255);
+    let cg = clamp_range(g, 0, 255);
+    let cb = clamp_range(b, 0, 255);
+    16777216 + cr * 65536 + cg * 256 + cb
+}
+
+fn cube_index(c: i32) -> i32 {
+    if c < 48 {
+        return 0;
+    }
+    if c < 115 {
+        return 1;
+    }
+    (c - 35) / 40
+}
+
+fn cube_value(idx: i32) -> i32 {
+    if idx <= 0 {
+        return 0;
+    }
+    55 + idx * 40
+}
+
+/// Maps 24-bit RGB to the nearest xterm 256-color index (`16..=255`).
+#[req("REQ-STD-TUI")]
+export fn rgb_to_256(r: i32, g: i32, b: i32) -> i32 {
+    let cr = clamp_range(r, 0, 255);
+    let cg = clamp_range(g, 0, 255);
+    let cb = clamp_range(b, 0, 255);
+    if cr == cg && cg == cb {
+        if cr < 8 {
+            return 16;
+        }
+        if cr > 248 {
+            return 231;
+        }
+        return clamp_range(232 + ((cr - 8) * 24) / 247, 232, 255);
+    }
+    16 + 36 * cube_index(cr) + 6 * cube_index(cg) + cube_index(cb)
+}
+
+/// Maps 24-bit RGB to `color_*()` 16-color token (`1..=16`).
+#[req("REQ-STD-TUI")]
+export fn rgb_to_ansi16(r: i32, g: i32, b: i32) -> i32 {
+    let cr = clamp_range(r, 0, 255);
+    let cg = clamp_range(g, 0, 255);
+    let cb = clamp_range(b, 0, 255);
+    let rb: i32 = if cr >= 128 {
+        1
+    } else {
+        0
+    };
+    let gb: i32 = if cg >= 128 {
+        1
+    } else {
+        0
+    };
+    let bb: i32 = if cb >= 128 {
+        1
+    } else {
+        0
+    };
+    let base = 1 + rb + gb * 2 + bb * 4;
+    let bright = cr >= 170 || cg >= 170 || cb >= 170 || (cr >= 85 && cg >= 85 && cb >= 85 && rb + gb + bb == 0);
+    if bright {
+        return base + 8;
+    }
+    base
+}
+
+/// Maps an xterm 256-color index (`0..=255`) to `color_*()` 16-color token (`1..=16`).
+#[req("REQ-STD-TUI")]
+export fn ansi256_to_ansi16(idx: i32) -> i32 {
+    let ci = clamp_range(idx, 0, 255);
+    if ci < 16 {
+        return ci + 1;
+    }
+    if ci >= 232 {
+        let gray = 8 + (ci - 232) * 10;
+        return rgb_to_ansi16(gray, gray, gray);
+    }
+    let v = ci - 16;
+    let ri = v / 36;
+    let gi = (v / 6) % 6;
+    let bi = v % 6;
+    rgb_to_ansi16(cube_value(ri), cube_value(gi), cube_value(bi))
+}
+
+/// Downsamples an encoded color (`0`, `1..=16`, `color_256`, `color_rgb`) to `depth` (`0..=3`).
+#[req("REQ-STD-TUI")]
+export fn downsample_color(c: i32, depth: i32) -> i32 {
+    if depth <= 0 || c <= 0 {
+        return 0;
+    }
+    if depth >= 3 {
+        return c;
+    }
+    if c >= 16777216 && c <= 33554431 {
+        let rgb = c - 16777216;
+        let r = (rgb / 65536) % 256;
+        let g = (rgb / 256) % 256;
+        let b = rgb % 256;
+        if depth == 2 {
+            return color_256(rgb_to_256(r, g, b));
+        }
+        return rgb_to_ansi16(r, g, b);
+    }
+    if c >= 1000 && c <= 1255 {
+        if depth == 1 {
+            return ansi256_to_ansi16(c - 1000);
+        }
+        return c;
+    }
+    if c >= 1 && c <= 16 {
+        return c;
+    }
+    0
+}
+
+/// Visual cell styling attributes across 16-color, 256-color, and TrueColor.
+export struct Style {
+    export fg: i32;
+    export bg: i32;
+    export bold: bool;
+    export dim: bool;
+    export italic: bool;
+    export underline: bool;
+    export reverse: bool;
+    export strikethrough: bool;
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_plain() -> Style {
+    Style { fg: 0, bg: 0, bold: false, dim: false, italic: false, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_fg(fg: i32) -> Style {
+    Style { fg: fg, bg: 0, bold: false, dim: false, italic: false, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_bold(fg: i32) -> Style {
+    Style { fg: fg, bg: 0, bold: true, dim: false, italic: false, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_italic(fg: i32) -> Style {
+    Style { fg: fg, bg: 0, bold: false, dim: false, italic: true, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_dim() -> Style {
+    Style { fg: 0, bg: 0, bold: false, dim: true, italic: false, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_reverse() -> Style {
+    Style { fg: 0, bg: 0, bold: false, dim: false, italic: false, underline: false, reverse: true, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_highlight(fg: i32, bg: i32) -> Style {
+    Style { fg: fg, bg: bg, bold: true, dim: false, italic: false, underline: false, reverse: false, strikethrough: false }
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_rgb(r: i32, g: i32, b: i32) -> Style {
+    style_fg(color_rgb(r, g, b))
+}
+
+#[req("REQ-STD-TUI")]
+export fn style_256(idx: i32) -> Style {
+    style_fg(color_256(idx))
+}
+
+fn clamp_color(c: i32) -> i32 {
+    if c < 0 || c > 8 {
+        return 0;
+    }
+    c
+}
+
+/// Packs attribute flags (`bold`, `dim`, `italic`, `underline`, `reverse`, `strikethrough`) into `i32`.
+#[req("REQ-STD-TUI")]
+export fn pack_attrs(s: &Style) -> i32 {
+    let b: i32 = if s.bold {
+        1
+    } else {
+        0
+    };
+    let d: i32 = if s.dim {
+        2
+    } else {
+        0
+    };
+    let it: i32 = if s.italic {
+        4
+    } else {
+        0
+    };
+    let u: i32 = if s.underline {
+        8
+    } else {
+        0
+    };
+    let r: i32 = if s.reverse {
+        16
+    } else {
+        0
+    };
+    let st: i32 = if s.strikethrough {
+        32
+    } else {
+        0
+    };
+    b + d + it + u + r + st
+}
+
+/// Packs a basic 8-color `Style` deterministically into a compact `i32`.
+#[req("REQ-STD-TUI")]
+export fn pack_style(s: &Style) -> i32 {
+    let fg = clamp_color(s.fg);
+    let bg = clamp_color(s.bg);
+    let b: i32 = if s.bold {
+        256
+    } else {
+        0
+    };
+    let d: i32 = if s.dim {
+        512
+    } else {
+        0
+    };
+    let u: i32 = if s.underline {
+        1024
+    } else {
+        0
+    };
+    let r: i32 = if s.reverse {
+        2048
+    } else {
+        0
+    };
+    fg + bg * 16 + b + d + u + r
+}
+
+fn esc_seq(suffix: str) -> str {
+    f"\u{001b}{suffix}"
+}
+
+fn scalar_to_utf8(cp: i32) -> str {
+    if cp >= 0 && cp < 0x80 {
+        let b = bytes::new(1);
+        bytes::push(b, cp);
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x80 && cp < 0x0800 {
+        let b = bytes::new(2);
+        bytes::push(b, 192 + (cp / 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x0800 && cp <= 0xffff && (cp < 0xd800 || cp > 0xdfff) {
+        let b = bytes::new(3);
+        bytes::push(b, 224 + (cp / 4096));
+        bytes::push(b, 128 + ((cp / 64) % 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    if cp >= 0x10000 && cp <= 0x10ffff {
+        let b = bytes::new(4);
+        bytes::push(b, 240 + (cp / 262144));
+        bytes::push(b, 128 + ((cp / 4096) % 64));
+        bytes::push(b, 128 + ((cp / 64) % 64));
+        bytes::push(b, 128 + (cp % 64));
+        let out = bytes::to_text(b);
+        bytes::drop(b);
+        return out;
+    }
+    ""
+}
+
+fn strip_control_bytes(s: str) -> str {
+    let n = text::byte_len(s);
+    let clean_buf = bytes::new(n);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b >= 32 && b != 127 {
+            bytes::push(clean_buf, b);
+        }
+        i += 1;
+    }
+    let clean = bytes::to_text(clean_buf);
+    bytes::drop(clean_buf);
+    clean
+}
+
+fn push_sgr_color(parts: &mut Vec<str>, color: i32, is_bg: bool) {
+    if color <= 0 {
+        return;
+    }
+    if color >= 1 && color <= 8 {
+        let code = if is_bg {
+            39 + color
+        } else {
+            29 + color
+        };
+        parts.push(f"{code}");
+        return;
+    }
+    if color >= 9 && color <= 16 {
+        let code = if is_bg {
+            91 + color
+        } else {
+            81 + color
+        };
+        parts.push(f"{code}");
+        return;
+    }
+    if color >= 1000 && color <= 1255 {
+        let idx = color - 1000;
+        if is_bg {
+            parts.push("48");
+        } else {
+            parts.push("38");
+        }
+        parts.push("5");
+        parts.push(f"{idx}");
+        return;
+    }
+    if color >= 16777216 && color <= 33554431 {
+        let rgb = color - 16777216;
+        let r = (rgb / 65536) % 256;
+        let g = (rgb / 256) % 256;
+        let b = rgb % 256;
+        if is_bg {
+            parts.push("48");
+        } else {
+            parts.push("38");
+        }
+        parts.push("2");
+        parts.push(f"{r}");
+        parts.push(f"{g}");
+        parts.push(f"{b}");
+    }
+}
+
+/// Formats an ANSI SGR sequence (`\x1b[...m`) for a cell at `depth` (`0..=3`).
+/// Returns `""` when `depth <= 0` (`NO_COLOR` / `Mono`).
+#[req("REQ-STD-TUI")]
+export fn sgr_for_cell(fg: i32, bg: i32, attr: i32, depth: i32) -> str {
+    if depth <= 0 {
+        return "";
+    }
+    let dfg = downsample_color(fg, depth);
+    let dbg = downsample_color(bg, depth);
+    if dfg == 0 && dbg == 0 && attr <= 0 {
+        return "\u{001b}[0m";
+    }
+    var parts: Vec<str> = Vec::<str>::new();
+    parts.push("0");
+    if (attr % 2) != 0 {
+        parts.push("1");
+    }
+    if ((attr / 2) % 2) != 0 {
+        parts.push("2");
+    }
+    if ((attr / 4) % 2) != 0 {
+        parts.push("3");
+    }
+    if ((attr / 8) % 2) != 0 {
+        parts.push("4");
+    }
+    if ((attr / 16) % 2) != 0 {
+        parts.push("7");
+    }
+    if ((attr / 32) % 2) != 0 {
+        parts.push("9");
+    }
+    push_sgr_color(&mut parts, dfg, false);
+    push_sgr_color(&mut parts, dbg, true);
+    let joined = strings::join(&parts, ";");
+    esc_seq(f"[{joined}m")
+}
+
+/// Formats an ANSI SGR sequence for `s` downgraded to `caps.color_depth`.
+#[req("REQ-STD-TUI")]
+export fn sgr_for_style(s: &Style, caps: &TerminalCaps) -> str {
+    let eff_depth: i32 = if caps.no_color {
+        0
+    } else {
+        caps.color_depth
+    };
+    sgr_for_cell(s.fg, s.bg, pack_attrs(s), eff_depth)
+}
+
+/// Formats an ANSI SGR sequence (`\x1b[...m`) for a packed `Style` value.
+#[req("REQ-STD-TUI")]
+export fn sgr_for_packed(packed: i32) -> str {
+    if packed <= 0 {
+        return "\u{001b}[0m";
+    }
+    let fg = packed % 16;
+    let bg = (packed / 16) % 16;
+    let bold = (packed / 256) % 2;
+    let dim = (packed / 512) % 2;
+    let underline = (packed / 1024) % 2;
+    let reverse = (packed / 2048) % 2;
+    let attr = bold + dim * 2 + underline * 8 + reverse * 16;
+    sgr_for_cell(fg, bg, attr, 3)
+}
+
+/// Non-color clinical severity badge (`[OK]`, `[WARN]`, `[CRIT]`, `[LOCKED]`).
+#[req("REQ-STD-TUI")]
+export fn severity_badge(level: i32) -> str {
+    if level == 0 {
+        return "[OK]";
+    }
+    if level == 1 {
+        return "[WARN]";
+    }
+    if level == 2 {
+        return "[CRIT]";
+    }
+    if level == 3 {
+        return "[LOCKED]";
+    }
+    "[INFO]"
+}
+
+// ============================================================================
+// 4. UTF-8 / CJK / Box-Drawing Display Width & Truncation
+// ============================================================================
+
+/// Returns UTF-8 scalar byte length (`1..=4`) from a leading byte.
+#[req("REQ-STD-TUI")]
+export fn utf8_char_len(lead: i32) -> i32 {
+    if lead < 128 {
+        return 1;
+    }
+    if lead >= 192 && lead < 224 {
+        return 2;
+    }
+    if lead >= 224 && lead < 240 {
+        return 3;
+    }
+    if lead >= 240 && lead < 248 {
+        return 4;
+    }
+    1
+}
+
+/// Decodes one UTF-8 scalar code point starting at byte offset `pos` in `text`.
+/// Returns `-1` on out-of-bounds, truncated, overlong, surrogate, or invalid sequences.
+#[req("REQ-STD-TUI")]
+export fn decode_utf8_scalar(text: str, pos: i32) -> i32 {
+    let n = text::byte_len(text);
+    if pos < 0 || pos >= n {
+        return -1;
+    }
+    let b0 = text::byte_at(text, pos);
+    if b0 < 0 {
+        return -1;
+    }
+    if b0 < 128 {
+        return b0;
+    }
+    if b0 >= 194 && b0 < 224 {
+        if pos + 1 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        if b1 < 128 || b1 > 191 {
+            return -1;
+        }
+        return (b0 - 192) * 64 + (b1 - 128);
+    }
+    if b0 >= 224 && b0 < 240 {
+        if pos + 2 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        let b2 = text::byte_at(text, pos + 2);
+        if b1 < 128 || b1 > 191 || b2 < 128 || b2 > 191 {
+            return -1;
+        }
+        let cp = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+        if cp < 0x0800 || (cp >= 0xd800 && cp <= 0xdfff) {
+            return -1;
+        }
+        return cp;
+    }
+    if b0 >= 240 && b0 < 245 {
+        if pos + 3 >= n {
+            return -1;
+        }
+        let b1 = text::byte_at(text, pos + 1);
+        let b2 = text::byte_at(text, pos + 2);
+        let b3 = text::byte_at(text, pos + 3);
+        if b1 < 128 || b1 > 191 || b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 {
+            return -1;
+        }
+        let cp = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128);
+        if cp < 0x10000 || cp > 0x10ffff {
+            return -1;
+        }
+        return cp;
+    }
+    return -1;
+}
+
+fn is_zero_width_cp(cp: i32) -> bool {
+    if (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x0483 && cp <= 0x0489) {
+        return true;
+    }
+    if (cp >= 0x0591 && cp <= 0x05bd) || cp == 0x05bf || (cp >= 0x05c1 && cp <= 0x05c2) || (cp >= 0x05c4 && cp <= 0x05c5) || cp == 0x05c7 {
+        return true;
+    }
+    if (cp >= 0x0610 && cp <= 0x061a) || (cp >= 0x064b && cp <= 0x065f) || cp == 0x0670 || (cp >= 0x06d6 && cp <= 0x06dc) || (cp >= 0x06df && cp <= 0x06e4) || (cp >= 0x06e7 && cp <= 0x06e8) || (cp >= 0x06ea && cp <= 0x06ed) {
+        return true;
+    }
+    if cp == 0x0711 || (cp >= 0x0730 && cp <= 0x074a) || (cp >= 0x07a6 && cp <= 0x07b0) || (cp >= 0x07eb && cp <= 0x07f3) || cp == 0x07fd {
+        return true;
+    }
+    if (cp >= 0x0816 && cp <= 0x0819) || (cp >= 0x081b && cp <= 0x0823) || (cp >= 0x0825 && cp <= 0x0827) || (cp >= 0x0829 && cp <= 0x082d) || (cp >= 0x0859 && cp <= 0x085b) || (cp >= 0x08d3 && cp <= 0x0902) {
+        return true;
+    }
+    if cp == 0x093c || (cp >= 0x0941 && cp <= 0x0948) || cp == 0x094d || (cp >= 0x0951 && cp <= 0x0957) || (cp >= 0x0962 && cp <= 0x0963) {
+        return true;
+    }
+    if (cp >= 0x1160 && cp <= 0x11ff) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) {
+        return true;
+    }
+    if (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || (cp >= 0x20d0 && cp <= 0x20ff) {
+        return true;
+    }
+    if (cp >= 0x302a && cp <= 0x302d) || (cp >= 0x3099 && cp <= 0x309a) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xfe20 && cp <= 0xfe2f) || cp == 0xfeff {
+        return true;
+    }
+    cp >= 0xe0100 && cp <= 0xe01ef
+}
+
+fn is_wide_emoji_or_symbol_cp(cp: i32) -> bool {
+    if (cp >= 0x231a && cp <= 0x231b) || (cp >= 0x2329 && cp <= 0x232a) || (cp >= 0x23e9 && cp <= 0x23ec) || cp == 0x23f0 || cp == 0x23f3 {
+        return true;
+    }
+    if (cp >= 0x25fd && cp <= 0x25fe) || (cp >= 0x2614 && cp <= 0x2615) || (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267f || cp == 0x2693 || cp == 0x26a1 {
+        return true;
+    }
+    if (cp >= 0x26aa && cp <= 0x26ab) || (cp >= 0x26bd && cp <= 0x26be) || (cp >= 0x26c4 && cp <= 0x26c5) || cp == 0x26ce || cp == 0x26d4 || cp == 0x26ea {
+        return true;
+    }
+    if (cp >= 0x26f2 && cp <= 0x26f3) || cp == 0x26f5 || cp == 0x26fa || cp == 0x26fd || cp == 0x2705 || (cp >= 0x270a && cp <= 0x270b) || cp == 0x2728 {
+        return true;
+    }
+    if cp == 0x274c || cp == 0x274e || (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27b0 || cp == 0x27bf {
+        return true;
+    }
+    (cp >= 0x2b1b && cp <= 0x2b1c) || cp == 0x2b50 || cp == 0x2b55
+}
+
+fn is_wide_cp(cp: i32) -> bool {
+    if cp >= 0x1100 && cp <= 0x115f {
+        return true;
+    }
+    if is_wide_emoji_or_symbol_cp(cp) {
+        return true;
+    }
+    if (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0x33ff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x4e00 && cp <= 0xa4cf) {
+        return true;
+    }
+    if (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe19) {
+        return true;
+    }
+    if (cp >= 0xfe30 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) {
+        return true;
+    }
+    if (cp >= 0x16fe0 && cp <= 0x16fe4) || (cp >= 0x16ff0 && cp <= 0x16ff1) || (cp >= 0x17000 && cp <= 0x187f7) || (cp >= 0x18800 && cp <= 0x18cd5) || (cp >= 0x18d00 && cp <= 0x18d08) || (cp >= 0x1aff0 && cp <= 0x1b2fb) {
+        return true;
+    }
+    if cp == 0x1f004 || cp == 0x1f0cf || cp == 0x1f18e || (cp >= 0x1f191 && cp <= 0x1f19a) || (cp >= 0x1f200 && cp <= 0x1f251) {
+        return true;
+    }
+    (cp >= 0x1f300 && cp <= 0x1f64f) || (cp >= 0x1f680 && cp <= 0x1f6ff) || (cp >= 0x1f900 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x2fffd) || (cp >= 0x30000 && cp <= 0x3fffd)
+}
+
+/// Returns terminal display column width (`0`, `1`, or `2`) for Unicode code point `cp`.
+#[req("REQ-STD-TUI")]
+export fn codepoint_width(cp: i32) -> i32 {
+    if cp < 0x20 || (cp >= 0x7f && cp < 0xa0) {
+        return 0;
+    }
+    if cp < 0x7f {
+        return 1;
+    }
+    if is_zero_width_cp(cp) {
+        return 0;
+    }
+    if is_wide_cp(cp) {
+        return 2;
+    }
+    1
+}
+
+/// Returns coarse UTF-8 display column width (`0`, `1`, or `2`) from a leading byte.
+/// Prefer `codepoint_width(decode_utf8_scalar(text, pos))` or `display_width(text)` for exact scalar widths.
+#[req("REQ-STD-TUI")]
+export fn utf8_char_width(lead: i32) -> i32 {
+    if lead < 32 || lead == 127 {
+        return 0;
+    }
+    if lead < 128 {
+        return 1;
+    }
+    if lead < 192 {
+        return 0;
+    }
+    if lead < 224 {
+        return 1;
+    }
+    if lead == 226 {
+        return 1;
+    }
+    if (lead >= 227 && lead <= 237) || lead == 239 {
+        return 2;
+    }
+    if lead >= 240 && lead < 248 {
+        return 2;
+    }
+    1
+}
+
+fn scalar_width(text: str, pos: i32, byte_len: i32) -> i32 {
+    if pos < 0 || pos >= byte_len {
+        return 0;
+    }
+    let cp = decode_utf8_scalar(text, pos);
+    if cp < 0 {
+        return 0;
+    }
+    codepoint_width(cp)
+}
+
+/// Calculates terminal display column width of `text`.
+#[req("REQ-STD-TUI")]
+export fn display_width(text: str) -> i32 {
+    let n = text::byte_len(text);
+    var pos: i32 = 0;
+    var total: i32 = 0;
+    while pos < n {
+        let lead = text::byte_at(text, pos);
+        let clen = utf8_char_len(lead);
+        if pos + clen > n {
+            break;
+        }
+        total += scalar_width(text, pos, n);
+        pos += clen;
+    }
+    total
+}
+
+/// Truncates `text` cleanly on a UTF-8 scalar boundary so its display width is `<= max_cols`.
+#[req("REQ-STD-TUI")]
+export fn truncate_width(text: str, max_cols: i32) -> str {
+    if max_cols <= 0 {
+        return "";
+    }
+    let n = text::byte_len(text);
+    var pos: i32 = 0;
+    var used: i32 = 0;
+    while pos < n {
+        let lead = text::byte_at(text, pos);
+        let clen = utf8_char_len(lead);
+        if pos + clen > n {
+            break;
+        }
+        let w = scalar_width(text, pos, n);
+        if used + w > max_cols {
+            break;
+        }
+        used += w;
+        pos += clen;
+    }
+    text::slice(text, 0, pos)
+}
+
+// ============================================================================
+// 5. Responsive Rect Geometry & Layout Splitting
+// ============================================================================
+
+/// Screen-space rectangle (`x`, `y` 0-based; `width`, `height` clamped >= 0).
+export struct Rect {
+    export x: i32;
+    export y: i32;
+    export width: i32;
+    export height: i32;
+}
+
+/// Pair of sub-rectangles returned by vertical/horizontal splits.
+export struct SplitRects {
+    export first: Rect;
+    export second: Rect;
+}
+
+/// Three vertical bands (`header`, `body`, `footer`) returned by `split_chrome`.
+export struct ThreeRects {
+    export header: Rect;
+    export body: Rect;
+    export footer: Rect;
+}
+
+fn nonneg(v: i32) -> i32 {
+    if v < 0 {
+        return 0;
+    }
+    v
+}
+
+#[req("REQ-STD-TUI")]
+export fn rect_new(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect { x: x, y: y, width: nonneg(width), height: nonneg(height) }
+}
+
+/// Returns `r` shrunk uniformly by `pad` cells on each edge.
+#[req("REQ-STD-TUI")]
+export fn rect_inset(r: &Rect, pad: i32) -> Rect {
+    let p = nonneg(pad);
+    Rect {
+        x: r.x + p,
+        y: r.y + p,
+        width: nonneg(r.width - p * 2),
+        height: nonneg(r.height - p * 2),
+    }
+}
+
+/// Splits `r` vertically (top `top_rows`, remainder below).
+#[req("REQ-STD-TUI")]
+export fn split_vertical(r: &Rect, top_rows: i32) -> SplitRects {
+    let req_top = nonneg(top_rows);
+    let top_h: i32 = if req_top > r.height {
+        r.height
+    } else {
+        req_top
+    };
+    let bot_h = nonneg(r.height - top_h);
+    SplitRects {
+        first: Rect { x: r.x, y: r.y, width: r.width, height: top_h },
+        second: Rect { x: r.x, y: r.y + top_h, width: r.width, height: bot_h },
+    }
+}
+
+/// Splits `r` horizontally (left `left_cols`, remainder right).
+#[req("REQ-STD-TUI")]
+export fn split_horizontal(r: &Rect, left_cols: i32) -> SplitRects {
+    let req_left = nonneg(left_cols);
+    let left_w: i32 = if req_left > r.width {
+        r.width
+    } else {
+        req_left
+    };
+    let right_w = nonneg(r.width - left_w);
+    SplitRects {
+        first: Rect { x: r.x, y: r.y, width: left_w, height: r.height },
+        second: Rect { x: r.x + left_w, y: r.y, width: right_w, height: r.height },
+    }
+}
+
+/// Splits `r` horizontally by percentage (`pct` in `0..=100`).
+#[req("REQ-STD-TUI")]
+export fn split_horizontal_pct(r: &Rect, pct: i32) -> SplitRects {
+    let p: i32 = if pct < 0 {
+        0
+    } else if pct > 100 {
+        100
+    } else {
+        pct
+    };
+    let left_w = (r.width * p) / 100;
+    split_horizontal(r, left_w)
+}
+
+/// Splits `r` vertically by percentage (`pct` in `0..=100`).
+#[req("REQ-STD-TUI")]
+export fn split_vertical_pct(r: &Rect, pct: i32) -> SplitRects {
+    let p: i32 = if pct < 0 {
+        0
+    } else if pct > 100 {
+        100
+    } else {
+        pct
+    };
+    let top_h = (r.height * p) / 100;
+    split_vertical(r, top_h)
+}
+
+/// Partitions `r` into fixed `header_rows`, flexible middle `body`, and fixed `footer_rows`.
+#[req("REQ-STD-TUI")]
+export fn split_chrome(r: &Rect, header_rows: i32, footer_rows: i32) -> ThreeRects {
+    let req_hdr = nonneg(header_rows);
+    let hdr_h: i32 = if req_hdr > r.height {
+        r.height
+    } else {
+        req_hdr
+    };
+    let rem_after_hdr = nonneg(r.height - hdr_h);
+    let req_ftr = nonneg(footer_rows);
+    let ftr_h: i32 = if req_ftr > rem_after_hdr {
+        rem_after_hdr
+    } else {
+        req_ftr
+    };
+    let body_h = nonneg(rem_after_hdr - ftr_h);
+    ThreeRects {
+        header: Rect { x: r.x, y: r.y, width: r.width, height: hdr_h },
+        body: Rect { x: r.x, y: r.y + hdr_h, width: r.width, height: body_h },
+        footer: Rect { x: r.x, y: r.y + hdr_h + body_h, width: r.width, height: ftr_h },
+    }
+}
+
+/// Responsive layout tier derived from terminal column width.
+export enum LayoutBreakpoint {
+    Compact,
+    Medium,
+    Wide,
+}
+
+#[req("REQ-STD-TUI")]
+export fn layout_breakpoint(cols: i32) -> LayoutBreakpoint {
+    if cols < 60 {
+        return LayoutBreakpoint::Compact;
+    }
+    if cols < 100 {
+        return LayoutBreakpoint::Medium;
+    }
+    LayoutBreakpoint::Wide
+}
+
+#[req("REQ-STD-TUI")]
+export fn breakpoint_name(bp: LayoutBreakpoint) -> str {
+    match bp {
+        LayoutBreakpoint::Compact => "compact",
+        LayoutBreakpoint::Medium => "medium",
+        LayoutBreakpoint::Wide => "wide",
+    }
+}
+
+/// Splits `r` horizontally (`first_pct`%) when `r.width >= min_wide_cols`,
+/// and stacks vertically (`first_pct`% top, remainder bottom) when narrower.
+#[req("REQ-STD-TUI")]
+export fn split_responsive(r: &Rect, first_pct: i32, min_wide_cols: i32) -> SplitRects {
+    if r.width >= min_wide_cols {
+        return split_horizontal_pct(r, first_pct);
+    }
+    split_vertical_pct(r, first_pct)
+}
+
+/// Computes a centered sub-rectangle inside `outer` sized by percentage (`width_pct`, `height_pct`).
+#[req("REQ-STD-TUI")]
+export fn centered_rect(outer: &Rect, width_pct: i32, height_pct: i32) -> Rect {
+    let wp = clamp_range(width_pct, 1, 100);
+    let hp = clamp_range(height_pct, 1, 100);
+    var w = (outer.width * wp) / 100;
+    var h = (outer.height * hp) / 100;
+    if outer.width > 0 && w < 1 {
+        w = 1;
+    }
+    if outer.height > 0 && h < 1 {
+        h = 1;
+    }
+    let dx = (outer.width - w) / 2;
+    let dy = (outer.height - h) / 2;
+    Rect { x: outer.x + dx, y: outer.y + dy, width: w, height: h }
+}
+
+// ============================================================================
+// 6. 2D Cell Grid (`Buffer`) & Double-Buffered Diff Renderer (`Screen`)
+// ============================================================================
+
+/// 2D character/style cell grid (`1..=240` columns by `1..=120` rows).
+/// Double-width characters store the UTF-8 scalar in the left cell and `""` in the right cell.
+export struct Buffer {
+    export cols: i32;
+    export rows: i32;
+    glyphs: Vec<str>;
+    fgs: Vec<i32>;
+    bgs: Vec<i32>;
+    attrs: Vec<i32>;
+}
+
+fn clamp_cols(cols: i32) -> i32 {
+    if cols < 1 {
+        return 1;
+    }
+    if cols > 240 {
+        return 240;
+    }
+    cols
+}
+
+fn clamp_rows(rows: i32) -> i32 {
+    if rows < 1 {
+        return 1;
+    }
+    if rows > 120 {
+        return 120;
+    }
+    rows
+}
+
+#[req("REQ-STD-TUI")]
+export fn buffer_new(cols: i32, rows: i32) -> Buffer {
+    let c = clamp_cols(cols);
+    let r = clamp_rows(rows);
+    let total = c * r;
+    var glyphs: Vec<str> = Vec::<str>::new();
+    var fgs: Vec<i32> = Vec::<i32>::new();
+    var bgs: Vec<i32> = Vec::<i32>::new();
+    var attrs: Vec<i32> = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < total {
+        glyphs.push(" ");
+        fgs.push(0);
+        bgs.push(0);
+        attrs.push(0);
+        i += 1;
+    }
+    Buffer { cols: c, rows: r, glyphs: glyphs, fgs: fgs, bgs: bgs, attrs: attrs }
+}
+
+/// Resets every cell to space `" "` with plain style.
+#[req("REQ-STD-TUI")]
+export fn buffer_clear(b: &mut Buffer) {
+    let total = b.cols * b.rows;
+    var i: i32 = 0;
+    while i < total {
+        b.glyphs[i] = " ";
+        b.fgs[i] = 0;
+        b.bgs[i] = 0;
+        b.attrs[i] = 0;
+        i += 1;
+    }
+}
+
+fn repair_wide_neighbor(b: &mut Buffer, x: i32, y: i32) {
+    let idx = y * b.cols + x;
+    if b.glyphs[idx] == "" && x > 0 {
+        b.glyphs[idx - 1] = " ";
+    }
+    if x + 1 < b.cols && b.glyphs[idx + 1] == "" {
+        b.glyphs[idx + 1] = " ";
+    }
+}
+
+fn write_single_cell(b: &mut Buffer, x: i32, y: i32, ch: str, fg: i32, bg: i32, attr: i32) {
+    if x < 0 || x >= b.cols || y < 0 || y >= b.rows {
+        return;
+    }
+    repair_wide_neighbor(b, x, y);
+    let idx = y * b.cols + x;
+    b.glyphs[idx] = ch;
+    b.fgs[idx] = fg;
+    b.bgs[idx] = bg;
+    b.attrs[idx] = attr;
+}
+
+/// Fills `r` (clipped to `b`) with single-column `ch` and `style`.
+#[req("REQ-STD-TUI")]
+export fn buffer_fill(b: &mut Buffer, r: &Rect, ch: str, style: &Style) {
+    let x0: i32 = if r.x < 0 {
+        0
+    } else {
+        r.x
+    };
+    let y0: i32 = if r.y < 0 {
+        0
+    } else {
+        r.y
+    };
+    let rx1 = r.x + r.width;
+    let ry1 = r.y + r.height;
+    let x1: i32 = if rx1 > b.cols {
+        b.cols
+    } else {
+        rx1
+    };
+    let y1: i32 = if ry1 > b.rows {
+        b.rows
+    } else {
+        ry1
+    };
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let fill_glyph: str = if text::byte_len(ch) == 0 {
+        " "
+    } else {
+        truncate_width(ch, 1)
+    };
+    let safe_glyph: str = if text::byte_len(fill_glyph) == 0 {
+        " "
+    } else {
+        fill_glyph
+    };
+    let fg = style.fg;
+    let bg = style.bg;
+    let attr = pack_attrs(style);
+    var y: i32 = y0;
+    while y < y1 {
+        var x: i32 = x0;
+        while x < x1 {
+            write_single_cell(b, x, y, safe_glyph, fg, bg, attr);
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+/// Writes one cell at `(x, y)` cleanly, ignoring control characters and preserving wide-char invariants.
+#[req("REQ-STD-TUI")]
+export fn buffer_set_cell(b: &mut Buffer, x: i32, y: i32, glyph: str, style: &Style) {
+    if x < 0 || x >= b.cols || y < 0 || y >= b.rows {
+        return;
+    }
+    let n = text::byte_len(glyph);
+    if n == 0 {
+        return;
+    }
+    let lead = text::byte_at(glyph, 0);
+    let clen = utf8_char_len(lead);
+    if clen > n {
+        return;
+    }
+    let w = scalar_width(glyph, 0, n);
+    if w == 0 {
+        return;
+    }
+    let scalar = text::slice(glyph, 0, clen);
+    let fg = style.fg;
+    let bg = style.bg;
+    let attr = pack_attrs(style);
+    if w == 1 {
+        write_single_cell(b, x, y, scalar, fg, bg, attr);
+        return;
+    }
+    if x + 1 >= b.cols {
+        return;
+    }
+    repair_wide_neighbor(b, x, y);
+    repair_wide_neighbor(b, x + 1, y);
+    let idx = y * b.cols + x;
+    b.glyphs[idx] = scalar;
+    b.fgs[idx] = fg;
+    b.bgs[idx] = bg;
+    b.attrs[idx] = attr;
+    b.glyphs[idx + 1] = "";
+    b.fgs[idx + 1] = fg;
+    b.bgs[idx + 1] = bg;
+    b.attrs[idx + 1] = attr;
+}
+
+/// Draws UTF-8 `text` starting at `(x, y)` clipped to `max_cols` and the buffer width.
+#[req("REQ-STD-TUI")]
+export fn buffer_draw_text(b: &mut Buffer, x: i32, y: i32, text: str, style: &Style, max_cols: i32) {
+    if y < 0 || y >= b.rows || max_cols <= 0 {
+        return;
+    }
+    let x_end_req = x + max_cols;
+    let x_limit: i32 = if x_end_req > b.cols {
+        b.cols
+    } else {
+        x_end_req
+    };
+    if x >= x_limit {
+        return;
+    }
+    let fg = style.fg;
+    let bg = style.bg;
+    let attr = pack_attrs(style);
+    let n = text::byte_len(text);
+    var byte_pos: i32 = 0;
+    var cx: i32 = x;
+
+    while byte_pos < n && cx < x_limit {
+        let lead = text::byte_at(text, byte_pos);
+        let clen = utf8_char_len(lead);
+        if byte_pos + clen > n {
+            break;
+        }
+        let w = scalar_width(text, byte_pos, n);
+        if w == 0 {
+            byte_pos += clen;
+            continue;
+        }
+        if cx + w <= 0 {
+            cx += w;
+            byte_pos += clen;
+            continue;
+        }
+        if w == 2 && cx < 0 {
+            write_single_cell(b, 0, y, " ", fg, bg, attr);
+            cx += w;
+            byte_pos += clen;
+            continue;
+        }
+        if cx + w > x_limit {
+            break;
+        }
+        let scalar = text::slice(text, byte_pos, byte_pos + clen);
+        if w == 1 {
+            write_single_cell(b, cx, y, scalar, fg, bg, attr);
+        } else {
+            repair_wide_neighbor(b, cx, y);
+            repair_wide_neighbor(b, cx + 1, y);
+            let idx = y * b.cols + cx;
+            b.glyphs[idx] = scalar;
+            b.fgs[idx] = fg;
+            b.bgs[idx] = bg;
+            b.attrs[idx] = attr;
+            b.glyphs[idx + 1] = "";
+            b.fgs[idx + 1] = fg;
+            b.bgs[idx + 1] = bg;
+            b.attrs[idx + 1] = attr;
+        }
+        cx += w;
+        byte_pos += clen;
+    }
+}
+
+/// Returns the plain text characters on `row` (without ANSI escapes or `""` sentinels).
+#[req("REQ-STD-TUI")]
+export fn buffer_row_text(b: &Buffer, row: i32) -> str {
+    if row < 0 || row >= b.rows {
+        return "";
+    }
+    var parts: Vec<str> = Vec::<str>::new();
+    let base = row * b.cols;
+    var x: i32 = 0;
+    while x < b.cols {
+        let g = b.glyphs[base + x];
+        if g != "" {
+            parts.push(g);
+        }
+        x += 1;
+    }
+    strings::join(&parts, "")
+}
+
+/// Returns all buffer rows joined by `"\n"`.
+#[req("REQ-STD-TUI")]
+export fn buffer_plain_text(b: &Buffer) -> str {
+    var rows_out: Vec<str> = Vec::<str>::new();
+    var y: i32 = 0;
+    while y < b.rows {
+        rows_out.push(buffer_row_text(b, y));
+        y += 1;
+    }
+    strings::join(&rows_out, "\n")
+}
+
+/// Counts differing cells between `a` and `b` (`max(cols*rows)` on dimension mismatch).
+#[req("REQ-STD-TUI")]
+export fn buffer_diff_count(a: &Buffer, b: &Buffer) -> i32 {
+    if a.cols != b.cols || a.rows != b.rows {
+        let ca = a.cols * a.rows;
+        let cb = b.cols * b.rows;
+        return if ca > cb {
+            ca
+        } else {
+            cb
+        };
+    }
+    let total = a.cols * a.rows;
+    var diff: i32 = 0;
+    var i: i32 = 0;
+    while i < total {
+        if a.glyphs[i] != b.glyphs[i] || a.fgs[i] != b.fgs[i] || a.bgs[i] != b.bgs[i] || a.attrs[i] != b.attrs[i] {
+            diff += 1;
+        }
+        i += 1;
+    }
+    diff
+}
+
+/// Copies `src` into `dst` (resizing vectors if dimensions changed).
+#[req("REQ-STD-TUI")]
+export fn buffer_copy_from(dst: &mut Buffer, src: &Buffer) {
+    let total = src.cols * src.rows;
+    if dst.cols != src.cols || dst.rows != src.rows || dst.glyphs.len() != total {
+        var ng: Vec<str> = Vec::<str>::new();
+        var nfg: Vec<i32> = Vec::<i32>::new();
+        var nbg: Vec<i32> = Vec::<i32>::new();
+        var na: Vec<i32> = Vec::<i32>::new();
+        var i: i32 = 0;
+        while i < total {
+            ng.push(src.glyphs[i]);
+            nfg.push(src.fgs[i]);
+            nbg.push(src.bgs[i]);
+            na.push(src.attrs[i]);
+            i += 1;
+        }
+        dst.cols = src.cols;
+        dst.rows = src.rows;
+        dst.glyphs = ng;
+        dst.fgs = nfg;
+        dst.bgs = nbg;
+        dst.attrs = na;
+        return;
+    }
+    var i: i32 = 0;
+    while i < total {
+        dst.glyphs[i] = src.glyphs[i];
+        dst.fgs[i] = src.fgs[i];
+        dst.bgs[i] = src.bgs[i];
+        dst.attrs[i] = src.attrs[i];
+        i += 1;
+    }
+}
+
+fn glyph_display_width(g: str) -> i32 {
+    let n = text::byte_len(g);
+    if n == 0 {
+        return 0;
+    }
+    scalar_width(g, 0, n)
+}
+
+#[req("REQ-STD-TUI")]
+export fn sync_begin() -> str {
+    "\u{001b}[?2026h"
+}
+
+#[req("REQ-STD-TUI")]
+export fn sync_end() -> str {
+    "\u{001b}[?2026l"
+}
+
+/// Renders the entire `Buffer` into an ANSI stream shaped by `caps` (color downsampling, `NO_COLOR`, `DECSET 2026`).
+#[req("REQ-STD-TUI")]
+export fn render_full_ansi_caps(buf: &Buffer, caps: &TerminalCaps) -> str {
+    let eff_depth: i32 = if caps.no_color {
+        0
+    } else {
+        caps.color_depth
+    };
+    var chunks: Vec<str> = Vec::<str>::new();
+    if caps.sync_output {
+        chunks.push("\u{001b}[?2026h");
+    }
+    chunks.push("\u{001b}[2J");
+    chunks.push("\u{001b}[H");
+
+    var cur_fg: i32 = 0;
+    var cur_bg: i32 = 0;
+    var cur_attr: i32 = 0;
+    var y: i32 = 0;
+    while y < buf.rows {
+        let row_num = y + 1;
+        chunks.push(esc_seq(f"[{row_num};1H"));
+        let base = y * buf.cols;
+        var x: i32 = 0;
+        while x < buf.cols {
+            let idx = base + x;
+            let g = buf.glyphs[idx];
+            if g != "" {
+                if eff_depth > 0 {
+                    let dfg = downsample_color(buf.fgs[idx], eff_depth);
+                    let dbg = downsample_color(buf.bgs[idx], eff_depth);
+                    let da = buf.attrs[idx];
+                    if dfg != cur_fg || dbg != cur_bg || da != cur_attr {
+                        chunks.push(sgr_for_cell(dfg, dbg, da, eff_depth));
+                        cur_fg = dfg;
+                        cur_bg = dbg;
+                        cur_attr = da;
+                    }
+                }
+                chunks.push(g);
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
+        chunks.push("\u{001b}[0m");
+    }
+    if caps.sync_output {
+        chunks.push("\u{001b}[?2026l");
+    }
+    strings::join(&chunks, "")
+}
+
+/// Renders the entire `Buffer` using default TrueColor capabilities.
+#[req("REQ-STD-TUI")]
+export fn render_full_ansi(buf: &Buffer) -> str {
+    let caps = caps_default();
+    render_full_ansi_caps(buf, &caps)
+}
+
+/// Renders ONLY changed cells from `prev` to `next` using `caps`.
+/// Returns `""` when no cells changed; falls back to `render_full_ansi_caps(next, caps)` on resize.
+#[req("REQ-STD-TUI")]
+export fn render_diff_ansi_caps(prev: &Buffer, next: &Buffer, caps: &TerminalCaps) -> str {
+    if prev.cols != next.cols || prev.rows != next.rows {
+        return render_full_ansi_caps(next, caps);
+    }
+    let eff_depth: i32 = if caps.no_color {
+        0
+    } else {
+        caps.color_depth
+    };
+    var chunks: Vec<str> = Vec::<str>::new();
+    var cur_x: i32 = -1;
+    var cur_y: i32 = -1;
+    var cur_fg: i32 = 0;
+    var cur_bg: i32 = 0;
+    var cur_attr: i32 = 0;
+    var emitted: bool = false;
+
+    var y: i32 = 0;
+    while y < next.rows {
+        let base = y * next.cols;
+        var x: i32 = 0;
+        while x < next.cols {
+            let idx = base + x;
+            let ng = next.glyphs[idx];
+            if ng == "" {
+                x += 1;
+                continue;
+            }
+            let nfg = next.fgs[idx];
+            let nbg = next.bgs[idx];
+            let na = next.attrs[idx];
+            let pg = prev.glyphs[idx];
+            let pfg = prev.fgs[idx];
+            let pbg = prev.bgs[idx];
+            let pa = prev.attrs[idx];
+            let right_ok: bool = if x + 1 >= next.cols || next.glyphs[idx + 1] != "" {
+                true
+            } else {
+                prev.glyphs[idx + 1] == "" && prev.fgs[idx + 1] == nfg && prev.bgs[idx + 1] == nbg && prev.attrs[idx + 1] == na
+            };
+            if pg == ng && pfg == nfg && pbg == nbg && pa == na && right_ok {
+                x += 1;
+                continue;
+            }
+            if !emitted {
+                if caps.sync_output {
+                    chunks.push("\u{001b}[?2026h");
+                }
+                emitted = true;
+            }
+            if cur_y != y || cur_x != x {
+                let row1 = y + 1;
+                let col1 = x + 1;
+                chunks.push(esc_seq(f"[{row1};{col1}H"));
+                cur_y = y;
+                cur_x = x;
+            }
+            if eff_depth > 0 {
+                let dfg = downsample_color(nfg, eff_depth);
+                let dbg = downsample_color(nbg, eff_depth);
+                if dfg != cur_fg || dbg != cur_bg || na != cur_attr {
+                    chunks.push(sgr_for_cell(dfg, dbg, na, eff_depth));
+                    cur_fg = dfg;
+                    cur_bg = dbg;
+                    cur_attr = na;
+                }
+            }
+            chunks.push(ng);
+            cur_x += glyph_display_width(ng);
+            x += 1;
+        }
+        y += 1;
+    }
+
+    if !emitted {
+        return "";
+    }
+    if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
+        chunks.push("\u{001b}[0m");
+    }
+    if caps.sync_output {
+        chunks.push("\u{001b}[?2026l");
+    }
+    strings::join(&chunks, "")
+}
+
+/// Renders ONLY changed cells from `prev` to `next` using default TrueColor capabilities.
+#[req("REQ-STD-TUI")]
+export fn render_diff_ansi(prev: &Buffer, next: &Buffer) -> str {
+    let caps = caps_default();
+    render_diff_ansi_caps(prev, next, &caps)
+}
+
+/// Double-buffered screen owning `front` (on screen) and `back` (next frame) grids plus `caps`.
+export struct Screen {
+    front: Buffer;
+    export back: Buffer;
+    export caps: TerminalCaps;
+    export cols: i32;
+    export rows: i32;
+    export last_diff_cells: i32;
+    export last_ansi_bytes: i32;
+    export frame_count: i32;
+    has_painted: bool;
+}
+
+fn clone_caps(c: &TerminalCaps) -> TerminalCaps {
+    TerminalCaps {
+        color_depth: c.color_depth,
+        unicode_box: c.unicode_box,
+        sync_output: c.sync_output,
+        hyperlinks: c.hyperlinks,
+        in_tmux: c.in_tmux,
+        over_ssh: c.over_ssh,
+        no_color: c.no_color,
+    }
+}
+
+/// Creates a double-buffered `Screen` sized `(cols, rows)` with explicit `caps`.
+#[req("REQ-STD-TUI")]
+export fn screen_new_with_caps(cols: i32, rows: i32, caps: &TerminalCaps) -> Screen {
+    let c = clamp_cols(cols);
+    let r = clamp_rows(rows);
+    Screen {
+        front: buffer_new(c, r),
+        back: buffer_new(c, r),
+        caps: clone_caps(caps),
+        cols: c,
+        rows: r,
+        last_diff_cells: 0,
+        last_ansi_bytes: 0,
+        frame_count: 0,
+        has_painted: false,
+    }
+}
+
+/// Creates a double-buffered `Screen` sized `(cols, rows)` with default TrueColor caps.
+#[req("REQ-STD-TUI")]
+export fn screen_new(cols: i32, rows: i32) -> Screen {
+    let caps = caps_default();
+    screen_new_with_caps(cols, rows, &caps)
+}
+
+/// Replaces `s.caps` cleanly.
+#[req("REQ-STD-TUI")]
+export fn screen_set_caps(s: &mut Screen, caps: &TerminalCaps) {
+    s.caps = clone_caps(caps);
+}
+
+/// Resizes `s` to `(cols, rows)` and marks it for a clean full redraw on the next commit.
+#[req("REQ-STD-TUI")]
+export fn screen_resize(s: &mut Screen, cols: i32, rows: i32) {
+    let c = clamp_cols(cols);
+    let r = clamp_rows(rows);
+    s.cols = c;
+    s.rows = r;
+    s.back = buffer_new(c, r);
+    s.has_painted = false;
+}
+
+/// Clears `s.back` before drawing the next frame.
+#[req("REQ-STD-TUI")]
+export fn screen_clear(s: &mut Screen) {
+    buffer_clear(&mut s.back);
+}
+
+/// Commits `s.back` to `s.front` and returns the minimal ANSI byte payload honoring `s.caps`.
+#[req("REQ-STD-TUI")]
+export fn screen_commit(s: &mut Screen) -> str {
+    let total = s.back.cols * s.back.rows;
+    if !s.has_painted || s.front.cols != s.back.cols || s.front.rows != s.back.rows || s.front.glyphs.len() != total {
+        let ansi = render_full_ansi_caps(&s.back, &s.caps);
+        buffer_copy_from(&mut s.front, &s.back);
+        s.has_painted = true;
+        s.last_diff_cells = s.cols * s.rows;
+        s.last_ansi_bytes = text::byte_len(ansi);
+        s.frame_count += 1;
+        return ansi;
+    }
+
+    let eff_depth: i32 = if s.caps.no_color {
+        0
+    } else {
+        s.caps.color_depth
+    };
+    var chunks: Vec<str> = Vec::<str>::new();
+    var cur_x: i32 = -1;
+    var cur_y: i32 = -1;
+    var cur_fg: i32 = 0;
+    var cur_bg: i32 = 0;
+    var cur_attr: i32 = 0;
+    var emitted: bool = false;
+    var diff_count: i32 = 0;
+
+    var y: i32 = 0;
+    while y < s.back.rows {
+        let base = y * s.back.cols;
+        var x: i32 = 0;
+        while x < s.back.cols {
+            let idx = base + x;
+            let ng = s.back.glyphs[idx];
+            let nfg = s.back.fgs[idx];
+            let nbg = s.back.bgs[idx];
+            let na = s.back.attrs[idx];
+            let pg = s.front.glyphs[idx];
+            let pfg = s.front.fgs[idx];
+            let pbg = s.front.bgs[idx];
+            let pa = s.front.attrs[idx];
+            let cell_diff = pg != ng || pfg != nfg || pbg != nbg || pa != na;
+            if cell_diff {
+                diff_count += 1;
+            }
+            if ng != "" {
+                let right_ok: bool = if x + 1 >= s.back.cols || s.back.glyphs[idx + 1] != "" {
+                    true
+                } else {
+                    s.front.glyphs[idx + 1] == "" && s.front.fgs[idx + 1] == nfg && s.front.bgs[idx + 1] == nbg && s.front.attrs[idx + 1] == na
+                };
+                if cell_diff || !right_ok {
+                    if !emitted {
+                        if s.caps.sync_output {
+                            chunks.push("\u{001b}[?2026h");
+                        }
+                        emitted = true;
+                    }
+                    if cur_y != y || cur_x != x {
+                        let row1 = y + 1;
+                        let col1 = x + 1;
+                        chunks.push(esc_seq(f"[{row1};{col1}H"));
+                        cur_y = y;
+                        cur_x = x;
+                    }
+                    if eff_depth > 0 {
+                        let dfg = downsample_color(nfg, eff_depth);
+                        let dbg = downsample_color(nbg, eff_depth);
+                        if dfg != cur_fg || dbg != cur_bg || na != cur_attr {
+                            chunks.push(sgr_for_cell(dfg, dbg, na, eff_depth));
+                            cur_fg = dfg;
+                            cur_bg = dbg;
+                            cur_attr = na;
+                        }
+                    }
+                    chunks.push(ng);
+                    cur_x += glyph_display_width(ng);
+                }
+            }
+            if cell_diff {
+                s.front.glyphs[idx] = ng;
+                s.front.fgs[idx] = nfg;
+                s.front.bgs[idx] = nbg;
+                s.front.attrs[idx] = na;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+
+    var ansi = "";
+    if emitted {
+        if eff_depth > 0 && (cur_fg != 0 || cur_bg != 0 || cur_attr != 0) {
+            chunks.push("\u{001b}[0m");
+        }
+        if s.caps.sync_output {
+            chunks.push("\u{001b}[?2026l");
+        }
+        ansi = strings::join(&chunks, "");
+    }
+    s.last_diff_cells = diff_count;
+    s.last_ansi_bytes = text::byte_len(ansi);
+    s.frame_count += 1;
+    ansi
+}
+
+/// Formats an `OSC 8` clickable hyperlink when `caps.hyperlinks` is true, or plain `label` otherwise.
+#[req("REQ-STD-TUI")]
+export fn format_hyperlink(url: str, label: str, caps: &TerminalCaps) -> str {
+    if !caps.hyperlinks {
+        return label;
+    }
+    let clean_url = strip_control_bytes(url);
+    if clean_url == "" {
+        return label;
+    }
+    let open = f"\u{001b}]8;;{clean_url}\u{0007}";
+    let close = "\u{001b}]8;;\u{0007}";
+    f"{open}{label}{close}"
+}
+
+#[req("REQ-STD-TUI")]
+export fn screen_plain_text(s: &Screen) -> str {
+    buffer_plain_text(&s.back)
+}
+
+#[req("REQ-STD-TUI")]
+export fn screen_row(s: &Screen, row: i32) -> str {
+    buffer_row_text(&s.back, row)
+}
+
+#[req("REQ-STD-TUI")]
+export fn screen_contains(s: &Screen, needle: str) -> bool {
+    if text::byte_len(needle) == 0 {
+        return true;
+    }
+    strings::contains(screen_plain_text(s), needle)
+}
+
+/// Writes an already-encoded UTF-8/ANSI payload directly to `t`.
+#[req("REQ-STD-TUI")]
+export fn write_raw(t: &mut Terminal, payload: str) -> i32 {
+    let sz = text::byte_len(payload);
+    if sz == 0 {
+        return 0;
+    }
+    let buf = bytes::from_text(payload, sz);
+    let written = term::write(t, buf);
+    bytes::drop(buf);
+    written
+}
+
+/// Sanitizes `title` (stripping control bytes) and emits `OSC 0` terminal title escape.
+#[req("REQ-STD-TUI")]
+export fn set_title(t: &mut Terminal, title: str) -> i32 {
+    let clean = strip_control_bytes(title);
+    let payload = f"\u{001b}]0;{clean}\u{0007}";
+    write_raw(t, payload)
+}
+
+/// Commits `s` and flushes only the changed cells to `t`.
+#[req("REQ-STD-TUI")]
+export fn present(t: &mut Terminal, s: &mut Screen) -> i32 {
+    let payload = screen_commit(s);
+    write_raw(t, payload)
+}
+
+// ============================================================================
+// 7. Composable Pure-Salus Widgets
+// ============================================================================
+
+/// Box border line style.
+export enum BorderStyle {
+    Plain,
+    Single,
+    Double,
+    Round,
+    Ascii,
+}
+
+fn border_code(border: BorderStyle) -> i32 {
+    match border {
+        BorderStyle::Plain => 0,
+        BorderStyle::Single => 1,
+        BorderStyle::Double => 2,
+        BorderStyle::Round => 3,
+        BorderStyle::Ascii => 4,
+    }
+}
+
+/// Downgrades Unicode box borders to `Ascii` when `!caps.unicode_box`.
+#[req("REQ-STD-TUI")]
+export fn border_for_caps(border: BorderStyle, caps: &TerminalCaps) -> BorderStyle {
+    let code = border_code(border);
+    if code == 0 {
+        return BorderStyle::Plain;
+    }
+    if !caps.unicode_box || code == 4 {
+        return BorderStyle::Ascii;
+    }
+    if code == 1 {
+        return BorderStyle::Single;
+    }
+    if code == 2 {
+        return BorderStyle::Double;
+    }
+    BorderStyle::Round
+}
+
+fn border_tl(code: i32) -> str {
+    if code == 1 {
+        return "┌";
+    }
+    if code == 2 {
+        return "╔";
+    }
+    if code == 3 {
+        return "╭";
+    }
+    if code == 4 {
+        return "+";
+    }
+    " "
+}
+
+fn border_tr(code: i32) -> str {
+    if code == 1 {
+        return "┐";
+    }
+    if code == 2 {
+        return "╗";
+    }
+    if code == 3 {
+        return "╮";
+    }
+    if code == 4 {
+        return "+";
+    }
+    " "
+}
+
+fn border_bl(code: i32) -> str {
+    if code == 1 {
+        return "└";
+    }
+    if code == 2 {
+        return "╚";
+    }
+    if code == 3 {
+        return "╰";
+    }
+    if code == 4 {
+        return "+";
+    }
+    " "
+}
+
+fn border_br(code: i32) -> str {
+    if code == 1 {
+        return "┘";
+    }
+    if code == 2 {
+        return "╝";
+    }
+    if code == 3 {
+        return "╯";
+    }
+    if code == 4 {
+        return "+";
+    }
+    " "
+}
+
+fn border_h(code: i32) -> str {
+    if code == 1 {
+        return "─";
+    }
+    if code == 2 {
+        return "═";
+    }
+    if code == 3 {
+        return "─";
+    }
+    if code == 4 {
+        return "-";
+    }
+    " "
+}
+
+fn border_v(code: i32) -> str {
+    if code == 1 {
+        return "│";
+    }
+    if code == 2 {
+        return "║";
+    }
+    if code == 3 {
+        return "│";
+    }
+    if code == 4 {
+        return "|";
+    }
+    " "
+}
+
+/// Draws a bordered box with optional title inside `r`, returning the inner content `Rect`.
+#[req("REQ-STD-TUI")]
+export fn draw_box(
+    b: &mut Buffer,
+    r: &Rect,
+    border: BorderStyle,
+    title: str,
+    border_style: &Style,
+    title_style: &Style,
+) -> Rect {
+    let bcode = border_code(border);
+    if r.width <= 0 || r.height <= 0 {
+        return rect_new(r.x, r.y, 0, 0);
+    }
+    let plain_bg = style_plain();
+    buffer_fill(b, r, " ", &plain_bg);
+
+    if bcode == 0 {
+        if text::byte_len(title) > 0 {
+            buffer_draw_text(b, r.x, r.y, title, title_style, r.width);
+            return rect_new(r.x, r.y + 1, r.width, nonneg(r.height - 1));
+        }
+        return rect_new(r.x, r.y, r.width, r.height);
+    }
+
+    if r.width < 2 || r.height < 2 {
+        return rect_new(r.x, r.y, 0, 0);
+    }
+
+    let x0 = r.x;
+    let y0 = r.y;
+    let x1 = r.x + r.width - 1;
+    let y1 = r.y + r.height - 1;
+    let hch = border_h(bcode);
+    let vch = border_v(bcode);
+
+    buffer_set_cell(b, x0, y0, border_tl(bcode), border_style);
+    buffer_set_cell(b, x1, y0, border_tr(bcode), border_style);
+    buffer_set_cell(b, x0, y1, border_bl(bcode), border_style);
+    buffer_set_cell(b, x1, y1, border_br(bcode), border_style);
+
+    var x: i32 = x0 + 1;
+    while x < x1 {
+        buffer_set_cell(b, x, y0, hch, border_style);
+        buffer_set_cell(b, x, y1, hch, border_style);
+        x += 1;
+    }
+
+    var y: i32 = y0 + 1;
+    while y < y1 {
+        buffer_set_cell(b, x0, y, vch, border_style);
+        buffer_set_cell(b, x1, y, vch, border_style);
+        y += 1;
+    }
+
+    if text::byte_len(title) > 0 && r.width > 5 {
+        let max_t = r.width - 5;
+        let clipped = truncate_width(title, max_t);
+        if text::byte_len(clipped) > 0 {
+            buffer_draw_text(b, x0 + 2, y0, f" {clipped} ", title_style, r.width - 3);
+        }
+    }
+
+    rect_inset(r, 1)
+}
+
+/// Selectable scrolling list state.
+export struct ListState {
+    export selected: i32;
+    export scroll_offset: i32;
+    export item_count: i32;
+}
+
+fn sync_list_scroll(state: &mut ListState, page_size: i32) {
+    if state.item_count <= 0 {
+        state.selected = 0;
+        state.scroll_offset = 0;
+        return;
+    }
+    if state.selected < 0 {
+        state.selected = 0;
+    }
+    if state.selected >= state.item_count {
+        state.selected = state.item_count - 1;
+    }
+    if page_size <= 0 {
+        state.scroll_offset = 0;
+        return;
+    }
+    if state.selected < state.scroll_offset {
+        state.scroll_offset = state.selected;
+    }
+    if state.selected >= state.scroll_offset + page_size {
+        state.scroll_offset = state.selected - page_size + 1;
+    }
+    if state.scroll_offset < 0 {
+        state.scroll_offset = 0;
+    }
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_new(item_count: i32) -> ListState {
+    ListState { selected: 0, scroll_offset: 0, item_count: nonneg(item_count) }
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_set_count(state: &mut ListState, item_count: i32, page_size: i32) {
+    state.item_count = nonneg(item_count);
+    sync_list_scroll(state, page_size);
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_move_up(state: &mut ListState, page_size: i32) {
+    if state.item_count <= 0 {
+        return;
+    }
+    if state.selected > 0 {
+        state.selected -= 1;
+    }
+    sync_list_scroll(state, page_size);
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_move_down(state: &mut ListState, page_size: i32) {
+    if state.item_count <= 0 {
+        return;
+    }
+    if state.selected + 1 < state.item_count {
+        state.selected += 1;
+    }
+    sync_list_scroll(state, page_size);
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_page_up(state: &mut ListState, page_size: i32) {
+    if state.item_count <= 0 {
+        return;
+    }
+    let step: i32 = if page_size > 1 {
+        page_size
+    } else {
+        1
+    };
+    state.selected -= step;
+    sync_list_scroll(state, page_size);
+}
+
+#[req("REQ-STD-TUI")]
+export fn list_page_down(state: &mut ListState, page_size: i32) {
+    if state.item_count <= 0 {
+        return;
+    }
+    let step: i32 = if page_size > 1 {
+        page_size
+    } else {
+        1
+    };
+    state.selected += step;
+    sync_list_scroll(state, page_size);
+}
+
+/// Applies `Up`/`'k'`, `Down`/`'j'`, `Home`, `End`, `PageUp`, `PageDown`, and `Enter` to `state`.
+/// Returns `true` when `ev` is `Enter`.
+#[req("REQ-STD-TUI")]
+export fn list_handle_event(state: &mut ListState, ev: &Event, page_size: i32) -> bool {
+    match event_kind(ev) {
+        EventKind::Up => {
+            list_move_up(state, page_size);
+            false
+        },
+        EventKind::Down => {
+            list_move_down(state, page_size);
+            false
+        },
+        EventKind::Char(107) => {
+            list_move_up(state, page_size);
+            false
+        },
+        EventKind::Char(106) => {
+            list_move_down(state, page_size);
+            false
+        },
+        EventKind::Home => {
+            if state.item_count > 0 {
+                state.selected = 0;
+                sync_list_scroll(state, page_size);
+            }
+            false
+        },
+        EventKind::End => {
+            if state.item_count > 0 {
+                state.selected = state.item_count - 1;
+                sync_list_scroll(state, page_size);
+            }
+            false
+        },
+        EventKind::PageUp => {
+            list_page_up(state, page_size);
+            false
+        },
+        EventKind::PageDown => {
+            list_page_down(state, page_size);
+            false
+        },
+        EventKind::Enter => true,
+        _ => false,
+    }
+}
+
+/// Renders a scrollable picker list inside `r` with active row highlight and marker.
+#[req("REQ-STD-TUI")]
+export fn draw_picker(
+    b: &mut Buffer,
+    r: &Rect,
+    items: &Vec<str>,
+    state: &ListState,
+    normal: &Style,
+    active: &Style,
+    marker: str,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let mark: str = if text::byte_len(marker) == 0 {
+        "> "
+    } else {
+        marker
+    };
+    let mark_w = display_width(mark);
+    let blank_mark = strings::repeat(" ", mark_w);
+
+    let count = items.len();
+    var row: i32 = 0;
+    while row < r.height {
+        let idx = state.scroll_offset + row;
+        let y = r.y + row;
+        let row_rect = rect_new(r.x, y, r.width, 1);
+        if idx >= 0 && idx < count {
+            let item = items[idx];
+            if idx == state.selected {
+                buffer_fill(b, &row_rect, " ", active);
+                buffer_draw_text(b, r.x, y, f"{mark}{item}", active, r.width);
+            } else {
+                buffer_fill(b, &row_rect, " ", normal);
+                buffer_draw_text(b, r.x, y, f"{blank_mark}{item}", normal, r.width);
+            }
+        } else {
+            buffer_fill(b, &row_rect, " ", normal);
+        }
+        row += 1;
+    }
+}
+
+/// Editable single-line UTF-8 text field state.
+export struct TextInputState {
+    export value: str;
+    export placeholder: str;
+    export max_len: i32;
+    export focused: bool;
+}
+
+#[req("REQ-STD-TUI")]
+export fn input_new(initial: str, placeholder: str, max_len: i32, focused: bool) -> TextInputState {
+    let lim: i32 = if max_len < 1 {
+        1
+    } else if max_len > 256 {
+        256
+    } else {
+        max_len
+    };
+    TextInputState {
+        value: truncate_width(initial, lim),
+        placeholder: placeholder,
+        max_len: lim,
+        focused: focused,
+    }
+}
+
+fn pop_last_ascii_or_char(s: str) -> str {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return "";
+    }
+    var pos: i32 = 0;
+    var prev_pos: i32 = 0;
+    while pos < n {
+        let lead = text::byte_at(s, pos);
+        let clen = utf8_char_len(lead);
+        if pos + clen > n {
+            break;
+        }
+        prev_pos = pos;
+        pos += clen;
+    }
+    text::slice(s, 0, prev_pos)
+}
+
+/// Handles printable UTF-8 `Char` append and `Backspace` when `state.focused` is true.
+/// Returns `true` on `Enter`.
+#[req("REQ-STD-TUI")]
+export fn input_handle_event(state: &mut TextInputState, ev: &Event) -> bool {
+    if !state.focused {
+        return false;
+    }
+    match event_kind(ev) {
+        EventKind::Backspace => {
+            state.value = pop_last_ascii_or_char(state.value);
+            false
+        },
+        EventKind::Char(code) => {
+            if (code >= 32 && code <= 126) || is_printable_non_ascii_scalar(code) {
+                let ch = scalar_to_utf8(code);
+                let clen = text::byte_len(ch);
+                if clen > 0 && text::byte_len(state.value) + clen <= state.max_len {
+                    let cur = state.value;
+                    state.value = f"{cur}{ch}";
+                }
+            }
+            false
+        },
+        EventKind::Enter => true,
+        _ => false,
+    }
+}
+
+fn draw_text_input_styled(
+    b: &mut Buffer,
+    r: &Rect,
+    state: &TextInputState,
+    st: &Style,
+    placeholder_style: &Style,
+) {
+    let line_rect = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &line_rect, " ", st);
+    let prefix: str = if state.focused {
+        "> "
+    } else {
+        "  "
+    };
+    buffer_draw_text(b, r.x, r.y, prefix, st, r.width);
+    if r.width <= 2 {
+        return;
+    }
+    let avail = r.width - 2;
+    if text::byte_len(state.value) == 0 {
+        if state.focused {
+            buffer_draw_text(b, r.x + 2, r.y, "_", st, avail);
+            if avail > 2 {
+                buffer_draw_text(b, r.x + 4, r.y, state.placeholder, placeholder_style, avail - 2);
+            }
+        } else {
+            buffer_draw_text(b, r.x + 2, r.y, state.placeholder, placeholder_style, avail);
+        }
+        return;
+    }
+    let val = state.value;
+    let body: str = if state.focused {
+        f"{val}_"
+    } else {
+        val
+    };
+    buffer_draw_text(b, r.x + 2, r.y, body, st, avail);
+}
+
+/// Draws a single-line `TextInputState` into `r`.
+#[req("REQ-STD-TUI")]
+export fn draw_text_input(
+    b: &mut Buffer,
+    r: &Rect,
+    state: &TextInputState,
+    normal: &Style,
+    focus_style: &Style,
+    placeholder_style: &Style,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    if state.focused {
+        draw_text_input_styled(b, r, state, focus_style, placeholder_style);
+    } else {
+        draw_text_input_styled(b, r, state, normal, placeholder_style);
+    }
+}
+
+/// Circular focus index across `count` interactive panes.
+export struct FocusRing {
+    export active: i32;
+    export count: i32;
+}
+
+#[req("REQ-STD-TUI")]
+export fn focus_new(count: i32) -> FocusRing {
+    FocusRing { active: 0, count: if count < 1 {
+        1
+    } else {
+        count
+    } }
+}
+
+#[req("REQ-STD-TUI")]
+export fn focus_next(ring: &mut FocusRing) {
+    if ring.count <= 0 {
+        return;
+    }
+    ring.active = (ring.active + 1) % ring.count;
+}
+
+#[req("REQ-STD-TUI")]
+export fn focus_prev(ring: &mut FocusRing) {
+    if ring.count <= 0 {
+        return;
+    }
+    ring.active = (ring.active + ring.count - 1) % ring.count;
+}
+
+#[req("REQ-STD-TUI")]
+export fn focus_handle_tab(ring: &mut FocusRing, ev: &Event) -> bool {
+    if ev.raw == 1003 {
+        focus_next(ring);
+        return true;
+    }
+    false
+}
+
+#[req("REQ-STD-TUI")]
+export fn focus_is(ring: &FocusRing, index: i32) -> bool {
+    ring.active == index
+}
+
+/// On-screen keyboard shortcut hint (`[key] description`).
+export struct KeyHint {
+    export key_label: str;
+    export description: str;
+}
+
+#[req("REQ-STD-TUI")]
+export fn key_hint(key_label: str, description: str) -> KeyHint {
+    KeyHint { key_label: key_label, description: description }
+}
+
+/// Draws discovered keyboard shortcuts across `r.y` cleanly without overflowing `r.width`.
+#[req("REQ-STD-TUI")]
+export fn draw_keymap_bar(
+    b: &mut Buffer,
+    r: &Rect,
+    hints: &Vec<KeyHint>,
+    key_style: &Style,
+    desc_style: &Style,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let bar = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &bar, " ", desc_style);
+    var cx: i32 = r.x;
+    let max_x = r.x + r.width;
+    let n = hints.len();
+    var i: i32 = 0;
+    while i < n && cx < max_x {
+        if i > 0 {
+            if cx + 2 > max_x {
+                break;
+            }
+            buffer_draw_text(b, cx, r.y, "  ", desc_style, max_x - cx);
+            cx += 2;
+        }
+        let klabel = hints[i].key_label;
+        let ktok = f"[{klabel}]";
+        let kw = display_width(ktok);
+        if cx + kw > max_x {
+            break;
+        }
+        buffer_draw_text(b, cx, r.y, ktok, key_style, max_x - cx);
+        cx += kw;
+
+        let desc = hints[i].description;
+        let dtok = f" {desc}";
+        let dw = display_width(dtok);
+        if cx < max_x && dw > 1 {
+            let draw_w: i32 = if cx + dw <= max_x {
+                dw
+            } else {
+                max_x - cx
+            };
+            buffer_draw_text(b, cx, r.y, dtok, desc_style, draw_w);
+            cx += draw_w;
+        }
+        i += 1;
+    }
+}
+
+/// Draws a full-width top/bottom status bar with left- and right-aligned text.
+#[req("REQ-STD-TUI")]
+export fn draw_status_bar(b: &mut Buffer, r: &Rect, left: str, right: str, style: &Style) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let bar = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &bar, " ", style);
+    let rw = display_width(right);
+    if rw > 0 && rw + 2 <= r.width {
+        let left_max = r.width - rw - 1;
+        buffer_draw_text(b, r.x, r.y, left, style, left_max);
+        buffer_draw_text(b, r.x + r.width - rw, r.y, right, style, rw);
+        return;
+    }
+    buffer_draw_text(b, r.x, r.y, left, style, r.width);
+}
+
+/// Draws a gauge bar (`█`/`░` when `unicode` is true, `=`/`-` otherwise) inside `r`.
+#[req("REQ-STD-TUI")]
+export fn draw_gauge(
+    b: &mut Buffer,
+    r: &Rect,
+    current: i32,
+    total: i32,
+    label: str,
+    fill_style: &Style,
+    empty_style: &Style,
+    unicode: bool,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let bar_rect = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &bar_rect, " ", empty_style);
+
+    var pct: i32 = 0;
+    if total > 0 {
+        let clamped = clamp_range(current, 0, total);
+        pct = (clamped * 100) / total;
+    }
+    let suffix = if text::byte_len(label) > 0 {
+        f" {pct}% {label}"
+    } else {
+        f" {pct}%"
+    };
+    let suf_w = display_width(suffix);
+    if r.width <= suf_w + 4 {
+        buffer_draw_text(b, r.x, r.y, suffix, empty_style, r.width);
+        return;
+    }
+    let fill_ch: str = if unicode {
+        "█"
+    } else {
+        "="
+    };
+    let empty_ch: str = if unicode {
+        "░"
+    } else {
+        "-"
+    };
+    let gauge_w = r.width - suf_w - 2;
+    let filled = (gauge_w * pct) / 100;
+    buffer_set_cell(b, r.x, r.y, "[", empty_style);
+    var i: i32 = 0;
+    while i < gauge_w {
+        if i < filled {
+            buffer_set_cell(b, r.x + 1 + i, r.y, fill_ch, fill_style);
+        } else {
+            buffer_set_cell(b, r.x + 1 + i, r.y, empty_ch, empty_style);
+        }
+        i += 1;
+    }
+    buffer_set_cell(b, r.x + 1 + gauge_w, r.y, "]", empty_style);
+    buffer_draw_text(b, r.x + 2 + gauge_w, r.y, suffix, empty_style, suf_w);
+}
+
+/// Draws an ASCII progress gauge `[======----] XX% label` inside `r`.
+#[req("REQ-STD-TUI")]
+export fn draw_progress_bar(
+    b: &mut Buffer,
+    r: &Rect,
+    current: i32,
+    total: i32,
+    label: str,
+    fill_style: &Style,
+    empty_style: &Style,
+) {
+    draw_gauge(b, r, current, total, label, fill_style, empty_style, false);
+}
+
+fn sparkline_glyph(level: i32, unicode: bool) -> str {
+    let lv = clamp_range(level, 0, 7);
+    if unicode {
+        if lv == 0 {
+            return "▁";
+        }
+        if lv == 1 {
+            return "▂";
+        }
+        if lv == 2 {
+            return "▃";
+        }
+        if lv == 3 {
+            return "▄";
+        }
+        if lv == 4 {
+            return "▅";
+        }
+        if lv == 5 {
+            return "▆";
+        }
+        if lv == 6 {
+            return "▇";
+        }
+        return "█";
+    }
+    if lv == 0 {
+        return ".";
+    }
+    if lv == 1 {
+        return "_";
+    }
+    if lv == 2 {
+        return "-";
+    }
+    if lv == 3 {
+        return "=";
+    }
+    if lv == 4 {
+        return "+";
+    }
+    if lv == 5 {
+        return "*";
+    }
+    if lv == 6 {
+        return "#";
+    }
+    "@"
+}
+
+/// Renders an 8-level sparkline series across row `r.y` (`▁..█` or ASCII `._-=+*#@` fallback).
+#[req("REQ-STD-TUI")]
+export fn draw_sparkline(
+    b: &mut Buffer,
+    r: &Rect,
+    values: &Vec<i32>,
+    style: &Style,
+    unicode: bool,
+) {
+    if r.width <= 0 || r.height <= 0 || values.len() == 0 {
+        return;
+    }
+    let bar_rect = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &bar_rect, " ", style);
+    let n = values.len();
+    let count: i32 = if n < r.width {
+        n
+    } else {
+        r.width
+    };
+    let start = n - count;
+
+    var min_v = values[start];
+    var max_v = values[start];
+    var i: i32 = 1;
+    while i < count {
+        let v = values[start + i];
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+        i += 1;
+    }
+    let span = max_v - min_v;
+    var k: i32 = 0;
+    while k < count {
+        let v = values[start + k];
+        var lv: i32 = 4;
+        if span > 0 {
+            lv = ((v - min_v) * 7) / span;
+        }
+        buffer_set_cell(b, r.x + k, r.y, sparkline_glyph(lv, unicode), style);
+        k += 1;
+    }
+}
+
+/// Draws word-wrapped `text` inside `r` respecting display columns and explicit `\n` breaks.
+/// Returns the number of rows rendered.
+#[req("REQ-STD-TUI")]
+export fn draw_paragraph(b: &mut Buffer, r: &Rect, text: str, style: &Style) -> i32 {
+    if r.width <= 0 || r.height <= 0 {
+        return 0;
+    }
+    let paras = strings::split(text, "\n");
+    var row: i32 = 0;
+    var pi: i32 = 0;
+    while pi < paras.len() && row < r.height {
+        let words = strings::split(paras[pi], " ");
+        var line = "";
+        var wi: i32 = 0;
+        while wi < words.len() && row < r.height {
+            let word = words[wi];
+            if line == "" {
+                line = truncate_width(word, r.width);
+            } else {
+                let candidate = f"{line} {word}";
+                if display_width(candidate) <= r.width {
+                    line = candidate;
+                } else {
+                    buffer_draw_text(b, r.x, r.y + row, line, style, r.width);
+                    row += 1;
+                    line = truncate_width(word, r.width);
+                }
+            }
+            wi += 1;
+        }
+        if row < r.height {
+            buffer_draw_text(b, r.x, r.y + row, line, style, r.width);
+            row += 1;
+        }
+        pi += 1;
+    }
+    row
+}
+
+/// Draws a horizontal tab strip `[ Title1 ]  Title2  Title3` on row `r.y`.
+#[req("REQ-STD-TUI")]
+export fn draw_tabs(
+    b: &mut Buffer,
+    r: &Rect,
+    titles: &Vec<str>,
+    active: i32,
+    normal: &Style,
+    active_style: &Style,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let bar = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &bar, " ", normal);
+    var cx: i32 = r.x;
+    let max_x = r.x + r.width;
+    var i: i32 = 0;
+    while i < titles.len() && cx < max_x {
+        if i > 0 {
+            if cx + 2 > max_x {
+                break;
+            }
+            buffer_draw_text(b, cx, r.y, "  ", normal, max_x - cx);
+            cx += 2;
+        }
+        let title = titles[i];
+        if i == active {
+            let tok = f"[{title}]";
+            let w = display_width(tok);
+            let dw: i32 = if cx + w <= max_x {
+                w
+            } else {
+                max_x - cx
+            };
+            buffer_draw_text(b, cx, r.y, tok, active_style, dw);
+            cx += dw;
+        } else {
+            let w = display_width(title);
+            let dw: i32 = if cx + w <= max_x {
+                w
+            } else {
+                max_x - cx
+            };
+            buffer_draw_text(b, cx, r.y, title, normal, dw);
+            cx += dw;
+        }
+        i += 1;
+    }
+}
+
+fn draw_table_cells_line(
+    b: &mut Buffer,
+    x0: i32,
+    y: i32,
+    max_w: i32,
+    cells: &Vec<str>,
+    col_widths: &Vec<i32>,
+    style: &Style,
+) {
+    var cx = x0;
+    let max_x = x0 + max_w;
+    let ncols = col_widths.len();
+    var ci: i32 = 0;
+    while ci < ncols && cx < max_x {
+        if ci > 0 {
+            if cx + 1 > max_x {
+                break;
+            }
+            buffer_set_cell(b, cx, y, " ", style);
+            cx += 1;
+        }
+        let cw = col_widths[ci];
+        if cw > 0 {
+            let raw_cell: str = if ci < cells.len() {
+                cells[ci]
+            } else {
+                ""
+            };
+            let clipped = truncate_width(raw_cell, cw);
+            let rem = max_x - cx;
+            let draw_w: i32 = if cw < rem {
+                cw
+            } else {
+                rem
+            };
+            buffer_draw_text(b, cx, y, clipped, style, draw_w);
+            cx += cw;
+        }
+        ci += 1;
+    }
+}
+
+/// Renders a multi-column table with header, divider, pipe-delimited rows (`"col1|col2"`),
+/// active row highlighting, and scroll offset.
+#[req("REQ-STD-TUI")]
+export fn draw_table(
+    b: &mut Buffer,
+    r: &Rect,
+    headers: &Vec<str>,
+    rows: &Vec<str>,
+    col_widths: &Vec<i32>,
+    selected: i32,
+    scroll: i32,
+    header_st: &Style,
+    normal_st: &Style,
+    sel_st: &Style,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let hdr_rect = rect_new(r.x, r.y, r.width, 1);
+    buffer_fill(b, &hdr_rect, " ", header_st);
+    draw_table_cells_line(b, r.x, r.y, r.width, headers, col_widths, header_st);
+    if r.height < 2 {
+        return;
+    }
+    let div_rect = rect_new(r.x, r.y + 1, r.width, 1);
+    buffer_fill(b, &div_rect, "-", normal_st);
+
+    let vis_rows = r.height - 2;
+    let start = if scroll < 0 {
+        0
+    } else {
+        scroll
+    };
+    var ri: i32 = 0;
+    while ri < vis_rows {
+        let idx = start + ri;
+        let y = r.y + 2 + ri;
+        let line_rect = rect_new(r.x, y, r.width, 1);
+        if idx >= 0 && idx < rows.len() {
+            let cells = strings::split(rows[idx], "|");
+            if idx == selected {
+                buffer_fill(b, &line_rect, " ", sel_st);
+                draw_table_cells_line(b, r.x, y, r.width, &cells, col_widths, sel_st);
+            } else {
+                buffer_fill(b, &line_rect, " ", normal_st);
+                draw_table_cells_line(b, r.x, y, r.width, &cells, col_widths, normal_st);
+            }
+        } else {
+            buffer_fill(b, &line_rect, " ", normal_st);
+        }
+        ri += 1;
+    }
+}
+
+/// Draws a centered modal dialog overlay inside `outer` and returns its inner content `Rect`.
+#[req("REQ-STD-TUI")]
+export fn draw_dialog(
+    b: &mut Buffer,
+    outer: &Rect,
+    title: str,
+    body: str,
+    hint: str,
+    border: BorderStyle,
+    border_st: &Style,
+    body_st: &Style,
+) -> Rect {
+    var modal = centered_rect(outer, 70, 50);
+    if outer.width >= 36 && modal.width < 36 {
+        modal = centered_rect(outer, 85, 60);
+    }
+    let inner = draw_box(b, &modal, border, title, border_st, border_st);
+    if inner.width > 0 && inner.height > 0 {
+        let body_h: i32 = if hint != "" && inner.height > 2 {
+            inner.height - 2
+        } else {
+            inner.height
+        };
+        let body_r = rect_new(inner.x, inner.y, inner.width, body_h);
+        let _ = draw_paragraph(b, &body_r, body, body_st);
+        if hint != "" && inner.height >= 2 {
+            buffer_draw_text(b, inner.x, inner.y + inner.height - 1, hint, border_st, inner.width);
+        }
+    }
+    inner
+}
+
+/// Draws a 1-column vertical scrollbar indicator along column `r.x`.
+#[req("REQ-STD-TUI")]
+export fn draw_scrollbar(
+    b: &mut Buffer,
+    r: &Rect,
+    total: i32,
+    offset: i32,
+    viewport: i32,
+    style: &Style,
+    unicode: bool,
+) {
+    if r.width <= 0 || r.height <= 0 {
+        return;
+    }
+    let track_ch: str = if unicode {
+        "│"
+    } else {
+        "|"
+    };
+    let thumb_ch: str = if unicode {
+        "┃"
+    } else {
+        "#"
+    };
+    let h = r.height;
+    if total <= viewport || total <= 0 || viewport <= 0 {
+        var y: i32 = 0;
+        while y < h {
+            buffer_set_cell(b, r.x, r.y + y, track_ch, style);
+            y += 1;
+        }
+        return;
+    }
+    var thumb_h = (h * viewport) / total;
+    if thumb_h < 1 {
+        thumb_h = 1;
+    }
+    if thumb_h > h {
+        thumb_h = h;
+    }
+    let max_off = total - viewport;
+    let clamped_off = clamp_range(offset, 0, max_off);
+    let max_top = h - thumb_h;
+    var thumb_top: i32 = 0;
+    if max_off > 0 && max_top > 0 {
+        thumb_top = (clamped_off * max_top) / max_off;
+    }
+    var y: i32 = 0;
+    while y < h {
+        if y >= thumb_top && y < thumb_top + thumb_h {
+            buffer_set_cell(b, r.x, r.y + y, thumb_ch, style);
+        } else {
+            buffer_set_cell(b, r.x, r.y + y, track_ch, style);
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 8. Headless Terminal-Free Testing Input Queue (`TestInput`)
+// ============================================================================
+
+/// Scripted input queue for driving TUI event loops in 3-engine tests without a TTY.
+export struct TestInput {
+    codes: Vec<i32>;
+    resize_cols: Vec<i32>;
+    resize_rows: Vec<i32>;
+    cursor: i32;
+    resize_cursor: i32;
+}
+
+#[req("REQ-STD-TUI")]
+export fn test_input_new() -> TestInput {
+    TestInput {
+        codes: Vec::<i32>::new(),
+        resize_cols: Vec::<i32>::new(),
+        resize_rows: Vec::<i32>::new(),
+        cursor: 0,
+        resize_cursor: 0,
+    }
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_up(q: &mut TestInput) {
+    q.codes.push(1010);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_down(q: &mut TestInput) {
+    q.codes.push(1011);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_left(q: &mut TestInput) {
+    q.codes.push(1012);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_right(q: &mut TestInput) {
+    q.codes.push(1013);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_enter(q: &mut TestInput) {
+    q.codes.push(1001);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_esc(q: &mut TestInput) {
+    q.codes.push(1002);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_tab(q: &mut TestInput) {
+    q.codes.push(1003);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_backspace(q: &mut TestInput) {
+    q.codes.push(1004);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_delete(q: &mut TestInput) {
+    q.codes.push(1005);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_home(q: &mut TestInput) {
+    q.codes.push(1022);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_end(q: &mut TestInput) {
+    q.codes.push(1023);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_page_up(q: &mut TestInput) {
+    q.codes.push(1020);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_page_down(q: &mut TestInput) {
+    q.codes.push(1021);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_ctrl_c(q: &mut TestInput) {
+    q.codes.push(1099);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_tick(q: &mut TestInput) {
+    q.codes.push(0);
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_char(q: &mut TestInput, code: i32) {
+    if code >= 32 && code <= 126 {
+        q.codes.push(code);
+        return;
+    }
+    if is_printable_non_ascii_scalar(code) {
+        q.codes.push(16777216 + code);
+    }
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_text(q: &mut TestInput, s: str) {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let lead = text::byte_at(s, i);
+        let clen = utf8_char_len(lead);
+        if i + clen > n {
+            break;
+        }
+        let cp = decode_utf8_scalar(s, i);
+        if cp >= 32 && cp <= 126 {
+            q.codes.push(cp);
+        } else if is_printable_non_ascii_scalar(cp) {
+            q.codes.push(16777216 + cp);
+        }
+        i += clen;
+    }
+}
+
+#[req("REQ-STD-TUI")]
+export fn push_resize(q: &mut TestInput, cols: i32, rows: i32) {
+    q.codes.push(2000);
+    q.resize_cols.push(clamp_cols(cols));
+    q.resize_rows.push(clamp_rows(rows));
+}
+
+#[req("REQ-STD-TUI")]
+export fn test_remaining(q: &TestInput) -> i32 {
+    nonneg(q.codes.len() - q.cursor)
+}
+
+#[req("REQ-STD-TUI")]
+export fn test_next_event(q: &mut TestInput) -> Event {
+    if q.cursor >= q.codes.len() {
+        return decode_event(-1, 0, 0);
+    }
+    let raw = q.codes[q.cursor];
+    q.cursor += 1;
+    if raw == 2000 && q.resize_cursor < q.resize_cols.len() {
+        let c = q.resize_cols[q.resize_cursor];
+        let r = q.resize_rows[q.resize_cursor];
+        q.resize_cursor += 1;
+        return decode_event(raw, c, r);
+    }
+    decode_event(raw, 0, 0)
+}

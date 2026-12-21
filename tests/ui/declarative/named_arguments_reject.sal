@@ -1,0 +1,17 @@
+module proof;
+
+struct Token;
+fn take(first: Token, last: Token) {}
+fn share(first: &mut Bytes, last: &mut Bytes) {}
+fn combine(first: i32, last: i32) {}
+
+fn c01() { combine(first: 1, first: 2); } // expect-error: E_TYPE:30 supplied more than once
+fn c02() { combine(1, first: 2); } // expect-error: E_TYPE:23 supplied more than once
+fn c03() { combine(1, unknown: 2); } // expect-error: E_NAME:23 has no parameter named
+fn c04() { combine(last: 2); } // expect-error: E_TYPE:12 missing argument for parameter `first`
+fn c06() { combine(last: true, first: 1); } // expect-error: E_TYPE:26 argument 1 (`last`)
+fn c07() { io::println(value: 1); } // expect-error: E_TYPE:24 accepts only positional arguments
+fn c08() { let held = Token {}; take(last: held, first: held); } // expect-error: E_MOVE:57
+fn c09() { let held = bytes::new(1); share(last: held, first: held); } // expect-error: E_MOVE:63
+
+fn main() {}

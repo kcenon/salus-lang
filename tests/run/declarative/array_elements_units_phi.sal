@@ -1,0 +1,15 @@
+// engines: both
+// forbid-output: PRIVATE-SENTINEL
+// expect-stdout: 1
+// expect-stdout: 25 %
+module array_elements;
+
+fn ratio(a: [f64[1]; 1]) -> [f64[1]; 1] { a }
+
+fn main() {
+    let p = [Phi::new("PRIVATE-SENTINEL")];
+    io::println(p.len());
+    let _q: Phi<str> = p.clone()[0];
+    let a: [f64; 1] = [0.25[1]];
+    io::println(ratio(a)[0] as f64[%]);
+}

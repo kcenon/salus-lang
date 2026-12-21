@@ -1,0 +1,2 @@
+module experiment;
+fn main() { let n: i32 = 0; match n { 0x8000_0000 => {}, _ => {} }; } // expect-error: E_TYPE i32 literal is out of range

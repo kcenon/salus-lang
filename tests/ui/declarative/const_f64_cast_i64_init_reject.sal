@@ -1,0 +1,6 @@
+module proof;
+
+const N: i64 = 1;
+const BAD: f64 = N as f64; // expect-error: E_TYPE cannot cast i64 to f64 without losing values
+
+fn main() {}

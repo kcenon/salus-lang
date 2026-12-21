@@ -1,0 +1,123 @@
+// DICOM Storage Commitment Push Model (SOP Class 1.2.840.10008.1.20.1) SCP 및 영속 게시 CLI다.
+// 모드:
+// - publish <archive_dir> <uid> <payload_text> <write_fsync_receipt(0|1)>
+// - serve_same <archive_dir> <journal_path|->
+// - serve_async <archive_dir> <journal_path>
+// - notify <journal_path> <callback_port> <called_ae> <syntax(explicit|implicit|both)> <role_mode(scp|both)>
+module stgcmt_scp;
+
+import stgcmt.wire;
+
+fn syntax_code(name: str) -> i32 {
+    match name {
+        "implicit" => 0,
+        "explicit" => 1,
+        "both" => 2,
+        _ => -1,
+    }
+}
+
+fn role_code(name: str) -> i32 {
+    match name {
+        "scp" => 2,
+        "both" => 3,
+        _ => -1,
+    }
+}
+
+fn run_publish() -> i32 {
+    let archive_dir = wire::input_line();
+    let uid = wire::input_line();
+    let payload_text = wire::input_line();
+    let receipt_flag = wire::input_line();
+    if archive_dir == "" || !wire::valid_uid(uid) ||
+    (receipt_flag != "0" && receipt_flag != "1") {
+        io::println("publish failed");
+        return 2;
+    }
+    let write_receipt = receipt_flag == "1";
+    let payload_len = text::byte_len(payload_text);
+    let buf = bytes::from_text(payload_text, payload_len + 1);
+    let sum = wire::durable_publish_instance(archive_dir, uid, buf, write_receipt);
+    bytes::drop(buf);
+    if sum < 0 {
+        io::println("publish failed");
+        return 1;
+    }
+    io::println(f"published uid={uid} size={payload_len} adler32={sum} fsync={receipt_flag}");
+    0
+}
+
+fn run_serve(same_assoc: bool) -> i32 {
+    let archive_dir = wire::input_line();
+    let journal_path = wire::input_line();
+    if archive_dir == "" || journal_path == "" || (!same_assoc && journal_path == "-") {
+        io::println("invalid scp configuration");
+        return 2;
+    }
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+    let outcome = wire::serve_storage_commitment(stream, archive_dir, journal_path, same_assoc);
+    tcp::close_stream(stream);
+    io::println(outcome);
+    0
+}
+
+fn run_notify() -> i32 {
+    let journal_path = wire::input_line();
+    let port = wire::read_port();
+    let called_ae = wire::read_called_title();
+    let syntax = syntax_code(wire::input_line());
+    let role = role_code(wire::input_line());
+    if journal_path == "" || port == 0 || called_ae == "" || syntax < 0 || role < 0 {
+        io::println("invalid notify configuration");
+        return 2;
+    }
+    let jrec = wire::load_scp_journal(journal_path);
+    if !jrec.ok {
+        io::println("notify invalid journal");
+        return 2;
+    }
+    let rep = wire::EventReportData {
+        error_code: 0,
+        event_type_id: jrec.event_type_id,
+        transaction_uid: jrec.transaction_uid,
+        committed: jrec.committed,
+        failed: jrec.failed,
+    };
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let (ok, status, explicit_used) = wire::notify_event_report(stream, called_ae, syntax, role, &rep);
+    tcp::close_stream(stream);
+    if !ok {
+        io::println("notify failed");
+        return 1;
+    }
+    let syn_label = if explicit_used {
+        "explicit"
+    } else {
+        "implicit"
+    };
+    let c_cnt = rep.committed.len();
+    let f_cnt = rep.failed.len();
+    io::println(
+        f"notified tx={rep.transaction_uid} event={rep.event_type_id} committed={c_cnt} failed={f_cnt} status={status} syntax={syn_label} released",
+    );
+    0
+}
+
+fn main() -> i32 {
+    let mode = wire::input_line();
+    match mode {
+        "publish" => run_publish(),
+        "serve_same" => run_serve(true),
+        "serve_async" => run_serve(false),
+        "notify" => run_notify(),
+        _ => {
+            io::println("invalid mode");
+            2
+        },
+    }
+}

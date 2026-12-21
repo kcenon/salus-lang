@@ -42,7 +42,7 @@ jobs:
         run: ruff check --config ruff.toml tools/ tests/prototype/
 
       - name: Run Mypy type check on tools/
-        run: mypy --config-file mypy.ini tools/audit_action_pins.py tools/check_boundary.py tools/validate_ref.py tools/kcenon_deps.py tools/release_sign.py tools/salus_sbom_provenance.py tools/sealed_diag_drill.py tools/doccheck/terminology.py
+        run: mypy --config-file mypy.ini tools/audit_action_pins.py tools/check_boundary.py tools/drill_audit.py tools/product_fuzz_evidence.py tools/validate_ref.py tools/kcenon_deps.py tools/generate_release_sbom.py tools/sealed_diag_drill.py tools/doccheck/terminology.py
 
       - name: Run C++ static lint (-Werror)
         run: python3 -IB tools/lint.py

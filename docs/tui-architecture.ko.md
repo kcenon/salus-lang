@@ -10,7 +10,7 @@
 
 TUI(Terminal User Interface)는 이 둘 사이의 최소 선행 단계입니다.
 
-1. **Zero-SOUP**: `ncurses` 같은 외부 터미널 라이브러리 없이 OS 기본 API(POSIX `termios`·`poll`·`ioctl(TIOCGWINSZ)`, Windows Console API)와 ANSI/VT100 이스케이프만으로 구성합니다.
+1. **Zero-SOUP**: `ncurses` 같은 외부 터미널 라이브러리 없이 POSIX OS 기본 API(`termios`·`poll`·`ioctl(TIOCGWINSZ)`)와 ANSI/VT100 이스케이프만으로 구성합니다([ADR-013](adr/adr-013-posix-v1-platform-policy.ko.md) 기준 POSIX 전용이며 네이티브 Windows 타깃은 범위 밖입니다).
 2. **결정론적 3-엔진 검증**: UI 상태 전이와 프레임 렌더링(`State -> Bytes`)을 순수 Salus 모듈로 분리해 AST·MIR·LLVM 네이티브에서 바이트 단위 실행 결과 일치를 `salus verify`로 검증합니다.
 3. **선형 소유 기반 안전 복구**: 터미널 핸들(`Terminal`)을 `TcpListener`·`TcpStream`·`Bytes`와 동일한 선형 리소스로 다루어, 패닉이나 스택 unwinding 시에도 raw mode 해제·대체 화면 복귀·커서 복원을 보장합니다.
 4. **의료 UI 안전 규칙의 선행 실증**: `Phi<T>` 표시 경계, 좌우 식별자 대조, 확인 단계, 유휴 세션 잠금, 한글 표시 폭 계산을 GUI보다 먼저 검증합니다.
@@ -57,7 +57,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | 함수 시그니처 | `live_io::Op` | 블로킹 여부 | 동작 및 반환값 |
 |---|---|---|---|
 | `term::is_tty() -> i32` | `TermIsTty` | 아니오 | `stdin`과 `stdout`이 모두 대화형 TTY이면 `1`, 파이프/리다이렉션이면 `0`. |
-| `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` 플래그 등록. TTY가 아니면 런타임 오류. |
+| `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` self-pipe 생성 및 단일 활성 `Terminal` 세션 가드 적용. TTY가 아니거나 이미 활성 세션이 있으면 런타임 오류. |
 | `term::close(t: Terminal)` | `TermClose` | 아니오 | 커서 복원(`\x1b[?25h`), 주 화면 복귀(`\x1b[?1049l`), 저장된 `termios` 복원 후 리소스 해제. |
 | `term::cols(t: &mut Terminal) -> i32` | `TermCols` | 아니오 | 현재 터미널 가로 칸 수(`1..=1000`). 조회 실패 시 기본값 `80`. |
 | `term::rows(t: &mut Terminal) -> i32` | `TermRows` | 아니오 | 현재 터미널 세로 줄 수(`1..=500`). 조회 실패 시 기본값 `24`. |
@@ -76,11 +76,16 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | `1001` | Enter (`\r` / `\n`) | 확인·선택 |
 | `1002` | Escape (`0x1B` 단독) | 취소·이전 화면 |
 | `1003` | Tab (`0x09`) | 패널/필드 포커스 이동 |
-| `1004` | Backspace (`0x7F` / `0x08`) | 입력 삭제 |
-| `1010` / `1011` / `1012` / `1013` | 방향키 Up / Down / Left / Right | `ESC[A`~`ESC[D` 디코딩 |
+| `1004` | Backspace (`0x7F` / `0x08`) | 이전 입력 삭제 |
+| `1005` | Delete (`ESC[3~`) | 다음 입력 삭제 키 |
+| `1010` / `1011` / `1012` / `1013` | 방향키 Up / Down / Left / Right | `ESC[A`~`ESC[D` 및 `ESCOA`~`ESCOD` 디코딩 |
 | `1020` / `1021` | PageUp / PageDown | `ESC[5~`, `ESC[6~` |
+| `1022` / `1023` | Home / End | `ESC[H`, `ESCOH`, `ESC[1~`, `ESC[7~` / `ESC[F`, `ESCOF`, `ESC[4~`, `ESC[8~` |
 | `1099` | Ctrl-C (`0x03`) | 안전한 정상 종료 요청 |
-| `2000` | 터미널 창 크기 변경 (`SIGWINCH`) | 이후 `term::cols`/`term::rows` 재조회 |
+| `2000` | 터미널 창 크기 변경 (`SIGWINCH`) | self-pipe 알림으로 `poll` 대기를 즉시 깨우며, 이후 `term::cols`/`term::rows` 재조회 |
+| `16777216 + cp` | 출력 가능한 UTF-8 유니코드 스칼라 (`cp >= 0xA0`, 서로게이트 제외) | 비-ASCII 코드 포인트(예: 키릴 문자 `U+044B == 1099`)와 특수 키 코드 충돌 방지 |
+
+미지원 CSI(`ESC[...]`), SS3(`ESCO...`), OSC/DCS 시퀀스는 후속 바이트가 `stdin`에 남거나 오탐 `Esc`(`1002`)를 유발하지 않도록 끝까지 비운(drain) 뒤 `0`을 반환합니다.
 
 ### 4.4 터미널 원복 및 크래시 안전 규약
 
@@ -109,7 +114,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 
 ## 7. 풀스크린 고정 레이아웃 TUI 실행 화면
 
-`term::open()`(대체 화면 + raw mode)과 `term::write()`(`\x1b[H` 제자리 갱신)를 사용해 실제 가상 터미널(`80x24` PTY)에서 단일 키 입력으로 제자리 갱신한 풀스크린 TUI 실행 화면입니다.
+`term::open()`(대체 화면 + raw mode)과 [`salus.tui`](../stdlib/salus/tui.sal) 이중 버퍼 셀 차이(cell-diff) 렌더러(`tui::Screen` / `tui::present`)를 사용해 실제 가상 터미널(PTY)에서 단일 키 입력마다 제자리 갱신한 풀스크린 TUI 실행 화면입니다.
 
 ### 7.1 `med.ops` 격리 영상·경보 조정 TUI ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
 
@@ -122,3 +127,29 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 ### 7.3 4패널 영상 뷰어 결정론적 상태 모델 TUI ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
 
 ![viewer_state_tui 풀스크린 TUI 실행 화면](images/tui/viewer_state_tui.svg)
+
+### 7.4 하이브리드 CLI + TUI 배포 예제 ([examples/hybrid_tui](../examples/hybrid_tui/README.ko.md))
+
+![hybrid_tui 풀스크린 TUI 실행 화면](images/tui/hybrid_tui.svg)
+
+## 8. 순수 Salus TUI 표준 라이브러리 (`stdlib/salus/tui.sal`) 및 하이브리드 CLI/TUI 패턴
+
+[`salus.tui`](../stdlib/salus/tui.sal)는 외부 터미널 라이브러리나 C/C++ shim·FFI 추가 없이 내장 `term::*` 프리미티브 위에 100% 순수 Salus로 구현한 TUI 프레임워크이며, 3개 실행 엔진(AST·MIR·LLVM 네이티브)에서 동일하게 검증됩니다:
+
+![salus.tui 터미널 기능 탐지, TrueColor 위젯 및 좁은 화면 ASCII 대체 화면](images/tui/salus_tui_capabilities.svg)
+
+| 기능 영역 | `salus.tui` 순수 Salus API | 보장 내용 |
+|---|---|---|
+| **하이브리드 CLI/TUI 모드 분기** | `UiMode`, `select_mode`, `resolve_mode(has_cli_override)` | 위치 인자, `--no-tui`/`--cli`, 또는 파이프/CI 비-TTY 환경에서는 단발성 스크립트 CLI로 실행하고, 대화형 TTY에서만 풀스크린 TUI로 전환합니다. |
+| **터미널 기능 탐지(Capability Probing)** | `TerminalCaps`, `caps_default`, `caps_from_env`, `detect_caps`, `border_for_caps` | `NO_COLOR`, `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TMUX`, `SSH_TTY`를 보수적으로 판별해 `dumb`/`vt100`에서 `BorderStyle::Ascii`로 강등하고 `TMUX` 내부에서는 직접 동기 출력·하이퍼링크를 비활성화합니다. |
+| **4단계 색상 다운샘플링 및 SGR 스타일** | `color_rgb`, `color_256`, `rgb_to_256`, `rgb_to_ansi16`, `downsample_color`, `Style`(`italic`, `strikethrough`), `sgr_for_style` | TrueColor·256색을 `TrueColor`/`256`/`16`/`Mono`로 다운샘플링하며, `NO_COLOR` 또는 `Mono` 환경에서는 색상 SGR 이스케이프를 전혀 방출하지 않습니다. |
+| **이중 버퍼 셀 차이 화면 및 동기 출력** | `Buffer`, `Screen`, `screen_new_with_caps`, `render_full_ansi_caps`, `render_diff_ansi_caps`, `screen_commit`, `present`, `sync_begin`/`sync_end` | `screen_commit`에서 차이 비교·전송·`front` 버퍼 갱신을 단일 패스로 수행하고, 지원 터미널에서는 비어 있지 않은 프레임을 `DECSET 2026`(`\x1b[?2026h`..`\x1b[?2026l`)으로 감싸며 이스케이프 시퀀스마다 `Bytes` 할당 없이 변경된 셀만 전송합니다. |
+| **타입 안전 이벤트·제목·하이퍼링크** | `Event`, `EventKind`, `event_kind`, `poll_event`, `set_title`, `format_hyperlink`, `is_quit`, `is_cancel` | ASCII/UTF-8 `Char(cp)`·방향키·`Delete`·`Home`/`End`·PageUp/Down·Ctrl-C·`SIGWINCH`를 `&Event` borrow로 분류하고, `OSC 0` 제목 및 `OSC 8` 하이퍼링크 URL에서 제어 문자를 제거하며 미지원 환경에서는 일반 텍스트로 강등합니다. |
+| **UTF-8·한글 표시 폭 처리** | `decode_utf8_scalar`, `codepoint_width`, `display_width`, `truncate_width`, `utf8_char_width` | RFC 3629 UTF-8 스칼라 디코딩과 East Asian Width·결합 문자 테이블(결합 분음 부호·ZWJ·이형 선택자 `0`, ASCII·박스 선 문자·블록 기호·반각 가타카나·`U+FFFD` `1`, 한글·CJK·와이드 이모지 `2`)을 사용해 덮어쓰기 시 전각 셀 불변식을 유지합니다. |
+| **반응형 레이아웃 및 위젯** | `LayoutBreakpoint`, `split_chrome`, `split_responsive`, `centered_rect`, `BorderStyle::Ascii`, `draw_box`, `ListState`/`draw_picker`, `TextInputState`, `FocusRing`, `KeyHint`/`draw_keymap_bar`, `draw_status_bar`, `draw_gauge`, `draw_sparkline`, `draw_paragraph`, `draw_tabs`, `draw_table`, `draw_dialog`, `draw_scrollbar` | 좁은 터미널(`SIGWINCH`)에서 좌우 분할을 상하 스택으로 자동 전환하고, 단축키 안내와 제어 문자 필터링을 제공하며, 유니코드 미지원 시 ASCII 게이지·스파크라인·스크롤바·테두리로 대체합니다. |
+| **헤드리스 3-엔진 UI 테스트** | `TestInput`, `push_*`, `test_next_event`, `screen_plain_text`, `screen_contains` | 실제 TTY 없이도 탐색·`Tab` 포커스 전환·텍스트 입력·리사이즈·기능 강등·취소 흐름을 AST·MIR·LLVM 네이티브에서 결정론적으로 검증합니다. |
+
+> **적용 범위 경계 (순수 Salus 표준 라이브러리)**: 입력 디코딩은 런타임 `term::read_event`가 반환하는 정규화된 키 및 `SIGWINCH` 정수 이벤트에 한정됩니다. 마우스 추적(`SGR 1006`), 브래킷 붙여넣기(`DECSET 2004`), Kitty 키보드 프로토콜, 터미널 이미지 프로토콜(`Sixel`/Kitty 그래픽)은 향후 런타임 `term::*` 확장 대상이며 현재 순수 Salus 표준 라이브러리 범위에는 포함되지 않습니다.
+
+하이브리드 CLI+TUI 표준 예제는 [examples/hybrid_tui](../examples/hybrid_tui/README.ko.md)에서, 3-엔진 표준 라이브러리 테스트는 [tests/prototype/test_stdlib_tui.py](../tests/prototype/test_stdlib_tui.py)에서 확인할 수 있습니다.
+

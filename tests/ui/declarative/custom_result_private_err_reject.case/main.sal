@@ -1,0 +1,4 @@
+module sample;
+import left;
+fn c() -> Result<u8, left::Private> { Result::Ok(1) } // expect-error: E_MODULE_PRIVATE private to module
+fn main() {}

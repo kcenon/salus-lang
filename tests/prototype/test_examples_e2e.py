@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import codecs
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import pty
@@ -55,7 +57,11 @@ NETWORK_E2E_TARGETS = (
     "examples/dicom/pacs_scp.sal",
     "examples/dicom/pacs_scu.sal",
     "examples/dicom_deid/deid_cli.sal",
+    "examples/dicom_mwl/mwl_scp.sal",
+    "examples/dicom_mwl/mwl_scu.sal",
     "examples/dicom_stgcmt/journal_cli.sal",
+    "examples/dicom_stgcmt/stgcmt_scp.sal",
+    "examples/dicom_stgcmt/stgcmt_scu.sal",
     "examples/hospital_gateway/gateway_server.sal",
     "examples/hospital_gateway/gateway_client.sal",
 )
@@ -135,10 +141,12 @@ class ExamplesEndToEnd(unittest.TestCase):
         return self.builds[(target, flags, release)]
 
     def _run_exe(self, exe: Path, *, args: tuple[str, ...] = (), stdin: bytes = b"",
-                 merge: bool = False, timeout: int = 60) -> tuple[int, str, str]:
+                 merge: bool = False, timeout: int = 60,
+                 extra_env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        env = {**self.env, **extra_env} if extra_env else self.env
         proc = subprocess.run(
             [str(exe), *args], cwd=ROOT, input=stdin, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT if merge else subprocess.PIPE, env=self.env, timeout=timeout,
+            stderr=subprocess.STDOUT if merge else subprocess.PIPE, env=env, timeout=timeout,
         )
         return proc.returncode, proc.stdout.decode("utf-8"), (proc.stderr or b"").decode("utf-8")
 
@@ -223,39 +231,193 @@ class ExamplesEndToEnd(unittest.TestCase):
         if marker not in buf[start:]:
             raise AssertionError(f"PTY closed before marker {marker!r}; tail={bytes(buf[start:])!r}")
 
-    def _run_pty_tui(self, exe: Path, initial_markers: tuple[bytes, ...],
-                     steps: tuple[tuple[bytes | tuple[int, int], tuple[bytes, ...]], ...],
-                     *, quit_bytes: bytes = b"q") -> bytes:
+    @staticmethod
+    def _new_vt_screen(cols: int = 100, rows: int = 30):
+        class _VtScreen:
+            def __init__(self, c: int, r: int) -> None:
+                self.cols = c
+                self.rows = r
+                self.grid = [[" "] * c for _ in range(r)]
+                self.cx = 0
+                self.cy = 0
+                self.alt_active = False
+                self.titles: list[str] = []
+                self.normal_buf: list[str] = []
+                self._dec = codecs.getincrementaldecoder("utf-8")("replace")
+                self._state = "N"
+                self._buf = ""
+
+            def resize(self, c: int, r: int) -> None:
+                self.cols = max(1, c)
+                self.rows = max(1, r)
+                self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                self.cx = 0
+                self.cy = 0
+
+            def _clear(self) -> None:
+                for y in range(self.rows):
+                    self.grid[y] = [" "] * self.cols
+                self.cx = 0
+                self.cy = 0
+
+            def _handle_csi(self, body: str, final: str) -> None:
+                if body == "?1049" and final == "h":
+                    self.alt_active = True
+                    self._clear()
+                elif body == "?1049" and final == "l":
+                    self.alt_active = False
+                elif final == "J" and body in ("2", ""):
+                    self._clear()
+                elif final in ("H", "f"):
+                    parts = body.split(";") if body else []
+                    r = int(parts[0]) if len(parts) >= 1 and parts[0].isdigit() else 1
+                    c = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 1
+                    self.cy = max(0, min(self.rows - 1, r - 1))
+                    self.cx = max(0, min(self.cols - 1, c - 1))
+
+            @staticmethod
+            def _char_width(ch: str) -> int:
+                cp = ord(ch)
+                if (0x2E80 <= cp <= 0xA4CF or 0xAC00 <= cp <= 0xD7AF
+                        or 0xF900 <= cp <= 0xFAFF or 0xFF01 <= cp <= 0xFF60 or cp >= 0x1F300):
+                    return 2
+                return 1
+
+            def feed(self, data: bytes) -> None:
+                for ch in self._dec.decode(data, final=False):
+                    if self._state == "N":
+                        if ch == "\x1b":
+                            self._state = "E"
+                        elif not self.alt_active:
+                            self.normal_buf.append(ch)
+                        elif ch == "\r":
+                            self.cx = 0
+                        elif ch == "\n":
+                            if self.cy + 1 < self.rows:
+                                self.cy += 1
+                        elif ord(ch) >= 32:
+                            w = self._char_width(ch)
+                            if 0 <= self.cy < self.rows and 0 <= self.cx < self.cols:
+                                self.grid[self.cy][self.cx] = ch
+                                if w == 2 and self.cx + 1 < self.cols:
+                                    self.grid[self.cy][self.cx + 1] = ""
+                            self.cx += w
+                    elif self._state == "E":
+                        if ch == "[":
+                            self._state = "C"
+                            self._buf = ""
+                        elif ch == "]":
+                            self._state = "O"
+                            self._buf = ""
+                        else:
+                            self._state = "N"
+                    elif self._state == "C":
+                        if "\x40" <= ch <= "\x7e":
+                            self._handle_csi(self._buf, ch)
+                            self._state = "N"
+                        else:
+                            self._buf += ch
+                    elif self._state == "O":
+                        if ch == "\x07":
+                            if self._buf.startswith("0;"):
+                                self.titles.append(self._buf[2:])
+                            self._state = "N"
+                        elif ch == "\x1b":
+                            self._state = "OE"
+                        else:
+                            self._buf += ch
+                    elif self._state == "OE":
+                        if ch == "\\":
+                            if self._buf.startswith("0;"):
+                                self.titles.append(self._buf[2:])
+                        self._state = "N"
+
+            def text(self) -> str:
+                return "\n".join("".join(row) for row in self.grid)
+
+            def normal_text(self) -> str:
+                return "".join(self.normal_buf)
+
+        return _VtScreen(cols, rows)
+
+    def _drain_screen_markers(self, fd: int, buf: bytearray, vt, markers: tuple[str, ...],
+                              timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            screen_txt = vt.text()
+            if all(m in screen_txt for m in markers):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"timed out waiting for screen markers {markers!r}; screen:\n{screen_txt}")
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                raise AssertionError(f"PTY idle waiting for screen markers {markers!r}; screen:\n{screen_txt}")
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            vt.feed(chunk)
+        # Drain any trailing buffered bytes of the same frame before issuing the next input.
+        while True:
+            ready, _, _ = select.select([fd], [], [], 0.02)
+            if not ready:
+                break
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            vt.feed(chunk)
+
+    def _run_pty_tui(self, exe: Path, initial_markers: tuple[str, ...],
+                     steps: tuple[tuple[bytes | tuple[int, int], tuple[str, ...]], ...],
+                     *, args: tuple[str, ...] = (), quit_bytes: bytes = b"q",
+                     env: dict[str, str] | None = None) -> tuple[bytes, str, list[str]]:
         master_fd, slave_fd = pty.openpty()
         proc: subprocess.Popen[bytes] | None = None
         transcript = bytearray()
+        vt = self._new_vt_screen(100, 30)
         try:
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
             proc = subprocess.Popen(
-                [str(exe)], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
-                close_fds=True, env=self.env,
+                [str(exe), *args], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                close_fds=True, env=self.env if env is None else env,
             )
             os.close(slave_fd)
             slave_fd = -1
 
             self._drain_until(master_fd, transcript, b"\x1b[?1049h", 0)
-            for marker in initial_markers:
-                self._drain_until(master_fd, transcript, marker, 0)
+            vt.feed(bytes(transcript))
+            self._drain_screen_markers(master_fd, transcript, vt, initial_markers)
 
             for action, markers in steps:
                 mark = len(transcript)
-                if isinstance(action, tuple):
+                is_resize = isinstance(action, tuple)
+                if is_resize:
                     rows, cols = action
+                    vt.resize(cols, rows)
+                    vt.alt_active = True
                     fcntl.ioctl(master_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
                     os.kill(proc.pid, signal.SIGWINCH)
                 else:
                     os.write(master_fd, action)
-                for marker in markers:
-                    self._drain_until(master_fd, transcript, marker, mark)
+                self._drain_screen_markers(master_fd, transcript, vt, markers)
+                delta = bytes(transcript[mark:])
+                if is_resize:
+                    self.assertIn(b"\x1b[2J", delta, "resize frame must emit full clear")
+                else:
+                    self.assertNotIn(b"\x1b[2J", delta, f"incremental frame emitted full clear: {delta!r}")
 
             q_mark = len(transcript)
             os.write(master_fd, quit_bytes)
             self._drain_until(master_fd, transcript, b"\x1b[?1049l", q_mark, timeout=10.0)
+            vt.feed(bytes(transcript[q_mark:]))
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([master_fd], [], [], 0.05)
@@ -270,9 +432,10 @@ class ExamplesEndToEnd(unittest.TestCase):
                 if not chunk:
                     break
                 transcript.extend(chunk)
+                vt.feed(chunk)
             rc = proc.wait(timeout=5)
             self.assertEqual(rc, 0, f"PTY exit rc={rc}, tail={bytes(transcript[-300:])!r}")
-            return bytes(transcript)
+            return bytes(transcript), vt.normal_text(), list(vt.titles)
         finally:
             if slave_fd >= 0:
                 os.close(slave_fd)
@@ -294,7 +457,7 @@ class ExamplesEndToEnd(unittest.TestCase):
         self.assertEqual(covered_net, net_inventory)
         self.assertEqual(covered_net, set(NETWORK_SOURCES))
         self.assertEqual(covered_runs & covered_net, set())
-        self.assertEqual(len(covered_runs | covered_net), 80)
+        self.assertEqual(len(covered_runs | covered_net), 85)
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
@@ -716,54 +879,219 @@ class ExamplesEndToEnd(unittest.TestCase):
         cases = (
             (
                 "examples/med_ops_tui/tui_app.sal",
-                "med_ops_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS MED.OPS TUI", b"notice=READY"),
+                "[WARN QUARANTINE] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=READY\n",
+                ("SALUS MED.OPS TUI", "notice=READY"),
                 (
-                    (b"a", (b"[CONFIRM y/n]",)),
-                    (b"n", (b"notice=CANCELLED",)),
-                    ((24, 80), (b"80x24",)),
-                    (b"a", (b"[CONFIRM y/n]",)),
-                    (b"y", (b"notice=ASSIGNED", b"[OK]")),
-                    (b"l", (b"IDLE SESSION LOCKED", b"notice=IDLE_LOCKED")),
-                    (b"u", (b"notice=UNLOCKED",)),
+                    (b"a", ("[CONFIRM y/n]",)),
+                    (b"n", ("notice=CANCELLED",)),
+                    ((24, 80), ("80x24",)),
+                    (b"a", ("[CONFIRM y/n]",)),
+                    (b"y", ("notice=ASSIGNED", "[OK]")),
+                    (b"l", ("IDLE SESSION LOCKED", "notice=IDLE_LOCKED")),
+                    (b"u", ("notice=UNLOCKED",)),
                 ),
+                (),
+                ("+- IMAGE SIDE (PACS QUARANTINE) -", "+- ORDER SIDE (HIS WORKLIST) -"),
             ),
             (
                 "examples/icu_dashboard_tui/tui_app.sal",
-                "icu_dashboard_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS ICU MULTI-BED MONITOR", b"UNACKED CRITICAL: 1"),
                 (
-                    (b"a", (b"ALL CRITICALS ACKED", b"(ACK)")),
-                    (b"w", (b"BED-02", b"UNACKED CRITICAL: 1")),
+                    "ICU MONITOR sel=BED-03 unacked-crit=1\n"
+                    "  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122\n"
+                    "  BED-02 [WARN] (NEW) HR=118 SpO2=94% SBP=106\n"
+                    "> BED-03 [CRIT] (NEW) HR=136 SpO2=89% SBP=86\n"
                 ),
+                ("SALUS ICU MULTI-BED MONITOR", "UNACKED CRITICAL: 1"),
+                (
+                    (b"a", ("ALL CRITICALS ACKED", "(ACK)")),
+                    (b"w", ("BED-02", "UNACKED CRITICAL: 1")),
+                ),
+                (),
+                ("+- BED VITALS (HR / SpO2 / SBP) -",),
             ),
             (
                 "examples/viewer_state_tui/tui_app.sal",
-                "viewer_state_tui/tui_app.sal requires an interactive TTY\n",
-                (b"SALUS 4-PANEL VIEWER TUI", b"Preset=SOFT"),
+                "[4-PANEL] ctx=CTX-PT-501 preset=SOFT(W400/L40) lps=Point3<Lps>(12 mm, -24 mm, 100 mm) ras=Point3<Ras>(-12 mm, 24 mm, 100 mm)\n",
+                ("SALUS 4-PANEL VIEWER TUI", "Preset=SOFT"),
                 (
-                    (b"2", (b"LUNG", b"Preset=LUNG")),
-                    (b"s", (b"[BLANKED] PATIENT CONTEXT UNVERIFIED", b"CTX-PT-502")),
-                    (b"v", (b"CTX=CTX-PT-502", b"Preset=SOFT")),
+                    (b"2", ("LUNG", "Preset=LUNG")),
+                    (b"s", ("[BLANKED] PATIENT CONTEXT UNVERIFIED", "CTX-PT-502")),
+                    (b"v", ("CTX=CTX-PT-502", "Preset=SOFT")),
                 ),
+                ((b"s", ("[BLANKED] PATIENT CONTEXT UNVERIFIED", "CTX-PT-502")),),
+                ("+- Clinical Viewports Blanked -", "+- 1: AXIAL MPR -", "+- 4: 3D VOLUME -"),
             ),
         )
-        for target, non_tty_msg, init_markers, pty_steps in cases:
+        base_env = {
+            k: v for k, v in self.env.items()
+            if k not in ("NO_COLOR", "TERM", "COLORTERM", "TERM_PROGRAM", "TMUX", "SSH_TTY")
+        }
+        for target, non_tty_msg, init_markers, pty_steps, dumb_steps, dumb_markers in cases:
             for release in (False, True):
                 with self.subTest(target=target, release=release, kind="non-tty"):
                     self.assertEqual(
                         self._run_exe(self._exe(target, release=release)),
                         (0, non_tty_msg, ""),
                     )
+            exe = self._exe(target, release=True)
             with self.subTest(target=target, kind="pty"):
-                self._run_pty_tui(self._exe(target, release=True), init_markers, pty_steps)
+                self._run_pty_tui(exe, init_markers, pty_steps)
+            with self.subTest(target=target, kind="pty-no-color"):
+                raw, _, _ = self._run_pty_tui(
+                    exe,
+                    init_markers,
+                    (),
+                    quit_bytes=b"q",
+                    env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "NO_COLOR": "1"},
+                )
+                alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+                self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+            with self.subTest(target=target, kind="pty-term-dumb-ascii"):
+                raw, _, _ = self._run_pty_tui(
+                    exe,
+                    init_markers,
+                    dumb_steps,
+                    quit_bytes=b"q",
+                    env={**base_env, "TERM": "dumb"},
+                )
+                alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+                self.assertNotIn(b"\x1b[?2026h", raw)
+                self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+                self.assertNotIn(b"\xe2\x95\xad", alt_body)
+                for dm in dumb_markers:
+                    self.assertIn(dm.encode("utf-8"), alt_body)
         with self.subTest(target="examples/med_ops_tui/tui_app.sal", kind="pty-ctrl-c"):
             self._run_pty_tui(
                 self._exe("examples/med_ops_tui/tui_app.sal", release=True),
-                (b"SALUS MED.OPS TUI", b"notice=READY"),
+                ("SALUS MED.OPS TUI", "notice=READY"),
                 (),
                 quit_bytes=b"\x03",
             )
+
+    def test_hybrid_tui_cli_and_pty_e2e(self):
+        target = "examples/hybrid_tui/main.sal"
+        debug_exe = self._build_one("hybrid-dbg", target, (), False)
+        release_exe = self._exe(target, release=True)
+        for release, exe in ((False, debug_exe), (True, release_exe)):
+            with self.subTest(release=release, kind="cli-positional-and-note"):
+                self.assertEqual(
+                    self._run_exe(exe, args=("production", "--note", "hotfix")),
+                    (0, "deploy target=production note=hotfix mode=cli\n", ""),
+                )
+            with self.subTest(release=release, kind="cli-short-flag"):
+                self.assertEqual(
+                    self._run_exe(exe, args=("preview", "-n", "canary")),
+                    (0, "deploy target=preview note=canary mode=cli\n", ""),
+                )
+            with self.subTest(release=release, kind="non-tty-default"):
+                self.assertEqual(
+                    self._run_exe(exe),
+                    (0, "deploy target=staging note=default mode=cli\n", ""),
+                )
+
+        exe = self._exe(target, release=True)
+        with self.subTest(kind="pty-no-tui-flag"):
+            master_fd, slave_fd = pty.openpty()
+            proc = None
+            out = bytearray()
+            try:
+                proc = subprocess.Popen(
+                    [str(exe), "--no-tui"], cwd=ROOT, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+                    close_fds=True, env=self.env,
+                )
+                os.close(slave_fd)
+                slave_fd = -1
+                self._drain_until(master_fd, out, b"deploy target=staging note=default mode=cli", 0)
+                rc = proc.wait(timeout=5)
+                self.assertEqual(rc, 0)
+                self.assertNotIn(b"\x1b[?1049h", bytes(out))
+            finally:
+                if slave_fd >= 0:
+                    os.close(slave_fd)
+                os.close(master_fd)
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+
+        with self.subTest(kind="pty-interactive-commit"):
+            raw, normal, titles = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging", "pane=Target", "[Tab] Note"),
+                (
+                    (b"\x1b[F", ("> preview", "Target : preview")),
+                    (b"\x1b[H", ("> staging", "Target : staging")),
+                    (b"\x1b[B", ("> production", "Target : production")),
+                    (b"\t", ("pane=Note", "[Type] Note")),
+                    (b"\x1b[3~\x1b[15~\x1b[1;5Cv2", ("note=v2", "100% note=v2")),
+                    ((28, 92), ("92x28", "deploy target=production note=v2 mode=tui")),
+                ),
+                quit_bytes=b"\r",
+            )
+            self.assertIn("salus deploy", titles)
+            self.assertIn("deploy target=production note=v2 mode=tui", normal.replace("\r\n", "\n"))
+            self.assertIn(b"\x1b[?1049l", raw)
+
+        with self.subTest(kind="pty-utf8-hangul-note"):
+            _, normal, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging", "pane=Target"),
+                (
+                    (b"\t", ("pane=Note", "[Type] Note")),
+                    ("한".encode("utf-8") + b"1", ("note=한1", "100% note=한1", "deploy target=staging note=한1 mode=tui")),
+                ),
+                quit_bytes=b"\r",
+            )
+            self.assertIn("deploy target=staging note=한1 mode=tui", normal.replace("\r\n", "\n"))
+
+        for cancel_name, cancel_key in (("esc", b"\x1b"), ("ctrl-c", b"\x03")):
+            with self.subTest(kind=f"pty-cancel-{cancel_name}"):
+                _, normal, _ = self._run_pty_tui(
+                    exe,
+                    ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                    (),
+                    quit_bytes=cancel_key,
+                )
+                self.assertIn("deploy cancelled mode=tui", normal.replace("\r\n", "\n"))
+
+        base_env = {
+            k: v for k, v in self.env.items()
+            if k not in ("NO_COLOR", "TERM", "COLORTERM", "TERM_PROGRAM", "TMUX", "SSH_TTY")
+        }
+
+        with self.subTest(kind="pty-no-color"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                (),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "NO_COLOR": "1"},
+            )
+            alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+            self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+
+        with self.subTest(kind="pty-term-dumb-ascii"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "+- Deploy Target -", "+- Release Summary", "[="),
+                (),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "dumb"},
+            )
+            alt_body = raw.split(b"\x1b[?1049h", 1)[1].split(b"\x1b[0m\x1b[?25h\x1b[?1049l", 1)[0]
+            self.assertNotIn(b"\x1b[?2026h", raw)
+            self.assertIsNone(re.search(rb"\x1b\[[0-9;]*m", alt_body))
+            self.assertIn(b"+- Deploy Target -", alt_body)
+
+        with self.subTest(kind="pty-wezterm-sync-and-compact"):
+            raw, _, _ = self._run_pty_tui(
+                exe,
+                ("SALUS HYBRID DEPLOY TUI", "> staging"),
+                (((18, 48), ("48x18", "Deploy Target", "Release Summary")),),
+                quit_bytes=b"q",
+                env={**base_env, "TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "WezTerm"},
+            )
+            self.assertIn(b"\x1b[?2026h", raw)
+            self.assertIn(b"\x1b[?2026l", raw)
 
     def test_dicom_loopback_suite_e2e(self):
         # 1. Verification C-ECHO in both Debug and Release
@@ -935,6 +1263,110 @@ class ExamplesEndToEnd(unittest.TestCase):
         for uid in ("2.25.901.1.dcm", "2.25.901.2.dcm"):
             self.assertEqual((got_dir / uid).read_bytes(), (archive_dir / uid).read_bytes())
 
+    def test_dicom_store_scp_idempotent_conflict_restart_and_uid_rejection_e2e(self):
+        work = self.dir / "dicom_store_hardening"
+        store_dir = work / "store"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        ct_orig = work / "ct_orig.dcm"
+        ct_conflict = work / "ct_conflict.dcm"
+
+        ct_res = self._run_exe(
+            self._exe("examples/dicom/ct_fixture.sal", release=True),
+            stdin=f"{ct_orig}\nexplicit\n".encode("utf-8"),
+        )
+        self.assertEqual(ct_res, (0, "fixture written\n", ""))
+        orig_bytes = ct_orig.read_bytes()
+        # Flip the last pixel byte while preserving the SOP Instance UID.
+        ct_conflict.write_bytes(orig_bytes[:-1] + bytes([(orig_bytes[-1] + 1) & 0xFF]))
+
+        store_scp = self._exe("examples/dicom/store_scp.sal", release=True)
+        store_scu = self._exe("examples/dicom/store_scu.sal", release=True)
+        stored_file = store_dir / f"{SYNTHETIC_CT_UID}.dcm"
+
+        def run_scu_against_restarted_scp(input_file: Path, expected_status: int) -> None:
+            scp_proc, port = self._start_ready_server(store_scp, stdin_text=f"{store_dir}\n")
+            try:
+                scu_res = self._run_exe(store_scu, stdin=f"{port}\nSALUS\n{input_file}\n".encode("utf-8"))
+            except Exception:
+                self._abort_proc(scp_proc)
+                raise
+            scp_res = self._finish_server(scp_proc)
+            self.assertEqual(scu_res, (0, f"status {expected_status} id 51966 released\n", ""))
+            self.assertEqual(scp_res, (0, "released\n", ""))
+
+        # 1. Initial C-STORE persists file; identical retry after SCP restart returns 0x0000;
+        #    conflicting payload after SCP restart returns 0xC211 (49681) and preserves original bytes.
+        run_scu_against_restarted_scp(ct_orig, 0)
+        self.assertTrue(stored_file.is_file())
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+        run_scu_against_restarted_scp(ct_orig, 0)
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+        run_scu_against_restarted_scp(ct_conflict, 0xC211)
+        self.assertEqual(stored_file.read_bytes(), orig_bytes)
+
+        # 2. Invalid / path-traversal AffectedSOPInstanceUID in C-STORE-RQ aborts without writing files.
+        ct_sop = b"1.2.840.10008.5.1.4.1.1.2"
+        explicit_ts = b"1.2.840.10008.1.2.1"
+        app_ctx = b"1.2.840.10008.3.1.1.1"
+        impl_uid = b"2.25.251823734814795433188356063467571808538"
+
+        def pdu(kind: int, body: bytes) -> bytes:
+            return struct.pack(">BBi", kind, 0, len(body)) + body
+
+        def sub_item(kind: int, body: bytes) -> bytes:
+            return struct.pack(">BBH", kind, 0, len(body)) + body
+
+        assoc_rq = pdu(
+            1,
+            struct.pack(">H2x16s16s32x", 1, b"SALUS".ljust(16), b"RAW_SCU".ljust(16))
+            + sub_item(16, app_ctx)
+            + sub_item(32, bytes((1, 0, 0, 0)) + sub_item(48, ct_sop) + sub_item(64, explicit_ts))
+            + sub_item(80, sub_item(81, struct.pack(">I", 16384)) + sub_item(82, impl_uid)),
+        )
+
+        for bad_uid in (b"../1.2", b"1.2.03", b"1..2"):
+            with self.subTest(bad_uid=bad_uid):
+                padded_uid = bad_uid + (b"\x00" if len(bad_uid) % 2 else b"")
+                padded_cls = ct_sop + (b"\x00" if len(ct_sop) % 2 else b"")
+                elements = b"".join(
+                    struct.pack("<HHI", 0, tag, len(val)) + val
+                    for tag, val in (
+                        (2, padded_cls),
+                        (0x100, struct.pack("<H", 1)),
+                        (0x110, struct.pack("<H", 9)),
+                        (0x700, struct.pack("<H", 0)),
+                        (0x800, struct.pack("<H", 0)),
+                        (0x1000, padded_uid),
+                    )
+                )
+                cmd_bytes = struct.pack("<HHII", 0, 0, 4, len(elements)) + elements
+                p_data = pdu(4, struct.pack(">IBB", len(cmd_bytes) + 2, 1, 3) + cmd_bytes)
+
+                scp_proc, port = self._start_ready_server(store_scp, stdin_text=f"{store_dir}\n")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as peer:
+                        peer.sendall(assoc_rq)
+                        hdr = peer.recv(6)
+                        self.assertEqual(len(hdr), 6)
+                        kind, _, length = struct.unpack(">BBI", hdr)
+                        self.assertEqual(kind, 2)
+                        rest = bytearray()
+                        while len(rest) < length:
+                            chunk = peer.recv(length - len(rest))
+                            if not chunk:
+                                break
+                            rest.extend(chunk)
+                        peer.sendall(p_data)
+                        abort_hdr = peer.recv(6)
+                        self.assertEqual(abort_hdr[0], 7)
+                except Exception:
+                    self._abort_proc(scp_proc)
+                    raise
+                scp_res = self._finish_server(scp_proc)
+                self.assertEqual(scp_res, (0, "protocol-error\n", ""))
+                self.assertEqual(sorted(p.name for p in store_dir.iterdir()), [f"{SYNTHETIC_CT_UID}.dcm"])
+                self.assertFalse((work / "1.2").exists())
+
     @staticmethod
     def _generate_mtls_certs(cert_dir: Path) -> dict[str, str] | None:
         openssl = shutil.which("openssl")
@@ -1008,6 +1440,12 @@ class ExamplesEndToEnd(unittest.TestCase):
         )
         idem_key = "3:HIS|7:ADT^A01|12:MSG-GW-E2E-1"
         phi_tokens = ("MRN-SECRET-9001", "HONG", "GILDONG")
+        mrn_key = "salus-e2e-mrn-hmac-key-0001"
+        mrn_key_alt = "salus-e2e-mrn-hmac-key-0002"
+        canonical_mrn = b"salus-gw-mrn-v1|15:MRN-SECRET-9001|0:"
+        expected_fhir_id = "pat-" + hmac.new(mrn_key.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
+        expected_alt_id = "pat-" + hmac.new(mrn_key_alt.encode("utf-8"), canonical_mrn, hashlib.sha256).hexdigest()[:32]
+        self.assertNotEqual(expected_fhir_id, expected_alt_id)
 
         for release in (False, True):
             tag = "release" if release else "debug"
@@ -1019,6 +1457,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                 db_path = work / "gateway.db"
                 audit_path = work / "gateway.audit"
                 port_file = work / "port.txt"
+                gw_env = {**self.env, "SALUS_GW_MRN_KEY": mrn_key}
 
                 srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=release)
                 cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=release)
@@ -1029,7 +1468,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                         str(db_path), str(audit_path), str(port_file),
                     ],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=self.env,
+                    env=gw_env,
                 )
                 try:
                     port = self._wait_port_file(port_file, srv_proc)
@@ -1053,8 +1492,8 @@ class ExamplesEndToEnd(unittest.TestCase):
                 digest = cli_match.group(1)
 
                 self.assertEqual(srv_res[0], 0, srv_res)
-                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id=pat-9cc23f60e76a sha256={digest}\n", srv_res[1])
-                self.assertIn("audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id=pat-9cc23f60e76a\n", srv_res[2])
+                self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={expected_fhir_id} sha256={digest}\n", srv_res[1])
+                self.assertIn(f"audit:gw.ingest ctrl=MSG-GW-E2E-1 type=ADT^A01 fhir_id={expected_fhir_id}\n", srv_res[2])
 
                 audit_bytes = audit_path.read_bytes()
                 db_bytes = db_path.read_bytes()
@@ -1084,7 +1523,7 @@ class ExamplesEndToEnd(unittest.TestCase):
                         str(db_path), str(audit_path), str(port_file2),
                     ],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=self.env,
+                    env=gw_env,
                 )
                 try:
                     port2 = self._wait_port_file(port_file2, srv_proc2)
@@ -1121,6 +1560,59 @@ class ExamplesEndToEnd(unittest.TestCase):
                     f"recover state=done done=1 pending=0 sha256={digest} chain=tampered chain_rc=-4\n",
                 )
 
+                if release:
+                    # Different MRN HMAC key produces a distinct pseudonym for the exact same patient MRN
+                    port_file_alt = work / "port_alt.txt"
+                    srv_alt = subprocess.Popen(
+                        [
+                            str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                            str(work / "alt.db"), str(work / "alt.audit"), str(port_file_alt),
+                        ],
+                        cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env={**self.env, "SALUS_GW_MRN_KEY": mrn_key_alt},
+                    )
+                    try:
+                        port_alt = self._wait_port_file(port_file_alt, srv_alt)
+                        alt_cli = self._run_exe(
+                            cli_exe,
+                            args=(str(port_alt), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                        )
+                    except Exception:
+                        self._abort_proc(srv_alt)
+                        raise
+                    alt_srv = self._finish_server(srv_alt)
+                    self.assertIn("client-ok status=201 ", alt_cli[1])
+                    self.assertIn(f"fhir_id={expected_alt_id} ", alt_srv[1])
+
+                    # Missing/weak MRN key and CLI-passed secrets fail closed
+                    no_key_res = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "nk.db"), str(work / "nk.audit"), str(work / "nk_port.txt")),
+                    )
+                    self.assertEqual(no_key_res[1], "server-err missing-mrn-key\n")
+                    weak_key_res = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "wk.db"), str(work / "wk.audit"), str(work / "wk_port.txt")),
+                        extra_env={"SALUS_GW_MRN_KEY": "too-short"},
+                    )
+                    self.assertEqual(weak_key_res[1], "server-err missing-mrn-key\n")
+                    cli_secret_srv = self._run_exe(
+                        srv_exe,
+                        args=("serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                              str(work / "cs.db"), str(work / "cs.audit"), str(work / "cs_port.txt"),
+                              "1", str(work / "ckpt"), "extra-secret-arg"),
+                        extra_env={"SALUS_GW_MRN_KEY": mrn_key},
+                    )
+                    self.assertEqual(cli_secret_srv[1], "server-err usage\n")
+                    cli_secret_cli = self._run_exe(
+                        cli_exe,
+                        args=("12345", certs["ca"], "-", certs["client_cert"], certs["client_key"],
+                              hl7_payload, "secret-token-on-cli"),
+                    )
+                    self.assertEqual(cli_secret_cli[1], "client-err usage\n")
+
         with self.subTest("multi-request-bearer-checkpoint-pending-recovery"):
             work = self.dir / "hospital_gw_multi"
             certs = self._generate_mtls_certs(work / "certs")
@@ -1130,8 +1622,22 @@ class ExamplesEndToEnd(unittest.TestCase):
             audit_path = work / "gateway.audit"
             ckpt_path = work / "gateway.ckpt"
             port_file = work / "port.txt"
+            mrn_key_file = work / "mrn.key"
+            bearer_file = work / "bearer.tok"
+            hmac_file = work / "hmac.key"
             bearer = "tok-gw-alpha-503"
             hmac_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            mrn_key_file.write_text(f"{mrn_key}\n", encoding="utf-8")
+            bearer_file.write_text(f"{bearer}\n", encoding="utf-8")
+            hmac_file.write_text(f"{hmac_key}\n", encoding="utf-8")
+            for p in (mrn_key_file, bearer_file, hmac_file):
+                os.chmod(p, 0o600)
+            srv_env = {
+                **self.env,
+                "SALUS_GW_MRN_KEY_FILE": str(mrn_key_file),
+                "SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file),
+                "SALUS_GW_HMAC_KEY_FILE": str(hmac_file),
+            }
             hl7_2 = (
                 "MSH|^~\\&|HIS|HOSP|GW|CLINIC|20261220090000||ORM^O01|MSG-GW-E2E-2|P|2.5.1\r"
                 "PID|1||MRN-SECRET-9002||LEE^SUJIN||19900105|F"
@@ -1145,35 +1651,48 @@ class ExamplesEndToEnd(unittest.TestCase):
                 [
                     str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
                     str(db_path), str(audit_path), str(port_file),
-                    "5", bearer, str(ckpt_path), hmac_key,
+                    "7", str(ckpt_path),
                 ],
                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=self.env,
+                env=srv_env,
             )
             try:
                 port = self._wait_port_file(port_file, srv_proc)
                 res_health = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], "@health", "-"),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], "@health"),
                 )
                 res_unauth = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "-"),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+                res_bad_same_len = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": "tok-gw-alpha-504"},
+                )
+                res_bad_diff_len = self._run_exe(
+                    cli_exe,
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": "short"},
                 )
                 res_ok1 = self._run_exe(
                     cli_exe,
                     args=(
                         str(port), certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"],
-                        hl7_payload, bearer,
+                        hl7_payload, "--ext",
                     ),
+                    extra_env={"SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file)},
                 )
                 res_dup = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, bearer),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN": bearer},
                 )
                 res_ok2 = self._run_exe(
                     cli_exe,
-                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_2, bearer),
+                    args=(str(port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_2, "--ext"),
+                    extra_env={"SALUS_GW_BEARER_TOKEN_FILE": str(bearer_file)},
                 )
             except Exception:
                 self._abort_proc(srv_proc)
@@ -1183,24 +1702,27 @@ class ExamplesEndToEnd(unittest.TestCase):
             self.assertEqual(res_health[0], 0, res_health)
             self.assertIn('client-health status=200 body={"status":"ok"}\n', res_health[1])
             self.assertEqual(res_unauth, (0, "client-err bad-response status=401\n", ""))
+            self.assertEqual(res_bad_same_len, (0, "client-err bad-response status=401\n", ""))
+            self.assertEqual(res_bad_diff_len, (0, "client-err bad-response status=401\n", ""))
             self.assertIn("tls-rejected\n", res_ok1[1])
             m1 = re.search(
-                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]{32}) etag=W/"([0-9a-f]{64})"\n',
                 res_ok1[1],
             )
             self.assertIsNotNone(m1, res_ok1[1])
+            self.assertEqual(m1.group(2), expected_fhir_id)
             digest1 = m1.group(1)
             self.assertEqual(digest1, m1.group(3))
             self.assertEqual(res_dup, (0, "client-err bad-response status=409\n", ""))
             self.assertEqual(res_ok2[0], 0, res_ok2)
             m2 = re.search(
-                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]+) etag=W/"([0-9a-f]{64})"\n',
+                r'client-ok status=201 sha256=([0-9a-f]{64}) location=/fhir/Patient/(pat-[0-9a-f]{32}) etag=W/"([0-9a-f]{64})"\n',
                 res_ok2[1],
             )
             self.assertIsNotNone(m2, res_ok2[1])
             self.assertEqual(srv_res[0], 0, srv_res)
             self.assertIn("server-health-ok\n", srv_res[1])
-            self.assertIn("server-auth-rejected\n", srv_res[1])
+            self.assertEqual(srv_res[1].count("server-auth-rejected\n"), 3)
             self.assertIn("server-err duplicate-idempotency-key\n", srv_res[1])
             self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m1.group(2)} sha256={digest1}\n", srv_res[1])
             self.assertIn(f"server-ok proto=TLSv1.3 fhir_id={m2.group(2)} sha256={m2.group(1)}\n", srv_res[1])
@@ -1220,7 +1742,8 @@ class ExamplesEndToEnd(unittest.TestCase):
 
             rec_ckpt_ok = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 rec_ckpt_ok,
@@ -1233,7 +1756,8 @@ class ExamplesEndToEnd(unittest.TestCase):
             audit_path.write_text("".join(lines[:2]), encoding="utf-8")
             rec_trunc = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), idem_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(rec_trunc[0], 0, rec_trunc)
             self.assertIn("chain=tampered ", rec_trunc[1])
@@ -1255,7 +1779,8 @@ class ExamplesEndToEnd(unittest.TestCase):
 
             pend_rec = self._run_exe(
                 srv_exe,
-                args=("recover-pending", str(db_path), str(audit_path), str(ckpt_path), hmac_key),
+                args=("recover-pending", str(db_path), str(audit_path), str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 pend_rec,
@@ -1263,12 +1788,99 @@ class ExamplesEndToEnd(unittest.TestCase):
             )
             rec_seeded = self._run_exe(
                 srv_exe,
-                args=("recover", str(db_path), str(audit_path), seed_key, str(ckpt_path), hmac_key),
+                args=("recover", str(db_path), str(audit_path), seed_key, str(ckpt_path)),
+                extra_env={"SALUS_GW_HMAC_KEY_FILE": str(hmac_file)},
             )
             self.assertEqual(
                 rec_seeded,
                 (0, f"recover state=done done=3 pending=0 sha256={seed_sha} chain=ok chain_rc=0\n", ""),
             )
+
+        with self.subTest("db-rollback-and-outbox-atomicity"):
+            work = self.dir / "hospital_gw_atomicity"
+            certs = self._generate_mtls_certs(work / "certs")
+            if certs is None:
+                self.skipTest("openssl CLI required for mTLS E2E")
+            srv_exe = self._exe("examples/hospital_gateway/gateway_server.sal", release=True)
+            cli_exe = self._exe("examples/hospital_gateway/gateway_client.sal", release=True)
+            atom_env = {**self.env, "SALUS_GW_MRN_KEY": mrn_key}
+
+            # A. SQLite WAL rollback before commit must leave zero bogus audit log entries
+            rb_db = work / "rb.db"
+            rb_audit = work / "rb.audit"
+            rb_port_file = work / "rb_port.txt"
+            conn = sqlite3.connect(str(rb_db))
+            try:
+                conn.executescript(
+                    "PRAGMA journal_mode=WAL;"
+                    "CREATE TABLE IF NOT EXISTS kv_journal (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL, ts INTEGER NOT NULL);"
+                    "CREATE TABLE IF NOT EXISTS workflow_journal (idempotency_key TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, state INTEGER NOT NULL, ts INTEGER NOT NULL);"
+                    "CREATE TRIGGER abort_kv_insert BEFORE INSERT ON kv_journal BEGIN SELECT RAISE(ABORT, 'simulated-tx-failure'); END;"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            rb_srv = subprocess.Popen(
+                [
+                    str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                    str(rb_db), str(rb_audit), str(rb_port_file),
+                ],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=atom_env,
+            )
+            try:
+                rb_port = self._wait_port_file(rb_port_file, rb_srv)
+                rb_cli = self._run_exe(
+                    cli_exe,
+                    args=(str(rb_port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+            except Exception:
+                self._abort_proc(rb_srv)
+                raise
+            rb_srv_res = self._finish_server(rb_srv)
+            self.assertEqual(rb_cli, (0, "client-err bad-response status=500\n", ""))
+            self.assertIn("server-err put op=put ", rb_srv_res[1])
+            self.assertFalse(rb_audit.exists(), "failed SQLite transaction must not write audit entries")
+            rb_rec = self._run_exe(srv_exe, args=("recover", str(rb_db), str(work / "missing.audit"), idem_key))
+            self.assertIn("recover state=missing done=0 pending=0 sha256=MISSING ", rb_rec[1])
+
+            # B. Audit write failure after Tx1 commit leaves journal PENDING (not DONE) for recover-pending
+            out_db = work / "outbox.db"
+            blocked_audit_dir = work / "audit_is_dir"
+            blocked_audit_dir.mkdir(parents=True, exist_ok=True)
+            out_port_file = work / "out_port.txt"
+            out_srv = subprocess.Popen(
+                [
+                    str(srv_exe), "serve", certs["server_cert"], certs["server_key"], certs["ca"],
+                    str(out_db), str(blocked_audit_dir), str(out_port_file),
+                ],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=atom_env,
+            )
+            try:
+                out_port = self._wait_port_file(out_port_file, out_srv)
+                out_cli = self._run_exe(
+                    cli_exe,
+                    args=(str(out_port), certs["ca"], "-", certs["client_cert"], certs["client_key"], hl7_payload),
+                )
+            except Exception:
+                self._abort_proc(out_srv)
+                raise
+            out_srv_res = self._finish_server(out_srv)
+            self.assertEqual(out_cli, (0, "client-err bad-response status=500\n", ""))
+            self.assertIn("server-err audit-", out_srv_res[1])
+            out_audit = work / "outbox_recovered.audit"
+            rec_before = self._run_exe(srv_exe, args=("recover", str(out_db), str(out_audit), idem_key))
+            self.assertIn("recover state=pending done=0 pending=1 ", rec_before[1])
+            rec_pend = self._run_exe(srv_exe, args=("recover-pending", str(out_db), str(out_audit)))
+            self.assertEqual(
+                rec_pend,
+                (0, "recover-pending recovered=1 done=1 pending=0 chain=ok chain_rc=0\n", ""),
+            )
+            rec_after = self._run_exe(srv_exe, args=("recover", str(out_db), str(out_audit), idem_key))
+            self.assertIn("recover state=done done=1 pending=0 ", rec_after[1])
+            self.assertIn(" chain=ok chain_rc=0\n", rec_after[1])
 
     def test_dicom_deid_part10_cli_e2e(self):
         work = self.dir / "dicom_deid_cli"
@@ -1503,6 +2115,169 @@ class ExamplesEndToEnd(unittest.TestCase):
                     raw_sf = sf.read_bytes()
                     if "2.25.251823734814795433188356063467571808560" not in sf.name:
                         self.assertNotIn(iso_raw_name, raw_sf)
+
+    def test_dicom_mwl_wire_loopback_e2e(self):
+        cases = (
+            (
+                "explicit_utf8_ct_range",
+                "explicit",
+                (
+                    "SpecificCharacterSet=ISO_IR 192",
+                    "Modality=CT",
+                    "ScheduledStationAETitle=CT_SCANNER_01",
+                    "ScheduledProcedureStepStartDate=20261211-20261212",
+                ),
+                (
+                    "match sps=SPS-1001 acc=ACC-2026-001 mod=CT aet=CT_SCANNER_01 date=20261211 "
+                    "pid=P-9001 name=KIM^MINJUN=김^민준 dob=19840512 study=2.25.97001.1 charset=ISO_IR 192",
+                    "match sps=SPS-1002 acc=ACC-2026-002 mod=CT aet=CT_SCANNER_01 date=20261212 "
+                    "pid=P-9002 name=KIM^MINJUN=김^민준 dob=19950820 study=2.25.97001.2 charset=ISO_IR 192",
+                    "status 0 syntax explicit released",
+                ),
+            ),
+            (
+                "implicit_iso2022_korean_mr",
+                "implicit",
+                (
+                    "SpecificCharacterSet=\\ISO 2022 IR 149",
+                    "Modality=MR",
+                    "PatientName=PARK^*",
+                ),
+                (
+                    "match sps=SPS-1003 acc=ACC-2026-003 mod=MR aet=MR_SCANNER_02 date=20261211 "
+                    "pid=P-9003 name=PARK^JIYUN=박^지윤 dob=19651102 study=2.25.97001.3 charset=\\ISO 2022 IR 149",
+                    "status 0 syntax implicit released",
+                ),
+            ),
+            (
+                "wildcard_guard_0xc001",
+                "explicit",
+                ("SpecificCharacterSet=ISO_IR 192", "Modality=CT", "PatientID=*"),
+                ("status 49153 syntax explicit released",),
+            ),
+            (
+                "unsupported_charset_0xc001",
+                "implicit",
+                ("SpecificCharacterSet=ISO_IR 100", "Modality=CT", "ScheduledProcedureStepStartDate=20261211"),
+                ("status 49153 syntax implicit released",),
+            ),
+        )
+        for release in (False, True):
+            scp_exe = self._exe("examples/dicom_mwl/mwl_scp.sal", release=release)
+            scu_exe = self._exe("examples/dicom_mwl/mwl_scu.sal", release=release)
+            for label, syntax, query_lines, expected_lines in cases:
+                with self.subTest(release=release, case=label):
+                    scp_proc, port = self._start_ready_server(scp_exe)
+                    try:
+                        payload = "\n".join([str(port), "SALUS", syntax, *query_lines, ""]) + "\n"
+                        scu_res = self._run_exe(scu_exe, stdin=payload.encode("utf-8"))
+                    except Exception:
+                        self._abort_proc(scp_proc)
+                        raise
+                    scp_res = self._finish_server(scp_proc)
+                    self.assertEqual(scp_res, (0, "released\n", ""))
+                    self.assertEqual(scu_res[0], 0, scu_res)
+                    self.assertEqual(scu_res[2], "")
+                    self.assertEqual(scu_res[1].splitlines(), list(expected_lines))
+
+    def test_dicom_stgcmt_wire_loopback_e2e(self):
+        work = self.dir / "stgcmt_wire"
+        work.mkdir(exist_ok=True)
+        ct_cls = "1.2.840.10008.5.1.4.1.1.2"
+        mr_cls = "1.2.840.10008.5.1.4.1.1.4"
+        u_ok = "2.25.8810.1"
+        u_no_fsync = "2.25.8810.2"
+        for release in (False, True):
+            tag = "release" if release else "debug"
+            with self.subTest(release=release):
+                scp_exe = self._exe("examples/dicom_stgcmt/stgcmt_scp.sal", release=release)
+                scu_exe = self._exe("examples/dicom_stgcmt/stgcmt_scu.sal", release=release)
+                archive = work / f"arch_{tag}"
+                archive.mkdir(exist_ok=True)
+
+                p1 = self._run_exe(
+                    scp_exe,
+                    stdin=f"publish\n{archive}\n{u_ok}\nCT_DURABLE_BODY\n1\n".encode("utf-8"),
+                )
+                self.assertEqual(p1[0], 0, p1)
+                self.assertIn("fsync=1", p1[1])
+                self.assertEqual(p1[2], "")
+
+                p2 = self._run_exe(
+                    scp_exe,
+                    stdin=f"publish\n{archive}\n{u_no_fsync}\nMR_UNFLUSHED\n0\n".encode("utf-8"),
+                )
+                self.assertEqual(p2[0], 0, p2)
+                self.assertIn("fsync=0", p2[1])
+
+                scp_proc, port = self._start_ready_server(
+                    scp_exe, stdin_text=f"serve_same\n{archive}\n-\n",
+                )
+                try:
+                    scu_res = self._run_exe(
+                        scu_exe,
+                        stdin=(
+                            f"same\n{port}\nSALUS\nexplicit\nboth\n2.25.9910.1\n"
+                            f"{ct_cls}|{u_ok}\n{mr_cls}|{u_no_fsync}\n\n"
+                        ).encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(scp_proc)
+                    raise
+                scp_res = self._finish_server(scp_proc)
+                self.assertEqual(scp_res, (0, "released\n", ""))
+                self.assertEqual(scu_res[0], 0, scu_res)
+                self.assertEqual(scu_res[2], "")
+                self.assertEqual(
+                    scu_res[1].splitlines(),
+                    [
+                        f"item state=COMMITTED class={ct_cls} inst={u_ok} reason=0 delete=true",
+                        f"item state=FAIL_0110_PROCESSING_FAILURE class={mr_cls} inst={u_no_fsync} reason=272 delete=false",
+                        "report tx=2.25.9910.1 event=2 committed=1 failed=1 gate=HOLD syntax=explicit released",
+                    ],
+                )
+
+                scp_j = work / f"scp_{tag}.j"
+                scu_j = work / f"scu_{tag}.j"
+                scp_async, async_port = self._start_ready_server(
+                    scp_exe, stdin_text=f"serve_async\n{archive}\n{scp_j}\n",
+                )
+                try:
+                    req_res = self._run_exe(
+                        scu_exe,
+                        stdin=(
+                            f"request\n{async_port}\nSALUS\nimplicit\n{scu_j}\n"
+                            f"2.25.9910.2\n100\n300\n{ct_cls}|{u_ok}\n\n"
+                        ).encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(scp_async)
+                    raise
+                self.assertEqual(self._finish_server(scp_async), (0, "released\n", ""))
+                self.assertEqual(req_res, (0, "requested tx=2.25.9910.2 status=0 syntax=implicit released\n", ""))
+
+                cb_proc, cb_port = self._start_ready_server(
+                    scu_exe, stdin_text=f"listen\n{scu_j}\n520\n1\n1\n",
+                )
+                try:
+                    not_res = self._run_exe(
+                        scp_exe,
+                        stdin=f"notify\n{scp_j}\n{cb_port}\nSALUS_SCU\nimplicit\nscp\n".encode("utf-8"),
+                    )
+                except Exception:
+                    self._abort_proc(cb_proc)
+                    raise
+                cb_res = self._finish_server(cb_proc)
+                self.assertEqual(not_res, (0, "notified tx=2.25.9910.2 event=1 committed=1 failed=0 status=0 syntax=implicit released\n", ""))
+                self.assertEqual(cb_res[0], 0, cb_res)
+                self.assertEqual(cb_res[2], "")
+                self.assertEqual(
+                    cb_res[1].splitlines(),
+                    [
+                        f"item state=COMMITTED class={ct_cls} inst={u_ok} reason=0 delete=true",
+                        "reconciled tx=2.25.9910.2 phase=RECOVERED_AFTER_BOOT event=1 committed=1 failed=0 gate=ALLOW_ALL role_scp=1 released",
+                    ],
+                )
 
 
 if __name__ == "__main__":

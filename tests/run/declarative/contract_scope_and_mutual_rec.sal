@@ -1,0 +1,8 @@
+// engines: both
+// expect-stdout: 3
+module clauses;
+
+fn f(n: i32) -> i32 post(n: n == 3) post(n == 7) pre(even(4)) { 3 }
+fn even(n: i32) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: i32) -> bool { if n == 0 { false } else { even(n - 1) } }
+fn main() { io::println(f(7)); }

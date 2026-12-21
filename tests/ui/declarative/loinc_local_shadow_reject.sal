@@ -1,0 +1,4 @@
+module proof;
+struct Loinc;
+struct Code<T> {}
+fn main() { let _value: Code<Loinc>? = Some(loinc!("2345-7")); } // expect-error: E_TYPE distinct types with the same spelling

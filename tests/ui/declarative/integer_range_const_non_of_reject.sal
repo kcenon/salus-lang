@@ -1,0 +1,4 @@
+module proof;
+type N = u16 in 0..350;
+const VAL: N = N::new(3); // expect-error: E_TYPE must use `of`
+fn main() {}

@@ -1,0 +1,4 @@
+module sample;
+struct Token { ~Token() { io::println(9); } }
+fn local() -> bool { let r: Result<Token> = Result::Ok(Token {}); let _ = r; true }
+fn main() { assert(local()); } // expect-error: E_TYPE can write output

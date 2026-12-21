@@ -1,0 +1,6 @@
+module sample;
+import labels as api;
+fn c01() -> &str { let owner = String::from("local"); api::echo(&owner) } // expect-error: E_LIFETIME
+fn c02() -> &str { let owner = String::from("local"); api::choose(second: "static", first: &owner) } // expect-error: E_LIFETIME
+fn c03() -> &str { let owner = String::from("local"); api::select(false, "static", &owner) } // expect-error: E_LIFETIME
+fn main() {}

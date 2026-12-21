@@ -1,0 +1,62 @@
+// engines: both
+// expect-stdout: -1
+// expect-stdout: 9
+// expect-stdout: 7
+// expect-stdout: false
+// expect-audit: poll 0
+// expect-audit: drop poll
+// expect-audit: drop item 0
+// expect-audit: poll 2
+// expect-audit: drop poll
+// expect-audit: drop feed
+// expect-audit: poll 0
+// expect-audit: drop poll
+// expect-audit: drop item 0
+// expect-audit: drop feed
+// expect-audit: poll 0
+// expect-audit: drop poll
+// expect-audit: drop item 0
+// expect-audit: drop feed
+// expect-audit: poll 0
+// expect-audit: drop poll
+// expect-audit: drop feed
+module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Item {
+    n: i32;
+    ~Item() { trace::audit(f"drop item {self.n}"); }
+}
+enum Fault { Stopped }
+struct Feed {
+    start: i32;
+    mode: i32;
+    async fn next(&self) -> Option<Result<Item, Fault>> {
+        let pending = Guard { label: "drop poll" };
+        let now = time::now();
+        let n = now - self.start;
+        trace::audit(f"poll {n}");
+        time::sleep_until(now + 2).await;
+        if n == 0 { Some(Ok(Item { n })) }
+        else if self.mode == 0 { Some(Err(Fault::Stopped)) }
+        else { None }
+    }
+    ~Feed() { trace::audit("drop feed"); }
+}
+fn feed(mode: i32) -> Feed { Feed { start: time::now(), mode } }
+async fn route(mode: i32) -> Result<i32, Fault> {
+    for await reading in feed(mode) {
+        let item = reading?;
+        if mode == 1 { break; }
+        if mode == 2 { return Ok(item.n + 7); }
+    }
+    Ok(9)
+}
+async fn main() {
+    io::println(match route(0).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    io::println(match route(1).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    io::println(match route(2).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    let done = task::timeout_at(time::now() + 1, async |scope| {
+        for await _ in feed(3) { io::println("unreachable"); }
+    }).await;
+    io::println(done);
+}

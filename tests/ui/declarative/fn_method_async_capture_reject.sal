@@ -1,0 +1,5 @@
+module proof;
+struct Runner {
+    fn async_f<F: Fn>(&self, f: F) { let future = async move { f(1) }; let _ = future; } // expect-error: E_BORROW cannot capture a borrow
+}
+fn main() { let r = Runner {}; r.async_f(|n: i32| n); }

@@ -1,0 +1,101 @@
+name: macOS arm64 Target Approval Suite (#89)
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "VERSION"
+      - "compiler/prototype/**"
+      - "stdlib/**"
+      - "runtime/abi/**"
+      - "review/g2-coverage/**"
+      - "review/m1-units/**"
+      - "review/m1-hu/**"
+      - "review/target-approval/**"
+      - "tests/g2/test_target_approval_contract.py"
+      - ".github/workflows/macos-arm64-target-approval.yml"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "VERSION"
+      - "compiler/prototype/**"
+      - "stdlib/**"
+      - "runtime/abi/**"
+      - "review/g2-coverage/**"
+      - "review/m1-units/**"
+      - "review/m1-hu/**"
+      - "review/target-approval/**"
+      - "tests/g2/test_target_approval_contract.py"
+      - ".github/workflows/macos-arm64-target-approval.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64-target-approval:
+    name: macOS arm64 Target Approval (4 Suites, #89)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Record host, version, and toolchain metadata (#89)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/target-approval-macos-arm64
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "version=$(tr -d '\r\n' < VERSION)"
+            echo "arch=$(uname -m)"
+            echo "os=$(uname -s)"
+            echo "kernel=$(uname -r)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "python=$(python3 --version)"
+          } | tee artifacts/target-approval-macos-arm64/env.txt
+
+      - name: Build Salus prototype and ASan/UBSan runtime
+        run: |
+          jobs="$(sysctl -n hw.ncpu)"
+          make -C compiler/prototype -j"$jobs" CXX=clang++ all
+          make -C compiler/prototype -j"$jobs" CXX=clang++ sanitized-runtime
+
+      - name: Run 4 target approval suites on macOS arm64 (#89)
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          set -euo pipefail
+          out="artifacts/target-approval-macos-arm64"
+          python3 -IB review/g2-coverage/measure.py \
+            --salus compiler/prototype/build/salus \
+            > "$out/normal.json"
+          python3 -IB review/g2-coverage/measure.py \
+            --salus compiler/prototype/build/salus \
+            --sanitize-native \
+            > "$out/sanitized.json"
+          python3 -IB review/m1-units/rehearse.py --engines both \
+            > "$out/unit-oracle-398.json"
+          python3 -IB review/m1-hu/compare_engines.py \
+            --report-json "$out/hu-two-paths-42.json"
+
+      - name: Validate macOS arm64 target approval contract
+        run: |
+          python3 -IB tests/g2/test_target_approval_contract.py \
+            --check-dir artifacts/target-approval-macos-arm64 \
+            --arch arm64 \
+            --host Darwin-arm64
+          python3 -IB tests/g2/test_target_approval_contract.py -v
+
+      - name: Upload macOS arm64 target approval evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: target-approval-macos-arm64
+          path: artifacts/target-approval-macos-arm64/
+          if-no-files-found: error

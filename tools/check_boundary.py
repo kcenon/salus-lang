@@ -4,16 +4,58 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+import importlib.util
 import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 CORE_DIRS = ("compiler", "runtime", "stdlib")
 C_FAMILY_EXTS = frozenset({".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".sal"})
 TEST_CLI_REL = Path("tests/prototype/test_cli.py")
-TEST_CLI_MAX_LINES = 24843
+TEST_CLI_MAX_LINES = 19751
 FORBIDDEN_PYTHON_RE = re.compile(r"\b(?:python3?(?:\.\d+)?|Py_Initialize|libpython)\b", re.IGNORECASE)
+_SALUS_BIN_REF_RE = re.compile(
+    r"""compiler/prototype/build/salus|["']compiler["']\s*/\s*["']prototype["']\s*/\s*["']build["']\s*/\s*["']salus["']"""
+)
+_SALUS_HELPER_REF_RE = re.compile(r"\b(?:compiler_examples|rehearse|make_corpus|replay)\b")
+
+# Explicit repository-QA / offline-oracle allowlist for binary-free stages in CI_PROFILES["safety-pr"].
+# Any new binary-free suite in safety-pr outside this allowlist (or stale allowlist entry) fails CI (#531).
+SAFETY_PR_BINARY_FREE_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        # Docs, specs, and claims QA (4)
+        "doccheck",
+        "doc-tests",
+        "design-syntax",
+        "claims-evidence",
+        # Repo, packaging, and CI guardrails (5)
+        "multiplatform-docker",
+        "devcontainer-contract",
+        "boundary-guardrails",
+        "build-stamp-schema",
+        "validate-ref",
+        # Verification tooling unit tests with mocked subprocess/compiler (5)
+        "suite-registry",
+        "coverage-tool",
+        "mutate-tool",
+        "acceptance-tool",
+        "quality-tool",
+        # Offline corpus, dictionary, independent HU oracle, M2 compare, and static G1/G2 contracts (10)
+        "m1-hl7-corpus",
+        "m1-hl7-dictionary",
+        "m1-fhir-corpus",
+        "m1-dicom-dictionary",
+        "m1-ucum-dictionary",
+        "m1-hu-oracle",
+        "m1-seed-catalog",
+        "m2",
+        "g2-audit",
+        "g1-comparison",
+    }
+)
 
 
 def _should_skip_dir(name: str) -> bool:
@@ -200,7 +242,91 @@ def audit_test_cli_ratchet(root: Path, max_lines: int = TEST_CLI_MAX_LINES) -> t
             "write new language/diagnostic/stdlib tests as declarative .sal fixtures in "
             "tests/ui/declarative/ or tests/run/declarative/"
         )
+    elif count < max_lines:
+        errors.append(
+            f"{TEST_CLI_REL}: {count} lines is below ratchet baseline {max_lines} (#529); "
+            f"lower TEST_CLI_MAX_LINES in tools/check_boundary.py to {count}"
+        )
     return count, errors
+
+
+def _stage_exercises_product_binary(
+    root: Path,
+    kind: str,
+    argv: Sequence[Any],
+    bin_arg: Any,
+) -> bool:
+    if kind in ("build", "archive") or bin_arg is not None:
+        return True
+    if any("compiler/prototype/build/salus" in str(arg) for arg in argv):
+        return True
+    script_rel = next((str(arg) for arg in argv if isinstance(arg, str) and arg.endswith(".py")), None)
+    if not script_rel or not script_rel.startswith("tests/") or script_rel.startswith("tests/verify/"):
+        return False
+    script_path = root / script_rel
+    if not script_path.is_file():
+        return False
+    text = script_path.read_text(encoding="utf-8", errors="replace")
+    return ("subprocess." in text and bool(_SALUS_BIN_REF_RE.search(text))) or bool(
+        _SALUS_HELPER_REF_RE.search(text)
+    )
+
+
+def audit_safety_pr_product_boundary(
+    root: Path,
+    allowlist: frozenset[str] = SAFETY_PR_BINARY_FREE_ALLOWLIST,
+) -> tuple[int, list[str]]:
+    verify_path = root / "tools" / "verify.py"
+    if not verify_path.is_file():
+        return 0, ["tools/verify.py: file not found"]
+
+    mod_name = f"_salus_verify_boundary_{abs(hash(verify_path.resolve()))}"
+    spec = importlib.util.spec_from_file_location(mod_name, verify_path)
+    if spec is None or spec.loader is None:
+        return 0, [f"{verify_path}: unable to load module spec"]
+    verify_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify_mod)
+
+    ci_profiles = getattr(verify_mod, "CI_PROFILES", {})
+    safety_pr = ci_profiles.get("safety-pr", ())
+    full_stages_fn = getattr(verify_mod, "full_stages", None)
+    if not isinstance(safety_pr, (tuple, list)) or not callable(full_stages_fn):
+        return 0, ["tools/verify.py: missing CI_PROFILES['safety-pr'] or full_stages"]
+
+    stage_map: dict[str, tuple[str, str, Sequence[Any], Any]] = {}
+    for entry in full_stages_fn(Path("compiler/prototype/build/salus")):
+        stage_map[str(entry[0])] = entry
+
+    violations: list[str] = []
+    binary_free_stages: set[str] = set()
+    safety_pr_set = set(str(sid) for sid in safety_pr)
+
+    for sid_raw in safety_pr:
+        sid = str(sid_raw)
+        if sid not in stage_map:
+            violations.append(f"tools/verify.py: safety-pr stage '{sid}' is missing from full_stages()")
+            continue
+        _id, kind, argv, bin_arg = stage_map[sid]
+        if _stage_exercises_product_binary(root, kind, argv, bin_arg):
+            continue
+        binary_free_stages.add(sid)
+        if sid not in allowlist:
+            violations.append(
+                f"tools/verify.py: binary-free suite '{sid}' in CI_PROFILES['safety-pr'] "
+                "must exercise the compiled Salus binary or belong to SAFETY_PR_BINARY_FREE_ALLOWLIST (#531)"
+            )
+
+    for stale in sorted(allowlist - safety_pr_set):
+        violations.append(
+            f"tools/check_boundary.py: stale SAFETY_PR_BINARY_FREE_ALLOWLIST entry '{stale}' not in safety-pr"
+        )
+    for now_binary in sorted((allowlist & safety_pr_set) - binary_free_stages):
+        violations.append(
+            f"tools/check_boundary.py: '{now_binary}' exercises a product binary; "
+            "remove it from SAFETY_PR_BINARY_FREE_ALLOWLIST"
+        )
+
+    return len(safety_pr), violations
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -230,7 +356,11 @@ def main(argv: list[str] | None = None) -> int:
 
     files_checked, boundary_violations = audit_zero_python_boundary(root)
     cli_lines, ratchet_errors = audit_test_cli_ratchet(root, args.max_test_cli_lines)
-    all_errors = boundary_violations + ratchet_errors
+    safety_pr_count = 0
+    safety_pr_errors: list[str] = []
+    if (root / "tools" / "verify.py").is_file():
+        safety_pr_count, safety_pr_errors = audit_safety_pr_product_boundary(root)
+    all_errors = boundary_violations + ratchet_errors + safety_pr_errors
 
     if all_errors:
         for err in all_errors:
@@ -240,7 +370,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"OK: audited {files_checked} compiler/runtime/stdlib file(s) (0 Python invocations); "
-        f"{TEST_CLI_REL.as_posix()} is {cli_lines}/{args.max_test_cli_lines} lines."
+        f"{TEST_CLI_REL.as_posix()} is {cli_lines}/{args.max_test_cli_lines} lines; "
+        f"audited {safety_pr_count} safety-pr stage(s)."
     )
     return 0
 

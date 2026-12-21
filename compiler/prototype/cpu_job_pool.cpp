@@ -107,11 +107,17 @@ void CpuJobPool::shut_down() noexcept {
         ext_ops_->destroy(ext_handle_);
         ext_handle_ = -1;
         std::vector<std::shared_ptr<ExternalSubmit>> leftover;
+        std::vector<std::shared_ptr<ExternalSubmit>> retired;
+        std::vector<std::shared_ptr<ExternalSubmit>> deferred;
         {
             std::lock_guard lock(mutex_);
             leftover.swap(ext_inflight_);
+            retired.swap(ext_retired_);
+            deferred.swap(ext_deferred_);
         }
         leftover.clear();
+        retired.clear();
+        deferred.clear();
         return;
     }
     for (std::thread& thread : threads_) thread.join();
@@ -181,6 +187,10 @@ std::vector<std::future<int>> CpuJobPool::submit_prioritized(std::uint64_t await
             batch.push_back(std::move(item));
         }
         std::vector<std::shared_ptr<ExternalSubmit>> rolled_back;
+        std::vector<std::function<int(Claim)>> dropped_bodies;
+        std::vector<std::promise<int>> dropped_promises;
+        std::vector<std::int64_t> to_cancel;
+        int fail_rc = SALUS_RT_OK;
         {
             std::lock_guard lock(mutex_);
             if (closed_) throw std::logic_error("CpuJobPool::submit_prioritized after cancel_pending");
@@ -196,31 +206,47 @@ std::vector<std::future<int>> CpuJobPool::submit_prioritized(std::uint64_t await
                 const std::int32_t rc = ext_ops_->submit_with_claim(
                     ext_handle_, item->rt_priority, item.get(), &jid);
                 if (rc != SALUS_RT_OK) {
+                    fail_rc = rc;
                     for (auto it = ext_inflight_.begin(); it != ext_inflight_.end();) {
                         auto& prev = *it;
                         if (std::find(batch.begin(), batch.end(), prev) != batch.end()) {
                             prev->cancelled = true;
-                            if (ext_ops_->cancel_job) ext_ops_->cancel_job(ext_handle_, prev->ext_job_id);
-                            rolled_back.push_back(std::move(prev));
+                            if (prev->ext_job_id > 0) to_cancel.push_back(prev->ext_job_id);
+                            dropped_bodies.push_back(std::move(prev->body));
+                            dropped_promises.push_back(std::move(prev->result));
+                            if (!prev->running) {
+                                rolled_back.push_back(prev);
+                                ext_retired_.push_back(std::move(prev));
+                            }
                             it = ext_inflight_.erase(it);
                         } else {
                             ++it;
                         }
                     }
-                    batch.clear();
-                    if (rc == SALUS_RT_ERR_CLOSED) throw std::logic_error("CpuJobPool::submit_prioritized after cancel_pending");
-                    if (rc == SALUS_RT_ERR_FULL) throw std::length_error("CpuJobPool prioritized handoff queue is full");
-                    throw std::runtime_error("CpuJobPool kcenon submit failed");
+                    break;
                 }
                 item->ext_job_id = jid;
                 ext_inflight_.push_back(item);
             }
-            awaited_workers_.store(ext_queued_workers(awaited_), std::memory_order_relaxed);
-            if (!ext_deferred_.empty() && awaited_workers_.load(std::memory_order_relaxed) == 0) {
-                flush_external_deferred();
+            if (fail_rc == SALUS_RT_OK) {
+                awaited_workers_.store(ext_queued_workers(awaited_), std::memory_order_relaxed);
+                if (!ext_deferred_.empty() && awaited_workers_.load(std::memory_order_relaxed) == 0) {
+                    flush_external_deferred();
+                }
             }
         }
-        rolled_back.clear();
+        if (fail_rc != SALUS_RT_OK) {
+            if (ext_ops_->cancel_job) {
+                for (const std::int64_t jid : to_cancel) ext_ops_->cancel_job(ext_handle_, jid);
+            }
+            batch.clear();
+            rolled_back.clear();
+            dropped_bodies.clear();
+            dropped_promises.clear();
+            if (fail_rc == SALUS_RT_ERR_CLOSED) throw std::logic_error("CpuJobPool::submit_prioritized after cancel_pending");
+            if (fail_rc == SALUS_RT_ERR_FULL) throw std::length_error("CpuJobPool prioritized handoff queue is full");
+            throw std::runtime_error("CpuJobPool kcenon submit failed");
+        }
         return results;
     }
 
@@ -365,24 +391,33 @@ void CpuJobPool::yield_for_awaited(unsigned worker) {
 // 큐를 닫아 새 배정을 멈춘다. 캡처 해제에서 다른 코드를 호출할 수 있으므로 락이 풀린 뒤 폐기할 콜백을 파괴한다.
 void CpuJobPool::cancel_pending() noexcept {
     if (ext_ops_ && ext_handle_ >= 1) {
-        std::vector<std::shared_ptr<ExternalSubmit>> queued_only;
+        std::vector<std::shared_ptr<ExternalSubmit>> deferred_only;
+        std::vector<std::function<int(Claim)>> dropped_bodies;
+        std::vector<std::promise<int>> dropped_promises;
+        std::int32_t handle = -1;
         {
             std::lock_guard lock(mutex_);
+            handle = ext_handle_;
             closed_ = true;
             awaited_workers_.store(0, std::memory_order_relaxed);
-            queued_only.swap(ext_deferred_);
-            ext_ops_->cancel_pending(ext_handle_);
+            deferred_only.swap(ext_deferred_);
             for (auto it = ext_inflight_.begin(); it != ext_inflight_.end();) {
-                if (!(*it)->running) {
-                    queued_only.push_back(std::move(*it));
+                auto& item = *it;
+                item->cancelled = true;
+                if (!item->running) {
+                    dropped_bodies.push_back(std::move(item->body));
+                    dropped_promises.push_back(std::move(item->result));
+                    ext_retired_.push_back(std::move(item));
                     it = ext_inflight_.erase(it);
                 } else {
-                    (*it)->cancelled = true;
                     ++it;
                 }
             }
         }
-        queued_only.clear();
+        if (ext_ops_->cancel_pending && handle >= 1) ext_ops_->cancel_pending(handle);
+        deferred_only.clear();
+        dropped_bodies.clear();
+        dropped_promises.clear();
         return;
     }
 
@@ -452,13 +487,28 @@ std::int32_t CpuJobPool::external_trampoline(void* ctx, std::uint32_t worker, st
     Claim claim{worker, order};
     {
         std::lock_guard lock(pool->mutex_);
-        for (const auto& item : pool->ext_inflight_) {
-            if (item.get() == raw) {
-                self = item;
+        auto inf_it = pool->ext_inflight_.end();
+        for (auto it = pool->ext_inflight_.begin(); it != pool->ext_inflight_.end(); ++it) {
+            if (it->get() == raw) {
+                inf_it = it;
+                self = *it;
                 break;
             }
         }
-        if (!self || self->cancelled || pool->closed_) return 0;
+        if (!self) {
+            for (auto it = pool->ext_retired_.begin(); it != pool->ext_retired_.end(); ++it) {
+                if (it->get() == raw) {
+                    self = std::move(*it);
+                    pool->ext_retired_.erase(it);
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        if (self->cancelled || pool->closed_) {
+            pool->ext_inflight_.erase(inf_it);
+            return 0;
+        }
         self->queued = false;
         self->running = true;
         self->worker = worker;

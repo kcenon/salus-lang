@@ -1,0 +1,3 @@
+module proof;
+struct Runner { fn ret_f<F: Fn>(&self, f: F) -> F { f } } // expect-error: E_TYPE cannot be returned
+fn main() { let r = Runner {}; r.ret_f(|n: i32| n); }

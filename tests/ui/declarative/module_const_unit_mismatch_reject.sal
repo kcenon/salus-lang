@@ -1,0 +1,3 @@
+module experiment;
+const N: f64[mg] = 1.0[mL]; // expect-error: E_UNIT constant `N`
+fn main() {}

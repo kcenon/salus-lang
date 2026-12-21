@@ -1,0 +1,19 @@
+module sample;
+
+enum Issue { Failed }
+struct Opaque { n: i32; }
+fn make() -> Result<void, Opaque> { Ok() }
+
+fn c01() { let value = Ok(1); } // expect-error: E_TYPE needs an expected Result type
+fn c02() { let failed = Err(Issue::Failed); } // expect-error: E_TYPE needs an expected Result type
+fn c03() -> Result<_> { Err(Error::OutOfRange(0, 0, 0)) } // expect-error: E_TYPE cannot infer the success type
+fn c04() -> Result<u8, Issue> { Ok() } // expect-error: E_TYPE expects 1 argument
+fn c05() -> Result<void, Issue> { Ok(1) } // expect-error: E_TYPE expects 0 arguments
+fn c06() -> Result<void, Issue> { Err(error: Issue::Failed) } // expect-error: E_TYPE accepts only positional arguments
+fn c07() -> Result<void, Issue> { let Ok = 1; Ok() } // expect-error: E_TYPE is not callable
+fn c09() -> Result<i32, Issue> { Ok(()) } // expect-error: E_TYPE produces no value (void)
+fn c10() -> Result<void, Issue> { Err(()) } // expect-error: E_TYPE produces no value (void)
+fn c11() { let unit = (); } // expect-error: E_TYPE cannot bind a void value
+fn c13() { let _ = make() == make(); } // expect-error: E_TYPE comparison `==` is not defined
+
+fn main() {}

@@ -1,0 +1,13 @@
+module x;
+
+fn c01() { io::println(3[kg] + 2[s]); } // expect-error: E_UNIT
+fn c02() { let elapsed: f64[min] = 5[mm]; } // expect-error: E_UNIT
+fn c03() { let mixed = 1[mg] + 2[g]; } // expect-error: E_UNIT
+fn c04() { let value = (1[s] as f64) as f64[mg]; } // expect-error: E_UNIT
+fn c05() { io::println(1[kg] as f64[s]); } // expect-error: E_UNIT
+fn c06() { io::println(1[notAUnit]); } // expect-error: E_UNIT
+fn wrong() -> f64[kg] { 2[ms] } // expect-error: E_UNIT
+fn take(x: f64[h]) {}
+fn c08() { take(3[m]); } // expect-error: E_UNIT
+
+fn main() {}

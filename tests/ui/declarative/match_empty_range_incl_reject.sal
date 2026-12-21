@@ -1,0 +1,2 @@
+module experiment;
+fn main() { match 7 { 3..=2 => 1, _ => 0 }; } // expect-error: E_MATCH contains no i32

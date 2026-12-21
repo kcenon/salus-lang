@@ -1,0 +1,18 @@
+// engines: both
+// expect-stdout: true
+// expect-stdout: demo
+module demo;
+struct Label { text: String?; }
+fn compares(label: &Label, other: String?) -> bool { label.text == other && other == label.text }
+fn main() {
+    let absent: u8? = None;
+    let present: u8? = Some(255);
+    assert(None == absent && absent != present && Some(255) == present && present != Some(254));
+    let inner: u8?? = Some(None);
+    assert(inner != None && Some(None) == inner && inner != Some(Some(255)));
+    let title = Label { text: Some(String::from("demo")) };
+    let label: String? = Some(String::from("demo"));
+    assert(title.text == label && label == title.text);
+    io::println(compares(&title, label));
+    if let Some(text) = title.text { io::println(text); }
+}

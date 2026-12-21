@@ -778,6 +778,138 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             self.assertEqual(res_c_alloc.returncode, 0, res_c_alloc.stderr)
             self.assertIn("[E_PROFILE]", res_c_alloc.stderr)
 
+    def test_phi_map_seals_assert_locks_and_supervisor_exfiltration(self):
+        cases = [
+            (
+                "direct_assert_in_phi_map",
+                "module m;\nfn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| { assert(x > 0); x });\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "transitive_assert_in_phi_map",
+                "module m;\nfn check_pos(x: i32) -> i32 { assert(x > 0); x }\n"
+                "fn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| check_pos(x));\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "direct_mutex_lock_in_phi_map",
+                "module m;\nfn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| { let mtx: Mutex<i32> = Mutex::new(1); if let Ok(g) = mtx.lock() { g.set(x); } x });\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "transitive_mutex_write_in_phi_map",
+                "module m;\nfn leak_to_lock(x: i32) -> i32 {\n"
+                "    let m: Mutex<i32> = Mutex::new(1);\n"
+                "    if let Ok(g) = m.lock() { g.set(x); }\n"
+                "    x\n"
+                "}\n"
+                "fn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| leak_to_lock(x));\n"
+                "}\n",
+                "Phi.map closure",
+            ),
+            (
+                "transitive_rwlock_write_in_phi_map",
+                "module m;\nfn leak_to_rw(x: i32) -> i32 {\n"
+                "    let rw: RwLock<i32> = RwLock::new(1);\n"
+                "    if let Ok(g) = rw.write() { g.set(x); }\n"
+                "    x\n"
+                "}\n"
+                "fn main() {\n"
+                "    let p = Phi::<i32>::new(7);\n"
+                "    let _ = p.map(|x| leak_to_rw(x));\n"
+                "}\n",
+                "Phi.map closure",
+            ),
+            (
+                "supervise_protected_phi_param",
+                "module m;\nstruct WrapPhi { tag: Phi<str>; }\n"
+                "async fn child(_w: WrapPhi) {}\n"
+                "fn on_fail(_c: i32) {}\n"
+                "async fn main() {\n"
+                "    let w = WrapPhi { tag: Phi::new(\"SYN\") };\n"
+                "    let _ = task::supervise(1, 10, child(w), on_fail).await;\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "supervise_protected_patient_id_param",
+                "module m;\nasync fn child(_id: PatientId) {}\n"
+                "fn on_fail(_c: i32) {}\n"
+                "async fn runner(id: PatientId) {\n"
+                "    let _ = task::supervise(1, 10, child(id), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+                "[E_PHI]",
+            ),
+            (
+                "supervise_protected_arc_phi_param",
+                "module m;\nasync fn child(_p: Arc<Phi<i32>>) {}\n"
+                "fn on_fail(_c: i32) {}\n"
+                "async fn main() {\n"
+                "    let p = Arc::new(Phi::<i32>::new(9));\n"
+                "    let _ = task::supervise(1, 10, child(p.clone()), on_fail).await;\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "supervise_direct_phi_map_in_child",
+                "module m;\nasync fn child() {\n"
+                "    let p = Phi::<i32>::new(42);\n"
+                "    let _ = p.map(|v| v + 1);\n"
+                "}\n"
+                "fn on_fail(_c: i32) {}\n"
+                "async fn main() {\n"
+                "    let _ = task::supervise(1, 10, child(), on_fail).await;\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "supervise_transitive_phi_map_in_child",
+                "module m;\nfn inspect_phi() -> i32 {\n"
+                "    let p = Phi::<i32>::new(42);\n"
+                "    let _ = p.map(|v| v + 1);\n"
+                "    1\n"
+                "}\n"
+                "async fn child() { let _ = inspect_phi(); }\n"
+                "fn on_fail(_c: i32) {}\n"
+                "async fn main() {\n"
+                "    let _ = task::supervise(1, 10, child(), on_fail).await;\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+            (
+                "supervise_phi_map_in_failure_handler",
+                "module m;\nasync fn child() {}\n"
+                "fn on_fail(_c: i32) {\n"
+                "    let p = Phi::<i32>::new(42);\n"
+                "    let _ = p.map(|v| v + 1);\n"
+                "}\n"
+                "async fn main() {\n"
+                "    let _ = task::supervise(1, 10, child(), on_fail).await;\n"
+                "}\n",
+                "[E_PHI]",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, code, needle in cases:
+                with self.subTest(case=name):
+                    src = self.write_case(tmp, f"{name}.sal", code)
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertIn(needle, res.stderr, f"{name}: {res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

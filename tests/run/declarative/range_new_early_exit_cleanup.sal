@@ -1,0 +1,47 @@
+// engines: both
+// expect-stdout: 0 14 34
+// expect-stdout: 0 15 33
+// expect-stdout: 7 8 9
+// expect-stdout: 10 11 12
+// expect-audit: return-int
+// expect-audit: return-f32
+// expect-audit: propagation
+// expect-audit: propagation-int
+module proof;
+type Rate = u16 in 0..=350;
+type Sat = f32[%] in 0.0..=100.0;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn early_int() -> Result<Rate> { Rate::new(351) }
+fn early_f32() -> Result<Sat> { Sat::new(101.0[%]) }
+fn from_return_int() -> Result<Rate> {
+    let guard = Guard { label: "return-int" };
+    Rate::new(return early_int())
+}
+fn from_return_f32() -> Result<Sat> {
+    let guard = Guard { label: "return-f32" };
+    Sat::new(return early_f32())
+}
+fn input() -> Result<f32[%]> { Err(Error::OutOfRange(7, 8, 9)) }
+fn from_propagation() -> Result<Sat> {
+    let guard = Guard { label: "propagation" };
+    Sat::new(input()?)
+}
+fn input_int() -> Result<u16> { Err(Error::OutOfRange(10, 11, 12)) }
+fn from_propagation_int() -> Result<Rate> {
+    let guard = Guard { label: "propagation-int" };
+    Rate::new(input_int()?)
+}
+fn main() {
+    if let Err(Error::OutOfRange(file, line, column)) = from_return_int() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_return_f32() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_propagation() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_propagation_int() {
+        io::println(f"{file} {line} {column}");
+    }
+}

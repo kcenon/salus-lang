@@ -1,0 +1,16 @@
+module demo;
+
+struct Child { n: i32; }
+struct Item {
+    child: Child;
+    fn done(&self) {}
+    fn accept(&self, ignored: String) -> i32 { 1 }
+}
+
+fn c01() { let x = 1; let _ = x?.n; } // expect-error: E_TYPE expects an Option or Result receiver
+fn c02() { let x: Item? = None; let _ = (x?.child).n; } // expect-error: E_NAME has no field `n`
+fn c03() { let x: Item? = None; let _ = x?.done(); } // expect-error: E_TYPE Option chain must produce a storable value
+fn c04() { let x: Result<Item> = Ok(Item { child: Child { n: 1 } }); let _ = x?.child; } // expect-error: E_TYPE requires a function returning Result
+fn c05() { let x: Item? = None; let value = String::from("text"); let _ = x?.accept(value); io::println(value); } // expect-error: E_MOVE value
+
+fn main() {}

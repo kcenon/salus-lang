@@ -143,6 +143,7 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "        status: \"final\",\n"
             "        loinc_code: \"8867-4\",\n"
             "        display: \"Heart rate\",\n"
+            "        has_value_quantity: true,\n"
             "        value_num: 72.0,\n"
             "        unit: \"/min\",\n"
             "        subject_ref: \"Patient/pat-101\",\n"
@@ -204,7 +205,7 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "        Ok(bp) => io::println(bp.family),\n"
             "        Err(e) => io::println(e.code),\n"
             "    }\n"
-            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", loinc_code: \"8867-4\", display: \"HR\", value_num: 72.0, unit: \"/min\", subject_ref: \"Patient/p1\" };\n"
+            "    let obs = fhir::FhirObservation { id: \"o1\", status: \"final\", loinc_code: \"8867-4\", display: \"HR\", has_value_quantity: true, value_num: 72.0, unit: \"/min\", subject_ref: \"Patient/p1\" };\n"
             "    let oj = fhir::build_observation_json(&obs).unwrap_or(\"\");\n"
             "    io::println(strings::contains(oj, \"http://unitsofmeasure.org\"));\n"
             "    var ents: Vec<str> = Vec::<str>::new();\n"
@@ -444,6 +445,7 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "        status: \"final\",\n"
             "        loinc_code: \"8867-4\",\n"
             "        display: \"Heart rate\",\n"
+            "        has_value_quantity: true,\n"
             "        value_num: 72.5,\n"
             "        unit: \"/min\",\n"
             "        subject_ref: \"Patient/p-1\",\n"
@@ -514,6 +516,237 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "true\n1.50\ntrue\nSynthetic length\nhttp://unitsofmeasure.org\n"
             "true\navailable\nurn:oid:2.25.321001\nPatient/p-71\n"
         )
+        self.assert_three_engines(src, expected)
+
+    def test_fhir_observation_no_fabricated_zero_and_patient_names_three_engines(self) -> None:
+        names_json = ",".join(
+            [f'{{"use":"old","family":"F{i}"}}' for i in range(9)]
+            + [
+                '{"use":"official","text":"Dr. Jane Marie Doe Jr.","family":"Doe",'
+                '"given":["Jane","Marie"],"prefix":["Dr."],"suffix":["Jr."]}'
+            ]
+        )
+        pat_doc_raw = f'{{"resourceType":"Patient","id":"pat-multi","name":[{names_json}]}}'
+
+        def sal_lit(s: str) -> str:
+            return s.replace("\\", "\\\\").replace('"', '\\"')
+
+        src = (
+            "module demo.test_fhir_518;\n"
+            "import salus.fhir;\n"
+            "import salus.json;\n"
+            "import salus.strings;\n"
+            "fn main() {\n"
+            "    // 1. valueString Observation must NOT fabricate valueQuantity: 0\n"
+            "    let obs_str_doc = \"{\\\"resourceType\\\":\\\"Observation\\\",\\\"id\\\":\\\"obs-vs\\\",\\\"status\\\":\\\"final\\\",\\\"code\\\":{\\\"coding\\\":[{\\\"system\\\":\\\"http://loinc.org\\\",\\\"code\\\":\\\"5778-6\\\"}]},\\\"valueString\\\":\\\"Yellow\\\"}\";\n"
+            "    match fhir::parse_observation(obs_str_doc) {\n"
+            "        Ok(o) => io::println(!o.has_value_quantity),\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    match fhir::parse_observation_doc(obs_str_doc) {\n"
+            "        Ok(od) => {\n"
+            "            let rebuilt = fhir::build_observation_doc_json(&od).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt) && !json::has_path(rebuilt, \"valueQuantity\") && json::get_str(rebuilt, \"valueString\") == \"Yellow\");\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            "    // 2. valueCodeableConcept Observation must NOT fabricate valueQuantity: 0\n"
+            "    let obs_cc_doc = \"{\\\"resourceType\\\":\\\"Observation\\\",\\\"id\\\":\\\"obs-cc\\\",\\\"status\\\":\\\"final\\\",\\\"code\\\":{\\\"text\\\":\\\"Blood group\\\"},\\\"valueCodeableConcept\\\":{\\\"coding\\\":[{\\\"code\\\":\\\"A-pos\\\"}],\\\"text\\\":\\\"Type A+\\\"}}\";\n"
+            "    match fhir::parse_observation(obs_cc_doc) {\n"
+            "        Ok(o) => io::println(!o.has_value_quantity),\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    match fhir::parse_observation_doc(obs_cc_doc) {\n"
+            "        Ok(od) => {\n"
+            "            let rebuilt = fhir::build_observation_doc_json(&od).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt) && !json::has_path(rebuilt, \"valueQuantity\") && json::get_str(rebuilt, \"valueCodeableConcept.text\") == \"Type A+\");\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            "    // 3. component[] BP Observation must NOT fabricate top-level valueQuantity: 0\n"
+            "    let obs_bp_doc = \"{\\\"resourceType\\\":\\\"Observation\\\",\\\"id\\\":\\\"obs-bp\\\",\\\"status\\\":\\\"final\\\",\\\"code\\\":{\\\"text\\\":\\\"BP\\\"},\\\"component\\\":[{\\\"code\\\":{\\\"text\\\":\\\"Sys\\\"},\\\"valueQuantity\\\":{\\\"value\\\":120}},{\\\"code\\\":{\\\"text\\\":\\\"Dia\\\"},\\\"valueQuantity\\\":{\\\"value\\\":80}}]}\";\n"
+            "    match fhir::parse_observation(obs_bp_doc) {\n"
+            "        Ok(o) => io::println(!o.has_value_quantity),\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    match fhir::parse_observation_doc(obs_bp_doc) {\n"
+            "        Ok(od) => {\n"
+            "            let rebuilt = fhir::build_observation_doc_json(&od).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt) && !json::has_path(rebuilt, \"valueQuantity\") && json::array_len(rebuilt, \"component\") == 2);\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            "    // 4. Legitimate explicit 0 valueQuantity IS preserved\n"
+            "    let obs_zero_doc = \"{\\\"resourceType\\\":\\\"Observation\\\",\\\"id\\\":\\\"obs-z\\\",\\\"status\\\":\\\"final\\\",\\\"code\\\":{\\\"text\\\":\\\"Score\\\"},\\\"valueQuantity\\\":{\\\"value\\\":0,\\\"unit\\\":\\\"pts\\\"}}\";\n"
+            "    match fhir::parse_observation(obs_zero_doc) {\n"
+            "        Ok(o) => io::println(o.has_value_quantity && o.value_num == 0.0),\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    match fhir::parse_observation_doc(obs_zero_doc) {\n"
+            "        Ok(od) => {\n"
+            "            let rebuilt = fhir::build_observation_doc_json(&od).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(rebuilt) && json::has_path(rebuilt, \"valueQuantity.value\") && json::get_i64(rebuilt, \"valueQuantity.value\") == 0);\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "\n"
+            "    // 5. build_observation_json with has_value_quantity: false omits valueQuantity\n"
+            "    let obs_no_val = fhir::FhirObservation {\n"
+            "        id: \"obs-nv\", status: \"final\", loinc_code: \"5778-6\", display: \"Color\",\n"
+            "        has_value_quantity: false, value_num: 0.0, unit: \"\", subject_ref: \"Patient/p1\",\n"
+            "    };\n"
+            "    let obs_nv_json = fhir::build_observation_json(&obs_no_val).unwrap_or(\"\");\n"
+            "    io::println(json::is_valid(obs_nv_json) && !json::has_path(obs_nv_json, \"valueQuantity\"));\n"
+            "\n"
+            "    // 6. Patient with 10 names (official at index 9) and multi-given + prefix/suffix preserves all entries\n"
+            f"    let pat_doc = \"{sal_lit(pat_doc_raw)}\";\n"
+            "    match fhir::parse_patient(pat_doc) {\n"
+            "        Ok(pb) => io::println(pb.family == \"Doe\" && pb.given == \"Jane Marie\"),\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    match fhir::parse_patient_doc(pat_doc) {\n"
+            "        Ok(pd) => {\n"
+            "            let pat_rebuilt = fhir::build_patient_doc_json(&pd).unwrap_or(\"\");\n"
+            "            io::println(json::is_valid(pat_rebuilt) && json::array_len(pat_rebuilt, \"name\") == 10\n"
+            "                && json::get_str(pat_rebuilt, \"name.9.given.1\") == \"Marie\"\n"
+            "                && json::get_str(pat_rebuilt, \"name.9.prefix.0\") == \"Dr.\"\n"
+            "                && json::get_str(pat_rebuilt, \"name.9.suffix.0\") == \"Jr.\"\n"
+            "                && json::get_str(pat_rebuilt, \"name.9.text\") == \"Dr. Jane Marie Doe Jr.\");\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "}\n"
+        )
+        expected = "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        self.assert_three_engines(src, expected)
+
+    def test_framing_str_and_hl7_enhanced_ack_and_adversarial_three_engines(self) -> None:
+        src = (
+            "module demo.test_framing_hl7_edges;\n"
+            "import salus.framing;\n"
+            "import salus.hl7;\n"
+            "fn main() {\n"
+            "    let payload = \"MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261214120000||ADT^A01^ADT_A01|CTRL-77|D|2.5.1\";\n"
+            "    match framing::mllp_wrap_str(payload) {\n"
+            "        Ok(wrapped) => {\n"
+            "            match framing::mllp_unwrap_str(wrapped) {\n"
+            "                Ok(unwrapped) => io::println(unwrapped == payload),\n"
+            "                Err(e) => io::println(e.op),\n"
+            "            }\n"
+            "        },\n"
+            "        Err(e) => io::println(e.op),\n"
+            "    }\n"
+            "    // Smuggled 0x0B / 0x1C rejected on both mllp_wrap_str (-2) and mllp_unwrap_str (-4), short frame (-3).\n"
+            "    match framing::mllp_wrap_str(\"bad\\u{000B}vt\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_wrap_str(\"bad\\u{001C}fs\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"ab\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"\\u{000B}A\\u{000B}B\\u{001C}\\r\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    match framing::mllp_unwrap_str(\"\\u{000B}A\\u{001C}B\\u{001C}\\r\") {\n"
+            "        Err(e) => io::println(e.code),\n"
+            "        Ok(_) => io::println(\"UNEXPECTED_OK\"),\n"
+            "    }\n"
+            "    // Enhanced CA/CE/CR and reject AR/AE with 3-part MSH-9 and MSH-11=D echo.\n"
+            "    match hl7::parse(payload) {\n"
+            "        Ok(m) => {\n"
+            "            io::println(m.message_type());\n"
+            "            let ca = hl7::build_ack(&m, \"CA\", \"commit accept\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ce = hl7::build_ack(&m, \"CE\", \"commit error\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let cr = hl7::build_ack(&m, \"CR\", \"audit outage\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ar = hl7::build_ack(&m, \"AR\", \"missing consent\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let ae = hl7::build_ack(&m, \"AE\", \"bad pid\", \"RIS\", \"PACS\").unwrap_or(\"\");\n"
+            "            let am_ca = hl7::parse(ca).unwrap_or(m);\n"
+            "            io::println(am_ca.field(\"MSH\", 11).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSH\", 12).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 1).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 2).unwrap_or(\"\"));\n"
+            "            io::println(am_ca.field(\"MSA\", 3).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ce).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(cr).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ar).map(|x| x.field(\"MSA\", 3).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "            io::println(hl7::parse(ae).map(|x| x.field(\"MSA\", 1).unwrap_or(\"\")).unwrap_or(\"\"));\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    // Structured adversarial HL7 inputs fail closed with Err.\n"
+            "    io::println(hl7::parse(\"\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^~\\\\&\").is_err());\n"
+            "    io::println(hl7::parse(\"PID|1||P1\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH$^~\\\\&$A$B$C$D$2026$$ADT^A01$CTRL$P$2.5\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^^^^|A|B|C|D|2026||ADT^A01|CTRL|P|2.5\").is_err());\n"
+            "    io::println(hl7::parse(\"MSH|^~\\\\&|A|B|C|D|2026||ADT^A01||P|2.5\").is_err());\n"
+            "}\n"
+        )
+        expected = (
+            "true\n-2\n-2\n-3\n-4\n-4\n"
+            "ADT^A01^ADT_A01\nD\n2.5.1\nCA\nCTRL-77\ncommit accept\nCE\nCR\nmissing consent\nAE\n"
+            "true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        )
+        self.assert_three_engines(src, expected)
+
+    def test_fhir_deep_nested_modifier_extension_depths_1_to_7_three_engines(self) -> None:
+        import json as _json
+
+        def sal_lit(s: str) -> str:
+            return s.replace("\\", "\\\\").replace('"', '\\"')
+
+        depth_docs: list[str] = []
+        for depth in range(1, 8):
+            node: object = {"modifierExtension": [{"url": "http://example.org/ext"}]}
+            # Wrap with alternating array and object containers to test depths 1..7 (including [[{modifierExtension}]]).
+            for level in range(1, depth):
+                if level % 2 == 1:
+                    node = [node]
+                else:
+                    node = {"wrap": node}
+            if depth == 2:
+                # Explicitly cover nested-list [[{modifierExtension}]] shape too.
+                node = [[{"modifierExtension": [{"url": "http://example.org/ext"}]}]]
+            doc = {
+                "resourceType": "Patient",
+                "id": f"pat-d{depth}",
+                "extension": node,
+            }
+            depth_docs.append(_json.dumps(doc))
+
+        benign_deep = _json.dumps({
+            "resourceType": "Patient",
+            "id": "pat-benign",
+            "name": [{"family": "Lee", "given": ["Min"], "text": "modifierExtension note"}],
+            "extension": [{"wrap": [{"note": "harmless"}]}],
+        })
+
+        checks = "\n".join(
+            f"    let d{idx + 1} = \"{sal_lit(raw)}\";\n"
+            f"    io::println(fhir::has_modifier_extension(d{idx + 1}));\n"
+            f"    io::println(fhir::parse_patient(d{idx + 1}).is_err());"
+            for idx, raw in enumerate(depth_docs)
+        )
+        src = (
+            "module demo.test_fhir_depth;\n"
+            "import salus.fhir;\n"
+            "fn main() {\n"
+            f"{checks}\n"
+            f"    let benign = \"{sal_lit(benign_deep)}\";\n"
+            "    io::println(fhir::has_modifier_extension(benign));\n"
+            "    io::println(fhir::parse_patient(benign).is_ok());\n"
+            "}\n"
+        )
+        expected = ("true\ntrue\n" * 7) + "false\ntrue\n"
         self.assert_three_engines(src, expected)
 
 

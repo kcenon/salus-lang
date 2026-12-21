@@ -1,0 +1,20 @@
+// engines: both
+// expect-exit: 1
+// expect-stdout: 101
+// expect-stdout: 202
+// expect-stdout: 102
+// expect-stderr: mutable_receiver_drop_panic_order.sal:10:49: [E_RUNTIME] assertion failed
+module work;
+struct Payload {
+    value: i32;
+    ~Payload() { io::println(self.value + 100); assert(self.value != 1); }
+}
+struct Wrapper {
+    payload: Payload;
+    fn replace(&mut self, payload: Payload) { self.payload = payload; }
+    ~Wrapper() { io::println(self.payload.value + 200); }
+}
+fn main() {
+    var wrapper = Wrapper { payload: Payload { value: 1 } };
+    wrapper.replace(Payload { value: 2 });
+}

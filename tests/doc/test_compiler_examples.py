@@ -863,7 +863,7 @@ fn main() {
         path = "docs/02-syntax.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 138))
         raw = "\n".join(snippet.lines)
-        digest = "daa5114e92c64b28ac70494bf27ada9dab295671e2967a0e649f47959f5a9580"
+        digest = "3b14e931bf2b4d4386e044a21674fd83dc89a269e480a2ca80834cd4c244fbb3"
         self.assertEqual(sha256(raw.encode()).hexdigest(), digest)
         section = audit.section_for(snippet, audit.documented_sections(ROOT))
         declaration = section["extend_structure"]
@@ -1239,7 +1239,7 @@ fn main() {
                 self.assertEqual((diagnostic["origin"], diagnostic["code"]), ("source", "E_TYPE"))
                 self.assertIn(description, diagnostic["message"])
         bmi = "\n".join(snippet.lines[:3])
-        self.assertEqual(sha256(bmi.encode()).hexdigest(), "f7e8763811e808afd57b0c06f2f1321fa1a764ecdf0e6a3b7c998efcc8077c19")
+        self.assertEqual(sha256(bmi.encode()).hexdigest(), "a7513900d3f3c3543d9dd707ce372d7a4278e31bf51b7611f80bbf10b88c3b54")
         source = self.put("bmi.sal", "module bmi_witness;\n" + "\n" * 112 + bmi +
                           "\nfn main() { io::println(bmi(80[kg], 2[m])); }\n")
         checked = subprocess.run([SALUS, "check", source], capture_output=True, text=True, timeout=10)
@@ -1257,7 +1257,7 @@ fn main() {
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
         lines = [snippet.lines[row - snippet.line] for row in (129, 130, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
-                         "3e15ae04c44ef7bc570ae71918131ba2b7a5bbf874f232de9489902ce19304e8")
+                         "ded9aee8367242d827910880e24821ccc2881b537b41d841ab9e5ddc24e35675")
         reduced = "module range_witness;\n" + "\n" * 127 + "\n".join(lines[:2]) + """
 fn check(raw: u16) -> Result<bool> {
 """ + "\n".join(lines[2:]) + """
@@ -1289,11 +1289,11 @@ fn main() {
             return line
 
         untyped = original("docs/02-syntax.md", 312, 316,
-                           "aaf0164eff68bea3fd0494b9ed0abbbae69c13f9e4b3f600c0a9bc86358cdb1d")
+                           "824d610c916cf518bb3605f8ce17cee9e9b231e4e6aa93453ff67f0ca357bc3d")
         typed = original("docs/03-safety.md", 129, 135,
-                         "47ce84720b42962319e5a0f2e39be6fa62d879099e2611bbad04b5c99057ccf4")
+                         "3910be6488e8233e10fa1a38bd03381b6d2c016c50b6964e992efb8b2bdc49cd")
         param = original("docs/05-network-hl7.md", 197, 202,
-                         "5d14ce6b7c5a9d2edc66c2f790707d30009476bc73a99beb91e0d7c8a6084892")
+                         "50a1f89d88ab3415558d8eed26ee9af0862dea13283c894b67c597f365ddd2f0")
         self.put("query.sal", """module query;
 export struct Search {
     export fn param(&self, key: str, code: Code<Loinc>) -> Code<Loinc> { code }
@@ -1325,8 +1325,8 @@ export struct Search {
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
         original = {line: snippet.lines[line - snippet.line] for line in (135, 136, 139, 140)}
         for line, digest in (
-            (136, "e35658b0c08019ef9e48cdc1f2ea581808e02e6456e8717d8d10fe37318a234f"),
-            (140, "e2edaaf9e2232c0c07c34c45b79a48ffda57fd33a582c9d9109f5ce6eeb462db"),
+            (136, "3be03f4e96e61b70f45a21aa81275250f139e68dd0198e4311b3d1a41d7ba179"),
+            (140, "b96c61081c46a3d1b241cb554682472ca251d71c571eaa0e5dd57709b04ddefa"),
         ):
             self.assertEqual(sha256(original[line].encode()).hexdigest(), digest)
         text = "module witness;\nfn main() {\n" + "\n" * 132 + original[135] + "\n" + original[136] + "\n"
@@ -1354,7 +1354,7 @@ export struct Search {
         section = audit.section_for(snippet, audit.documented_sections(ROOT))
         self.assertEqual(section["parameters"], "raw: u16")
         raw = "\n".join(snippet.lines)
-        digest = "a53d500d4b298749c41e5ce8ee45f1f6289dabba9ea4a26570bc756acf1087d7"
+        digest = "5d740944705f3ed73826db40141cec54c49df9a0bbc1fcedc34a06c3576d0b38"
         self.assertEqual(sha256(raw.encode()).hexdigest(), digest)
         pieces = audit.compiler_pieces(snippet_layout(self.grammar, snippet), parameters=section["parameters"])
         self.assertEqual([(text, offset) for text, offset in pieces if offset >= 0], [(raw, 0)])
@@ -1395,7 +1395,7 @@ export struct Search {
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 114))
         declaration = snippet.lines[130 - snippet.line]
         self.assertEqual(sha256(declaration.encode()).hexdigest(),
-                         "4904a59f71f6cca42cd16649fda91bd207576fdc51dd65a60e801796900fb83d")
+                         "1cf368114bb031b683cae468bbc0aeb5c2a58274db4ea46df875043b3258da7c")
         source = "module constexpr_witness;\n" + "\n" * 128 + declaration + "\n"
         doc = [SALUS, "check", "--library", "--doc-omissions", "--stdin", path]
         signature = subprocess.run(doc, input=source, text=True, capture_output=True, timeout=10)
