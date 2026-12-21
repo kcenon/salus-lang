@@ -272,9 +272,11 @@ class Machine {
 public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
             Debugger* debugger, const std::function<void()>* before_input = nullptr,
-            std::shared_ptr<const CodeRevision> job_image = {}, MirTaskSession* session = nullptr)
+            std::shared_ptr<const CodeRevision> job_image = {}, MirTaskSession* session = nullptr,
+            bool show_strings = false)
         : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
           before_input_(before_input), job_image_(std::move(job_image)), session_(session),
+          show_strings_(show_strings || (session && session->options.debug_show_strings)),
           fast_cache_ptr_(session ? &session->fast_cache : &local_fast_cache_) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
@@ -351,6 +353,7 @@ private:
     int in_destructor_ = 0;
     std::shared_ptr<coop::Group> cancellation_;
     std::vector<std::int32_t> opened_scopes_;
+    bool show_strings_ = false;
     FastInstCache local_fast_cache_;
     FastInstCache* fast_cache_ptr_;
 
@@ -669,22 +672,130 @@ private:
 
     // -- 디버깅 -------------------------------------------------------------
 
-    // 바인딩의 표시 텍스트이다. 모든 종류의 문자열은 어떤 세션이든 직렬화하기 전에
-    // 여기서 마스킹된다. 집합체와 태스크 핸들은 불투명하다.
-    std::string render(const Frame& frame, const Binding& binding) const {
-        if (binding.slot == none) return "()";
-        if (frame.in_phi_map || binding.masked) return "<masked>";
-        const Type type = frame.function->slots.at(binding.slot);
-        const Value& value = slot(frame, binding.slot);
-        if (std::holds_alternative<std::monostate>(value)) {
-            return frame.image->owns(type) ? "<moved>" : "<uninitialized>";
+    struct RenderedValue {
+        std::string text;
+        std::vector<DebugLocal> children{};
+    };
+
+    static std::string sanitize_debug_text(std::string_view raw) {
+        constexpr std::size_t max_chars = 128;
+        constexpr char hex[] = "0123456789abcdef";
+        std::string out = "\"";
+        std::size_t count = 0;
+        bool truncated = false;
+        for (unsigned char c : raw) {
+            if (count >= max_chars) {
+                truncated = true;
+                break;
+            }
+            switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20 || c == 0x7f) {
+                    out += "\\x";
+                    out += hex[(c >> 4) & 0xf];
+                    out += hex[c & 0xf];
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+            }
+            ++count;
         }
-        if (binding.type == "task::Priority")
-            return "task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)));
+        if (truncated) out += "...";
+        out.push_back('"');
+        return out;
+    }
+
+    static std::string debug_type_name(const Module& module, Type type, std::string_view unit, bool masked) {
+        auto with_unit = [&](std::string base) {
+            if (!unit.empty()) base += " [" + std::string(unit) + "]";
+            return base;
+        };
+        if (masked || type.kind == Type::Phi) {
+            if (type.kind == Type::PatientId) return "PatientId";
+            if (type.kind == Type::Phi) return "Phi";
+            return "Phi<" + debug_type_name(module, type, unit, false) + ">";
+        }
+        switch (type.kind) {
+        case Type::Unit: return "void";
+        case Type::I32: return with_unit("i32");
+        case Type::I64: return with_unit("i64");
+        case Type::U8: return "u8";
+        case Type::U16: return "u16";
+        case Type::U32: return "u32";
+        case Type::U64: return "u64";
+        case Type::F64: return with_unit("f64");
+        case Type::F32: return with_unit("f32");
+        case Type::Bool: return "bool";
+        case Type::Text: return "str";
+        case Type::Range: return "Range";
+        case Type::PatientId: return "PatientId";
+        case Type::Atomic: return "AtomicI32";
+        case Type::Channel: return "Channel<i32>";
+        case Type::TaskScope: return "TaskScope";
+        case Type::CellRef: return "CellRef";
+        case Type::RawPtr: return "RawPtr";
+        case Type::PointLps:
+        case Type::PointRas:
+        case Type::PointSpace: return std::string(module.spatial_label(type));
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps: return std::string(spatial_label(type));
+        case Type::Array: {
+            if (type.shape >= module.arrays.size()) return "[?; 0]";
+            const ArrayShape& arr = module.arrays[type.shape];
+            return "[" + debug_type_name(module, arr.element, arr.element_unit, arr.element_protected) + "; " +
+                   std::to_string(arr.length) + "]";
+        }
+        case Type::Struct: {
+            if (type.shape >= module.structures.size()) return "struct";
+            const StructShape& sh = module.structures[type.shape];
+            if (sh.vector_element)
+                return "Vec<" + debug_type_name(module, *sh.vector_element, sh.vector_element_unit,
+                                                sh.vector_element_protected) +
+                       ">";
+            if (sh.is_tuple) {
+                std::string out = "(";
+                for (std::size_t i = 0; i < sh.fields.size(); ++i) {
+                    if (i > 0) out += ", ";
+                    const std::string_view u = i < sh.field_units.size() ? std::string_view(sh.field_units[i]) : "";
+                    const bool p = i < sh.field_protected.size() ? sh.field_protected[i] : false;
+                    out += debug_type_name(module, sh.fields[i], u, p);
+                }
+                if (sh.fields.size() == 1) out += ",";
+                out.push_back(')');
+                return out;
+            }
+            if (sh.is_arc && !sh.fields.empty()) {
+                const std::string_view u = !sh.field_units.empty() ? std::string_view(sh.field_units[0]) : "";
+                const bool p = !sh.field_protected.empty() ? sh.field_protected[0] : false;
+                return "Arc<" + debug_type_name(module, sh.fields[0], u, p) + ">";
+            }
+            return !sh.name.empty() ? sh.name : "struct";
+        }
+        default: return "opaque";
+        }
+    }
+
+    RenderedValue render_value(const Module& module, const Value& value, Type type, std::string_view unit,
+                               bool masked, int depth) const {
+        constexpr int kMaxRenderDepth = 6;
+        constexpr std::size_t kMaxCollectionItems = 32;
+        constexpr std::size_t kMaxSummaryItems = 6;
+        // Never leak PHI / PatientId contents even if the user requested --show-strings.
+        if (masked || type.kind == Type::Phi || type.kind == Type::PatientId) return {"<masked>"};
+        if (type.kind == Type::Unit) return {"()"};
+        if (std::holds_alternative<std::monostate>(value))
+            return {module.owns(type) ? "<moved>" : "<uninitialized>"};
         switch (type.kind) {
         case Type::Text:
-        case Type::Phi:
-        case Type::PatientId: return "<masked>";
+            if (!show_strings_) return {"<masked>"};
+            return {sanitize_debug_text(as<std::string>(value))};
+        case Type::RawPtr: return {as<void*>(value) ? "<ptr>" : "null"};
         case Type::I32: case Type::I64:
         case Type::U8: case Type::U16: case Type::U32: case Type::U64:
         case Type::Range:
@@ -696,11 +807,262 @@ private:
         case Type::AffineLpsRas:
         case Type::AffineRasLps: {
             std::string text;
-            display(*frame.image, text, type, binding.unit, value);
-            return text;
+            display(module, text, type, unit, value);
+            return {std::move(text)};
         }
-        default: return "<opaque>";
+        case Type::Array: {
+            if (type.shape >= module.arrays.size()) return {"<opaque>"};
+            const ArrayShape& shape = module.arrays[type.shape];
+            const std::size_t len = shape.length > 0 ? static_cast<std::size_t>(shape.length) : 0;
+            const ObjectHandle* obj_ptr = std::get_if<ObjectHandle>(&value);
+            const ArrayHandle* arr_ptr = std::get_if<ArrayHandle>(&value);
+            if (obj_ptr) {
+                if (!*obj_ptr || (*obj_ptr)->released) return {"<moved>"};
+            } else if (arr_ptr) {
+                if (!*arr_ptr) return {"<moved>"};
+            } else {
+                return {"<opaque>"};
+            }
+            if (depth >= kMaxRenderDepth) return {"[... (" + std::to_string(len) + ")]"};
+            const std::string elem_type =
+                debug_type_name(module, shape.element, shape.element_unit, shape.element_protected);
+            std::string summary = "[";
+            std::vector<DebugLocal> children;
+            const std::size_t shown = std::min(len, kMaxCollectionItems);
+            children.reserve(shown + (len > kMaxCollectionItems ? 1 : 0));
+            for (std::size_t i = 0; i < shown; ++i) {
+                const Value* elem_val = nullptr;
+                if (obj_ptr) {
+                    if (i < (*obj_ptr)->children.size()) elem_val = &(*obj_ptr)->children[i];
+                } else {
+                    const auto& els = (*arr_ptr)->elements;
+                    if (els.size() == 1) elem_val = &els[0];
+                    else if (i < els.size()) elem_val = &els[i];
+                }
+                RenderedValue rv =
+                    elem_val ? render_value(module, *elem_val, shape.element, shape.element_unit,
+                                            shape.element_protected, depth + 1)
+                             : RenderedValue{"<uninitialized>"};
+                if (i < kMaxSummaryItems) {
+                    if (i > 0) summary += ", ";
+                    summary += rv.text;
+                }
+                DebugLocal child;
+                child.name = "[" + std::to_string(i) + "]";
+                child.type = elem_type;
+                child.value = rv.text;
+                child.children = std::move(rv.children);
+                children.push_back(std::move(child));
+            }
+            if (len > kMaxSummaryItems) summary += ", ... (+" + std::to_string(len - kMaxSummaryItems) + " more)";
+            summary += "]";
+            if (len > kMaxCollectionItems) {
+                DebugLocal trunc;
+                trunc.name = "...";
+                trunc.value = "<truncated " + std::to_string(len - kMaxCollectionItems) + " more>";
+                children.push_back(std::move(trunc));
+            }
+            return {std::move(summary), std::move(children)};
         }
+        case Type::Struct: {
+            if (type.shape >= module.structures.size()) return {"<opaque>"};
+            const StructShape& shape = module.structures[type.shape];
+            if (shape.opaque_resource || shape.sync_kind != StructShape::SyncKind::None || shape.is_closure)
+                return {"<opaque>"};
+            const auto* obj_ptr = std::get_if<ObjectHandle>(&value);
+            if (!obj_ptr || !*obj_ptr || (*obj_ptr)->released) return {"<moved>"};
+            const Object& obj = **obj_ptr;
+
+            if (shape.is_arc) {
+                if (!obj.arc || !obj.arc->box || obj.arc->box->released || obj.arc->box->children.empty() ||
+                    shape.fields.empty())
+                    return {"<opaque>"};
+                if (depth >= kMaxRenderDepth) return {"Arc(...)"};
+                const std::string_view fu = !shape.field_units.empty() ? std::string_view(shape.field_units[0]) : "";
+                const bool fp = !shape.field_protected.empty() ? shape.field_protected[0] : false;
+                RenderedValue inner = render_value(module, obj.arc->box->children[0], shape.fields[0], fu, fp, depth + 1);
+                DebugLocal child;
+                child.name = "value";
+                child.type = debug_type_name(module, shape.fields[0], fu, fp);
+                child.value = inner.text;
+                child.children = std::move(inner.children);
+                return {"Arc(" + child.value + ")", {std::move(child)}};
+            }
+
+            if (shape.vector_element) {
+                std::vector<const Value*> active;
+                active.reserve(obj.children.size());
+                for (std::size_t i = 0; i < obj.children.size(); ++i) {
+                    if (!obj.retain_gap.is_gap(i)) active.push_back(&obj.children[i]);
+                }
+                const std::size_t len = active.size();
+                if (depth >= kMaxRenderDepth) return {"Vec(len=" + std::to_string(len) + ")"};
+                const std::string elem_type = debug_type_name(
+                    module, *shape.vector_element, shape.vector_element_unit, shape.vector_element_protected);
+                std::string summary = "Vec(len=" + std::to_string(len) + ") [";
+                std::vector<DebugLocal> children;
+                const std::size_t shown = std::min(len, kMaxCollectionItems);
+                children.reserve(shown + (len > kMaxCollectionItems ? 1 : 0));
+                for (std::size_t i = 0; i < shown; ++i) {
+                    RenderedValue rv = render_value(
+                        module, *active[i], *shape.vector_element, shape.vector_element_unit,
+                        shape.vector_element_protected, depth + 1);
+                    if (i < kMaxSummaryItems) {
+                        if (i > 0) summary += ", ";
+                        summary += rv.text;
+                    }
+                    DebugLocal child;
+                    child.name = "[" + std::to_string(i) + "]";
+                    child.type = elem_type;
+                    child.value = rv.text;
+                    child.children = std::move(rv.children);
+                    children.push_back(std::move(child));
+                }
+                if (len > kMaxSummaryItems)
+                    summary += ", ... (+" + std::to_string(len - kMaxSummaryItems) + " more)";
+                summary += "]";
+                if (len > kMaxCollectionItems) {
+                    DebugLocal trunc;
+                    trunc.name = "...";
+                    trunc.value = "<truncated " + std::to_string(len - kMaxCollectionItems) + " more>";
+                    children.push_back(std::move(trunc));
+                }
+                return {std::move(summary), std::move(children)};
+            }
+
+            if (!shape.variants.empty()) {
+                if (obj.children.empty() || !std::holds_alternative<std::int32_t>(obj.children[0]))
+                    return {"<opaque>"};
+                const std::int32_t raw_tag = std::get<std::int32_t>(obj.children[0]);
+                if (raw_tag < 0 || static_cast<std::size_t>(raw_tag) >= shape.variants.size())
+                    return {"<opaque>"};
+                const std::size_t tag = static_cast<std::size_t>(raw_tag);
+                const std::string vname =
+                    (tag < shape.variant_names.size() && !shape.variant_names[tag].empty())
+                        ? shape.variant_names[tag]
+                        : ("variant_" + std::to_string(tag));
+                const std::string prefix = !shape.name.empty() ? (shape.name + "::") : "";
+                const auto& vtypes = shape.variants[tag];
+                if (vtypes.size() <= 1) return {prefix + vname};
+                if (depth >= kMaxRenderDepth) return {prefix + vname + "(...)"};
+                const bool is_struct_var = tag < shape.variant_is_struct.size() && shape.variant_is_struct[tag];
+                std::string summary = prefix + vname + (is_struct_var ? " { " : "(");
+                std::vector<DebugLocal> children;
+                for (std::size_t j = 1; j < vtypes.size(); ++j) {
+                    const std::string fname =
+                        (tag < shape.variant_field_names.size() && j < shape.variant_field_names[tag].size())
+                            ? shape.variant_field_names[tag][j]
+                            : ("_" + std::to_string(j - 1));
+                    const std::string_view fu =
+                        (tag < shape.variant_field_units.size() && j < shape.variant_field_units[tag].size())
+                            ? std::string_view(shape.variant_field_units[tag][j])
+                            : "";
+                    const bool fp =
+                        (tag < shape.variant_field_protected.size() && j < shape.variant_field_protected[tag].size())
+                            ? shape.variant_field_protected[tag][j]
+                            : false;
+                    RenderedValue rv =
+                        j < obj.children.size()
+                            ? render_value(module, obj.children[j], vtypes[j], fu, fp, depth + 1)
+                            : RenderedValue{"<uninitialized>"};
+                    if (j > 1) summary += ", ";
+                    if (is_struct_var) summary += fname + ": ";
+                    summary += rv.text;
+                    DebugLocal child;
+                    child.name = fname;
+                    child.type = debug_type_name(module, vtypes[j], fu, fp);
+                    child.value = rv.text;
+                    child.children = std::move(rv.children);
+                    children.push_back(std::move(child));
+                }
+                summary += is_struct_var ? " }" : ")";
+                return {std::move(summary), std::move(children)};
+            }
+
+            if (shape.is_tuple) {
+                if (shape.fields.empty()) return {"()"};
+                if (depth >= kMaxRenderDepth) return {"(...)"};
+                std::string summary = "(";
+                std::vector<DebugLocal> children;
+                const std::size_t shown = std::min(shape.fields.size(), kMaxCollectionItems);
+                for (std::size_t i = 0; i < shown; ++i) {
+                    const std::string_view fu =
+                        i < shape.field_units.size() ? std::string_view(shape.field_units[i]) : "";
+                    const bool fp = i < shape.field_protected.size() ? shape.field_protected[i] : false;
+                    RenderedValue rv =
+                        i < obj.children.size()
+                            ? render_value(module, obj.children[i], shape.fields[i], fu, fp, depth + 1)
+                            : RenderedValue{"<uninitialized>"};
+                    if (i < kMaxSummaryItems) {
+                        if (i > 0) summary += ", ";
+                        summary += rv.text;
+                    }
+                    DebugLocal child;
+                    child.name = "_" + std::to_string(i);
+                    child.type = debug_type_name(module, shape.fields[i], fu, fp);
+                    child.value = rv.text;
+                    child.children = std::move(rv.children);
+                    children.push_back(std::move(child));
+                }
+                if (shape.fields.size() == 1) summary += ",";
+                else if (shape.fields.size() > kMaxSummaryItems)
+                    summary += ", ... (+" + std::to_string(shape.fields.size() - kMaxSummaryItems) + " more)";
+                summary.push_back(')');
+                return {std::move(summary), std::move(children)};
+            }
+
+            // Preserve zero-field nominal guards/markers as <opaque>.
+            if (shape.fields.empty()) return {"<opaque>"};
+            if (depth >= kMaxRenderDepth)
+                return {(shape.name.empty() ? std::string("struct") : shape.name) + " { ... }"};
+            std::string summary = shape.name.empty() ? "{ " : (shape.name + " { ");
+            std::vector<DebugLocal> children;
+            const std::size_t shown = std::min(shape.fields.size(), kMaxCollectionItems);
+            for (std::size_t i = 0; i < shown; ++i) {
+                const std::string fname =
+                    (i < shape.field_names.size() && !shape.field_names[i].empty())
+                        ? shape.field_names[i]
+                        : ("_" + std::to_string(i));
+                const std::string_view fu =
+                    i < shape.field_units.size() ? std::string_view(shape.field_units[i]) : "";
+                const bool fp = i < shape.field_protected.size() ? shape.field_protected[i] : false;
+                RenderedValue rv =
+                    i < obj.children.size()
+                        ? render_value(module, obj.children[i], shape.fields[i], fu, fp, depth + 1)
+                        : RenderedValue{"<uninitialized>"};
+                if (i < kMaxSummaryItems) {
+                    if (i > 0) summary += ", ";
+                    summary += fname + ": " + rv.text;
+                }
+                DebugLocal child;
+                child.name = fname;
+                child.type = debug_type_name(module, shape.fields[i], fu, fp);
+                child.value = rv.text;
+                child.children = std::move(rv.children);
+                children.push_back(std::move(child));
+            }
+            if (shape.fields.size() > kMaxSummaryItems)
+                summary += ", ... (+" + std::to_string(shape.fields.size() - kMaxSummaryItems) + " more)";
+            summary += " }";
+            return {std::move(summary), std::move(children)};
+        }
+        default: return {"<opaque>"};
+        }
+    }
+
+    // 바인딩의 표시 텍스트 및 안전하게 검사 가능한 자식 목록을 만든다.
+    // PHI/PatientId는 항상 마스킹되며, 일반 문자열은 show_strings_ 옵션 시에만 표시된다.
+    RenderedValue render(const Frame& frame, const Binding& binding) const {
+        if (binding.slot == none) return {"()"};
+        if (frame.in_phi_map || binding.masked) return {"<masked>"};
+        const Type type = frame.function->slots.at(binding.slot);
+        const Value& value = slot(frame, binding.slot);
+        if (type.kind != Type::Unit && std::holds_alternative<std::monostate>(value)) {
+            return {frame.image->owns(type) ? "<moved>" : "<uninitialized>"};
+        }
+        if (binding.type == "task::Priority")
+            return {"task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)))};
+        return render_value(*frame.image, value, type, binding.unit, false, 0);
     }
 
     // 이 태스크의 프레임을 가장 안쪽부터 나열한다. 호출자는 자신이 중단된
@@ -729,7 +1091,12 @@ private:
             }
             for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
                 const auto& binding = **it;
-                DebugLocal local{binding.name, binding.type, render(*frame, binding)};
+                RenderedValue rv = render(*frame, binding);
+                DebugLocal local;
+                local.name = binding.name;
+                local.type = binding.type;
+                local.value = std::move(rv.text);
+                local.children = std::move(rv.children);
                 if (binding.slot != none && fn.slots.at(binding.slot) == Type::Atomic) {
                     if (auto cell = std::get_if<std::int32_t>(&slot(*frame, binding.slot))) local.atomic = *cell;
                 }
@@ -3174,7 +3541,9 @@ EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
                 run_mir_task(&session, &module, module.entry, {}, nullptr, nullptr, nullptr, false, true),
                 entry.pos);
         } else {
-            Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
+            Machine machine(module, out, audit, hits, debugger,
+                            options.before_input ? &options.before_input : nullptr,
+                            {}, nullptr, options.debug_show_strings);
             value = machine.run_entry();
         }
     } catch (const coop::Halt& halted) {

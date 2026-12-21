@@ -266,8 +266,13 @@ function fakeVscode(state = {}) {
     languages: {
       createDiagnosticCollection(name) {
         log.collections.push(name);
-        return { set: (uri, list) => log.diagnostics.set(uri.toString(), list),
-          delete: uri => log.diagnostics.delete(uri.toString()), dispose() {} };
+        const uris = new Map();
+        return {
+          set: (uri, list) => { uris.set(uri.toString(), uri); log.diagnostics.set(uri.toString(), list); },
+          delete: uri => { uris.delete(uri.toString()); log.diagnostics.delete(uri.toString()); },
+          *[Symbol.iterator]() { for (const [key, list] of log.diagnostics) yield [uris.get(key) || Uri.parse(key), list]; },
+          dispose() {}
+        };
       },
       registerCodeActionsProvider(selector, provider, metadata) {
         log.codeActions.push({ selector, provider, metadata });
@@ -502,16 +507,16 @@ const RESOLVE_CASES = [
     settings: { "salus.compilerPath": "tools/salus" }, expect: "$WS/tools/salus" },
   { id: "configured-missing", pins: "없는 파일은 설정 이름과 해석한 경로로 알린다", files: ["build"],
     settings: { "salus.compilerPath": "tools/missing" },
-    throws: "salus.compilerPath에 지정한 실행 파일을 찾을 수 없습니다. $WS/tools/missing" },
+    throws: "Cannot find executable specified in salus.compilerPath: $WS/tools/missing" },
   { id: "configured-directory", pins: "디렉터리는 실행 파일이 아니다", files: [], settings: { "salus.compilerPath": "./tools" },
-    throws: "salus.compilerPath에 지정한 실행 파일을 찾을 수 없습니다. $WS/tools" },
+    throws: "Cannot find executable specified in salus.compilerPath: $WS/tools" },
   { id: "not-executable", pins: "실행 권한이 없는 파일은 권한 확인을 안내한다", files: ["plain"],
-    settings: { "salus.compilerPath": "tools/plain" }, throws: "$WS/tools/plain의 실행 권한을 확인하세요." },
+    settings: { "salus.compilerPath": "tools/plain" }, throws: "Check execute permission for $WS/tools/plain." },
   { id: "lint-key", pins: "compilerPath가 비면 lint.compilerPath를 쓰고 그 이름으로 알린다", files: [],
     settings: { "salus.compilerPath": "  ", "salus.lint.compilerPath": "tools/missing" },
-    throws: "salus.lint.compilerPath에 지정한 실행 파일을 찾을 수 없습니다. $WS/tools/missing" },
+    throws: "Cannot find executable specified in salus.lint.compilerPath: $WS/tools/missing" },
   { id: "relative-outside-folder", pins: "작업 폴더 밖 문서에는 상대 경로를 쓸 수 없다", files: ["tool"], outside: true,
-    settings: { "salus.compilerPath": "tools/salus" }, throws: "작업 폴더가 없는 문서에는 salus.compilerPath에 절대 경로를 지정하세요." },
+    settings: { "salus.compilerPath": "tools/salus" }, throws: "Specify an absolute path in salus.compilerPath for a document without a workspace folder." },
   { id: "untitled-single-folder", pins: "제목 없는 문서는 폴더가 하나일 때 그 폴더를 쓴다", files: ["build"], untitled: true,
     settings: {}, expect: "$WS/compiler/prototype/build/salus" }
 ];
@@ -532,7 +537,7 @@ tableTest("resolveCompiler: 설정과 배치 → 선택한 컴파일러 표", { 
 test("resolveClang와 programDirectory: 설정 → 값 표", async t => {
   const dir = scratch(t);
   for (const [value, expect] of [["", ""], [" clang++-18 ", "clang++-18"],
-    [path.join(dir, "none"), new Error(`salus.native.clangPath에 지정한 실행 파일을 찾을 수 없습니다. ${path.join(dir, "none")}`)]]) {
+    [path.join(dir, "none"), new Error(`Cannot find executable specified in salus.native.clangPath: ${path.join(dir, "none")}`)]]) {
     const { vscode } = fakeVscode({ settings: { "salus.native.clangPath": value } });
     const { resolveClang } = fresh("compiler.cjs", { vscode });
     if (expect instanceof Error) await assert.rejects(resolveClang(Uri.file("/w/a.sal")), { message: expect.message });
@@ -548,22 +553,22 @@ test("resolveClang와 programDirectory: 설정 → 값 표", async t => {
 // 각 행: 신뢰·문서 상태 → savedSource의 반환 URI(문자열), undefined 또는 예외 메시지.
 const SAVED_SOURCE_CASES = [
   { id: "untrusted", pins: "신뢰하지 않은 창에서는 실행하지 않는다", trusted: false, doc: {},
-    throws: "신뢰한 작업 공간에서만 Salus 프로그램을 실행할 수 있습니다." },
-  { id: "no-editor", pins: "인수도 활성 편집기도 없으면 파일을 열라고 한다", doc: null, throws: "실행할 Salus 파일을 여세요." },
-  { id: "other-language", pins: "Salus가 아닌 문서는 거부한다", doc: { languageId: "plaintext" }, throws: "실행할 Salus 파일을 여세요." },
+    throws: "Salus programs can only run in a trusted workspace." },
+  { id: "no-editor", pins: "인수도 활성 편집기도 없으면 파일을 열라고 한다", doc: null, throws: "Open a Salus file to run." },
+  { id: "other-language", pins: "Salus가 아닌 문서는 거부한다", doc: { languageId: "plaintext" }, throws: "Open a Salus file to run." },
   { id: "virtual-scheme", pins: "file·vscode-remote가 아닌 저장 문서는 거부한다", doc: { scheme: "git" },
-    throws: "실행할 문서를 로컬 또는 원격 파일로 저장하세요." },
+    throws: "Save the document to a local or remote file to run." },
   { id: "clean", pins: "저장된 문서는 다시 저장하지 않고 그 URI다", doc: {}, expect: "file:///w/app.sal", saved: 0 },
   { id: "dirty", pins: "편집 중인 문서는 저장한 뒤 그 URI다", doc: { isDirty: true }, expect: "file:///w/app.sal", saved: 1 },
   { id: "save-failed", pins: "저장이 실패하면 중단한다", doc: { isDirty: true, save: async () => false },
-    throws: "파일을 저장하지 못해 중단했습니다." },
+    throws: "Cancelled because the file could not be saved." },
   { id: "untitled-saved", pins: "제목 없는 문서는 workspace.save가 고른 URI다", doc: { untitled: true },
     save: async () => Uri.file("/w/new.sal"), expect: "file:///w/new.sal" },
   { id: "untitled-cancelled", pins: "저장을 취소하면 undefined다", doc: { untitled: true }, save: async () => undefined, expect: undefined },
   { id: "untitled-no-save-api", pins: "workspace.save가 없는 VS Code에서는 먼저 저장하라고 한다", doc: { untitled: true },
-    throws: "먼저 파일을 저장하세요." },
+    throws: "Save the file first." },
   { id: "untitled-virtual", pins: "가상 파일 시스템에 저장하면 거부한다", doc: { untitled: true },
-    save: async () => new Uri("vscode-vfs", "/w/new.sal"), throws: "로컬 또는 원격 파일로 저장된 Salus 문서만 실행할 수 있습니다." }
+    save: async () => new Uri("vscode-vfs", "/w/new.sal"), throws: "Only Salus documents saved as local or remote files can run." }
 ];
 
 tableTest("savedSource: 문서 상태 → 실행할 URI 표", { SAVED_SOURCE_CASES }, async () => {
@@ -604,10 +609,10 @@ test("projectEntry·savedProgram: .salproj → 시작 파일 표(실제 컴파�
   assert.equal(single.uri.toString(), "file://" + path.join(REPO, "examples/hello.sal"));
   // 컴파일러가 실패하거나 프로토콜에 맞지 않는 JSON을 돌려주면 각각 다른 안내로 거부한다.
   for (const [script, message] of [
-    ["exit 1", ".salproj를 읽을 수 없습니다. 문제 패널의 진단과 salus.compilerPath(0.33 이상)를 확인하세요."],
-    ["echo 'not json'", ".salproj를 읽을 수 없습니다. 문제 패널의 진단과 salus.compilerPath(0.33 이상)를 확인하세요."],
-    [`echo '{"salusProject":1,"entry":"relative.sal"}'`, "컴파일러가 .salproj의 시작 파일 경로를 반환하지 않았습니다."],
-    [`echo '{"salusProject":2,"entry":"/w/app.sal"}'`, "컴파일러가 .salproj의 시작 파일 경로를 반환하지 않았습니다."]]) {
+    ["exit 1", "Cannot read .salproj. Check diagnostics in the Problems panel and salus.compilerPath (>= 0.33)."],
+    ["echo 'not json'", "Cannot read .salproj. Check diagnostics in the Problems panel and salus.compilerPath (>= 0.33)."],
+    [`echo '{"salusProject":1,"entry":"relative.sal"}'`, "The compiler did not return an entry file path for .salproj."],
+    [`echo '{"salusProject":2,"entry":"/w/app.sal"}'`, "The compiler did not return an entry file path for .salproj."]]) {
     const fake = writeExecutable(path.join(dir, "fake-project"), "#!/bin/sh\n" + script + "\n");
     const { vscode: other } = fakeVscode({ settings: { "salus.compilerPath": fake } });
     await assert.rejects(fresh("compiler.cjs", { vscode: other }).projectEntry(project, context(dir)), { message }, script);
@@ -629,7 +634,7 @@ const REPLAY_ARGS_CASES = [
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", runMode: "mir" }, debug: false,
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--engine", "mir"] },
   { id: "native", pins: "네이티브 재생은 없다", config: { replayFile: "/r/a.salrec", program: "/w/app.sal", runMode: "native" },
-    debug: false, throws: "실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요." },
+    debug: false, throws: "Select AST or MIR interpreter to replay recordings." },
   { id: "sources-debug", pins: "판별 원문 저장소는 --sources-from으로 넘기고 디버거 재생은 --debug --editor다",
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", replayInput: "/r/in.txt", sourcesFrom: "/r/kept" }, debug: true,
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--input", "/r/in.txt", "--sources-from", "/r/kept", "--debug", "--editor"] },
@@ -673,62 +678,62 @@ const RECORD_ARGS_CASES = [
 const RESOLVE_RECORDING_CASES = [
   { id: "untouched", pins: "기록·재생 설정이 없으면 같은 객체다", config: { program: "/w/app.sal" }, same: true },
   { id: "authenticate-without-store", pins: "출력 저장소가 없는 인증 설정은 거부한다", config: { authenticateSources: true },
-    throws: "authenticateSources는 keepSources 또는 resumeKeepSources와 함께 쓰는 불리언입니다." },
+    throws: "authenticateSources must be a boolean used with keepSources or resumeKeepSources." },
   { id: "require-auth-without-store", pins: "입력 저장소가 없는 인증 요구는 거부한다", config: { requireSourceAuth: true },
-    throws: "requireSourceAuth는 sourcesFrom과 함께 쓰는 불리언입니다." },
+    throws: "requireSourceAuth must be a boolean used with sourcesFrom." },
   { id: "record-folder", pins: "recordFile은 작업 폴더 기준이다", config: { recordFile: "out/a.salrec" }, folder: "/w",
     expect: { recordFile: "/w/out/a.salrec" } },
   { id: "record-no-folder", pins: "폴더가 없으면 프로그램의 디렉터리 기준이다", config: { recordFile: "a.salrec" },
     expect: { recordFile: "/p/src/a.salrec" } },
   { id: "record-blank", pins: "빈 recordFile은 거부한다", config: { recordFile: " " },
-    throws: "recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요." },
+    throws: "Specify a new recording path in recordFile and remove replay settings." },
   { id: "record-and-replay", pins: "기록과 재생을 함께 쓸 수 없다", config: { recordFile: "a.salrec", replayFile: "b.salrec" },
-    throws: "recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요." },
+    throws: "Specify a new recording path in recordFile and remove replay settings." },
   { id: "replay-folder", pins: "replayFile과 replayInput은 작업 폴더 기준이다",
     config: { replayFile: "r/a.salrec", replayInput: "r/in.txt" }, folder: "/w",
     expect: { replayFile: "/w/r/a.salrec", replayInput: "/w/r/in.txt" } },
   { id: "replay-absolute", pins: "절대 경로는 그대로다", config: { replayFile: "/abs/a.salrec" }, expect: { replayFile: "/abs/a.salrec" } },
   { id: "input-only", pins: "replayInput만 있으면 기록 파일을 요구한다", config: { replayInput: "in.txt" },
-    throws: "replayFile에 .salrec 파일 경로를 지정하세요." },
+    throws: "Specify a .salrec file path in replayFile." },
   { id: "replay-schedule", pins: "기록은 자체 스케줄을 쓰므로 스케줄 설정과 함께 쓸 수 없다",
-    config: { replayFile: "a.salrec", scheduleFingerprint: "v1" }, throws: "실행 기록은 자체 스케줄을 사용합니다. 스케줄 탐색 설정을 제거하세요." },
+    config: { replayFile: "a.salrec", scheduleFingerprint: "v1" }, throws: "Recordings use their own schedule; remove schedule exploration settings." },
   { id: "replay-blank-input", pins: "빈 replayInput은 거부한다", config: { replayFile: "a.salrec", replayInput: "" },
-    throws: "replayInput에 기록한 프로그램의 입력 파일을 지정하세요." },
+    throws: "Specify the recorded program's input file in replayInput." },
   { id: "keep-folder", pins: "keepSources는 recordFile과 같이 작업 폴더 기준이다", config: { recordFile: "a.salrec", keepSources: "kept" },
     folder: "/w", expect: { recordFile: "/w/a.salrec", keepSources: "/w/kept" } },
   { id: "keep-without-record", pins: "recordFile 없는 keepSources는 거부한다", config: { keepSources: "kept" },
-    throws: "keepSources는 recordFile과 함께 지정하세요." },
+    throws: "keepSources must be paired with recordFile." },
   { id: "keep-with-replay", pins: "재생 구성의 keepSources도 거부한다", config: { replayFile: "a.salrec", keepSources: "kept" },
-    throws: "keepSources는 recordFile과 함께 지정하세요." },
+    throws: "keepSources must be paired with recordFile." },
   { id: "keep-blank", pins: "빈 keepSources는 거부한다", config: { recordFile: "a.salrec", keepSources: " " },
-    throws: "keepSources에 판별 원문을 저장할 디렉터리 경로를 지정하세요." },
+    throws: "Specify a directory path in keepSources for the source store." },
   { id: "sources-folder", pins: "sourcesFrom은 replayFile과 같이 작업 폴더 기준이다", config: { replayFile: "r/a.salrec", sourcesFrom: "r/kept" },
     folder: "/w", expect: { replayFile: "/w/r/a.salrec", sourcesFrom: "/w/r/kept" } },
   { id: "sources-without-replay", pins: "replayFile 없는 sourcesFrom은 기록 파일을 요구한다", config: { sourcesFrom: "kept" },
-    throws: "replayFile에 .salrec 파일 경로를 지정하세요." },
+    throws: "Specify a .salrec file path in replayFile." },
   { id: "sources-with-record", pins: "기록하는 구성에는 sourcesFrom을 쓸 수 없다", config: { recordFile: "a.salrec", sourcesFrom: "kept" },
-    throws: "recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요." },
+    throws: "Specify a new recording path in recordFile and remove replay settings." },
   { id: "sources-blank", pins: "빈 sourcesFrom은 거부한다", config: { replayFile: "a.salrec", sourcesFrom: "" },
-    throws: "sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요." },
+    throws: "Specify the source store directory in sourcesFrom." },
   { id: "resume-record-folder", pins: "resumeRecordFile은 replayFile과 같이 작업 폴더 기준이다",
     config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeRecordFile: "r/next.salrec", resumeKeepSources: "r/kept" },
     folder: "/w", expect: { replayFile: "/w/r/a.salrec", resumeRecordFile: "/w/r/next.salrec", resumeKeepSources: "/w/r/kept" } },
   { id: "resume-keep-without-record", pins: "resumeKeepSources는 새 기록과 함께 쓴다",
     config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeKeepSources: "r/kept" },
-    throws: "resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리 경로를 지정하세요." },
+    throws: "resumeKeepSources requires resumeRecordFile and a source store directory." },
   { id: "resume-record-no-folder", pins: "폴더가 없으면 프로그램의 디렉터리 기준이다",
     config: { replayFile: "/abs/a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" },
     expect: { resumeRecordFile: "/p/src/next.salrec" } },
   { id: "resume-record-without-resume", pins: "resumeAfterEnd 없는 resumeRecordFile은 구성 오류다",
-    config: { replayFile: "a.salrec", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+    config: { replayFile: "a.salrec", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path." },
   { id: "resume-record-not-true", pins: "resumeAfterEnd가 true가 아니면(문자열 포함) 구성 오류다",
-    config: { replayFile: "a.salrec", resumeAfterEnd: "yes", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+    config: { replayFile: "a.salrec", resumeAfterEnd: "yes", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path." },
   { id: "resume-record-without-replay", pins: "replayFile 없는 resumeRecordFile은 구성 오류다",
-    config: { resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+    config: { resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path." },
   { id: "resume-record-with-record", pins: "기록하는 구성(recordFile)에는 resumeRecordFile을 쓸 수 없다",
-    config: { recordFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+    config: { recordFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path." },
   { id: "resume-record-blank", pins: "빈 resumeRecordFile은 거부한다",
-    config: { replayFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: " " }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." }
+    config: { replayFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: " " }, throws: "resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path." }
 ];
 
 tableTest("replayArgs·recordArgs·resolveRecording: 구성 → 인수와 경로 표",
@@ -753,17 +758,17 @@ tableTest("replayArgs·recordArgs·resolveRecording: 구성 → 인수와 경로
 const RECORD_RUN_CASES = [
   { id: "supplied-embedded", pins: "합성 입력을 포함한 기록은 --input과 --embed-input을 함께 넘긴다", engine: "ast",
     supplied: { file: "/r/a.salrec", input: "/r/in.txt", embedInput: true },
-    expect: ["AST 실행 기록", ["run", "--engine", "ast", "--record", "/r/a.salrec", "--input", "/r/in.txt", "--embed-input", "/w/app.sal"]] },
+    expect: ["AST Recording Run", ["run", "--engine", "ast", "--record", "/r/a.salrec", "--input", "/r/in.txt", "--embed-input", "/w/app.sal"]] },
   { id: "native-setting", pins: "설정이 ast가 아니면(native 포함) MIR로 기록한다", engine: "native", supplied: { file: "/r/a.salrec" },
-    expect: ["MIR 실행 기록", ["run", "--engine", "mir", "--record", "/r/a.salrec", "/w/app.sal"]] },
+    expect: ["MIR Recording Run", ["run", "--engine", "mir", "--record", "/r/a.salrec", "/w/app.sal"]] },
   { id: "embed-without-input", pins: "포함할 입력 없이 --embed-input을 요구하면 거부한다", supplied: { file: "/r/a.salrec", embedInput: true },
-    throws: "포함할 합성 테스트 입력 파일을 선택하세요." },
+    throws: "Select a synthetic test input file to embed." },
   { id: "not-a-uri", pins: "URI가 아닌 기록 경로는 거부한다", supplied: { file: "/r/a.salrec", raw: true },
-    throws: "확장 호스트에서 열 수 있는 파일을 선택하세요." },
+    throws: "Select a file accessible from the extension host." },
   { id: "dialog-terminal", pins: "대화 상자로 고르면 .sal을 .salrec으로 바꾼 기본 경로를 제안하고 터미널 입력은 --input이 없다",
-    saveDialog: "/r/picked.salrec", pick: "터미널 입력",
-    expect: ["AST 실행 기록", ["run", "--engine", "ast", "--record", "/r/picked.salrec", "/w/app.sal"]],
-    defaultUri: "file:///w/app.salrec", choices: ["터미널 입력", "입력 파일 사용", "합성 테스트 입력 포함"] },
+    saveDialog: "/r/picked.salrec", pick: "Terminal input",
+    expect: ["AST Recording Run", ["run", "--engine", "ast", "--record", "/r/picked.salrec", "/w/app.sal"]],
+    defaultUri: "file:///w/app.salrec", choices: ["Terminal input", "Use input file", "Include synthetic test input"] },
   { id: "dialog-cancelled", pins: "저장 대화 상자를 취소하면 실행하지 않는다", saveDialog: undefined, expect: undefined }
 ];
 
@@ -810,7 +815,7 @@ test("replayRecording: a finished revision recording asks for its source store f
     return { log, result };
   };
   const folder = Uri.file("/r/kept");
-  const base = { name: "Salus 기록 재생 · revised.salrec", type: "salus", request: "launch", program: "/w/app.sal",
+  const base = { name: "Salus Recording Replay - revised.salrec", type: "salus", request: "launch", program: "/w/app.sal",
     replayFile: record.fsPath };
   // 폴더 선택을 취소하면 디버거를 시작하지 않는다.
   const cancelled = await run({ openDialog: undefined });
@@ -818,7 +823,7 @@ test("replayRecording: a finished revision recording asks for its source store f
   assert.deepEqual(cancelled.log.started, []);
   assert.deepEqual(cancelled.log.dialogs.map(([kind, options]) => [kind, options.title, options.canSelectFiles,
     options.canSelectFolders, options.canSelectMany, options.defaultUri.fsPath]),
-    [["open", "기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택", false, true, false, dir]]);
+    [["open", "Select Source Store Directory (keepSources) for Recording", false, true, false, dir]]);
   // 고르면 sourcesFrom을 실은 디버거 재생이다.
   const picked = await run({ openDialog: [folder] });
   await picked.result;
@@ -828,7 +833,7 @@ test("replayRecording: a finished revision recording asks for its source store f
   const external = await run({ fields: { input: "external" }, openDialog: [folder] });
   await external.result;
   assert.deepEqual(external.log.dialogs.map(([, options]) => options.title),
-    ["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택", "기록할 때 사용한 입력 파일 선택"]);
+    ["Select Source Store Directory (keepSources) for Recording", "Select Input File Used During Recording"]);
   assert.deepEqual(external.log.started[0].config, { ...base, replayInput: "/r/kept", sourcesFrom: "/r/kept",
     stopOnEntry: true, stopOnPanic: true });
   // 넘겨받은 저장소는 다시 묻지 않는다.
@@ -837,8 +842,7 @@ test("replayRecording: a finished revision recording asks for its source store f
   assert.deepEqual([supplied.log.dialogs, supplied.log.started[0].config.sourcesFrom], [[], "/r/kept"]);
   // 끝난 자리를 담지 않은 이전 판의 여러 판 중단 기록은 열지 않고, 폴더도 묻지 않는다(다시 기록하라고 알린다).
   const interrupted = await run({ fields: { interrupted: true, sourcesFrom: false }, openDialog: [folder] });
-  await assert.rejects(interrupted.result, { message: "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 " +
-    "재생할 수 없습니다. Salus를 갱신한 뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info)." });
+  await assert.rejects(interrupted.result, { message: "Interrupted recording from an older Salus lacks end location metadata. Re-record after updating Salus." });
   assert.deepEqual([interrupted.log.dialogs, interrupted.log.started], [[], []]);
 });
 
@@ -874,16 +878,16 @@ test("replayRecording: an interrupted recording opens up to where it ended; the 
     const target = { uri: Uri.file("/w/app.sal"), source: "/w/app.sal", compiler: tool(shapes[shape]), cwd: dir };
     return { log, result: replayRecording(target, { file: record }) };
   };
-  const base = { name: "Salus 기록 재생 · stopped.salrec", type: "salus", request: "launch", program: "/w/app.sal",
+  const base = { name: "Salus Recording Replay - stopped.salrec", type: "salus", request: "launch", program: "/w/app.sal",
     replayFile: record.fsPath, stopOnEntry: true, stopOnPanic: true };
   const ended = await run("ended", [Uri.file("/r/input.txt")]);
   await ended.result;
-  assert.deepEqual(ended.log.dialogs.map(([, options]) => options.title), ["기록할 때 사용한 입력 파일 선택"]);
+  assert.deepEqual(ended.log.dialogs.map(([, options]) => options.title), ["Select Input File Used During Recording"]);
   assert.deepEqual(ended.log.started.map(s => [s.config, s.options]), [[{ ...base, replayInput: "/r/input.txt" }, undefined]]);
   const cancelled = await run("endedSources", undefined);
   await cancelled.result;
   assert.deepEqual([cancelled.log.dialogs.map(([, options]) => options.title), cancelled.log.started],
-    [["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택"], []]);
+    [["Select Source Store Directory (keepSources) for Recording"], []]);
   const stored = await run("endedSources", [Uri.file("/r/kept")]);
   await stored.result;
   assert.deepEqual(stored.log.started.map(s => s.config), [{ ...base, sourcesFrom: "/r/kept" }]);
@@ -895,14 +899,12 @@ test("replayRecording: an interrupted recording opens up to where it ended; the 
     const opened = await run(shape, [Uri.file("/r/kept")]);
     await opened.result;
     assert.deepEqual([opened.log.dialogs.map(([, options]) => options.title), opened.log.started.map(s => s.config)],
-      [["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택"], [{ ...base, sourcesFrom: "/r/kept" }]], shape);
+      [["Select Source Store Directory (keepSources) for Recording"], [{ ...base, sourcesFrom: "/r/kept" }]], shape);
   }
-  const interrupted = "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 수 없습니다. Salus를 갱신한 " +
-    "뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info).";
+  const interrupted = "Interrupted recording from an older Salus lacks end location metadata. Re-record after updating Salus.";
   for (const [shape, message] of [
     ["old", interrupted], ["single", interrupted],
-    ["unnumbered", "이전 판 Salus가 저장한 여러 판 기록이라 함수 본문을 적용한 정지의 순번을 담고 있지 않아 재생할 수 없습니다. " +
-      "Salus를 갱신한 뒤 keepSources를 지정해 같은 세션을 다시 기록하면 판별 원문 저장소로 재생할 수 있습니다(CLI: replay --info)."]]) {
+    ["unnumbered", "Recording came from an older Salus without reload stop sequence numbers. Re-record with keepSources after updating Salus."]]) {
     const refused = await run(shape, [Uri.file("/r/kept")]);
     await assert.rejects(refused.result, { message }, shape);
     assert.deepEqual([refused.log.dialogs, refused.log.started], [[], []], shape);
@@ -945,7 +947,7 @@ const taskView = task => ({
 });
 const RUN_VIEW = { source: "salus", definition: "salus", scope: "ws", options: { cwd: "$WS/src" },
   matchers: ["$salus-compiler"], group: undefined, presentation: { reveal: 1, focus: true, panel: 2, clear: true } };
-const BUILD_VIEW = { ...RUN_VIEW, name: "빌드: app.sal", command: "$SALUS", args: ["build", "-o", "$WS/src/.salus-build/app", "$WS/src/app.sal"],
+const BUILD_VIEW = { ...RUN_VIEW, name: "Build: app.sal", command: "$SALUS", args: ["build", "-o", "$WS/src/.salus-build/app", "$WS/src/app.sal"],
   group: "build-group", presentation: { reveal: 1, focus: false, panel: 2, clear: true } };
 const SRC_URI = names => Uri.file(names.$WS + "/src/app.sal");
 
@@ -953,85 +955,85 @@ const SRC_URI = names => Uri.file(names.$WS + "/src/app.sal");
 const TASK_CASES = [
   { id: "run-default-ast", pins: "설정이 없으면 AST 인터프리터로 실행하고 소스 디렉터리에서 연다",
     act: ({ commands, names }) => commands.get("salus.runFile")(SRC_URI(names)),
-    tasks: [{ ...RUN_VIEW, name: "실행: app.sal", command: "$SALUS", args: ["run", "$WS/src/app.sal"] }] },
+    tasks: [{ ...RUN_VIEW, name: "Run: app.sal", command: "$SALUS", args: ["run", "$WS/src/app.sal"] }] },
   { id: "run-mir-setting", pins: "salus.run.engine이 mir이면 --engine mir다", settings: { "salus.run.engine": "mir" },
     act: ({ commands, names }) => commands.get("salus.runFile")(SRC_URI(names)),
-    tasks: [{ ...RUN_VIEW, name: "실행: app.sal", command: "$SALUS", args: ["run", "--engine", "mir", "$WS/src/app.sal"] }] },
+    tasks: [{ ...RUN_VIEW, name: "Run: app.sal", command: "$SALUS", args: ["run", "--engine", "mir", "$WS/src/app.sal"] }] },
   { id: "run-with-pick", pins: "실행 방식 선택은 세 방식을 보여 주고 고른 방식으로 실행한다",
     picks: [items => items.find(i => i.mode === "mir")],
     act: ({ commands, names }) => commands.get("salus.runFileWith")(SRC_URI(names)),
-    tasks: [{ ...RUN_VIEW, name: "실행: app.sal", command: "$SALUS", args: ["run", "--engine", "mir", "$WS/src/app.sal"] }],
-    pick: { labels: ["AST 인터프리터", "MIR 인터프리터", "네이티브 빌드 후 실행"],
-      options: { title: "Salus 실행 방식", placeHolder: "이번에 사용할 실행 방식을 선택하세요." } } },
+    tasks: [{ ...RUN_VIEW, name: "Run: app.sal", command: "$SALUS", args: ["run", "--engine", "mir", "$WS/src/app.sal"] }],
+    pick: { labels: ["AST Interpreter", "MIR Interpreter", "Build Native & Run"],
+      options: { title: "Salus Execution Mode", placeHolder: "Select execution mode for this run." } } },
   { id: "run-with-cancel", pins: "실행 방식 선택을 취소하면 작업이 없다", picks: [() => undefined],
     act: ({ commands, names }) => commands.get("salus.runFileWith")(SRC_URI(names)), tasks: [] },
   { id: "trace", pins: "요구사항 추적은 trace FILE이다", act: ({ commands, names }) => commands.get("salus.traceFile")(SRC_URI(names)),
-    tasks: [{ ...RUN_VIEW, name: "요구사항 추적: app.sal", command: "$SALUS", args: ["trace", "$WS/src/app.sal"] }] },
+    tasks: [{ ...RUN_VIEW, name: "Trace Requirements: app.sal", command: "$SALUS", args: ["trace", "$WS/src/app.sal"] }] },
   { id: "verify-needs-project", pins: ".sal에서 프로젝트 검증을 부르면 .salproj를 열라고 한다",
     act: ({ commands, names }) => commands.get("salus.verifyProject")(SRC_URI(names)), tasks: [],
-    errors: ["검증할 .salproj 파일을 여세요."] },
+    errors: ["Open a .salproj file to verify."] },
   { id: "verify-project", pins: ".salproj의 시작 파일을 컴파일러에 물어 verify PROJECT를 그 디렉터리에서 실행한다", projectDoc: true,
     act: ({ commands, names }) => commands.get("salus.verifyProject")(Uri.file(names.$WS + "/app.salproj")),
-    tasks: [{ ...RUN_VIEW, name: "프로젝트 검증: app.sal", command: "$SALUS", args: ["verify", "$WS/app.salproj"] }] },
+    tasks: [{ ...RUN_VIEW, name: "Verify Project: app.sal", command: "$SALUS", args: ["verify", "$WS/app.salproj"] }] },
   { id: "repl", pins: "REPL은 문제 일치자 없이 repl FILE이다", act: ({ commands, names }) => commands.get("salus.startRepl")(SRC_URI(names)),
     tasks: [{ ...RUN_VIEW, name: "REPL: app.sal", command: "$SALUS", args: ["repl", "$WS/src/app.sal"], matchers: [] }] },
   { id: "build", pins: "네이티브 빌드는 소스 옆 .salus-build/<이름>에 만들고 경로를 알린다",
     act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)), tasks: [BUILD_VIEW],
-    infos: ["빌드한 실행 파일은 $WS/src/.salus-build/app에 있습니다."] },
+    infos: ["Built executable: $WS/src/.salus-build/app"] },
   { id: "build-clang", pins: "salus.native.clangPath는 SALUS_CLANGXX 환경 변수로 넘긴다",
     settings: { "salus.native.clangPath": "clang++-18" },
     act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)),
     tasks: [{ ...BUILD_VIEW, options: { cwd: "$WS/src", env: { SALUS_CLANGXX: "clang++-18" } } }],
-    infos: ["빌드한 실행 파일은 $WS/src/.salus-build/app에 있습니다."] },
+    infos: ["Built executable: $WS/src/.salus-build/app"] },
   { id: "build-and-run-workers", pins: "빌드가 성공하면 산출물을 워커 설정과 함께 문제 일치자 없이 실행한다",
     settings: { "salus.native.jobWorkers": 2, "salus.native.workerPriorities": [["High", "Normal"], ["Low", "Normal"]],
       "salus.native.jobStats": true },
     act: ({ commands, names }) => commands.get("salus.buildAndRunFile")(SRC_URI(names)),
-    tasks: [BUILD_VIEW, { ...RUN_VIEW, name: "실행: app.sal", command: "$WS/src/.salus-build/app", matchers: [],
+    tasks: [BUILD_VIEW, { ...RUN_VIEW, name: "Run: app.sal", command: "$WS/src/.salus-build/app", matchers: [],
       args: ["--job-workers", "2", "--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal", "--job-stats"] }] },
   { id: "build-failed", pins: "빌드가 0이 아닌 코드로 끝나면 실행하지 않고 알린다", exits: [3],
     act: ({ commands, names }) => commands.get("salus.buildAndRunFile")(SRC_URI(names)), tasks: [BUILD_VIEW],
-    errors: ["app.sal 빌드를 완료하지 못했습니다. 작업 터미널을 확인하세요."] },
+    errors: ["Build failed for app.sal. Check the task terminal."] },
   { id: "bad-workers", pins: "jobWorkers는 -1~64 정수다", settings: { "salus.native.jobWorkers": 65 },
     act: ({ commands, names }) => commands.get("salus.buildAndRunFile")(SRC_URI(names)), tasks: [],
-    errors: ["salus.native.jobWorkers에 -1부터 64까지의 정수를 입력하세요."] },
+    errors: ["Set salus.native.jobWorkers to an integer from -1 to 64."] },
   { id: "bad-priorities", pins: "한 워커의 등급 목록에 중복이 있으면 거부한다", settings: { "salus.native.workerPriorities": [["High", "High"]] },
     act: ({ commands, names }) => commands.get("salus.buildAndRunFile")(SRC_URI(names)), tasks: [],
-    errors: ["salus.native.workerPriorities에는 워커별로 High, Normal, Low를 중복 없이 나열하세요."] },
+    errors: ["List High, Normal, Low without duplicates for each worker in salus.native.workerPriorities."] },
   { id: "workers-mismatch", pins: "워커 수와 목록 수가 다르면 거부한다",
     settings: { "salus.native.jobWorkers": 1, "salus.native.workerPriorities": [["High"], ["Low"]] },
     act: ({ commands, names }) => commands.get("salus.buildAndRunFile")(SRC_URI(names)), tasks: [],
-    errors: ["salus.native.jobWorkers를 -1 또는 워커별 우선순위 목록 수로 설정하세요."] },
+    errors: ["Set salus.native.jobWorkers to -1 or match the length of salus.native.workerPriorities."] },
   { id: "untrusted", pins: "신뢰하지 않은 창에서는 작업을 만들지 않는다", trusted: false,
     act: ({ commands, names }) => commands.get("salus.runFile")(SRC_URI(names)), tasks: [],
-    errors: ["신뢰한 작업 공간에서만 Salus 프로그램을 실행할 수 있습니다."] },
+    errors: ["Salus programs can only run in a trusted workspace."] },
   { id: "program-exit-code", pins: "디버거용 runProgram은 작업의 종료 코드로 끝난다", exits: [7],
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "ast"), result: 7,
-    tasks: [{ ...RUN_VIEW, name: "실행: app.sal", command: "$SALUS", args: ["run", "$WS/src/app.sal"] }] },
+    tasks: [{ ...RUN_VIEW, name: "Run: app.sal", command: "$SALUS", args: ["run", "$WS/src/app.sal"] }] },
   { id: "program-unknown-mode", pins: "모르는 실행 방식은 거부한다", act: ({ runProgram, names }) => runProgram(SRC_URI(names), "wasm"),
-    rejects: "Salus 실행 방식을 ast, mir, native 중에서 선택하세요.", tasks: [] },
+    rejects: "Select a Salus execution mode: ast, mir, or native.", tasks: [] },
   { id: "program-record", pins: "기록 실행은 실행 방식을 고르지 않았으면 MIR이다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), undefined, { recordFile: "/r/a.salrec" }), result: 0,
-    tasks: [{ ...RUN_VIEW, name: "실행 기록: app.sal", command: "$SALUS",
+    tasks: [{ ...RUN_VIEW, name: "Record Run: app.sal", command: "$SALUS",
       args: ["run", "--engine", "mir", "--record", "/r/a.salrec", "$WS/src/app.sal"] }] },
   { id: "program-record-keep", pins: "디버거 없는 기록도 keepSources를 넘겨 salus run의 사용법 오류를 그대로 보인다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), undefined, { recordFile: "/r/a.salrec", keepSources: "/r/kept" }),
-    result: 0, tasks: [{ ...RUN_VIEW, name: "실행 기록: app.sal", command: "$SALUS",
+    result: 0, tasks: [{ ...RUN_VIEW, name: "Record Run: app.sal", command: "$SALUS",
       args: ["run", "--engine", "mir", "--record", "/r/a.salrec", "--keep-sources", "/r/kept", "$WS/src/app.sal"] }] },
   { id: "program-replay-sources", pins: "디버거 없는 여러 판 재생은 --sources-from을 넘긴다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "mir", { replayFile: "/r/a.salrec", sourcesFrom: "/r/kept" }),
-    result: 0, tasks: [{ ...RUN_VIEW, name: "실행 기록 재생: app.sal", command: "$SALUS",
+    result: 0, tasks: [{ ...RUN_VIEW, name: "Replay Recording: app.sal", command: "$SALUS",
       args: ["replay", "/r/a.salrec", "--source", "$WS/src/app.sal", "--sources-from", "/r/kept", "--engine", "mir"] }] },
   { id: "program-record-native", pins: "네이티브로는 기록하지 않는다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "native", { recordFile: "/r/a.salrec" }),
-    rejects: "실행을 기록하려면 AST 또는 MIR 인터프리터를 선택하세요.", tasks: [] },
+    rejects: "Select AST or MIR interpreter to record execution.", tasks: [] },
   { id: "program-replay", pins: "기록 재생은 replay 인수에 고른 엔진을 붙인다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "ast", { replayFile: "/r/a.salrec", replayInput: "/r/in.txt" }),
-    result: 0, tasks: [{ ...RUN_VIEW, name: "실행 기록 재생: app.sal", command: "$SALUS",
+    result: 0, tasks: [{ ...RUN_VIEW, name: "Replay Recording: app.sal", command: "$SALUS",
       args: ["replay", "/r/a.salrec", "--source", "$WS/src/app.sal", "--input", "/r/in.txt", "--engine", "ast"] }] },
   { id: "program-schedule", pins: "저장한 스케줄 경로와 입력은 소스 앞에 둔다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "mir", { schedulePath: "v1.0/2", scheduleInput: "/r/in.txt" }),
-    result: 0, tasks: [{ ...RUN_VIEW, name: "실행: app.sal", command: "$SALUS",
+    result: 0, tasks: [{ ...RUN_VIEW, name: "Run: app.sal", command: "$SALUS",
       args: ["run", "--engine", "mir", "--schedule-path", "v1.0/2", "--input", "/r/in.txt", "$WS/src/app.sal"] }] }
 ];
 
@@ -1044,7 +1046,7 @@ test("activateTasks: 등록하는 명령·디버그 구성 제공자·출력 채
     "salus.runFileWith", "salus.runProject", "salus.saveSchedule", "salus.startRepl", "salus.traceFile", "salus.traceImpact",
     "salus.verifyProject"]);
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2]]);
-  assert.deepEqual(log.outputs, ["Salus 변경 영향", "Salus 원문 저장소 정리"]);
+  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup"]);
 });
 
 function sourceStoreCommand(dir, store, batches, { folders = [], active, trusted = true, cancel, settings, marker } = {}) {
@@ -1068,7 +1070,7 @@ function sourceStoreCommand(dir, store, batches, { folders = [], active, trusted
   };
   vscode.window.showWarningMessage = async (message, options, action) => {
     calls.warnings.push({ message, options, action });
-    assert.ok(calls.output.includes("미리 보기"));
+    assert.ok(calls.output.includes("Preview"));
     return cancel === "confirm" ? undefined : action;
   };
   vscode.window.showErrorMessage = async message => { calls.errors.push(message); };
@@ -1133,11 +1135,11 @@ test("source store clean-up selects the store's workspace, previews before confi
     [[false, first], [true, second], [true, second]]);
   assert.equal(command.calls.warnings.length, 1);
   assert.equal(command.calls.warnings[0].options.modal, true);
-  assert.match(command.calls.warnings[0].options.detail, /모두 끝내고.*모든 기록을 선택했는지.*다시 검사/);
-  assert.match(command.calls.warnings[0].options.detail, /기록 중인 저장소의 정리를 거부/);
+  assert.match(command.calls.warnings[0].options.detail, /older recording sessions have ended.*all kept recordings/);
+  assert.match(command.calls.warnings[0].options.detail, /refuses pruning an actively written store/);
   assert.ok(command.calls.output.includes(JSON.stringify(partial)));
   assert.match(command.calls.output, /cannot remove a source/);
-  assert.match(command.calls.errors[0], /정리를 완료하지 못했습니다/);
+  assert.match(command.calls.errors[0], /Failed to prune/);
 
   for (const preview of [{ failure: true }, { preview: { ...report, unneeded: [] } }, { preview: {} }]) {
     fs.rmSync(invoked);
@@ -1147,8 +1149,8 @@ test("source store clean-up selects the store's workspace, previews before confi
     assert.deepEqual(invocations(), args);
     assert.equal(command.calls.warnings.length, 0);
     if (preview.failure) assert.match(command.calls.output, /cannot determine the sources/);
-    else if (preview.preview.unneeded) assert.match(command.calls.info[0], /지울 후보가 없습니다/);
-    else assert.match(command.calls.errors[0], /저장소를 검사하지 못했습니다/);
+    else if (preview.preview.unneeded) assert.match(command.calls.info[0], /No unneeded sources/);
+    else assert.match(command.calls.errors[0], /Failed to inspect Salus source store/);
   }
   for (const strict of [false, true]) {
     fs.rmSync(invoked);
@@ -1163,7 +1165,7 @@ test("source store clean-up selects the store's workspace, previews before confi
     await command.run();
     assert.deepEqual(invocations(), [...args, ...(strict ? ["--require-source-auth"] : []), ...args,
       "--require-source-auth", "--prune"]);
-    assert.match(command.calls.errors[0], /정리를 완료하지 못했습니다/);
+    assert.match(command.calls.errors[0], /Failed to prune/);
   }
   const absent = flow({ settings: (_, key) => key === "compilerPath" ? "salus-test-absent-compiler" : undefined });
   await absent.run();
@@ -1204,7 +1206,7 @@ test("source store clean-up uses the bundled CLI and inherited recording key wit
   assert.deepEqual(run.calls.errors, []);
   assert.deepEqual(fs.readdirSync(store), digests.slice(0, 2).sort());
   assert.match(run.calls.output, new RegExp(`"removed":\\["${digests[2]}"\\]`));
-  assert.match(run.calls.info.at(-1), /정리를 마쳤습니다/);
+  assert.match(run.calls.info.at(-1), /Finished cleaning Salus source store/);
   assert.ok(kept.every(file => fs.existsSync(file)));
 });
 
@@ -1233,40 +1235,40 @@ tableTest("activateTasks: 명령 → 실행한 작업 표", { TASK_CASES }, asyn
 // ----- launch.cjs: salus.addLaunchConfiguration --------------------------------------------------------
 // 각 행: 신뢰·대상 문서·고른 항목·launch.json 상태 → 오류, 빠른 선택 항목, 저장한 launch.json, 안내 메시지, 반환값.
 const LAUNCH_JSON_AST = '{\n    "version": "0.2.0",\n    "configurations": [\n        {\n            "type": "salus",\n' +
-  '            "request": "launch",\n            "name": "Salus · src/app.sal · AST 인터프리터",\n' +
-  '            "program": "src/app.sal",\n            "runMode": "ast"\n        }\n    ]\n}\n';
+  '            "request": "launch",\n            "name": "Salus · src/app.sal · AST Interpreter",\n' +
+  '            "program": "src/app.sal",\n            "runMode": "ast",\n            "noDebug": true\n        }\n    ]\n}\n';
 const LAUNCH_CASES = [
   { id: "untrusted", pins: "신뢰하지 않은 창에서는 구성을 추가하지 않는다", trusted: false, file: "src/app.sal",
-    errors: ["프로젝트 실행 구성을 추가하려면 작업 공간을 신뢰하세요."] },
+    errors: ["Trust the workspace to add a project launch configuration."] },
   { id: "outside-folder", pins: "작업 폴더 밖 파일은 거부한다", file: "/elsewhere/app.sal",
-    errors: ["프로젝트 폴더에 저장한 .sal 파일을 여세요."] },
-  { id: "project-file", pins: ".salproj는 대상이 아니다", file: "app.salproj", errors: ["프로젝트 폴더에 저장한 .sal 파일을 여세요."] },
+    errors: ["Open a .sal file saved inside a project folder."] },
+  { id: "project-file", pins: ".salproj는 대상이 아니다", file: "app.salproj", errors: ["Open a .sal file saved inside a project folder."] },
   { id: "choices", pins: "현재 실행 방식(mir)을 맨 앞에 두고 폴더 기준 상대 경로로 세 구성을 제안한다", file: "src/app.sal",
     settings: { "salus.run.engine": "mir" }, choose: () => undefined,
     choices: [
-      { label: "MIR 인터프리터", description: "src/app.sal", config: { type: "salus", request: "launch",
-        name: "Salus · src/app.sal · MIR 인터프리터", program: "src/app.sal", runMode: "mir" } },
-      { label: "AST 인터프리터", description: "src/app.sal", config: { type: "salus", request: "launch",
-        name: "Salus · src/app.sal · AST 인터프리터", program: "src/app.sal", runMode: "ast" } },
-      { label: "네이티브 빌드 후 실행", description: "src/app.sal", config: { type: "salus", request: "launch",
-        name: "Salus · src/app.sal · 네이티브 빌드 후 실행", program: "src/app.sal", runMode: "native" } }],
-    options: { title: "프로젝트 실행 구성에 추가", placeHolder: "ws/.vscode/launch.json에 저장할 구성을 선택하세요." } },
+      { label: "MIR Interpreter", description: "src/app.sal", config: { type: "salus", request: "launch",
+        name: "Salus · src/app.sal · MIR Interpreter", program: "src/app.sal", runMode: "mir" } },
+      { label: "AST Interpreter", description: "src/app.sal", config: { type: "salus", request: "launch",
+        name: "Salus · src/app.sal · AST Interpreter", program: "src/app.sal", runMode: "ast", noDebug: true } },
+      { label: "Build Native & Run", description: "src/app.sal", config: { type: "salus", request: "launch",
+        name: "Salus · src/app.sal · Build Native & Run", program: "src/app.sal", runMode: "native", noDebug: true } }],
+    options: { title: "Add Project Launch Configuration", placeHolder: "Select a configuration to save to ws/.vscode/launch.json." } },
   { id: "write-empty", pins: "비어 있는 launch.json에 공백 4칸 서식으로 구성을 쓰고 저장한다", file: "src/app.sal", launch: "",
     choose: items => items.find(i => i.config.runMode === "ast"), text: LAUNCH_JSON_AST, saved: 1,
-    infos: ["실행 및 디버그 목록에서 ‘Salus · src/app.sal · AST 인터프리터’ 구성을 선택하세요."],
-    result: { name: "Salus · src/app.sal · AST 인터프리터", status: "saved" } },
+    infos: ["Select configuration 'Salus · src/app.sal · AST Interpreter' in Run and Debug."],
+    result: { name: "Salus · src/app.sal · AST Interpreter", status: "saved" } },
   { id: "write-dirty", pins: "저장하지 않은 launch.json에는 편집만 넣고 저장은 작성자에게 맡긴다", file: "src/app.sal", launch: "",
     dirty: true, choose: items => items.find(i => i.config.runMode === "ast"), text: LAUNCH_JSON_AST, saved: 0,
-    infos: ["launch.json을 저장하면 ‘Salus · src/app.sal · AST 인터프리터’ 구성을 사용할 수 있습니다."],
-    result: { name: "Salus · src/app.sal · AST 인터프리터", status: "pending" } },
+    infos: ["Save launch.json to use configuration 'Salus · src/app.sal · AST Interpreter'."],
+    result: { name: "Salus · src/app.sal · AST Interpreter", status: "pending" } },
   { id: "already-present", pins: "같은 구성이 이미 있으면 편집하지 않는다", file: "src/app.sal", launch: LAUNCH_JSON_AST,
     choose: items => items.find(i => i.config.runMode === "ast"), text: LAUNCH_JSON_AST, saved: 0,
-    infos: ["실행 및 디버그 목록에서 ‘Salus · src/app.sal · AST 인터프리터’ 구성을 선택하세요."],
-    result: { name: "Salus · src/app.sal · AST 인터프리터", status: "exists" } },
+    infos: ["Select configuration 'Salus · src/app.sal · AST Interpreter' in Run and Debug."],
+    result: { name: "Salus · src/app.sal · AST Interpreter", status: "exists" } },
   { id: "literal-name", pins: "파일 이름의 %와 ${는 이름에서 %25·%24{로, program에서는 file:./ URL로 적는다", file: "src/a%b ${x}.sal",
     choose: () => undefined, first: {
-      label: "AST 인터프리터", description: "src/a%b ${x}.sal", config: { type: "salus", request: "launch",
-        name: "Salus · src/a%25b %24{x}.sal · AST 인터프리터", program: "file:./src/a%25b%20%24%7Bx%7D.sal", runMode: "ast" } } }
+      label: "AST Interpreter", description: "src/a%b ${x}.sal", config: { type: "salus", request: "launch",
+        name: "Salus · src/a%25b %24{x}.sal · AST Interpreter", program: "file:./src/a%25b%20%24%7Bx%7D.sal", runMode: "ast", noDebug: true } } }
 ];
 
 tableTest("addLaunchConfiguration: 대상과 선택 → launch.json 편집 표", { LAUNCH_CASES }, async t => {
@@ -1320,8 +1322,8 @@ test("activateTesting: 테스트 컨트롤러·실행 프로필·명령·감시 
   const { log, controller } = testingSetup(t, { trusted: false });
   assert.deepEqual([controller.id, controller.label], ["salus-tests", "Salus"]);
   // [이름, 종류(Run=1), 기본 프로필] 순서다. AST가 기본이다.
-  assert.deepEqual(controller.profiles.map(p => [p.name, p.kind, p.isDefault]), [["AST 인터프리터", 1, true],
-    ["인터프리터와 네이티브 비교", 1, false], ["MIR 인터프리터", 1, false], ["네이티브", 1, false]]);
+  assert.deepEqual(controller.profiles.map(p => [p.name, p.kind, p.isDefault]), [["AST Interpreter", 1, true],
+    ["Compare AST, MIR & Native", 1, false], ["MIR Interpreter", 1, false], ["Native", 1, false]]);
   assert.deepEqual([...log.commands.keys()], ["salus.testFile", "salus.testById"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   assert.equal(controller.items.size, 0); // 신뢰하지 않은 창에서는 탐색하지 않는다.
@@ -1346,7 +1348,7 @@ test("activateTesting: 예제의 #[test]와 #[verifies]를 컴파일러로 찾�
   state.picks = [ids => ids.find(id => id === "REQ-BATCH-SIZE")];
   assert.deepEqual(await log.commands.get("salus.testById")(uri), { passed: 1, failed: 0 });
   assert.deepEqual({ items: log.picks[0].items, options: log.picks[0].options },
-    { items: ["RC-CAPACITY", "REQ-BATCH-SIZE"], options: { title: "테스트할 요구사항 또는 위험 통제 ID" } });
+    { items: ["RC-CAPACITY", "REQ-BATCH-SIZE"], options: { title: "Requirement or Risk Control ID to Test" } });
   assert.deepEqual(controller.runs.map(run => run.events), [
     [["enqueued", "accepts_endpoints"], ["enqueued", "rejects_outside_range"], ["started", "accepts_endpoints"],
       ["started", "rejects_outside_range"], ["passed", "accepts_endpoints"], ["passed", "rejects_outside_range"], ["end"]],
@@ -1367,8 +1369,8 @@ test("activateTesting: 실패한 테스트는 탐색기에 failed와 실패 위�
 
 test("activateTesting: 테스트가 없거나 ID 연결이 없는 파일은 안내만 한다", async t => {
   for (const [file, command, info] of [
-    ["examples/hello.sal", "salus.testFile", "이 파일에서 #[test] 함수를 찾지 못했습니다."],
-    ["examples/arrays.sal", "salus.testById", "이 파일에 #[verifies]로 연결한 테스트가 없습니다."]]) {
+    ["examples/hello.sal", "salus.testFile", "No #[test] functions found in this file."],
+    ["examples/arrays.sal", "salus.testById", "No #[verifies] tests found in this file."]]) {
     const { log, controller } = testingSetup(t);
     assert.equal(await log.commands.get(command)(Uri.file(path.join(REPO, file))), undefined, file);
     assert.deepEqual(log.infos, [info], file);
@@ -1398,22 +1400,22 @@ const DEBUG_RESOLVE_CASES = [
     state: doc => ({ editor: { document: { ...doc, languageId: "plaintext" } } }), config: {}, expect: undefined },
   { id: "empty-config", pins: "빈 구성(F5)은 활성 Salus 문서를 program으로 하는 launch 구성이 된다",
     state: doc => ({ editor: { document: doc } }), config: {},
-    expect: { type: "salus", request: "launch", name: "Salus 파일 디버그", program: "$WS/src/app.sal" } },
+    expect: { type: "salus", request: "launch", name: "Debug Salus File", program: "$WS/src/app.sal" } },
   { id: "file-variable", pins: "${file}은 활성 문서의 경로로 바꾼다", state: doc => ({ editor: { document: doc } }),
     config: { type: "salus", request: "launch", name: "x", program: "${file}" },
     expect: { type: "salus", request: "launch", name: "x", program: "$WS/src/app.sal" } },
   { id: "explicit", pins: "program을 적은 구성은 그대로 둔다", state: () => ({}),
     config: { type: "salus", request: "launch", name: "x", program: "/abs/a.sal" }, same: true },
   { id: "file-without-editor", pins: "${file}인데 열린 문서가 없으면 파일을 열라고 한다", state: () => ({}),
-    config: { type: "salus", request: "launch", name: "x", program: "${file}" }, throws: "실행할 Salus 파일을 여세요." }
+    config: { type: "salus", request: "launch", name: "x", program: "${file}" }, throws: "Open a Salus file to run." }
 ];
 
 // 각 행: 변수를 치환한 구성과 작업 폴더 → 경로를 해석한 구성 또는 예외.
 const DEBUG_SUBSTITUTED_CASES = [
   { id: "relative-no-folder", pins: "작업 폴더 없이 상대 경로 program은 거부한다", folder: false, config: { program: "src/app.sal" },
-    throws: "디버그할 Salus 파일의 절대 경로를 지정하세요." },
+    throws: "Specify an absolute path to the Salus file to debug." },
   { id: "not-a-string", pins: "문자열이 아닌 program은 거부한다", folder: true, config: { program: 3 },
-    throws: "디버그할 Salus 파일의 절대 경로를 지정하세요." },
+    throws: "Specify an absolute path to the Salus file to debug." },
   { id: "record", pins: "program과 recordFile을 작업 폴더 기준 절대 경로로 바꾼다", folder: true,
     config: { program: "src/app.sal", recordFile: "out.salrec" },
     expect: { program: "$WS/src/app.sal", recordFile: "$WS/out.salrec" } },
@@ -1429,10 +1431,10 @@ const DEBUG_SUBSTITUTED_CASES = [
     config: { program: "src/app.sal", schedulePath: "v1.0/2", scheduleInput: "in.txt" },
     expect: { program: "$WS/src/app.sal", schedulePath: "v1.0/2", scheduleInput: "$WS/in.txt" } },
   { id: "bad-schedule-path", pins: "v1 경로 형식이 아니면 거부한다", folder: true, config: { program: "src/app.sal", schedulePath: "v2" },
-    throws: "schedulePath에 스케줄 탐색 결과의 v1 경로를 입력하세요." },
+    throws: "Enter a v1 schedule path from schedule exploration in schedulePath." },
   { id: "replay-with-schedule", pins: "재생과 스케줄 경로를 함께 쓰지 않는다", folder: true,
     config: { program: "src/app.sal", replayFile: "a.salrec", schedulePath: "v1" },
-    throws: "실행 기록은 자체 스케줄을 사용합니다. 스케줄 탐색 설정을 제거하세요." }
+    throws: "Recordings use their own schedule; remove schedule exploration settings." }
 ];
 
 tableTest("activateDebug: 시작 구성 해석 표", { DEBUG_RESOLVE_CASES, DEBUG_SUBSTITUTED_CASES }, async t => {
@@ -1555,7 +1557,7 @@ test("activateDebug: 등록 내용과 디버그 명령", async t => {
     config: fill({ name: "Salus · app.sal", type: "salus", request: "launch", program: "$WS/src/app.sal" }, names), options: undefined }]);
   // 디버그 세션이 없으면 함수 본문 적용은 안내 후 false다.
   assert.equal(await log.commands.get("salus.reloadFunctions")(), false);
-  assert.deepEqual(log.errors, ["일반 Salus F5 디버그 세션에서 함수 본문을 적용하세요."]);
+  assert.deepEqual(log.errors, ["Reload function bodies during a regular Salus F5 debug session."]);
   const descriptor = log.debugFactories[0].factory.createDebugAdapterDescriptor({ workspaceFolder: undefined });
   assert.deepEqual(Object.keys(descriptor.impl), ["onDidSendMessage", "handleMessage", "dispose"]);
   descriptor.impl.dispose();
@@ -1637,7 +1639,13 @@ test("activateNavigation: 기본 native 모드와 legacy 모드 전환, 신뢰 �
     const client = await waitForClient(clients);
     assert.deepEqual({ id: client.id, name: client.name, server: client.server, options: client.options, running: client.running }, {
       id: "salusNavigation", name: "Salus Language Server (native)", server: { command: "salus-dev", args: ["lsp"] },
-      options: { documentSelector: SELECTOR }, running: true });
+      options: {
+        documentSelector: SELECTOR,
+        initializationOptions: {
+          lint: { enabled: true, requireMain: true, maxErrors: 50 },
+          formatting: { insertSpaces: true, tabSize: 4 }
+        }
+      }, running: true });
     for (const key of ["editor.tabSize", "salus.compilerPath", "salus.lint.compilerPath"])
       listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: name => name === key }));
     listeners.onDidChangeWorkspaceFolders.forEach(l => l());
@@ -1715,7 +1723,7 @@ tableTest("salus.insertModuleDeclaration: 문서와 서버 위치 → 삽입 표
       doc.setText(doc.getText().slice(0, offset) + inserts[0][1] + doc.getText().slice(offset));
       return true;
     } };
-    const { log, clients } = navigationSetup(t, { editor });
+    const { log, clients } = navigationSetup(t, { editor, settings: { "salus.lsp.mode": "legacy" } });
     const client = await waitForClient(clients);
     client.answer = c.at && { line: c.at[0], character: c.at[1] };
     const result = await log.commands.get("salus.insertModuleDeclaration")(c.uri ?? doc.uri.toString(), c.version ?? 1);
@@ -1731,12 +1739,12 @@ test("모듈 선언 빠른 수정: 진단 → 코드 동작 표", async t => {
   const at = new Range(0, 0, 0, 2);
   const syntax = { source: "Salus", code: "E_SYNTAX", range: at };
   for (const [id, diagnostics, expected] of [
-    ["syntax-at-position", [syntax], [{ title: "모듈 선언 추가", kind: "quickfix", diagnostics: [syntax], isPreferred: true,
-      command: { command: "salus.insertModuleDeclaration", title: "모듈 선언 추가", arguments: ["file:///w/a.sal", 1] } }]],
+    ["syntax-at-position", [syntax], [{ title: "Add module declaration", kind: "quickfix", diagnostics: [syntax], isPreferred: true,
+      command: { command: "salus.insertModuleDeclaration", title: "Add module declaration", arguments: ["file:///w/a.sal", 1] } }]],
     ["other-code", [{ ...syntax, code: "E_TYPE" }], []],
     ["other-source", [{ ...syntax, source: "other" }], []],
     ["other-position", [{ ...syntax, range: new Range(0, 3, 0, 4) }], []]]) {
-    const { log, clients } = navigationSetup(t);
+    const { log, clients } = navigationSetup(t, { settings: { "salus.lsp.mode": "legacy" } });
     const client = await waitForClient(clients);
     client.answer = { line: 0, character: 0 };
     const actions = await log.codeActions[0].provider.provideCodeActions(doc, at, { diagnostics }, undefined);
@@ -1815,7 +1823,7 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2], ["salus", undefined]]);
   assert.deepEqual(log.debugFactories.map(f => f.type), ["salus"]);
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
-  assert.deepEqual(log.outputs, ["Salus 변경 영향", "Salus 원문 저장소 정리"]);
+  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   await waitForClient(clients);
   assert.deepEqual(clients.map(c => [c.id, c.running]), [["salusNavigation", true]]);
@@ -1839,7 +1847,7 @@ const LINT_CASES = [
       "dose/rate.sal": "module dose.rate;\nexport fn f() { let x: i32 = true; }\n" }, lint: "app.sal",
     expect: {
       "app.sal": [{ range: { start: { line: 1, character: 7 }, end: { line: 1, character: 16 } },
-        message: "가져온 모듈 dose/rate.sal:2:30의 오류: let x expects i32 but receives bool", severity: 0, source: "Salus",
+        message: "Error in imported module dose/rate.sal:2:30: let x expects i32 but receives bool", severity: 0, source: "Salus",
         code: "E_TYPE", related: [{ uri: "file://$WS/dose/rate.sal",
           range: { start: { line: 1, character: 29 }, end: { line: 1, character: 30 } }, message: "let x expects i32 but receives bool" }] }],
       "dose/rate.sal": [{ range: { start: { line: 1, character: 29 }, end: { line: 1, character: 30 } },
@@ -1855,7 +1863,7 @@ tableTest("activate: 편집 버퍼 검사 → 문제 패널 진단 표", { LINT_
       ws = root;
       for (const [name, text] of Object.entries(c.files)) fs.writeFileSync(path.join(root, name), text);
       return [];
-    }, c.settings);
+    }, { "salus.lsp.mode": "legacy", ...c.settings });
     const doc = textDocument(Uri.file(path.join(ws, c.lint)), c.files[c.lint]);
     state.documents = [doc];
     state.editor = { document: doc };
@@ -1864,6 +1872,85 @@ tableTest("activate: 편집 버퍼 검사 → 문제 패널 진단 표", { LINT_
       [path.relative(ws, Uri.parse(uri).fsPath), diagnosticView(list)]));
     assert.deepEqual(plain(got), plain(fill(c.expect, { $WS: ws })), c.id);
   });
+});
+
+test("extension.cjs deduplicates .sal diagnostics when native LSP is active and keeps .salproj + fallback linting", async t => {
+  const dir = scratch(t);
+  const ws = path.join(dir, "ws");
+  fs.mkdirSync(ws, { recursive: true });
+  const salPath = path.join(ws, "app.sal");
+  const projPath = path.join(ws, "app.salproj");
+  fs.writeFileSync(salPath, "module app;\nfn main() {}\n");
+  fs.writeFileSync(projPath, 'entry "app.sal";\n');
+  const salDoc = textDocument(Uri.file(salPath), "module app;\nfn main() {}\n");
+  const projDoc = textDocument(Uri.file(projPath), 'entry "app.sal";\n', { languageId: "salus-project" });
+  const harness = fakeVscode({
+    settings: { "salus.compilerPath": compiler },
+    folders: [{ uri: Uri.file(ws), name: "ws" }],
+    documents: [salDoc, projDoc],
+    editor: { document: salDoc }
+  });
+  const realLint = fresh("lint.cjs", { vscode: harness.vscode });
+  const lintCalls = [];
+  const stubLint = {
+    ...realLint,
+    async checkSource(_executable, _text, _signal, _requireMain, _maxErrors, isProject, where) {
+      lintCalls.push({ name: where.name, isProject });
+      return [{ line: 1, column: 1, code: isProject ? "E_PROJECT" : "E_TYPE", message: isProject ? "proj issue" : "sal issue" }];
+    }
+  };
+  let nativeActive = false;
+  const statusListeners = new Set();
+  const navLintCalls = [];
+  const stubNav = Object.assign(async () => {}, {
+    isNativeActive: () => nativeActive,
+    onDidChangeStatus: listener => {
+      statusListeners.add(listener);
+      return new Disposable(() => statusListeners.delete(listener));
+    },
+    lintDocument: async uri => {
+      navLintCalls.push(uri.toString());
+      return true;
+    }
+  });
+  const extension = fresh("extension.cjs", {
+    vscode: harness.vscode,
+    "./language-client.cjs": { activateNavigation: () => stubNav },
+    "./lint.cjs": stubLint
+  });
+  extension.activate(context(dir));
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  // 1. Before native LSP becomes active, both .sal and .salproj get lint.cjs diagnostics.
+  assert.ok(lintCalls.some(c => !c.isProject));
+  assert.ok(lintCalls.some(c => c.isProject));
+  assert.equal(harness.log.diagnostics.has(salDoc.uri.toString()), true);
+  assert.equal(harness.log.diagnostics.has(projDoc.uri.toString()), true);
+
+  // 2. When native LSP activates, .sal diagnostics are cleared, .salproj stays, edits/saves skip lint.cjs,
+  // and salus.lintDocument forwards .sal to nav.lintDocument.
+  const callsBeforeNative = lintCalls.length;
+  nativeActive = true;
+  for (const listener of statusListeners) listener(true);
+  assert.equal(harness.log.diagnostics.has(salDoc.uri.toString()), false);
+  assert.equal(harness.log.diagnostics.has(projDoc.uri.toString()), true);
+  harness.listeners.onDidChangeTextDocument.forEach(l => l({ document: salDoc, contentChanges: [{ text: "x" }] }));
+  harness.listeners.onDidSaveTextDocument.forEach(l => l(salDoc));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(lintCalls.length, callsBeforeNative);
+  await harness.log.commands.get("salus.lintDocument")();
+  assert.deepEqual(navLintCalls, [salDoc.uri.toString()]);
+  assert.equal(lintCalls.length, callsBeforeNative);
+
+  // 3. When native LSP deactivates, fallback .sal linting resumes via lint.cjs.
+  nativeActive = false;
+  for (const listener of statusListeners) listener(false);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.ok(lintCalls.length > callsBeforeNative);
+  assert.equal(harness.log.diagnostics.has(salDoc.uri.toString()), true);
+  assert.equal(harness.log.diagnostics.has(projDoc.uri.toString()), true);
+
+  await extension.deactivate();
 });
 
 // ----- 사례 표 점검 -----------------------------------------------------------------------------------
@@ -2025,11 +2112,66 @@ test("the replay command in an untrusted workspace stops like b699fef before run
       { file: Uri.file(path.join(w.dir, "r.salrec")) });
     return { errors: log.errors.map(e => e.replace(w.dir, "$DIR")), ran: fs.existsSync(marker), started: log.started.length };
   };
-  for (const kind of ["uri", "project"]) {
-    const now = await outcome(SRC, false, kind);
-    assert.deepEqual([now.ran, now.started, now.errors.length], [false, 0, 1], kind);
-    assert.deepEqual(now, await outcome(parent, false, kind), kind);
-    const trusted = await outcome(SRC, true, kind);
-    assert.deepEqual([trusted.errors, trusted.ran, trusted.started], [[], true, 1], kind);
+  const prevLocale = process.env.SALUS_LOCALE;
+  process.env.SALUS_LOCALE = "ko";
+  try {
+    for (const kind of ["uri", "project"]) {
+      const now = await outcome(SRC, false, kind);
+      assert.deepEqual([now.ran, now.started, now.errors.length], [false, 0, 1], kind);
+      assert.deepEqual(now, await outcome(parent, false, kind), kind);
+      const trusted = await outcome(SRC, true, kind);
+      assert.deepEqual([trusted.errors, trusted.ran, trusted.started], [[], true, 1], kind);
+    }
+  } finally {
+    if (prevLocale === undefined) delete process.env.SALUS_LOCALE;
+    else process.env.SALUS_LOCALE = prevLocale;
   }
+});
+
+test("i18n: bundle.l10n keys match en/ko, follow SALUS_LOCALE, and src/*.cjs contain zero non-comment Hangul", () => {
+  const root = path.resolve(__dirname, "..");
+  const en = JSON.parse(fs.readFileSync(path.join(root, "l10n/bundle.l10n.json"), "utf8"));
+  const ko = JSON.parse(fs.readFileSync(path.join(root, "l10n/bundle.l10n.ko.json"), "utf8"));
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(ko).sort());
+  for (const [k, v] of Object.entries(en)) {
+    assert.equal(k, v);
+    assert.match(v, /^[\x00-\x7f]*$/);
+  }
+  for (const name of fs.readdirSync(SRC)) {
+    if (!name.endsWith(".cjs")) continue;
+    for (const line of fs.readFileSync(path.join(SRC, name), "utf8").split(/\r?\n/)) {
+      if (line.trimStart().startsWith("//") || line.trimStart().startsWith("*")) continue;
+      const code = line.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s\/\/.*$/, "");
+      assert.doesNotMatch(code, /[\uac00-\ud7af]/, `${name}: ${line}`);
+    }
+  }
+  const prev = process.env.SALUS_LOCALE;
+  try {
+    delete process.env.SALUS_LOCALE;
+    const { t } = require(path.join(SRC, "i18n.cjs"));
+    assert.equal(t("Debug Salus File"), "Debug Salus File");
+    process.env.SALUS_LOCALE = "ko";
+    assert.equal(t("Debug Salus File"), "Salus 파일 디버그");
+  } finally {
+    if (prev === undefined) delete process.env.SALUS_LOCALE;
+    else process.env.SALUS_LOCALE = prev;
+  }
+});
+
+test("launch templates set noDebug: true for AST/native modes and run Hospital Gateway natively", () => {
+  for (const rel of [".vscode/launch.json", "tools/vscode-templates/launch.json"]) {
+    const parsed = JSON.parse(fs.readFileSync(path.join(REPO, rel), "utf8"));
+    assert.equal(parsed.version, "0.2.0", rel);
+    for (const cfg of parsed.configurations) {
+      if (cfg.runMode === "ast" || cfg.runMode === "native") {
+        assert.equal(cfg.noDebug, true, `${rel}: ${cfg.name}`);
+      }
+    }
+  }
+  const wsLaunch = JSON.parse(fs.readFileSync(path.join(REPO, ".vscode/launch.json"), "utf8"));
+  const gw = wsLaunch.configurations.find(c => String(c.program).includes("hospital_gateway"));
+  assert.ok(gw);
+  assert.equal(gw.runMode, "native");
+  assert.equal(gw.noDebug, true);
+  assert.match(gw.program, /examples\/hospital_gateway\/main\.sal$/);
 });

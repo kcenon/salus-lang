@@ -1,6 +1,7 @@
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const vscode = require("vscode");
+const { t } = require("./i18n.cjs");
 const { resolveCompiler, savedSource, savedProgram, projectEntry, programDirectory, readableFile, replayDirectory } =
   require("./compiler.cjs");
 const { SalusDebugSession, participates } = require("./debug-adapter.cjs");
@@ -26,7 +27,9 @@ function sourceUri(program, folder) {
 // 저장소 포함)를 debug --editor에 전달한다.
 function launchProgram(compiler, config) {
   const { program } = config;
-  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...recordArgs(config), ...scheduleArgs(config), program];
+  const args = config.replayFile
+    ? replayArgs(config, true)
+    : ["debug", "--editor", ...(config.showStrings && !config.recordFile ? ["--show-strings"] : []), ...recordArgs(config), ...scheduleArgs(config), program];
   const child = spawn(compiler, args, {
     cwd: storedReplay(config) ? replayDirectory(program) : programDirectory(program),
     stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
@@ -55,10 +58,10 @@ function launchProgram(compiler, config) {
     });
   }
   child.stdin.on("error", () => {}); // 대기 중인 입력 쓰기 도중 프로세스가 종료될 수 있다.
-  child.once("error", () => { status = "Salus 디버거를 시작하지 못했습니다."; });
+  child.once("error", () => { status = t("Cannot start the Salus debugger."); });
   child.once("close", (code, signal) => {
     ended = true;
-    status ||= "Salus 종료 (" + (signal || code) + ")";
+    status ||= t("Salus exited ({0})", signal || code);
     if (opened) writes.fire("\r\n[" + status + "]\r\n");
   });
 
@@ -95,7 +98,7 @@ function launchProgram(compiler, config) {
     }
   };
   try {
-    const terminal = vscode.window.createTerminal({ name: "Salus 디버그 · " + path.basename(program), pty, isTransient: true });
+    const terminal = vscode.window.createTerminal({ name: t("Salus Debug - {0}", path.basename(program)), pty, isTransient: true });
     terminal.show(true);
     return child;
   } catch (error) {
@@ -111,7 +114,7 @@ function activateDebug(context, runProgram) {
       if (!vscode.workspace.isTrusted) return null;
       if (!config.type && !config.request && !config.name) {
         if (!["salus", "salus-project"].includes(vscode.window.activeTextEditor?.document.languageId)) return undefined;
-        config = { ...config, type: "salus", request: "launch", name: "Salus 파일 디버그" };
+        config = { ...config, type: "salus", request: "launch", name: t("Debug Salus File") };
       }
       if (!config.program || config.program === "${file}") {
         // 열 수 없는 시작 파일(.salproj의 entry 포함)은 열지 않고 경로만 넘긴다. 저장소 재생이면 다음 단계가 처리계에 맡기고,
@@ -125,7 +128,7 @@ function activateDebug(context, runProgram) {
     async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
       const file = readConfigPath(config.program, folder?.uri.fsPath);
       if (typeof file !== "string" || (!path.isAbsolute(file) && !folder)) {
-        throw new Error("디버그할 Salus 파일의 절대 경로를 지정하세요.");
+        throw new Error(t("Specify an absolute path to the Salus file to debug."));
       }
       const program = path.resolve(folder?.uri.fsPath || "", file);
       // 판별 원문 저장소로 재생하는 구성은 시작 소스를 저장소에서도 얻는다. 원래 경로(.salproj이면 그 entry도)가 없거나 FIFO·
@@ -144,6 +147,9 @@ function activateDebug(context, runProgram) {
       const uri = (await savedProgram(sourceUri(program, folder), context))?.uri;
       if (!uri) return null;
       const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, uri.fsPath);
+      if (resolved.showStrings && resolved.recordFile) {
+        throw new Error(t("Cannot combine showStrings with recordFile."));
+      }
       return resolveSchedule(resolved, folder, uri.fsPath);
     }
   };
@@ -192,7 +198,7 @@ function activateDebug(context, runProgram) {
         run: (config, options) =>
           runProgram(sourceUri(config.program, debugSession.workspaceFolder), config.runMode, { ...config, ...options }),
         async launch(config) {
-          if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
+          if (!vscode.workspace.isTrusted) throw new Error(t("Trust the workspace to debug Salus programs."));
           const uri = sourceUri(config.program, debugSession.workspaceFolder);
           const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
           return launchProgram(compiler, config);
@@ -229,7 +235,7 @@ function activateDebug(context, runProgram) {
     vscode.commands.registerCommand("salus.reloadFunctions", async () => {
       try {
         const session = liveSession();
-        if (!session) throw new Error("일반 Salus F5 디버그 세션에서 함수 본문을 적용하세요.");
+        if (!session) throw new Error(t("Reload function bodies during a regular Salus F5 debug session."));
         // 연결 세션은 저장된 바이트만 묶는다. 저장하지 않은 참여 문서는 저장하지 않고 포함하지 않았다고 알린다.
         const linked = participants.has(session.id);
         const unsaved = linked ? vscode.workspace.textDocuments
@@ -239,9 +245,9 @@ function activateDebug(context, runProgram) {
           if (!uri) return;
         }
         const result = await applyBodies(session);
-        const note = unsaved.length ? " 저장하지 않은 변경은 포함하지 않았습니다: " + unsaved.join(", ") : "";
-        if (result.status === "applied") vscode.window.showInformationMessage("Salus 함수 본문을 적용했습니다. 리비전 " + result.revision + note);
-        else if (note) vscode.window.showInformationMessage("저장한 파일에 바뀐 함수 본문이 없습니다." + note);
+        const note = unsaved.length ? t(" Unsaved changes were not included: {0}", unsaved.join(", ")) : "";
+        if (result.status === "applied") vscode.window.showInformationMessage(t("Applied Salus function bodies. Revision {0}.{1}", result.revision, note));
+        else if (note) vscode.window.showInformationMessage(t("No changed function bodies in saved files.{0}", note));
         return result;
       } catch (error) {
         vscode.window.showErrorMessage(error.message);

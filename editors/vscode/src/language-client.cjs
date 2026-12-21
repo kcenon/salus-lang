@@ -1,14 +1,42 @@
 const vscode = require("vscode");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 const { resolveCompiler } = require("./compiler.cjs");
+const { t } = require("./i18n.cjs");
+
+function readClientSettings(resource) {
+  const lintCfg = vscode.workspace.getConfiguration("salus.lint", resource);
+  const editorCfg = vscode.workspace.getConfiguration("editor", resource);
+  return {
+    lint: {
+      enabled: lintCfg.get("enabled", true),
+      requireMain: lintCfg.get("requireMain", true),
+      maxErrors: lintCfg.get("maxErrors", 50)
+    },
+    formatting: {
+      insertSpaces: editorCfg.get("insertSpaces", true),
+      tabSize: editorCfg.get("tabSize", 4)
+    }
+  };
+}
 
 function activateNavigation(context) {
   let client, starting, stopped = false;
+  let nativeActive = false;
+  const statusListeners = new Set();
   const selector = ["file", "untitled", "vscode-remote"].map(scheme => ({ scheme, language: "salus" }));
   const insertModule = "salus.insertModuleDeclaration";
+
+  function setNativeActive(value) {
+    const next = Boolean(value);
+    if (nativeActive === next) return;
+    nativeActive = next;
+    for (const listener of statusListeners) {
+      try { listener(next); } catch {}
+    }
+  }
   // 빠른 수정에 사용할 위치는 열린 문서의 버전과 함께 조회한다. 그사이 내용을 고친 버퍼에 과거 위치의 삽입을 적용하지 않기 위해서다.
   async function modulePosition(document, version, token) {
-    if (!vscode.workspace.isTrusted || !client?.isRunning() || document.version !== version) return;
+    if (nativeActive || !vscode.workspace.isTrusted || !client?.isRunning() || document.version !== version) return;
     const uri = document.uri.toString();
     let pos;
     try { pos = await client.sendRequest("salus/missingModule", { uri, version }, ...(token ? [token] : [])); }
@@ -35,7 +63,8 @@ function activateNavigation(context) {
       return { executable, name: doc.uri.fsPath, workspace: vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath };
     });
     return client.start().catch(() => {
-      vscode.window.showErrorMessage("Salus 언어 서버를 시작하지 못했습니다. 출력 패널의 Salus Language Server를 확인하세요.");
+      setNativeActive(false);
+      vscode.window.showErrorMessage(t("Failed to start the Salus language server. Check the Salus Language Server output panel."));
     });
   }
 
@@ -56,11 +85,16 @@ function activateNavigation(context) {
           "salusNavigation",
           "Salus Language Server (native)",
           { command: executable, args: ["lsp"] },
-          { documentSelector: selector }
+          { documentSelector: selector, initializationOptions: readClientSettings() }
         );
-        await client.start().catch(() => {
-          vscode.window.showErrorMessage("Salus 네이티브 언어 서버(salus lsp)를 시작하지 못했습니다.");
-        });
+        try {
+          await client.start();
+          if (!stopped) setNativeActive(true);
+        } catch {
+          client = undefined;
+          setNativeActive(false);
+          vscode.window.showErrorMessage(t("Failed to start the native Salus language server (salus lsp)."));
+        }
         return;
       }
       await startLegacy();
@@ -70,7 +104,7 @@ function activateNavigation(context) {
     });
   }
   function invalidate() {
-    if (client?.isRunning()) return client.sendNotification("salus/configurationChanged");
+    if (client?.isRunning()) return client.sendNotification("salus/configurationChanged", readClientSettings());
   }
   context.subscriptions.push(
     vscode.languages.registerCodeActionsProvider(selector, {
@@ -81,7 +115,7 @@ function activateNavigation(context) {
         const at = await modulePosition(document, version, token);
         const diagnostic = at && errors.find(d => d.range.start.isEqual(at));
         if (!diagnostic) return [];
-        const action = new vscode.CodeAction("모듈 선언 추가", vscode.CodeActionKind.QuickFix);
+        const action = new vscode.CodeAction(t("Add module declaration"), vscode.CodeActionKind.QuickFix);
         action.diagnostics = [diagnostic];
         action.isPreferred = true;
         action.command = { command: insertModule, title: action.title, arguments: [document.uri.toString(), version] };
@@ -110,16 +144,33 @@ function activateNavigation(context) {
     vscode.workspace.onDidGrantWorkspaceTrust(start),
     vscode.workspace.onDidChangeWorkspaceFolders(invalidate),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration("salus.compilerPath") || event.affectsConfiguration("salus.lint.compilerPath"))
+      if (event.affectsConfiguration("salus.compilerPath") || event.affectsConfiguration("salus.lint.compilerPath") ||
+          event.affectsConfiguration("salus.lint.enabled") || event.affectsConfiguration("salus.lint.requireMain") ||
+          event.affectsConfiguration("salus.lint.maxErrors"))
         return invalidate();
     })
   );
   start();
-  return async () => {
+  const stop = async () => {
     stopped = true;
+    setNativeActive(false);
     await starting;
     if (client?.isRunning()) await client.stop();
   };
+  stop.isNativeActive = () => nativeActive;
+  stop.onDidChangeStatus = listener => {
+    statusListeners.add(listener);
+    return new vscode.Disposable(() => statusListeners.delete(listener));
+  };
+  stop.lintDocument = async uri => {
+    if (!nativeActive || !client?.isRunning() || !uri) return false;
+    try {
+      return Boolean(await client.sendRequest("salus/lintDocument", { uri: uri.toString() }));
+    } catch {
+      return false;
+    }
+  };
+  return stop;
 }
 
 module.exports = { activateNavigation };

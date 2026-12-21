@@ -305,6 +305,26 @@ bool target_matches_host(std::string_view target_triple) {
 #endif
 }
 
+[[noreturn]] void throw_spawn_error(int error, std::string_view tool, std::string_view env_var) {
+    if (error == ENOENT) {
+        throw std::runtime_error("compiler tool not found on PATH: " + std::string(tool) +
+                                 " (install Clang/LLVM or set " + std::string(env_var) + ")");
+    }
+    throw std::system_error(error, std::generic_category(), "starting " + std::string(tool));
+}
+
+std::string link_prereq_hint(const std::vector<std::string>& extra_flags) {
+    std::string hint;
+    if (std::find(extra_flags.begin(), extra_flags.end(), "-lsqlite3") != extra_flags.end()) {
+        hint += " (ensure SQLite3 library/headers are installed: -lsqlite3 / sqlite3.h)";
+    }
+    if (std::find(extra_flags.begin(), extra_flags.end(), "-lssl") != extra_flags.end() ||
+        std::find(extra_flags.begin(), extra_flags.end(), "-lcrypto") != extra_flags.end()) {
+        hint += " (ensure OpenSSL 3 library/headers are installed or set OPENSSL_ROOT_DIR)";
+    }
+    return hint;
+}
+
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
           const fs::path& companion = {}, bool release = false,
@@ -351,13 +371,13 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     }
     pid_t pid;
     int error = posix_spawnp(&pid, argv[0], files ? &files->actions : nullptr, nullptr, argv.data(), environ);
-    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    if (error != 0) throw_spawn_error(error, words.front(), "SALUS_CLANGXX");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw std::runtime_error("native compilation or linking failed");
+        throw std::runtime_error("native compilation or linking failed" + link_prereq_hint(extra_flags));
 }
 
 void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize, bool release,
@@ -380,7 +400,7 @@ void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize,
     argv.push_back(nullptr);
     pid_t pid;
     const int error = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
-    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    if (error != 0) throw_spawn_error(error, words.front(), "SALUS_CLANGXX");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
@@ -562,8 +582,8 @@ fs::path find_runtime_archive(const fs::path& compiler, const fs::path& invoked_
         if (!target_matches_host(target_triple)) {
             const fs::path primary_cross = compiler.parent_path() / "lib" / target_triple / archive_name;
             throw std::runtime_error("cross-target runtime missing: " + primary_cross.string() +
-                                     " (build with: make -C compiler/prototype TARGET_TRIPLE=" + target_triple +
-                                     " target-runtime)");
+                                     " (install or provide libsalus_rt.a for target " + target_triple +
+                                     " under SALUS_HOME/lib/salus/" + target_triple + "/)");
         }
     }
 
@@ -594,7 +614,9 @@ fs::path find_runtime_archive(const fs::path& compiler, const fs::path& invoked_
     if (const auto found = first_existing(candidates)) return *found;
 
     const fs::path primary = compiler.parent_path() / archive_name;
-    const char* hint = sanitize_native ? " (run make sanitized-runtime with the compiler's BUILD_DIR)" : "";
+    const char* hint = sanitize_native
+                           ? " (install or provide libsalus_rt_sanitized.a alongside salus or under SALUS_HOME/lib/salus/)"
+                           : " (install or provide libsalus_rt.a alongside salus or under SALUS_HOME/lib/salus/)";
     throw std::runtime_error("native runtime missing: " + primary.string() + hint);
 }
 
@@ -675,13 +697,22 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     argv.push_back(nullptr);
     pid_t pid;
     const int err = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
-    if (err != 0) throw std::system_error(err, std::generic_category(), "starting " + words.front());
+    if (err != 0) throw_spawn_error(err, words.front(), "SALUS_CC");
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for C shim compiler");
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string());
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        const std::string fname = src_c.filename().string();
+        std::string hint;
+        if (fname.find("db") != std::string::npos) {
+            hint = " (ensure SQLite3 development headers are installed: sqlite3.h)";
+        } else if (fname.find("tls") != std::string::npos || fname.find("http") != std::string::npos ||
+                   fname.find("audit") != std::string::npos || fname.find("crypto") != std::string::npos) {
+            hint = " (ensure OpenSSL development headers are installed or set OPENSSL_ROOT_DIR)";
+        }
+        throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string() + hint);
+    }
 }
 
 struct KcenonAdapterSpec {
@@ -973,7 +1004,7 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
     if (!fs::is_directory(prefix, ec) || ec) {
         throw std::runtime_error(
             "kcenon adapter prefix directory not found: " + prefix.string() +
-            " (pre-build adapters with CMake runtime/adapters or pass --kcenon-prefix DIR / SALUS_KCENON_PREFIX)");
+            " (provide a pre-built kcenon adapter prefix directory via --kcenon-prefix DIR or SALUS_KCENON_PREFIX)");
     }
 
     const auto adapters = expand_kcenon_adapters(raw_adapters);

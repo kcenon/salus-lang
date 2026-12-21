@@ -87,7 +87,7 @@ constexpr std::string_view usage_text =
     "usage: salus <command> [options] [target]\n"
     "\n"
     "Core CLI Commands:\n"
-    "  salus new [--template basic|service|gateway] [--backend standalone|kcenon] DIR\n"
+    "  salus new [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR\n"
     "  salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]\n"
     "  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE\n"
     "  salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME\n"
@@ -103,7 +103,7 @@ constexpr std::string_view usage_text =
     "  salus verify FILE.salproj\n"
     "  salus trace [--json] [--requirements IDS.txt] [FILE|DIR]\n"
     "  salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"
-    "  salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
+    "  salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "  salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE\n"
     "  salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "  salus replay SESSION.salrec [--sources-from DIR [--require-source-auth]] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]\n"
@@ -211,7 +211,7 @@ constexpr std::string_view usage_text =
     "         --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it\n"
     "         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
-    "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
+    "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime (libsalus_rt_sanitized.a)\n"
     "         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE\n"
     "         an executable (or emit-llvm output linked with libsalus_rt.a) accepts --record SESSION.salrec\n"
     "         [--embed-input] [--input FILE] [--schedule ORDER]: it saves the same encrypted recording as run --record\n"
@@ -319,9 +319,10 @@ int new_project(int argc, char** argv) {
             break;
         }
     }
-    if (i != argc - 1) return usage_error("new requires [--template basic|service|gateway] [--backend standalone|kcenon] DIR");
+    if (i != argc - 1) return usage_error("new requires [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR");
+    if (tmpl == "minimal") tmpl = "basic";
     if (tmpl != "basic" && tmpl != "service" && tmpl != "gateway")
-        return usage_error("--template expects basic, service or gateway");
+        return usage_error("--template expects basic, minimal, service or gateway");
     if (!backend.empty() && backend != "standalone" && backend != "kcenon")
         return usage_error("--backend expects standalone or kcenon");
 
@@ -346,10 +347,12 @@ int new_project(int argc, char** argv) {
     const auto salproj_path = target / (module_name + ".salproj");
     const auto main_path = target / "main.sal";
     const auto req_path = target / (module_name + ".requirements.txt");
+    const bool has_checks_dir = tmpl == "service" || tmpl == "gateway";
     {
         std::ofstream proj(salproj_path, std::ios::binary);
-        proj << "entry \"main.sal\";\n"
-             << "requirements \"" << module_name << ".requirements.txt\";\n";
+        proj << "entry \"main.sal\";\n";
+        if (has_checks_dir) proj << "checks \"checks\";\n";
+        proj << "requirements \"" << module_name << ".requirements.txt\";\n";
         if (!backend.empty()) proj << "runtime_backend \"" << backend << "\";\n";
         if (!proj) return usage_error("cannot write " + salproj_path.string());
     }
@@ -357,6 +360,33 @@ int new_project(int argc, char** argv) {
         std::ofstream req(req_path, std::ios::binary);
         req << "REQ-APP-01\n";
         if (!req) return usage_error("cannot write " + req_path.string());
+    }
+    if (has_checks_dir) {
+        const auto checks_dir = target / "checks";
+        if (!std::filesystem::create_directories(checks_dir, ec) || ec)
+            return usage_error("cannot create checks directory: " + checks_dir.string());
+        const auto core_path = checks_dir / "core.sal";
+        const auto test_path = checks_dir / "core_test.sal";
+        {
+            std::ofstream core(core_path, std::ios::binary);
+            core << "module checks.core;\n\n"
+                 << "#[req(\"REQ-APP-01\")]\n"
+                 << "export fn health_status() -> i32 {\n"
+                 << "    0\n"
+                 << "}\n";
+            if (!core) return usage_error("cannot write " + core_path.string());
+        }
+        {
+            std::ofstream test(test_path, std::ios::binary);
+            test << "module checks.core_test;\n\n"
+                 << "import checks.core;\n\n"
+                 << "#[test]\n"
+                 << "#[verifies(\"REQ-APP-01\")]\n"
+                 << "fn test_health_status() {\n"
+                 << "    assert(core::health_status() == 0);\n"
+                 << "}\n";
+            if (!test) return usage_error("cannot write " + test_path.string());
+        }
     }
     {
         std::ofstream src(main_path, std::ios::binary);
@@ -649,9 +679,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
             auto module = salus::cli::lower_linked(program, files, debug);
-            if (module.live_io && (debug || command.explore || choices))
+            if (module.live_io && debug)
                 throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
-                    "binary I/O is unavailable in debugging or schedule exploration"};
+                    "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "
+                    "use runMode: \"native\" with noDebug: true, `salus run --engine native`, or `salus build` "
+                    "for live I/O and C FFI)"};
+            if (module.live_io && (command.explore || choices))
+                throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
+                    "binary I/O is unavailable in schedule exploration"};
             if (options.task_trace || choices) module.tasks = true;
             return module;
         };
@@ -1953,7 +1988,7 @@ int main(int argc, char** argv) try {
                 if (dir.empty()) return usage_error("--kcenon-prefix expects a directory path");
                 settings.backend.kcenon_prefix = std::string(dir);
             } else if ((arg == "--kcenon-ref" || arg.starts_with("--kcenon-ref=") || arg == "--kcenon-release") && command == "build") {
-                return usage_error("--kcenon-ref/--kcenon-release are no longer accepted by salus build; pre-build adapters with tools/kcenon_deps.py or CMake and pass --kcenon-prefix DIR (or SALUS_KCENON_PREFIX)");
+                return usage_error("--kcenon-ref/--kcenon-release are no longer accepted by salus build; pre-build adapters with CMake and pass --kcenon-prefix DIR (or SALUS_KCENON_PREFIX)");
             } else if (arg == "--safety-class" && (command == "build" || command == "run" || command == "emit-llvm") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
@@ -1963,6 +1998,8 @@ int main(int argc, char** argv) try {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
+            } else if (arg == "--show-strings" && command == "debug" && !options.debug_show_strings) {
+                options.debug_show_strings = true;
             } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < option_end - 1) {
                 settings.record = argv[++i];
             } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < option_end - 1) {
@@ -2010,6 +2047,8 @@ int main(int argc, char** argv) try {
         }
         if (settings.record && (settings.explore || settings.schedule_path))
             return usage_error("--record requires an ordinary run with an optional named schedule");
+        if (options.debug_show_strings && settings.record)
+            return usage_error("--show-strings cannot be combined with --record");
         if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
         if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
         if (settings.authenticate_sources && !settings.keep_sources)

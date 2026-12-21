@@ -1,5 +1,7 @@
 """3-engine acceptance tests for Vec index assignment, text::* helpers, fmt --write, and salus new."""
 from pathlib import Path
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -164,6 +166,174 @@ class ErgonomicsTextDxTest(unittest.TestCase):
             )
             self.assertEqual(ran.returncode, 0, ran.stderr)
             self.assertEqual(ran.stdout, "Hello, Salus!\n")
+
+    def test_salus_new_templates_include_verified_checks_and_traceability(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for tmpl, expect_checks in (("minimal", False), ("service", True), ("gateway", True)):
+                with self.subTest(template=tmpl):
+                    proj_dir = Path(tmp) / f"app-{tmpl}"
+                    mod_name = f"app_{tmpl}"
+                    created = subprocess.run(
+                        [str(BINARY), "new", "--template", tmpl, str(proj_dir)],
+                        cwd=ROOT, text=True, capture_output=True, check=False,
+                    )
+                    self.assertEqual(created.returncode, 0, created.stderr)
+                    salproj = proj_dir / f"{mod_name}.salproj"
+                    self.assertTrue(salproj.exists())
+                    manifest = salproj.read_text(encoding="utf-8")
+                    if expect_checks:
+                        self.assertIn('checks "checks";', manifest)
+                        self.assertTrue((proj_dir / "checks/core.sal").exists())
+                        self.assertTrue((proj_dir / "checks/core_test.sal").exists())
+                    for cmd in ("verify", "trace", "test"):
+                        res = subprocess.run(
+                            [str(BINARY), cmd, str(salproj)],
+                            cwd=ROOT, text=True, capture_output=True, check=False,
+                        )
+                        self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
+                    chk = subprocess.run(
+                        [str(BINARY), "check", str(proj_dir / "main.sal")],
+                        cwd=ROOT, text=True, capture_output=True, check=False,
+                    )
+                    self.assertEqual(chk.returncode, 0, chk.stderr)
+
+    def test_debug_structured_locals_and_show_strings_protect_phi(self):
+        program = """module dbg_struct;
+struct Pair { count: i32; note: str; }
+struct Empty {}
+enum Err { Bad }
+enum Mode { Idle, Active(i32), Named { code: u32 } }
+fn main() {
+    let big: i64 = 9000000001;
+    let small: u32 = 42;
+    let ratio: f32 = 1.5;
+    let span: Range<i32> = 1..5;
+    let pair = Pair { count: 7, note: "PAIR-CANARY" };
+    let empty = Empty {};
+    let mode_a = Mode::Active(9);
+    let mode_n = Mode::Named { code: 12 };
+    let opt: Option<i32> = Option::Some(11);
+    let res: Result<i32, Err> = Result::Ok(13);
+    let tup = (3, "TUP-CANARY");
+    var vec = Vec::<i32>::new();
+    vec.push(21);
+    vec.push(22);
+    let arr: [i32; 2] = [31, 32];
+    let shared = Arc::new(Pair { count: 55, note: "ARC-CANARY" });
+    let label: str = "PLAIN-CANARY";
+    let phi = Phi::new("PHI-CANARY");
+    io::println(small);
+    let _used = match res { Result::Ok(v) => v, Result::Err(_) => 0 };
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "dbg_struct.sal"
+            src.write_text(program, encoding="utf-8")
+
+            masked = subprocess.run([str(BINARY), "debug", str(src)], input="b 25\nc\nlocals\nc\n",
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual((masked.returncode, masked.stdout), (0, "42\n"), masked)
+            for expected in (
+                "big: i64 = 9000000001",
+                "small: u32 = 42",
+                "ratio: f32 = 1.5",
+                "span: Range<i32> = 1..5",
+                "pair: Pair = Pair { count: 7, note: <masked> }",
+                "empty: Empty = <opaque>",
+                "mode_a: Mode = Mode::Active(9)",
+                "mode_n: Mode = Mode::Named { code: 12 }",
+                "opt: Option<i32> = Option<i32>::Some(11)",
+                "res: Result<i32, Err> = Result<i32, Err>::Ok(13)",
+                "vec: Vec<i32> = Vec(len=2) [21, 22]",
+                "arr: [i32; 2] = [31, 32]",
+                "shared: Arc<Pair> = Arc(Pair { count: 55, note: <masked> })",
+                "label: str = <masked>",
+                "phi: Phi<str> = <masked>",
+            ):
+                self.assertIn(expected, masked.stderr)
+            for canary in ("PAIR-CANARY", "TUP-CANARY", "ARC-CANARY", "PLAIN-CANARY", "PHI-CANARY"):
+                self.assertNotIn(canary, masked.stderr)
+
+            shown = subprocess.run([str(BINARY), "debug", "--show-strings", str(src)],
+                                   input="b 25\nc\nlocals\nc\n", capture_output=True, text=True, timeout=10)
+            self.assertEqual((shown.returncode, shown.stdout), (0, "42\n"), shown)
+            self.assertIn('pair: Pair = Pair { count: 7, note: "PAIR-CANARY" }', shown.stderr)
+            self.assertIn('(3, "TUP-CANARY")', shown.stderr)
+            self.assertIn('shared: Arc<Pair> = Arc(Pair { count: 55, note: "ARC-CANARY" })', shown.stderr)
+            self.assertIn('label: str = "PLAIN-CANARY"', shown.stderr)
+            self.assertIn("phi: Phi<str> = <masked>", shown.stderr)
+            self.assertNotIn("PHI-CANARY", shown.stderr)
+
+            rec_conflict = subprocess.run(
+                [str(BINARY), "debug", "--show-strings", "--record", str(src.with_suffix(".salrec")), str(src)],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(rec_conflict.returncode, 2)
+
+            if os.name == "posix":
+                import fcntl
+
+                def lifted():
+                    r, w = os.pipe()
+                    mr = fcntl.fcntl(r, fcntl.F_DUPFD_CLOEXEC, 32)
+                    mw = fcntl.fcntl(w, fcntl.F_DUPFD_CLOEXEC, 32)
+                    os.close(r)
+                    os.close(w)
+                    return mr, mw
+
+                (in_r, in_w), (out_r, out_w), (err_r, err_w), (cmd_r, cmd_w), (ev_r, ev_w) = (lifted() for _ in range(5))
+                actions = [(os.POSIX_SPAWN_DUP2, fd, idx) for idx, fd in enumerate((in_r, out_w, err_w, cmd_r, ev_w))]
+                pid = os.posix_spawn(str(BINARY), [str(BINARY), "debug", "--editor", "--show-strings", str(src)],
+                                     dict(os.environ), file_actions=actions)
+                for fd in (in_r, out_w, err_w, cmd_r, ev_w):
+                    os.close(fd)
+                os.close(in_w)
+                buf = b""
+
+                def next_event():
+                    nonlocal buf
+                    while b"\n" not in buf:
+                        chunk = os.read(ev_r, 4096)
+                        if not chunk:
+                            return None
+                        buf += chunk
+                    line, buf = buf.split(b"\n", 1)
+                    return json.loads(line.decode("utf-8"))
+
+                try:
+                    self.assertEqual(next_event()["event"], "ready")
+                    os.write(cmd_w, b"go\n")
+                    while True:
+                        ev = next_event()
+                        self.assertIsNotNone(ev)
+                        if ev["event"] == "site" and ev.get("line") == 25:
+                            break
+                        if ev["event"] in ("site", "panic", "data"):
+                            os.write(cmd_w, b"go\n")
+                    os.write(cmd_w, b"stack\n")
+                    stack = next_event()
+                    self.assertEqual(stack["event"], "stack")
+                    by_name = {loc["name"]: loc for loc in stack["frames"][0]["locals"]}
+                    self.assertEqual(by_name["phi"]["value"], "<masked>")
+                    self.assertNotIn("PHI-CANARY", json.dumps(stack))
+                    self.assertEqual(by_name["label"]["value"], '"PLAIN-CANARY"')
+                    self.assertTrue(by_name["pair"]["children"])
+                    self.assertEqual(by_name["vec"]["children"][0]["name"], "[0]")
+                    self.assertEqual(by_name["vec"]["children"][0]["value"], "21")
+                    os.write(cmd_w, b"go\n")
+                    while True:
+                        ev = next_event()
+                        if ev is None:
+                            break
+                        if ev["event"] in ("site", "panic", "data"):
+                            os.write(cmd_w, b"go\n")
+                finally:
+                    os.close(cmd_w)
+                    os.close(ev_r)
+                    os.close(out_r)
+                    os.close(err_r)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
 if __name__ == "__main__":

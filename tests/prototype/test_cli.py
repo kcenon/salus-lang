@@ -1615,7 +1615,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
                                  ("step", "ward.right::check", right, "9", "58"),
                                  ("panic", "ward.right::check", right, "9", "58")])
         self.assertIn(f"#0 ward.right::check at {right}:9:58 (frame 3)\n#1 main at {main}:7:13 (frame 1)\n"
-                      "(salus)   g: care.res::Guard = <opaque>\n  ok: bool = false\n", unwind.stderr)
+                      "(salus)   g: care.res::Guard = Guard { label: <masked> }\n  ok: bool = false\n", unwind.stderr)
         # 바뀐 바이트가 없으면 같은 판이다(여러 파일 핫 리로드는 아래 시험들).
         self.assertIn("source is unchanged", unwind.stderr)
         self.assertTrue(unwind.stderr.endswith(f"audit:unwound\n{right}:9:58: [E_RUNTIME] assertion failed\n"), unwind.stderr)

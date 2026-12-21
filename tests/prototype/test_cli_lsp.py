@@ -39,6 +39,117 @@ def _read_messages(raw: bytes) -> list[dict]:
 
 
 class NativeLspTests(unittest.TestCase):
+    def test_salproj_checks_source_config_lint_foreign_rename_imports_and_formatting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.salproj").write_text('entry "main.sal";\nchecks "checks";\n', encoding="utf-8")
+            (root / "lib").mkdir()
+            (root / "checks").mkdir()
+            helper_p = root / "lib/helper.sal"
+            helper_p.write_text("module lib.helper;\n\nexport fn answer() -> i32 { 42 }\n", encoding="utf-8")
+            reexp_p = root / "lib/reexp.sal"
+            reexp_p.write_text("module lib.reexp;\n\nexport import lib.helper;\n", encoding="utf-8")
+            shared_p = root / "lib/shared.sal"
+            shared_p.write_text("module lib.shared;\n\nexport fn ping() -> i32 { 7 }\n", encoding="utf-8")
+            main_p = root / "main.sal"
+            main_p.write_text("module app;\n\nimport lib.helper;\n\nexport fn main() -> i32 { helper::answer() }\n", encoding="utf-8")
+            checks_p = root / "checks/test_ok.sal"
+            checks_src = (
+                "module checks.test_ok;\n"
+                "\n"
+                "import lib.helper.{ answer };\n"
+                "\n"
+                "/* import bogus.commented; */\n"
+                "#[test]\n"
+                "fn ok() {\n"
+                "    let n: i32 = answer();\n"
+                "    assert(n == 42);\n"
+                "}\n"
+            )
+            checks_p.write_text(checks_src, encoding="utf-8")
+            imp_a = root / "imp_a.sal"
+            imp_a.write_text("module imp_a;\n\nimport lib.shared;\n\nexport fn a() -> i32 { shared::ping() }\n", encoding="utf-8")
+            imp_b = root / "imp_b.sal"
+            imp_b.write_text("module imp_b;\n\nimport lib.shared;\n\nexport fn b() -> i32 { shared::ping() }\n", encoding="utf-8")
+
+            c_uri = checks_p.resolve().as_uri()
+            a_uri = imp_a.resolve().as_uri()
+            b_uri = imp_b.resolve().as_uri()
+            s_uri = shared_p.resolve().as_uri()
+            no_mod_p = root / "checks/no_mod.sal"
+            no_mod_p.write_text("fn f() {\n    return;\n}\n", encoding="utf-8")
+            nm_uri = no_mod_p.resolve().as_uri()
+
+            # Break shared.sal on disk to test multi-importer foreign diagnostic preservation.
+            shared_p.write_text("module lib.shared;\n\nexport fn ping() -> i32 { \"bad\" }\n", encoding="utf-8")
+
+            reqs = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "rootUri": root.resolve().as_uri(),
+                        "workspaceFolders": [{"uri": root.resolve().as_uri(), "name": "app"}],
+                        "initializationOptions": {
+                            "lint": {"enabled": True, "requireMain": True, "maxErrors": 16},
+                            "formatting": {"insertSpaces": True, "tabSize": 2},
+                        },
+                        "capabilities": {},
+                    },
+                },
+                {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": c_uri, "languageId": "salus", "version": 1, "text": checks_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+                 "params": {"textDocument": {"uri": c_uri}, "position": {"line": 7, "character": 18}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/formatting",
+                 "params": {"textDocument": {"uri": c_uri}, "options": {"tabSize": 4, "insertSpaces": True}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename",
+                 "params": {"textDocument": {"uri": c_uri}, "position": {"line": 7, "character": 18}, "newName": "fn"}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename",
+                 "params": {"textDocument": {"uri": c_uri}, "position": {"line": 7, "character": 18}, "newName": "isize"}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": nm_uri, "languageId": "salus", "version": 1, "text": no_mod_p.read_text(encoding="utf-8")}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/codeAction",
+                 "params": {"textDocument": {"uri": nm_uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                            "context": {"diagnostics": [{"code": "E_SYNTAX", "message": "expected module"}]}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": a_uri, "languageId": "salus", "version": 1, "text": imp_a.read_text(encoding="utf-8")}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": b_uri, "languageId": "salus", "version": 1, "text": imp_b.read_text(encoding="utf-8")}}},
+                {"jsonrpc": "2.0", "method": "salus/configurationChanged",
+                 "params": {"lint": {"enabled": False, "requireMain": True, "maxErrors": 16}}},
+                {"jsonrpc": "2.0", "method": "salus/configurationChanged",
+                 "params": {"lint": {"enabled": True, "requireMain": True, "maxErrors": 16}}},
+                {"jsonrpc": "2.0", "id": 7, "method": "salus/lintDocument", "params": {"uri": a_uri}},
+                {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in reqs),
+                                  capture_output=True, timeout=15, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            msgs = _read_messages(proc.stdout)
+            by_id = {m["id"]: m for m in msgs if "id" in m}
+            diags_by_uri = [m["params"] for m in msgs if m.get("method") == "textDocument/publishDiagnostics"]
+
+            # checks/ file resolves lib.helper & skips E_NO_MAIN cleanly despite requireMain=True.
+            c_diags = [p["diagnostics"] for p in diags_by_uri if p["uri"] == c_uri]
+            self.assertEqual(c_diags[0], [])
+            self.assertTrue(by_id[2]["result"]["uri"].endswith("/lib/helper.sal"))
+            # Already formatted document returns [].
+            self.assertEqual(by_id[3]["result"], [])
+            # Reserved keywords & unsupported primitives rejected with -32602.
+            self.assertEqual(by_id[4]["error"]["code"], -32602)
+            self.assertEqual(by_id[5]["error"]["code"], -32602)
+            # Quick fix includes module declaration edit.
+            self.assertTrue(any("module " in json.dumps(a) for a in by_id[6]["result"]))
+            # Foreign & importer diagnostics carry source == "Salus" and shared.sal foreign error is preserved.
+            s_diags = [p["diagnostics"] for p in diags_by_uri if p["uri"] == s_uri and p["diagnostics"]]
+            self.assertTrue(s_diags)
+            self.assertTrue(all(d.get("source") == "Salus" for d in s_diags[-1]))
+            self.assertTrue(by_id[7]["result"])
+
     def test_lsp_session_diagnostics_symbols_hover_definition_and_formatting(self) -> None:
         uri = "file:///tmp/salus_lsp_test.sal"
         valid_src = (

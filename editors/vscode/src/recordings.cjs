@@ -4,13 +4,14 @@ const { promisify } = require("node:util");
 const vscode = require("vscode");
 const { readRecordingInfo } = require("./replay-profiles.cjs");
 const { resolveCompiler, replayDirectory, enterableDirectory } = require("./compiler.cjs");
+const { t } = require("./i18n.cjs");
 
-const recordFilter = { "Salus 실행 기록": ["salrec"] };
+const recordFilter = () => ({ [t("Salus Recording")]: ["salrec"] });
 const execute = promisify(execFile);
 
 function sessionPath(uri) {
   if (!(uri instanceof vscode.Uri) || !["file", "vscode-remote"].includes(uri.scheme)) {
-    throw new Error("확장 호스트에서 열 수 있는 파일을 선택하세요.");
+    throw new Error(t("Select a file accessible from the extension host."));
   }
   return uri.fsPath;
 }
@@ -27,35 +28,34 @@ function resolveRecording(config, folder, program) {
   const base = folder?.uri.fsPath || path.dirname(program);
   if (config.authenticateSources !== undefined && (typeof config.authenticateSources !== "boolean" ||
       (config.authenticateSources && config.keepSources === undefined && config.resumeKeepSources === undefined)))
-    throw new Error("authenticateSources는 keepSources 또는 resumeKeepSources와 함께 쓰는 불리언입니다.");
+    throw new Error(t("authenticateSources must be a boolean used with keepSources or resumeKeepSources."));
   if (config.requireSourceAuth !== undefined && (typeof config.requireSourceAuth !== "boolean" ||
       (config.requireSourceAuth && config.sourcesFrom === undefined)))
-    throw new Error("requireSourceAuth는 sourcesFrom과 함께 쓰는 불리언입니다.");
+    throw new Error(t("requireSourceAuth must be a boolean used with sourcesFrom."));
   if (config.resumeRecordFile !== undefined && (blank(config.resumeRecordFile) || typeof config.replayFile !== "string" ||
       config.resumeAfterEnd !== true))
-    throw new Error("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 " +
-      "지정하세요.");
+    throw new Error(t("resumeRecordFile requires replayFile, resumeAfterEnd(true), and a destination path."));
   if (config.resumeKeepSources !== undefined && (blank(config.resumeKeepSources) || config.resumeRecordFile === undefined))
-    throw new Error("resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리 경로를 지정하세요.");
+    throw new Error(t("resumeKeepSources requires resumeRecordFile and a source store directory."));
   if (config.recordFile !== undefined) {
     if (blank(config.recordFile) || config.replayFile !== undefined || config.schedulePath !== undefined ||
         config.replayInput !== undefined || config.sourcesFrom !== undefined)
-      throw new Error("recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요.");
+      throw new Error(t("Specify a new recording path in recordFile and remove replay settings."));
     if (config.keepSources !== undefined && blank(config.keepSources))
-      throw new Error("keepSources에 판별 원문을 저장할 디렉터리 경로를 지정하세요.");
+      throw new Error(t("Specify a directory path in keepSources for the source store."));
     return { ...config, recordFile: path.resolve(base, config.recordFile),
       ...(config.keepSources !== undefined ? { keepSources: path.resolve(base, config.keepSources) } : {}) };
   }
-  if (config.keepSources !== undefined) throw new Error("keepSources는 recordFile과 함께 지정하세요.");
+  if (config.keepSources !== undefined) throw new Error(t("keepSources must be paired with recordFile."));
   if (config.replayFile === undefined && config.replayInput === undefined && config.sourcesFrom === undefined) return config;
   if (typeof config.replayFile !== "string" || !config.replayFile.trim())
-    throw new Error("replayFile에 .salrec 파일 경로를 지정하세요.");
+    throw new Error(t("Specify a .salrec file path in replayFile."));
   if ([config.schedulePath, config.scheduleFingerprint, config.scheduleInput].some(value => value !== undefined))
-    throw new Error("실행 기록은 자체 스케줄을 사용합니다. 스케줄 탐색 설정을 제거하세요.");
+    throw new Error(t("Recordings use their own schedule; remove schedule exploration settings."));
   if (config.replayInput !== undefined && (typeof config.replayInput !== "string" || !config.replayInput.trim()))
-    throw new Error("replayInput에 기록한 프로그램의 입력 파일을 지정하세요.");
+    throw new Error(t("Specify the recorded program's input file in replayInput."));
   if (config.sourcesFrom !== undefined && blank(config.sourcesFrom))
-    throw new Error("sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요.");
+    throw new Error(t("Specify the source store directory in sourcesFrom."));
   return { ...config, replayFile: path.resolve(base, config.replayFile),
     ...(config.replayInput !== undefined ? { replayInput: path.resolve(base, config.replayInput) } : {}),
     ...(config.sourcesFrom !== undefined ? { sourcesFrom: path.resolve(base, config.sourcesFrom) } : {}),
@@ -79,7 +79,7 @@ function replayArgs(config, debug) {
   // (keepSources와 같다).
   if (debug) args.push("--debug", "--editor");
   else if (config.runMode) {
-    if (!["ast", "mir"].includes(config.runMode)) throw new Error("실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요.");
+    if (!["ast", "mir"].includes(config.runMode)) throw new Error(t("Select AST or MIR interpreter to replay recordings."));
     args.push("--engine", config.runMode);
   }
   if (config.resumeRecordFile) args.push("--record", config.resumeRecordFile);
@@ -103,13 +103,13 @@ async function chooseFolder(uri, title) {
 async function chooseKeptRecordings(store) {
   const kept = new Set();
   let defaultUri = vscode.Uri.joinPath(store, "..");
-  const preview = "미리 보기", add = "다른 폴더에서 기록 더 선택…";
+  const preview = t("Preview"), add = t("Select more recordings from another folder...");
   for (;;) {
-    const files = await vscode.window.showOpenDialog({ title: "이 저장소를 사용하는 기록 중 남길 모든 기록 선택",
-      defaultUri, filters: recordFilter, canSelectMany: true });
+    const files = await vscode.window.showOpenDialog({ title: t("Select All Recordings to Keep for This Store"),
+      defaultUri, filters: recordFilter(), canSelectMany: true });
     if (!files?.length) return;
     files.forEach(file => kept.add(sessionPath(file)));
-    const action = await vscode.window.showQuickPick([preview, add], { title: `남길 Salus 기록 ${kept.size}개 선택됨` });
+    const action = await vscode.window.showQuickPick([preview, add], { title: t("{0} Salus recordings selected to keep", kept.size) });
     if (action === preview) return [...kept];
     if (action !== add) return;
     defaultUri = vscode.Uri.joinPath(files[files.length - 1], "..");
@@ -120,24 +120,24 @@ async function recordRun(target, runTask, supplied) {
   const { uri, source } = target;
   let { file, input, embedInput = false } = supplied || {};
   if (!file) {
-    file = await vscode.window.showSaveDialog({ title: "Salus 실행 기록 저장", filters: recordFilter,
+    file = await vscode.window.showSaveDialog({ title: t("Save Salus Recording"), filters: recordFilter(),
       defaultUri: uri.with({ path: uri.path.replace(/\.sal$/i, "") + ".salrec" }) });
     if (!file) return;
     const mode = await vscode.window.showQuickPick([
-      { label: "터미널 입력", description: "소비한 입력의 해시만 저장", file: false },
-      { label: "입력 파일 사용", description: "소비한 입력의 해시만 저장", file: true },
-      { label: "합성 테스트 입력 포함", description: "소비한 원문을 암호화해 기록에 포함", file: true, embed: true }
-    ], { title: "기록할 프로그램의 입력" });
+      { label: t("Terminal input"), description: t("Store digest of consumed input only"), file: false },
+      { label: t("Use input file"), description: t("Store digest of consumed input only"), file: true },
+      { label: t("Include synthetic test input"), description: t("Encrypt and embed consumed input text"), file: true, embed: true }
+    ], { title: t("Input for Recorded Program") });
     if (!mode) return;
     if (mode.file) {
-      input = await chooseInput(uri, "Salus 프로그램 입력 파일 선택");
+      input = await chooseInput(uri, t("Select Salus Program Input File"));
       if (!input) return;
     }
     embedInput = mode.embed === true;
   }
-  if (embedInput && !input) throw new Error("포함할 합성 테스트 입력 파일을 선택하세요.");
+  if (embedInput && !input) throw new Error(t("Select a synthetic test input file to embed."));
   const mode = vscode.workspace.getConfiguration("salus.run", uri).get("engine", "ast") === "ast" ? "ast" : "mir";
-  return runTask(mode.toUpperCase() + " 실행 기록", ["run", "--engine", mode, "--record", sessionPath(file),
+  return runTask(t("{0} Recording Run", mode.toUpperCase()), ["run", "--engine", mode, "--record", sessionPath(file),
     ...(input ? ["--input", sessionPath(input)] : []), ...(embedInput ? ["--embed-input"] : []), source]);
 }
 
@@ -155,8 +155,8 @@ async function recordRun(target, runTask, supplied) {
 async function replayRecording(target, supplied) {
   let { file, input, sourcesFrom } = supplied || {};
   if (!file) {
-    const files = await vscode.window.showOpenDialog({ title: "재생할 Salus 실행 기록 선택",
-      filters: recordFilter, defaultUri: target.uri, canSelectMany: false });
+    const files = await vscode.window.showOpenDialog({ title: t("Select Salus Recording to Replay"),
+      filters: recordFilter(), defaultUri: target.uri, canSelectMany: false });
     if (!files?.length) return;
     file = files[0];
   }
@@ -172,26 +172,23 @@ async function replayRecording(target, supplied) {
       windowsHide: true }));
     if (!mode) throw new Error();
   } catch {
-    throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
+    throw new Error(t("Cannot open recording. Check Salus >= 0.13, user key, and file state."));
   }
-  if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
-  if (mode === "unnumbered") throw new Error("이전 판 Salus가 저장한 여러 판 기록이라 함수 본문을 적용한 정지의 순번을 담고 " +
-    "있지 않아 재생할 수 없습니다. Salus를 갱신한 뒤 keepSources를 지정해 같은 세션을 다시 기록하면 판별 원문 저장소로 " +
-    "재생할 수 있습니다(CLI: replay --info).");
-  if (mode === "interrupted") throw new Error("이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 " +
-    "수 없습니다. Salus를 갱신한 뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info).");
+  if (mode === "reloaded") throw new Error(t("Session has hot reloads or was interrupted. Run 'salus replay --info' to inspect."));
+  if (mode === "unnumbered") throw new Error(t("Recording came from an older Salus without reload stop sequence numbers. Re-record with keepSources after updating Salus."));
+  if (mode === "interrupted") throw new Error(t("Interrupted recording from an older Salus lacks end location metadata. Re-record after updating Salus."));
   const stored = mode === "sources" || mode === "endedSources";
   if (stored && !sourcesFrom) {
     // 저장소는 보통 기록 파일 곁에 둔다. 기록 파일의 디렉터리에서 시작한다.
-    sourcesFrom = await chooseFolder(vscode.Uri.joinPath(file, ".."), "기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택");
+    sourcesFrom = await chooseFolder(vscode.Uri.joinPath(file, ".."), t("Select Source Store Directory (keepSources) for Recording"));
     if (!sourcesFrom) return;
   }
   if (info.input === "external" && !input) {
-    input = await chooseInput(target.uri, "기록할 때 사용한 입력 파일 선택");
+    input = await chooseInput(target.uri, t("Select Input File Used During Recording"));
     if (!input) return;
   }
   const config = {
-    name: "Salus 기록 재생 · " + path.basename(replayFile) +
+    name: t("Salus Recording Replay - {0}", path.basename(replayFile)) +
       (info.mainResult === undefined ? "" : info.mainResult === "ok" ? " · Ok()" : " · Err"),
     type: "salus", request: "launch",
     program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {}),
@@ -206,7 +203,7 @@ async function replayRecording(target, supplied) {
 // 미리 보기는 읽기만 하므로 취소할 수 있다. 정리는 종료할 때까지 보고와 진단을 출력 패널에 보낸다.
 function previewSources(compiler, args, cwd) {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-    title: "Salus 원문 저장소 검사", cancellable: true }, async (_, token) => {
+    title: t("Inspecting Salus Source Store"), cancellable: true }, async (_, token) => {
     if (token.isCancellationRequested) return;
     const controller = new AbortController();
     const cancelled = token.onCancellationRequested(() => controller.abort());
@@ -239,17 +236,17 @@ function pruneSources(compiler, args, cwd, output) {
 }
 
 function activateSourceStore(context) {
-  const output = vscode.window.createOutputChannel("Salus 원문 저장소 정리");
+  const output = vscode.window.createOutputChannel(t("Salus Source Store Cleanup"));
   let running = false;
   context.subscriptions.push(output, vscode.commands.registerCommand("salus.cleanSourceStore", async () => {
     if (running) return;
     running = true;
     try {
-      if (!vscode.workspace.isTrusted) throw new Error("원문 저장소를 정리하려면 작업 공간을 신뢰하세요.");
+      if (!vscode.workspace.isTrusted) throw new Error(t("Trust the workspace to clean the source store."));
       const active = vscode.window.activeTextEditor?.document.uri;
       const folders = vscode.workspace.workspaceFolders || [];
       const current = (active && vscode.workspace.getWorkspaceFolder(active)) || (folders.length === 1 ? folders[0] : undefined);
-      const store = await chooseFolder(current?.uri, "정리할 Salus 판별 원문 저장소 폴더 선택");
+      const store = await chooseFolder(current?.uri, t("Select Salus Source Store Folder to Clean"));
       if (!store) return;
       const directory = sessionPath(store);
       const kept = await chooseKeptRecordings(store);
@@ -261,9 +258,9 @@ function activateSourceStore(context) {
       if (vscode.workspace.getConfiguration("salus", store).get("sources.requireAuthentication", false))
         args.push("--require-source-auth");
       output.clear();
-      output.appendLine(`저장소 ${JSON.stringify(directory)}`);
-      kept.forEach((file, index) => output.appendLine(`남길 기록 ${index + 1}  ${JSON.stringify(file)}`));
-      output.appendLine("\n미리 보기");
+      output.appendLine(t("Store {0}", JSON.stringify(directory)));
+      kept.forEach((file, index) => output.appendLine(t("Keep {0}  {1}", index + 1, JSON.stringify(file))));
+      output.appendLine(t("\nPreview"));
       output.show(true);
       let report;
       try {
@@ -275,33 +272,30 @@ function activateSourceStore(context) {
         output.appendLine(JSON.stringify(report, null, 2));
         if (!Array.isArray(report?.unneeded) || !Array.isArray(report.ignored) || !Number.isSafeInteger(report.stored) ||
           !Array.isArray(report.recordings) || report.recordings.length !== kept.length)
-          throw new Error("Salus 원문 저장소 보고서의 형식이 올바르지 않습니다.");
+          throw new Error(t("Invalid Salus source store report format."));
       } catch (error) {
         if (error.stdout) output.append(error.stdout);
         if (error.stderr) output.append(error.stderr);
         else output.appendLine(error.message);
-        throw new Error("Salus 원문 저장소를 검사하지 못했습니다. 출력 패널의 보고서와 처리계 설정을 확인하세요.");
+        throw new Error(t("Failed to inspect Salus source store. Check output panel and compiler settings."));
       }
       if (!report.unneeded.length) {
-        vscode.window.showInformationMessage("Salus 원문 저장소에 지울 후보가 없습니다. 출력 패널에서 보고서를 확인하세요.");
+        vscode.window.showInformationMessage(t("No unneeded sources found in Salus store. Check output panel for report."));
         return;
       }
-      const review = "정리 계속…";
-      if (await vscode.window.showInformationMessage(`Salus 원문 ${report.unneeded.length}개가 지울 후보입니다. ` +
-          "출력 패널에서 보고서를 확인하세요.", review) !== review) return;
-      const confirm = "원문 삭제";
-      const choice = await vscode.window.showWarningMessage("Salus 판별 원문 저장소를 정리할까요?", { modal: true,
-        detail: "최신 Salus는 기록 중인 저장소의 정리를 거부합니다. 이전 Salus로 기록하는 세션은 모두 끝내고, " +
-          "저장소를 사용하는 기록 중 남길 모든 기록을 선택했는지 확인하세요. " +
-          "Salus는 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지웁니다. 정리한 원문은 휴지통에 남지 않습니다." }, confirm);
+      const review = t("Continue Cleanup...");
+      if (await vscode.window.showInformationMessage(t("{0} unneeded sources can be removed. Review the report in the output panel.", report.unneeded.length), review) !== review) return;
+      const confirm = t("Delete Sources");
+      const choice = await vscode.window.showWarningMessage(t("Clean Salus verified source store?"), { modal: true,
+        detail: t("Recent Salus refuses pruning an actively written store. Ensure older recording sessions have ended and all kept recordings using this store are selected. Deleted files do not go to the Trash.") }, confirm);
       if (choice !== confirm) return;
-      output.appendLine("\n정리 결과");
+      output.appendLine(t("\nCleanup Result"));
       output.show(true);
       if (report.authenticated === true && !args.includes("--require-source-auth")) args.push("--require-source-auth");
       const code = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-        title: "Salus 원문 저장소 정리" }, () => pruneSources(compiler, args, cwd, output));
-      if (code !== 0) throw new Error("Salus 원문 저장소 정리를 완료하지 못했습니다. 출력 패널에서 정리 결과와 진단을 확인하세요.");
-      vscode.window.showInformationMessage("Salus 원문 저장소 정리를 마쳤습니다. 출력 패널에서 정리 결과를 확인하세요.");
+        title: t("Salus Source Store Cleanup") }, () => pruneSources(compiler, args, cwd, output));
+      if (code !== 0) throw new Error(t("Failed to prune Salus source store. Check output panel diagnostics."));
+      vscode.window.showInformationMessage(t("Finished cleaning Salus source store. Check output panel for results."));
     } catch (error) {
       vscode.window.showErrorMessage(error.message);
     } finally {

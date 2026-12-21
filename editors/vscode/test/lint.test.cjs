@@ -205,18 +205,18 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
   assert.deepEqual(await checkSource(process.execPath, "legacy", undefined, false),
     [{ line: 2, column: 3, code: "E_NAME", message: "legacy diagnostic" }]);
   await assert.rejects(checkSource(path.join(dir, "missing checker"), ""), /compilerPath/);
-  await assert.rejects(checkSource(process.execPath, "old"), /make -C compiler\/prototype/);
+  await assert.rejects(checkSource(process.execPath, "old"), /stdin check support/);
   for (const input of ["bad", "zero", "chatty"]) {
     await assert.rejects(checkSource(process.execPath, input), error => {
-      assert.match(error.message, /올바른 진단/);
+      assert.match(error.message, /valid diagnostics/);
       assert.doesNotMatch(error.message, /private-source-text/);
       return true;
     });
   }
-  await assert.rejects(checkSource(process.execPath, "large"), /출력 한도/);
+  await assert.rejects(checkSource(process.execPath, "large"), /buffer limit/);
   const controller = new AbortController();
   const pending = checkSource(process.execPath, "wait", controller.signal);
   controller.abort();
-  await assert.rejects(pending, /취소/);
-  await assert.rejects(checkSource(process.execPath, "wait", controller.signal), /취소/);
+  await assert.rejects(pending, /cancelled/);
+  await assert.rejects(checkSource(process.execPath, "wait", controller.signal), /cancelled/);
 });

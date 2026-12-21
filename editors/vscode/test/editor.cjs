@@ -138,7 +138,7 @@ async function checkDebugger(vscode, work) {
     await session.customRequest("stepOut", {threadId: 1});
     await until("editor return to caller", () => stopped().length === 3);
     assert.equal((await stack())[0].line, 10);
-    terminal = vscode.window.terminals.find(t => t.name === "Salus 디버그 · " + path.basename(file));
+    terminal = vscode.window.terminals.find(t => t.name === "Salus Debug - " + path.basename(file));
     assert.ok(terminal);
     terminal.sendText("from-terminal");
     await session.customRequest("continue", {threadId: 1});
@@ -223,7 +223,7 @@ async function checkPanic(vscode, work) {
     assert.doesNotMatch(JSON.stringify(messages), /EDITOR-PANIC-CANARY/);
   } finally {
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.window.terminals.find(t => t.name === "Salus 디버그 · " + path.basename(uri.fsPath))?.dispose();
+    vscode.window.terminals.find(t => t.name === "Salus Debug - " + path.basename(uri.fsPath))?.dispose();
     tracker.dispose();
   }
 }
@@ -438,7 +438,7 @@ async function checkLinkedScheduleDebugger(vscode, work) {
     let { session } = sessions[index];
     assert.equal(session.configuration.program, entry);
     assert.equal(session.configuration.stopOnEntry, true);
-    assert.match(session.configuration.name, /· 반환 1$/);
+    assert.match(session.configuration.name, /- return 1$/);
     await session.customRequest("continue", { threadId: 1 });
     assert.equal(await finished(index), 0);
     // 외부 입력의 모듈 패닉: 패닉한 실제 모듈 파일에서 멈추고 입력 원문은 디버거 메시지에 나가지 않는다.
@@ -463,7 +463,7 @@ async function checkLinkedScheduleDebugger(vscode, work) {
     await pickFirst("salus.replaySavedSchedule");
     await stoppedOn(index, "exception");
     ({ session } = sessions[index]);
-    assert.match(session.configuration.name, /· 패닉 left\.sal 3행/);
+    assert.match(session.configuration.name, /- panic left\.sal line 3/);
     assert.deepEqual([session.configuration.schedulePath, session.configuration.scheduleFingerprint],
       [pinned.schedulePath, pinned.scheduleFingerprint]);
     await session.customRequest("continue", { threadId: 1 });
@@ -561,7 +561,7 @@ async function checkLinkedDebugger(vscode, work) {
     fs.writeFileSync(right.fsPath, original);
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
     vscode.debug.removeBreakpoints(breakpoints);
-    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    vscode.window.terminals.find(t => t.name === "Salus Debug - app.sal")?.dispose();
     tracker.dispose();
   }
 }
@@ -1222,7 +1222,7 @@ async function checkRunAndBuild(vscode, work, extension) {
     const witness = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
     const pinned = await pinProjectProfile(vscode, witness);
     assert.equal(pinned?.status, "saved");
-    assert.match(pinned.name, /패닉/);
+    assert.match(pinned.name, /panic/);
   }
   await checkRecording(vscode, work, compiler);
   await checkLinkedRecording(vscode, work, compiler);
@@ -1378,7 +1378,7 @@ async function checkLinkedHotReload(vscode, work) {
     await config.update("reloadOnSave", undefined, target);
     vscode.debug.removeBreakpoints([bp]);
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    vscode.window.terminals.find(t => t.name === "Salus Debug - app.sal")?.dispose();
     tracker.dispose();
     watch.dispose();
   }
@@ -1469,7 +1469,7 @@ async function checkLinkedReloadLink(vscode, work) {
     await config.update("reloadOnSave", undefined, target);
     vscode.debug.removeBreakpoints([bp, fresh]);
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    vscode.window.terminals.find(t => t.name === "Salus Debug - app.sal")?.dispose();
     tracker.dispose();
     watch.dispose();
   }
@@ -1711,12 +1711,12 @@ async function checkLinkedRecording(vscode, work, compiler) {
     assert.equal(frames[0].source.sourceReference || 0, 0);
     const shown = await vscode.workspace.openTextDocument(vscode.Uri.file(frames[0].source.path));
     assert.equal(shown.lineAt(3).text, fs.readFileSync(right, "utf8").split("\n")[3]);
-    await assert.rejects(session.customRequest("salus/reload"), /읽기 전용/);
+    await assert.rejects(session.customRequest("salus/reload"), /read-only/);
     await session.customRequest("continue", { threadId: 1 });
     assert.equal(await finished(index), 0);
     // 종료 코드 0은 명령 채널이 닫혀 대조 없이 멈춘 세션과 구별되지 않으므로 어댑터는 일치했다고 주장하지 않는다.
     // 완주의 근거는 중단점을 지나 continue로 끝까지 진행한 이 세션의 흐름과 종료 코드 0이다.
-    assert.ok(!seen(index, m => m.event === "output" && /같은 스케줄|재생을 마쳤습니다|재현했습니다|검증하지 못했습니다/.test(m.body.output)));
+    assert.ok(!seen(index, m => m.event === "output" && /Resuming live execution|not checked against the recording|Could not verify recording replay/.test(m.body.output)));
     assert.deepEqual(calls()[0], ["replay", embedded.fsPath, "--info", "--debug-sources", "1", "--summary"]);
     vscode.debug.removeBreakpoints([bp]);
     // 외부 입력 기록은 원래 입력으로 같은 패닉(ward/right.sal)에서 멈춘 뒤 종료 코드 1로 끝난다.
@@ -1807,7 +1807,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
       program: project.fsPath, recordFile }));
     let terminal;
     await until("debug terminal of the recorded session", () =>
-      (terminal = vscode.window.terminals.find(t => !before.has(t) && t.name === "Salus 디버그 · app.sal")));
+      (terminal = vscode.window.terminals.find(t => !before.has(t) && t.name === "Salus Debug - app.sal")));
     terminals.push(terminal);
     terminal.sendText("synthetic-long");
     await until("imported-file breakpoint of the recorded session", () => seen(index, m => m.event === "stopped"));
@@ -1831,7 +1831,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     await run.session.customRequest("continue", { threadId: 1 });
     await until("recorded linked session finished", () => seen(run.index, m => m.event === "terminated") && fs.existsSync(complete));
     assert.equal(sessions[run.index].messages.find(m => m.event === "exited").body.exitCode, 0);
-    assert.ok(!seen(run.index, m => m.event === "output" && /저장하지 못했습니다/.test(m.body.output)));
+    assert.ok(!seen(run.index, m => m.event === "output" && /Could not save recording/.test(m.body.output)));
     assert.deepEqual(info(complete), { ...meta, debugger: false });
     assert.deepEqual(info(complete, ["--debug-sources", "1"]), { ...meta, debugger: true });
     assert.equal(execFileSync(compiler, ["replay", complete, "--input", input.fsPath, "--engine", "ast"], { encoding: "utf8" }),
@@ -1870,7 +1870,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     assert.ok(await vscode.debug.startDebugging(folder, { type: "salus", request: "launch", name: "입력 대기 기록",
       program: waitingProgram, recordFile: waiting }));
     await until("debug terminal of the waiting session", () => {
-      const terminal = vscode.window.terminals.find(t => !before.has(t) && t.name === "Salus 디버그 · waiting.sal");
+      const terminal = vscode.window.terminals.find(t => !before.has(t) && t.name === "Salus Debug - waiting.sal");
       if (terminal) terminals.push(terminal);
       return terminal;
     });
@@ -1900,7 +1900,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     await until("interrupted replay reaches the recorded end", () => seen(index, m => m.event === "stopped" && m.body.reason === "end"));
     const [endFrame] = (await replay.customRequest("stackTrace", { threadId: 1 })).stackFrames;
     assert.deepEqual([endFrame.name, endFrame.source.path, endFrame.line, endFrame.column], ["ward.right::dose", right, 4, 5]);
-    await assert.rejects(replay.customRequest("continue", { threadId: 1 }), /기록한 세션이 이 자리에서 끝났습니다/);
+    await assert.rejects(replay.customRequest("continue", { threadId: 1 }), /The recorded session ended at this point/);
     await vscode.debug.stopDebugging(replay);
     await until("interrupted replay ends on Stop", () => seen(index, m => m.event === "terminated"));
     assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, 128 + os.constants.signals.SIGTERM);
@@ -1993,7 +1993,7 @@ async function checkReopenedLinkedSchedule(vscode, work) {
     assert.deepEqual([config.program, config.scheduleInput], [entry, input]);
     assert.ok(entry.includes("${x}"));
     assert.deepEqual([config.schedulePath, config.scheduleFingerprint], [expected.schedulePath, expected.scheduleFingerprint]);
-    assert.match(config.name, /· 패닉 left\.sal 3행/);
+    assert.match(config.name, /- panic left\.sal line 3/);
     const [frame] = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
     assert.deepEqual([frame.name, frame.source.path, frame.line], ["lib.left::check", path.join(dir, "src/lib/left.sal"), 3]);
     assert.equal((await session.customRequest("evaluate", { expression: "count", frameId: frame.id })).result, "1");
@@ -2145,7 +2145,7 @@ async function checkModuleFix(vscode, work) {
       const error = vscode.languages.getDiagnostics(doc.uri).find(d => d.source === "Salus" && d.code === "E_SYNTAX");
       if (!error) return false;
       const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", doc.uri, error.range, "quickfix");
-      action = actions.find(a => a.title === "모듈 선언 추가");
+      action = actions.find(a => a.title === "Add module declaration");
       return !!action;
     });
     return () => vscode.commands.executeCommand(action.command.command, ...action.command.arguments);

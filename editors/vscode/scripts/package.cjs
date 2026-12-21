@@ -75,7 +75,7 @@ try {
     bundle: true, platform: "node", format: "cjs", target: "node16",
     // UMD 진입점의 로더는 require를 매개변수로 받는다. ESM import를 직접 번들한다.
     alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
-    external: ["vscode", "./inspect.cjs", "./compiler.cjs", "./formatting.cjs"], metafile: true
+    external: ["vscode", "./inspect.cjs", "./compiler.cjs", "./formatting.cjs", "./i18n.cjs"], metafile: true
   });
   execFileSync(process.execPath, ["--test", path.join(root, "test/launch.test.cjs")], {
     cwd: stage, stdio: "inherit", env: { ...process.env, NODE_PATH: "",

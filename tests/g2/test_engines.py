@@ -2437,7 +2437,8 @@ fn main() {
         command = [driver, "build", "--sanitize-native", "-o", self.bin, self.src]
         bad = self.run_command(*command)
         self.assertEqual((bad.returncode, self.bin.read_bytes()), (2, b"old artifact"))
-        self.assertIn("make sanitized-runtime", bad.stderr)
+        self.assertIn("libsalus_rt_sanitized.a", bad.stderr)
+        self.assertNotIn("make sanitized-runtime", bad.stderr)
         reserved = self.dir / "libsalus_rt_sanitized.a"
         collision = self.run_command(driver, "build", "-o", reserved, self.src)
         self.assertEqual(collision.returncode, 2)

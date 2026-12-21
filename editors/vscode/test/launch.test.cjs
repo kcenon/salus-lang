@@ -58,7 +58,8 @@ test("identifies an equivalent profile by value and rejects competing names with
   const other = {...profile, runMode: "native"};
   for (const data of [{configurations: [other]}, {configurations: [profile, other]}, {configurations: [other, profile]},
     {compounds: [{name: profile.name, configurations: []}]}, {configurations: [profile], compounds: [{name: profile.name}]}])
-    assert.throws(() => planLaunch(JSON.stringify(data), profile, spaces), /이름/);
+    assert.throws(() => planLaunch(JSON.stringify(data), profile, spaces),
+      /Duplicate launch configuration name|Another launch configuration already uses the name/);
 });
 
 test("refuses malformed or ambiguous launch files before editing", () => {

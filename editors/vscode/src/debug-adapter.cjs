@@ -44,20 +44,21 @@ const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { constants: bufferLimits } = require("node:buffer");
+const { t } = require("./i18n.cjs");
 
 const reloadErrors = {
-  interface: "함수 선언, 계약 또는 타입 레이아웃이 바뀌었습니다. 디버그 세션을 재시작하세요.",
-  async: "수정한 비동기 함수가 실행 중이거나 대기 중입니다. 해당 호출이 끝난 뒤 다시 적용하세요.",
-  replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
-  "replay-linked": "실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정하므로 함수 본문을 적용할 수 없습니다. 수정한 모듈은 일반 F5 디버그로 확인하고 새 실행 기록을 저장하세요.",
-  linked: "이 Salus 실행 파일은 여러 파일 프로그램의 함수 본문 적용(핫 리로드)을 지원하지 않습니다. Salus를 갱신하거나, 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요.",
-  "record-linked": "이 Salus 실행 파일은 기록하는 디버그 세션에서 여러 파일 프로그램의 함수 본문을 적용하지 않습니다. Salus를 갱신하거나, 기록 없이 F5로 디버깅하면 적용할 수 있습니다.",
-  modules: "연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다. 디버그 세션을 재시작하세요.",
-  unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
-  input: "함수 본문을 적용하려면 다음 디버거 정지점으로 진행하세요.",
-  store: "편집한 원문을 판별 원문 저장소에 저장할 수 없습니다.",
-  stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
-  compile: "수정한 소스를 검사하지 못했습니다."
+  interface: "Function signature, contract, or type layout changed. Restart the debug session.",
+  async: "A modified async function is running or pending. Re-apply after that call returns.",
+  replay: "Sources are fixed during deterministic replay. Apply edits in a regular F5 debug session.",
+  "replay-linked": "Recording replay fixes the recorded file bundle read-only, so function bodies cannot be hot-reloaded. Test edited modules in regular F5 debugging and save a new recording.",
+  linked: "This Salus binary does not support hot-reloading function bodies for multi-file programs. Update Salus or restart the debug session to run edited modules.",
+  "record-linked": "This Salus binary does not hot-reload multi-file programs during a recorded debug session. Update Salus or debug without recording.",
+  modules: "Linked file set, module names, imports, or load order changed. Restart the debug session.",
+  unreadable: "Cannot read the source file being debugged.",
+  input: "Advance to the next debugger pause point to apply function bodies.",
+  store: "Cannot save edited source into the verified source store.",
+  stale: "The file changed again after saving. Re-apply edits.",
+  compile: "Modified source failed checks."
 };
 // 소스 리비전은 디코딩 전 원본 바이트의 SHA-256으로 식별한다.
 function sourceHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
@@ -86,7 +87,6 @@ const MASK = "<masked>";
 const DEFER = Symbol("deferred response");
 const GRACE = 2000;
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const textType = /\b(?:str|String|PatientId|Phi)\b/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태. source와 text는 연결한 프로그램의 시작 전에만 온다.
@@ -97,77 +97,73 @@ const MAX_SOURCES = 1024;
 // 소스 크기에는 임의의 상한을 두지 않는다. 컴파일러가 읽은 파일이면 받되, 원문을 한 Buffer로 모으고 UTF-8 문자열로
 // 보관해야 하므로 이 Node의 실제 한계만 적용한다. 두 한계는 단위가 다르다. MAX_LENGTH는 Buffer 하나의 바이트 수이고
 // MAX_STRING_LENGTH는 문자열의 UTF-16 코드 단위 수다. 문자열 한계는 해시를 확인한 바이트를 디코딩한 결과로 판정한다.
-const units = " UTF-16 코드 단위";
+const units = " UTF-16 code units";
 // 브리지의 원문 청크 하나는 3072바이트, base64로 4096자다(mir_debug.cpp의 text_chunk). base64 검사 전에 길이부터 본다.
 const TEXT_EVENT = 4096;
 const moduleName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const SNAPSHOT_BREAKPOINT = "디버그를 시작할 때 읽은 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
+const SNAPSHOT_BREAKPOINT = "Snapshot source loaded when debugging began. Set breakpoints on the saved original file.";
 // 런타임 패닉은 종류별 고정 설명만 보여 준다. 실행기의 메시지나 값은 클라이언트로 내보내지 않는다.
 const panicKinds = {
-  assert: "assert 조건이 성립하지 않습니다.",
-  pre: "함수의 사전 조건(pre)이 성립하지 않습니다.",
-  post: "함수의 사후 조건(post)이 성립하지 않습니다.",
-  division: "0으로 나누었습니다.",
-  overflow: "산술 연산 결과가 표현 범위를 벗어났습니다.",
-  bounds: "인덱스가 범위를 벗어났습니다.",
-  recursion: "재귀 호출 깊이 한도를 넘었습니다.",
-  input: "입력을 읽지 못했거나 입력 형식이 올바르지 않습니다.",
-  clock: "타이머 시각은 0 이상이어야 합니다.",
-  channel: "채널 용량은 양수여야 합니다.",
-  deadlock: "교착 상태로 실행 가능한 태스크가 없습니다.",
-  runtime: "런타임 오류가 발생했습니다."
+  assert: "assertion failed.",
+  pre: "function precondition (pre) failed.",
+  post: "function postcondition (post) failed.",
+  division: "division by zero.",
+  overflow: "arithmetic overflow.",
+  bounds: "index out of bounds.",
+  recursion: "recursion depth limit exceeded.",
+  input: "failed to read input or invalid input format.",
+  clock: "timer duration must be >= 0.",
+  channel: "channel capacity must be positive.",
+  deadlock: "deadlock: no runnable tasks.",
+  runtime: "runtime error occurred."
 };
-const PANIC_UPGRADE = "런타임 패닉 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
-const NOT_REGULAR = "launch 설정의 program이 일반 파일이 아닙니다(FIFO나 장치 파일). Salus 원본 파일이나 .salproj를 지정하세요.";
-const RECORDED_BREAKPOINT = "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
-const REPLAY_UPGRADE = "이 Salus 실행 파일은 여러 판 실행 기록의 편집기 재생을 지원하지 않습니다. Salus를 갱신하거나, " +
-  "터미널에서 salus replay --sources-from DIR --debug로 재생하세요.";
+const PANIC_UPGRADE = "Update Salus to a version that supports runtime panic breakpoints.";
+const NOT_REGULAR = "Program in launch configuration is not a regular file (FIFO or device). Specify a Salus source file or .salproj.";
+const RECORDED_BREAKPOINT = "Recorded revision source. Set breakpoints on the saved original file.";
+const REPLAY_UPGRADE = "This Salus binary does not support editor replay of multi-revision recordings. Update Salus or run `salus replay --sources-from DIR --debug` in a terminal.";
 // 중단 기록의 끝난 자리에서 진행 요청(계속·단계 실행)에 답하는 거부 문구다. 세션은 그 자리에 멈춘 채 남는다.
-const END_REFUSED = "기록한 세션이 이 자리에서 끝났습니다. 계속하거나 단계 실행하면 기록에 없는 실행이 되므로 진행하지 " +
-  "않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.";
-const END_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. 기록에 없는 실행이 되므로 프로그램을 시작하지 않고 " +
-  "재생을 마칩니다.";
+const END_REFUSED = "The recorded session ended at this point. Continuing or stepping would leave the recording; inspect variables/call stack and stop the debug session.";
+const END_START = "The recorded session ended before the program started. Stopping replay without starting the program.";
 // 재생 구성의 resumeAfterEnd를 켰을 때 끝난 자리에서 실제 실행으로 넘어가는 순간의 알림이다(디버그 콘솔).
-const RESUMED = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제부터의 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 " +
-  "대조하지 않습니다.";
-const RESUMED_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 실제로 " +
-  "실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
+const RESUMED = "Resuming live execution from the end of the recording. Output, input, and scheduling from this point are not checked against the recording.";
+const RESUMED_START = "The recorded session ended before the program started; resuming from the beginning live per resumeAfterEnd. Output, input, and scheduling are not checked against the recording.";
 // resumeRecordFile을 준 재생의 알림이다. 처리계는 이어 간 세션만 게시하고, 이어 가지 않았으면 아무것도 쓰지 않는다. 끝난 뒤
 // 처리계의 종료 코드(게시하지 못하면 2)로 고른다. 이어 가기를 요청한 뒤 신호로 끝나면 저장 결과를 알 수 없다(exited).
-const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
-const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
-const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
-  "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
-const RESUMED_UNCONFIRMED = "Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.";
-const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
-  "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
+const RESUMED_SAVED = "Saved the resumed session as a new recording (resumeRecordFile).";
+const RESUMED_NOT_RECORDED = "Did not save a new recording (resumeRecordFile) because execution did not resume past the recording end.";
+const RESUMED_UNSAVED = "Could not save resumeRecordFile. Check the debug terminal for salus diagnostics or whether a file already exists.";
+const RESUMED_UNCONFIRMED = "Salus exited on signal, so saving resumeRecordFile could not be confirmed.";
+const RESUME_RECORD_EARLY = "Cannot start recording replay. Check terminal diagnostics for resumeRecordFile permissions, Salus support, source/input, and encryption key.";
 // resumeAfterEnd를 켰지만 처리계가 이어 가기를 알리지 않았다(이전 판 Salus).
-const RESUME_UPGRADE = "이 Salus 실행 파일은 기록의 끝에서 이어 가기를 지원하지 않습니다. 계속하거나 단계 실행하면 기록에 없는 " +
-  "실행이 되므로 진행하지 않습니다. Salus를 갱신하거나 디버그 세션을 중지하세요.";
+const RESUME_UPGRADE = "This Salus binary does not support resuming past the end of a recording. Update Salus or stop the debug session.";
 // 끝난 자리의 정지 사유 표시(VS Code 호출 스택의 "PAUSED ON")다.
-const endLabels = { site: "기록의 끝", panic: "기록의 끝 · 런타임 패닉", data: "기록의 끝 · AtomicI32 값 변경",
-  input: "기록의 끝 · 입력 대기" };
-
-function panicText({ kind, unwinding }) {
-  return panicKinds[kind] + (unwinding ? " 앞선 패닉을 정리하는 중에 발생했습니다." : "");
-}
-const ruleProblems = {
-  scope: "이 줄의 범위에서 조건에 사용한 이름을 찾을 수 없습니다.",
-  scalar: "조건에서 읽을 수 있는 지역 변수는 bool, i32, f64입니다.",
-  unsupported: "조건에는 스칼라 리터럴과 지역 변수, 산술·비교·논리 연산, 수치 변환, 부수 효과가 없는 스칼라 match와 if let 식을 사용할 수 있습니다.",
-  syntax: "Salus 조건식 문법을 확인하세요.",
-  unit: "조건식의 단위가 일치해야 합니다. 필요한 단위로 명시적으로 변환하세요.",
-  type: "조건식의 피연산자 타입을 확인하세요. 결과는 bool이어야 합니다.",
-  hit: "적중 횟수는 양의 32비트 정수 N, >=N 또는 %N으로 입력하세요.",
-  limit: "중단점 조건이나 적중 횟수가 너무 깁니다.",
-  line: "이 줄에는 실행할 문장이 없습니다."
+const endLabels = {
+  site: "End of recording",
+  panic: "End of recording - Runtime panic",
+  data: "End of recording - AtomicI32 changed",
+  input: "End of recording - Waiting for input"
 };
 
-const STALE = "현재 중단 상태의 프레임이나 변수가 아닙니다.";
-const CANCELLED = "프로그램 시작을 취소했습니다.";
-const NOT_STOPPED = "프로그램이 멈춰 있을 때만 사용할 수 있는 요청입니다.";
-const UNKNOWN_THREAD = "알 수 없는 스레드입니다.";
+function panicText({ kind, unwinding }) {
+  return unwinding ? t("{0} Encountered while unwinding an earlier panic.", t(panicKinds[kind])) : t(panicKinds[kind]);
+}
+const ruleProblems = {
+  scope: "Cannot find name used in condition within this line scope.",
+  scalar: "Only local variables of type bool, i32, and f64 can be read in conditions.",
+  unsupported: "Conditions support scalar literals and locals, arithmetic/comparison/logical ops, numeric casts, and side-effect-free scalar match/if-let expressions.",
+  syntax: "Check Salus condition expression syntax.",
+  unit: "Condition units must match; explicitly convert to the required unit.",
+  type: "Check operand types in condition expression; result must be bool.",
+  hit: "Hit count must be positive 32-bit integer N, >=N, or %N.",
+  limit: "Breakpoint condition or hit count is too long.",
+  line: "No executable statement on this line."
+};
+
+const STALE = "Frame or variable is no longer from the current stop.";
+const CANCELLED = "Program launch cancelled.";
+const NOT_STOPPED = "Request is only available while the program is paused.";
+const UNKNOWN_THREAD = "Unknown thread.";
 
 class RequestError extends Error {}
 
@@ -181,9 +177,9 @@ const i32 = value => Number.isInteger(value) && value >= -(2 ** 31) && value < 2
 function ruleFields({ condition = "", hitCondition = "" } = {}) {
   const fields = [condition, hitCondition];
   if (fields.some(text => typeof text !== "string" || /[\u0000-\u0008\u000a-\u001f\u007f]/u.test(text))) {
-    return { problem: "중단점 조건은 한 줄로 입력하세요." };
+    return { problem: t("Breakpoint conditions must be on a single line.") };
   }
-  if (Buffer.byteLength(condition) > 1024 || Buffer.byteLength(hitCondition) > 32) return { problem: ruleProblems.limit };
+  if (Buffer.byteLength(condition) > 1024 || Buffer.byteLength(hitCondition) > 32) return { problem: t(ruleProblems.limit) };
   return { condition: condition.trim().replace(/\t/g, " "), hit: hitCondition.trim().replace(/\t/g, " ") };
 }
 
@@ -213,25 +209,45 @@ function validEvent(message) {
       typeof message.data === "string" && message.data.length <= TEXT_EVENT && base64.test(message.data);
     case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
       positive(frame?.id) && typeof frame.name === "string" && positive(frame.line) && positive(frame.column) &&
-      Array.isArray(frame.locals) && frame.locals.every(local =>
-        ["name", "type", "value"].every(key => typeof local?.[key] === "string")));
+      Array.isArray(frame.locals) && frame.locals.every(local => validLocal(local)));
     default: return false;
   }
 }
 
-// 브리지가 이미 가렸더라도 제어 문자나 문자열 타입의 값은 DAP로 내보내기 전에 한 번 더 가린다.
+function validLocal(local, depth = 0) {
+  if (depth > 8 || !["name", "type", "value"].every(key => typeof local?.[key] === "string")) return false;
+  if (local.children === undefined) return true;
+  return Array.isArray(local.children) && local.children.every(child => validLocal(child, depth + 1));
+}
+
+// 브리지가 이미 가렸더라도 제어 문자나 문자열/PHI 타입의 값은 DAP로 내보내기 전에 한 번 더 가린다.
 function clean(text, limit = 256) {
   return typeof text === "string" && text.length > 0 && text.length <= limit && !unsafeText.test(text) ? text : MASK;
 }
 
-function maskLocal(local) {
+const phiType = /^(?:.*::)?Phi(?:<|$)|^PatientId$/;
+const stringType = /^(?:str|String)$/;
+const opaqueType = /^(?:AtomicI32|Channel<|TaskScope)/;
+
+function maskLocal(local, showStrings = false) {
+  const name = clean(local.name, 128);
   const type = clean(local.type);
-  const scalar = /^(?:i32|bool|f64(?:\[.*\])?|Point3<(?:Lps|Ras)>|Affine<(?:Lps,Ras|Ras,Lps)>)$/.test(type);
-  const placeholder = ["()", "<moved>", "<uninitialized>", "<opaque>"].includes(local.value);
-  const value = type !== MASK && !textType.test(type) && (scalar || placeholder) ? clean(local.value) : MASK;
-  const result = { name: clean(local.name, 128), type, value };
-  if (type === "AtomicI32" && positive(local.atomic)) result.atomic = local.atomic;
-  return result;
+  if (type === MASK || phiType.test(type) || local.value === MASK) {
+    return { name, type, value: MASK, children: [] };
+  }
+  if (stringType.test(type) && !showStrings) {
+    return { name, type, value: MASK, children: [] };
+  }
+  if (opaqueType.test(type) || local.value === "<opaque>") {
+    const masked = { name, type, value: "<opaque>", children: [] };
+    if (type === "AtomicI32" && positive(local.atomic)) masked.atomic = local.atomic;
+    return masked;
+  }
+  const value = clean(local.value, 512);
+  const children = Array.isArray(local.children)
+    ? local.children.map(child => maskLocal(child, showStrings))
+    : [];
+  return { name, type, value, children };
 }
 
 // 받기 전에 알린 크기로 확실히 담을 수 없는 경우만 거른다. 알린 크기만큼 미리 할당하지는 않는다.
@@ -239,12 +255,12 @@ function maskLocal(local) {
 function sizeProblem(name, size) {
   const { MAX_LENGTH, MAX_STRING_LENGTH } = bufferLimits;
   if (size > MAX_LENGTH) {
-    return `연결한 소스 ${name}(${size}바이트)가 이 Node 런타임의 Buffer 최대 크기(${MAX_LENGTH}바이트)를 넘어 디버깅할 수 없습니다.`;
+    return t("Linked source {0} ({1} bytes) exceeds Node Buffer maximum size ({2} bytes) and cannot be debugged.", name, size, MAX_LENGTH);
   }
   const least = Math.ceil(size / 4);
   if (least > MAX_STRING_LENGTH) {
-    return `연결한 소스 ${name}(${size}바이트)는 UTF-8로 디코딩하면 ${least}${units} 이상이 되어 이 Node 런타임의 ` +
-      `문자열 최대 길이(${MAX_STRING_LENGTH}${units})를 넘으므로 디버깅할 수 없습니다.`;
+    return t("Linked source {0} ({1} bytes) decodes to at least {2}{3}, exceeding Node maximum string length ({4}{5}).",
+      name, size, least, t(units), MAX_STRING_LENGTH, t(units));
   }
   return undefined;
 }
@@ -253,16 +269,17 @@ function sizeProblem(name, size) {
 // 바이트 수가 아니라 이 길이를 V8의 최대 길이와 비교한다) 변환 결과나 변환 오류로 판정한다. 실패하면 이유를 돌려준다.
 function decodeSource(name, bytes) {
   const limit = bufferLimits.MAX_STRING_LENGTH;
-  const tooLong = count => `연결한 소스 ${name}(${bytes.length}바이트)를 UTF-8로 디코딩한 결과${count}가 이 Node 런타임의 ` +
-    `문자열 최대 길이(${limit}${units})를 넘어 디버깅할 수 없습니다.`;
+  const unitLabel = t(units);
+  const tooLong = count => t("Linked source {0} ({1} bytes) decoded length {2} exceeds Node maximum string length ({3}{4}).",
+    name, bytes.length, count, limit, unitLabel);
   let text;
   try {
     text = bytes.toString("utf8");
   } catch (error) {
     return { problem: error?.code === "ERR_STRING_TOO_LONG" ? tooLong("")
-      : `연결한 소스 ${name}(${bytes.length}바이트)의 원문을 문자열로 바꾸지 못해 디버깅할 수 없습니다.` };
+      : t("Cannot decode source text of linked file {0} ({1} bytes).", name, bytes.length) };
   }
-  return text.length > limit ? { problem: tooLong(`(${text.length}${units})`) } : { text };
+  return text.length > limit ? { problem: tooLong(`(${text.length}${unitLabel})`) } : { text };
 }
 
 // 기록한 판을 적용한 정지다(reloaded의 recorded). 첫 go 전이면 빈 객체이고, 정지이면 태스크·소스 번호·행·열이다.
@@ -353,34 +370,29 @@ function pathKey(file) {
 }
 
 function launchFailure(error) {
-  if (error?.code === "ENOENT") return "Salus 실행 파일을 찾을 수 없습니다. salus.compilerPath 설정을 확인하세요.";
-  if (error?.code === "EACCES") return "Salus 실행 파일을 실행할 권한이 없습니다.";
+  if (error?.code === "ENOENT") return t("Cannot find Salus executable. Check salus.compilerPath setting.");
+  if (error?.code === "EACCES") return t("No permission to execute the Salus compiler.");
   // 시스템 오류가 아닌 호출자의 한 줄 안내만 그대로 보여 준다.
   const text = error instanceof Error && !error.code ? error.message : "";
-  return text && clean(text, 300) === text ? text : "Salus 디버거를 시작하지 못했습니다.";
+  return text && clean(text, 300) === text ? text : t("Cannot start the Salus debugger.");
 }
 
 function earlyExit(code, signal, fingerprint, replayFile, recordFile, sourcesFrom, keepSources) {
-  if (code === 1) return "Salus가 프로그램을 시작하기 전에 오류를 보고했습니다. 문제 패널이나 터미널의 진단을 확인하세요.";
+  if (code === 1) return t("Salus reported errors before starting the program. Check Problems panel or terminal diagnostics.");
   if (code === 2) {
     // 여러 판 기록의 재생은 모든 판의 원문과 재구성을 확인한 뒤에야 ready를 쓴다. 이 기능 이전의 CLI도 ready 전에 거부한다.
-    if (sourcesFrom) return "여러 판 실행 기록 재생을 시작하지 못했습니다. 판별 원문 저장소에 기록한 모든 리비전의 원문이 " +
-      "있는지, 소스·입력·암호화 키와 편집기 재생을 지원하는 Salus인지 터미널의 salus 진단을 확인하세요.";
-    if (replayFile) return "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요.";
+    if (sourcesFrom) return t("Cannot start multi-revision recording replay. Check terminal diagnostics for source store completeness, source/input, encryption key, and editor replay support.");
+    if (replayFile) return t("Cannot start recording replay. Check terminal diagnostics for source, input, or encryption key.");
     // 기록 파일·키를 준비하지 못하면 프로그램을 시작하지 않고 끝나며 아무것도 저장하지 않는다.
     // 판별 원문 저장소(keepSources)를 준 구성만 그 디렉터리를 함께 안내한다. 주지 않은 구성은 0.33.0과 같은 문구다.
     // 로컬 모듈이 없는 프로그램의 저장소는 0.36.0과 함께 나온 CLI부터 받는다(그 이전 CLI는 사용법 오류로 거부한다).
-    if (recordFile && keepSources) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·" +
-      "암호화 키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지, 판별 원문 저장소(keepSources) 디렉터리를 쓸 수 있는지와 로컬 " +
-      "모듈이 없는 프로그램이면 그 저장소를 지원하는 Salus인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 " +
-      "않았습니다.";
-    if (recordFile) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 키에 쓸 수 " +
-      "없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
-    if (fingerprint) return "스케줄 재현을 시작하지 못했습니다. 터미널에서 소스·입력 파일의 변경 또는 Salus 버전을 확인하세요.";
-    return "이 Salus 실행 파일이 salus debug --editor를 지원하지 않거나 원본 파일을 읽지 못했습니다. " +
-      "디버거를 지원하는 Salus인지 확인하세요.";
+    if (recordFile && keepSources) return t("Cannot start recorded debug session. Check debug terminal diagnostics for existing output file, encryption key/keepSources permissions, readable input, or source store support.");
+    if (recordFile) return t("Cannot start recorded debug session. Check debug terminal diagnostics for existing output file, encryption key permissions, or readable input.");
+    if (fingerprint) return t("Cannot start schedule replay. Check terminal diagnostics for modified source/input or Salus version.");
+    return t("This Salus executable does not support `salus debug --editor` or could not read the source file.");
   }
-  return `Salus 디버거가 준비를 마치기 전에 끝났습니다(${signal ? "신호 " + signal : "종료 코드 " + code}).`;
+  return t("Salus debugger exited before becoming ready ({0}).",
+    signal ? t("signal {0}", signal) : t("exit code {0}", code));
 }
 
 // 디버거로 연 v2(여러 파일) 실행 기록 재생이 끝난 뒤의 종료 코드다(salus replay --debug). v1 세션의 알림은 이전과 같다.
@@ -388,16 +400,14 @@ function earlyExit(code, signal, fingerprint, replayFile, recordFile, sourcesFro
 // 패닉과 같은 결과 외에 다른 실행 오류일 수 있다. 어댑터는 둘을 구별할 근거가 없으므로 일치했다고 알리지 않고 0은 따로
 // 알리지 않으며, 1은 일반 종료 알림을 쓴다. 프로그램이 시작된 뒤의 2는 재생을 검증하지 못했다는 뜻이므로 그것만 알린다.
 function replayExit(code) {
-  if (code === 2) return ["실행 기록 재생을 검증하지 못했습니다(종료 코드 2). 스케줄, 소비한 입력 또는 결과가 기록과 다를 수 " +
-    "있습니다. 터미널의 진단을 확인하세요.", "important"];
+  if (code === 2) return [t("Could not verify recording replay (exit code 2). Schedule, input, or outcome may differ from recording; check terminal diagnostics."), "important"];
   return undefined;
 }
 
 // 기록하는 디버그 세션(recordFile)이 시작된 뒤의 종료 코드 2는 게시하지 못했다는 뜻이다(같은 이름이 먼저 생겼거나
 // 디렉터리·키에 쓸 수 없음). 처리계는 기존 파일을 바꾸지 않는다. 0·1은 저장했을 수도 있지만 어댑터가 저장을 확인하지
 // 않으므로 저장했다고 알리지 않는다.
-const UNSAVED = "실행 기록을 저장하지 못했습니다(종료 코드 2). 같은 이름의 파일이 먼저 생겼거나 기록 디렉터리·암호화 키에 " +
-  "쓸 수 없습니다. 기존 파일은 바꾸지 않았습니다. 디버그 터미널의 salus 메시지를 확인하세요.";
+const UNSAVED = "Could not save recording (exit code 2). Output file may already exist or directory/key is not writable; existing files were untouched. Check terminal diagnostics.";
 
 function exitCode(code, signal) {
   return Number.isInteger(code) ? code : 128 + (os.constants.signals[signal] || 0);
@@ -503,15 +513,15 @@ class SalusDebugSession {
   dispatch(message) {
     const { command } = message;
     const handler = typeof command === "string" && Object.hasOwn(requests, command) ? requests[command] : undefined;
-    if (!handler) fail("Salus 디버거가 지원하지 않는 요청입니다.");
-    if (!this.client && command !== "initialize" && command !== "disconnect") fail("먼저 initialize 요청을 보내야 합니다.");
+    if (!handler) fail(t("Unsupported request in Salus debugger."));
+    if (!this.client && command !== "initialize" && command !== "disconnect") fail(t("Send initialize request first."));
     const args = message.arguments && typeof message.arguments === "object" ? message.arguments : {};
     return handler.call(this, args, message);
   }
 
   respond(request, error, body) {
     const response = { type: "response", request_seq: request.seq, command: String(request.command), success: !error };
-    if (error) response.message = error instanceof RequestError ? error.message : "Salus 디버거가 요청을 처리하지 못했습니다.";
+    if (error) response.message = error instanceof RequestError ? error.message : t("Salus debugger failed to handle request.");
     else if (body !== undefined) response.body = body;
     this.post(response);
   }
@@ -565,7 +575,7 @@ class SalusDebugSession {
     }
     this.runController = null;
     this.exit = true;
-    if (this.launchRequest) this.settleLaunch(this.requested ? CANCELLED : problem);
+    if (this.launchRequest) this.settleLaunch(this.requested ? t(CANCELLED) : problem);
     else {
       if (problem && !this.requested) this.notify(problem);
       this.event("exited", { exitCode: controller.signal.aborted ? 130 : code });
@@ -574,7 +584,8 @@ class SalusDebugSession {
   }
 
   async start(args) {
-    if (this.requested) return this.abortLaunch(CANCELLED);
+    this.stderrTail = "";
+    if (this.requested) return this.abortLaunch(t(CANCELLED));
     // 시작 파일이 FIFO·장치 같은 특수 파일이면 처리계도 그 경로에서 기다리거나 다른 바이트를 읽으므로 처리계를 띄우지 않고
     // 끝낸다. 종류는 파일을 열지 않는 stat(링크를 따른다)으로 보므로 읽기 권한이 없는 FIFO나 열 수 없는 장치(제어 터미널 없는
     // /dev/tty)도 같다. 그 뒤의 스냅숏도 차단하지 않고 열어 종류를 다시 본다(그 사이 바뀐 경우). 디렉터리·없는 경로·읽을 수
@@ -585,10 +596,10 @@ class SalusDebugSession {
     let kind;
     if (!stored) {
       try { kind = fs.statSync(args.program); } catch { /* 컴파일러가 보고한다. */ }
-      if (kind && !kind.isFile() && !kind.isDirectory()) return this.abortLaunch(NOT_REGULAR);
+      if (kind && !kind.isFile() && !kind.isDirectory()) return this.abortLaunch(t(NOT_REGULAR));
       // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
       try { this.snapshots.set(1, snapshot(args.program)); } catch (error) {
-        if (error?.code === "ENOTREG") return this.abortLaunch(NOT_REGULAR);
+        if (error?.code === "ENOTREG") return this.abortLaunch(t(NOT_REGULAR));
       }
     }
     let child;
@@ -596,7 +607,7 @@ class SalusDebugSession {
       child = await this.spawn(args);
       if (typeof child?.once !== "function" || typeof child.kill !== "function") throw new TypeError();
     } catch (error) {
-      return this.abortLaunch(this.requested ? CANCELLED : launchFailure(error));
+      return this.abortLaunch(this.requested ? t(CANCELLED) : launchFailure(error));
     }
     this.attach(child);
     if (this.requested) this.stopChild(this.disposed);
@@ -604,19 +615,26 @@ class SalusDebugSession {
 
   attach(child) {
     this.child = child;
+    if (typeof child.stderr?.on === "function") {
+      const paused = typeof child.stderr.isPaused === "function" ? child.stderr.isPaused() : false;
+      child.stderr.on("data", chunk => {
+        this.stderrTail = ((this.stderrTail || "") + String(chunk)).slice(-8192);
+      });
+      if (paused && typeof child.stderr.pause === "function") child.stderr.pause();
+    }
     child.once("close", (code, signal) => this.exited(code, signal));
     // pid가 없으면 실행 자체가 실패했다. 종료 시 kill 실패 같은 다른 오류는 강제 종료 타이머가 처리한다.
     child.on("error", error => {
       if (child.pid === undefined) this.exited(null, null, launchFailure(error));
     });
     if (child.pid === undefined) {
-      setImmediate(() => this.exited(null, null, "Salus 디버거를 시작하지 못했습니다."));
+      setImmediate(() => this.exited(null, null, t("Cannot start the Salus debugger.")));
       return;
     }
     const commands = child.stdio?.[3];
     const events = child.stdio?.[4];
     if (typeof commands?.write !== "function" || typeof events?.on !== "function" || typeof events.setEncoding !== "function") {
-      this.problem = "Salus 디버그 채널(FD 3, FD 4)을 열지 못했습니다.";
+      this.problem = t("Failed to open Salus debug channels (FD 3, FD 4).");
       return this.stopChild(true);
     }
     this.commands = commands;
@@ -706,8 +724,8 @@ class SalusDebugSession {
   // 첫 go 전에 끝난 기록이다. resumeAfterEnd를 켰고 처리계가 이어 갈 수 있다고 알렸으면 시작 요청을 계속으로 보아 실제 실행으로
   // 넘어가고(resumed 뒤에 go), 아니면 이전처럼 알리고 처리계가 끝내기를 기다린다.
   onStartEnd(message) {
-    if (message.resumable !== true) return this.notify(END_START, "console");
-    this.notify(RESUMED_START, "console");
+    if (message.resumable !== true) return this.notify(t(END_START), "console");
+    this.notify(t(RESUMED_START), "console");
     this.bridge = "resuming";
     this.write("resume");
   }
@@ -732,9 +750,8 @@ class SalusDebugSession {
     // 이후 판의 위치를 보이게 되므로 시작하지 않는다.
     this.authenticatedSources = Boolean(this.sourcesFrom) && message.authenticatedSources === 1;
     if (this.requireSourceAuth && !this.authenticatedSources)
-      return this.broken("Salus가 원문 저장소의 인증을 확인하지 않았습니다. sourcesFrom 경로를 확인하고 인증 저장소를 지원하는 " +
-        "Salus를 사용하세요.");
-    if (this.sourcesFrom && message.replayReload !== 1 && !this.authenticatedSources) return this.broken(REPLAY_UPGRADE);
+      return this.broken(t("Salus did not authenticate the source store. Check sourcesFrom path and Salus version."));
+    if (this.sourcesFrom && message.replayReload !== 1 && !this.authenticatedSources) return this.broken(t(REPLAY_UPGRADE));
     if (message.linkedSources === undefined) return this.readySingle(message);
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
@@ -800,8 +817,8 @@ class SalusDebugSession {
       ? storedBytes(path.join(this.sourcesFrom, hash), hash, undefined, this.authenticatedSources) : undefined;
     if (!bytes) {
       this.broken(this.sourcesFrom
-        ? `기록한 리비전 ${revision}의 ${name} 원문이 원래 경로에도 판별 원문 저장소에도 없어 디버깅을 중단했습니다.`
-        : "디버거를 시작하는 동안 소스가 변경되었습니다. 다시 시작하세요.");
+        ? t("Original source of recorded revision {0} ({1}) is missing on disk and in the source store; stopping debugging.", revision, name)
+        : t("Source changed while starting the debugger. Restart debugging."));
       return undefined;
     }
     const decoded = decodeSource(name, bytes);
@@ -927,11 +944,11 @@ class SalusDebugSession {
     try {
       bytes = Buffer.concat(source.chunks, source.received);
     } catch {
-      return this.broken(`연결한 소스 ${source.name}(${source.size}바이트)의 원문을 한 Buffer로 모으지 못해 디버깅할 수 없습니다.`);
+      return this.broken(t("Could not buffer linked source {0} ({1} bytes) for debugging.", source.name, source.size));
     } finally {
       source.chunks = [];
     }
-    if (sourceHash(bytes) !== source.hash) return this.broken("Salus가 보낸 원문이 디버그 대상 파일의 해시와 다릅니다.");
+    if (sourceHash(bytes) !== source.hash) return this.broken(t("Source text received from Salus does not match the debugged file hash."));
     if (!this.keepText(source, bytes)) return;
     this.linked.pending.delete(id);
     if (!this.linked.pending.size) this.linkedReady();
@@ -983,7 +1000,7 @@ class SalusDebugSession {
   // 붙여 어느 파일인지 구별한다. 이름이 유일하면 이전 표시 그대로다.
   sourceLabel(source) {
     if (this.sources.filter(other => other.name === source.name).length < 2) return source.name;
-    return source.name + " (" + (source.id === 0 ? "시작 소스" : source.module) + ")";
+    return source.name + " (" + (source.id === 0 ? t("entry source") : source.module) + ")";
   }
 
   ready({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
@@ -993,7 +1010,7 @@ class SalusDebugSession {
     if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
       try { this.snapshots.set(1, snapshot(this.program)); } catch { /* 아래에서 비교한다. */ }
       if (this.snapshots.get(1)?.hash !== hash)
-        return this.broken("디버거를 시작하는 동안 소스가 변경되었습니다. 다시 시작하세요.");
+        return this.broken(t("Source changed while starting the debugger. Restart debugging."));
     }
     this.lines = new Set(lines);
     this.ruleSupport = breakpointRules === true;
@@ -1014,7 +1031,7 @@ class SalusDebugSession {
     // 첫 go 전에 구독한다. I/O 명령이 차단된 동안 UI 필터가 바뀔 수 있으며,
     // 패닉 전에 중간 지점이 없을 수 있다.
     if (this.panicSupport) this.write("panic on");
-    else if (this.stopOnPanic && !this.panicFilter) this.notify(PANIC_UPGRADE);
+    else if (this.stopOnPanic && !this.panicFilter) this.notify(t(PANIC_UPGRADE));
     if (this.panicFilter) this.event("breakpoint", { reason: "changed", breakpoint: this.panicState() });
     this.settleLaunch();
     this.maybeGo();
@@ -1048,9 +1065,9 @@ class SalusDebugSession {
       this.syncRules("program", [], list);
       for (const b of list) this.event("breakpoint", {reason: "changed", breakpoint: this.describe(b, "program")});
     }
-    let error = reloadErrors[message.status];
+    let error = reloadErrors[message.status] ? t(reloadErrors[message.status]) : undefined;
     if (message.status === "compile" && positive(message.line) && positive(message.column) && /^E_[A-Z0-9_]+$/.test(message.code))
-      error += ' [' + message.code + '] ' + message.line + '행 ' + message.column + '열';
+      error += t(" [{0}] line {1} column {2}", message.code, message.line, message.column);
     this.respond(job.request, error && new RequestError(error), {status: message.status, revision: this.revision});
     if (this.stop && this.client.invalidated) this.event("invalidated", {areas: ["stacks"]});
     job.after?.();
@@ -1096,10 +1113,10 @@ class SalusDebugSession {
       }
     }
     if (applied || message.status === "unchanged") this.refreshSources(this.sources);
-    let error = reloadErrors[message.status];
+    let error = reloadErrors[message.status] ? t(reloadErrors[message.status]) : undefined;
     if (message.status === "compile" && positive(message.line) && positive(message.column) && /^E_[A-Z0-9_]+$/.test(message.code)) {
       const where = message.source !== undefined ? this.sourceLabel(this.sources[message.source]) + " " : "";
-      error += " [" + message.code + "] " + where + message.line + "행 " + message.column + "열";
+      error += t(" [{0}] {1}line {2} column {3}", message.code, where, message.line, message.column);
     }
     this.respond(job.request, error && new RequestError(error), { status: message.status, revision: this.revision });
     if (this.stop && this.client.invalidated) this.event("invalidated", { areas: ["stacks"] });
@@ -1132,8 +1149,8 @@ class SalusDebugSession {
         const bytes = disk && sourceHash(disk) === entry.hash ? disk
           : storedBytes(path.join(this.sourcesFrom, entry.hash), entry.hash, entry.size, this.authenticatedSources);
         if (!bytes) {
-          return this.broken(`기록한 리비전 ${message.revision}의 ${this.sourceLabel(previous)} 원문이 원래 경로에도 판별 원문 ` +
-            "저장소에도 없어 디버깅을 중단했습니다.");
+          return this.broken(t("Original source of recorded revision {0} ({1}) is missing on disk and in the source store; stopping debugging.",
+            message.revision, this.sourceLabel(previous)));
         }
         const decoded = decodeSource(previous.name, bytes);
         if (decoded.problem) return this.broken(decoded.problem);
@@ -1154,9 +1171,9 @@ class SalusDebugSession {
       this.syncRules(target, [], list);
       for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, target) });
     }
-    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${oneLine(this.sourceLabel(table[recorded.source]))} ` +
-      `${recorded.line}행 ${recorded.column}열(작업 ${recorded.task})에서`;
-    this.notify(`기록한 함수 본문을 ${at} 적용했습니다. 리비전 ${this.revision}`, "console");
+    const at = recorded.task === undefined ? t("before program start")
+      : t("{0} line {1} column {2} (task {3})", oneLine(this.sourceLabel(table[recorded.source])), recorded.line, recorded.column, recorded.task);
+    this.notify(t("Applied recorded function bodies {0}. Revision {1}", at, this.revision), "console");
     this.command("go");
   }
 
@@ -1180,9 +1197,9 @@ class SalusDebugSession {
     for (const b of list) delete b.bound;
     this.syncRules("program", [], list);
     for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, "program") });
-    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${this.placeName(0)} ` +
-      `${recorded.line}행 ${recorded.column}열(작업 ${recorded.task})에서`;
-    this.notify(`기록한 함수 본문을 ${at} 적용했습니다. 리비전 ${this.revision}`, "console");
+    const at = recorded.task === undefined ? t("before program start")
+      : t("{0} line {1} column {2} (task {3})", this.placeName(0), recorded.line, recorded.column, recorded.task);
+    this.notify(t("Applied recorded function bodies {0}. Revision {1}", at, this.revision), "console");
     this.command("go");
   }
 
@@ -1240,8 +1257,8 @@ class SalusDebugSession {
       return this.reachEnd(pending, "site");
     }
     if (this.candidates(site).some(b => errors.includes(b.id))) {
-      const where = this.sources.length ? `${this.sourceLabel(this.sources[site.source])} ${site.line}행` : `${site.line}행`;
-      this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
+      const where = this.sources.length ? t("{0}line {1}", `${this.sourceLabel(this.sources[site.source])} `, site.line) : t("line {0}", site.line);
+      this.notify(t("Could not evaluate breakpoint condition at {0}; skipped this hit.", where));
     }
     this.finishSite(site, true, ids);
   }
@@ -1287,6 +1304,22 @@ class SalusDebugSession {
     if (exception) this.stopOnPanic = false;
     this.bridge = "paused";
     this.plan = null;
+    const variables = new Map();
+    const makeVarList = list => list.map(item => {
+      const variable = {
+        name: item.name,
+        type: item.type,
+        value: item.value,
+        variablesReference: item.children.length ? ++this.handles : 0
+      };
+      if (variable.variablesReference) {
+        const childVars = makeVarList(item.children);
+        if (item.children.every(c => /^\[\d+\]$/.test(c.name))) variable.indexedVariables = childVars.length;
+        else variable.namedVariables = childVars.length;
+        variables.set(variable.variablesReference, childVars);
+      }
+      return variable;
+    });
     // 참조 번호는 중단할 때마다 새로 발급하므로 이전 중단의 번호로는 아무것도 찾을 수 없다.
     this.stop = {
       site,
@@ -1294,28 +1327,38 @@ class SalusDebugSession {
       end,
       resumable,
       errors,
-      frames: frames.map(frame => ({
-        // 연결한 프로그램의 이름에는 논리 모듈 이름(`ward.left::twice`)이 붙으므로 더 긴 이름을 받는다.
-        id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, this.sources.length ? 512 : 128),
-        line: frame.line, column: frame.column, revision: frame.revision || 1, source: frame.source ?? 0,
-        locals: frame.locals.map(maskLocal)
-      }))
+      variables,
+      frames: frames.map(frame => {
+        const masked = frame.locals.map(local => maskLocal(local, this.showStrings));
+        return {
+          // 연결한 프로그램의 이름에는 논리 모듈 이름(`ward.left::twice`)이 붙으므로 더 긴 이름을 받는다.
+          id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, this.sources.length ? 512 : 128),
+          line: frame.line, column: frame.column, revision: frame.revision || 1, source: frame.source ?? 0,
+          locals: masked,
+          variables: makeVarList(masked)
+        };
+      })
     };
     const body = { reason, threadId: THREAD, allThreadsStopped: true };
     if (hits) body.hitBreakpointIds = hits;
-    if (change) body.description = `AtomicI32 값 변경 (${change.previous} → ${change.value})`;
+    if (change) body.description = t("AtomicI32 value changed ({0} -> {1})", change.previous, change.value);
     if (exception) {
-      body.description = exception.unwinding ? "해제 중 발생한 두 번째 패닉" : "런타임 패닉";
+      body.description = exception.unwinding ? t("Runtime panic encountered while unwinding earlier panic") : t("Runtime panic");
       body.text = panicText(exception);
     }
     if (end) {
-      body.description = endLabels[end];
-      const where = `${this.placeName(site.source)} ${site.line}행 ${site.column}열(작업 ${site.task})`;
-      const what = { site: "이 자리", panic: "런타임 패닉에서 멈춘 이 자리", data: "AtomicI32 값이 바뀐 이 자리",
-        input: "프로그램이 입력을 기다리던 이 자리" }[end];
-      this.notify(`기록한 세션은 ${what}(${where})에서 끝났습니다. ` + (this.resumeAfterEnd && resumable
-        ? "계속하거나 단계 실행하면 이 자리에서 기록에 없는 실제 실행으로 이어 갑니다(resumeAfterEnd)."
-        : "계속·단계 실행은 기록에 없는 실행이라 받지 않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요."),
+      body.description = t(endLabels[end]);
+      const where = t("{0} at line {1}, column {2} (task {3})", this.placeName(site.source), site.line, site.column, site.task);
+      const what = {
+        site: t("this location"),
+        panic: t("this runtime panic stop"),
+        data: t("this AtomicI32 change"),
+        input: t("this input wait")
+      }[end];
+      this.notify(t("The recorded session ended at {0} ({1}). {2}", what, where,
+        this.resumeAfterEnd && resumable
+          ? t("Continue or step to resume live execution from this point (resumeAfterEnd).")
+          : t("Continuing or stepping is not allowed because execution would leave the recording; inspect variables/call stack and stop debugging.")),
       "console");
     }
     this.event("stopped", body);
@@ -1377,13 +1420,13 @@ class SalusDebugSession {
 
   panicState() {
     const result = { id: this.panicId ||= ++this.breakpointIds, verified: false };
-    if (this.noDebug) result.message = "디버깅 없이 실행 중입니다.";
-    else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
+    if (this.noDebug) result.message = t("Running without debugging.");
+    else if (!this.lines) result.message = t("Preparing program...");
     else if (!this.panicSupport) {
-      result.message = PANIC_UPGRADE;
+      result.message = t(PANIC_UPGRADE);
       if (!this.panicWarned) {
         this.panicWarned = true;
-        this.notify(PANIC_UPGRADE);
+        this.notify(t(PANIC_UPGRADE));
       }
     }
     else result.verified = true;
@@ -1397,7 +1440,7 @@ class SalusDebugSession {
 
   write(word) {
     if (this.commands?.writable) this.commands.write(word + "\n");
-    else this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
+    else this.broken(t("Salus debug channel closed unexpectedly."));
   }
 
   // 컴파일러 브리지의 준비와 편집기의 중단점 설정 완료를 모두 기다린다. 어느 쪽이 먼저 끝나도 첫 명령이 중단점을 앞질러 실행되지 않는다.
@@ -1406,51 +1449,51 @@ class SalusDebugSession {
   }
 
   resume(args, kind) {
-    if (this.reload?.sent) fail("함수 본문을 적용하고 있습니다.");
+    if (this.reload?.sent) fail(t("Applying function bodies..."));
     const { site, frames, end, resumable, errors } = this.stopped(args.threadId);
     // 끝난 자리에서는 go를 보내지 않는다. 멈춘 상태와 참조를 그대로 둔다. resumeAfterEnd를 켰고 처리계가 이어 갈 수 있다고
     // 알렸으면 실제 실행으로 넘어감을 알리고 resume을 보낸 뒤, resumed를 받으면 이 요청대로 go를 보낸다.
-    if (end && !this.resumeAfterEnd) fail(END_REFUSED);
-    if (end && !resumable) fail(RESUME_UPGRADE);
+    if (end && !this.resumeAfterEnd) fail(t(END_REFUSED));
+    if (end && !resumable) fail(t(RESUME_UPGRADE));
     this.stop = null;
     // 같은 식의 두 번째 호출은 첫 호출이 반환된 뒤 같은 깊이를 재사용할 수 있다.
     // 원래 호출과 그 실제 호출자만 step-over 목적지가 된다.
     const targets = kind === "out" ? frames.slice(1) : frames;
     this.plan = kind && { kind, task: site.task, frames: new Set(targets.map(frame => frame.nativeId)) };
     if (!end) return this.command("go");
-    this.notify(RESUMED, "console");
+    this.notify(t(RESUMED), "console");
     if (errors) {
-      const where = this.sources.length ? `${this.sourceLabel(this.sources[site.source])} ${site.line}행` : `${site.line}행`;
-      this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
+      const where = this.sources.length ? t("{0}line {1}", `${this.sourceLabel(this.sources[site.source])} `, site.line) : t("line {0}", site.line);
+      this.notify(t("Could not evaluate breakpoint condition at {0}; skipped this hit.", where));
     }
     this.bridge = "resuming";
     this.write("resume");
   }
 
   stopped(threadId) {
-    if (threadId !== THREAD) fail(UNKNOWN_THREAD);
-    if (!this.stop) fail(NOT_STOPPED);
+    if (threadId !== THREAD) fail(t(UNKNOWN_THREAD));
+    if (!this.stop) fail(t(NOT_STOPPED));
     return this.stop;
   }
 
   frameById(id) {
     const frame = this.stop?.frames.find(candidate => candidate.id === id);
-    if (!frame) fail(STALE);
+    if (!frame) fail(t(STALE));
     return frame;
   }
 
   describe(breakpoint, target) {
     const result = { id: breakpoint.id, verified: false };
     if (Number.isSafeInteger(breakpoint.clientLine)) result.line = breakpoint.clientLine;
-    if (this.noDebug) result.message = "디버깅 없이 실행 중입니다.";
+    if (this.noDebug) result.message = t("Running without debugging.");
     else if (breakpoint.problem) result.message = breakpoint.problem;
     // ready 전에는 가져올 모듈을 아직 모르므로 시작 소스가 아닌 파일도 준비 중으로 답하고 ready에서 다시 알린다.
-    else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
-    else if (!this.linesFor(target)) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
-    else if (!this.linesFor(target).has(breakpoint.line)) result.message = ruleProblems.line;
-    else if ((breakpoint.condition || breakpoint.hit) && !this.ruleSupport) result.message = "조건 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
+    else if (!this.lines) result.message = t("Preparing program...");
+    else if (!this.linesFor(target)) result.message = t("File is not part of this debug session.");
+    else if (!this.linesFor(target).has(breakpoint.line)) result.message = t(ruleProblems.line);
+    else if ((breakpoint.condition || breakpoint.hit) && !this.ruleSupport) result.message = t("Update Salus to a version that supports conditional breakpoints.");
     else if ((breakpoint.condition || breakpoint.hit) && breakpoint.bound !== "") {
-      result.message = ruleProblems[breakpoint.bound] || "실행기에서 조건을 확인하고 있습니다.";
+      result.message = ruleProblems[breakpoint.bound] ? t(ruleProblems[breakpoint.bound]) : t("Checking condition in runtime...");
     } else result.verified = true;
     return result;
   }
@@ -1462,8 +1505,8 @@ class SalusDebugSession {
     const reference = (revision - 1) * this.sources.length + source.id + 1;
     this.publishedSources.add(reference);
     // 원문 저장소로 재생하는 세션의 원문은 디스크가 아니라 기록한 그 판의 바이트다.
-    const label = this.sourcesFrom && revision <= (this.resumedRevision ?? Infinity) ? " (기록한 리비전 " + revision + ")"
-      : revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + revision + ")";
+    const label = this.sourcesFrom && revision <= (this.resumedRevision ?? Infinity) ? t(" (recorded revision {0})", revision)
+      : revision === 1 ? t(" (at debug start)") : t(" (revision {0})", revision);
     const result = { name: source.name + label, sourceReference: reference };
     if (source.file) result.path = source.file;
     return result;
@@ -1496,13 +1539,13 @@ class SalusDebugSession {
       if (!kept || fresh.get("program:" + kept.size) === kept.hash) return { name, path: this.program };
       this.publishedSources.add(frame.revision);
       const label = this.sourcesFrom && frame.revision <= (this.resumedRevision ?? Infinity)
-        ? " (기록한 리비전 " + frame.revision + ")"
-        : frame.revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + frame.revision + ")";
+        ? t(" (recorded revision {0})", frame.revision)
+        : frame.revision === 1 ? t(" (at debug start)") : t(" (revision {0})", frame.revision);
       return { name: name + label, path: this.program, sourceReference: frame.revision };
     }
     if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
       this.publishedSources.add(frame.revision);
-      return { name: name + " (리비전 " + frame.revision + ")", path: this.program, sourceReference: frame.revision };
+      return { name: t("{0} (revision {1})", name, frame.revision), path: this.program, sourceReference: frame.revision };
     }
     return { name, path: this.program };
   }
@@ -1526,7 +1569,7 @@ class SalusDebugSession {
     if (this.runController) this.runController.abort();
     else if (this.child) this.stopChild(false);
     else {
-      this.settleLaunch(CANCELLED);
+      this.settleLaunch(t(CANCELLED));
       this.finish(); // 나중에 완료되는 실행도 start()에서 자식을 소유하고 중지한다.
     }
   }
@@ -1560,14 +1603,14 @@ class SalusDebugSession {
     this.channelGone = true;
     // 실행 중에 닫혔다면 정상 종료일 수 있으니 잠시 기다린다. 대기 중인 자식은 스스로 닫을 수 없다.
     if (this.bridge === "running" || this.bridge === "starting") {
-      this.exitTimer = setTimeout(() => this.broken("Salus 디버그 채널이 닫혔지만 프로그램이 끝나지 않아 종료했습니다."), GRACE);
+      this.exitTimer = setTimeout(() => this.broken(t("Salus debug channel closed, but process did not exit; terminated.")), GRACE);
       this.exitTimer.unref?.();
     } else {
-      this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
+      this.broken(t("Salus debug channel closed unexpectedly."));
     }
   }
 
-  broken(message = "Salus 디버그 채널에서 잘못된 메시지를 받아 디버깅을 중단했습니다.") {
+  broken(message = t("Received invalid message on Salus debug channel; aborted debugging.")) {
     if (this.problem || this.exit) return;
     this.problem = message;
     this.stopChild(true);
@@ -1588,10 +1631,14 @@ class SalusDebugSession {
     const problem = failure || this.problem;
     const launching = Boolean(this.launchRequest);
     if (launching) {
-      this.settleLaunch(this.requested ? CANCELLED
-        : problem || (this.resumeRecordFile && code === 2 && !signal ? RESUME_RECORD_EARLY
-          : earlyExit(code, signal, this.fingerprint, this.replayFile, this.recordFile, this.sourcesFrom,
-            this.keepSources)));
+      const liveIoBlocked = Boolean(this.stderrTail && (this.stderrTail.includes("binary I/O is unavailable in debugging") ||
+        (this.stderrTail.includes('extern "C"') && this.stderrTail.includes("requires native compilation"))));
+      this.settleLaunch(this.requested ? t(CANCELLED)
+        : problem || (liveIoBlocked
+          ? t('This program uses native live I/O or extern "C" FFI, which cannot run under the MIR debugger. Run it without debugging ("noDebug": true with "runMode": "native") or launch via Salus tasks.')
+          : (this.resumeRecordFile && code === 2 && !signal ? t(RESUME_RECORD_EARLY)
+            : earlyExit(code, signal, this.fingerprint, this.replayFile, this.recordFile, this.sourcesFrom,
+              this.keepSources))));
     } else if (!this.requested) {
       // 이어 간 뒤의 종료 코드 2는 재생의 불일치가 아니라 새 기록을 게시하지 못한 것이다(이어 간 뒤에는 대조하지 않는다).
       const unsaved = this.resumeRecordFile && this.resumedRun && code === 2 && !problem && !signal;
@@ -1600,19 +1647,19 @@ class SalusDebugSession {
         ? replayExit(code)
         : undefined;
       if (problem) this.notify(problem);
-      else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
+      else if (signal) this.notify(t("Salus program exited on signal {0}.", signal));
       else if (unsaved) { /* 아래에서 저장 결과로 알린다. */ }
-      else if (resumeFailed) this.notify("기록의 끝에서 실제 실행으로 이어 가지 못했습니다. 터미널의 진단을 확인하세요.", "important");
+      else if (resumeFailed) this.notify(t("Failed to resume live execution past recording end. Check terminal diagnostics."), "important");
       else if (replayed) this.notify(...replayed);
-      else if (this.recordFile && code === 2) this.notify(UNSAVED);
-      else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
+      else if (this.recordFile && code === 2) this.notify(t(UNSAVED));
+      else if (code) this.notify(t("Salus program exited (code {0}).", code), "console");
     }
     if (!launching && this.resumeRecordFile) {
       // 게시 여부는 처리계의 실제 결과로 정한다. 이어 간 처리계는 게시하면 0(완주·중단)이나 1(기록한 패닉)로, 게시하지 못하면
       // 표준 오류에 이유를 쓰고 2로 끝난다. 신호가 응답보다 먼저 와도 resume을 보냈으면 게시했을 수 있다.
-      let notice = RESUMED_NOT_RECORDED;
-      if (signal && (resumePending || this.resumedRun)) notice = RESUMED_UNCONFIRMED;
-      else if (this.resumedRun) notice = code === 0 || code === 1 ? RESUMED_SAVED : RESUMED_UNSAVED;
+      let notice = t(RESUMED_NOT_RECORDED);
+      if (signal && (resumePending || this.resumedRun)) notice = t(RESUMED_UNCONFIRMED);
+      else if (this.resumedRun) notice = code === 0 || code === 1 ? t(RESUMED_SAVED) : t(RESUMED_UNSAVED);
       this.notify(notice, "console");
     }
     if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });
@@ -1622,7 +1669,7 @@ class SalusDebugSession {
   finish() {
     if (this.ended) return;
     this.ended = true;
-    if (this.reload) this.respond(this.reload.request, new RequestError("적용 전에 디버그 세션이 끝났습니다."));
+    if (this.reload) this.respond(this.reload.request, new RequestError(t("Debug session ended before apply completed.")));
     this.reload = null;
     this.event("terminated");
   }
@@ -1631,35 +1678,36 @@ class SalusDebugSession {
 // 각 처리기는 응답 본문을 돌려주거나 RequestError를 던진다. launch만 응답을 미룬다.
 const requests = {
   initialize(args) {
-    if (this.client) fail("이미 초기화한 세션입니다.");
+    if (this.client) fail(t("Session already initialized."));
     this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false, invalidated: args.supportsInvalidatedEvent === true };
     this.event("initialized");
     return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true,
       supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true, supportsExceptionInfoRequest: true,
       supportsDataBreakpoints: true,
-      exceptionBreakpointFilters: [{ filter: "panic", label: "런타임 패닉", default: false }] };
+      exceptionBreakpointFilters: [{ filter: "panic", label: t("Runtime Panic"), default: false }] };
   },
 
   launch(args, request) {
-    if (this.program !== null) fail("이 세션은 이미 프로그램을 시작했습니다.");
-    if (this.requested || this.ended) fail("디버그 세션이 이미 끝났습니다.");
+    if (this.program !== null) fail(t("Session already launched a program."));
+    if (this.requested || this.ended) fail(t("Debug session already ended."));
     if (typeof args.program !== "string" || !path.isAbsolute(args.program)) {
-      fail("launch 설정의 program에 Salus 원본 파일의 절대 경로를 지정하세요.");
+      fail(t("Specify an absolute path to the Salus source file in launch `program`."));
     }
     // 여러 판 기록을 재생할 판별 원문 저장소의 절대 경로다(replay --sources-from). replayFile과 함께만 쓴다.
     if (args.sourcesFrom !== undefined && (typeof args.sourcesFrom !== "string" || !path.isAbsolute(args.sourcesFrom) ||
         typeof args.replayFile !== "string")) {
-      fail("sourcesFrom에는 replayFile과 함께 판별 원문 저장소 디렉터리의 절대 경로를 지정하세요.");
+      fail(t("Specify an absolute directory path in sourcesFrom when using replayFile."));
     }
     // 이어 간 세션을 남길 새 기록의 절대 경로다(replay --debug --record). replayFile·resumeAfterEnd(true)와 함께만 쓴다.
     if (args.resumeRecordFile !== undefined && (typeof args.resumeRecordFile !== "string" ||
         !path.isAbsolute(args.resumeRecordFile) || typeof args.replayFile !== "string" || args.resumeAfterEnd !== true)) {
-      fail("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 절대 경로를 " +
-        "지정하세요.");
+      fail(t("Specify an absolute file path in resumeRecordFile with replayFile and resumeAfterEnd(true)."));
     }
     if (args.resumeKeepSources !== undefined && (typeof args.resumeKeepSources !== "string" ||
         !path.isAbsolute(args.resumeKeepSources) || !args.resumeRecordFile))
-      fail("resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리의 절대 경로를 지정하세요.");
+      fail(t("Specify an absolute directory path in resumeKeepSources with resumeRecordFile."));
+    const showStrings = args.showStrings === true;
+    if (showStrings && args.recordFile) fail(t("Cannot combine showStrings with recordFile."));
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
     this.schedulePath = args.schedulePath;
@@ -1673,8 +1721,12 @@ const requests = {
     this.resumeRecordFile = args.resumeRecordFile;
     this.resumeKeepSources = args.resumeKeepSources;
     this.programKey = this.requestKey(args.program);
+    this.showStrings = showStrings;
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
+    if (!this.noDebug && !args.replayFile && ["ast", "native"].includes(args.runMode)) {
+      this.notify(t('runMode \'{0}\' only applies when "noDebug": true; starting MIR debugger instead.', args.runMode), "console");
+    }
     if (args.stopOnEntry === true && !this.noDebug && !this.plan) this.plan = { kind: "entry" };
     this.launchRequest = request;
     if (this.noDebug) this.startRun(args);
@@ -1697,8 +1749,8 @@ const requests = {
         : args.source.sourceReference;
       const recorded = this.sourcesFrom && revision > 1 && revision <= (this.resumedRevision ?? Infinity);
       return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
-        message: recorded ? RECORDED_BREAKPOINT : this.sources.length || this.singleKept ? SNAPSHOT_BREAKPOINT
-          : "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
+        message: recorded ? t(RECORDED_BREAKPOINT) : this.sources.length || this.singleKept ? t(SNAPSHOT_BREAKPOINT)
+          : t("You can step through earlier revisions, but new breakpoints must be placed on the current source.")}))};
     }
     const target = key !== undefined && this.lines ? this.destination(key) : undefined;
     const previous = (target !== undefined ? this.breakpoints.get(target) : this.early.get(key)) || [];
@@ -1706,9 +1758,9 @@ const requests = {
     const list = specs.map(spec => {
       const line = this.nativeLine(spec?.line);
       const fields = ruleFields(spec || {});
-      const problem = !key ? "파일 경로가 없는 원본에는 중단점을 설정할 수 없습니다."
-        : !line ? "줄 번호가 올바르지 않습니다."
-        : spec?.logMessage !== undefined ? "로그 지점은 지원하지 않습니다."
+      const problem = !key ? t("Cannot set breakpoints on a source without a file path.")
+        : !line ? t("Invalid line number.")
+        : spec?.logMessage !== undefined ? t("Logpoints are not supported.")
         : fields.problem;
       const { condition, hit } = fields;
       const index = unused.findIndex(b => b.clientLine === spec?.line &&
@@ -1733,19 +1785,19 @@ const requests = {
     const filters = Array.isArray(args.filters) ? args.filters : [];
     this.panicFilter = filters.includes("panic");
     const breakpoints = filters.map(filter => filter === "panic" ? this.panicState()
-      : { verified: false, message: "지원하지 않는 예외 필터입니다." });
+      : { verified: false, message: t("Unsupported exception filter.") });
     return { breakpoints };
   },
 
   dataBreakpointInfo(args) {
     if (!this.dataSupport || !this.stop)
-      return {dataId: null, description: "데이터 중단점을 지원하는 Salus에서 실행을 일시 중지하세요."};
+      return {dataId: null, description: t("Pause execution in a Salus binary that supports data breakpoints.")};
     const frame = args.variablesReference !== undefined && args.variablesReference !== 0
       ? this.stop.frames.find(f => f.ref === args.variablesReference)
       : args.frameId === undefined ? this.stop.frames[0] : this.stop.frames.find(f => f.id === args.frameId);
     const local = frame?.locals.find(candidate => candidate.name === args.name);
     if (!local?.atomic || args.asAddress || args.bytes !== undefined)
-      return {dataId: null, description: "이 프레임에서 사용할 수 있는 AtomicI32 변수를 선택하세요."};
+      return {dataId: null, description: t("Select an AtomicI32 variable available in this frame.")};
     const dataId = this.dataSession + ":" + local.atomic;
     // 작성자가 멈춘 동안 구독한다. 이전에 선택한 셀을 다시 활성화해도
     // 프로그램이 입력을 기다리는 중이면 다음 쓰기를 여전히 잡는다.
@@ -1759,9 +1811,9 @@ const requests = {
     const breakpoints = (args.breakpoints || []).map(spec => {
       const cell = this.issuedData.get(spec?.dataId);
       if (!cell || !this.dataSupport || this.exit || this.requested)
-        return {verified: false, message: "이 세션의 AtomicI32 변수를 다시 선택하세요."};
+        return {verified: false, message: t("Re-select the AtomicI32 variable from this session.")};
       if ((spec.accessType !== undefined && spec.accessType !== "write") || spec.condition || spec.hitCondition)
-        return {verified: false, message: "AtomicI32 데이터 중단점은 값이 바뀌는 쓰기에서 멈춥니다. 조건과 적중 횟수는 줄 중단점에서 지정하세요."};
+        return {verified: false, message: t("AtomicI32 data breakpoints trigger on value-changing writes; use line breakpoints for conditions or hit counts.")};
       const id = next.get(cell) || this.dataWatches.get(cell) || ++this.breakpointIds;
       next.set(cell, id);
       return {id, verified: true};
@@ -1772,29 +1824,29 @@ const requests = {
 
   exceptionInfo(args) {
     const { exception } = this.stopped(args.threadId);
-    if (!exception) fail("현재 중단은 런타임 패닉이 아닙니다.");
+    if (!exception) fail(t("Current stop is not a runtime panic."));
     return { exceptionId: "E_RUNTIME", description: panicText(exception), breakMode: "always" };
   },
 
   configurationDone() {
-    if (this.configured) fail("이미 구성을 마쳤습니다.");
+    if (this.configured) fail(t("Configuration already completed."));
     this.configured = true;
     this.maybeGo();
   },
 
   // DAP의 실행 스레드와 협력 스케줄러의 태스크는 다른 단위다. 멈춘 태스크 번호를 스레드 이름에 표시해 현재 문맥을 알린다.
   threads() {
-    return { threads: [{ id: THREAD, name: this.stop ? `Salus 작업 ${this.stop.site.task}` : "Salus" }] };
+    return { threads: [{ id: THREAD, name: this.stop ? t("Salus Task {0}", this.stop.site.task) : "Salus" }] };
   },
 
   "salus/reload"(args, request) {
     if (this.sources.length && !this.ended && !this.requested && !this.noDebug) {
       // 원문 저장소로 재생하는 세션은 판을 협상했어도 기록한 판만 적용하므로 이전 읽기 전용 재생과 같이 보내지 않고 거부한다.
       if (!this.linkedReload || (this.replayFile && this.resumedRevision === undefined)) {
-        fail(this.replayFile ? reloadErrors["replay-linked"] : this.recordFile ? reloadErrors["record-linked"]
-          : this.fingerprint || this.schedulePath ? reloadErrors.replay : reloadErrors.linked);
+        fail(t(this.replayFile ? reloadErrors["replay-linked"] : this.recordFile ? reloadErrors["record-linked"]
+          : this.fingerprint || this.schedulePath ? reloadErrors.replay : reloadErrors.linked));
       }
-      if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
+      if (this.reload) fail(t("Already waiting for function body reload."));
       // 현재 판의 파일마다 저장된 바이트를 한 번 읽는다. 컴파일러가 읽은 후보가 이 바이트와 다르면 stale이다.
       const files = this.sources.map(source => {
         return source.read !== undefined ? regularBytes(source.read) : undefined;
@@ -1804,10 +1856,10 @@ const requests = {
       return DEFER;
     }
     if (!this.reloadSupport || this.ended || this.requested || this.noDebug)
-      fail("일반 Salus MIR 디버그 세션과 핫 리로드를 지원하는 컴파일러가 필요합니다.");
-    if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
+      fail(t("Requires a regular Salus MIR debug session and a compiler with hot reload support."));
+    if (this.reload) fail(t("Already waiting for function body reload."));
     let source;
-    try { source = snapshot(this.program); } catch { fail(reloadErrors.unreadable); }
+    try { source = snapshot(this.program); } catch { fail(t(reloadErrors.unreadable)); }
     this.reload = { request, source, sent: false };
     if (this.stop || this.bridge === "ready") this.beginReload();
     return DEFER;
@@ -1817,7 +1869,7 @@ const requests = {
   source(args) {
     const reference = args.sourceReference;
     const source = this.referenced(reference);
-    if (!source) fail("이 세션의 소스 리비전을 찾을 수 없습니다.");
+    if (!source) fail(t("Cannot find source revision in this session."));
     return {content: source.content, mimeType: "text/x-salus"};
   },
 
@@ -1872,24 +1924,25 @@ const requests = {
 
   scopes(args) {
     const frame = this.frameById(args.frameId);
-    return { scopes: [{ name: "지역 변수", presentationHint: "locals", variablesReference: frame.ref, expensive: false }] };
+    return { scopes: [{ name: t("Locals"), presentationHint: "locals", variablesReference: frame.ref, expensive: false }] };
   },
 
   variables(args) {
     const frame = this.stop?.frames.find(candidate => candidate.ref === args.variablesReference);
-    if (!frame) fail(STALE);
-    return { variables: frame.locals.map(({name, type, value}) => ({name, type, value, variablesReference: 0})) };
+    const vars = frame ? frame.variables : this.stop?.variables?.get(args.variablesReference);
+    if (!vars) fail(t(STALE));
+    return { variables: vars.map(({ atomic: _atomic, ...rest }) => rest) };
   },
 
   // 마우스 올리기와 조사식은 현재 프레임에 보이는 지역 변수 이름만 받는다. 식은 평가하지 않는다.
   evaluate(args) {
-    if (!this.stop) fail(NOT_STOPPED);
+    if (!this.stop) fail(t(NOT_STOPPED));
     const name = typeof args.expression === "string" ? args.expression.trim() : "";
-    if (!identifier.test(name)) fail("식은 평가하지 않습니다. 현재 프레임의 지역 변수 이름만 입력하세요.");
+    if (!identifier.test(name)) fail(t("Expressions are not evaluated; enter only a local variable name in the current frame."));
     const frame = args.frameId === undefined ? this.stop.frames[0] : this.frameById(args.frameId);
-    const local = frame.locals.find(candidate => candidate.name === name);
-    if (!local) fail("현재 프레임에 없는 지역 변수입니다.");
-    return { result: local.value, type: local.type, variablesReference: 0 };
+    const local = frame.variables.find(candidate => candidate.name === name);
+    if (!local) fail(t("Local variable not found in current frame."));
+    return { result: local.value, type: local.type, variablesReference: local.variablesReference || 0 };
   },
 
   continue(args) {
@@ -1910,8 +1963,8 @@ const requests = {
   },
 
   pause(args) {
-    if (args.threadId !== THREAD) fail(UNKNOWN_THREAD);
-    if (this.noDebug) fail("디버깅 없이 실행하는 중에는 일시 중지할 수 없습니다.");
+    if (args.threadId !== THREAD) fail(t(UNKNOWN_THREAD));
+    if (this.noDebug) fail(t("Cannot pause while running without debugging."));
     if (!this.stop && !this.pending && !this.exit) this.plan = { kind: "pause" };
   },
 
