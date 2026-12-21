@@ -180,7 +180,7 @@ DICOM 파일을 여는 `:load study.dcm`은 DICOM 입력 지원 단계의 설계
 - 최적화한 MIR을 LLVM IR로 변환(lowering)한 뒤, 다시 기계어로 컴파일합니다.
 - **타깃**: x86-64·AArch64(Linux, Windows, macOS), `wasm32` + WebGPU(웹 뷰어). 장기적으로는 Cortex-R/M(기기 내장)도 지원합니다. v1은 Linux x86-64 하나로 시작하고, 다른 타깃은 타깃마다 교차 검증(differential testing)을 통과한 뒤에 추가합니다. `wasm32`와 Cortex-R/M은 장기 로드맵 과제입니다([08](08-roadmap.ko.md) 8.12, 8.13).
 - **부동소수점 결정성**(4.6 참고):
-  - `fast-math`와 FMA 축약을 금지합니다. [CL-69]
+  - `fast-math`와 FMA 축약을 금지합니다(시제품 네이티브 빌드는 `-ffp-contract=off`를 적용하며, `extern "C"` 호출은 `fegetenv`/`fesetenv`로 반올림 모드·FTZ/DAZ를 복원하고 변경 시 `[W_FP_ENV]` 경고를 출력합니다). [CL-69]
   - 수학 함수는 플랫폼 libm 대신 두 실행 엔진이 함께 쓰는 결정적 구현 하나를 사용합니다. 직접 구현하기보다 정확히 반올림하는 공개 구현(예: CORE-MATH 프로젝트)을 SOUP로 도입하는 편이 안전합니다.
   - NaN의 비트 패턴은 플랫폼마다 다르므로, 비교와 직렬화에서는 정규화한 NaN 하나로 다룹니다. [CL-69]
 

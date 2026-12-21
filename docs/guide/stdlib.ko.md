@@ -11,7 +11,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](../images/diagrams/stdlib-module-architecture.ko.svg)
 
-9개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 런타임·C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를 참고합니다.
+8개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 런타임·C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를 참고합니다.
 
 ## 핵심 자료구조 · 문자열 · 수학 (순수 Salus — 3-엔진 검증)
 

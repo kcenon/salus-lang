@@ -678,7 +678,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::istringstream input(std::move(input_bytes));
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
-            auto module = salus::cli::lower_linked(program, files, debug);
+            auto module = salus::cli::lower_linked(program, files, debug, command.safety_class);
             if (module.live_io && debug)
                 throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
                     "binary I/O is unavailable in debugging (salus debug runs pure Salus under MIR replay; "

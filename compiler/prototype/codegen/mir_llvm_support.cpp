@@ -179,6 +179,10 @@ void RuntimeUse::emit(std::ostream& out) const {
         {audit_event, "declare ptr @salus_audit_event(ptr, ptr, i64)"},
         {audit_validate, "declare ptr @salus_audit_validate_phi_reason(ptr, i64)"},
         {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
+        {assume, "declare void @llvm.assume(i1)"},
+        {ffi_fenv,
+         "declare void @salus_ffi_fenv_save(ptr)\n"
+         "declare void @salus_ffi_fenv_restore(ptr, ptr)"},
         {fail, "declare void @salus_fail(ptr, i32, i32, ptr) cold noreturn"},
         {hit, "declare void @salus_hit(ptr, i32, i32)"},
         {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},

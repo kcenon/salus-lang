@@ -920,7 +920,9 @@ private:
         if (shared) sequence.object->retain_gap.finish(sequence.object->slots);
         const std::int64_t past = range ? sequence.range.past : shared ?
             static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
+        std::int64_t iter = 0;
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
+            check_loop_bound(e, iter, base);
             Value item;
             if (range) {
                 item.integer = static_cast<std::int32_t>(i);
@@ -2997,10 +2999,12 @@ private:
         // 단순 `for x in a..b` 루프는 반복마다 Env 해시맵을 재할당하지 않고 바인딩 슬롯을 재사용한다.
         const bool simple_range_binding = range && patterns.size() == 1 &&
             patterns.front().kind == Pattern::Kind::Binding && !patterns.front().contextual_none;
+        std::int64_t iter = 0;
         if (simple_range_binding) {
             Env local{&env, {}};
             Local& iter_local = local.locals.emplace(patterns.front().path, Local(Value{}, iteration)).first->second;
             for (std::int64_t i = sequence.range.first; i < past; ++i) {
+                check_loop_bound(e, iter, base);
                 iter_local.value.integer = static_cast<std::int32_t>(i);
                 try {
                     eval_sync(e.args.back(), local);
@@ -3015,6 +3019,7 @@ private:
             return Value{};
         }
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
+            check_loop_bound(e, iter, base);
             Value item;
             if (range) {
                 item.integer = static_cast<std::int32_t>(i);

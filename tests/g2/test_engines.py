@@ -2674,6 +2674,54 @@ async fn main() {
                     self.assertEqual(plain.returncode, 1)
                     self.assertIn(message, plain.stderr.splitlines()[-1])
 
+    def test_async_tcp_io_reactor_ast_and_native(self):
+        source = '''module async_io_reactor;
+async fn srv(port_ch: Channel<i32>) {
+    let listener = tcp::listen_loopback_plaintext(0);
+    let p = tcp::port(listener);
+    port_ch.send(p).await;
+    let stream = tcp::accept(listener, 3000);
+    let buf = bytes::new(2);
+    let n = tcp::read(stream, buf, 2, 3000);
+    assert(n == 2);
+    let w = tcp::write(stream, buf, 3000);
+    assert(w == 2);
+    tcp::close_stream(stream);
+    tcp::close_listener(listener);
+}
+async fn cli(port_ch: Channel<i32>) {
+    let p = port_ch.recv().await;
+    let stream = tcp::try_connect_loopback_plaintext(p, 3000);
+    let st = tcp::connect_status(stream);
+    assert(st == 0);
+    let msg = bytes::from_text("ok", 2);
+    let w = tcp::write(stream, msg, 3000);
+    assert(w == 2);
+    let reply = bytes::new(2);
+    let r = tcp::read(stream, reply, 2, 3000);
+    assert(r == 2);
+    io::println(bytes::get(reply, 0));
+    tcp::close_stream(stream);
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(srv(ch));
+        s.spawn(cli(ch));
+    }).await;
+}
+'''
+        self.src.write_text(source, encoding="utf-8")
+        self.build()
+        for label, cmd in (
+            ("ast", [str(SALUS), "run", str(self.src)]),
+            ("mir", [str(SALUS), "run", "--engine", "mir", str(self.src)]),
+            ("native", [str(self.bin)]),
+        ):
+            with self.subTest(engine=label):
+                res = self.run_command(*cmd)
+                self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "111\n", ""), f"{label}: {res.stderr}")
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         SALUS = Path(sys.argv.pop(1)).resolve()

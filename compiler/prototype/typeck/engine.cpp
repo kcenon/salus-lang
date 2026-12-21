@@ -168,13 +168,6 @@ struct CellMetadata {
 
 namespace {
 
-char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
-    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
-    const int ra = rank(a), rb = rank(b);
-    const int r = ra >= rb ? ra : rb;
-    return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
-}
-
 std::string_view trim_safety_ws(std::string_view raw) {
     while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
         raw.remove_prefix(1);
@@ -268,11 +261,13 @@ bool is_dynamic_alloc_call(std::string_view path) {
            path == "json::get_num_str" || path == "io::read_line" ||
            (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
            (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
-           path == "Vec::new" || path == "Arc::new";
+           (path.starts_with("Mutex::<") && path.ends_with(">::new")) ||
+           (path.starts_with("RwLock::<") && path.ends_with(">::new")) ||
+           path == "Vec::new" || path == "Arc::new" ||
+           path == "Mutex::new" || path == "RwLock::new";
 }
 
 bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
-    using salus::live_io::Op;
     if (analysis) {
         if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
             const auto& info = it->second;
@@ -281,32 +276,20 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
             case Builtin::ReadLine:
             case Builtin::VecNew:
             case Builtin::ArcNew:
+            case Builtin::MutexNew:
+            case Builtin::RwLockNew:
             case Builtin::TextField:
             case Builtin::TextTrim:
             case Builtin::TextReplace:
             case Builtin::TextSlice:
                 return true;
             case Builtin::LiveIo:
-                switch (info.live_op) {
-                case Op::BytesNew:
-                case Op::BytesFromText:
-                case Op::BytesPush:
-                case Op::BytesToText:
-                case Op::MapNew:
-                case Op::MapKeys:
-                case Op::JsonGetStr:
-                case Op::JsonEscape:
-                case Op::JsonGetNumStr:
-                    return true;
-                default:
-                    break;
-                }
-                break;
+                return salus::live_io::allocates_memory(info.live_op);
             default:
                 break;
             }
-            if (info.method == Method::VecMap || info.method == Method::VecFilter ||
-                info.method == Method::VecClone)
+            if (info.method == Method::VecPush || info.method == Method::VecMap ||
+                info.method == Method::VecFilter || info.method == Method::VecClone)
                 return true;
             if (info.method == Method::Into && info.type.owned_text) return true;
             if (info.method == Method::Clone && !e.args.empty()) {
@@ -490,7 +473,7 @@ void enforce_expr_and_stmt_safety_class(
                     }
                     if (!e.text.empty()) callees_out.emplace_back(e.text, e.pos);
                 }
-                if (e.kind == Expr::Kind::Format && !expr_init && !expr_main) {
+                if (e.kind == Expr::Kind::Format && !expr_init) {
                     throw Diagnostic{
                         e.pos, "E_PROFILE",
                         "dynamic string formatting is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
@@ -500,6 +483,44 @@ void enforce_expr_and_stmt_safety_class(
                     throw Diagnostic{
                         e.pos, "E_PROFILE",
                         "unbounded loop is forbidden in IEC 62304 Class C; annotate with #[bounded(N)] [CL-13]"};
+                }
+                if (e.kind == Expr::Kind::For && !e.for_await && !e.loop_bound) {
+                    auto has_static_bound = [&]() -> bool {
+                        if (e.args.empty()) return false;
+                        const Expr& iterable = e.args.front();
+                        if (!analysis) {
+                            if (iterable.kind == Expr::Kind::Array || iterable.kind == Expr::Kind::Repeat) return true;
+                            if (iterable.kind == Expr::Kind::Range && iterable.args.size() == 2) {
+                                auto is_int_lit = [](const Expr& x) {
+                                    auto is_dec = [](const Expr& n) {
+                                        return n.kind == Expr::Kind::Number && !n.text.empty() &&
+                                               n.text.find('.') == std::string::npos;
+                                    };
+                                    return is_dec(x) ||
+                                           (x.kind == Expr::Kind::Unary && x.text == "-" && !x.args.empty() &&
+                                            is_dec(x.args.front()));
+                                };
+                                return is_int_lit(iterable.args[0]) && is_int_lit(iterable.args[1]);
+                            }
+                            return false;
+                        }
+                        const auto it = analysis->exprs.find(&iterable);
+                        if (it == analysis->exprs.end()) return false;
+                        if (it->second.type.kind == Kind::Array) return true;
+                        if (iterable.kind == Expr::Kind::Range && it->second.type.kind == Kind::Range &&
+                            iterable.args.size() == 2) {
+                            const auto first_it = analysis->exprs.find(&iterable.args[0]);
+                            const auto end_it = analysis->exprs.find(&iterable.args[1]);
+                            return first_it != analysis->exprs.end() && first_it->second.i32_literal.has_value() &&
+                                   end_it != analysis->exprs.end() && end_it->second.i32_literal.has_value();
+                        }
+                        return false;
+                    };
+                    if (!has_static_bound()) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "unbounded for loop is forbidden in IEC 62304 Class C; annotate with #[bounded(N)] [CL-13]"};
+                    }
                 }
             }
         }

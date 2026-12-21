@@ -80,6 +80,7 @@ function(salus_add_compiler_layer target_name)
   target_compile_options(${target_name} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
     ${SALUS_COMPILER_FRAME_FLAGS}
+    $<$<NOT:$<BOOL:${MSVC}>>:-ffp-contract=off>
     ${SALUS_INST_COMPILE_FLAGS}
   )
   target_link_libraries(${target_name} PUBLIC Threads::Threads)
@@ -137,7 +138,6 @@ salus_add_compiler_layer(salus_runtime_support_obj
   runtime/live_io.cpp
   runtime/scheduler.cpp
   runtime/cpu_job_pool.cpp
-  runtime/task_runtime.cpp
   runtime/native_text.cpp
   runtime/native_arrays.cpp
   runtime/native_object.cpp
@@ -197,7 +197,6 @@ set(SALUS_RT_SOURCES
   runtime/native_text.cpp
   runtime/native_record.cpp
   runtime/native_rt_pool.cpp
-  runtime/native_rt_exec.cpp
   mir/recording.cpp
   mir/recording_file.cpp
   mir/replay_fingerprint.cpp
@@ -218,7 +217,7 @@ target_include_directories(salus_rt PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
 target_compile_options(salus_rt PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
   ${SALUS_RT_FRAME_FLAGS}
-  $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -fstack-protector-strong>
+  $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -fstack-protector-strong -ffp-contract=off>
   $<$<AND:$<NOT:$<BOOL:${MSVC}>>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2>
   ${SALUS_INST_COMPILE_FLAGS}
 )

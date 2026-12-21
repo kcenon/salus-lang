@@ -25,6 +25,7 @@
 | ADR-013 | v0.x/v1 POSIX 전용 타깃 경계(`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`)를 명문화하고, 미지원 Windows 호스트·트리플에 대한 CMake/C++/CLI `--target` fail-closed 차단(`#89` 이연) 및 Linux x86-64·macOS arm64·Linux arm64의 플랫폼별 CI 검증 범위를 명시했습니다. | [ADR-013](adr-013-posix-v1-platform-policy.ko.md) · [안전 매뉴얼](../safety-manual.ko.md) |
 | ADR-014 | `compiler/prototype/`를 6개 계층(`frontend`, `typeck`, `mir`, `codegen`, `runtime`, `cli`)으로 분리하고 CMake `OBJECT` 라이브러리 및 표준 `GNUInstallDirs` `install()`/`CPack` 패키징을 도입했습니다. | [ADR-014](adr-014-compiler-layered-modularization.ko.md) · [Issue #525](https://github.com/kcenon/salus-lang/issues/525) |
 | ADR-015 | 중립 `salus::rt::GenSlotTable`을 `runtime/abi/salus_rt_handle_table.hpp`로 추출하고 풀·실행기·DICOM SCP 프로세스 종료 정리와 `salus.pool` RAII `WorkerPool` 역할 재정립을 확정했습니다. | [ADR-015](adr-015-runtime-lifecycle-and-pool-boundary.ko.md) · [런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
+| ADR-016 | 비동기 코루틴 실행을 `CoroTasks`·`Scheduler`·`IoReactor`로, CPU 작업 풀을 `salus_rt_pool_*`로 표준화하고 미연결 `salus_rt_exec_*` C ABI 헤더와 shim을 폐기해 flat C ABI를 9종에서 8종으로 축소했습니다. | [ADR-016](adr-016-async-executor-and-coro-runtime.ko.md) · [런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 
 ## 프로젝트 결정의 인덱스
 

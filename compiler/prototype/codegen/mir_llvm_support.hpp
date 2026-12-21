@@ -76,6 +76,8 @@ struct RuntimeUse {
     bool audit_event = false;
     bool audit_validate = false;
     bool text_equal = false;
+    bool assume = false;
+    bool ffi_fenv = false;
     bool fail = false;
     bool hit = false;
     bool hit_at = false;

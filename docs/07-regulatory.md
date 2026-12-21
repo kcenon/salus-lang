@@ -52,10 +52,10 @@ The table below defines **Salus's default profiles**. These are not items mandat
 | Potentially panicking indexing `a[i]` | Allowed | Allowed | Proven index types (`Index<N>`) only |
 | Plaintext networking (security rule, see below) | Risk control ID required | Risk control ID required | Forbidden |
 | Automatic unit-scale conversion | Allowed | Allowed | Explicit `as` only |
-| Dynamic allocation after initialization | Allowed | Allowed | Forbidden (allocation only inside `#[init]`) |
-| `async`, `dyn`, function pointers | Allowed | Allowed | Forbidden (to preserve no-allocation and static stack-bound analysis) |
+| Dynamic allocation after initialization | Allowed | Allowed | Forbidden (allocation only inside `#[init]`; enforced in prototype typeck and LLVM codegen) |
+| `async`, `dyn`, function pointers | Allowed | Allowed | Forbidden (to preserve no-allocation and static stack-bound analysis; prototype emits LLVM `"warn-stack-size"="8192"` on non-`#[init]` Class C functions and `@llvm.assume` hints on integer `RangeValue` parameters) |
 | Recursion | Allowed | Allowed | Forbidden (static stack-bound analysis) |
-| Unbounded loops | Allowed | Allowed | Supervisor loops or `#[bounded(N)]` only |
+| Unbounded loops | Allowed | Allowed | Supervisor loops or `#[bounded(N)]` only (prototype allows fixed-array/constant-range `for` and enforces `#[bounded(N)]` runtime panic limits on `for`/`while`/`loop`, not SMT static termination proofs) |
 | Error types | Default `Error` allowed | Default `Error` allowed | Explicit error types only (`#[test]` functions are exempt as non-product code) |
 | Per-function traceability (`#[req]`) | Recommended | Required | Required |
 | Recommended coverage criterion (adjustable by organizational policy) | Statement | Branch | MC/DC |

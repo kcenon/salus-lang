@@ -1,6 +1,5 @@
 #include "native_text.hpp"
 #include "i32.hpp"
-#include "task_runtime.hpp"
 #include "scalar_io.hpp"
 #include "../../../runtime/abi/salus_rt_sha256.h"
 #include "third_party/monocypher/monocypher.h"
@@ -145,14 +144,6 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
         std::abort();
     }
     builder->sync();
-}
-
-Text* salus_read_line() {
-    // 입력을 기다리며 블록하기 전에 대기 중인 프롬프트를 표시한다.
-    std::cout.flush();
-    std::string line;
-    if (!salus::read_text_line(salus::coop::StackTasks::input(), line)) return nullptr;
-    return salus::native::make_text(std::move(line));
 }
 
 // 구분자와 번호로 찾은 필드를 네이티브 텍스트 값으로 돌려준다. 반환값이 원본 버퍼보다 오래 살아도 내용을 쓸 수 있어야 한다.

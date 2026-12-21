@@ -35,6 +35,7 @@ struct State {
     // 여기에 도달하는 어떤 경로에서 아직 읽지 않았을 수 있는 검사 대상 var의 값이다.
     // 값마다 그 값을 넣은 대입식을 담고, 선언에서 넣은 값은 nullptr로 적는다.
     std::map<int, std::set<const Expr*>> unread;
+    std::set<int> definitely_moved;
 };
 
 State merge(State a, const State& b) {
@@ -45,6 +46,11 @@ State merge(State a, const State& b) {
         into.insert(paths.begin(), paths.end());
     }
     for (const auto& [var, writes] : b.unread) a.unread[var].insert(writes.begin(), writes.end());
+    std::set<int> both_moved;
+    for (int id : a.definitely_moved) {
+        if (b.definitely_moved.contains(id)) both_moved.insert(id);
+    }
+    a.definitely_moved = std::move(both_moved);
     return a;
 }
 
@@ -743,13 +749,18 @@ public:
         const std::span<const Statement> body(fn.body);
         if (!checked_prefix) liveness_.build(fn, body, facts_, queries_);
         std::vector<int> params;
-        for (const Parameter& p : fn.params)
-            params.push_back(declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
+        for (std::size_t pi = 0; pi < fn.params.size(); ++pi) {
+            const Parameter& p = fn.params[pi];
+            const int id = declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
                                             is_live_handle_borrow(p.type.name) ||
                                             is_shared_structure_parameter(p.type.name), p.pos,
                                             (p.name == "self" && fn.mutable_receiver()) ||
                                             p.type.name.starts_with("&mut "),
-                                            liveness_.var_of(&p)));
+                                            liveness_.var_of(&p));
+            if (queries_.param_holds_sync_guard && queries_.param_holds_sync_guard(fn, pi))
+                bindings_[id].holds_sync_guard = true;
+            params.push_back(id);
+        }
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -831,6 +842,7 @@ private:
         int loan_owner = -1; // 현재 함수의 어휘적 소유자 ID다. 참조 인자는 외부에 소유자가 있다.
         Position declared{};
         bool exclusive = false;
+        bool holds_sync_guard = false;
         int cfg_var = -1;
         MoveQueries::CheckedValue checked = MoveQueries::CheckedValue::None;
         std::vector<Scope::LocalBorrow> lock_loans{};
@@ -875,8 +887,8 @@ private:
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     std::vector<Place> iterated_vectors_;
     struct LoopFlow {
-        State exits{false, {}, {}};
-        State repeats{false, {}, {}};
+        State exits{false, {}, {}, {}};
+        State repeats{false, {}, {}, {}};
         int first_local = 0; // 이 반복문 본문에서 선언한 바인딩은 이 ID부터다.
         std::vector<Scope::LocalBorrow> break_borrows;
     };
@@ -884,6 +896,7 @@ private:
     std::unordered_map<const Expr*, std::vector<Scope::LocalBorrow>> expr_borrows_;
     std::unordered_map<const Expr*, std::vector<Scope::LocalBorrow>> expr_lock_loans_;
     std::vector<Scope::LocalBorrow> lock_call_loans_;
+    int sync_guard_call_args_ = 0;
     State state_;
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
@@ -961,6 +974,7 @@ private:
         require_last_read();
         for (const auto& entry : scopes_.back().names) {
             state_.moved.erase(entry.second);
+            state_.definitely_moved.erase(entry.second);
             state_.unread.erase(entry.second);
         }
         scopes_.pop_back();
@@ -1204,6 +1218,7 @@ private:
                                      (local_struct_ref && value.text == "&mut") || facts_(value).exclusive_structure,
                                      liveness_.var_of(&s));
             bindings_[id].loan_owner = owner;
+            bindings_[id].holds_sync_guard = facts_(value).returns_sync_guard;
             for (auto& p : propagated) {
                 p.ref_var = id;
                 scopes_.back().local_borrows.push_back(std::move(p));
@@ -1227,7 +1242,7 @@ private:
                 state_ = std::move(success);
             }
             const int before_vars = static_cast<int>(bindings_.size());
-            declare_pattern(s.patterns.front(), false);
+            declare_pattern(s.patterns.front(), s.patterns.front(), false);
             if (state_.live && !all_err_patterns(s.patterns, &s.values.front())) {
                 if (const auto* ll = lock_loans_of(s.values.front())) {
                     append_lock_loans(scopes_.back().lock_loans, *ll);
@@ -1317,7 +1332,9 @@ private:
             }
             if (!place.path.empty()) break; // 배타 수신자 안의 필드는 이동으로 비울 수 없다.
             bindings_[place.var].reassigned = true;
+            if (facts_(e.args[1]).returns_sync_guard) bindings_[place.var].holds_sync_guard = true;
             state_.moved.erase(place.var); // 완전한 새 값은 모든 필드를 복원한다.
+            state_.definitely_moved.erase(place.var);
             overwrite(place.var, e);
             break;
         }
@@ -1333,9 +1350,12 @@ private:
             expr(e.args[0], method_facts.consumes_receiver ? Mode::Move : Mode::Borrow);
             const auto base = call_borrows_.size();
             const auto lock_base = lock_call_loans_.size();
+            const int guard_args_base = sync_guard_call_args_;
             if (const auto* ll = lock_loans_of(e.args[0])) {
                 append_lock_loans(lock_call_loans_, *ll);
             }
+            if (state_.live && method_facts.consumes_receiver && facts_(e.args[0]).returns_sync_guard)
+                ++sync_guard_call_args_;
             if (method_facts.holds_receiver) {
                 const Place receiver = *place_of(e.args[0]);
                 const auto& binding = bindings_.at(receiver.var);
@@ -1349,10 +1369,12 @@ private:
             }
             for (std::size_t i = 1; i < e.args.size(); ++i) {
                 expr(e.args[i], Mode::Move);
+                if (state_.live && facts_(e.args[i]).returns_sync_guard) ++sync_guard_call_args_;
                 if (const auto* ll = lock_loans_of(e.args[i])) {
                     append_lock_loans(lock_call_loans_, *ll);
                 }
             }
+            sync_guard_call_args_ = guard_args_base;
             call_borrows_.resize(base);
             lock_call_loans_.resize(lock_base);
             if (state_.live && method_facts.acquires_lock_guard) {
@@ -1482,7 +1504,7 @@ private:
         case K::Match: case K::IfLet: {
             const bool shared = facts_(e.args.front()).shared_structure;
             expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);
-            State completed{false, {}, {}};
+            State completed{false, {}, {}, {}};
             std::vector<Scope::LocalBorrow> match_borrows;
             std::vector<Scope::LocalBorrow> match_locks;
             const bool ok_if_let_else_free = e.kind == K::IfLet && !e.arms.empty() &&
@@ -1593,14 +1615,17 @@ private:
         case K::Repeat:
         case K::Tuple: {
             const auto lock_base = lock_call_loans_.size();
+            const int guard_args_base = sync_guard_call_args_;
             std::vector<Scope::LocalBorrow> agg_locks;
             for (const Expr& a : e.args) {
                 expr(a, Mode::Move);
+                if (state_.live && facts_(a).returns_sync_guard) ++sync_guard_call_args_;
                 if (const auto* ll = lock_loans_of(a)) {
                     append_lock_loans(lock_call_loans_, *ll);
                     append_lock_loans(agg_locks, *ll);
                 }
             }
+            sync_guard_call_args_ = guard_args_base;
             lock_call_loans_.resize(lock_base);
             if (state_.live && !agg_locks.empty()) expr_lock_loans_[&e] = std::move(agg_locks);
             break;
@@ -1610,14 +1635,17 @@ private:
                 struct_update(e);
             } else {
                 const auto lock_base = lock_call_loans_.size();
+                const int guard_args_base = sync_guard_call_args_;
                 std::vector<Scope::LocalBorrow> struct_locks;
                 for (const Expr& a : e.args) {
                     expr(a, Mode::Move);
+                    if (state_.live && facts_(a).returns_sync_guard) ++sync_guard_call_args_;
                     if (const auto* ll = lock_loans_of(a)) {
                         append_lock_loans(lock_call_loans_, *ll);
                         append_lock_loans(struct_locks, *ll);
                     }
                 }
+                sync_guard_call_args_ = guard_args_base;
                 lock_call_loans_.resize(lock_base);
                 if (state_.live && !struct_locks.empty()) expr_lock_loans_[&e] = std::move(struct_locks);
             }
@@ -1662,6 +1690,7 @@ private:
         const auto* exclusive_structure_args = checked.exclusive_structure_args;
         const auto text_base = text_call_loans_.size();
         const auto lock_base = lock_call_loans_.size();
+        const int guard_args_base = sync_guard_call_args_;
         std::optional<Place> closure;
         if (checked.closure_call != CaptureAccess::Read) {
             closure.emplace(lookup(e.text), e.text, std::vector<std::string>{}, std::vector<const Expr*>{});
@@ -1676,8 +1705,10 @@ private:
                 exclusive_structure_args && !exclusive_structure_args->empty() && exclusive_structure_args->at(i);
             const bool shared_structure = facts_(argument).shared_structure;
             const bool receiver = i == 0 && checked.borrowed_receiver;
-            expr(argument, exclusive || shared_structure || receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
+            const bool moved_arg = !(exclusive || shared_structure || receiver || checked.reads_text);
+            expr(argument, moved_arg ? Mode::Move : Mode::Borrow);
             if (!state_.live) break;
+            if (moved_arg && facts_(argument).returns_sync_guard) ++sync_guard_call_args_;
             if (const auto* ll = lock_loans_of(argument)) {
                 append_lock_loans(lock_call_loans_, *ll);
             }
@@ -1731,6 +1762,7 @@ private:
         exclusive_call_loans_.resize(exclusive_loan_base);
         text_call_loans_.resize(text_base);
         lock_call_loans_.resize(lock_base);
+        sync_guard_call_args_ = guard_args_base;
         if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)
             move_place(*closure, e);
         if (state_.live && checked.returns_sync_guard) {
@@ -1845,7 +1877,7 @@ private:
         if (!state_.live || length == 0) return;
         if (shared) iterated_vectors_.push_back(*place_of(iterable.args.front()));
         // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
-        const State skipped = length ? State{false, {}, {}} : state_;
+        const State skipped = length ? State{false, {}, {}, {}} : state_;
         analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
             if (e.for_await) {
                 const CfgNodeGuard susp_guard(current_cfg_node_, liveness_.node_of(e));
@@ -1874,10 +1906,15 @@ private:
             bindings_.resize(first_local);
             flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());
             flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());
+            flow.repeats.definitely_moved.erase(flow.repeats.definitely_moved.lower_bound(first_local),
+                                                flow.repeats.definitely_moved.end());
+            flow.exits.definitely_moved.erase(flow.exits.definitely_moved.lower_bound(first_local),
+                                              flow.exits.definitely_moved.end());
             flow.repeats.unread.erase(flow.repeats.unread.lower_bound(first_local), flow.repeats.unread.end());
             flow.exits.unread.erase(flow.exits.unread.lower_bound(first_local), flow.exits.unread.end());
             State next = merge(header, flow.repeats);
-            if (!can_repeat || (next.moved == header.moved && next.unread == header.unread)) {
+            if (!can_repeat || (next.moved == header.moved && next.unread == header.unread &&
+                                next.definitely_moved == header.definitely_moved)) {
                 state_ = std::move(flow.exits);
                 if (e.kind == Expr::Kind::Loop && state_.live && is_tracked_ref(e)) {
                     expr_borrows_[&e] = std::move(flow.break_borrows);
@@ -1914,6 +1951,16 @@ private:
             throw Diagnostic{pos, "E_BORROW", "a borrowed reference cannot live across a suspension"};
         if (std::ranges::any_of(structure_call_loans_, [](const StructureCallLoan& loan) { return !loan.may_suspend; }))
             throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
+        if (sync_guard_call_args_ > 0)
+            throw Diagnostic{pos, "E_BORROW", "a lock guard cannot be held across a suspension point (.await/spawn)"};
+        for (const Scope& scope : scopes_) {
+            for (const auto& [name, id] : scope.names) {
+                if (bindings_.at(id).holds_sync_guard && !state_.definitely_moved.contains(id)) {
+                    throw Diagnostic{pos, "E_BORROW",
+                                     "lock guard '" + name + "' cannot be held across a suspension point (.await/spawn)"};
+                }
+            }
+        }
         for (auto& timeout : timeouts_) {
             for (const auto& [id, paths] : state_.moved) {
                 if (id >= timeout.first_local) break;
@@ -1938,11 +1985,15 @@ private:
         state_ = merge(std::move(taken), state_);
     }
 
-    void declare_pattern(const Pattern& pattern, bool borrowed) {
+    void declare_pattern(const Pattern& root, const Pattern& pattern, bool borrowed) {
         if (pattern.kind == Pattern::Kind::Binding &&
-            !(pattern.contextual_none && queries_.variant_pattern(pattern)))
-            declare(pattern.path, borrowed, pattern.pos, false, liveness_.var_of(&pattern));
-        for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
+            !(pattern.contextual_none && queries_.variant_pattern(pattern))) {
+            const int id = declare(pattern.path, borrowed, pattern.pos, false, liveness_.var_of(&pattern));
+            if (queries_.pattern_binding_holds_sync_guard &&
+                queries_.pattern_binding_holds_sync_guard(root, pattern.path))
+                bindings_[id].holds_sync_guard = true;
+        }
+        for (const PatternField& f : pattern.fields) declare_pattern(root, f.pattern, borrowed);
     }
 
     // 머리 식이 운반하는 대여는 패턴의 분기 스코프까지 유지한다. 예를 들어
@@ -1952,7 +2003,7 @@ private:
         const int arm_first_local = static_cast<int>(bindings_.size());
         scopes_.emplace_back();
         if (subject) text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);
-        declare_pattern(arm.patterns.front(), borrowed);
+        declare_pattern(arm.patterns.front(), arm.patterns.front(), borrowed);
         if (subject && !skip_lock_loans) {
             if (const auto* ll = lock_loans_of(*subject)) {
                 append_lock_loans(scopes_.back().lock_loans, *ll);
@@ -1989,7 +2040,10 @@ private:
             }
             expr_borrows_[&value] = std::move(resolved);
         }
-        for (const auto& [name, id] : scopes_.back().names) state_.moved.erase(id);
+        for (const auto& [name, id] : scopes_.back().names) {
+            state_.moved.erase(id);
+            state_.definitely_moved.erase(id);
+        }
         scopes_.pop_back();
     }
 
@@ -2119,14 +2173,17 @@ private:
 
     void struct_update(const Expr& e) {
         const auto lock_base = lock_call_loans_.size();
+        const int guard_args_base = sync_guard_call_args_;
         std::vector<Scope::LocalBorrow> update_locks;
         for (std::size_t i = 0; i < e.fields.size(); ++i) {
             expr(e.args[i], Mode::Move);
+            if (state_.live && facts_(e.args[i]).returns_sync_guard) ++sync_guard_call_args_;
             if (const auto* ll = lock_loans_of(e.args[i])) {
                 append_lock_loans(lock_call_loans_, *ll);
                 append_lock_loans(update_locks, *ll);
             }
         }
+        sync_guard_call_args_ = guard_args_base;
         lock_call_loans_.resize(lock_base);
         if (!state_.live) return;
         const Expr& base = e.args.back();
@@ -2202,6 +2259,7 @@ private:
         use_place(p, e);
         observe_parameter(p, CaptureAccess::Consume);
         state_.moved[p.var].insert(p.path);
+        if (p.path.empty()) state_.definitely_moved.insert(p.var);
     }
 };
 

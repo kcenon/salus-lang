@@ -296,11 +296,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     assert(dbg_str.find("!dbg") != std::string::npos);
     assert(rel_str.find("!dbg") == std::string::npos);
 
-    // Compile and execute real LLVM native binaries in both Debug (-O0) and Release (-O2)
-    // and assert output/exit/panic parity with AST and MIR.
+    // Compile and execute real LLVM native binaries in both Debug (-O0) and Release (-O3, matching
+    // `salus build --release`) for bounded arithmetic/array/branch fuzzer templates, asserting
+    // output/exit/panic parity across AST, MIR, and Native.
     TempDir scratch;
     const ProcResult nat_dbg = compile_and_run_ir(scratch.path, "dbg", "-O0", dbg_str, rt_archive);
-    const ProcResult nat_rel = compile_and_run_ir(scratch.path, "rel", "-O2", rel_str, rt_archive);
+    const ProcResult nat_rel = compile_and_run_ir(scratch.path, "rel", "-O3", rel_str, rt_archive);
 
     if (expected_trap) {
         assert(nat_dbg.status != 0);

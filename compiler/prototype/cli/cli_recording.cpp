@@ -150,8 +150,9 @@ private:
 
 } // namespace
 
-mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug) {
-    auto module = mir::lower(program, debug);
+mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug,
+                         std::optional<char> safety_class) {
+    auto module = mir::lower(program, debug, safety_class);
     if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
     return module;
 }
