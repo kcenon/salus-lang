@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { execFile: realExecFile, execFileSync, spawnSync } = require("node:child_process");
 
 const SRC = path.resolve(__dirname, "../src");
 const REPO = path.resolve(__dirname, "../../..");
@@ -1612,8 +1612,25 @@ function navigationSetup(t, extra = {}) {
   const dir = scratch(t);
   const client = fakeLanguageClient();
   const harness = fakeVscode(extra);
-  const stop = fresh("language-client.cjs", { vscode: harness.vscode, "vscode-languageclient/node": client.module })
-    .activateNavigation(context(dir, "/ext"));
+  const childProcessMock = extra.realProbe ? {} : {
+    "node:child_process": {
+      ...require("node:child_process"),
+      execFile(file, args, options, callback) {
+        if (Array.isArray(args) && args[0] === "lsp" && typeof callback === "function") {
+          const body = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "salus-lsp" } } });
+          const frame = `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
+          Promise.resolve().then(() => callback(null, frame, ""));
+          return { stdin: { on() {}, end() {} } };
+        }
+        return realExecFile(file, args, options, callback);
+      }
+    }
+  };
+  const stop = fresh("language-client.cjs", {
+    vscode: harness.vscode,
+    "vscode-languageclient/node": client.module,
+    ...childProcessMock
+  }).activateNavigation(context(dir, "/ext"));
   return { ...harness, clients: client.clients, stop };
 }
 
@@ -1744,6 +1761,53 @@ test("native mode keeps missingModule quickfix and reconciles invalid compilerPa
     assert.ok(statuses.includes(false) && statuses.includes(true));
     await stop();
   }
+});
+
+test("probeNativeLsp rejects cat >/dev/null stubs and activateNavigation recovers native -> legacy -> native", async t => {
+  const dir = scratch(t);
+  const legacyStub = writeExecutable(
+    path.join(dir, "compiler-without-lsp"),
+    "#!/bin/sh\ncat >/dev/null\necho '{\"version\":1,\"symbols\":[],\"occurrences\":[]}'\n"
+  );
+  const nativeStub = writeExecutable(
+    path.join(dir, "native-lsp-mock"),
+    `#!${process.execPath}\nconst body = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { capabilities: {}, serverInfo: { name: "salus-lsp" } } });\nprocess.stdout.write("Content-Length: " + Buffer.byteLength(body, "utf8") + "\\r\\n\\r\\n" + body);\n`
+  );
+  const { vscode: hv } = fakeVscode({});
+  const { probeNativeLsp } = fresh("language-client.cjs", {
+    vscode: hv,
+    "vscode-languageclient/node": fakeLanguageClient().module
+  });
+  assert.equal(await probeNativeLsp(legacyStub), false);
+  assert.equal(await probeNativeLsp(nativeStub), true);
+  if (fs.existsSync(compiler)) {
+    assert.equal(await probeNativeLsp(compiler), true);
+  }
+
+  const untilCond = async (fn, msg) => {
+    const deadline = Date.now() + 3000;
+    while (!fn() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.ok(fn(), msg);
+  };
+  const { clients, listeners, state, stop } = navigationSetup(t, {
+    realProbe: true,
+    settings: { "salus.compilerPath": nativeStub }
+  });
+  await untilCond(() => clients.length === 1 && stop.isNativeActive() === true, "initial native start");
+  assert.equal(clients[0].name, "Salus Language Server (native)");
+
+  state.settings["salus.compilerPath"] = legacyStub;
+  listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: k => k === "salus.compilerPath" }));
+  await untilCond(() => clients.length === 2 && stop.isNativeActive() === false, "fallback to legacy on stub");
+  assert.equal(clients[1].name, "Salus Language Server");
+  assert.equal(clients[0].stops, 1);
+
+  state.settings["salus.compilerPath"] = nativeStub;
+  listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: k => k === "salus.compilerPath" }));
+  await untilCond(() => clients.length === 3 && stop.isNativeActive() === true, "recover native when restored");
+  assert.equal(clients[2].name, "Salus Language Server (native)");
+  assert.equal(clients[1].stops, 1);
+  await stop();
 });
 
 // 각 행: 문서 내용·서버가 알려 준 위치(0 기준 행·열)·명령 인수의 판 → 결과, 삽입 위치와 문자열, 이름 선택 범위.
