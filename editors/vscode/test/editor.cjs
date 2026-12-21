@@ -1264,7 +1264,7 @@ async function checkDataBreakpoints(vscode, work) {
       breakpoints: [{dataId: info.dataId, accessType: "write"}]
     });
     assert.ok(watch.verified);
-    for (const [index, text] of ["0 → 1", "1 → 2"].entries()) {
+    for (const [index, text] of ["0 -> 1", "1 -> 2"].entries()) {
       await session.customRequest("continue", {threadId: 1});
       await until("atomic writer in the editor", () => stops.length === index + 2);
       const hit = stops[index + 1];
