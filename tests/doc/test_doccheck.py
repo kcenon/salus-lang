@@ -240,6 +240,8 @@ class DocumentChecks(unittest.TestCase):
         self.assertTrue({"E_UNIT", "E_PHI", "E_SPACE", "E_PROFILE"}.issubset({e[2] for e in expectations}))
         self.assertGreaterEqual(report["terminology"]["rules"], 30)
         self.assertEqual(report["terminology"]["violations"], 0)
+        self.assertGreaterEqual(report["parity"]["checked_en_docs"], 50)
+        self.assertEqual(report["parity"]["violations"], 0)
 
 
 def run_terminology(root, *args):
@@ -461,6 +463,126 @@ class KoreanTerminologyChecks(unittest.TestCase):
         data = json.loads(res.stdout)
         self.assertEqual(data["terminology"]["violations"], 0)
         self.assertEqual(data["errors"], [])
+
+
+class ParityChecks(unittest.TestCase):
+    EN_HEADER = ("| ID | Kind | Claim | Conditions and Limits | Verification Method | Testable Phase | Status (Ceiling) | Declaration |\n"
+                 "|---|---|---|---|---|---|---|---|\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ("docs", "examples", "spec"):
+            (self.root / name).mkdir(parents=True)
+        sys.path.insert(0, str(REPO / "tools/doccheck"))
+        import parity as parity_mod
+        self.parity = parity_mod
+
+    def put(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def write_claims_pair(self, en_ev="Evidenced", ko_second="설계만", en_summary="Current totals across all 2 items: **1 `Evidenced`, 0 `Tested`, and 1 `Design only`**."):
+        self.put(
+            "spec/claims.md",
+            "# Claim Registry\n\n"
+            f"> - {en_summary}\n\n"
+            + self.EN_HEADER
+            + f"| CL-01 | Guarantee | C1 | L | V | P1a | {en_ev} | README |\n"
+            + "| CL-02 | Guarantee | C2 | L | V | P1a | Design only | README |\n",
+        )
+        self.put(
+            "spec/claims.ko.md",
+            "# 주장 대장\n\n"
+            "> - 현재 전체 2개 항목 분포는 **증거 확보 1건, 시험함 0건, 설계만 1건**이다.\n\n"
+            + HEADER
+            + "| CL-01 | 보장 | C1 | L | V | P1a | 증거 확보 | README |\n"
+            + f"| CL-02 | 보장 | C2 | L | V | P1a | {ko_second} | README |\n",
+        )
+
+    def test_claims_total_consistency_and_drift_detection(self):
+        self.write_claims_pair()
+        self.put("README.md", "> **Language**: **English** | [한국어](README.ko.md)\n1 `Evidenced`, 0 `Tested`, 1 `Design only`.\n")
+        self.put("README.ko.md", "> **언어**: [English](README.md) | **한국어**\n증거 확보 1건, 시험함 0건, 설계만 1건.\n")
+        stats, issues = self.parity.check(self.root)
+        self.assertEqual(issues, [], stats)
+
+        # Header breakdown disagrees with table rows
+        self.write_claims_pair(en_summary="Current totals across all 2 items: **2 `Evidenced`, 0 `Tested`, and 0 `Design only`**.")
+        _, issues = self.parity.check(self.root)
+        self.assertIn("claims-total-mismatch", {i["code"] for i in issues})
+        self.assertTrue(any(i["path"] == "spec/claims.md" for i in issues))
+
+        # EN/KO table status mismatch + drifted README.md summary (and allowlisted KO line)
+        self.write_claims_pair(ko_second="시험함")
+        self.put("README.md", "2 `Evidenced`, 0 `Tested`, 0 `Design only`.\n")
+        self.put("docs/guide/status.ko.md", "증거 확보 0건, 시험함 0건, 설계만 2건 <!-- doccheck-allow: claims-total -->\n")
+        _, issues = self.parity.check(self.root)
+        paths = {i["path"] for i in issues if i["code"] == "claims-total-mismatch"}
+        self.assertEqual(paths, {"spec/claims.ko.md", "README.md"})
+
+    def test_stale_doc_fact_checks(self):
+        self.put("docs/tui-architecture.md", "Uses Windows Console API.\n")
+        self.put("docs/07-regulatory.md", "Requires salus 0.20.0.\n")
+        self.put("stdlib/salus/a.sal", "#![safety_class(B)]\n")
+        self.put("stdlib/salus/b.sal", "#![safety_class(B)]\n")
+        self.put("docs/safety-manual.md", "Class B: 22/23; tool_version 0.1.6\n")
+        self.put("runtime/abi/salus_rt_one.h", "#pragma once\n")
+        self.put("runtime/abi/salus_rt_two.h", "#pragma once\n")
+        self.put("docs/architecture.md", "Uses 6 C ABI headers.\n")
+        self.put("docs/architecture.ko.md", "6개의 C ABI 헤더를 사용합니다.\n")
+        _, issues = self.parity.check(self.root)
+        stale_paths = {i["path"] for i in issues if i["code"] == "stale-doc-fact"}
+        self.assertEqual(stale_paths, {
+            "docs/tui-architecture.md",
+            "docs/07-regulatory.md",
+            "docs/safety-manual.md",
+            "docs/architecture.md",
+            "docs/architecture.ko.md",
+        })
+
+        # Matching counts + allow directive produce 0 stale-doc-fact findings
+        self.put("docs/tui-architecture.md", "POSIX only. <!-- doccheck-allow: stale-fact --> Windows Console API note\n")
+        self.put("docs/07-regulatory.md", "Baseline prototype.\n")
+        self.put("docs/safety-manual.md", "Class B: 2/2; VERSION\n")
+        self.put("docs/architecture.md", "Uses 2 C ABI headers.\n")
+        self.put("docs/architecture.ko.md", "2개의 C ABI 헤더를 사용합니다.\n")
+        _, issues = self.parity.check(self.root)
+        self.assertEqual(issues, [])
+
+    def test_hangul_in_english_doc_enforcement(self):
+        # Without a .ko.md sibling, Hangul in EN docs is ignored (preserves DocumentChecks)
+        self.put("docs/solo.md", "# Solo\n임시 한국어 본문\n")
+        self.assertEqual(self.parity.check(self.root)[1], [])
+
+        # Adding .ko.md sibling enables enforcement, respecting allow markers & roadmap whitelist
+        self.put("docs/pair.ko.md", "# 한글\n번역본입니다.\n")
+        self.put(
+            "docs/pair.md",
+            "> **Language**: **English** | [한국어](pair.ko.md)\n"
+            "Clean English text.\n"
+            "// doc: roadmap(Class C 제품 적용, \"ok reason\", QA)\n"
+            "// doc: roadmap(3D 렌더링, \"ok reason\", QA)\n"
+            "// doc: roadmap(미허용 키, \"bad reason\", QA)\n"
+            "Literal quote 한글 <!-- doccheck-allow: hangul -->\n"
+            "# doccheck-allow: hangul\n"
+            "printf '한글'\n"
+            "<!-- doccheck-allow-start: hangul -->\n"
+            "Fenced or quoted 한글 block\n"
+            "<!-- doccheck-allow-end: hangul -->\n"
+            "Leftover 한국어 prose\n",
+        )
+        # Excluded paths should never report hangul-in-english-doc
+        self.put("review/frozen.ko.md", "# 동결\n")
+        self.put("review/frozen.md", "원문\n")
+        self.put("docs/korean-terminology.ko.md", "# 용어\n")
+        self.put("docs/korean-terminology.md", "Preferred: 소멸자\n")
+
+        _, issues = self.parity.check(self.root)
+        flagged = [(i["path"], i["line"]) for i in issues if i["code"] == "hangul-in-english-doc"]
+        self.assertEqual(flagged, [("docs/pair.md", 5), ("docs/pair.md", 12)])
 
 
 if __name__ == "__main__":

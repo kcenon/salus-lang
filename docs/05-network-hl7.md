@@ -39,12 +39,12 @@ import std.net.{tls, TcpListener};
 let cfg = tls::ServerConfig::builder()
     .cert_chain_file("node.crt")?
     .private_key_file("node.key")?
-    .client_auth(tls::ClientAuth::Required(ca: "hospital-ca.pem"))    // mTLS를 사용해 클라이언트 인증서도 검증한다.
+    .client_auth(tls::ClientAuth::Required(ca: "hospital-ca.pem"))    // Enables mTLS to verify client certificates too.
     .build()?;
 
 let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
     .read_timeout(30[s])
-    .max_connections(64); // 동시에 열린 연결의 수를 제한해 한 수신기의 자원 사용량을 묶는다.
+    .max_connections(64); // Caps simultaneous open connections to bound resource usage per receiver.
 ```
 
 `Tls::from_env()` reads deployment settings (certificate paths, CA, allowed peers) from the environment to build the configuration above.
@@ -53,8 +53,8 @@ let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
 
 ```salus
 #[allow(plaintext, risk = "RC-021", phi = "plaintext-accepted",
-        reason = "검사장비 LAB-03은 TLS를 지원하지 않음. 격리 VLAN에서 운영")]
-let legacy = TcpListener::bind_plaintext("10.20.0.5:2576")?; // 위 예외 사유와 통제 ID는 이 평문 리스너에 적용된다.
+        reason = "Analyzer LAB-03 does not support TLS; operates on isolated VLAN")]
+let legacy = TcpListener::bind_plaintext("10.20.0.5:2576")?; // Exemption reason and control ID apply to this plaintext listener.
 ```
 
 - Plaintext communication requires a risk control ID (`risk`) in **all safety classes** to compile, because it is a security rule independent of safety class. It is forbidden in Class C. [CL-49]
@@ -85,21 +85,21 @@ Message ─ Segment(MSH, PID, PV1, ORC, OBR, OBX, …) ─ Field ─ Repetition(
 ### Three Access Levels
 
 ```salus
-// (1) 동적 경로: 빠른 스크립팅용 경로 표기
-let family = msg.get("PID-5.1")?;             // 경로 리터럴의 문법은 컴파일 타임에 검사한다
+// (1) Dynamic path: concise path expression for quick scripting
+let family = msg.get("PID-5.1")?;             // Path literal syntax is verified at compile time
 
-// (2) 타입 세그먼트: 버전 스키마에서 생성한다
+// (2) Typed segment: generated from the version schema
 import med.hl7.v2.v251.{AdtA01, OrmO01};
 let adt: AdtA01 = msg.parse()?;
-let name: Phi<Xpn>? = adt.pid.patient_name.first();   // PID-5는 자동으로 PHI가 된다
+let name: Phi<Xpn>? = adt.pid.patient_name.first();   // PID-5 is automatically wrapped as PHI
 
-// (3) 기관별 Z-세그먼트
+// (3) Site-specific Z-segment
 #[derive(Hl7Segment)]
 #[segment("ZBD")]
-struct ZbdBed {                              // Z-세그먼트의 필드는 기본적으로 Phi다
-    #[field(1)] #[not_phi] ward: St;         // PHI가 아님을 명시한 필드만 평문이 된다(허용 목록)
+struct ZbdBed {                              // Fields of a Z-segment default to Phi
+    #[field(1)] #[not_phi] ward: St;         // Only explicitly annotated non-PHI fields are plaintext (allowlist)
     #[field(2)] #[not_phi] bed:  St;
-    #[field(3)] isolation: Phi<Id>?;         // 격리 사유는 건강 정보다
+    #[field(3)] isolation: Phi<Id>?;         // Isolation reason is health information
 }
 ```
 
@@ -128,22 +128,22 @@ import med.hl7.v2.v251 as v251;
 import med.fhir.{Client, Smart};
 
 export async fn main() -> Result<void> {
-    // 서버 간 접근: Backend Services.
-    // 핸들러들이 함께 쓰므로 Arc로 감싸 move로 캡처한다. 1차 대여 검사기로도 컴파일된다(08 8.5)
+    // Server-to-server access uses Backend Services.
+    // Shared across handlers via Arc captured with move; compiles even under borrowck pass 1 (08 8.5)
     let fhir = Arc::new(Client::connect(env::get("FHIR_URL")?, auth: Smart::from_env()?)?);
 
     mllp::Server::bind("0.0.0.0:2575", tls: Tls::from_env()?)?
         .on_message(move |msg: Message| {
             let fhir = fhir.clone();
-            async move {                                                      // 퓨처는 자기 값을 소유한다
+            async move {                                                      // Future owns its captured values
                 match msg.typed::<v251::Message>()? {
                     v251::Message::AdtA01(adt) => {
-                        fhir.upsert(adt_to_patient(&adt)?).await?;            // 대여를 품은 퓨처는 그 자리에서 await한다
-                        Ok(Ack::accept(&msg))                                 // 처리 성공을 MSA-1의 AA로 알린다.
+                        fhir.upsert(adt_to_patient(&adt)?).await?;            // Futures holding borrows await in place
+                        Ok(Ack::accept(&msg))                                 // Signal processing success with MSA-1 AA.
                     }
-                    other => Ok(Ack::reject(&msg, f"지원하지 않는 이벤트 {other.event()}")),  // 지원하지 않는 이벤트에는 AR로 응답한다.
+                    other => Ok(Ack::reject(&msg, f"unsupported event {other.event()}")),  // Reply AR for unsupported events.
                 }
-                // 핸들러가 Err을 반환하면 서버가 오류 종류에 맞는 ACK를 보낸다(아래)
+                // If the handler returns Err, the server sends an ACK matching the error kind (below)
             }
         })
         .serve()
@@ -167,8 +167,8 @@ import med.fhir.r4;
 fn adt_to_patient(adt: &v251::AdtA01) -> Result<r4::Patient> {
     Ok(r4::Patient {
         identifier: adt.pid.patient_identifier_list.iter().map(r4::Identifier::from).collect(),
-        name:       adt.pid.patient_name.iter().map(r4::HumanName::from).collect(),   // Phi가 유지된다
-        birth_date: adt.pid.date_of_birth?.map(|ts| ts.date()),                       // 값이 있으면 날짜로 바꾼 뒤에도 Phi<Date>로 보호한다.
+        name:       adt.pid.patient_name.iter().map(r4::HumanName::from).collect(),   // Phi preserved
+        birth_date: adt.pid.date_of_birth?.map(|ts| ts.date()),                       // Protected as Phi<Date> even after converting to date.
         ..r4::Patient::default()
     })
 }
@@ -199,14 +199,14 @@ let fhir = Client::connect("https://fhir.hospital.local/r4", auth: Smart::backen
 let p: r4::Patient = fhir.read(&id).await?;
 let labs = fhir.search::<r4::Observation>()
     .param("patient", &p.id)
-    .param("code", loinc!("2345-7"))                // 타입 있는 코드가 검색 토큰이 된다
+    .param("code", loinc!("2345-7"))                // Typed code acts as search token
     .param("date", ge(today() - 30[d]))
-    .stream();                                      // next 링크를 자동으로 따라가는 Stream
+    .stream();                                      // Stream following `next` links automatically
 
 for await obs in labs {
     let obs = obs?;
     if let Some(q) = obs.value_quantity() {
-        let glucose: f64[mg/dL] = q.as_unit()?;     // UCUM 코드를 검사해 단위 타입으로. mmol/L로 온 값은 차원이 달라 Err(몰 환산은 03 3.5)
+        let glucose: f64[mg/dL] = q.as_unit()?;     // Validates UCUM code into unit type; mmol/L fails dimension check with Err (see 03 3.5 for molar conversion)
         trend.push(obs.effective_time(), glucose);
     }
 }
@@ -237,11 +237,11 @@ for await obs in labs {
 ```salus
 audit::record(Event::PatientRecordAccess {
     who:     user.id(),
-    from:    session.peer_addr(),   // 접속지 정보
-    patient: p.id.clone(),          // 병원 감사 저장소에는 실제 식별자를 보낸다(보안 채널)
+    from:    session.peer_addr(),   // Client endpoint info
+    patient: p.id.clone(),          // Sends actual identifier to hospital audit store (secure channel)
     action:  Action::Read,
     purpose: Purpose::Treatment,
-})?;                                // 시각은 기록할 때 자동으로 붙는다. 기록하지 못하면 Err이고, 그 열람은 하지 않는다
+})?;                                // Timestamp attaches automatically on write; if logging fails, returns Err and aborts access
 ```
 
 - **Why real identifiers are used**: The purpose of auditing is to answer "who viewed which patient's record." Therefore, records sent to the hospital audit repository contain real patient identifiers (IHE ATNA `ParticipantObject`), transmitted strictly over a secure channel such as TLS syslog.

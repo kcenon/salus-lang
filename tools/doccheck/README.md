@@ -33,7 +33,7 @@ In Markdown, an entire function, control-flow, or struct body may be omitted wit
 
 ## Adding or Moving Guarantee Statements
 
-1. Look up the guarantee in the claim registry. If it is new, fill in its ID, category, claim statement, conditions and limits, verification means, testable phase, status, and declaration location. The initial status is `설계만` (design only).
+1. Look up the guarantee in the claim registry. If it is new, fill in its ID, category, claim statement, conditions and limits, verification means, testable phase, status, and declaration location. The initial status is `Design only`.
 2. At **each declaration location** listed in the registry, append a tag in `[CL-32]` format to the end of the sentence stating the guarantee. For example, the claim about lossy numeric conversions is declared at `02 2.3`. Other sections may also cite this ID. When explaining the tag notation itself, wrap it in inline code. [Actual Declaration Sentence](../../docs/02-syntax.md#23-bindings-and-primitive-types) · [Registry](../../spec/claims.md)
 3. Re-run the checker. For example, removing the declaration tag in section 2.3 reports the **registry line** as follows (line numbers may vary after edits):
 
@@ -50,13 +50,13 @@ In Markdown, set the code block language to `salus`; save standalone examples as
 | Marker Format | When to Use |
 |---|---|
 | `// doc: requires borrowck-2` | Example requiring the phase-2 borrow checker. Annotate borrow sites rejected in phase 1 with `// expect-error: E_BORROW`. This phase-specific expectation is not applied in phase 2. |
-| `// doc: fragment(사유, 검토자)` | Example treated as a fragment because necessary context is omitted. Up to 20% of all Markdown Salus blocks may be fragments; standalone files are excluded from the denominator. |
-| `// doc: roadmap(과제, 사유, 검토자)` | Example that actually uses a long-term roadmap feature. Use one of the task names matching the code: `import cpp`, `3D 렌더링`, or `Class C 제품 적용`. |
+| `// doc: fragment(reason, reviewer)` | Example treated as a fragment because necessary context is omitted. Up to 20% of all Markdown Salus blocks may be fragments; standalone files are excluded from the denominator. |
+| `// doc: roadmap(task, reason, reviewer)` | Example that actually uses a long-term roadmap feature. Use one of the task identifiers checked in code: `import cpp`, `3D 렌더링`, or `Class C 제품 적용`. <!-- doccheck-allow: hangul --> |
 
 Leave code that is supposed to fail as executable statements and put the registered diagnostic ID at the end of that line. Unlike `// doc:`, which classifies the block, `// expect-error:` is placed on every line expected to produce an error. [Roadmap Marker Example](../../examples/viewer_4panel.sal) · [Example with Expected Diagnostic](../../docs/07-regulatory.md)
 
 ```salus
-// 오른쪽 값을 mg으로 먼저 환산해야 하므로 덧셈 위치에 진단을 기대한다.
+// Right operand must be converted to mg first, so expect diagnostic at +.
 let total = 250.0[mg] + 0.75[g]; // expect-error: E_UNIT
 ```
 

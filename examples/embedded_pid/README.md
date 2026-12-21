@@ -23,14 +23,14 @@ It implements a closed-loop PID temperature controller and emergency over-temper
 ## Run and Verify
 
 ```sh
-# 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)
+# 1. Verify the full project (static check + traceability + AST/MIR/native test parity)
 compiler/prototype/build/salus verify examples/embedded_pid/embedded_pid.salproj
 
-# 2. 런타임 없는 독립 LLVM IR 생성 및 libsalus_rt.a 없이 직접 링크
+# 2. Emit standalone runtime-free LLVM IR and link directly without libsalus_rt.a
 compiler/prototype/build/salus emit-llvm --no-salus-runtime examples/embedded_pid/standalone_cutoff.sal > /tmp/cutoff.ll
 clang++ -Wno-override-module /tmp/cutoff.ll -o /tmp/cutoff && /tmp/cutoff
 
-# 3. 세 엔진 실행 확인
+# 3. Verify execution across all three engines
 compiler/prototype/build/salus run examples/embedded_pid/main.sal
 compiler/prototype/build/salus run --engine mir examples/embedded_pid/main.sal
 compiler/prototype/build/salus run examples/embedded_pid/standalone_cutoff.sal

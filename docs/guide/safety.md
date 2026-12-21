@@ -22,7 +22,7 @@ fn rate(volume: f64[mL], duration: f64[h]) -> f64[mL/h] {
 fn main() {
     let hourly = rate(500[mL], 4[h]);
     io::println(hourly);
-    io::println(hourly as f64[mL/min]);          // 같은 차원 안의 환산은 as로 명시한다
+    io::println(hourly as f64[mL/min]);          // Explicit `as` converts scales within the same dimension
     let total = 250.0[mg] + (0.75[g] as f64[mg]);
     io::println(total);
     io::println(1500[ms] as f64[s]);
@@ -72,17 +72,17 @@ In addition to `f64`, quantities can have underlying types `f32`, `i32`, or `i64
 ```salus
 module timing;
 
-fn wait_for(timeout: Duration) -> i64[ns] { timeout }  // Duration은 i64[ns]의 별칭이다
+fn wait_for(timeout: Duration) -> i64[ns] { timeout }  // Duration aliases i64[ns]
 
 fn main() {
     let short: i32[s] = 2[s];
-    io::println(short as i32[ms]);              // 큰 단위에서 작은 단위로: 정확한 곱셈
+    io::println(short as i32[ms]);              // Coarse to fine unit: exact integer multiplication
     let long: i64[s] = 2[s];
     io::println(long as i64[ns]);
-    io::println(wait_for(500[ms]));             // 손실 없는 정수 리터럴은 그대로 받는다
+    io::println(wait_for(500[ms]));             // Lossless integer literals pass directly
     io::println(Duration::from_secs_f64(0.5, round: Nearest));
 
-    let dose = 250[mcg];                        // mcg는 ug의 별칭이다
+    let dose = 250[mcg];                        // `mcg` aliases `ug`
     io::println(dose);
     let bmi: f64[kg/m2] = 70[kg] / (1.75[m] * 1.75[m]);
     io::println(bmi);
@@ -124,12 +124,12 @@ module fridge;
 
 fn main() {
     let start = 4[Cel];
-    let end = start + 3[K];                     // 점 + 차이 = 점
-    let change: f64[K] = end - start;           // 점 - 점 = 차이
+    let end = start + 3[K];                     // Point + Difference = Point
+    let change: f64[K] = end - start;           // Point - Point = Difference
     io::println(end);
-    io::println(end as f64[[degF]]);            // 화씨의 안쪽 대괄호는 UCUM 기호의 일부다
+    io::println(end as f64[[degF]]);            // Inner brackets preserve UCUM Fahrenheit notation
     io::println(change);
-    io::println(Cel::from_absolute(273.15[K])); // 절대 온도를 점으로 바꿀 때는 명시한다
+    io::println(Cel::from_absolute(273.15[K])); // Explicit constructor required to turn absolute K into Cel
 }
 ```
 
@@ -151,7 +151,7 @@ module frames;
 
 fn main() {
     let lps = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
-    let ras = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);  // 같은 위치를 RAS로 적었다
+    let ras = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);  // Same location expressed in RAS frame
     let aligned = Affine::<Ras, Lps>::flip_xy() * ras;          // RAS → LPS
     io::println(lps.distance(aligned));
 }
@@ -170,13 +170,13 @@ Omitting the transform and writing `lps.distance(ras)` produces `E_SPACE`. This 
 ```salus
 module vitals;
 
-type HeartRate = u16 in 0..=350;            // 장치가 낼 수 있는 값의 범위
+type HeartRate = u16 in 0..=350;            // Device-producible range (covers 0)
 type SpO2 = f32[%] in 0.0..=100.0;
 
-const RESTING: HeartRate = HeartRate::of(60);   // 상수는 컴파일할 때 범위를 검사한다
+const RESTING: HeartRate = HeartRate::of(60);   // Constant constructor checks range at compile time
 
 fn describe(raw: u16) -> str {
-    match HeartRate::new(raw) {             // 실행 중의 값은 Result로 받는다
+    match HeartRate::new(raw) {             // Runtime values construct via Result
         Ok(rate) => f"rate {rate}",
         Err(_) => "rejected",
     }
@@ -272,7 +272,7 @@ module audit;
 
 fn main() {
     let id = Phi::new("SYNTHETIC-ID");
-    log::info("accepted");          // 보호 값이 없는 메시지는 괜찮다
+    log::info("accepted");          // Plaintext messages without protected values are allowed
     log::info(f"patient {id}"); // expect-error: E_PHI
 }
 ```
@@ -292,18 +292,18 @@ module guards;
 
 struct Guard {
     label: str;
-    ~Guard() { trace::audit(self.label); }      // 소유자의 수명이 끝날 때 실행된다
+    ~Guard() { trace::audit(self.label); }      // Runs when owner's lifetime ends
 }
 
-fn hand_off(guard: Guard) -> Guard { guard }    // 받은 소유권을 그대로 돌려준다
+fn hand_off(guard: Guard) -> Guard { guard }    // Returns received ownership intact
 
 fn main() {
     let first = Guard { label: "first" };
     {
         let second = Guard { label: "second" };
-        let owner = hand_off(first);            // first에서 owner로 이동한다
+        let owner = hand_off(first);            // Ownership moves from `first` to `owner`
         io::println(owner.label);
-    }                                           // 만든 역순으로 owner, second를 해제한다
+    }                                           // Drops `owner` then `second` in reverse creation order
     io::println("done");
 }
 ```
@@ -354,7 +354,7 @@ struct Series {
     fn is_empty(&self) -> bool { self.slices == 0 }
 }
 
-fn describe(series: &Series) -> str {           // 읽기만 하므로 소유권은 호출자에게 남는다
+fn describe(series: &Series) -> str {           // Read-only borrow keeps ownership with caller
     if series.is_empty() { "empty" } else { "ready" }
 }
 
@@ -363,9 +363,9 @@ fn shout(text: &str) -> i32 { text::byte_len(text) }
 fn main() {
     let series = Series { id: 7, slices: 12 };
     io::println(describe(&series));
-    io::println(series.id);                     // 빌려준 뒤에도 계속 쓸 수 있다
+    io::println(series.id);                     // Owner stays usable after shared borrow
 
-    let name = String::from("체온");            // 소유하는 문자열
+    let name = String::from("sensor");          // Owned 6-byte string (prints byte_len == 6)
     io::println(shout(&name));
 }
 ```
@@ -473,7 +473,7 @@ fn to_byte(value: i32) -> Result<u8, CountError> {
 }
 
 fn print_byte(value: i32) -> Result<void, CountError> {
-    let byte = to_byte(value)?;                // 실패면 같은 CountError를 그대로 돌려준다
+    let byte = to_byte(value)?;                // Propagates the same CountError on failure
     io::println(byte);
 }
 

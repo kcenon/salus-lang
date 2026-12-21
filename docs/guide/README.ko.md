@@ -17,7 +17,7 @@ Salus 프로토타입으로 프로그램을 작성하고 실행해 보려는 개
 | 1 | [시작하기](getting-started.ko.md) | 프로토타입 빌드, 첫 프로그램 작성, `check`·`run`·`test`·`build`, 오류 메시지 읽기 |
 | 2 | [언어 둘러보기](language.ko.md) | 변수·상수와 타입, 제어 흐름, 구조체·열거형·`match`, 함수·파이프라인·계약, 입출력, 모듈 |
 | 3 | [안전을 위한 타입](safety.ko.md) | UCUM 단위, 좌표계, 범위 타입, 코드 체계, `Phi<T>`, 소유권·NLL borrow, `Result`, 패닉 |
-| 4 | [표준 라이브러리 (`stdlib/salus`)](stdlib.ko.md) | 순수 Salus, 의료 도메인, C ABI 런타임 연동 23개 표준 라이브러리 모듈 안내 |
+| 4 | [표준 라이브러리 (`stdlib/salus`)](stdlib.ko.md) | 순수 Salus, 의료 도메인, C ABI 런타임 연동 24개 표준 라이브러리 모듈 안내 |
 | 5 | [동시성](concurrency.ko.md) | 태스크와 채널, `for await`, owned Future와 `Arc`, CPU 워커 풀(worker pool), 가상 시계, 스케줄 탐색 |
 | 6 | [도구 사용하기](tools.ko.md) | CLI 명령 요약, 테스트, 요구사항 추적, `.salproj` 파일, 코드 포매팅, REPL |
 | 7 | [디버깅과 실행 기록](debugging.ko.md) | 다중 파일 MIR 디버거, 라이브 핫 리로드, 암호화된 실행 기록과 재생 |
@@ -59,7 +59,7 @@ Salus 프로토타입으로 프로그램을 작성하고 실행해 보려는 개
 | **아키텍처와 허브** | [문서 허브](../README.ko.md), [시스템 아키텍처](../architecture.ko.md) | 4계층 스택, 3-엔진 실행 모델, 저장소 전체 탐색 지도 |
 | **사용자 안내서** | 이 폴더 | 현재 프로토타입에서 동작하는 기능 중심의 과제별 안내 |
 | **상세 사용법과 예제** | [usage.ko.md](../usage.ko.md), [예제 모음](../../examples/README.ko.md), [확장 설명서](../../editors/vscode/README.ko.md) | 프로토타입 전체 CLI 옵션, 분류별 실행 프로젝트, VS Code / Antigravity 확장 사용법 |
-| **런타임과 생태계** | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md), [TUI 아키텍처](../tui-architecture.ko.md) | 네이티브 C ABI 경계, 독립 C99 shim 대 선택형 `kcenon` C++20 어댑터, Tier-0 TUI 설계 |
+| **런타임과 생태계** | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md), [TUI 아키텍처](../tui-architecture.ko.md) | 네이티브 C ABI 경계, 독립 C99 shim 대 선택형 `kcenon` C++20/C++23 어댑터, Tier-0 TUI 설계 |
 | **설계 문서** | [01](../01-concept.ko.md)~[07](../07-regulatory.ko.md), [문법](../../spec/grammar.ebnf) | 최종 제품이 도달할 목표 설계(미구현 기능 다수 포함) |
 | **계획과 근거** | [로드맵](../08-roadmap.ko.md), [재검토](../09-conservative-review.ko.md), [Claim Ledger](../../spec/claims.ko.md), [사전 등록](../prereg/) | 검증 대상, 시점, 검증 방식에 관한 계획과 근거 |
 
@@ -76,8 +76,8 @@ Salus 프로토타입으로 프로그램을 작성하고 실행해 보려는 개
 | 계약, 배열 | [`contracts.sal`](../../examples/contracts.sal), [`arrays.sal`](../../examples/arrays.sal) |
 | 옵셔널(`T?`), 범위 타입, 코드 체계, 튜플, 클로저 | [예제 모음](../../examples/README.ko.md)의 의료 도메인 프로젝트(`vital_monitor`, `lab_pipeline`, `med_coding` 등)와 [안전을 위한 타입](safety.ko.md)·[언어 둘러보기](language.ko.md)의 본문 예제 참고 |
 | 채널, CPU job, 타임아웃 | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
-| 여러 파일·의료 도메인 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/), [예제 모음](../../examples/README.ko.md)의 의료 `.salproj` 프로젝트 10종 |
-| Tier-0 TUI 앱과 아키텍처 패턴 예제(archetype) | [`examples/med_ops_tui/`](../../examples/med_ops_tui/README.ko.md), [`examples/icu_dashboard_tui/`](../../examples/icu_dashboard_tui/README.ko.md), [`examples/embedded_pid/`](../../examples/embedded_pid/README.ko.md) 등([예제 모음](../../examples/README.ko.md)) |
+| 여러 파일·의료 도메인 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/), [예제 모음](../../examples/README.ko.md)의 의료 `.salproj` 프로젝트 11종 |
+| TUI·하이브리드 CLI/TUI 및 아키텍처 패턴 예제 | [`examples/med_ops_tui/`](../../examples/med_ops_tui/README.ko.md), [`examples/icu_dashboard_tui/`](../../examples/icu_dashboard_tui/README.ko.md), [`examples/hybrid_tui/`](../../examples/hybrid_tui/README.ko.md), [`examples/embedded_pid/`](../../examples/embedded_pid/README.ko.md) 등([예제 모음](../../examples/README.ko.md)) |
 | DICOM 통신(C-ECHO, C-STORE, 조회·전송) | [`examples/dicom/`](../../examples/dicom/README.ko.md) (루프백·합성 데이터 전용 실습) |
 | 요구사항 추적 | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |
 

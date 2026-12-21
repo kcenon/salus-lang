@@ -4,11 +4,11 @@ Copyright (c) 2025-2026, kcenon
 This product includes software developed by kcenon
 (https://github.com/kcenon/salus-lang).
 
-The Salus compiler (`compiler/`), standard library (`stdlib/`), standalone C99
-runtime shims (`libsalus_rt.a`), and opt-in `kcenon` runtime adapters
-(`runtime/adapters/`) are licensed under the Apache License, Version 2.0 with
-LLVM Exceptions (SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception).
-See LICENSE for full license terms.
+The Salus compiler (`compiler/`), standard library (`stdlib/`, including standalone C99
+runtime shims `stdlib/salus/*_shim.c`), static runtime archive (`libsalus_rt.a`),
+and opt-in `kcenon` runtime adapters (`runtime/adapters/`) are licensed under the
+Apache License, Version 2.0 with LLVM Exceptions (SPDX-License-Identifier:
+Apache-2.0 WITH LLVM-exception). See LICENSE for full license terms.
 
 This distribution embeds the following third-party Software of Unknown
 Provenance (SOUP) components (see spec/soup-inventory.md for full provenance):

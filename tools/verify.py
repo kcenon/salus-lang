@@ -122,6 +122,19 @@ _KO_TERMINOLOGY_SCAN = (
     "editors/vscode/README.ko.md",
     "tools/doccheck/README.ko.md",
 )
+_PARITY_INPUTS = (
+    "spec/claims.ko.md",
+    "SECURITY.md",
+    "editors/vscode/README.md",
+    "tools/doccheck/README.md",
+    "spec/**/*.md",
+    "tests/claims/README.md",
+    "tests/claims/README.ko.md",
+    "tests/ui/README.md",
+    "tests/ui/README.ko.md",
+    "runtime/abi/",
+    "stdlib/salus/",
+)
 # 검수 사례와 같은 규칙으로 위해 표를 읽는다(tools/verify.py를 가져오면 tools/doccheck의 hazards·scan 등이 함께 온다).
 _VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
@@ -214,10 +227,10 @@ STAGE_INPUTS = {
     "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "examples-e2e": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "stdlib/", "runtime/", "review/m1-dicom/corpus/", "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
-    # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
-    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
+    # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법·정합성(parity)을 읽는다.
+    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN, *_PARITY_INPUTS),
     # 대부분은 임시 디렉터리의 가짜 문서로 시험하지만 test_repository_public_inputs가 저장소 자체에 check.py를 돌린다.
-    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
+    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN, *_PARITY_INPUTS),
     "design-syntax": ("tools/doccheck/", "tests/doc/", "spec/grammar.ebnf", "examples/batch_latency.sal"),
     # scan(ROOT)으로 저장소 문서 전체를 훑고 markers.check가 진단 목록을 읽는다.
     "guide-examples": (PROCESSOR, "tools/doccheck/", "tests/doc/", "docs/guide/", *_DOC_SCAN, "spec/diagnostics.md"),

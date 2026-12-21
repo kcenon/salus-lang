@@ -2,7 +2,7 @@
 
 > **언어**: [English](stdlib.md) | **한국어**
 
-Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모듈을 제공하며 `import salus.<모듈>;` 구문으로 import하여 사용합니다. 순수 Salus 모듈은 3개 실행 엔진(AST, MIR, LLVM 네이티브 AOT)에서 동일하게 동작하며, 런타임 연동 모듈은 독립 C99 shim(`stdlib/salus/*_shim.c`) 또는 선택형 `kcenon` C++20 어댑터(`runtime/adapters/kcenon_*.cpp`)와 링크됩니다.
+Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모듈을 제공하며 `import salus.<모듈>;` 구문으로 import하여 사용합니다. 순수 Salus 모듈은 3개 실행 엔진(AST, MIR, LLVM 네이티브 AOT)에서 동일하게 동작하며, 런타임 연동 모듈은 독립 C99 shim(`stdlib/salus/*_shim.c`) 또는 선택형 `kcenon` C++20/C++23 어댑터(`runtime/adapters/kcenon_*.cpp`)와 링크됩니다.
 
 > [!IMPORTANT]
 > 의료 도메인 모듈(`salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`)은 **합성 데이터와 통합 검증을 위한 프로토타입 라이브러리**이며, 임상 인허가를 받은 제품용 라이브러리가 아닙니다.
@@ -11,13 +11,13 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](../images/diagrams/stdlib-module-architecture.ko.svg)
 
-6개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 C99 shim과 선택형 `kcenon` C++20 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를 참고합니다.
+9개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 런타임·C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를 참고합니다.
 
 ## 핵심 자료구조 · 문자열 · 수학 (순수 Salus — 3-엔진 검증)
 
 | 모듈 | 주요 제공 항목 | 비고 |
 |---|---|---|
-| `salus.collections` | `RingBuffer<T>`(고정 크기(bounded) FIFO; 오래된 항목 교체(eviction) 시 즉시 소멸, `push_overwrite`/`pop_front` O(n) 시프트), `StringMap<V>`/`IntMap<V>`(Copy `V`, O(n) 삽입 순서 보존), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화) |
+| `salus.collections` | `RingBuffer<T>`(고정 크기(bounded) FIFO; 이중 스택 큐 기반 `try_push` O(1)·`pop_front`/`push_overwrite` 분할 상환 O(1), 교체 시 즉시 소멸), `StringMap<V>`/`IntMap<V>`(개방 주소법 해시 테이블, 평균 O(1) 탐색·삽입·교체·삭제; `get()`은 Copy `V` 필요, 변경 연산은 소유 `V` 지원), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화) |
 | `salus.strings` | `is_empty`, `len`, `char_len`(UTF-8 코드포인트), `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right`(코드포인트 폭), `to_upper`/`to_lower`(UTF-8 보존), `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | 실패 가능한 탐색·파싱 시 `Option<T>`(`T?`) 반환 |
 | `salus.math` | `abs_i32`/`abs_i64`(saturating 연산), `abs_f64`(`-0.0 -> +0.0`), `min_*`/`max_*`/`clamp_*`, `gcd`(`i64::MIN` 안전), `lcm`(`i64?`), `pow_i64`(`i64?`), `sqrt_f64`(정확한 `2^(±2k)` 범위 축소), `lerp_f64`, `mean_f64`/`variance_f64`/`median_f64`(오버플로·NaN 안전) | 전체 `f64` 동적 범위 정밀도 지원(비유한·오버플로 시 `None` 반환) |
 | `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `try_unix_ms`, `format_iso8601`(검증), `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms`(고정 폭 엄격 파싱) | 달력 유효성 검증 및 DICOM DA/TM 변환 |
@@ -49,7 +49,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 | `salus.framing` | 순수 Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf`(`new_buf_raii`, `FramingError`, NUL 차단), 스레드 안전 MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
 | `salus.db` | RAII `DbHandle`(`open_wal_raii`, `DbError`, NUL 차단), SQLite3 WAL 트랜잭션·내구 멱등 저널(`journal_*`) | `sqlite_shim.c` / `kcenon` |
 | `salus.pool` | RAII `WorkerPool`(`create_raii`, `PoolError`), 우선순위 네이티브 CPU 워커 풀 핸들 API | 런타임 / `kcenon` |
-| `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단 `-7`), 키 없는 비암호 64비트 FNV-1a 해시 체인 감사 로그 핸들 API(우발적 손상·단순 변조 검출용이며 키 기반 암호화 MAC 아님) | `observability_shim.c` / `kcenon` |
+| `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단 `-7`), SHA-256 롤링 해시 체인(`#SALUS_AUDIT_V2`), 외부 HMAC-SHA256 체크포인트 서명·검증(`write_checkpoint`, `verify_with_checkpoint`, `CL-54`) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단 `-7`), 분리된 운영 로그 및 상한이 있는(bounded) 메트릭(`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
 ## 실행 엔진 호환성 매트릭스 (3-엔진 15종 vs. 네이티브 FFI 9종)

@@ -10,7 +10,7 @@
 
 The TUI (Terminal User Interface) is the minimal precursor stage between these two:
 
-1. **Zero-SOUP**: Built exclusively with OS native APIs (POSIX `termios`, `poll`, `ioctl(TIOCGWINSZ)`, Windows Console API) and ANSI/VT100 escape sequences, without external terminal libraries such as `ncurses`.
+1. **Zero-SOUP**: Built exclusively with POSIX OS native APIs (`termios`, `poll`, `ioctl(TIOCGWINSZ)`) and ANSI/VT100 escape sequences, without external terminal libraries such as `ncurses` (POSIX-only per [ADR-013](adr/adr-013-posix-v1-platform-policy.md); native Windows targets are out of scope).
 2. **Deterministic 3-Engine Verification**: Separates UI state transitions and frame rendering (`State -> Bytes`) into pure Salus modules so byte-for-byte equivalence across AST, MIR, and LLVM native can be verified with `salus verify`.
 3. **Linear-Ownership Safe Recovery**: Treats the terminal handle (`Terminal`) as a linear resource identical to `TcpListener`, `TcpStream`, and `Bytes`, guaranteeing raw-mode exit, alternate-screen leave, and cursor restoration even on panic or unwind.
 4. **Early Validation of Medical UI Safety Rules**: Validates `Phi<T>` display boundaries, side-by-side identifier comparison, confirmation steps, idle session lock, and Hangul display-width calculation before GUI work begins.

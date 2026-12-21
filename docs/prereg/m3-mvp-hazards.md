@@ -44,7 +44,7 @@ Under HL7 v2.5.1 §2.15.9.18, an empty `MSH-18` defaults to ASCII. Explicit `ASC
 | Condition of New Raw Message | Fixed Expectation |
 |---|---|
 | `MSH-18` omitted, ASCII identifier and name | Correlated `AA` with swapped sender/receiver. `Patient` version 1 for the synthetic identifier, plus 1 registration audit and 1 receipt. |
-| `MSH-18` omitted, UTF-8 `힣^漢字` name or `힣` identifier | Correlated `AR`. No `Patient`, audit, or receipt effect. |
+| `MSH-18` omitted, UTF-8 `힣^漢字` name or `힣` identifier <!-- doccheck-allow: hangul --> | Correlated `AR`. No `Patient`, audit, or receipt effect. |
 | Explicit `UNICODE UTF-8` with UTF-8 name, or explicit `KS X 1001` or `ASCII` with ASCII body | Correlated `AR` rejecting explicit declaration under the current profile. No storage effect. |
 | Actual EUC-KR name sent with explicit `KS X 1001`, or truncated UTF-8 | No ACK because the transport layer cannot strictly decode the full raw message. No storage effect. |
 | Missing `MSH-10` or non-ASCII control ID | No ACK because no permitted correlation ID can be obtained. No storage effect. |

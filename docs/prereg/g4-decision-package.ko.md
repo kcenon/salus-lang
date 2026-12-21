@@ -11,7 +11,7 @@
   - 실행형 도구 적격성 검증 키트: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, 샘플 Class B 제품 대상 `#65`·`#106`·`#68`·`#66`·`#67`·`#27` 일괄 검증, `docs/safety-manual.md`·`spec/soup-inventory.md`·`runtime/adapters/kcenon.lock.json` 해시 결합 및 비릴리스 프로필 거부 확인)
   - 조정 CLI 사용 사양·과업 점검 결과 및 대표 사용자 형성 평가 미수행("측정하지 않음") 잔여 사용 위험 이관서(`usability/reconciliation-cli-handoff.json`, 패키지 내 `usability/handoff.json`)
 - **CVD·패치·결함 통지 및 지원 기간 (`#72`, FD&C Act §524B 대응)**:
-  - 공개 정책·접수 창구 안내: [SECURITY.md](../../SECURITY.md) (48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원)
+  - 공개 정책·접수 창구 안내: [SECURITY.ko.md](../../SECURITY.ko.md) (v1.0 GA 인력 확보 시 목표 GA 약정: 48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원; 현재 Pre-Alpha `develop`은 bus factor = 1 최선 노력 지원으로 구속력 있는 SLA 없음)
   - SOUP 목록 및 SBOM 추적성 (`#36`, `#67`): [spec/soup-inventory.ko.md](../../spec/soup-inventory.ko.md)가 내장·C99 시스템·`kcenon.lock.json` 고정 SOUP 구성을 관리하며, SBOM(`sbom.cdx.json`)에 모든 SOUP 구성 요소의 `support_status`와 `eol_date`를 포함합니다(네이티브 `salus sbom --format cyclonedx`, `#67`).
   - 모의 결함 접수·영향 버전 식별·통지·수정판 검증 연습 완료: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, 계약 시험 `tests/prototype/test_cvd_drill.py`)
 - **봉인 진단 현장 장애 모의 연습 (`#69`, G4 ⑤)**:

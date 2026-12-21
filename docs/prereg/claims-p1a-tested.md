@@ -284,9 +284,9 @@ Moved the three claims from `OBSERVED` to `PROMOTED` in `test_claims.py`, leavin
 
 ```sh
 make -C compiler/prototype
-python3 -IB tests/claims/test_claims.py           # 사례와 문법 확인
-python3 -IB tests/claims/test_claims_harness.py   # 시험이 어긋난 기대값과 잘못된 처리계 동작을 잡는지
-python3 -IB tests/m1/test_unit_oracle.py          # CL-27의 독립 환산 대조
+python3 -IB tests/claims/test_claims.py           # Validate claim cases and syntax
+python3 -IB tests/claims/test_claims_harness.py   # Verify harness catches mismatched expectations and buggy behavior
+python3 -IB tests/m1/test_unit_oracle.py          # Independent unit-conversion cross-check for CL-27
 ```
 
 Results on 2026-11-26 were 4, 12, and 27 tests passing respectively. After adding CL-11, CL-35, CL-70 cases and 3 harness mutations on 2026-11-27, results were 4, 15, and 27 passing; after adding 3 cases and 2 harness mutations from cross-review, results were 4, 17, and 27 passing. After moving the three claims to `PROMOTED` on 2026-11-30, the first two commands passed 4 and 17 tests (the third was not re-run).

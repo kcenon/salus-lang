@@ -23,15 +23,15 @@ A Salus example project structured as a **client/server network service** using 
 ## Running and Verification
 
 ```sh
-# 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 단위 테스트)
+# 1. Verify the full project (static check + traceability + AST/MIR/native unit tests)
 compiler/prototype/build/salus verify examples/mllp_bridge/mllp_bridge.salproj
 
-# 2. 실소켓 루프백 서버/클라이언트 연동 테스트 (터미널 1: 서버)
+# 2. Live loopback socket server/client test (Terminal 1: server)
 compiler/prototype/build/salus run --engine mir examples/mllp_bridge/server.sal
-# 출력 예: ready 54321
+# Example output: ready 54321
 
-# 3. 클라이언트에서 위 포트 번호로 HL7 ORM^O01 메시지 전송 (터미널 2)
+# 3. Send HL7 ORM^O01 message from client to the port above (Terminal 2)
 printf '54321\nMSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|MSG1001\n' \
   | compiler/prototype/build/salus run --engine mir examples/mllp_bridge/client.sal
-# 출력: ack-ok MSA|AA|MSG1001|ACCEPTED:ORM^O01
+# Output: ack-ok MSA|AA|MSG1001|ACCEPTED:ORM^O01
 ```

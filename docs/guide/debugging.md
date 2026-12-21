@@ -63,10 +63,10 @@ Press **F5** to start and click next to line numbers to set breakpoints. Right-c
 If you record a run once, you can replay the exact same run later and open it in the debugger — useful for reproducing a one-off failure at your desk.
 
 ```sh
-salus run --record timeout.salrec examples/timeout.sal      # 실행하면서 기록한다
-salus replay timeout.salrec --info                          # 기록의 요약을 본다(실행하지 않는다)
-salus replay timeout.salrec                                 # 같은 실행을 재생한다
-salus replay timeout.salrec --debug                         # 디버거에서 재생한다
+salus run --record timeout.salrec examples/timeout.sal      # Records execution trace
+salus replay timeout.salrec --info                          # Prints recording summary without running
+salus replay timeout.salrec                                 # Replays the exact run
+salus replay timeout.salrec --debug                         # Replays inside the MIR debugger
 ```
 
 ```text
@@ -101,7 +101,7 @@ Executables created with `salus build` can record themselves without the compile
 salus build -o shift examples/cleanup_panic.sal
 printf 'bed 1\n' > in.txt
 ./shift --record shift.salrec --input in.txt
-salus replay shift.salrec --input in.txt        # 개발 장비에서 MIR 인터프리터로 재생한다
+salus replay shift.salrec --input in.txt        # Replays on the dev machine with the MIR interpreter
 salus replay shift.salrec --input in.txt --debug
 ```
 
