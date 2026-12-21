@@ -9,10 +9,10 @@
 When gathering statistics across image tiles, individual tiles do not need to wait on one another. The user only writes a function taking one tile batch and returning partial statistics, plus the merge order. Below is the tile-statistics flow targeted for the product; the runnable prototype example uses integer sums as partial statistics.
 
 ```text
-잡 함수      summarize(소유한 타일 묶음) → (입력 순번, 부분 통계)
-스코프 안    각 묶음에 대해 s.spawn_parallel(summarize(묶음)) 제출
-스코프 종료  모든 결과를 회수하고 입력 순번대로 병합
-저장         병합에 성공한 최종 통계를 한 번 기록
+Job fn       summarize(owned tile batch) -> (input index, partial stats)
+Inside scope Submit `s.spawn_parallel(summarize(batch))` per batch
+Scope exit   Collect all results and merge in input index order
+Store        Persist final merged statistics once
 ```
 
 In this setup, jobs do not need to lock a shared accumulator or coordinate execution order. Batch sizes can have library defaults backed by per-workload measurements. Merging or storing that waits on results is placed after the preceding computation completes. The runnable C++ example's `batch` function likewise submits lambdas and collects results in submission order. [Benchmark source](../../review/thread-pool/measure.cpp)

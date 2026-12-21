@@ -26,13 +26,13 @@ A multi-module example project that validates LOINC, SNOMED CT, KCD-8, and KCD-9
 ## Running and Verification
 
 ```sh
-# 1. 프로그램 실행 (AST / MIR / LLVM 네이티브)
+# 1. Run the program (AST / MIR / LLVM native)
 compiler/prototype/build/salus run examples/med_coding/main.sal
 compiler/prototype/build/salus run --engine mir examples/med_coding/main.sal
 
-# 2. 세 실행기에서 단위 테스트 대조
+# 2. Cross-check unit tests across all three engines
 compiler/prototype/build/salus test --engines=both examples/med_coding
 
-# 3. 프로젝트 구조 및 요구사항 추적성 검증
+# 3. Verify project structure and requirement traceability
 compiler/prototype/build/salus verify examples/med_coding/med_coding.salproj
 ```

@@ -10,7 +10,7 @@
 
 TUI(Terminal User Interface)는 이 둘 사이의 최소 선행 단계입니다.
 
-1. **Zero-SOUP**: `ncurses` 같은 외부 터미널 라이브러리 없이 OS 기본 API(POSIX `termios`·`poll`·`ioctl(TIOCGWINSZ)`, Windows Console API)와 ANSI/VT100 이스케이프만으로 구성합니다.
+1. **Zero-SOUP**: `ncurses` 같은 외부 터미널 라이브러리 없이 POSIX OS 기본 API(`termios`·`poll`·`ioctl(TIOCGWINSZ)`)와 ANSI/VT100 이스케이프만으로 구성합니다([ADR-013](adr/adr-013-posix-v1-platform-policy.ko.md) 기준 POSIX 전용이며 네이티브 Windows 타깃은 범위 밖입니다).
 2. **결정론적 3-엔진 검증**: UI 상태 전이와 프레임 렌더링(`State -> Bytes`)을 순수 Salus 모듈로 분리해 AST·MIR·LLVM 네이티브에서 바이트 단위 실행 결과 일치를 `salus verify`로 검증합니다.
 3. **선형 소유 기반 안전 복구**: 터미널 핸들(`Terminal`)을 `TcpListener`·`TcpStream`·`Bytes`와 동일한 선형 리소스로 다루어, 패닉이나 스택 unwinding 시에도 raw mode 해제·대체 화면 복귀·커서 복원을 보장합니다.
 4. **의료 UI 안전 규칙의 선행 실증**: `Phi<T>` 표시 경계, 좌우 식별자 대조, 확인 단계, 유휴 세션 잠금, 한글 표시 폭 계산을 GUI보다 먼저 검증합니다.

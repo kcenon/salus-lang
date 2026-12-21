@@ -11,10 +11,10 @@
 
 | If you are… | Recommended Path | Goal |
 |---|---|---|
-| **Trying Salus for the first time** | [Getting Started](guide/getting-started.md) → [Infusion Rate Tutorial](guide/tutorial.md) → [Examples Index](../examples/README.md) | Build `salus`, run `check` / `run` / `test`, and explore 10 medical domain projects |
+| **Trying Salus for the first time** | [Getting Started](guide/getting-started.md) → [Infusion Rate Tutorial](guide/tutorial.md) → [Examples Index](../examples/README.md) | Build `salus`, run `check` / `run` / `test`, and explore 11 medical domain projects |
 | **Coming from C++ or Rust** | [Guide for C++ & Rust Developers](guide/from-cpp-rust.md) → [Types for Safety](guide/safety.md) → [Language Tour](guide/language.md) | Map ownership, NLL borrows, RAII `~T()`, `Result`, units, `Phi<T>`, and `Lps`/`Ras` |
 | **Evaluating system architecture** | [System Architecture Guide](architecture.md) → [kcenon Runtime ABI](runtime/kcenon-runtime-abi.md) → [Dual-Execution Model](04-dual-execution.md) | Understand the 4-layer stack, 3-engine triad, zero-Python core boundary, and C ABI |
-| **Reviewing safety, QA & governance** | [Current Status](guide/status.md) → [Safety Manual](safety-manual.md) → [Claims Register](../spec/claims.md) → [Roadmap](08-roadmap.md) | Inspect gate status (`G0` passed, awaiting `G1`), TCB boundaries, qualification kit, and audits |
+| **Reviewing safety, QA & governance** | [Current Status](guide/status.md) → [Safety Manual](safety-manual.md) → [Claims Register](../spec/claims.md) → [Roadmap](08-roadmap.md) | Inspect gate status (`G0`–`G2` passed, entered `P3`; `G3`–`G4` pending), TCB boundaries, qualification kit, and audits |
 
 ---
 
@@ -25,7 +25,7 @@
 | Document | Scope |
 |---|---|
 | [System Architecture Guide](architecture.md) | End-to-end 4-layer architecture, C++20 compiler pipeline, 3-engine execution triad, stdlib tiers, and verification rail |
-| [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md) | Six exception-free `extern "C"` ABI headers comparing standalone C99 shims against opt-in `kcenon` C++20 static adapters |
+| [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md) | Nine exception-free `extern "C"` ABI headers comparing standalone C99 shims against opt-in `kcenon` C++20/C++23 static adapters |
 | [TUI Architecture (`ADR-011`)](tui-architecture.md) | Deterministic Tier-0 ANSI framebuffer separated from the crash-safe Tier-1 `term::*` linear RAII terminal driver |
 | [Repository Language Boundary](python-dependencies.md) | Strict 4-layer separation isolating the 0%-Python compiler/runtime core from Python QA tooling and independent oracles |
 | [C & C++ Toolchain Dependencies](cpp-dependencies.md) | Self-contained C++20 compiler build prerequisites, Clang native linking paths, vendored crypto, and container workflows |

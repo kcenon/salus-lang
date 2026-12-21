@@ -54,23 +54,23 @@ import med.pacs.store.Quarantine;
 import med.audit.Event;
 import med.workflow.{WorkflowDb, MatchKeys};
 
-// CT/MR 영상을 받아 두고, 오더와 대조해 보관한 뒤, 검사 단위로 모아 FHIR 서버에 ImagingStudy로 등록한다.
-// 대조, 격리, 보관, 등록은 작업 저널이 단계마다 커밋하며 진행한다. 전체 예제는 examples/radiology_gateway.sal에 있다.
+// Accepts CT/MR images, reconciles orders before archiving, and bundles each study as ImagingStudy on a FHIR server.
+// Matching, quarantine, archival, and registration commit step by step in the workflow journal. See examples/radiology_gateway.sal.
 export async fn main() -> Result<void> {
-    let quarantine = Quarantine::open(env::get("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
-    let journal    = WorkflowDb::open(env::get("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
+    let quarantine = Quarantine::open(env::get("QUARANTINE_DIR")?)?;   // Separate from main archive; holds originals until archival (or end of reconciliation if quarantined)
+    let journal    = WorkflowDb::open(env::get("WORKFLOW_DB")?)?;      // Workflow journal; resumes incomplete jobs after restart
 
     Scp::bind("0.0.0.0:11112", ae: "SALUS_GW", tls: Tls::from_env()?)?
         .accept([sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
-        .on_store(async |req| {                          // 요청마다 태스크 하나. 지역 값을 대여하므로 서버와 같은 스레드에서 병행으로 돈다 [CL-15] // expect-error: E_BORROW
-            let (inst, _issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없는 데이터만 거부한다
-            let stored = quarantine.put(&inst).await?;   // 원본부터 쓴다. fsync까지 하고, 같은 인스턴스를 다시 받아도 한 번만 남는다
-            let keys = MatchKeys::of(&inst);             // 대조 키(검사 번호, 환자 식별자). 실패하지 않고, 형식이 틀린 값은 격리 사유가 된다
-            // 작업과 수신 감사를 한 트랜잭션으로 커밋한다. 이 뒤에 멈춰도 재시작하면 이어진다 [CL-29]
+        .on_store(async |req| {                          // One task per request; borrows locals so runs concurrently on the server thread [CL-15] // expect-error: E_BORROW
+            let (inst, _issues) = req.dataset().parse_lenient()?;   // Rejects only unparseable datasets
+            let stored = quarantine.put(&inst).await?;   // Persists original first with fsync; re-receiving the same instance stays idempotent
+            let keys = MatchKeys::of(&inst);             // Match keys (accession number, patient ID); never fails, malformed values trigger quarantine
+            // Commits job and receive audit in one transaction; halting right after resumes on restart [CL-29]
             journal.receive(&stored, keys, audit: Event::InstanceReceived { instance: stored.key(), source: req.calling_ae() }).await?;
             Ok(())
-            // Ok이면 Success(0000)로 응답한다. 대조와 등록은 별도 태스크가 작업 저널에서 이어 간다.
-            // Err이면 오류 종류에 맞는 DIMSE 실패 상태로 그 요청에만 응답한다.
+            // Returns Success(0000) on Ok; matching and registration continue in a separate task from the journal.
+            // Returns a DIMSE failure status matching the error kind for that request only on Err.
         })
         .serve()
         .await
@@ -93,13 +93,13 @@ In the release design, native binaries are signed and language debugging/tracing
 |---|---|---|
 | **Static Verification** | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | Ownership, NLL borrows, UCUM units, `Point3<Lps/Ras>`, `Phi<T>`, `[CL-*]` & requirement links |
 | **Execution Triad** | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | Shared static semantics across rapid edit, DAP debug/replay, and hardened native AOT |
-| **Runtime Boundary** | `stdlib/salus/` (23 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, and audit logs |
+| **Runtime Boundary** | `stdlib/salus/` (24 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI (`9` headers) for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, and audit logs |
 
 ## 3. Five Language-Level Medical Safety Guards
 
 | Safety Guard | Compile-Time Rule & Diagnostic | Prototype & v1 Scope |
 |---|---|---|
-| **1. UCUM Unit Types** | `5.0[mg]`, `f64[mL/h]`; incompatible dimension mixing fails compilation [CL-03] with zero runtime unit overhead [CL-17] | Full UCUM arithmetic, `mcg`/`cc` guards, semantic `Gy`/`Sv`/`Bq`/`Hz`/`HU` |
+| **1. UCUM Unit Types** | `5.0[mg]`, `f64[mL/h]`; incompatible dimension mixing fails compilation [CL-03] with zero runtime unit overhead [CL-17] | 31 curated UCUM atoms, `mcg`/`cc` guards, semantic `Gy`/`Sv`/`Bq`/`Hz`/`HU` |
 | **2. PHI Isolation** | Printing, logging, or plaintext-sending `Phi<T>` fails compilation [CL-04]; explicit `reveal` writes an audit log [CL-10] | Blocks accidental explicit flows; pure `Phi::map` preserves taint wrapper |
 | **3. Coordinate Frames** | Mixing `Point3<Lps>` and `Point3<Ras>` is a compile error [CL-11], preventing left-right anatomical flips | Enforces explicit `Affine::<Ras, Lps>` bridges at frame boundaries |
 | **4. Ranges & Clinical Codes** | Device-bound ranges (`type HeartRate = u16 in 0..=350;`) and distinct `Code<Loinc>` vs. `Code<Snomed>` types [CL-12] | Integer/`f32` range deserialization & `loinc!` / `snomed!` / `kcd!` literals |
@@ -111,10 +111,10 @@ Salus is developed as an active **language design draft** and **working three-en
 
 | Architecture Layer | Current State |
 |---|---|
-| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; Decision #22), entering **P3**; formal **G3–G4** gates remain open (`#32`). Claims Register tracks 78 claims: **18 `Evidenced`** (prototype scope), **6 `Tested`** (scope stated), and **54 `Design only`** (0/8 PHI/Secret verified; `#480`/`#489`). |
+| **Official Track & Gates** | Track L completed **P0**, **P1a**, **P1b**, and **P2** (`G0`, `G1`, and `G2` passed; Decision #22), entering **P3**; formal **G3–G4** gates remain open (`#32`). Claims Register tracks 78 claims: **19 `Evidenced`** (prototype scope), **6 `Tested`** (scope stated), and **53 `Design only`** (0/8 PHI/Secret verified; `#480`/`#489`). |
 | **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX-only v0.x/v1 targets (`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`) with unboxed LLVM aggregates, stackless MIR coroutines, and `-O3` release hardening (`#483`–`#490`). |
 | **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, `Mutex<T>`/`RwLock<T>`, priority CPU pools, and `task::supervise`. |
-| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`22/23` Class B annotated, `salus.net` Class A; **14 3-engine modules** + **9 native-FFI modules** failing closed cleanly in AST/MIR) over 6 flat `extern "C"` headers backed by `libsalus_rt.a` (21 C++20 runtime core `.cpp` files + standalone C99 shims) and opt-in `kcenon` C++20 adapters (**9 repos** + pinned `simdutf` `5.2.5` in `kcenon.lock.json`). |
+| **Stdlib & Runtime Backends** | 24 `stdlib/salus/` modules (`23/24` Class B annotated, `salus.net` Class A; **15 3-engine modules** + **9 native-FFI modules** failing closed cleanly in AST/MIR) over 9 flat `extern "C"` headers backed by `libsalus_rt.a` (24 C++20 runtime core `.cpp` files + `monocypher.c` + 5 auto-linked `*_shim.c` C99 shims) and opt-in `kcenon` C++20/C++23 adapters (**9 repos** + pinned `simdutf` `5.2.5` in `kcenon.lock.json`). |
 | **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, `0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.1`) with LSP/DAP/Test Explorer/icons; Linux x86-64 + macOS arm64 full CI regression, standalone C99 shim ASan/UBSan, doccheck, and zero-Python core boundary checks (`#485`–`#490`). |
 | **Readiness & Audit Posture** | Conservative remediation roadmap `#479` (`#480`–`#490`): **`v0.2.0-alpha.1` pre-release research prototype (`TRL 3–4`)**; **not approved for clinical or production use** — 0 independent external human reviewers, preview-PDF G0 standards basis only (`#32` remains open). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
 
@@ -145,7 +145,7 @@ python3 -IB tools/verify.py
 python3 -B tools/doccheck/check.py --syntax
 ```
 
-For full CLI options, debugging, recording/replay, CPU worker pools, and VS Code integration, see [CLI Usage](docs/usage.md), [User Guide](docs/guide/README.md), and [VS Code Extension](editors/vscode/README.md). To browse runnable single-file exercises, 10 medical domain `.salproj` projects, 6 architecture archetypes, 3 Tier-0 TUI apps, and DICOM/FHIR acceptance examples, see [Examples Index](examples/README.md).
+For full CLI options, debugging, recording/replay, CPU worker pools, and VS Code integration, see [CLI Usage](docs/usage.md), [User Guide](docs/guide/README.md), and [VS Code Extension](editors/vscode/README.md). To browse runnable single-file exercises, 11 medical domain `.salproj` projects, 6 architecture archetypes, 4 TUI & hybrid CLI/TUI apps, and DICOM/FHIR acceptance examples, see [Examples Index](examples/README.md).
 
 ### Product Toolchain Design
 
@@ -160,8 +160,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 |---|---|---|
 | **Architecture & Hub** | [Docs Hub](docs/README.md) · [System Architecture](docs/architecture.md) | Repository navigation map, 4-layer stack, 3-engine execution model, stdlib tiers, and dependency isolation |
 | **Start Here (Prototype)** | [User Guide](docs/guide/README.md) · [Getting Started](docs/guide/getting-started.md) · [Status](docs/guide/status.md) | Verified guide to live features: [Language Tour](docs/guide/language.md), [Safety](docs/guide/safety.md), [Concurrency](docs/guide/concurrency.md), [Tools](docs/guide/tools.md), [Debugging](docs/guide/debugging.md), [Tutorial](docs/guide/tutorial.md), [Cheatsheet](docs/guide/cheatsheet.md), [C++/Rust Guide](docs/guide/from-cpp-rust.md), [FAQ](docs/guide/faq.md), [Glossary](docs/guide/glossary.md) |
-| **CLI, Examples & IDE** | [CLI Usage](docs/usage.md) · [Examples](examples/README.md) · [VS Code](editors/vscode/README.md) | Complete CLI reference, 10 medical domain projects, 3 Tier-0 TUIs, DICOM/FHIR suites, and IDE VSIX guide |
-| **Runtime & Pre-Qual** | [kcenon Runtime ABI](docs/runtime/kcenon-runtime-abi.md) · [TUI Architecture](docs/tui-architecture.md) · [Safety Manual](docs/safety-manual.md) | Flat C ABI boundary (standalone C99 vs. `kcenon` C++20), deterministic TUI, TCB, and qualification kit |
+| **CLI, Examples & IDE** | [CLI Usage](docs/usage.md) · [Examples](examples/README.md) · [VS Code](editors/vscode/README.md) | Complete CLI reference, 11 medical domain projects, 4 TUI & hybrid CLI/TUI apps, DICOM/FHIR suites, and IDE VSIX guide |
+| **Runtime & Pre-Qual** | [kcenon Runtime ABI](docs/runtime/kcenon-runtime-abi.md) · [TUI Architecture](docs/tui-architecture.md) · [Safety Manual](docs/safety-manual.md) | Flat C ABI boundary (`9` headers; standalone C99 shims vs. `kcenon` C++20/C++23), deterministic TUI, TCB, and qualification kit |
 | **Language Design (v1)** | [01-concept](docs/01-concept.md) · [02-syntax](docs/02-syntax.md) · [03-safety](docs/03-safety.md) · [04-dual-execution](docs/04-dual-execution.md) | Target design principles, grammar, ownership/safety types, MIR dual execution, and release hardening |
 | **Medical & Regulatory** | [05-network-hl7](docs/05-network-hl7.md) · [06-pacs-3d](docs/06-pacs-3d.md) · [07-regulatory](docs/07-regulatory.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D rendering, IEC 62304 profiles, traceability, and SBOM/evidence |
 | **Governance & Specs** | [08-roadmap](docs/08-roadmap.md) · [09-conservative-review](docs/09-conservative-review.md) · [spec/claims.md](spec/claims.md) · [spec/grammar.ebnf](spec/grammar.ebnf) | Tracks L & M, gates G0–G4, ADRs, anomalies, EBNF grammar, diagnostic/hazard catalogs, and [doccheck](tools/doccheck/README.md) |

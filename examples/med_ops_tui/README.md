@@ -27,12 +27,12 @@ A fullscreen TUI for `med.ops` quarantined imaging and alert reconciliation base
 ## Running and Verification
 
 ```sh
-# 1. 실제 터미널에서 풀스크린 인터랙티브 TUI 실행 (Up/Down/j/k/a/y/n/l/u/q)
+# 1. Run fullscreen interactive TUI in a real terminal (Up/Down/j/k/a/y/n/l/u/q)
 compiler/prototype/build/salus run --engine mir examples/med_ops_tui/tui_app.sal
 
-# 2. 비-TTY 파이프 명령 스트림 실행
+# 2. Run non-TTY piped command stream
 printf 'a\ny\nidle\nunlock\nq\n' | compiler/prototype/build/salus run examples/med_ops_tui/main.sal
 
-# 3. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
+# 3. Full 3-engine verification (AST / MIR / LLVM native)
 compiler/prototype/build/salus verify examples/med_ops_tui/med_ops_tui.salproj
 ```

@@ -15,7 +15,7 @@
 
 - **TCB boundary**: The Salus compiler front-end/type-checker/MIR-to-LLVM backend (`compiler/prototype/`), external `clang++`/`clang` (`LLVM 16+`) driver and linker, standard library modules (`stdlib/salus/*.sal`), auto-compiled standalone C99 runtime shims (`stdlib/salus/*_shim.c`), opt-in `runtime/adapters/` C++20/C++23 adapters, the native runtime archive (`libsalus_rt.a`), and declared SOUP components tracked in `sbom.cdx.json`.
 - **Static profile rules (`#![safety_class(A|B)]`)**:
-  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`[E_PROFILE]`, referencing `CL-13` — 22/23 `stdlib/salus/` modules carry `#![safety_class(B)]` with `salus.net` at Class A; `salus lint` emits `W_MED_MIXED_SAFETY_CLASS` (`[CL-13]`) when linking mixed safety classes, while `CL-13` remains `Design only` in `spec/claims.md` pending full qualification/evidence sign-off).
+  - Higher-class modules (Class B) cannot import lower-class modules (Class A) (`[E_PROFILE]`, referencing `CL-13` — 23/24 `stdlib/salus/` modules carry `#![safety_class(B)]` with `salus.net` at Class A; `salus lint` emits `W_MED_MIXED_SAFETY_CLASS` (`[CL-13]`) when linking mixed safety classes, while `CL-13` remains `Design only` in `spec/claims.md` pending full qualification/evidence sign-off).
   - **IEC 62304 §5.3.5 non-segregation warning**: Static module-import rules restrict compile-time symbol direction only and do **not** provide runtime memory, CPU, or fault segregation (`docs/07-regulatory.md`); co-located software items share the process failure domain unless isolated at the OS/process boundary.
   - Class B forbids `.unwrap()`, `.expect()`, and explicit `panic(...)` across functions, nested functions, and `~T()` destructors (`[E_PROFILE]`).
   - Exported non-test Class B functions must carry `#[req("...")]` traceability (`[E_PROFILE]`).
@@ -26,7 +26,7 @@
 ## 3. Known Limitations and Residual Usability Risks
 
 - **Formative usability evaluation**: Per the 2026-12-06 roadmap decision ([08-roadmap.md](08-roadmap.md) §8.15), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured" (`0` clinical participants), and `G3B-WALKTHROUGH-2026-001` exercised the in-memory Python controller model (`tools/quarantine_cli.py`) rather than an interactive live CLI build. Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/reconciliation-cli-handoff.json` (bundled as `usability/handoff.json` inside the evidence package) within their own IEC 62366 usability engineering file.
-- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/digest (`Monocypher` / `PicoSHA2`), optional `kcenon` C++ runtime libraries, and host OS libraries are inventoried in [spec/soup-inventory.md](../spec/soup-inventory.md) and tracked in `sbom.cdx.json` with a 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
+- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/digest (`Monocypher` / `PicoSHA2`), optional `kcenon` C++ runtime libraries, and host OS libraries are inventoried in [spec/soup-inventory.md](../spec/soup-inventory.md) and tracked in `sbom.cdx.json` against the Target v1.x GA 90-day review / 72-hour advisory triage policy (`SECURITY.md`; Pre-Alpha `develop` is best-effort only, bus factor = 1).
 
 ## 4. Tool Qualification Kit Execution
 
@@ -62,7 +62,7 @@ Checklist for adopting organizations:
 
 - **Gate Status**: **Pending External RA Review** (`Issue #71`, linked release evidence package `Issue #27`). Prototype automated checks pass, but formal external regulatory sign-off has not been performed.
 - **Decision #23 Two-Tier LLM-Proxy Milestone Record**: For solo-project milestone tracking (`[08-roadmap.md](08-roadmap.md)` Decision `#23`), an adversarial LLM-proxy RA audit (`review/g4-llm-proxy/ra-review-71.json`, `independent_human_reviewers: 0`) satisfies `personal_milestone_ready: true` only; `clinical_regulatory_ready` and `v1_release_ready` remain `false` until independent human external RA review signs off below.
-- **Version-Bound Artifacts**: Executing `python3 -IB tools/qualification_kit.py --output <dir>` binds `tool_version` (`0.1.6`), `host_platform`, `kit_repository_head`, `compiler_sha256`, `runtime_sha256`, `binary_sha256`, `safety_manual_sha256` (`docs/safety-manual.md`), `soup_inventory_sha256` ([spec/soup-inventory.md](../spec/soup-inventory.md)), and `kcenon_lock_sha256` (`runtime/adapters/kcenon.lock.json`) into both `report.json` and `evidence/provenance.json`, alongside `evidence/manifest.json` (`salus.evidence.v1`) and `evidence/usability/handoff.json`.
+- **Version-Bound Artifacts**: Executing `python3 -IB tools/qualification_kit.py --output <dir>` binds `tool_version` (from `VERSION`), `host_platform`, `kit_repository_head`, `compiler_sha256`, `runtime_sha256`, `binary_sha256`, `safety_manual_sha256` (`docs/safety-manual.md`), `soup_inventory_sha256` ([spec/soup-inventory.md](../spec/soup-inventory.md)), and `kcenon_lock_sha256` (`runtime/adapters/kcenon.lock.json`) into both `report.json` and `evidence/provenance.json`, alongside `evidence/manifest.json` (`salus.evidence.v1`) and `evidence/usability/handoff.json`.
 - **Sample Product & Reference Linkage (`#27`, `M14`)**: The kit validates Class B profile enforcement, MIR branch traceability, CycloneDX 1.5 SBOM generation, and non-release/usability-handoff refusal natively via `salus evidence --usability-handoff`; runtime integration patterns are illustrated by the `M14` reference example ([examples/hospital_gateway/README.md](../examples/hospital_gateway/README.md)).
 
 ### External RA Review Checklist & Finding Ledger
@@ -70,7 +70,7 @@ Checklist for adopting organizations:
 | RA Verification Item | Bound Evidence Artifact | Pass Criterion | Status |
 |---|---|---|---|
 | Class A/B scope, TCB boundary, and manufacturer duties | `docs/safety-manual.md` (`safety_manual_sha256`) | Boundary clarity and 0 unresolved Class A/B applicability gaps | [ ] Pass / [ ] Remediate |
-| SOUP inventory, `kcenon` lockfile, and CycloneDX SBOM | `spec/soup-inventory.md`, `kcenon.lock.json`, `sbom.cdx.json` | All runtime/vendored SOUP accounted for with 90d/72h lifecycle (`SECURITY.md`) | [ ] Pass / [ ] Remediate |
+| SOUP inventory, `kcenon` lockfile, and CycloneDX SBOM | `spec/soup-inventory.md`, `kcenon.lock.json`, `sbom.cdx.json` | All runtime/vendored SOUP accounted for with Target v1.x GA 90d/72h lifecycle (`SECURITY.md`; Pre-Alpha best-effort) | [ ] Pass / [ ] Remediate |
 | Version-bound qualification kit & non-release profile refusal | `report.json`, `evidence/provenance.json`, `evidence/traceability.json` | Exact SHA-256 bindings and `non_release_refused: true` confirmed on target host | [ ] Pass / [ ] Remediate |
 | Reconciliation CLI residual use-risk handoff (`G3b-9`) | `evidence/usability/handoff.json`, `usability/` | Manufacturer IEC 62366 mitigation duty documented (`formative_usability: "not measured"`) | [ ] Pass / [ ] Remediate |
 

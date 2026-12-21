@@ -13,12 +13,12 @@ The imaging-related operations reproducible in the prototype are LPS/RAS coordin
 ```salus
 import med.dicom.{Dataset, Tag, tag};
 
-let ds = Dataset::read_file("CT.1.2.410.200001.1.dcm")?;   // Part 10. 픽셀 데이터는 지연 로딩(mmap)
+let ds = Dataset::read_file("CT.1.2.410.200001.1.dcm")?;   // Part 10; pixel data is lazy-loaded (mmap)
 
-let name     = ds.get(tag::PatientName)?;      // 타입: Phi<PersonName>?  ← 사전이 결정한다
-let thick    = ds.get(tag::SliceThickness)?;   // 타입: f64[mm]?          ← DS에 단위가 붙는다
-let modality = ds.get(tag::Modality)?;         // 타입: Modality?         ← CS 정의어는 열린 열거형(Other 포함)
-let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 태그: 사설 생성자로 블록을 찾는다
+let name     = ds.get(tag::PatientName)?;      // Type: Phi<PersonName>? <- fixed by dictionary
+let thick    = ds.get(tag::SliceThickness)?;   // Type: f64[mm]?         <- attaches unit to DS
+let modality = ds.get(tag::Modality)?;         // Type: Modality?        <- open CS enum (includes Other)
+let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // Private tag: locates block via creator
 ```
 
 - **The dictionary** is generated as compile-time constants from the DICOM standard (PS3.6) XML. Because `tag::PatientName` has type `Tag<PN>`, for most tags **the tag itself determines the return type**. [CL-56] There are three exceptions:
@@ -43,14 +43,14 @@ let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 
 
 ```salus
 #[derive(DicomIod)]
-#[iod(CtImage)]                                    // 필수 모듈과 Type 1/2 속성 검증 코드를 생성한다
+#[iod(CtImage)]                                    // Generates required-module and Type 1/2 attribute checks
 struct CtSlice {
     #[tag(SopInstanceUid)]          uid:      Uid;
-    #[tag(ImagePositionPatient)]    position: Point3<Lps>;     // 좌표계 타입으로 바로 받는다
+    #[tag(ImagePositionPatient)]    position: Point3<Lps>;     // Received directly with coordinate-frame type
     #[tag(ImageOrientationPatient)] orient:   [Vec3<Lps>; 2];
-    #[tag(PixelSpacing)]            spacing:  PixelSpacing;    // { row, col }. 값의 순서는 행 간격, 열 간격이다
-    rescale: Rescale;     // Slope, Intercept, Rescale Type과 IOD 규칙
-    pixels:  PixelData;   // 저장값의 타입(i16/u16 등)은 Pixel Representation과 Bits Stored로 정한다
+    #[tag(PixelSpacing)]            spacing:  PixelSpacing;    // { row, col }: row spacing first, then column spacing
+    rescale: Rescale;     // Slope, Intercept, Rescale Type, and IOD rules
+    pixels:  PixelData;   // Stored sample type (i16/u16, etc.) depends on Pixel Representation and Bits Stored
 }
 ```
 
@@ -86,15 +86,15 @@ export async fn main() -> Result<void> {
     let index   = Index::open("postgres://pacs@localhost/pacs")?;
 
     Scp::bind("0.0.0.0:11112", ae: "MINI_PACS", tls: Tls::from_env()?)?
-        .accept(sop::STORAGE_ALL)                        // 모든 저장 SOP 클래스
+        .accept(sop::STORAGE_ALL)                        // All Storage SOP classes
         .accept_transfer_syntaxes(ts::PREFERRED_LOSSLESS)
-        .allow_callers(["CT01", "MR02", "VIEWER"])       // AE 허용 목록은 라우팅 필터다. 인증은 mTLS가 맡는다
+        .allow_callers(["CT01", "MR02", "VIEWER"])       // AE allowlist is a routing filter only; mTLS performs authentication
         .on_store(async |req| { // expect-error: E_BORROW
-            let (inst, issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없는 데이터만 거부한다
-            archive.put(&inst).await?;                   // SOP Instance UID 기준으로 멱등이다
-            index.insert(&inst, &issues).await?;         // 표준 위반은 색인에 표시해 둔다
+            let (inst, issues) = req.dataset().parse_lenient()?;   // Rejects only unparseable datasets
+            archive.put(&inst).await?;                   // Idempotent keyed by SOP Instance UID
+            index.insert(&inst, &issues).await?;         // Records standard deviations in index
         })
-        .on_find(async |q: Query| index.search(&q))      // C-FIND: Stream<Dataset>을 반환 // expect-error: E_BORROW
+        .on_find(async |q: Query| index.search(&q))      // C-FIND: returns Stream<Dataset> // expect-error: E_BORROW
         .serve()
         .await
 }
@@ -110,27 +110,27 @@ export async fn main() -> Result<void> {
 var assoc = Association::connect("pacs.hospital.local:11112",
                                  calling: "SALUS_VIEW", called: "HOSP_PACS",
                                  tls: Tls::from_env()?).await?;
-// STUDY 레벨에서는 Modality가 아니라 Modalities in Study(선택 키)로 질의한다.
-// 이 키를 지원하지 않는 SCP는 조건을 무시하므로 받은 뒤에 다시 거른다. 응답 순서는 정해져 있지 않다
+// At STUDY level, query by Modalities in Study (optional key) rather than Modality.
+// Because SCPs that do not support this key ignore the filter, re-filter after receipt; response order is unspecified
 var studies = assoc.find(Query::study().patient_id(&pid).modalities_in_study(Modality::CT))
                    .collect().await?;
 studies.retain(|s| s.modalities().contains(Modality::CT));
-studies.sort_by(|a, b| b.study_datetime().cmp(&a.study_datetime()));   // 최근 검사부터
+studies.sort_by(|a, b| b.study_datetime().cmp(&a.study_datetime()));   // Most recent study first
 for st in studies.iter().take(3) {
-    // C-GET은 저장 SOP 클래스의 SCP 역할을 협상해 두어야 한다. PACS마다 지원이 다르다
+    // C-GET requires negotiating Storage SOP Class SCP role; support varies across PACS servers
     assoc.get(st.study_uid()).for_each(|ds| cache.put(ds)).await?;
 }
-assoc.close().await?;   // 정상 종료(A-RELEASE). 닫지 않고 스코프를 벗어나면 소멸자가 A-ABORT만 보낸다
+assoc.close().await?;   // Normal close (A-RELEASE); dropping without closing sends A-ABORT in destructor
 ```
 
 ## 6.3 DICOMweb
 
 ```salus
-// 사용자가 쓰는 앱은 SMART App Launch로 받은 토큰을 쓴다(서버 간 접근은 Backend Services, 05 5.3)
+// User-facing apps use SMART App Launch tokens (server-to-server uses Backend Services; see 05 5.3)
 let web = dicomweb::Client::connect("https://pacs.hospital.local/dicomweb", auth: launch.token())?;
-let hits   = web.qido_studies().patient_id(&pid).send().await?;   // QIDO-RS로 조건에 맞는 검사를 조회한다.
-let series = web.wado_series(&study_uid, &series_uid).await?;     // WADO-RS의 multipart 응답으로 시리즈에 속한 인스턴스를 받는다.
-web.stow(&[ds1, ds2]).await?;                                      // STOW-RS로 두 데이터셋을 보관한다.
+let hits   = web.qido_studies().patient_id(&pid).send().await?;   // Queries matching studies via QIDO-RS.
+let series = web.wado_series(&study_uid, &series_uid).await?;     // Fetches series instances via WADO-RS multipart response.
+web.stow(&[ds1, ds2]).await?;                                      // Archives both datasets via STOW-RS.
 ```
 
 A server can be configured to serve the same storage (`Archive`/`Index`) over both DIMSE and DICOMweb simultaneously.
@@ -139,12 +139,12 @@ A server can be configured to serve the same storage (`Archive`/`Index`) over bo
 
 ```salus
 let pseudo = ds.deidentify(
-    Profile::Basic                                          // PS3.15 Annex E 기본 프로파일
-        .with(DeidOption::RetainLongitudinalModifiedDates)  // 날짜를 일정량 옮겨 간격만 유지한다(Full Dates와 다른 옵션)
-        .with(DeidOption::CleanPixelData)                   // 픽셀에 새겨진 PHI: 자동 검출 + 사람 검토
-        .with(DeidOption::CleanRecognizableVisualFeatures), // 두부 CT/MR의 얼굴
-    &uid_map,                                               // UID 재매핑을 연구 전체에서 일관되게. 재식별 키다
-)?;                                                         // 타입: Dataset<Pseudonymized>
+    Profile::Basic                                          // PS3.15 Annex E Basic Profile
+        .with(DeidOption::RetainLongitudinalModifiedDates)  // Shifts dates consistently to keep intervals (unlike Full Dates)
+        .with(DeidOption::CleanPixelData)                   // Burned-in pixel PHI: auto-detection + human review
+        .with(DeidOption::CleanRecognizableVisualFeatures), // Faces in head CT/MR
+    &uid_map,                                               // Keeps UID remapping consistent across a study (re-identification key)
+)?;                                                         // Type: Dataset<Pseudonymized>
 ```
 
 - **Result types**: The applied profile and options are encoded in the result type.
@@ -171,17 +171,17 @@ let pseudo = ds.deidentify(
 
 ```salus
 import med.geometry.{Lps, Ras};
-// Lps는 DICOM의 Left-Posterior-Superior, Ras는 NIfTI·Slicer의 Right-Anterior-Superior 좌표계다(mm).
-// 예제에 필요한 다른 공간 마커는 지역에서 선언한다.
-struct Voxel;    // (i, j, k) 인덱스 공간
-struct World;    // 렌더링 월드
-struct Screen;   // 화면 픽셀
+// Lps is DICOM's Left-Posterior-Superior coordinate system and Ras is NIfTI/Slicer's Right-Anterior-Superior (mm).
+// Additional spatial markers needed for this example are declared locally.
+struct Voxel;    // (i, j, k) index space
+struct World;    // Rendering world
+struct Screen;   // Screen pixels
 
 let p: Point3<Lps> = slice.position;
 let q: Point3<Ras> = nifti.origin;
-let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11] // expect-error: E_SPACE
-let q_lps = Affine::<Ras, Lps>::flip_xy() * q;   // ✅ 변환은 명시적으로
-let d = p.distance(q_lps);                       // 같은 LPS 좌표계의 두 점 사이 거리를 f64[mm]로 얻는다.
+let d = p.distance(q);                           // ❌ Error: cannot mix Point3<Lps> and Point3<Ras> [CL-11] // expect-error: E_SPACE
+let q_lps = Affine::<Ras, Lps>::flip_xy() * q;   // ✅ Explicit coordinate-frame transform
+let d = p.distance(q_lps);                       // Distance between two points in LPS frame, in f64[mm].
 ```
 
 `Volume` holds `voxel_to_patient: Affine<Voxel, Lps>`. This matrix is computed **in a single place in the standard library** from IOP, IPP, and Pixel Spacing, preventing left/right or top/bottom flips caused by each application re-implementing the same calculation.
@@ -189,10 +189,10 @@ let d = p.distance(q_lps);                       // 같은 LPS 좌표계의 두 
 ## 6.7 Volume Construction and Validation
 
 ```salus
-// doc: roadmap(3D 렌더링, 볼륨 구성 API를 사용한다, Codex)
+// doc: roadmap(3D 렌더링, "Uses volume construction API", Codex)
 let (vol, report) = Volume::from_series(&instances, VolumeOptions {
-    spacing_tolerance: 0.01[mm], // 슬라이스 간격의 허용 편차도 길이 단위로 전달한다.
-    gantry_tilt: TiltPolicy::Resample,           // 기울어진 획득은 명시적으로 처리한다
+    spacing_tolerance: 0.01[mm], // Slice-spacing tolerance is also passed with length units.
+    gantry_tilt: TiltPolicy::Resample,           // Tilted acquisitions are handled explicitly
     ..VolumeOptions::default()
 })?;
 ```
@@ -230,10 +230,10 @@ GPU rendering results can vary in floating-point values depending on drivers and
 - **GPU-produced pixels** have the display-only type `Displayed`. Passing this value to a measurement API produces a type error [CL-33].
 
 ```salus
-// doc: roadmap(3D 렌더링, 표시 픽셀과 측정 입력의 타입을 대조한다, Codex)
-let v             = measure::sample(&vol, cursor.position());  // ✅ 결정적. 단위는 Rescale Type이 정한다(RescaledValue)
-let px: Displayed = view.pick(mouse);                          // 화면에 보이는 값
-let bad = measure::roi_mean(&px);                              // ❌ 오류: Displayed는 측정 입력이 될 수 없음 // expect-error: E_TYPE
+// doc: roadmap(3D 렌더링, "Contrasts Displayed pixels and measurement inputs", Codex)
+let v             = measure::sample(&vol, cursor.position());  // ✅ Deterministic; unit fixed by Rescale Type (RescaledValue)
+let px: Displayed = view.pick(mouse);                          // Display pixel shown on screen
+let bad = measure::roi_mean(&px);                              // ❌ Error: Displayed cannot be a measurement input // expect-error: E_TYPE
 ```
 
 - When volume construction warnings exist, measurements are tagged and the warnings are displayed on screen. Warnings left only in logs are not seen by the reader.

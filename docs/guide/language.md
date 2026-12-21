@@ -38,8 +38,8 @@ The entry function `main()` takes no parameters. Both synchronous and asynchrono
 module bindings;
 
 fn main() {
-    let limit: i32 = 8;         // 다시 대입할 수 없다
-    var used: i32 = 0;          // var는 다시 대입할 수 있다
+    let limit: i32 = 8;         // Cannot be reassigned
+    var used: i32 = 0;          // `var` permits reassignment
     used += 3;
     used = used + 1;
     let free: i32 = limit - used;
@@ -66,13 +66,13 @@ module constants;
 constexpr fn twice(n: i32) -> i32 { n * 2 }
 
 const BEDS_PER_WARD: i32 = 8;
-const CAPACITY: i32 = twice(BEDS_PER_WARD);     // 컴파일할 때 16으로 계산한다
+const CAPACITY: i32 = twice(BEDS_PER_WARD);     // Evaluates to 16 at compile time
 const MAX_RATE: f64[mL/h] = 999.9[mL/h];
 
 fn main() {
     io::println(CAPACITY);
     io::println(MAX_RATE);
-    io::println(twice(21));                     // 같은 함수를 실행 중에도 부를 수 있다
+    io::println(twice(21));                     // Same function works at runtime too
 }
 ```
 
@@ -111,10 +111,10 @@ module numbers;
 fn half(n: i32) -> i32 { n / 2 }
 
 fn main() {
-    io::println(half(-7));      // i32 나눗셈은 0을 향해 버린다
-    io::println(-7 / 2);        // 문맥이 없으면 f64다
+    io::println(half(-7));      // `i32` division truncates toward zero
+    io::println(-7 / 2);        // Untyped literals default to `f64`
     let n: i32 = 10;
-    io::println((7 / 2) + n);   // 오른쪽의 i32가 왼쪽 항에도 적용된다
+    io::println((7 / 2) + n);   // `i32` context from right-hand `n` propagates to left operand
     let wide: i64 = 3000000000;
     io::println(wide);
 }
@@ -150,14 +150,14 @@ module loops;
 
 fn main() {
     var total: i32 = 0;
-    for i in 1..=4 {            // 1, 2, 3, 4. 끝을 빼려면 1..4
+    for i in 1..=4 {            // 1, 2, 3, 4 (`1..4` excludes end bound)
         total += i;
     }
     io::println(total);
 
     let samples: [i32; 3] = [120, 250, 90];
     var slow: i32 = 0;
-    for value in samples {      // 고정 길이 배열을 순회한다
+    for value in samples {      // Iterates fixed-length array elements
         if value >= 200 {
             slow += 1;
         }
@@ -168,7 +168,7 @@ fn main() {
     while countdown > 0 {
         countdown -= 1;
         if countdown == 1 {
-            break;              // continue도 쓸 수 있다
+            break;              // `continue` is also supported
         }
     }
     io::println(countdown);
@@ -196,13 +196,13 @@ fn main() {
     var i: i32 = 0;
     let first_odd = loop {
         if readings[i] % 2 == 1 {
-            break readings[i];      // 이 값이 loop의 값이다
+            break readings[i];      // Yields this value as the loop result
         }
         i += 1;
     };
     io::println(first_odd);
     io::println(i);
-    io::println(-7 % 3);            // 부호는 왼쪽 피연산자를 따른다
+    io::println(-7 % 3);            // Remainder sign follows the left operand
 }
 ```
 
@@ -231,7 +231,7 @@ fn last(samples: [i32; 3]) -> i32 {
 
 fn main() {
     let samples: [i32; 3] = [5, 9, 12];
-    let zeros: [i32; 3] = [0; 3];   // 같은 값을 세 번 반복한다
+    let zeros: [i32; 3] = [0; 3];   // Repeats the value three times
     io::println(last(samples));
     io::println(last(zeros));
 }
@@ -291,11 +291,11 @@ struct Order {
     id: i32;
     urgent: bool;
 
-    fn routine(id: i32) -> Order {          // 수신자가 없는 연관 함수. Order::routine(…)으로 부른다
+    fn routine(id: i32) -> Order {          // Associated function without receiver; called as Order::routine(...)
         Order { id: id, urgent: false }
     }
 
-    fn label(&self) -> str {                // &self를 받는 메서드. order.label()로 부른다
+    fn label(&self) -> str {                // Method taking &self; called as order.label()
         if self.urgent { "urgent" } else { "routine" }
     }
 
@@ -495,12 +495,12 @@ fn scale(value: i32, factor: i32 = 2, offset: i32 = 0) -> i32 {
 }
 
 fn main() {
-    io::println(scale(3));                      // 기본값을 쓴다
-    io::println(scale(3, offset: 1));           // 중간 인자를 건너뛰고 이름으로 준다
+    io::println(scale(3));                      // Uses default arguments
+    io::println(scale(3, offset: 1));           // Skips middle parameter by naming `offset`
     io::println(scale(3, offset: 1, factor: 10));
 
-    fn twice(n: i32) -> i32 { n * 2 }           // 블록 안의 지역 함수
-    let add = |x: i32, y: i32| x + y;           // 클로저
+    fn twice(n: i32) -> i32 { n * 2 }           // Local function inside block
+    let add = |x: i32, y: i32| x + y;           // Closure
     io::println(add(twice(2), 1));
 }
 ```
@@ -623,9 +623,9 @@ fn main() {
         if raw == "" {                                  // EOF
             break;
         }
-        let line = text::field(text::field(raw, "\r\n", 0), "\n", 0);  // 줄 끝을 뗀다
+        let line = text::field(text::field(raw, "\r\n", 0), "\n", 0);  // Strips trailing line endings
         if line == "" {
-            continue;                                   // 빈 줄은 건너뛴다
+            continue;                                   // Skips empty lines
         }
         if line == "STOP" {
             break;

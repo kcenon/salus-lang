@@ -17,6 +17,7 @@ if str(HERE) not in sys.path:
 import anchors  # noqa: E402
 import claims  # noqa: E402
 import markers  # noqa: E402
+import parity  # noqa: E402
 import scan  # noqa: E402
 import terminology  # noqa: E402
 
@@ -42,13 +43,15 @@ def run(root: Path, syntax: bool = False, compiler=None) -> dict:
     example_stats, example_issues = markers.check(root, snippets)
     anchor_stats, anchor_issues = anchors.check(root)
     term_stats, term_issues = terminology.check(root)
+    parity_stats, parity_issues = parity.check(root)
     errors = (list(scan_issues) + list(claim_issues) + list(example_issues)
-              + list(anchor_issues) + list(term_issues))
+              + list(anchor_issues) + list(term_issues) + list(parity_issues))
     result = {
         "claims": claim_stats,
         "examples": example_stats,
         "anchors": anchor_stats,
         "terminology": term_stats,
+        "parity": parity_stats,
     }
     if syntax:
         import design_examples
@@ -114,6 +117,8 @@ def print_text(result: dict, show_candidates: bool) -> None:
         print(_summarize("anchors", result["anchors"]))
     if "terminology" in result:
         print(_summarize("terminology", result["terminology"]))
+    if "parity" in result:
+        print(_summarize("parity", result["parity"]))
     if "syntax" in result:
         stats = result["syntax"]
         print(f"design syntax: {stats['passed']}/{stats['checked']} passed ({stats['grammar']})")

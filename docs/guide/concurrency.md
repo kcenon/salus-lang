@@ -23,16 +23,16 @@ Concurrency in Salus is built around **scoped tasks**. A task cannot outlive the
 module relay;
 
 async fn produce(ch: Channel<i32>, value: i32) {
-    ch.send(value).await;               // 버퍼가 가득 차면 여기서 기다린다
+    ch.send(value).await;               // Waits here if the bounded buffer is full
 }
 
 async fn main() {
-    let ch = channel::bounded(1);       // 한 칸짜리 버퍼
+    let ch = channel::bounded(1);       // Single-slot bounded buffer
     task::scope(async |s| {
         s.spawn(produce(ch, 7));
-        let received = ch.recv().await; // 값이 올 때까지 기다린다
+        let received = ch.recv().await; // Waits until a value arrives
         io::println(received);
-    }).await;                           // 스코프 안의 태스크가 모두 끝나야 지나간다
+    }).await;                           // Waits for all tasks in the scope to complete
 }
 ```
 
@@ -59,7 +59,7 @@ struct Ticks {
     async fn next(&self) -> Option<i32> {
         let now = time::now();
         let n = now - self.start;
-        time::sleep_until(now + 1).await;       // 다음 항목이 준비될 때까지 기다린다
+        time::sleep_until(now + 1).await;       // Waits until the next item is ready
         if n == self.limit { None } else { Some(n) }
     }
 }
@@ -155,7 +155,7 @@ async fn main() {
     task::scope(async |s| {
         s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low);
         s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
-        let first = s.join_next().await;    // 먼저 제출한 잡의 결과
+        let first = s.join_next().await;    // Result of the earliest-submitted job
         let second = s.join_next().await;
         io::println(f"{first}, {second}");
     }).await;
@@ -174,10 +174,10 @@ Built executables let you choose the worker count at runtime:
 
 ```sh
 salus build -o tiles tiles.sal
-./tiles                       # 첫 잡에서 워커를 최대 4개까지 자동으로 시작한다
-./tiles --job-workers 0       # 워커 없이 순차로 실행한다(참조 실행)
-./tiles --job-workers 8       # 고정 크기 풀(1~64)
-./tiles --job-stats           # 워커별 처리 건수를 표준 오류에 쓴다
+./tiles                       # Automatically starts up to 4 workers on first job
+./tiles --job-workers 0       # Runs sequentially without worker threads (reference)
+./tiles --job-workers 8       # Fixed-size worker pool (1..64)
+./tiles --job-stats           # Prints per-worker processed counts to stderr
 ```
 
 Splitting jobs too finely makes execution slower than running sequentially. In Apple M1 measurements, aggregating a 4096×1024 image in 256-row chunks with 4 workers was about 2.7× faster than sequential execution, whereas splitting a 512×256 image into 128 jobs of 4 rows each was slower. See [`examples/windowed_jobs.sal`](../../examples/windowed_jobs.sal) for bounding unjoined jobs on streams of unknown length, and [CPU Job Review Log](../prereg/thread-pool-jobs.md) for measurement conditions.
@@ -190,19 +190,19 @@ Time in the prototype is a **virtual tick**, not a wall clock. The clock advance
 module deadline;
 
 struct Guard {
-    ~Guard() { trace::audit("drop-child"); }    // 취소되어도 소멸자는 실행된다
+    ~Guard() { trace::audit("drop-child"); }    // Destructor still runs even on cancellation
 }
 
 async fn delayed() {
     let guard = Guard {};
-    time::sleep_until(5).await;                 // 틱 5까지 잔다
+    time::sleep_until(5).await;                 // Sleeps until tick 5
     io::println("late");
 }
 
 async fn main() {
     let completed = task::timeout_at(3, async |s| {
         s.spawn(delayed());
-    }).await;                                   // 틱 3에 기한이 지나 자식을 취소한다
+    }).await;                                   // Cancels child task when deadline expires at tick 3
     if !completed {
         io::println("timeout");
     }
@@ -225,7 +225,7 @@ module counter;
 
 fn increment(cell: AtomicI32) {
     let previous = cell.load();
-    cell.store(previous + 1);       // 읽기와 쓰기 사이에 다른 태스크가 들어올 수 있다
+    cell.store(previous + 1);       // Another task may interleave between read and write
 }
 
 async fn update(cell: AtomicI32) {
@@ -268,8 +268,8 @@ Pass the reported path to `--schedule-path` to replay only that exact schedule. 
 
 ```sh
 path='v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2'
-salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # 같은 실패를 재현한다
-salus debug --schedule-path "$path" examples/lost_update.sal                # 디버거에서 panic on, c, locals
+salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # Reproduces the exact failure
+salus debug --schedule-path "$path" examples/lost_update.sal                # Inspects in debugger: panic on, c, locals
 ```
 
 A schedule path identifies the same execution only when the source and input are unchanged. Add `--fingerprint` during exploration and pass `--expect-replay digest` during reproduction to reject mismatched sources or inputs before running. In VS Code, the **Explore Task Schedules** command does the same thing and opens the selected result directly in the debugger. [Extension Guide](../../editors/vscode/README.md#finding-schedule-dependent-task-errors)

@@ -110,7 +110,7 @@ export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 
 
 실행 가능한 예제에서 `REQ-BATCH-SIZE`는 구현 함수와 경계값 테스트에, 위험 통제 `RC-CAPACITY`는 위해와 두 테스트에 연결됩니다. 프로젝트의 `requirements`는 외부 요구사항 목록을 가리킵니다. `salus trace --json`은 위치와 누락을 출력하고, `salus verify`는 연결 확인 뒤 실제 테스트를 실행합니다. 이 출력이 제공하는 증거는 선택한 소스·테스트와 해당 실행에 관한 것입니다. [프로젝트 예제](../examples/traceability.salproj) · [출력 판독](usage.ko.md#요구사항과-테스트-연결-검사하기)
 
-프로토타입에서는 함수에 요구사항·위험 통제·검증 ID를 붙이고 `salus trace`로 파일 간 연결과 누락을 검사할 수 있습니다. `salus test --verifies ID --engines=both`는 선택한 ID의 테스트를 3개 실행 엔진에서 수행합니다. 0.20.0의 `salus trace --impact BASE..TIP`은 변경된 함수와 호출 관계에서 영향을 받는 ID와 대상 커밋의 재실행 목록을 찾습니다. 경계값·비정상값 선정의 적절성은 테스트 assertion을 검토해 판단합니다. 아래 통합 보고서의 MC/DC 측정은 제품 설계에 해당합니다. [추적 검사](usage.ko.md#요구사항과-테스트-연결-검사하기) · [변경 영향 분석](usage.ko.md#커밋-사이의-변경-영향-분석하기)
+프로토타입에서는 함수에 요구사항·위험 통제·검증 ID를 붙이고 `salus trace`로 파일 간 연결과 누락을 검사할 수 있습니다. `salus test --verifies ID --engines=both`는 선택한 ID의 테스트를 3개 실행 엔진에서 수행하며, `salus trace --impact BASE..TIP`은 변경된 함수와 호출 관계에서 영향을 받는 ID와 대상 커밋의 재실행 목록을 찾습니다. 경계값·비정상값 선정의 적절성은 테스트 assertion을 검토해 판단합니다. 프로토타입 `salus trace`는 ID·위치·PASS/FAIL·누락만 보고하며 커버리지 백분율은 출력하지 않으므로, 아래 표의 `MC/DC 100%` 열은 현재 도구 출력이 아니라 향후 제품 수준 커버리지 통합 목표를 설명하기 위한 예시입니다. [추적 검사](usage.ko.md#요구사항과-테스트-연결-검사하기) · [변경 영향 분석](usage.ko.md#커밋-사이의-변경-영향-분석하기)
 
 ```salus
 #[req("SRS-PUMP-012")]
@@ -144,11 +144,11 @@ fn check_rate_rejects_invalid_input() {
 }
 ```
 
-`salus trace`의 출력 예:
+`salus trace` 통합 목표 예시 출력(프로토타입 `salus trace`는 MC/DC 수치 없이 위치·테스트·누락만 출력):
 
 ```text
-ID             구현                              검증 테스트                         결과(인터프리터/네이티브)  커버리지
-SRS-PUMP-012   pump/control.sal:41 check_rate    check_rate_rejects_above_max        PASS / PASS                MC/DC 100%
+ID             구현                              검증 테스트                         결과(인터프리터/네이티브)  목표 커버리지
+SRS-PUMP-012   pump/control.sal:41 check_rate    check_rate_rejects_above_max        PASS / PASS                MC/DC 100% (목표)
 RC-031         〃                                check_rate_rejects_above_max,       PASS / PASS
                                                  check_rate_rejects_invalid_input
 SRS-PUMP-013   (구현 없음)                       —                                   —                          ⚠ 누락
@@ -160,7 +160,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
 |---|---|---|
 | 요구사항·위해 태깅 | `#[req("...")]`, `#[risk_control("...", hazard = "...")]` | 구현 함수와 경계/비정상 값 검증 테스트를 소스에 직접 연결 |
 | 양방향 추적·영향 분석 | `salus trace`, `salus trace --impact <rev>` | 미구현 요구사항, 미검증 통제, 커밋 변경에 따른 재실행 테스트 식별 [CL-60] |
-| 증거 패키지 · 출처 증명 | `salus evidence --release`, `salus sbom`, `salus audit` | 재현 해시, SLSA 출처 증명, SBOM/SOUP 메타데이터, MIR 커버리지 묶음 [CL-59][CL-64] |
+| 증거 패키지 · 출처 증명 | `salus evidence`, `salus provenance`, `salus sbom`, `salus audit` | 재현 해시, `salus.provenance.v1` JSON 출처, CycloneDX/SPDX SBOM·SOUP 메타데이터, MIR 동일성 검증 [CL-59][CL-64] (OIDC 빌드 증명은 릴리스 CI에서 수행) |
 
 - **위험 통제의 검증**: `#[risk_control]`이 붙은 함수에는 해당 위해에 맞는 경계값·비정상값을 검증하는 테스트를 연결합니다. `salus trace`는 검증 시험 연결이 없으면 누락으로 보고합니다 [CL-60]. 연결된 시험의 값 선정과 assertion은 검토자가 확인합니다.
 - **처음 버전의 결함**: 이 예제의 처음 버전은 `clamp_rate`라는 이름의 `r.min(MAX_RATE)` 한 줄이었습니다. 결함이 두 가지 있었습니다.
@@ -168,7 +168,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - 상한을 넘는 요청을 상한으로 잘랐습니다. 입력 오류를 숨기고 처방과 다른 속도로 주입하는 동작입니다.
 - **이 통제의 범위**: 기계 한계 검사는 과주입 통제의 일부일 뿐입니다. 10배 처방 같은 오류는 기계 한계 안에 들어옵니다(0.1→1.0 mg/kg/h이면 7→70 mL/h). 이런 오류는 약물·진료 영역별 소프트·하드 한계(약물 라이브러리, DERS)와 확인 절차로 별도로 통제합니다.
 
-- **내보내기**: CSV, HTML, ReqIF 형식으로 내보내 요구사항 관리 도구와 연동합니다.
+- **내보내기 (로드맵 / 계획)**: 요구사항 관리 도구 연동을 위해 CSV, HTML, ReqIF 형식 내보내기를 목표로 합니다(현재 프로토타입 `salus trace`는 텍스트와 `--json`을 지원합니다).
 - **양방향 누락 검사**: 외부 도구에서 요구사항 ID 목록을 가져와 두 방향의 누락을 모두 찾습니다. [CL-60]
   - 구현이 없는 요구사항
   - 요구사항에 연결되지 않은 공개 함수
@@ -204,13 +204,13 @@ SRS-PUMP-013   (구현 없음)                       —                        
 - **재현 가능 빌드**: 동일한 소스와 해시로 고정한 컴파일러·링커·런타임으로 **비트 단위로 같은 바이너리**를 생성하는 것이 목표입니다.
   - 산출물에 타임스탬프, 빌드 경로, 난수 시드를 포함하지 않습니다.
   - 서명은 바이너리와 분리해 재현성을 깨지 않도록 합니다.
-  - 목표 달성 여부는 CI에서 서로 다른 환경의 두 빌드를 비교하여 확인합니다.
-- **서명과 출처**: 산출물에 서명하고, 빌드 출처 증명(SLSA/in-toto 형식)을 생성합니다.
+  - 현재 CI(`.github/workflows/reproducible-build.yml`)에서는 **동일** 러너 아키텍처(`ubuntu-24.04` `x86_64`) 내 독립 두 빌드의 바이트 동일성과 `salus provenance`의 `host_release_comparison`을 검증하며, 서로 다른 호스트 환경 간 교차 검증은 향후 과제입니다.
+- **서명과 출처**: 릴리스 워크플로에서 분리 서명과 GitHub OIDC 빌드 출처 증명(SLSA/in-toto 형식)을 생성하며, 네이티브 `salus provenance`는 자체 JSON 출처 스키마(`salus.provenance.v1`, `salus verify-binary`가 fail-closed 검증)를 출력합니다.
 - **동일성 증명**: "검증한 바이너리와 배포한 바이너리가 같다"는 사실을 해시로 증명합니다. [CL-59]
 
 ## 7.6 증거 패키지
 
-`salus evidence --release v1.4.0`은 다음과 같은 서명된 아카이브를 생성합니다.
+`salus evidence --release v1.4.0`은 **목표 v1** 서명 아카이브 구조를 나타냅니다(현재 프로토타입은 `salus evidence --usability-handoff <파일> --binary <경로>`로 `evidence/manifest.json`(`salus.evidence.v1`) 및 `evidence/usability/handoff.json`을 생성하며 `tools/qualification_kit.py`가 형제 JSON 보고서를 함께 묶습니다):
 
 ```text
 evidence-v1.4.0/

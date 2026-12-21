@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](architecture.ko.md)
 
-This guide presents the unified system architecture of **Salus** — how its language front-end, three execution engines, compile-time medical safety guards, 23 standard library modules, dual native runtime backends, and continuous verification gates fit together as one cohesive system.
+This guide presents the unified system architecture of **Salus** — how its language front-end, three execution engines, compile-time medical safety guards, 24 standard library modules, dual native runtime backends, and continuous verification gates fit together as one cohesive system.
 
 ---
 
@@ -66,12 +66,12 @@ The 24 prototype modules in `stdlib/salus/` are organized into three cleanly sep
 
 ![Standard Library Architecture (24 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 
-Below the six C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
+Below the nine C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
 
-![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20](images/diagrams/runtime-abi-layers.svg)
+![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20/C++23](images/diagrams/runtime-abi-layers.svg)
 
-- **Default Standalone C99 Shims (`libsalus_rt.a`)**: Self-contained C99 shims (`stdlib/salus/*_shim.c`) for OpenSSL 3 TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 de-identification, and separated audit/log channels — zero external C++ dependencies and offline CI reproducibility.
-- **Opt-In `kcenon` C++20 Adapters (`--backend kcenon`)**: Optional static-link adapters (`runtime/adapters/kcenon_*.cpp`) spanning 9 `kcenon` repositories (`common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge`), resolved natively in C++20 without invoking Python (see [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md)).
+- **Default Standalone C99 Shims (`libsalus_rt.a` + `*_shim.c`)**: `libsalus_rt.a` (`24` C++20 runtime core `.cpp` files + `monocypher.c`) paired with self-contained C99 shims (`5` `stdlib/salus/*_shim.c` files) for OpenSSL `3.0+` TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 de-identification, and separated audit/log channels — zero external C++ dependencies and offline CI reproducibility.
+- **Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`)**: Optional static-link adapters (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`; OpenSSL `>= 3.5` when `network` is enabled) spanning 9 `kcenon` repositories (`common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge`), resolved natively in C++20 without invoking Python (see [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md)).
 
 ---
 
@@ -84,11 +84,11 @@ The codebase maintains a strict **4-layer language isolation boundary** so the c
 | Directory | Layer | Language / Stack | Responsibility |
 |---|---|---|---|
 | `compiler/prototype/` | Layer 1 (Core) | C++20 + C99 (Monocypher/PicoSHA2) | Self-contained parser, checker, AST/MIR engines, LLVM emitter, LSP, DAP |
-| `runtime/` | Layer 1 (Core) | C ABI + optional C++20 | Six `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
-| `stdlib/salus/` | Layer 1 (Core) | Salus + C99 shims | 23 standard and prototype clinical domain modules + standalone C shims |
+| `runtime/` | Layer 1 (Core) | C ABI + optional C++20/C++23 | Nine `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
+| `stdlib/salus/` | Layer 1 (Core) | Salus + C99 shims | 24 standard and prototype clinical domain modules + 5 standalone C shims |
 | `tests/ui/declarative/`, `tests/run/declarative/` | Layer 2 (Tests) | `.sal` + native runner | Zero-Python declarative UI diagnostic and 3-engine execution fixtures (`salus test`) |
-| `examples/` | Showcase & TUI | `.sal` / `.salproj` | Single-file exercises, 10 medical domain projects, 6 archetypes, 3 Tier-0 TUIs |
-| `editors/vscode/` | Layer 4 (IDE) | TypeScript / Node.js 22+ | VS Code & Antigravity extension (syntax, LSP, DAP, Test Explorer, icons) |
+| `examples/` | Showcase & TUI | `.sal` / `.salproj` | Single-file exercises, 11 medical domain projects, 6 archetypes, 4 TUI & hybrid CLI/TUI apps |
+| `editors/vscode/` | Layer 4 (IDE) | CommonJS JS (`.cjs`) / Node.js 22+ | VS Code & Antigravity extension (syntax, LSP, DAP, Test Explorer, icons) |
 | `tools/`, `tests/`, `review/` | Layer 3/4 (QA & Oracles) | Python 3 (stdlib) + Rust | `doccheck`, `verify.py`, CI boundary guard (`check_boundary.py`), Rust M2 oracle, Track M corpora |
 | `spec/`, `docs/` | Specs & Docs | Markdown + EBNF + SVG | Core grammar, `[CL-*]` ledger, diagnostic/hazard catalogs, guides, PREREG baselines |
 

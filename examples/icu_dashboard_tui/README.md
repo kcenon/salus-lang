@@ -25,12 +25,12 @@ A fullscreen Intensive Care Unit (ICU) multi-bed vital monitor TUI built on [ADR
 ## Running and Verification
 
 ```sh
-# 1. 실제 터미널에서 풀스크린 인터랙티브 TUI 실행 (1/2/3, a, w, q)
+# 1. Run fullscreen interactive TUI in a real terminal (1/2/3, a, w, q)
 compiler/prototype/build/salus run --engine mir examples/icu_dashboard_tui/tui_app.sal
 
-# 2. 비-TTY 파이프 시뮬레이션 실행
+# 2. Run non-TTY piped simulation
 printf 'ack\nworsen\nq\n' | compiler/prototype/build/salus run examples/icu_dashboard_tui/main.sal
 
-# 3. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
+# 3. Full 3-engine verification (AST / MIR / LLVM native)
 compiler/prototype/build/salus verify examples/icu_dashboard_tui/icu_dashboard_tui.salproj
 ```

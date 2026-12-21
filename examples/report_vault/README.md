@@ -24,20 +24,20 @@ It protects immutable clinical reading reports with `create-new` semantics that 
 ## Running and Verification
 
 ```sh
-# 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)
+# 1. Verify the full project (static check + traceability + AST/MIR/native test parity)
 compiler/prototype/build/salus verify examples/report_vault/report_vault.salproj
 
-# 2. 실제 파일시스템 발행 -> 재발행 거부(덮어쓰기 방지) -> 읽기 검증
+# 2. Publish to real filesystem -> reject re-publish (overwrite protection) -> read and verify
 rm -f /tmp/case_001.slvr
 printf '/tmp/case_001.slvr\nREPORT|2026-12-10|CT-CHEST|NORMAL\n' \
   | compiler/prototype/build/salus run --engine mir examples/report_vault/publish_cli.sal
-# 출력: published /tmp/case_001.slvr
+# Output: published /tmp/case_001.slvr
 
 printf '/tmp/case_001.slvr\nREPORT|OVERWRITE-ATTEMPT\n' \
   | compiler/prototype/build/salus run --engine mir examples/report_vault/publish_cli.sal
-# 출력: publish-refused ... (기존 파일 보호)
+# Output: publish-refused ... (existing file protected)
 
 printf '/tmp/case_001.slvr\n' \
   | compiler/prototype/build/salus run --engine mir examples/report_vault/verify_cli.sal
-# 출력: verified REPORT|2026-12-10|CT-CHEST|NORMAL
+# Output: verified REPORT|2026-12-10|CT-CHEST|NORMAL
 ```

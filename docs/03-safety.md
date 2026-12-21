@@ -31,24 +31,24 @@ A type can be `Copy` only when bitwise copy suffices and it has no destructor:
 Three scenarios that cause UB in C++ become compile errors in Salus [CL-31]:
 
 ```salus
-// (1) 이동 후 사용. C++에서는 moved-from 객체에 접근하게 된다
+// (1) Use after move. In C++, this accesses a moved-from object
 let vol = Volume::load(&series)?;
-let job = RenderJob::new(vol);          // vol의 소유권이 job으로 이동한다
-vol.dims();                             // ❌ 오류: 이동된 값 'vol'을 사용함 // expect-error: E_MOVE
+let job = RenderJob::new(vol);          // Ownership of `vol` moves into `job`
+vol.dims();                             // ❌ Error: used moved value `vol` // expect-error: E_MOVE
 
-// (2) 댕글링 참조. C++에서는 지역 변수의 참조를 반환하게 된다
+// (2) Dangling reference. In C++, this returns a reference to a local variable
 fn tag_label() -> &str {
     let s = String::from("PatientName");
-    &s                                  // ❌ 오류: 's'는 함수 끝에서 해제되는데 참조가 밖으로 나감 // expect-error: E_LIFETIME
+    &s                                  // ❌ Error: `s` drops at end of function while reference escapes // expect-error: E_LIFETIME
 }
 
-// (3) 반복자 무효화. C++에서는 순회 중에 vector를 수정하게 된다
+// (3) Iterator invalidation. In C++, this mutates the vector while iterating
 for inst in &series.instances {
     if inst.is_duplicate() {
-        series.instances.remove(inst.index);   // ❌ 오류: 공유 대여 중에는 배타 대여를 할 수 없음 // expect-error: E_BORROW
+        series.instances.remove(inst.index);   // ❌ Error: cannot borrow mutably while shared borrow is active // expect-error: E_BORROW
     }
 }
-series.instances.retain(|i| !i.is_duplicate()); // ✅ 의도를 그대로 표현하는 API
+series.instances.retain(|i| !i.is_duplicate()); // ✅ API expressing the intent directly
 ```
 
 ## 3.3 Eliminating C++ Undefined Behavior One by One
@@ -80,7 +80,7 @@ The CLI prototype executes `AtomicI32` `.store()` and `.load()`, allowing compar
 
 ```salus
 fn set_rate(&mut self, r: f64[mL/h]) -> Result<void, PumpError>
-    pre(r >= 0.0[mL/h]) // 이 내부 호출에 들어오는 값이 음수이면 본문에 진입할 수 없다.
+    pre(r >= 0.0[mL/h]) // Negative values passed to this internal call cannot enter the function body.
     post(self.rate <= MAX_RATE)
 { ... }
 ```
@@ -99,12 +99,12 @@ import med.units.*;
 
 let dose   = 5.0[mg];
 let weight = 70.0[kg];
-let rate   = 0.1[mg/kg/h] * weight;         // f64[mg/h]. 차원은 컴파일러가 계산한다
-let conc   = 1000.0[ug/mL];                 // 1.0[mg/mL]과 같다
-let flow: f64[mL/h] = (rate / conc) as f64[mL/h];   // ✅ mg와 ug가 상쇄되는 환산은 as로 명시한다(계수 1000)
+let rate   = 0.1[mg/kg/h] * weight;         // f64[mg/h]; dimension computed by compiler
+let conc   = 1000.0[ug/mL];                 // Equal to 1.0[mg/mL]
+let flow: f64[mL/h] = (rate / conc) as f64[mL/h];   // ✅ Scale cancellation between mg and ug requires explicit `as` (factor 1000)
 
-let bad: f64[mL/h] = dose / weight;         // ❌ 오류: mg/kg를 mL/h에 대입할 수 없음 // expect-error: E_UNIT
-let p = sensor.read_f64() as f64[mm[Hg]];   // 외부 값에 단위를 붙일 때는 명시적 as만 쓴다
+let bad: f64[mL/h] = dose / weight;         // ❌ Error: cannot assign mg/kg to mL/h // expect-error: E_UNIT
+let p = sensor.read_f64() as f64[mm[Hg]];   // Only explicit `as` attaches units to external values
 ```
 
 | Rule | Details |
@@ -126,18 +126,18 @@ let p = sensor.read_f64() as f64[mm[Hg]];   // 외부 값에 단위를 붙일 �
 ## 3.6 Range Types and Code System Types
 
 ```salus
-type HeartRate = u16 in 0..=350;            // 측정 장치가 낼 수 있는 범위. 심정지(0)도 표현해야 한다
-type SpO2      = f32[%] in 0.0..=100.0;     // 경계 리터럴은 기반 타입의 단위(%)를 따른다
+type HeartRate = u16 in 0..=350;            // Range the measurement device can produce; must cover asystole (0)
+type SpO2      = f32[%] in 0.0..=100.0;     // Bounds inherit the underlying type's unit (%)
 
-let hr = HeartRate::new(raw)?;              // 범위를 벗어나면 Err(OutOfRange) [CL-12]
-const MAX_HR: HeartRate = HeartRate::of(300);   // constexpr 생성자: 범위를 컴파일 타임에 검사한다
+let hr = HeartRate::new(raw)?;              // Returns Err(OutOfRange) if outside bounds [CL-12]
+const MAX_HR: HeartRate = HeartRate::of(300);   // constexpr constructor validates range at compile time
 
-let glucose: Code<Loinc>  = loinc!("2345-7");     // 형식과 체크 숫자를 컴파일 타임에 검증
-let finding: Code<Snomed> = snomed!("22298006");  // 심근경색
-let dx:      Code<Kcd<9>> = kcd!("I21.9", edition: 9);   // 한국표준질병·사인분류 제9차. 판이 다르면 다른 타입이다
+let glucose: Code<Loinc>  = loinc!("2345-7");     // Validates syntax and check digit at compile time
+let finding: Code<Snomed> = snomed!("22298006");  // Myocardial infarction
+let dx:      Code<Kcd<9>> = kcd!("I21.9", edition: 9);   // Korean Standard Classification of Diseases (9th rev.); editions are distinct types
 
 fn order_lab(c: Code<Loinc>) { ... }
-order_lab(finding);                         // ❌ 오류: Code<Snomed>는 Code<Loinc>가 아님 // expect-error: E_TYPE
+order_lab(finding);                         // ❌ Error: Code<Snomed> is not Code<Loinc> // expect-error: E_TYPE
 ```
 
 - Range types encode only hard bounds that reject physically or device-impossible values—values a sensor or device cannot produce. Intended-use limits are handled not as types, but as soft limits (proceed after confirmation) as described below.
@@ -157,16 +157,16 @@ order_lab(finding);                         // ❌ 오류: Code<Snomed>는 Code<
 
 ```salus
 struct Patient {
-    id:    PatientId;            // #[phi] 뉴타입: 비교·해시는 되지만 출력은 안 된다
+    id:    PatientId;            // #[phi] newtype: comparable/hashable, never printable
     name:  Phi<PersonName>;
     birth: Phi<Date>;
-    rrn:   Secret<ResidentNo>;   // 주민등록번호: 복사할 수 없고, 해제할 때 메모리를 0으로 덮어쓴다
+    rrn:   Secret<ResidentNo>;   // National ID number: non-copyable, zeroed on drop
 }
 
-io::println(f"{p.name}");                         // ❌ 오류: Phi<T>는 Display를 구현하지 않음 // expect-error: E_PHI
-log::info(f"환자 {p.id.pseudonym()} 입원");         // ✅ 가명 ID. 마스킹한 이름("홍*동")도 개인정보라 로그에 쓰지 않는다
-let shown = p.name.reveal(Purpose::Treatment);    // ✅ 명시적으로 열람하면 감사 로그에 자동 기록된다 [CL-10]
-let older = p.birth.map(|d| d.year() < 1960);     // Phi<bool>. 파생한 값도 PHI로 남는다
+io::println(f"{p.name}");                         // ❌ Error: Phi<T> does not implement Display // expect-error: E_PHI
+log::info(f"patient {p.id.pseudonym()} admitted"); // ✅ Pseudonym ID; even masked names ("Hong G***") are PHI and excluded from logs
+let shown = p.name.reveal(Purpose::Treatment);    // ✅ Explicit reveal records an audit entry automatically [CL-10]
+let older = p.birth.map(|d| d.year() < 1960);     // Phi<bool>; derived values remain PHI
 ```
 
 - Rules for `Phi<T>` [CL-04]:
@@ -221,8 +221,8 @@ let older = p.birth.map(|d| d.year() < 1960);     // Phi<bool>. 파생한 값도
 Supervisor::new(strategy: Strategy::OneForOne)
     .child("hl7-in",   ctx.clone(), hl7_listener, restart: Restart::Permanent { max: 5, within: 60[s] })
     .child("pump-ctl", ctx.clone(), pump_control, restart: Restart::Never)
-    .on_child_failure("pump-ctl", |cause| { // 제어 태스크의 실패는 이 경로에서 안전 상태 전이와 경보로 이어진다.
-        pump.enter_safe_state(SafeState::StopInfusion);   // 미리 정의한 안전 상태로 전이한다
+    .on_child_failure("pump-ctl", |cause| { // Failure of control task routes here to trigger safe-state transition and alarm.
+        pump.enter_safe_state(SafeState::StopInfusion);   // Transition to predefined safe state
         alarm.raise(Alarm::SystemFault(cause.code()));
     })
     .run()

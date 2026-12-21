@@ -41,7 +41,7 @@ salus --help
 
 All commands in this guide assume you run them from the repository root with the alias above. If you do not set the alias, use `compiler/prototype/build/salus` in place of `salus`.
 
-To verify your installation in one step, run the verification script. Your setup is ready if it finishes reporting that automated verification passed with 55/55 verification cases passing (as of 2026-11-26).
+To verify your installation in one step, run the verification script. Your setup is ready if it finishes reporting that automated verification passed with 58/58 verification cases passing.
 
 ```sh
 python3 -IB tools/verify.py
@@ -56,12 +56,12 @@ module hello;
 
 fn main() {
     let name = "Salus";
-    io::println(f"안녕, {name}!");
+    io::println(f"Hello, {name}!");
 }
 ```
 
 ```text
-안녕, Salus!
+Hello, Salus!
 ```
 
 - The first declaration in a file must be `module name;`. Omitting it produces `E_SYNTAX`.

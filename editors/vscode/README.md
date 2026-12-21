@@ -99,7 +99,7 @@ You can register multiple run modes for the same file. Picking an identical conf
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Salus 예제",
+      "name": "Salus Example",
       "type": "salus",
       "request": "launch",
       "program": "${workspaceFolder}/examples/prototype.sal",
@@ -109,7 +109,7 @@ You can register multiple run modes for the same file. Picking an identical conf
 }
 ```
 
-Select **Salus 예제** in **Run and Debug** and press **Ctrl+F5** to build and run the example regardless of which file is open. The terminal prints `1 g`, `0 mm`, `accepted`. If the build fails or is canceled, the run step is aborted. Pressing **F5** with the same configuration stops at breakpoints in the MIR debugger. `runMode` accepts `ast`, `mir`, or `native` (defaulting to `salus.run.engine` if omitted). Use `"program": "${file}"` to run whichever file is currently active. [VS Code Launch Configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration)
+Select **Salus Example** in **Run and Debug** and press **Ctrl+F5** to build and run the example regardless of which file is open. The terminal prints `1 g`, `0 mm`, `accepted`. If the build fails or is canceled, the run step is aborted. Pressing **F5** with the same configuration stops at breakpoints in the MIR debugger. `runMode` accepts `ast`, `mir`, or `native` (defaulting to `salus.run.engine` if omitted). Use `"program": "${file}"` to run whichever file is currently active. [VS Code Launch Configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration)
 
 ## Running in Test Explorer
 
@@ -166,7 +166,7 @@ Save the following as `divide.sal`:
 ```salus
 module demo;
 fn divide(value: i32, divisor: i32) -> i32 {
-    value / divisor // 분모가 0인 이 연산이 패닉 중단점의 위치다.
+    value / divisor // Division by zero here is the panic breakpoint location.
 }
 fn main() { io::println(divide(7, 0)); }
 ```
@@ -229,7 +229,7 @@ To share a schedule in `launch.json` with your team, include both the schedule p
 {
   "type": "salus",
   "request": "launch",
-  "name": "갱신 누락 재현",
+  "name": "Reproduce Missed Reload",
   "program": "${workspaceFolder}/examples/lost_update.sal",
   "schedulePath": "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2",
   "scheduleFingerprint": "v1.f20bfd31bba51f42ef7dba60cf26c49be87e655e1e1e00405c703e92dcfbfc2d.1f322594f6ec01278576b707dd33d41284c1bc31b235d64a122f1310360ea4c9",
@@ -244,7 +244,7 @@ In a regular **F5** session, edit a function body in a `.sal` file and run **Sal
 Already-active calls keep their original bodies and local variables; new calls use the updated code. Opening a frame labeled **Revision 1** in the call stack displays the source as of that revision. Breakpoints in the original file are re-validated against executable lines and conditions in the new revision, and hit counts reset.
 
 - To apply automatically on every save, enable **Salus › Debug: Reload On Save** in settings (off by default).
-- For programs importing local modules (launched via entry source or `.salproj`), the entry source and all actually read module files are applied together as a single revision. The command does not save other open documents—it bundles already-saved bytes and warns if any participating document has unsaved changes. **Reload On Save** triggers only when saving the entry source or a loaded module file, sending no requests for unrelated files. Same-named functions, types, and destructors across modules are distinguished by defining file. Older-revision frames in the call stack open their revision text marked **(at debug start)** or **(Revision N)** and stay intact even if files are later edited or deleted; breakpoints cannot be placed in those snapshot editors, while breakpoints in the original files are re-validated per file against the new revision. Check errors report the failing file name and UTF-16 line/column in the new bytes (e.g. `[E_SYNTAX] right.sal 4행 21열`), appending the logical module name when multiple files share a basename (e.g. `common.sal (west.common) 3행 15열`). If an imported module path is a symlink, the extension re-resolves its current target when applying or checking unchanged bytes; Reload On Save reacts only to saves of the current target (or the symlink path itself while the link is deleted or dangling), never to a previous target. Restart the session if the set or read order of imported modules changes. Recorded sessions (`recordFile`) apply reloads the same way and record each reload point ([below](#recording-and-replaying-real-executions)). Replay sessions and schedule-pinned sessions are frozen to their launch file set and reject reloads. This extension also rejects reloads with an explanation on older Salus binaries (prompting to update Salus in recorded sessions), while older extensions continue debugging against a fixed snapshot and rejecting recorded-session reloads.
+- For programs importing local modules (launched via entry source or `.salproj`), the entry source and all actually read module files are applied together as a single revision. The command does not save other open documents—it bundles already-saved bytes and warns if any participating document has unsaved changes. **Reload On Save** triggers only when saving the entry source or a loaded module file, sending no requests for unrelated files. Same-named functions, types, and destructors across modules are distinguished by defining file. Older-revision frames in the call stack open their revision text marked **(at debug start)** or **(Revision N)** and stay intact even if files are later edited or deleted; breakpoints cannot be placed in those snapshot editors, while breakpoints in the original files are re-validated per file against the new revision. Check errors report the failing file name and UTF-16 line/column in the new bytes (e.g. `[E_SYNTAX] right.sal line 4, col 21`), appending the logical module name when multiple files share a basename (e.g. `common.sal (west.common) line 3, col 15`). If an imported module path is a symlink, the extension re-resolves its current target when applying or checking unchanged bytes; Reload On Save reacts only to saves of the current target (or the symlink path itself while the link is deleted or dangling), never to a previous target. Restart the session if the set or read order of imported modules changes. Recorded sessions (`recordFile`) apply reloads the same way and record each reload point ([below](#recording-and-replaying-real-executions)). Replay sessions and schedule-pinned sessions are frozen to their launch file set and reject reloads. This extension also rejects reloads with an explanation on older Salus binaries (prompting to update Salus in recorded sessions), while older extensions continue debugging against a fixed snapshot and rejecting recorded-session reloads.
 - Fix check errors in the edited file and apply again. If a participating file is replaced by a special file such as a FIFO, neither the extension nor Salus blocks; both report it as if deleted (**Cannot read the source file being debugged** for the entry source, or `E_MODULE_NOT_FOUND` at the import site for an imported module). Restart the session if module declarations, function signatures/contracts, or struct fields change. If a modified async function has pending calls, wait for them to finish before re-applying.
 - To record a debug session, add `"recordFile": "${workspaceFolder}/trial.salrec"` (using a new filename) to the launch configuration. `salus replay trial.salrec --info` displays the task, source revision, line, and column of each reload—and for multi-file programs, the paused file index and changed file indices. Modified or early-stopped sessions are excluded from plain deterministic replay. See [below](#recording-and-replaying-real-executions) for multi-file recording details.
 
@@ -275,7 +275,7 @@ For frequently opened recordings, add an entry to `configurations` in `.vscode/l
 {
   "type": "salus",
   "request": "launch",
-  "name": "타임아웃 기록 재생",
+  "name": "Replay Timeout Recording",
   "program": "${workspaceFolder}/examples/timeout.sal",
   "replayFile": "${workspaceFolder}/timeout.salrec",
   "stopOnEntry": true,
@@ -295,7 +295,7 @@ Adding `keepSources` to a recording launch configuration saves per-revision sour
 {
   "type": "salus",
   "request": "launch",
-  "name": "판을 저장하며 기록",
+  "name": "Record While Saving Revisions",
   "program": "${workspaceFolder}/twins.salproj",
   "recordFile": "${workspaceFolder}/revised.salrec",
   "keepSources": "${workspaceFolder}/kept"
@@ -328,7 +328,7 @@ To resume a stopped debugging session live from its stop point (0.37.0), add `"r
 {
   "type": "salus",
   "request": "launch",
-  "name": "중지한 세션을 이어서 디버그",
+  "name": "Resume Debug of Stopped Session",
   "program": "${workspaceFolder}/app.sal",
   "replayFile": "${workspaceFolder}/stopped.salrec",
   "replayInput": "${workspaceFolder}/input.txt",
@@ -351,7 +351,7 @@ To stop and resume a resumed session again (0.38.0), add `"resumeRecordFile"` (w
 {
   "type": "salus",
   "request": "launch",
-  "name": "중지한 세션을 이어 가며 새로 기록",
+  "name": "Continue Recording Stopped Session",
   "program": "${workspaceFolder}/app.sal",
   "replayFile": "${workspaceFolder}/stopped.salrec",
   "replayInput": "${workspaceFolder}/input.txt",

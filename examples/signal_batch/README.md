@@ -24,16 +24,16 @@ A batch-processing engine example project that combines cooperative async tasks 
 ## Running and Verification
 
 ```sh
-# 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)
+# 1. Verify the full project (static check + traceability + AST/MIR/native test parity)
 compiler/prototype/build/salus verify examples/signal_batch/signal_batch.salproj
 
-# 2. 태스크 스케줄 추적 실행
+# 2. Run with task schedule tracing
 compiler/prototype/build/salus run --trace-tasks examples/signal_batch/main.sal
 
-# 3. 결정적 스케줄 탐색 (모든 인터리빙에서 동일 결과 확인)
+# 3. Explore deterministic schedules (verify identical output across all interleavings)
 compiler/prototype/build/salus run --explore-schedules examples/signal_batch/main.sal
 
-# 4. 네이티브 멀티코어 워커 풀 빌드 및 실행
+# 4. Build and run with native multi-core worker pool
 compiler/prototype/build/salus build -o /tmp/signal_batch examples/signal_batch/signal_batch.salproj
 /tmp/signal_batch --job-workers auto
 ```

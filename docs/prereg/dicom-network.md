@@ -130,8 +130,10 @@ Based on the existing 2×2 uncompressed CT from Salus `ct_fixture.sal`, four fil
 
 | Raw Filename | (0008,0005) | (0010,0010) |
 |---|---|---|
+<!-- doccheck-allow-start: hangul -->
 | `ct-utf8-{explicit,implicit}.dcm` | Single value `ISO_IR 192` | `Han^CaseU=韓^漢字=한^힣`. Pins alphabetic, ideographic, and phonetic groups plus UTF-8 for U+D7A3. |
 | `ct-iso2022-{explicit,implicit}.dcm` | Empty first value `\ISO 2022 IR 149` | `Han^CaseA=韓^漢字=한^가람`. Pins alphabetic, ideographic, and phonetic groups plus trailing SPACE padding. |
+<!-- doccheck-allow-end: hangul -->
 
 The ISO 2022 cases follow PS3.5 §6.1.2.5.3 and Annex I.2. After every `^` or `=` where default ASCII applies, G1 is re-designated with `ESC $ ) C` (`1B 24 29 43`) for each Hangul/Hanja component. ASCII G0 remains active, and legacy components use only selected 2-byte KS X 1001 mappings. The UTF-8 cases contain no code-extension escapes, placing ASCII in the first group, Hanja in the second, and Hangul in the third. [PS3.5 §6.2.1.2](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/sect_6.2.html#sect_6.2.1.2) · [PS3.5 §6.1.2.5.3](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/chapter_6.html#sect_6.1.2.5.3) · [PS3.5 Annex I.2](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/sect_I.2.html)
 
