@@ -211,12 +211,20 @@ jobs:
           chmod 0755 "${PKG_DIR}/install.sh"
           cp docs/container.md "${PKG_DIR}/CONTAINER.md"
           cp VERSION "${PKG_DIR}/VERSION"
+          TAR_BIN=""
           if tar --version 2>/dev/null | grep -qi "GNU tar"; then
-            tar -C "${RUNNER_TEMP}/pkg" \
+            TAR_BIN="tar"
+          elif command -v gtar >/dev/null 2>&1; then
+            TAR_BIN="gtar"
+          fi
+          if [ -n "$TAR_BIN" ]; then
+            "$TAR_BIN" -C "${RUNNER_TEMP}/pkg" \
               --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
               -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+            printf '1\n' > "${RUNNER_TEMP}/archive_reproducible.flag"
           else
             tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+            printf '0\n' > "${RUNNER_TEMP}/archive_reproducible.flag"
           fi
           (
             cd dist
@@ -279,6 +287,11 @@ jobs:
               r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
               sbom.get("serialNumber", ""),
           ), f"invalid or missing CycloneDX serialNumber: {sbom.get('serialNumber')!r}"
+          for comp in sbom["components"]:
+              for lic_entry in comp.get("licenses", []):
+                  assert lic_entry.get("license", {}).get("id") != "NOASSERTION", (
+                      f"invalid SPDX license.id NOASSERTION in {comp.get('name')}"
+                  )
           comps = {c["name"] for c in sbom["components"]}
           for req_comp in (
               "salus",
@@ -326,6 +339,8 @@ jobs:
           finally:
               prov_tmp.unlink(missing_ok=True)
 
+          flag_path = Path(os.environ["RUNNER_TEMP"]) / "archive_reproducible.flag"
+          archive_reproducible = flag_path.is_file() and flag_path.read_text(encoding="utf-8").strip() == "1"
           rec = {
               "schema": "salus.toolchain_release_provenance.v1",
               "salus_version": salus_ver,
@@ -336,7 +351,8 @@ jobs:
               "vsix_sha256": vsix_digest,
               "source_commit": os.environ["SOURCE_COMMIT"],
               "source_date_epoch": int(os.environ["SOURCE_DATE_EPOCH"]),
-              "reproducible_build": True,
+              "reproducible_build": archive_reproducible,
+              "archive_deterministic_tar": archive_reproducible,
               "signing_mode": "github-oidc-attestation",
               "target": os.environ["TARGET_TRIPLE"],
               "toolchain": os.environ["CXX_NAME"],
@@ -376,11 +392,13 @@ jobs:
             dist/${{ matrix.artifact }}.tar.gz
             dist/salus-${{ matrix.vsix_target }}-*.vsix
 
-      - name: Attest release archive CycloneDX SBOM via GitHub OIDC/Sigstore
+      - name: Attest release archive and VSIX CycloneDX SBOM via GitHub OIDC/Sigstore
         if: github.event_name != 'pull_request'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
-          subject-path: dist/${{ matrix.artifact }}.tar.gz
+          subject-path: |
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/salus-${{ matrix.vsix_target }}-*.vsix
           sbom-path: dist/${{ matrix.artifact }}.cyclonedx.sbom.json
 
       - name: Verify self-contained release archive via PATH outside repo

@@ -85,20 +85,27 @@ static int g_uid_key_ready = 0;
 static uint8_t g_uid_key[32];
 static pthread_key_t g_pacs_tls_key;
 static pthread_once_t g_pacs_tls_once = PTHREAD_ONCE_INIT;
+static int g_pacs_tls_ready = 0;
 
 static void pacs_tls_key_init(void) {
-    (void)pthread_key_create(&g_pacs_tls_key, free);
+    if (pthread_key_create(&g_pacs_tls_key, free) == 0) {
+        g_pacs_tls_ready = 1;
+    }
 }
 
 static const char* pacs_copy_thread_local_n(const char* src, size_t len) {
     if (!src || len == 0u) return "";
     (void)pthread_once(&g_pacs_tls_once, pacs_tls_key_init);
+    if (!g_pacs_tls_ready) return "";
     char* prev = (char*)pthread_getspecific(g_pacs_tls_key);
     char* copy = (char*)malloc(len + 1u);
     if (!copy) return "";
     memcpy(copy, src, len);
     copy[len] = '\0';
-    (void)pthread_setspecific(g_pacs_tls_key, copy);
+    if (pthread_setspecific(g_pacs_tls_key, copy) != 0) {
+        free(copy);
+        return "";
+    }
     free(prev);
     return copy;
 }

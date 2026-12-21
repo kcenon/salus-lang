@@ -194,9 +194,12 @@ static HttpRespSlot g_resp[MAX_RESP_SLOTS];
 static pthread_mutex_t g_net_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t g_net_tls_key;
 static pthread_once_t g_net_tls_once = PTHREAD_ONCE_INIT;
+static int g_net_tls_ready = 0;
 
 static void net_tls_key_init(void) {
-    (void)pthread_key_create(&g_net_tls_key, free);
+    if (pthread_key_create(&g_net_tls_key, free) == 0) {
+        g_net_tls_ready = 1;
+    }
     for (int i = 0; i < MAX_TLS_SLOTS; ++i) {
         (void)pthread_mutex_init(&g_tls_io_mu[i], NULL);
     }
@@ -208,10 +211,14 @@ static void ensure_net_init(void) {
 
 static char* net_alloc_thread_local(size_t size) {
     ensure_net_init();
+    if (!g_net_tls_ready) return NULL;
     char* prev = (char*)pthread_getspecific(g_net_tls_key);
     char* copy = (char*)malloc(size);
     if (!copy) return NULL;
-    (void)pthread_setspecific(g_net_tls_key, copy);
+    if (pthread_setspecific(g_net_tls_key, copy) != 0) {
+        free(copy);
+        return NULL;
+    }
     free(prev);
     return copy;
 }
