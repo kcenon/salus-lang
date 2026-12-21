@@ -40,16 +40,20 @@ def set_sha256(comp: dict[str, Any], digest: str) -> None:
 
 
 def set_spdx_license(comp: dict[str, Any], license_expr: str) -> None:
-    if any(tok in license_expr for tok in (" WITH ", " OR ", " AND ")):
+    if license_expr == "NOASSERTION":
+        comp["licenses"] = [{"license": {"name": "NOASSERTION"}}]
+    elif any(tok in license_expr for tok in (" WITH ", " OR ", " AND ")):
         comp["licenses"] = [{"expression": license_expr}]
     else:
         comp["licenses"] = [{"license": {"id": license_expr}}]
 
 
 def run_probe_sbom(salus_bin: Path, target_probe: Path, kcenon_lock: Path | None) -> dict[str, Any]:
-    cmd = [str(salus_bin), "sbom", "--json", "--format", "cyclonedx", "--backend", "standalone"]
+    cmd = [str(salus_bin), "sbom", "--json", "--format", "cyclonedx"]
     if kcenon_lock is not None:
-        cmd.extend(["--kcenon-lock", str(kcenon_lock)])
+        cmd.extend(["--backend", "kcenon", "--kcenon-lock", str(kcenon_lock)])
+    else:
+        cmd.extend(["--backend", "standalone"])
     cmd.append(str(target_probe))
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:

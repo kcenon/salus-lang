@@ -156,9 +156,12 @@ int32_t salus_rt_bytes_mllp_validate(int32_t handle) {
 static _Thread_local char g_tls_decoded_buf[65536];
 static pthread_key_t g_tls_large_key;
 static pthread_once_t g_tls_large_once = PTHREAD_ONCE_INIT;
+static int g_tls_large_ready = 0;
 
 static void init_tls_large_key(void) {
-    (void)pthread_key_create(&g_tls_large_key, free);
+    if (pthread_key_create(&g_tls_large_key, free) == 0) {
+        g_tls_large_ready = 1;
+    }
 }
 
 static const char* copy_to_tls_decoded(const uint8_t* src, size_t plen) {
@@ -168,12 +171,16 @@ static const char* copy_to_tls_decoded(const uint8_t* src, size_t plen) {
         return g_tls_decoded_buf;
     }
     (void)pthread_once(&g_tls_large_once, init_tls_large_key);
+    if (!g_tls_large_ready) return "";
     char* prev = (char*)pthread_getspecific(g_tls_large_key);
     char* copy = (char*)malloc(plen + 1);
     if (!copy) return "";
     memcpy(copy, src, plen);
     copy[plen] = '\0';
-    (void)pthread_setspecific(g_tls_large_key, copy);
+    if (pthread_setspecific(g_tls_large_key, copy) != 0) {
+        free(copy);
+        return "";
+    }
     free(prev);
     return copy;
 }

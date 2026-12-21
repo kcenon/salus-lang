@@ -259,25 +259,23 @@ SALUS_RT_WEAK int32_t salus_rt_pool_run_i32(
     if (!valid_priority(priority) || work_iters < 0 || work_iters > kMaxWorkIters) {
         return SALUS_RT_ERR_INVALID;
     }
-    struct ComputeArgs {
-        int32_t payload;
-        int32_t work_iters;
-    };
-    auto* args = new ComputeArgs{payload, work_iters};
+    static_assert(sizeof(std::uintptr_t) >= 8, "Salus requires 64-bit uintptr_t");
+    const std::uintptr_t packed =
+        static_cast<std::uintptr_t>(static_cast<std::uint32_t>(payload)) |
+        (static_cast<std::uintptr_t>(static_cast<std::uint32_t>(work_iters)) << 32u);
     int64_t job_id = 0;
     const int32_t submit_rc = salus_rt_pool_submit(
         handle,
         priority,
         [](void* raw) -> int32_t {
-            std::unique_ptr<ComputeArgs> a(static_cast<ComputeArgs*>(raw));
-            return compute_mix_i32(a->payload, a->work_iters);
+            const auto v = reinterpret_cast<std::uintptr_t>(raw);
+            const auto p = static_cast<int32_t>(static_cast<std::uint32_t>(v & 0xFFFFFFFFu));
+            const auto iters = static_cast<int32_t>(static_cast<std::uint32_t>(v >> 32u));
+            return compute_mix_i32(p, iters);
         },
-        args,
+        reinterpret_cast<void*>(packed),
         &job_id);
-    if (submit_rc != SALUS_RT_OK) {
-        delete args;
-        return submit_rc;
-    }
+    if (submit_rc != SALUS_RT_OK) return submit_rc;
     int32_t result = 0;
     const int32_t wait_rc = salus_rt_pool_wait(handle, job_id, &result);
     if (wait_rc != SALUS_RT_OK) return wait_rc;

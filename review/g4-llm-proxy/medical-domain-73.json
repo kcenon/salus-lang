@@ -18,6 +18,15 @@
   "unresolved_critical_high": 0,
   "verified_features": 7,
   "total_features": 7,
+  "superseding_notes": {
+    "policy": "Preserved historical baseline record at 7c5444a; post-#531 retired Python model-sim paths referenced below map to compiled Salus/C99 product tests and libFuzzer targets (see docs/verification/model-sim-retirement.md).",
+    "retired_path_map": {
+      "tools/med_hl7_fhir.py": "Retired model-sim module (#531); superseded by stdlib/salus/{hl7,fhir,framing,workflow}.sal",
+      "tests/prototype/test_hl7_fhir_g3.py": "Retired model-sim suite (#531); ported to tests/prototype/test_stdlib_medical_modules.py, test_g3_product_fuzz.py, tests/m2/test_{network,restart}.py",
+      "tools/med_dicom.py": "Retired model-sim module (#531); superseded by stdlib/salus/pacs_bridge_shim.c, stdlib/salus/dicom.sal, examples/dicom/",
+      "tests/prototype/test_dicom_gateway.py": "Retired model-sim suite (#531); ported to tests/prototype/test_rt_pacs_bridge_abi.py, tests/prototype/test_examples_e2e.py, tests/prototype/test_rt_db_crash_recovery.py"
+    }
+  },
   "prototype_boundary_deferrals": [
     {
       "finding_id": "MED-F01",

@@ -1090,20 +1090,20 @@ int32_t send_http_impl(
         has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
         return SALUS_NET_ERR_INVALID;
     }
-    std::vector<std::pair<std::string, std::string>> extra_hdrs;
-    if (!parse_extra_headers(extra_headers_crlf, true, extra_hdrs)) {
-        return SALUS_NET_ERR_INVALID;
-    }
-    std::vector<uint8_t> bin_body;
-    if (binary_body != 0) {
-        if (!decode_hex_bytes(body_or_hex, bin_body)) {
+    try {
+        std::vector<std::pair<std::string, std::string>> extra_hdrs;
+        if (!parse_extra_headers(extra_headers_crlf, true, extra_hdrs)) {
             return SALUS_NET_ERR_INVALID;
         }
-    } else if (body_or_hex && std::strlen(body_or_hex) > static_cast<std::size_t>(kMaxIoBytes)) {
-        return SALUS_NET_ERR_INVALID;
-    }
+        std::vector<uint8_t> bin_body;
+        if (binary_body != 0) {
+            if (!decode_hex_bytes(body_or_hex, bin_body)) {
+                return SALUS_NET_ERR_INVALID;
+            }
+        } else if (body_or_hex && std::strlen(body_or_hex) > static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_INVALID;
+        }
 
-    try {
         const auto parsed = parse_host_target(host);
         if (!parsed) return SALUS_NET_ERR_INVALID;
         kcenon::network::facade::http_facade::client_config cfg{};
@@ -1232,34 +1232,46 @@ int32_t salus_rt_http_response_status(int32_t resp_handle) {
 }
 
 const char* salus_rt_http_response_body(int32_t resp_handle) {
-    auto slot = lookup_resp(resp_handle);
-    if (!slot || !slot->body_is_utf8) return "";
-    static thread_local std::string tls_body_buf;
-    tls_body_buf = slot->body_text;
-    return tls_body_buf.c_str();
+    try {
+        auto slot = lookup_resp(resp_handle);
+        if (!slot || !slot->body_is_utf8) return "";
+        static thread_local std::string tls_body_buf;
+        tls_body_buf = slot->body_text;
+        return tls_body_buf.c_str();
+    } catch (...) {
+        return "";
+    }
 }
 
 const char* salus_rt_http_response_header(int32_t resp_handle, const char* name) {
     if (!name || !*name) return "";
-    auto slot = lookup_resp(resp_handle);
-    if (!slot) return "";
-    const std::string_view want(name);
-    static thread_local std::string tls_hdr_val_buf;
-    for (const auto& kv : slot->headers) {
-        if (iequals_ascii_sv(kv.first, want)) {
-            tls_hdr_val_buf = kv.second;
-            return tls_hdr_val_buf.c_str();
+    try {
+        auto slot = lookup_resp(resp_handle);
+        if (!slot) return "";
+        const std::string_view want(name);
+        static thread_local std::string tls_hdr_val_buf;
+        for (const auto& kv : slot->headers) {
+            if (iequals_ascii_sv(kv.first, want)) {
+                tls_hdr_val_buf = kv.second;
+                return tls_hdr_val_buf.c_str();
+            }
         }
+        return "";
+    } catch (...) {
+        return "";
     }
-    return "";
 }
 
 const char* salus_rt_http_response_headers(int32_t resp_handle) {
-    auto slot = lookup_resp(resp_handle);
-    if (!slot) return "";
-    static thread_local std::string tls_hdrs_buf;
-    tls_hdrs_buf = slot->headers_crlf;
-    return tls_hdrs_buf.c_str();
+    try {
+        auto slot = lookup_resp(resp_handle);
+        if (!slot) return "";
+        static thread_local std::string tls_hdrs_buf;
+        tls_hdrs_buf = slot->headers_crlf;
+        return tls_hdrs_buf.c_str();
+    } catch (...) {
+        return "";
+    }
 }
 
 int32_t salus_rt_http_response_body_len(int32_t resp_handle) {
@@ -1269,11 +1281,15 @@ int32_t salus_rt_http_response_body_len(int32_t resp_handle) {
 }
 
 const char* salus_rt_http_response_body_hex(int32_t resp_handle) {
-    auto slot = lookup_resp(resp_handle);
-    if (!slot || slot->body_bytes.empty()) return "";
-    static thread_local std::string tls_hex_buf;
-    tls_hex_buf = encode_hex_bytes(slot->body_bytes);
-    return tls_hex_buf.c_str();
+    try {
+        auto slot = lookup_resp(resp_handle);
+        if (!slot || slot->body_bytes.empty()) return "";
+        static thread_local std::string tls_hex_buf;
+        tls_hex_buf = encode_hex_bytes(slot->body_bytes);
+        return tls_hex_buf.c_str();
+    } catch (...) {
+        return "";
+    }
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {

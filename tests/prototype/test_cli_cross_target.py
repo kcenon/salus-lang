@@ -220,8 +220,11 @@ class CliCrossTargetTest(unittest.TestCase):
             self.assertEqual(rel_sbom.get("specVersion"), "1.5")
             self.assertRegex(
                 rel_sbom.get("serialNumber", ""),
-                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             )
+            for comp in rel_sbom.get("components", []):
+                for lic_entry in comp.get("licenses", []):
+                    self.assertNotEqual(lic_entry.get("license", {}).get("id"), "NOASSERTION")
             sbom_out_2 = tmp / "release_2.cyclonedx.sbom.json"
             sbom_proc_2 = subprocess.run(
                 [
@@ -242,6 +245,38 @@ class CliCrossTargetTest(unittest.TestCase):
             )
             self.assertEqual(sbom_proc_2.returncode, 0, sbom_proc_2.stdout + sbom_proc_2.stderr)
             self.assertEqual(sbom_out_2.read_text(encoding="utf-8"), sbom_text)
+
+            kcenon_sbom_out = tmp / "release_kcenon.cyclonedx.sbom.json"
+            kcenon_sbom_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools" / "generate_release_sbom.py"),
+                    "--archive-dir",
+                    str(archive),
+                    "--salus-bin",
+                    str(SALUS),
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--kcenon-lock",
+                    str(ROOT / "runtime" / "adapters" / "kcenon.lock.json"),
+                    "--output",
+                    str(kcenon_sbom_out),
+                ],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(kcenon_sbom_proc.returncode, 0, kcenon_sbom_proc.stdout + kcenon_sbom_proc.stderr)
+            k_sbom = json.loads(kcenon_sbom_out.read_text(encoding="utf-8"))
+            self.assertRegex(
+                k_sbom.get("serialNumber", ""),
+                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            )
+            k_names = {c.get("name") for c in k_sbom.get("components", [])}
+            self.assertIn("kcenon/common_system", k_names)
+            for comp in k_sbom.get("components", []):
+                for lic_entry in comp.get("licenses", []):
+                    self.assertNotEqual(lic_entry.get("license", {}).get("id"), "NOASSERTION")
             archive_paths = {
                 p["value"]
                 for comp in rel_sbom.get("components", [])

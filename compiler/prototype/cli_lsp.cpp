@@ -3197,6 +3197,30 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             break;
                         }
                     }
+                    if (result == "null") {
+                        if (const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch)) {
+                            std::string matched_range;
+                            const auto imports = parse_import_info(session, uri, it->second.text);
+                            for (const auto& r : find_imported_member_ranges(it->second.text, imports,
+                                                                             xsym->module_name, xsym->member_name)) {
+                                if (const auto parsed_rng = JsonParser(r).parse();
+                                    parsed_rng && pos_in_range(line, ch, *parsed_rng)) {
+                                    matched_range = r;
+                                    break;
+                                }
+                            }
+                            if (matched_range.empty() && uri == xsym->decl_uri) {
+                                if (const auto parsed_rng = JsonParser(xsym->decl_range).parse();
+                                    parsed_rng && pos_in_range(line, ch, *parsed_rng)) {
+                                    matched_range = xsym->decl_range;
+                                }
+                            }
+                            if (!matched_range.empty()) {
+                                result = "{\"range\":" + matched_range +
+                                         ",\"placeholder\":" + salus::editor::json_quoted(xsym->member_name) + "}";
+                            }
+                        }
+                    }
                 }
             }
             send_response(out, *id, result);

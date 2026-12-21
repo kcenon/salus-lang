@@ -62,9 +62,12 @@ static SalusDbSlot g_slots[SALUS_MAX_DB_HANDLES];
 static pthread_mutex_t g_db_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t g_db_tls_key;
 static pthread_once_t g_db_tls_once = PTHREAD_ONCE_INIT;
+static int g_db_tls_ready = 0;
 
 static void db_tls_key_init(void) {
-    (void)pthread_key_create(&g_db_tls_key, free);
+    if (pthread_key_create(&g_db_tls_key, free) == 0) {
+        g_db_tls_ready = 1;
+    }
 }
 
 static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
@@ -95,12 +98,16 @@ static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
 static const char* db_copy_thread_local_n(const char* src, size_t len) {
     if (!src || len == 0) return "";
     (void)pthread_once(&g_db_tls_once, db_tls_key_init);
+    if (!g_db_tls_ready) return "";
     char* prev = (char*)pthread_getspecific(g_db_tls_key);
     char* copy = (char*)malloc(len + 1u);
     if (!copy) return "";
     memcpy(copy, src, len);
     copy[len] = '\0';
-    (void)pthread_setspecific(g_db_tls_key, copy);
+    if (pthread_setspecific(g_db_tls_key, copy) != 0) {
+        free(copy);
+        return "";
+    }
     free(prev);
     return copy;
 }

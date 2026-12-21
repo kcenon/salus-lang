@@ -82,10 +82,19 @@ class TestCliSbomProvenance(unittest.TestCase):
             sbom = json.loads(r_sbom1.stdout)
             self.assertEqual(sbom["bomFormat"], "CycloneDX")
             self.assertEqual(sbom["specVersion"], "1.5")
+            self.assertRegex(
+                sbom.get("serialNumber", ""),
+                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            )
+            for comp in sbom["components"]:
+                for lic_entry in comp.get("licenses", []):
+                    self.assertNotEqual(lic_entry.get("license", {}).get("id"), "NOASSERTION")
             scopes = {c["scope"] for c in sbom["components"]}
             self.assertTrue(scopes.issubset({"required", "optional", "excluded"}))
             self.assertIn("required", scopes)
             by_name = {c["name"]: c for c in sbom["components"]}
+            self.assertEqual(by_name["helper"]["licenses"], [{"license": {"name": "NOASSERTION"}}])
+            self.assertEqual(by_name["host-libc-libcxx"]["licenses"], [{"license": {"name": "NOASSERTION"}}])
             expected_statuses = {
                 "salus": ("pre-release", "active"),
                 "libsalus_rt": ("pre-release", "active"),

@@ -21,8 +21,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -201,18 +201,28 @@ jobs:
           - target: dev
             image_suffix: "-dev"
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: VERSION
+          sparse-checkout-cone-mode: false
+
       - name: Set image name & tags
         id: meta
         run: |
           repo_lc="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           image="${REGISTRY}/${repo_lc}${IMAGE_SUFFIX}"
           echo "image=${image}" >> "$GITHUB_OUTPUT"
+          salus_ver="$(tr -d '\r\n' < VERSION)"
           short_sha="${GITHUB_SHA::7}"
           tags="-t ${image}:sha-${short_sha}"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             tags="${tags} -t ${image}:${GITHUB_REF_NAME}"
           elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            tags="${tags} -t ${image}:latest"
+            case "$salus_ver" in
+              *-*) ;;
+              *) tags="${tags} -t ${image}:latest" ;;
+            esac
           fi
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
         env:

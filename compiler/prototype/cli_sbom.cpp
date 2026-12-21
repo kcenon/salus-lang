@@ -1020,64 +1020,91 @@ int sbom_command(int argc, char** argv) {
             return exit_ok;
         }
 
-        auto emit_licenses = [](std::string_view lic) {
+        auto emit_licenses = [](std::ostream& os, std::string_view lic) {
             if (lic.empty()) return;
+            if (lic == "NOASSERTION") {
+                os << ",\"licenses\":[{\"license\":{\"name\":\"NOASSERTION\"}}]";
+                return;
+            }
             const bool is_expr = lic.find(" WITH ") != std::string_view::npos
                 || lic.find(" OR ") != std::string_view::npos
                 || lic.find(" AND ") != std::string_view::npos;
             if (is_expr) {
-                std::cout << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
+                os << ",\"licenses\":[{\"expression\":" << json_escape(std::string(lic)) << "}]";
             } else {
-                std::cout << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
+                os << ",\"licenses\":[{\"license\":{\"id\":" << json_escape(std::string(lic)) << "}}]";
             }
         };
-        auto emit_soup_props = [](std::string_view cls, std::string_view status, std::string_view eol, std::string_view hash_status) {
+        auto emit_soup_props = [](std::ostream& os, std::string_view cls, std::string_view status,
+                                  std::string_view eol, std::string_view hash_status) {
             if (cls.empty() && status.empty() && eol.empty() && hash_status.empty()) return;
-            std::cout << ",\"properties\":[";
+            os << ",\"properties\":[";
             bool need_comma = false;
             auto put_prop = [&](std::string_view k, std::string_view v) {
                 if (v.empty()) return;
-                if (need_comma) std::cout << ',';
+                if (need_comma) os << ',';
                 need_comma = true;
-                std::cout << "{\"name\":" << json_escape(k) << ",\"value\":" << json_escape(v) << '}';
+                os << "{\"name\":" << json_escape(k) << ",\"value\":" << json_escape(v) << '}';
             };
             put_prop("salus:component_class", cls);
             put_prop("salus:support_status", status);
             put_prop("salus:eol_date", eol);
             put_prop("salus:hash_status", hash_status);
-            std::cout << ']';
+            os << ']';
+        };
+        auto format_deterministic_uuid_v5 = [](std::string_view hex_digest) -> std::string {
+            std::string h(32, '0');
+            const std::size_t n = std::min<std::size_t>(hex_digest.size(), 32u);
+            for (std::size_t idx = 0; idx < n; ++idx) {
+                const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(hex_digest[idx])));
+                const bool is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                h[idx] = is_hex ? c : '0';
+            }
+            h[12] = '5';
+            const int vch = h[16];
+            const int vval = (vch >= '0' && vch <= '9') ? (vch - '0') : (10 + (vch - 'a'));
+            static constexpr char kRfc4122Variant[] = "89ab";
+            h[16] = kRfc4122Variant[vval & 0x3];
+            return "urn:uuid:" + h.substr(0, 8) + "-" + h.substr(8, 4) + "-" +
+                   h.substr(12, 4) + "-" + h.substr(16, 4) + "-" + h.substr(20, 12);
         };
 
-        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1"
-                  << ",\"metadata\":{\"component\":{\"type\":\"application\",\"name\":" << json_escape(doc_name) << "}}"
-                  << ",\"components\":[";
+        std::ostringstream cdx_body;
+        cdx_body << "\"metadata\":{\"component\":{\"type\":\"application\",\"name\":" << json_escape(doc_name) << "}}"
+                 << ",\"components\":[";
         for (std::size_t ci = 0; ci < components.size(); ++ci) {
             const auto& c = components[ci];
-            if (ci) std::cout << ',';
-            std::cout << "{\"bom-ref\":" << json_escape(c.bom_ref)
-                      << ",\"type\":" << json_escape(c.type)
-                      << ",\"name\":" << json_escape(c.name);
-            if (!c.version.empty()) std::cout << ",\"version\":" << json_escape(c.version);
-            if (!c.purl.empty()) std::cout << ",\"purl\":" << json_escape(c.purl);
-            std::cout << ",\"scope\":" << json_escape(c.scope);
-            emit_licenses(c.license);
+            if (ci) cdx_body << ',';
+            cdx_body << "{\"bom-ref\":" << json_escape(c.bom_ref)
+                     << ",\"type\":" << json_escape(c.type)
+                     << ",\"name\":" << json_escape(c.name);
+            if (!c.version.empty()) cdx_body << ",\"version\":" << json_escape(c.version);
+            if (!c.purl.empty()) cdx_body << ",\"purl\":" << json_escape(c.purl);
+            cdx_body << ",\"scope\":" << json_escape(c.scope);
+            emit_licenses(cdx_body, c.license);
             if (!c.sha256.empty() || !c.sha1.empty()) {
-                std::cout << ",\"hashes\":[";
+                cdx_body << ",\"hashes\":[";
                 bool need_comma = false;
                 if (!c.sha256.empty()) {
-                    std::cout << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(c.sha256) << '}';
+                    cdx_body << "{\"alg\":\"SHA-256\",\"content\":" << json_escape(c.sha256) << '}';
                     need_comma = true;
                 }
                 if (!c.sha1.empty()) {
-                    if (need_comma) std::cout << ',';
-                    std::cout << "{\"alg\":\"SHA-1\",\"content\":" << json_escape(c.sha1) << '}';
+                    if (need_comma) cdx_body << ',';
+                    cdx_body << "{\"alg\":\"SHA-1\",\"content\":" << json_escape(c.sha1) << '}';
                 }
-                std::cout << ']';
+                cdx_body << ']';
             }
-            emit_soup_props(c.component_class, c.support_status, c.eol_date, c.hash_status);
-            std::cout << '}';
+            emit_soup_props(cdx_body, c.component_class, c.support_status, c.eol_date, c.hash_status);
+            cdx_body << '}';
         }
-        std::cout << "]}\n";
+        cdx_body << ']';
+        const std::string body_str = cdx_body.str();
+        const std::string cdx_digest = salus::replay::source_digest("salus.cyclonedx.1.5:" + doc_name + ":" + body_str);
+        const std::string serial_num = format_deterministic_uuid_v5(cdx_digest);
+
+        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"serialNumber\":"
+                  << json_escape(serial_num) << ",\"version\":1," << body_str << "}\n";
         return exit_ok;
     } catch (const salus::Diagnostic& d) {
         report(salus::modules::path_of(files, d, target), d);
