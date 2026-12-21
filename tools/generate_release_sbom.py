@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+import uuid
 import zipfile
 
 NPM_TOKEN_RE = re.compile(r"^(@?[A-Za-z0-9._/-]+@([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*))$")
@@ -200,15 +201,35 @@ def build_release_sbom(
     if target_triple:
         set_prop(meta_comp, "salus:target_triple", target_triple)
 
+    metadata = {
+        "tools": [{"vendor": "salus-lang", "name": "generate_release_sbom.py", "version": salus_ver}],
+        "component": meta_comp,
+    }
+    components = list(by_name.values())
+    canonical_digest = hashlib.sha256(
+        json.dumps(
+            {
+                "salus_ver": salus_ver,
+                "target_triple": target_triple,
+                "metadata": metadata,
+                "components": components,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    serial_uuid = uuid.uuid5(
+        uuid.NAMESPACE_URL,
+        f"https://github.com/kcenon/salus-lang/sbom/{salus_ver}/{target_triple}/{canonical_digest}",
+    )
+
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
+        "serialNumber": f"urn:uuid:{serial_uuid}",
         "version": 1,
-        "metadata": {
-            "tools": [{"vendor": "salus-lang", "name": "generate_release_sbom.py", "version": salus_ver}],
-            "component": meta_comp,
-        },
-        "components": list(by_name.values()),
+        "metadata": metadata,
+        "components": components,
     }
 
 
