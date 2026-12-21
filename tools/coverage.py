@@ -117,6 +117,16 @@ def counts(summary, key):
     return {"count": int(item.get("count", 0)), "covered": int(item.get("covered", 0))}
 
 
+def _in_name_set(rel, names):
+    return rel in names or Path(rel).name in names
+
+
+def _lookup_not_measured(rel, not_measured):
+    if rel in not_measured:
+        return not_measured[rel]
+    return not_measured.get(Path(rel).name)
+
+
 def file_counts(export, proto):
     """llvm-cov export JSON에서 proto 아래(third_party 제외)의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다."""
     proto = str(Path(proto).resolve()) + os.sep
@@ -126,8 +136,9 @@ def file_counts(export, proto):
             name = str(Path(item["filename"]).resolve()) if os.path.isabs(item["filename"]) else item["filename"]
             if not name.startswith(proto):
                 continue
-            rel = name[len(proto):]
-            if rel.startswith("third_party" + os.sep):
+            rel = Path(name[len(proto):]).as_posix()
+            parts = rel.split("/")[:-1]
+            if any(part == "third_party" or part.startswith("build") for part in parts):
                 continue
             found[rel] = {"lines": counts(item["summary"], "lines"), "branches": counts(item["summary"], "branches")}
     return found
@@ -150,26 +161,28 @@ def summarize(merged, per_suite, all_files, sources, rt_sources, not_measured=NO
     사유와 함께 따로 둔다."""
     files, not_listed = [], []
     totals = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
-    shared = set(sources) & set(rt_sources)
     for rel in sorted(merged):
         row = {"file": rel, "lines": merged[rel]["lines"], "branches": merged[rel]["branches"],
                "by_suite": {name: {"lines_covered": data.get(rel, {}).get("lines", {}).get("covered", 0),
                                    "branches_covered": data.get(rel, {}).get("branches", {}).get("covered", 0)}
                             for name, data in per_suite.items()}}
-        if rel in not_measured:
-            not_listed.append({"file": rel, "reason": not_measured[rel],
+        reason = _lookup_not_measured(rel, not_measured)
+        if reason is not None:
+            not_listed.append({"file": rel, "reason": reason,
                                "lines": row["lines"], "branches": row["branches"]})
             continue
-        if rel in shared:
+        if _in_name_set(rel, sources) and _in_name_set(rel, rt_sources):
             row["note"] = SHARED_NOTE
         for key in ("lines", "branches"):
             row[key] = dict(row[key], percent=percent(row[key]))
             add(totals[key], row[key])
         files.append(row)
     for rel in sorted(set(all_files) - set(merged)):
-        if rel.endswith(".cpp") and rel in rt_sources and rel not in sources:
+        in_rt = _in_name_set(rel, rt_sources)
+        in_src = _in_name_set(rel, sources)
+        if rel.endswith(".cpp") and in_rt and not in_src:
             reason = RUNTIME_ONLY
-        elif rel.endswith(".cpp") and rel not in sources:
+        elif rel.endswith(".cpp") and not in_src:
             reason = UNLISTED
         else:
             reason = NO_REGIONS
@@ -182,7 +195,7 @@ def summarize(merged, per_suite, all_files, sources, rt_sources, not_measured=NO
 def suite_totals(data, excluded_files):
     total = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
     for rel, item in data.items():
-        if rel in excluded_files:
+        if _in_name_set(rel, excluded_files):
             continue
         for key in total:
             add(total[key], item[key])
@@ -365,8 +378,16 @@ def export(llvm_profdata, llvm_cov, raws, binary, work, name):
 
 
 def source_files():
-    return sorted(p.relative_to(PROTO).as_posix() for p in PROTO.iterdir()
-                  if p.is_file() and p.suffix in (".cpp", ".hpp"))
+    files = []
+    for p in PROTO.rglob("*"):
+        if not p.is_file() or p.suffix not in (".cpp", ".hpp"):
+            continue
+        rel = p.relative_to(PROTO).as_posix()
+        parts = rel.split("/")[:-1]
+        if any(part == "third_party" or part.startswith("build") for part in parts):
+            continue
+        files.append(rel)
+    return sorted(files)
 
 
 def measure(args):

@@ -50,6 +50,7 @@ import suite_runner  # noqa: E402
 
 ROOT = suite_runner.ROOT
 PROTO_REL = "compiler/prototype"
+LAYER_DIRS = ("frontend", "typeck", "mir", "codegen", "runtime", "cli")
 BUILD = "build"                      # 작업 공간 사본 안의 빌드 디렉터리다(저장소의 build와는 다른 디렉터리).
 RESULTS_DIR = "review/mutation"
 EQUIVALENT = "review/mutation/equivalent.json"
@@ -724,17 +725,32 @@ def main(argv=None):
         return 2
 
 
-def run(args):
-    file = args.file
-    source_path = ROOT / PROTO_REL / file
-    if "/" in file or not source_path.is_file():
+def resolve_proto_rel(root, file):
+    parts = Path(file).parts
+    if not file or Path(file).is_absolute() or ".." in parts:
         raise Infra(f"{PROTO_REL}/{file}이(가) 없다")
+    base = root / PROTO_REL
+    direct = base / file
+    if direct.is_file():
+        return Path(file).as_posix()
+    if "/" not in file and "\\" not in file:
+        for layer in LAYER_DIRS:
+            cand = base / layer / file
+            if cand.is_file():
+                return f"{layer}/{file}"
+    raise Infra(f"{PROTO_REL}/{file}이(가) 없다")
+
+
+def run(args):
+    file_rel = resolve_proto_rel(ROOT, args.file)
+    file = Path(file_rel).name
+    source_path = ROOT / PROTO_REL / file_rel
     text = source_path.read_text(encoding="utf-8")
     source_hash = sha256(text.encode("utf-8"))
     sites = find_sites(text, file)
     line_ranges = [parse_line_range(item) for item in args.lines]
     shard = parse_shard(args.shard) if args.shard is not None else None
-    diff_ranges = diff_line_ranges(ROOT, args.diff, file) if args.diff is not None else None
+    diff_ranges = diff_line_ranges(ROOT, args.diff, file_rel) if args.diff is not None else None
     scoped = bool(args.diff is not None or line_ranges or shard is not None)
     selected_sites = filter_sites(sites, diff_ranges=diff_ranges, line_ranges=line_ranges, shard=shard)
     if args.list:
@@ -892,7 +908,7 @@ def run(args):
                     if not pending:
                         return
                     mutant_id = pending.pop()
-                outcome = judge(site_by_id[mutant_id], text, file, workspace, plan, timeouts, jobs)
+                outcome = judge(site_by_id[mutant_id], text, file_rel, workspace, plan, timeouts, jobs)
                 if stop.is_set():
                     return   # 중단 중에 끝난 판정은 묶음을 강제로 끝낸 결과일 수 있어 남기지 않는다
                 with lock:
@@ -934,7 +950,7 @@ def run(args):
         if previous_handler is not None:
             signal.signal(signal.SIGTERM, previous_handler)
         for workspace in workspaces:
-            restore(workspace, file, text)
+            restore(workspace, file_rel, text)
         after_clean = git(ROOT, "diff", "--quiet", "--", PROTO_REL).returncode == 0
         if sha256(source_path.read_bytes()) != source_hash or (before_clean and not after_clean):
             print(f"경고: 작업 트리의 {PROTO_REL}가 바뀌었다. git diff -- {PROTO_REL}로 확인한다", file=sys.stderr)

@@ -80,7 +80,7 @@ UNIT_MAKEFILE = """\
 UNIT_OBJECTS := $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS))
 .PHONY: salus-frontend-unit
 salus-frontend-unit:
-\t$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(CXXFLAGS) -I. -c -o "$$SALUS_UNIT_OUT.o" "$$SALUS_UNIT_SOURCE"
+\t$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(CXXFLAGS) $(INC_FLAGS) -c -o "$$SALUS_UNIT_OUT.o" "$$SALUS_UNIT_SOURCE"
 \t$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$$SALUS_UNIT_OUT" "$$SALUS_UNIT_OUT.o" $(call quote,$(UNIT_OBJECTS)) $(NATIVE_LOADER_LIBS)
 """
 # Makefile의 OBJECTS(addprefix)와 quote(큰따옴표)가 그대로 다루지 못하는 빌드 디렉터리 경로 글자다.
@@ -216,7 +216,8 @@ int main() {
            parent.fields.size() != 1 || parent.fields.front().pattern.lo != 7;
 }
 """
-        build = subprocess.run([native_cxx, "-std=c++20", "-I", str(PROTOTYPE), "-x", "c++", "-", "-o", str(exe)],
+        build = subprocess.run([native_cxx, "-std=c++20", "-I", str(PROTOTYPE), "-I", str(PROTOTYPE / "frontend"),
+                                "-x", "c++", "-", "-o", str(exe)],
                                input=source, capture_output=True, text=True, timeout=60)
         self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
         run = subprocess.run([exe], capture_output=True, text=True, timeout=60)

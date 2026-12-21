@@ -2123,10 +2123,10 @@ class MirSwitch(NamedTuple):
 
 
 MIR_SWITCHES = (
-    MirSwitch("type.kind", "compiler/prototype/analysis.hpp", "Kind"),
-    MirSwitch("e.kind", "compiler/prototype/syntax.hpp", "Expr::Kind"),
-    MirSwitch("meta.method", "compiler/prototype/analysis.hpp", "Method"),
-    MirSwitch("meta.builtin", "compiler/prototype/analysis.hpp", "Builtin"),
+    MirSwitch("type.kind", "compiler/prototype/typeck/analysis.hpp", "Kind"),
+    MirSwitch("e.kind", "compiler/prototype/frontend/syntax.hpp", "Expr::Kind"),
+    MirSwitch("meta.method", "compiler/prototype/typeck/analysis.hpp", "Method"),
+    MirSwitch("meta.builtin", "compiler/prototype/typeck/analysis.hpp", "Builtin"),
 )
 # 컴파일러 소스 전체의 "E_MIR" 문자열 리터럴 위치별 개수다. 지금은 mir_lower.cpp의 unsupported() 본문 하나다.
 E_MIR_LITERALS = {"mir_lower.cpp": 1}
@@ -2142,7 +2142,12 @@ def without_comments(text):
 
 def compiler_sources():
     """compiler/prototype의 C++ 소스·헤더 {파일 이름: 내용}이다."""
-    return {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / "compiler/prototype").glob("*.[ch]pp"))}
+    proto = ROOT / "compiler/prototype"
+    return {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted(proto.rglob("*.[ch]pp"))
+        if not any(part == "third_party" or part.startswith("build") for part in path.relative_to(proto).parts[:-1])
+    }
 
 
 def source_codes():

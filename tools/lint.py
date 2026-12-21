@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = ROOT / "compiler/prototype"
+LAYER_DIRS = ("frontend", "typeck", "mir", "codegen", "runtime", "cli")
 STD_FLAGS = ("-std=c++20", "-pthread")
 BASE_WARNINGS = ("-Wall", "-Wextra", "-Wpedantic")  # Makefile의 WARN_FLAGS와 같다
 ENABLED = (
@@ -67,10 +68,26 @@ def compiler():
 
 
 def sources(directory):
-    files = sorted(directory.glob("*.cpp"))
+    files = []
+    for path in directory.rglob("*.cpp"):
+        if not path.is_file():
+            continue
+        parts = path.relative_to(directory).parts[:-1]
+        if any(part == "third_party" or part.startswith("build") for part in parts):
+            continue
+        files.append(path)
+    files.sort()
     if not files:
         raise LintError(f"검사할 소스가 없다: {directory}")
     return files
+
+
+def include_flags(source_dir):
+    flags = ["-I."]
+    for layer in LAYER_DIRS:
+        if (source_dir / layer).is_dir():
+            flags.append(f"-I{layer}")
+    return flags
 
 
 def supported(cxx, flags):
@@ -87,22 +104,23 @@ def supported(cxx, flags):
     return [flag for flag in flags if flag not in unknown], sorted(unknown)
 
 
-def check_one(cxx, source, flags):
+def check_one(cxx, source, flags, source_dir):
     """(종료 코드, 출력). 출력은 표준 오류다(-fsyntax-only는 표준 출력에 쓰지 않는다)."""
-    argv = [cxx, "-fsyntax-only", *STD_FLAGS, *flags, "-Werror=unknown-warning-option", source.name]
+    rel = source.relative_to(source_dir).as_posix()
+    argv = [cxx, "-fsyntax-only", *STD_FLAGS, *include_flags(source_dir), *flags, "-Werror=unknown-warning-option", rel]
     try:
-        run = subprocess.run(argv, cwd=source.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        run = subprocess.run(argv, cwd=source_dir, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise LintError(f"{TIMEOUT}초 시간 초과: {source.name}")
+        raise LintError(f"{TIMEOUT}초 시간 초과: {rel}")
     except OSError as exc:
         raise LintError(f"실행 실패: {cxx}: {exc}")
     return run.returncode, (run.stdout + run.stderr).decode("utf-8", "replace")
 
 
-def check_all(cxx, files, flags, workers):
+def check_all(cxx, files, flags, workers, source_dir):
     """파일마다 컴파일러를 한 번 부른다. 파일 순서대로 (파일, 종료 코드, 출력)을 돌려준다."""
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda path: check_one(cxx, path, flags), files))
+        results = list(pool.map(lambda path: check_one(cxx, path, flags, source_dir), files))
     return [(path, rc, text) for path, (rc, text) in zip(files, results)]
 
 
@@ -131,7 +149,7 @@ def lint(directory, workers):
                                                      else "켠 경고(ENABLED) 가운데 이 컴파일러가 아는 것이 없다")
                         + ("" if not unknown else " · 지원하지 않음: " + ", ".join(unknown)))
     lines, failed, broken = [], 0, []
-    for path, rc, text in check_all(cxx, files, [*flags, "-Werror"], workers):
+    for path, rc, text in check_all(cxx, files, [*flags, "-Werror"], workers, directory):
         if rc == 0:
             continue
         if COMPILE_ERROR.search(text) or not findings(text):  # 헤더 없음 같은 컴파일 오류다
@@ -155,7 +173,7 @@ def withheld(directory, workers):
     files = sources(directory)
     counts = {}
     flags, unknown = supported(cxx, [*BASE_WARNINGS, *WITHHELD])
-    for _, _, text in check_all(cxx, files, flags, workers):
+    for _, _, text in check_all(cxx, files, flags, workers, directory):
         for loc, flag in set(findings(text)):
             counts.setdefault(flag, set()).add(loc)
     ranked = sorted(counts.items(), key=lambda item: (-len(item[1]), item[0]))

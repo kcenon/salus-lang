@@ -647,6 +647,56 @@ export fn main() -> i32 {
             self.assertEqual(run.returncode, 0, f"neg charset failed rc={run.returncode} stderr={run.stderr}")
             self.assertIn("SALUS_NEG_CHARSET_OK", run.stdout)
 
+    def test_unstopped_scp_atexit_teardown(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
+
+        harness_c = """
+#include "salus_rt_pacs.h"
+#include <stdlib.h>
+#include <unistd.h>
+
+static int32_t g_srv_handle = 0;
+
+static void verify_scp_stopped(void) {
+    if (g_srv_handle <= 0) _Exit(10);
+    if (salus_rt_dimse_scp_port(g_srv_handle) != SALUS_PACS_ERR_NOT_FOUND) _Exit(11);
+    if (salus_rt_dimse_scp_stop(g_srv_handle) != SALUS_PACS_ERR_NOT_FOUND) _Exit(12);
+}
+
+int main(void) {
+    if (atexit(verify_scp_stopped) != 0) return 1;
+    g_srv_handle = salus_rt_dimse_echo_scp_start("EXIT_TEST_SCP", 0);
+    if (g_srv_handle <= 0) return 2;
+    if (salus_rt_dimse_scp_port(g_srv_handle) <= 0) return 3;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+            c_src = tmpdir / "scp_atexit.c"
+            c_bin = tmpdir / "scp_atexit"
+            c_src.write_text(harness_c, encoding="utf-8")
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", str(c_src), str(shim_obj), "-lpthread", *ldflags, "-o", str(c_bin)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            run = subprocess.run([str(c_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"atexit SCP teardown check failed rc={run.returncode} stderr={run.stderr}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

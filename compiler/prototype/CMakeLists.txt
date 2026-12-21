@@ -23,6 +23,7 @@ option(SALUS_ENABLE_FUZZER "Enable libFuzzer instrumentation (fuzzer-no-link)" O
 option(SALUS_REPRODUCIBLE "Enable deterministic reproducible build flags" OFF)
 
 find_package(Threads REQUIRED)
+include(GNUInstallDirs)
 
 set(SALUS_WARN_FLAGS)
 set(SALUS_COMPILER_FRAME_FLAGS)
@@ -63,59 +64,107 @@ if(SALUS_ENABLE_FUZZER)
   list(APPEND SALUS_INST_LINK_FLAGS -fsanitize=fuzzer-no-link)
 endif()
 
-set(SALUS_COMPILER_LIB_SOURCES
-  parse.cpp
-  project.cpp
-  modules.cpp
-  format.cpp
-  units.cpp
-  i32.cpp
-  scalar_io.cpp
-  io_reactor.cpp
-  live_io.cpp
-  spatial.cpp
-  ownership.cpp
-  replay_fingerprint.cpp
-  schedule_path.cpp
-  schedule_tape.cpp
-  recording.cpp
-  recording_file.cpp
-  cli_recording.cpp
-  cli_test.cpp
-  cli_trace.cpp
-  cli_impact.cpp
-  cli_lsp.cpp
-  cli_pkg.cpp
-  cli_sbom.cpp
-  git_history.cpp
-  scheduler.cpp
-  cpu_job_pool.cpp
-  task_runtime.cpp
-  engine_types.cpp
-  engine_interpreter.cpp
-  engine_checker_decls.cpp
-  engine_checker_expr.cpp
-  engine_checker_calls.cpp
-  engine.cpp
-  repl.cpp
-  navigation.cpp
-  mir_lower.cpp
-  mir_vm.cpp
-  mir_breakpoints.cpp
-  reload_interface.cpp
-  mir_reload.cpp
-  mir_debug.cpp
-  mir_llvm_support.cpp
-  mir_llvm.cpp
-  native_build.cpp
-  native_text.cpp
-  native_arrays.cpp
-  native_object.cpp
-  third_party/monocypher/monocypher.c
+set(SALUS_LAYER_INCLUDE_DIRS
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/frontend"
+  "${CMAKE_CURRENT_SOURCE_DIR}/typeck"
+  "${CMAKE_CURRENT_SOURCE_DIR}/mir"
+  "${CMAKE_CURRENT_SOURCE_DIR}/codegen"
+  "${CMAKE_CURRENT_SOURCE_DIR}/runtime"
+  "${CMAKE_CURRENT_SOURCE_DIR}/cli"
 )
 
-add_library(salus_compiler_lib STATIC ${SALUS_COMPILER_LIB_SOURCES})
-target_include_directories(salus_compiler_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+function(salus_add_compiler_layer target_name)
+  add_library(${target_name} OBJECT ${ARGN})
+  target_include_directories(${target_name} PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
+  target_compile_options(${target_name} PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
+    ${SALUS_COMPILER_FRAME_FLAGS}
+    ${SALUS_INST_COMPILE_FLAGS}
+  )
+  target_link_libraries(${target_name} PUBLIC Threads::Threads)
+  if(SALUS_ENABLE_COVERAGE)
+    # Match tools/coverage.py. The native driver links salus_rt into user programs
+    # without the LLVM profiling runtime, so only instrument the compiler itself.
+    target_compile_options(${target_name} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+  endif()
+endfunction()
+
+salus_add_compiler_layer(salus_frontend_obj
+  frontend/parse.cpp
+  frontend/project.cpp
+  frontend/modules.cpp
+  frontend/format.cpp
+  frontend/units.cpp
+  frontend/i32.cpp
+  frontend/spatial.cpp
+  frontend/navigation.cpp
+)
+
+salus_add_compiler_layer(salus_typeck_obj
+  typeck/ownership.cpp
+  typeck/engine_types.cpp
+  typeck/engine_interpreter.cpp
+  typeck/engine_checker_decls.cpp
+  typeck/engine_checker_expr.cpp
+  typeck/engine_checker_calls.cpp
+  typeck/engine.cpp
+)
+
+salus_add_compiler_layer(salus_mir_obj
+  mir/mir_lower.cpp
+  mir/mir_vm.cpp
+  mir/mir_breakpoints.cpp
+  mir/reload_interface.cpp
+  mir/mir_reload.cpp
+  mir/mir_debug.cpp
+  mir/replay_fingerprint.cpp
+  mir/schedule_path.cpp
+  mir/schedule_tape.cpp
+  mir/recording.cpp
+  mir/recording_file.cpp
+)
+
+salus_add_compiler_layer(salus_codegen_obj
+  codegen/mir_llvm_support.cpp
+  codegen/mir_llvm.cpp
+  codegen/native_build.cpp
+)
+
+salus_add_compiler_layer(salus_runtime_support_obj
+  runtime/scalar_io.cpp
+  runtime/io_reactor.cpp
+  runtime/live_io.cpp
+  runtime/scheduler.cpp
+  runtime/cpu_job_pool.cpp
+  runtime/task_runtime.cpp
+  runtime/native_text.cpp
+  runtime/native_arrays.cpp
+  runtime/native_object.cpp
+)
+
+salus_add_compiler_layer(salus_cli_obj
+  cli/cli_recording.cpp
+  cli/cli_test.cpp
+  cli/cli_trace.cpp
+  cli/cli_impact.cpp
+  cli/cli_lsp.cpp
+  cli/cli_pkg.cpp
+  cli/cli_sbom.cpp
+  cli/git_history.cpp
+  cli/repl.cpp
+)
+
+add_library(salus_compiler_lib STATIC
+  $<TARGET_OBJECTS:salus_frontend_obj>
+  $<TARGET_OBJECTS:salus_typeck_obj>
+  $<TARGET_OBJECTS:salus_mir_obj>
+  $<TARGET_OBJECTS:salus_codegen_obj>
+  $<TARGET_OBJECTS:salus_runtime_support_obj>
+  $<TARGET_OBJECTS:salus_cli_obj>
+  third_party/monocypher/monocypher.c
+)
+target_include_directories(salus_compiler_lib PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
 target_compile_options(salus_compiler_lib PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
   ${SALUS_COMPILER_FRAME_FLAGS}
@@ -124,14 +173,12 @@ target_compile_options(salus_compiler_lib PRIVATE
 target_link_libraries(salus_compiler_lib PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 target_link_options(salus_compiler_lib PUBLIC ${SALUS_INST_LINK_FLAGS})
 
-add_executable(salus main.cpp)
+add_executable(salus cli/main.cpp)
 target_compile_options(salus PRIVATE ${SALUS_WARN_FLAGS} ${SALUS_COMPILER_FRAME_FLAGS} ${SALUS_INST_COMPILE_FLAGS})
 target_link_libraries(salus PRIVATE salus_compiler_lib)
 target_link_options(salus PRIVATE ${SALUS_INST_LINK_FLAGS})
 
 if(SALUS_ENABLE_COVERAGE)
-  # Match tools/coverage.py. The native driver links salus_rt into user programs
-  # without the LLVM profiling runtime, so only instrument the compiler itself.
   foreach(target salus_compiler_lib salus)
     target_compile_options(${target} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
   endforeach()
@@ -139,35 +186,35 @@ if(SALUS_ENABLE_COVERAGE)
 endif()
 
 set(SALUS_RT_SOURCES
-  native_runtime.cpp
-  native_live_io.cpp
-  native_arrays.cpp
-  native_object.cpp
-  native_owned.cpp
-  native_sync.cpp
-  native_observe.cpp
-  native_tasks.cpp
-  native_text.cpp
-  native_record.cpp
-  native_rt_pool.cpp
-  native_rt_exec.cpp
-  recording.cpp
-  recording_file.cpp
-  replay_fingerprint.cpp
-  schedule_path.cpp
-  schedule_tape.cpp
-  scheduler.cpp
-  cpu_job_pool.cpp
-  task_runtime.cpp
-  scalar_io.cpp
-  io_reactor.cpp
-  live_io.cpp
-  spatial.cpp
+  runtime/native_runtime.cpp
+  runtime/native_live_io.cpp
+  runtime/native_arrays.cpp
+  runtime/native_object.cpp
+  runtime/native_owned.cpp
+  runtime/native_sync.cpp
+  runtime/native_observe.cpp
+  runtime/native_tasks.cpp
+  runtime/native_text.cpp
+  runtime/native_record.cpp
+  runtime/native_rt_pool.cpp
+  runtime/native_rt_exec.cpp
+  mir/recording.cpp
+  mir/recording_file.cpp
+  mir/replay_fingerprint.cpp
+  mir/schedule_path.cpp
+  mir/schedule_tape.cpp
+  runtime/scheduler.cpp
+  runtime/cpu_job_pool.cpp
+  runtime/task_runtime.cpp
+  runtime/scalar_io.cpp
+  runtime/io_reactor.cpp
+  runtime/live_io.cpp
+  frontend/spatial.cpp
   third_party/monocypher/monocypher.c
 )
 
 add_library(salus_rt STATIC ${SALUS_RT_SOURCES})
-target_include_directories(salus_rt PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(salus_rt PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
 target_compile_options(salus_rt PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
   ${SALUS_RT_FRAME_FLAGS}
@@ -177,3 +224,37 @@ target_compile_options(salus_rt PRIVATE
 )
 target_link_libraries(salus_rt PUBLIC Threads::Threads)
 target_link_options(salus_rt PUBLIC ${SALUS_INST_LINK_FLAGS})
+
+install(TARGETS salus
+  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+install(TARGETS salus_rt
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/salus"
+)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/salus")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib/salus"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/salus/stdlib"
+  )
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/abi")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/abi"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/salus/runtime"
+  )
+endif()
+foreach(_salus_notice LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../${_salus_notice}")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../${_salus_notice}"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/salus"
+    )
+  endif()
+endforeach()
+
+set(SALUS_PKG_VERSION "0.2.0-alpha.2")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _salus_version_raw)
+  string(STRIP "${_salus_version_raw}" SALUS_PKG_VERSION)
+endif()
+set(CPACK_PACKAGE_NAME "salus")
+set(CPACK_PACKAGE_VERSION "${SALUS_PKG_VERSION}")
+set(CPACK_GENERATOR "TGZ")
+include(CPack)

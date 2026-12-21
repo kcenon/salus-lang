@@ -457,6 +457,81 @@ class CliCrossTargetTest(unittest.TestCase):
             self.assertFalse((prefix / "bin" / "salus").exists())
             self.assertFalse((prefix / "share" / "salus").exists())
 
+    def test_cmake_install_prefix_builds_and_runs_standalone(self) -> None:
+        cmake = shutil.which("cmake")
+        if not cmake:
+            self.skipTest("cmake not installed")
+        with tempfile.TemporaryDirectory() as d:
+            tmp = pathlib.Path(d)
+            build_dir = tmp / "cmake-build"
+            prefix = tmp / "prefix"
+            home_dir = tmp / "empty-home"
+            cache_dir = tmp / "cache"
+            home_dir.mkdir()
+            cache_dir.mkdir()
+
+            cfg = subprocess.run(
+                [cmake, "-S", str(ROOT / "compiler/prototype"), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(cfg.returncode, 0, cfg.stdout + cfg.stderr)
+
+            bld = subprocess.run(
+                [cmake, "--build", str(build_dir), f"-j{os.cpu_count() or 2}"],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
+
+            inst = subprocess.run(
+                [cmake, "--install", str(build_dir), "--prefix", str(prefix)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+
+            installed_salus = prefix / "bin" / "salus"
+            self.assertTrue(installed_salus.is_file())
+            self.assertTrue(
+                any((prefix / lib_dir / "salus" / "libsalus_rt.a").is_file() for lib_dir in ("lib", "lib64")),
+                "installed libsalus_rt.a missing under lib/salus or lib64/salus",
+            )
+            self.assertTrue((prefix / "share/salus/stdlib/salus/strings.sal").is_file())
+            self.assertTrue((prefix / "share/salus/runtime/abi/salus_rt_pool.h").is_file())
+
+            app_src = tmp / "install_smoke.sal"
+            app_bin = tmp / "install_smoke"
+            app_src.write_text(
+                "module install_smoke;\n"
+                "import salus.strings;\n\n"
+                "export fn main() -> i32 {\n"
+                '    let s: str = strings::trim("  salus-installed  ");\n'
+                '    if s != "salus-installed" { return 1; }\n'
+                "    io::println(s);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("SALUS_HOME", "SALUS_STDLIB_DIR", "XDG_DATA_HOME")}
+            clean_env["HOME"] = str(home_dir)
+            clean_env["SALUS_CACHE_DIR"] = str(cache_dir)
+            build_app = subprocess.run(
+                [str(installed_salus), "build", "-o", str(app_bin), str(app_src)],
+                cwd=tmp,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(build_app.returncode, 0, build_app.stdout + build_app.stderr)
+            run_app = subprocess.run([str(app_bin)], cwd=tmp, env=clean_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_app.returncode, 0, run_app.stdout + run_app.stderr)
+            self.assertEqual(run_app.stdout, "salus-installed\n")
+
     def test_release_workflow_covers_linux_amd64_arm64_and_macos_arm64(self) -> None:
         self.assertTrue(WORKFLOW.is_file())
         text = WORKFLOW.read_text(encoding="utf-8")

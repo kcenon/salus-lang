@@ -53,9 +53,9 @@ jobs:
           cmake --build compiler/prototype/build-cmake -j"$(nproc)"
           test -f compiler/prototype/build-cmake/compile_commands.json
 
-      - name: Run clang-tidy in parallel across compiler/prototype/*.cpp
+      - name: Run clang-tidy in parallel across compiler/prototype layers
         run: |
-          find compiler/prototype -maxdepth 1 -name '*.cpp' -print0 \
+          find compiler/prototype/frontend compiler/prototype/typeck compiler/prototype/mir compiler/prototype/codegen compiler/prototype/runtime compiler/prototype/cli -name '*.cpp' -print0 \
             | sort -z \
             | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p compiler/prototype/build-cmake --quiet
 

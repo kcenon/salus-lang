@@ -27,7 +27,7 @@ def row(rows, case_id):
 class OpcodeInventory(unittest.TestCase):
     def setUp(self):
         repo = ROOT.parents[1]
-        self.header = (repo / "compiler/prototype/mir.hpp").read_text(encoding="utf-8")
+        self.header = (repo / "compiler/prototype/mir/mir.hpp").read_text(encoding="utf-8")
         self.inventory = (repo / "docs/prereg/g2-mir-inventory.md").read_text(encoding="utf-8")
         self.points = [point["id"] for point in read(ROOT / "plan.json")["points"]]
 

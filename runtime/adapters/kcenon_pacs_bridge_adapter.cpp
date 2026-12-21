@@ -1263,11 +1263,34 @@ struct DimseServerSlot {
 struct ServerRegistry {
     std::mutex mu;
     salus::kcenon_rt::GenSlotTable<std::shared_ptr<DimseServerSlot>, kMaxServers> table;
+
+    ~ServerRegistry() {
+        std::vector<std::shared_ptr<DimseServerSlot>> remaining;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            remaining = table.drain_locked();
+        }
+        for (auto& server : remaining) {
+            if (server) server->stop_and_join();
+        }
+    }
 };
 
 ServerRegistry& server_registry() noexcept {
-    static auto* const reg = new ServerRegistry();
-    return *reg;
+    static ServerRegistry reg;
+    return reg;
+}
+
+void stop_all_servers_atexit() noexcept {
+    std::vector<std::shared_ptr<DimseServerSlot>> remaining;
+    {
+        auto& reg = server_registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        remaining = reg.table.drain_locked();
+    }
+    for (auto& server : remaining) {
+        if (server) server->stop_and_join();
+    }
 }
 
 std::shared_ptr<DimseServerSlot> lookup_server(int32_t handle) noexcept {
@@ -1569,6 +1592,10 @@ int32_t start_scp_common(const char* ae_title, int32_t port, const char* store_d
             (void)reg.table.take_locked(handle, dropped);
             return SALUS_PACS_ERR_IO;
         }
+        static std::once_flag s_scp_atexit_once;
+        std::call_once(s_scp_atexit_once, []() noexcept {
+            (void)std::atexit(stop_all_servers_atexit);
+        });
         return handle;
     } catch (...) {
         return SALUS_PACS_ERR_IO;

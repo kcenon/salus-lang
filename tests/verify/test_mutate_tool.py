@@ -97,7 +97,7 @@ class SiteFinding(unittest.TestCase):
 
     def test_list_is_deterministic(self):
         # 같은 소스에서 ID나 순서가 달라지면 재개와 동치 기록이 다른 변이를 가리킨다.
-        text = (ROOT / "compiler/prototype/units.cpp").read_text(encoding="utf-8")
+        text = (ROOT / "compiler/prototype/frontend/units.cpp").read_text(encoding="utf-8")
         first, second = mutate.find_sites(text, "units.cpp"), mutate.find_sites(text, "units.cpp")
         self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
         self.assertEqual(sorted(first, key=lambda s: s["start"]), first)
