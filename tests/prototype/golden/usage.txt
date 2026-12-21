@@ -1,7 +1,7 @@
 usage: salus <command> [options] [target]
 
 Core CLI Commands:
-  salus new [--template basic|service|gateway] [--backend standalone|kcenon] DIR
+  salus new [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR
   salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]
   salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE
   salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME
@@ -17,7 +17,7 @@ Verification, Debugging & Compliance Commands:
   salus verify FILE.salproj
   salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
   salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
-  salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+  salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
   salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE
   salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
   salus replay SESSION.salrec [--sources-from DIR [--require-source-auth]] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]
@@ -125,7 +125,7 @@ Details:
          --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it
          (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record
   build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)
-         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime
+         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime (libsalus_rt_sanitized.a)
          a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE
          an executable (or emit-llvm output linked with libsalus_rt.a) accepts --record SESSION.salrec
          [--embed-input] [--input FILE] [--schedule ORDER]: it saves the same encrypted recording as run --record

@@ -4,6 +4,7 @@ const vscode = require("vscode");
 const { projectEntry } = require("./compiler.cjs");
 const { readConfigPath, validFingerprint, validPath, reportFileName, exploreReport, makeProfile, saveRecord, removeRecord,
   profiles, resultLabel } = require("./replay-profiles.cjs");
+const { t } = require("./i18n.cjs");
 
 // 경로 토큰과 입력 지문을 한 인수 묶음으로 복원한다. 입력을 명시적으로 비운 경우도 기본값과 구별한다.
 function scheduleArgs({schedulePath, scheduleInput, scheduleFingerprint} = {}) {
@@ -13,14 +14,14 @@ function scheduleArgs({schedulePath, scheduleInput, scheduleFingerprint} = {}) {
 
 function resolveSchedule(config, folder, program) {
   if (config.schedulePath !== undefined && !validPath(config.schedulePath)) {
-    throw new Error("schedulePath에 스케줄 탐색 결과의 v1 경로를 입력하세요.");
+    throw new Error(t("Enter a v1 schedule path from schedule exploration in schedulePath."));
   }
   if (config.scheduleFingerprint !== undefined && (!config.schedulePath || !validFingerprint(config.scheduleFingerprint))) {
-    throw new Error("scheduleFingerprint에는 해당 스케줄 탐색에서 받은 원본·입력 식별값이 필요합니다.");
+    throw new Error(t("scheduleFingerprint requires the source/input digest from matching schedule exploration."));
   }
   if (config.scheduleInput === undefined) return config;
   if (!config.schedulePath || typeof config.scheduleInput !== "string" || !config.scheduleInput) {
-    throw new Error("scheduleInput에는 schedulePath와 함께 사용할 입력 파일의 경로를 지정하세요.");
+    throw new Error(t("Specify an input file path in scheduleInput for use with schedulePath."));
   }
   const base = folder?.uri.fsPath || path.dirname(program);
   return { ...config, scheduleInput: path.resolve(base, readConfigPath(config.scheduleInput, base)) };
@@ -46,7 +47,7 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   const args = ["run", "--engine", "mir", "--explore-schedules", "--max-schedules", String(config.get("maxSchedules", 256)),
     "--schedule-depth", String(config.get("depth", 8)), ...scheduleArgs({scheduleInput: input})];
   const explored = await vscode.window.withProgress({
-    location: vscode.ProgressLocation.Notification, title: "Salus 태스크 스케줄 탐색", cancellable: true
+    location: vscode.ProgressLocation.Notification, title: t("Salus Schedule Exploration"), cancellable: true
   }, async (_, token) => {
     const controller = new AbortController();
     const listener = token.onCancellationRequested(() => controller.abort());
@@ -58,7 +59,7 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   if (!explored) return;
   const {report} = explored;
   const items = report.outcomes.map(o => ({
-    label: "반환값 " + resultLabel(o), description: o.runs + "회", detail: o.schedulePath, panic: false, result: o.result,
+    label: t("Return {0}", resultLabel(o)), description: t("{0} runs", o.runs), detail: o.schedulePath, panic: false, result: o.result,
     ...(o.resultKind !== undefined ? {resultKind: o.resultKind} : {})
   }));
   const failed = report.status === "panic";
@@ -67,30 +68,30 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   // UTF-8이 아닌 경로 바이트("fileEncoding":"hex")는 16진 문자열 대신 원래 이름에 \xNN을 섞어 보여 준다.
   const where = report.failure?.file ? reportFileName(report.failure.file, report.failure.fileEncoding) + " " : "";
   if (failed) items.unshift({
-    label: `런타임 패닉 · ${where}${report.failure.line}행`, detail: report.failure.schedulePath, panic: true, line: report.failure.line,
+    label: t("Runtime Panic - {0}line {1}", where, report.failure.line), detail: report.failure.schedulePath, panic: true, line: report.failure.line,
     ...(linked ? {file: report.failure.file, fileEncoding: report.failure.fileEncoding} : {})
   });
-  const limits = [report.runLimit && "실행 횟수 상한", report.depthLimit && "깊이 상한"].filter(Boolean);
-  const status = failed ? "패닉 발견" : limits.length ? limits.join(" · ") : "모든 경로 완료";
+  const limits = [report.runLimit && t("Run limit"), report.depthLimit && t("Depth limit")].filter(Boolean);
+  const status = failed ? t("Panic found") : limits.length ? limits.join(" · ") : t("All paths explored");
   // 협상하지 않은 연결 보고서(debugger:false)는 이전 판의 디버거 없는 재현만 연다. 디버그·저장 항목은 내지 않는다.
   if (linked && !report.linked.debugger) return replayLinked(target, report, items, input, status, save, replay);
-  const files = linked ? ` · 파일 ${report.linked.sources.length}개` : "";
+  const files = linked ? t(" - {0} files", report.linked.sources.length) : "";
   const extras = save ? [] : [
-    ...(report.fingerprint ? [{label: "$(save) 이 목록에서 재현 구성 저장…", store: true}] : []),
+    ...(report.fingerprint ? [{label: t("$(save) Save replay profile from list..."), store: true}] : []),
     // 연결한 프로그램은 이전 판의 지문 고정 MIR 실행도 계속 고를 수 있다. 디버거·저장과 따로 결과를 다시 고른다.
-    ...(linked ? [{label: "$(terminal) 디버거 없이 MIR 실행으로 재현…", run: true}] : [])];
+    ...(linked ? [{label: t("$(terminal) Replay with MIR interpreter without debugger..."), run: true}] : [])];
   let chosen = await vscode.window.showQuickPick([...items, ...extras], {
-    title: `Salus 스케줄 탐색 · ${report.runs}회 · ${status}${files}`,
-    placeHolder: save ? "저장할 실행 결과를 선택하세요." : "다시 디버그할 실행 결과를 선택하세요."
+    title: t("Salus Schedule Exploration - {0} runs - {1}{2}", report.runs, status, files),
+    placeHolder: save ? t("Select an execution outcome to save.") : t("Select an execution outcome to debug.")
   });
   if (chosen?.run) {
-    const picked = await vscode.window.showQuickPick(items, {title: "MIR 실행으로 재현할 Salus 탐색 결과 선택"});
+    const picked = await vscode.window.showQuickPick(items, {title: t("Select Exploration Outcome for MIR Replay")});
     if (picked) return runLinked(target, picked, report, input, replay);
     return;
   }
   if (chosen?.store) {
     save = true;
-    chosen = await vscode.window.showQuickPick(items, {title: "저장할 Salus 탐색 결과 선택"});
+    chosen = await vscode.window.showQuickPick(items, {title: t("Select Exploration Outcome to Save")});
   }
   if (!chosen) return;
   // 연결한 프로그램의 패닉 기록은 실패한 모듈 파일을 이름에 보여 주려고 보고서의 표기 그대로 담는다.
@@ -100,10 +101,10 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
     ...(chosen.file !== undefined ? {file: chosen.file} : {}), ...(chosen.fileEncoding ? {fileEncoding: chosen.fileEncoding} : {})};
   if (save) {
     await saveRecord(directory, record);
-    vscode.window.showInformationMessage("실행 구성을 저장했습니다. ‘저장한 스케줄 재현’에서 다시 열 수 있습니다.");
+    vscode.window.showInformationMessage(t("Saved replay profile. Open it from 'Replay Saved Schedule'."));
     return;
   }
-  if (!report.fingerprint) vscode.window.showInformationMessage("이 Salus 실행 파일은 소스·입력 식별값 검사를 지원하지 않아 태스크 경로만 재현합니다.");
+  if (!report.fingerprint) vscode.window.showInformationMessage(t("This Salus binary does not support source/input fingerprint checks; replaying task path only."));
   return vscode.debug.startDebugging(folder, makeProfile(record));
 }
 
@@ -112,10 +113,10 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
 async function replayLinked(target, report, items, input, status, save, replay) {
   const files = report.linked.sources.length;
   if (save) vscode.window.showInformationMessage(
-    `로컬 모듈을 가져온 프로그램(파일 ${files}개)의 스케줄은 디버그 재현 구성으로 저장할 수 없습니다. 선택한 경로는 MIR 실행으로 재현합니다.`);
+    t("Linked programs ({0} files) cannot save debug replay profiles with this Salus; running selected path via MIR.", files));
   const chosen = await vscode.window.showQuickPick(items, {
-    title: `Salus 스케줄 탐색 · ${report.runs}회 · ${status} · 파일 ${files}개`,
-    placeHolder: "여러 파일 프로그램은 디버거로 재현할 수 없습니다. 선택한 경로를 MIR 인터프리터로 다시 실행합니다."
+    title: t("Salus Schedule Exploration - {0} runs - {1}{2}", report.runs, status, t(" - {0} files", files)),
+    placeHolder: t("Linked programs cannot be debugged directly here; replaying selected path via MIR.")
   });
   if (!chosen) return;
   return runLinked(target, chosen, report, input, replay);
@@ -126,7 +127,7 @@ function runLinked(target, chosen, report, input, replay) {
   const options = {schedulePath: chosen.detail, scheduleFingerprint: report.fingerprint, scheduleInput: input};
   if (!replay) {
     const command = ["salus", "run", "--engine", "mir", ...scheduleArgs(options), target.source].join(" ");
-    return vscode.window.showInformationMessage("이 경로는 CLI에서 재현하세요: " + command);
+    return vscode.window.showInformationMessage(t("Replay this path in CLI: {0}", command));
   }
   return replay(target, options);
 }
@@ -135,14 +136,14 @@ async function replaySaved(target, directory) {
   const folder = vscode.workspace.getWorkspaceFolder(target.uri);
   const entries = await profiles(directory, uri => uri === target.uri.toString(), folder?.uri.fsPath);
   if (!entries.length) {
-    vscode.window.showInformationMessage("이 파일의 저장된 스케줄이 없습니다. ‘스케줄 재현 구성 저장’에서 결과를 선택하세요.");
+    vscode.window.showInformationMessage(t("No saved schedules for this file. Save one via 'Save Schedule Replay Profile'."));
     return;
   }
   const items = entries.map(entry => ({label: entry.config.name, detail: entry.config.schedulePath, entry}));
-  const choice = await vscode.window.showQuickPick([...items, {label: "$(trash) 저장 항목 삭제…"}], {title: "저장한 Salus 스케줄 재현"});
+  const choice = await vscode.window.showQuickPick([...items, {label: t("$(trash) Delete saved item..."), }], {title: t("Replay Saved Salus Schedule")});
   if (!choice) return;
   if (choice.entry) return vscode.debug.startDebugging(folder, choice.entry.config);
-  const remove = await vscode.window.showQuickPick(items, {title: "삭제할 Salus 스케줄 선택"});
+  const remove = await vscode.window.showQuickPick(items, {title: t("Select Salus Schedule to Delete")});
   if (remove) await removeRecord(directory, remove.entry.key);
 }
 

@@ -1,7 +1,7 @@
 const { execFile } = require("node:child_process");
 const fs = require("node:fs/promises");
-
 const path = require("node:path");
+const { t } = require("./i18n.cjs");
 
 const diagnosticTail = /^:(\d+):(\d+): \[(E_[A-Z0-9_]+)\] (\S.*)$/;
 // 경로에 공백·콜론이 있어도 첫 `:행:열: [코드] ` 앞까지를 파일로 읽는다.
@@ -34,18 +34,18 @@ function parseDiagnostics(stderr, name) {
 }
 
 function toolError(error, stderr, requireMain) {
-  if (error?.name === "AbortError") return new Error("검사가 취소되었습니다.");
+  if (error?.name === "AbortError") return new Error(t("Check was cancelled."));
   if (error?.code === "ENOENT" || error?.code === "EACCES") {
-    return new Error("Salus 검사기를 실행할 수 없습니다. salus.compilerPath와 실행 권한을 확인하세요.");
+    return new Error(t("Cannot run Salus checker. Check salus.compilerPath and execute permissions."));
   }
-  if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return new Error("Salus 검사기의 출력 한도를 초과했습니다.");
-  if (error?.killed) return new Error("Salus 검사가 제한 시간 10초를 초과했습니다.");
-  if (error?.signal) return new Error("Salus 검사기가 비정상 종료했습니다.");
+  if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return new Error(t("Salus checker output exceeded buffer limit."));
+  if (error?.killed) return new Error(t("Salus check timed out after 10 seconds."));
+  if (error?.signal) return new Error(t("Salus checker terminated abnormally."));
   if (error?.code === 2 && stderr.includes("usage: salus check FILE")) {
-    if (!requireMain) return new Error("라이브러리 검사에는 Salus 0.11 이상이 필요합니다. salus.compilerPath를 확인하세요.");
-    return new Error("표준 입력 검사를 지원하는 Salus 컴파일러가 필요합니다. 저장소에서 make -C compiler/prototype을 실행하세요.");
+    if (!requireMain) return new Error(t("Library checks require Salus 0.11 or newer. Check salus.compilerPath."));
+    return new Error(t("A Salus compiler with stdin check support is required. Update salus.compilerPath or install a newer Salus CLI."));
   }
-  return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.compilerPath를 확인하세요.");
+  return new Error(t("Salus checker did not return valid diagnostics. Check salus.compilerPath."));
 }
 
 // .sal은 타입 검사로, .salproj는 선언 파서로 보낸다. 파일을 저장하지 않은 상태에서도 편집 버퍼를 표준 입력에서 읽는다.
@@ -54,9 +54,9 @@ function toolError(error, stderr, requireMain) {
 // 이름이 없으면(제목 없는 문서) editor.sal로 검사하며, 이때 로컬 import는 E_MODULE_UNSUPPORTED가 된다.
 function checkSource(executable, source, signal, requireMain = true, maxErrors = 50, project = false, where = {}) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error("검사가 취소되었습니다."));
+    if (signal?.aborted) return reject(new Error(t("Check was cancelled.")));
     if (!Number.isInteger(maxErrors) || maxErrors < 1 || maxErrors > 0xffffffff)
-      return reject(new Error("salus.lint.maxErrors에 1 이상 4294967295 이하의 정수를 지정하세요."));
+      return reject(new Error(t("Set salus.lint.maxErrors to an integer between 1 and 4294967295.")));
     const options = { encoding: "utf8", signal, timeout: 10000, killSignal: "SIGKILL",
       maxBuffer: Math.max(64, Math.min(maxErrors, 16384)) * 1024, windowsHide: true };
     const name = project ? "editor.salproj" : where.name || "editor.sal";
@@ -77,7 +77,7 @@ function checkSource(executable, source, signal, requireMain = true, maxErrors =
       }
       // 설정된 이전 버전 컴파일러도 이 저장되지 않은 버퍼를 검사할 수 있다.
       if (project && error?.code === 2)
-        return reject(new Error(".salproj 검사에는 Salus 0.33 이상 컴파일러가 필요합니다. salus.compilerPath를 확인하세요."));
+        return reject(new Error(t("Checking .salproj requires Salus 0.33 or newer. Check salus.compilerPath.")));
       if (!project && maxErrors > 1 && error?.code === 2 && stdout === "" &&
           /^usage: salus check (?:\[--library\] )?FILE\r?$/m.test(stderr) &&
           /^ +salus check (?:\[--library\] )?--stdin NAME\r?$/m.test(stderr)) {
@@ -89,7 +89,7 @@ function checkSource(executable, source, signal, requireMain = true, maxErrors =
     child.stdin.on("error", error => {
       if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") return;
       child.kill("SIGKILL");
-      reject(new Error("편집 내용을 Salus 검사기에 전달할 수 없습니다."));
+      reject(new Error(t("Failed to send document content to Salus checker.")));
     });
     child.stdin.end(source, "utf8");
   });
@@ -220,7 +220,7 @@ async function projectInfo(executable, manifest, signal, cache) {
           typeof value.checks === "string" && path.isAbsolute(value.checks) ? { info: value } : undefined);
       } catch { resolve(undefined); }
     }));
-  if (signal?.aborted) throw new Error("검사가 취소되었습니다.");
+  if (signal?.aborted) throw new Error(t("Check was cancelled."));
   if (result) cache.set(manifest, { stamp, executable, info: result.info });
   return result?.info;
 }
@@ -235,7 +235,7 @@ async function findProject(executable, file, top, signal, cache = new Map()) {
     let names = [];
     try { names = (await fs.readdir(directory)).filter(name => name.endsWith(".salproj")).sort(); }
     catch { names = []; }
-    if (signal?.aborted) throw new Error("검사가 취소되었습니다.");
+    if (signal?.aborted) throw new Error(t("Check was cancelled."));
     for (const name of names) {
       const manifest = path.join(directory, name);
       const info = await projectInfo(executable, manifest, signal, cache);

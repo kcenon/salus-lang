@@ -19,7 +19,7 @@ test("saved launch configurations follow the source folder and retain explicitly
   assert.equal(config.scheduleInput, "빈 입력.txt");
   assert.equal(config.stopOnEntry, true);
   assert.equal(config.stopOnPanic, undefined);
-  assert.match(config.name, /반환 \(\)$/);
+  assert.match(config.name, /return \(\)$/);
   assert.equal(makeProfile(record).program, program);
   const external = path.resolve("스케줄 폴더2", "input");
   assert.equal(makeProfile({...record, input: external}, folder).scheduleInput, external);
@@ -57,7 +57,7 @@ test("checked entry results keep distinct saved names and reject contradictory m
   await Promise.all([numeric, err, ok, {...err, result: 5}].map(item => saveRecord(directory, item)));
   const saved = await profiles(directory, () => true, folder);
   assert.equal(saved.length, 3);
-  assert.deepEqual(new Set(saved.map(item => item.config.name.match(/반환 (.*?) · /)[1])), new Set(["1", "Ok()", "Err"]));
+  assert.deepEqual(new Set(saved.map(item => item.config.name.match(/ - return (.*?) · /)[1])), new Set(["1", "Ok()", "Err"]));
 
   const report = {status: "complete", runs: 1, fingerprint: record.fingerprint, outcomes: []};
   const run = outcomes => exploreReport(async () => exited(0, JSON.stringify({...report, outcomes})), BASE, program);
@@ -906,7 +906,7 @@ test("schedule exploration negotiates linked debugging first and keeps the finge
   assert.equal((await exploreReport(plain.run, BASE, "s.sal")).level, "plain");
   assert.equal(plain.calls.length, 3);
   const saving = ancient();
-  await assert.rejects(exploreReport(saving.run, BASE, "s.sal", true), /0\.9\.0 이상/);
+  await assert.rejects(exploreReport(saving.run, BASE, "s.sal", true), /0\.9\.0 or newer/);
   assert.equal(saving.calls.length, 2);
   // 취소하면 다음 단계로 넘어가지 않는다.
   const cancelled = scriptedExplorer([undefined, exited(1, JSON.stringify(linkedReport(false)))]);
@@ -924,9 +924,9 @@ test("only the old syntax refusal downgrades an exploration; other failures and 
     ["first line only", exited(2, "", "salus: unknown, incomplete or repeated option '--debug-sources'\n")],
     ["another option", exited(2, "", "salus: unknown, incomplete or repeated option '--input'\nusage: salus check x\n")],
     ["unsupported protocol", exited(2, "", "salus: unsupported --debug-sources protocol (this salus supports 1)\nusage: salus check x\n")],
-    ["missing input", exited(2, "", "salus: cannot read program input file\n"), /입력 파일을 읽을 수 없습니다/],
+    ["missing input", exited(2, "", "salus: cannot read program input file\n"), /Cannot read input file/],
     ["source diagnostic", exited(1, "", "app.sal:2:8: [E_MODULE_NOT_FOUND] module lib.calc was not found\n")],
-    ["large report", exited("ERR_CHILD_PROCESS_STDIO_MAXBUFFER", valid.slice(0, 40), ""), /너무 큽니다/],
+    ["large report", exited("ERR_CHILD_PROCESS_STDIO_MAXBUFFER", valid.slice(0, 40), ""), /too large/],
     ["missing tool", {error: Object.assign(new Error("spawn salus ENOENT"), {code: "ENOENT"}), stdout: "", stderr: ""}],
     // 협상 질의의 false, 상태와 맞지 않는 종료 코드, 지문 없는 협상 응답은 형식 밖이다. 다시 묻지 않는다.
     ["negotiated false", exited(1, valid)],
@@ -936,12 +936,12 @@ test("only the old syntax refusal downgrades an exploration; other failures and 
     ["one source", exited(1, JSON.stringify(linkedReport(true, {linked: {debugger: true, sources: ["app.sal"]}})))],
     ["no failure file", exited(1, JSON.stringify(linkedReport(true, {failure: {code: "E_RUNTIME", line: 3, column: 9, schedulePath: "v1"}})))]]) {
     const run = scriptedExplorer([reply, exited(1, valid)]);
-    await assert.rejects(exploreReport(run.run, BASE, "app.sal"), message || /스케줄 탐색을 완료하지 못했습니다/, label);
+    await assert.rejects(exploreReport(run.run, BASE, "app.sal"), message || /Schedule exploration did not finish/, label);
     assert.equal(run.calls.length, 1, label);
   }
   // 이전 질의가 true를 내면(형식 밖) 열지 않는다.
   const odd = scriptedExplorer([exited(2, "", OLD_EXPLORE), exited(1, JSON.stringify(linkedReport(true)))]);
-  await assert.rejects(exploreReport(odd.run, BASE, "app.sal"), /스케줄 탐색을 완료하지 못했습니다/);
+  await assert.rejects(exploreReport(odd.run, BASE, "app.sal"), /Schedule exploration did not finish/);
   assert.equal(odd.calls.length, 2);
 });
 
@@ -954,13 +954,13 @@ test("linked panic records name the failing module, keep literal ${...} and hex 
   const left = {...linkedRecord, file: path.join(folder, "src/lib/left.sal")};
   const right = {...linkedRecord, file: path.join(folder, "src/lib/right.sal")};
   const config = makeProfile(left, folder);
-  assert.equal(config.name, "Salus 재현 · app %24{env:HOME}.sal · 패닉 left.sal 3행");
+  assert.equal(config.name, "Salus Replay - app %24{env:HOME}.sal - panic left.sal line 3");
   assert.equal(config.program, "file:./src/app%20%24%7Benv%3AHOME%7D.sal");
   assert.deepEqual([config.stopOnPanic, config.stopOnEntry, config.scheduleInput], [true, undefined, "빈 입력.txt"]);
   // 실행 인수에는 모듈 파일이 들어가지 않는다. 디버거는 패닉한 실제 파일을 CLI에서 받는다.
   assert.equal(JSON.stringify(config).includes("left.sal\""), false);
   const hex = Buffer.concat([Buffer.from(path.join(folder, "src/lib/") + "${x} "), Buffer.from([0xff]), Buffer.from(".sal")]).toString("hex");
-  assert.match(makeProfile({...linkedRecord, file: hex, fileEncoding: "hex"}).name, /· 패닉 %24\{x\} \\xff\.sal 3행$/);
+  assert.match(makeProfile({...linkedRecord, file: hex, fileEncoding: "hex"}).name, / - panic %24\{x\} \\xff\.sal line 3$/);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "salus-linked-saved-"));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));
   const normal = {...linkedRecord, panic: false, line: undefined, result: 1, pathToken: "v1"};
@@ -969,8 +969,10 @@ test("linked panic records name the failing module, keep literal ${...} and hex 
   const entries = await profiles(directory, uri => uri === linkedRecord.uri, folder);
   assert.equal(entries.length, 4);
   assert.deepEqual(entries.map(e => e.config.name.replace(/ · [0-9a-f]{12}$/, "")).sort(), [
-    "Salus 재현 · app %24{env:HOME}.sal · 반환 1", "Salus 재현 · app %24{env:HOME}.sal · 패닉 %24{x} \\xff.sal 3행",
-    "Salus 재현 · app %24{env:HOME}.sal · 패닉 left.sal 3행", "Salus 재현 · app %24{env:HOME}.sal · 패닉 right.sal 3행"]);
+    "Salus Replay - app %24{env:HOME}.sal - panic %24{x} \\xff.sal line 3",
+    "Salus Replay - app %24{env:HOME}.sal - panic left.sal line 3",
+    "Salus Replay - app %24{env:HOME}.sal - panic right.sal line 3",
+    "Salus Replay - app %24{env:HOME}.sal - return 1"]);
   // 저장 파일에는 경로·식별값만 있고 입력 원문이나 소스 원문은 없다.
   for (const name of await fs.readdir(directory)) {
     const saved = JSON.parse(await fs.readFile(path.join(directory, name), "utf8"));
@@ -1003,16 +1005,23 @@ test("records saved by the previous extension keep their keys, names and launch 
   const previous = require(legacyFile);
   const store = path.join(directory, "schedules-v1");
   const single = {...record, panic: true, line: 9, result: undefined};
-  for (const item of [record, single]) await previous.saveRecord(store, item);
-  const before = await previous.profiles(store, () => true, folder);
-  const after = await profiles(store, () => true, folder);
-  assert.deepEqual(after, before);
-  assert.equal(after.length, 2);
-  await saveRecord(store, {...linkedRecord, uri: record.uri, file: "/w/lib/left.sal"});
-  assert.equal((await previous.profiles(store, () => true, folder)).length, 2);
-  assert.equal((await profiles(store, () => true, folder)).length, 3);
-  await removeRecord(store, after.find(e => e.config.stopOnPanic).key);
-  assert.equal((await previous.profiles(store, () => true, folder)).length, 1);
+  const prevLocale = process.env.SALUS_LOCALE;
+  process.env.SALUS_LOCALE = "ko";
+  try {
+    for (const item of [record, single]) await previous.saveRecord(store, item);
+    const before = await previous.profiles(store, () => true, folder);
+    const after = await profiles(store, () => true, folder);
+    assert.deepEqual(after, before);
+    assert.equal(after.length, 2);
+    await saveRecord(store, {...linkedRecord, uri: record.uri, file: "/w/lib/left.sal"});
+    assert.equal((await previous.profiles(store, () => true, folder)).length, 2);
+    assert.equal((await profiles(store, () => true, folder)).length, 3);
+    await removeRecord(store, after.find(e => e.config.stopOnPanic).key);
+    assert.equal((await previous.profiles(store, () => true, folder)).length, 1);
+  } finally {
+    if (prevLocale === undefined) delete process.env.SALUS_LOCALE;
+    else process.env.SALUS_LOCALE = prevLocale;
+  }
 });
 
 // 두 번째 단계(--fingerprint만)의 거부도 0.9 이전 CLI의 실제 모양일 때만 지문 없이 다시 묻는다. 저장 요청은 그때만
@@ -1021,7 +1030,7 @@ test("the fingerprint fallback also requires the exact pre-fingerprint refusal",
   const plainReport = exited(0, JSON.stringify({status: "complete", runs: 1, outcomes: [{result: 0, runs: 1, schedulePath: "v1"}]}));
   for (const saving of [false, true]) {
     const genuine = scriptedExplorer([exited(2, "", OLD_EXPLORE), exited(2, "", PRE_FINGERPRINT), plainReport]);
-    if (saving) await assert.rejects(exploreReport(genuine.run, BASE, "s.sal", true), /0\.9\.0 이상/);
+    if (saving) await assert.rejects(exploreReport(genuine.run, BASE, "s.sal", true), /0\.9\.0 or newer/);
     else assert.equal((await exploreReport(genuine.run, BASE, "s.sal")).level, "plain");
     assert.equal(genuine.calls.length, saving ? 2 : 3);
   }
@@ -1036,7 +1045,7 @@ test("the fingerprint fallback also requires the exact pre-fingerprint refusal",
     ["timeout", exited(null, "", PRE_FINGERPRINT, {killed: true, signal: "SIGTERM"})]]) {
     for (const saving of [false, true]) {
       const run = scriptedExplorer([exited(2, "", OLD_EXPLORE), reply, plainReport]);
-      await assert.rejects(exploreReport(run.run, BASE, "s.sal", saving), /스케줄 탐색|입력 파일/, label);
+      await assert.rejects(exploreReport(run.run, BASE, "s.sal", saving), /Schedule exploration|Cannot read input file/, label);
       assert.equal(run.calls.length, 2, label);
     }
   }
@@ -1068,7 +1077,7 @@ test("a linked failure must name one of the reported sources with the same encod
         : [exited(2, "", OLD_EXPLORE), exited(1, JSON.stringify(value))];
       const run = scriptedExplorer([...replies, exited(1, JSON.stringify(value))]);
       if (ok) assert.equal((await exploreReport(run.run, BASE, "app.sal")).level, level, label);
-      else await assert.rejects(exploreReport(run.run, BASE, "app.sal"), /스케줄 탐색을 완료하지 못했습니다/, label);
+      else await assert.rejects(exploreReport(run.run, BASE, "app.sal"), /Schedule exploration did not finish/, label);
       assert.equal(run.calls.length, replies.length, label);
     }
   }

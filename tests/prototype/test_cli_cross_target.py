@@ -85,7 +85,9 @@ class CliCrossTargetTest(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("cross-target runtime missing", res.stderr)
-            self.assertIn(f"TARGET_TRIPLE={foreign}", res.stderr)
+            self.assertIn("libsalus_rt.a", res.stderr)
+            self.assertIn(f"SALUS_HOME/lib/salus/{foreign}/", res.stderr)
+            self.assertNotIn("make ", res.stderr)
 
     def test_windows_targets_fail_closed_with_adr013_diagnostic(self) -> None:
         adr = ROOT / "docs/adr/adr-013-posix-v1-platform-policy.md"

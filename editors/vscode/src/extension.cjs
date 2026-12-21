@@ -5,6 +5,7 @@ const path = require("node:path");
 const { checkSource, diagnosticOffsets, findProject, localImports } = require("./lint.cjs");
 const { activateTasks } = require("./tasks.cjs");
 const { activateNavigation } = require("./language-client.cjs");
+const { t } = require("./i18n.cjs");
 const { activateTesting } = require("./testing.cjs");
 let stopNavigation;
 
@@ -60,6 +61,26 @@ function activate(context) {
   const foreign = new Map();  // 시작 문서 URI → (가져온 모듈 URI → {uri, diagnostics})
   const projects = new Map(); // .salproj 경로 → 컴파일러가 해석한 entry·checks
   const opened = key => vscode.workspace.textDocuments.find(d => d.uri.toString() === key);
+  const nav = activateNavigation(context);
+  stopNavigation = nav;
+  const isNativeSalus = doc => doc && doc.languageId === "salus" && Boolean(nav?.isNativeActive?.());
+
+  function clearNativeManagedSalDiagnostics() {
+    for (const [uri] of [...diagnostics]) {
+      const doc = opened(uri.toString());
+      const isSal = doc ? doc.languageId === "salus" : uri.path.endsWith(".sal");
+      if (isSal) diagnostics.delete(uri);
+    }
+    for (const [key] of [...own]) {
+      if (key.endsWith(".sal")) own.delete(key);
+    }
+    for (const [key] of [...foreign]) {
+      if (key.endsWith(".sal")) foreign.delete(key);
+    }
+    for (const d of vscode.workspace.textDocuments) {
+      if (d.languageId === "salus-project") render(d.uri);
+    }
+  }
 
   // 한 파일의 진단은 그 파일 자신의 검사 결과와, 그 파일을 가져온 모든 시작 문서가 보고한 진단의 합이다.
   // 여러 시작 문서가 같은 모듈의 같은 오류를 보고하면 한 번만 보인다. 저장하지 않은 편집이 있는 모듈에는
@@ -123,7 +144,7 @@ function activate(context) {
       entry.diagnostics.push(makeDiagnostic(range, finding));
       const label = vscode.workspace.asRelativePath(uri, false);
       const summary = makeDiagnostic(importRange(document, where.root || path.dirname(finding.file), finding.file), finding,
-        `가져온 모듈 ${label}:${finding.line}:${finding.column}의 오류: ${finding.message}`);
+        t("Error in imported module {0}:{1}:{2}: {3}", label, finding.line, finding.column, finding.message));
       summary.relatedInformation = [new vscode.DiagnosticRelatedInformation(new vscode.Location(uri, range), finding.message)];
       local.push(summary);
     }
@@ -143,6 +164,11 @@ function activate(context) {
 
   function schedule(document, delay = 0) {
     if (!["salus", "salus-project"].includes(document.languageId) || !["file", "untitled", "vscode-remote"].includes(document.uri.scheme)) return;
+    if (isNativeSalus(document)) {
+      cancel(document);
+      publish(document, undefined);
+      return;
+    }
     cancel(document);
     const config = vscode.workspace.getConfiguration("salus.lint", document.uri);
     if (!vscode.workspace.isTrusted || !config.get("enabled", true)) {
@@ -184,11 +210,22 @@ function activate(context) {
     for (const document of vscode.workspace.textDocuments) schedule(document);
   }
 
+  nav?.onDidChangeStatus?.(active => {
+    if (active) {
+      for (const document of vscode.workspace.textDocuments) {
+        if (document.languageId === "salus") cancel(document);
+      }
+      clearNativeManagedSalDiagnostics();
+    } else {
+      refresh();
+    }
+  });
   context.subscriptions.push(
     diagnostics,
     vscode.workspace.onDidOpenTextDocument(document => schedule(document)),
     vscode.workspace.onDidSaveTextDocument(document => {
       schedule(document);
+      if (isNativeSalus(document)) return;
       render(document.uri);
       // 저장한 파일을 가져오는 다른 열린 문서도 새 디스크 내용으로 다시 검사한다.
       if (document.languageId !== "salus") return;
@@ -198,6 +235,7 @@ function activate(context) {
     }),
     vscode.workspace.onDidChangeTextDocument(event => {
       if (!event.contentChanges.length) return;
+      if (isNativeSalus(event.document)) return;
       schedule(event.document, 250);
       render(event.document.uri); // 편집을 시작한 모듈에서 디스크 기준의 다른 문서 진단을 거둔다.
     }),
@@ -210,9 +248,11 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration("salus.lint") || event.affectsConfiguration("salus.compilerPath")) refresh();
     }),
-    vscode.commands.registerCommand("salus.lintDocument", () => {
+    vscode.commands.registerCommand("salus.lintDocument", async () => {
       const editor = vscode.window.activeTextEditor;
-      if (editor) return schedule(editor.document);
+      if (!editor) return;
+      if (isNativeSalus(editor.document)) return nav.lintDocument(editor.document.uri);
+      return schedule(editor.document);
     }),
     new vscode.Disposable(() => {
       for (const job of jobs.values()) {
@@ -226,7 +266,6 @@ function activate(context) {
   activateDebug(context, runProgram);
   activateTesting(context);
   refresh();
-  stopNavigation = activateNavigation(context);
 }
 
 module.exports = { activate, deactivate: () => stopNavigation?.() };

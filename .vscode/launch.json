@@ -24,14 +24,16 @@
       "type": "salus",
       "request": "launch",
       "program": "${file}",
-      "runMode": "ast"
+      "runMode": "ast",
+      "noDebug": true
     },
     {
       "name": "Salus: Build & Run Active File (Native)",
       "type": "salus",
       "request": "launch",
       "program": "${file}",
-      "runMode": "native"
+      "runMode": "native",
+      "noDebug": true
     },
     {
       "name": "Salus: Debug Prototype Example",
@@ -43,13 +45,12 @@
       "stopOnPanic": true
     },
     {
-      "name": "Salus: Debug Hospital Gateway Example",
+      "name": "Salus: Run Hospital Gateway Example (Native)",
       "type": "salus",
       "request": "launch",
       "program": "${workspaceFolder}/examples/hospital_gateway/main.sal",
-      "runMode": "mir",
-      "stopOnEntry": false,
-      "stopOnPanic": true
+      "runMode": "native",
+      "noDebug": true
     },
     {
       "name": "Salus: Debug Infusion Project (.salproj)",

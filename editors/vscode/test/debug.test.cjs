@@ -57,7 +57,7 @@ class Client {
       },
       launch: config => {
         const { program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile, keepSources,
-          sourcesFrom, resumeRecordFile, resumeKeepSources, authenticateSources, requireSourceAuth } = config;
+          sourcesFrom, resumeRecordFile, resumeKeepSources, authenticateSources, requireSourceAuth, showStrings } = config;
         // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] [--sources-from DIR] --debug
         // --editor)로, 기록하는 세션은 debug --editor --record FILE [--keep-sources DIR]로 시작한다(recordings.cjs의
         // replayArgs·recordArgs). 재생 구성의 resumeRecordFile은 replayArgs와 같이 --editor 뒤의 --record다.
@@ -67,10 +67,11 @@ class Client {
           ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []),
             ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []),
             ...(requireSourceAuth ? ["--require-source-auth"] : []), "--debug", "--editor",
+            ...(showStrings ? ["--show-strings"] : []),
             ...(resumeRecordFile ? ["--record", resumeRecordFile] : []),
             ...(resumeKeepSources ? ["--keep-sources", resumeKeepSources] : []),
             ...(authenticateSources ? ["--authenticate-sources"] : [])]
-          : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
+          : ["debug", "--editor", ...(showStrings ? ["--show-strings"] : []), ...(recordFile ? ["--record", recordFile] : []),
             ...(keepSources ? ["--keep-sources", keepSources] : []),
             ...(authenticateSources ? ["--authenticate-sources"] : []),
             ...(schedulePath ? ["--schedule-path", schedulePath] : []),
@@ -222,7 +223,7 @@ test("short-circuit breakpoint conditions guard division in the program's lexica
   }
   assert.equal((await c.event("exited")).body.exitCode, 0);
   await c.event("terminated");
-  assert.ok(!c.history.some(m => m.event === "output" && m.body.output.includes("조건을 계산")));
+  assert.ok(!c.history.some(m => m.event === "output" && m.body.output.includes("Could not evaluate breakpoint condition")));
 });
 
 test("invalid, protected and effectful conditions stay unverified; a false condition still permits stepping", async t => {
@@ -230,12 +231,12 @@ test("invalid, protected and effectful conditions stay unverified; a false condi
   await c.start([], true);
   await c.event("stopped");
   const invalid = [
-    [{ condition: "id == id" }, /bool, i32, f64/], [{ condition: "note == note" }, /bool, i32, f64/],
-    [{ condition: "unknown > 0" }, /범위/], [{ condition: "mass > 1[s]" }, /단위/],
-    [{ condition: "n + 1" }, /bool/], [{ condition: "io::read_line()" }, /스칼라/],
-    [{ condition: "false && io::read_line()" }, /스칼라/], [{ condition: "true || id == id" }, /bool, i32, f64/],
-    [{ condition: 'note == "DO-NOT-ECHO"' }, /스칼라/], [{ condition: "n >" }, /문법/],
-    [{ hitCondition: "%0" }, /적중 횟수/], [{ hitCondition: "2147483648" }, /적중 횟수/]
+    [{ condition: "id == id" }, /bool, i32, and f64/], [{ condition: "note == note" }, /bool, i32, and f64/],
+    [{ condition: "unknown > 0" }, /scope/], [{ condition: "mass > 1[s]" }, /units/i],
+    [{ condition: "n + 1" }, /bool/], [{ condition: "io::read_line()" }, /scalar/],
+    [{ condition: "false && io::read_line()" }, /scalar/], [{ condition: "true || id == id" }, /bool, i32, and f64/],
+    [{ condition: 'note == "DO-NOT-ECHO"' }, /scalar/], [{ condition: "n >" }, /syntax/],
+    [{ hitCondition: "%0" }, /Hit count/], [{ hitCondition: "2147483648" }, /Hit count/]
   ];
   const specs = invalid.map(([spec]) => ({ line: 5, ...spec }));
   specs.push({ line: 3, condition: "false" }, { line: 5, condition: "1 / (n - n) > 0" },
@@ -246,14 +247,14 @@ test("invalid, protected and effectful conditions stay unverified; a false condi
     assert.equal(update.body.breakpoint.verified, false);
     assert.match(update.body.breakpoint.message, message);
   }
-  assert.match(breakpoints.at(-2).message, /한 줄/);
-  assert.match(breakpoints.at(-1).message, /깁니다/);
+  assert.match(breakpoints.at(-2).message, /single line/);
+  assert.match(breakpoints.at(-1).message, /too long/);
   assert.equal((await c.step("stepIn")).reason, "step");
   assert.equal((await c.stack())[0].line, 3);
   await c.request("continue", { threadId: 1 });
   assert.equal((await c.event("exited")).body.exitCode, 0);
   await c.event("terminated");
-  assert.equal(c.history.filter(m => m.event === "output" && m.body.output.includes("조건을 계산")).length, 1);
+  assert.equal(c.history.filter(m => m.event === "output" && m.body.output.includes("Could not evaluate breakpoint condition")).length, 1);
   assert.doesNotMatch(JSON.stringify(c.history), /DO-NOT-ECHO|RULE-(PRIVATE|TEXT)-CANARY/);
 });
 
@@ -460,7 +461,7 @@ test("runtime panic exposes the exact operator, lexical locals and caller before
   assert.equal(body.reason, "exception");
   const info = await c.request("exceptionInfo", { threadId: 1 });
   assert.deepEqual([info.exceptionId, info.breakMode, info.description], ["E_RUNTIME", "always", body.text]);
-  assert.match(info.description, /0/);
+  assert.match(info.description, /zero/);
   const [inner, outer] = await c.stack();
   assert.deepEqual([inner.name, inner.line, inner.column], ["divide", 7, lines[7].indexOf("/ divisor")]);
   assert.deepEqual([outer.name, outer.line, outer.column], ["main", 10, lines[10].indexOf("divide(0)")]);
@@ -502,7 +503,7 @@ test("a child panic and a second panic during cleanup each stop once in their ow
   const firstThread = (await c.request("threads")).threads[0].name;
   const second = await c.step("continue");
   assert.equal(second.reason, "exception");
-  assert.match((await c.request("exceptionInfo", {threadId: 1})).description, /정리/);
+  assert.match((await c.request("exceptionInfo", {threadId: 1})).description, /unwinding/);
   assert.notEqual((await c.request("threads")).threads[0].name, firstThread);
   assert.deepEqual((await c.stack()).map(f => f.line), [2, 3]);
   await c.request("continue", {threadId: 1});
@@ -525,7 +526,7 @@ test("a scheduler deadlock stops at the chosen blocked receive before any parked
     "}"
   ], { panics: true });
   await c.start();
-  assert.match((await c.event("stopped")).body.text, /교착/);
+  assert.match((await c.event("stopped")).body.text, /deadlock/);
   const [frame] = await c.stack();
   assert.deepEqual([frame.name, frame.line, (await c.locals(frame)).values.seq], ["receiver", 5, "11"]);
   assert.equal(c.stderr, "");
@@ -547,7 +548,7 @@ test("the exception filter can change while the faulting input instruction is wa
     assert.deepEqual(breakpoints.map(b => b.verified), enabled ? [true] : []);
     c.child.stdin.end(Buffer.from([0xff, 10]));
     if (enabled) {
-      assert.match((await c.event("stopped")).body.text, /입력/);
+      assert.match((await c.event("stopped")).body.text, /input/);
       await c.request("continue", {threadId: 1});
     }
     assert.equal((await c.event("exited")).body.exitCode, 1);
@@ -887,7 +888,7 @@ test("a write data breakpoint follows an AtomicI32 into a child task alias after
   const stop = (await c.event("stopped")).body;
   assert.equal(stop.reason, "data breakpoint");
   assert.deepEqual(stop.hitBreakpointIds, [bp.id]);
-  assert.match(stop.description, /41 → 73/);
+  assert.match(stop.description, /41 -> 73/);
   const frames = await c.stack();
   assert.deepEqual([frames[0].name, frames[0].line], ["worker", 10]);
   assert.ok(!frames.some(frame => frame.name === "prime"));
@@ -981,7 +982,7 @@ test("a data breakpoint can be enabled while the store expression is blocked rea
   c.child.stdin.end("abc\n");
   const {body} = await c.event("stopped");
   assert.deepEqual([body.reason, body.hitBreakpointIds], ["data breakpoint", [watch.id]]);
-  assert.match(body.description, /-3 → 4/);
+  assert.match(body.description, /-3 -> 4/);
   assert.equal((await c.stack())[0].line, 5);
   await c.request("setDataBreakpoints", {breakpoints: []});
   await c.request("continue", {threadId: 1});
@@ -1163,7 +1164,7 @@ test("VS Code breakpoints in two modules with the same line, column and local na
     "ward/right.sal": [{ line: 5, condition: "n == 3" }], "care/clock.sal": [{ line: 15 }]
   });
   for (const list of Object.values(early)) {
-    assert.deepEqual(list.map(b => [b.verified, b.message]), [[false, "프로그램을 준비하는 중입니다."]]);
+    assert.deepEqual(list.map(b => [b.verified, b.message]), [[false, "Preparing program..."]]);
   }
   const ids = Object.fromEntries(Object.entries(early).map(([name, [b]]) => [name, b.id]));
   const first = await c.event("stopped");
@@ -1171,7 +1172,7 @@ test("VS Code breakpoints in two modules with the same line, column and local na
   const latest = id => c.history.filter(m => m.event === "breakpoint" && m.body.breakpoint.id === id).at(-1).body.breakpoint;
   for (const name of ["app.sal", "ward/left.sal", "ward/right.sal"]) assert.equal(latest(ids[name]).verified, true, name);
   assert.deepEqual([latest(ids["care/clock.sal"]).verified, latest(ids["care/clock.sal"]).message],
-    [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+    [false, "File is not part of this debug session."]);
   assert.deepEqual(frames(await c.stack()), [["twice", file("app.sal"), 5, 5], ["main", file("app.sal"), 11, 5]]);
   // 바뀐 바이트가 없으면 같은 판이다(여러 파일 핫 리로드는 아래 시험들).
   assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
@@ -1225,7 +1226,7 @@ test("a linked reload applies saved edits of two modules as one revision and the
   assert.ok(commands.slice(commands.indexOf(reloads[1])).some(line => /^bp \d+ 2:5\th\tcn == 2$/.test(line)), commands.join("\n"));
   const [active, caller] = await c.stack();
   assert.equal(active.name, "ward.left::twice");
-  assert.equal(active.source.name, "left.sal (디버그 시작 시점)");
+  assert.equal(active.source.name, "left.sal (at debug start)");
   assert.equal((await c.request("source", { sourceReference: active.source.sourceReference })).content, original.left);
   assert.deepEqual([caller.source.path, caller.source.sourceReference], [file("app.sal"), undefined]);
   assert.equal((await c.locals(active)).values.k, "2");
@@ -1257,11 +1258,11 @@ test("failed linked reloads change no code, breakpoint or source and a corrected
   };
   // 새 바이트의 오류 위치는 그 파일의 이름과 줄·UTF-16 열이다(보조 평면 문자 하나는 두 단위).
   await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("let k: i32 = n + n;", "/* 😀 */ let k: i32 = n +;")),
-    /수정한 소스를 검사하지 못했습니다\. \[E_SYNTAX\] right\.sal 4행 30열/);
-  await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("export fn", "fn")), /재시작하세요/);
+    /Modified source failed checks\. \[E_SYNTAX\] right\.sal line 4 column 30/);
+  await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("export fn", "fn")), /Restart the debug session/);
   await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("module ward.right;", "module ward.right;\nimport ward.unused;")),
-    /연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다/);
-  await refuse(() => fs.rmSync(file("ward/right.sal")), /\[E_MODULE_NOT_FOUND\] app\.sal 3행 8열/);
+    /Linked file set, module names, imports, or load order changed/);
+  await refuse(() => fs.rmSync(file("ward/right.sal")), /\[E_MODULE_NOT_FOUND\] app\.sal line 3 column 8/);
   // 실패한 시도는 판·원문·정지 위치를 바꾸지 않는다. 같은 정지에서 고친 저장을 적용한다.
   const [kept] = await c.stack();
   assert.deepEqual([kept.name, kept.line, kept.source.path, kept.source.sourceReference], ["ward.left::twice", 5, file("ward/left.sal"), undefined]);
@@ -1283,7 +1284,7 @@ test("a linked reload is stale when the compiler reads bytes other than the ones
   await c.event("stopped");
   fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 7"));
   const stale = await c.raw("salus/reload");
-  assert.deepEqual([stale.success, stale.message], [false, "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요."]);
+  assert.deepEqual([stale.success, stale.message], [false, "The file changed again after saving. Re-apply edits."]);
   await c.request("continue", { threadId: 1 });
   await c.event("stopped");
   assert.equal((await c.locals((await c.stack())[0])).values.k, "4");
@@ -1300,7 +1301,7 @@ test("a linked reload whose compiler ends before answering is never reported as 
   await c.event("stopped");
   fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 10"));
   const answer = await c.raw("salus/reload");
-  assert.deepEqual([answer.success, answer.message], [false, "적용 전에 디버그 세션이 끝났습니다."]);
+  assert.deepEqual([answer.success, answer.message], [false, "Debug session ended before apply completed."]);
   await c.event("terminated");
   assert.equal(c.history.some(m => m.command === "salus/reload" && m.success), false);
   assert.equal(c.history.some(m => m.event === "invalidated"), false);
@@ -1331,7 +1332,7 @@ test("a retargeted module link is followed by reload, auto-save eligibility and 
   assert.deepEqual(eligible(), [true, false, true, false, false]);
   const rules = [{ line: 3, hitCondition: "2" }, { line: 4, hitCondition: "1" }];
   const [early, pause] = (await c.request("setBreakpoints", { source: { path: file("second.sal") }, breakpoints: rules })).breakpoints;
-  for (const b of [early, pause]) assert.deepEqual([b.verified, b.message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+  for (const b of [early, pause]) assert.deepEqual([b.verified, b.message], [false, "File is not part of this debug session."]);
   const announcements = c.history.filter(m => m.event === "salus/sources").length;
   assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
   assert.equal(c.history.filter(m => m.event === "salus/sources").length, announcements + 1);
@@ -1412,9 +1413,9 @@ test("compile errors in two same-named module files at the same UTF-16 position 
     fs.writeFileSync(target, common(side, value));
   }
   assert.deepEqual(messages, ["west.common", "east.common"].map(module =>
-    `수정한 소스를 검사하지 못했습니다. [E_NAME] common.sal (${module}) 3행 15열`));
+    `Modified source failed checks. [E_NAME] common.sal (${module}) line 3 column 15`));
   fs.writeFileSync(path.join(c.directory, "west/door.sal"), files["west/door.sal"].replace("common::value()", "unknown()"));
-  assert.match((await c.raw("salus/reload")).message, /\[E_NAME\] door\.sal 3행 \d+열$/);
+  assert.match((await c.raw("salus/reload")).message, /\[E_NAME\] door\.sal line 3 column \d+$/);
   fs.writeFileSync(path.join(c.directory, "west/door.sal"), files["west/door.sal"]);
   assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
   await c.request("continue", { threadId: 1 });
@@ -1455,7 +1456,7 @@ fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
   await c.event("stopped");
   fs.writeFileSync(files[1], twinModule("left").replace("n + n", "n * 10"));
   const answer = await c.raw("salus/reload");
-  assert.deepEqual([answer.success, answer.message], [false, "적용 전에 디버그 세션이 끝났습니다."]);
+  assert.deepEqual([answer.success, answer.message], [false, "Debug session ended before apply completed."]);
   await c.event("terminated");
   assert.equal(c.history.some(m => m.command === "salus/reload" && m.success), false);
 });
@@ -1472,7 +1473,7 @@ test("a deleted module keeps the historic text of each revision for the frames t
   await c.event("stopped");
   fs.rmSync(file("ward/left.sal"));
   const [frame] = await c.stack();
-  assert.equal(frame.source.name, "left.sal (리비전 2)");
+  assert.equal(frame.source.name, "left.sal (revision 2)");
   assert.equal(frame.source.sourceReference, 3 + 1 + 1);
   assert.equal((await c.request("source", { sourceReference: frame.source.sourceReference })).content, edited);
   const pinned = await c.request("setBreakpoints", { source: frame.source, breakpoints: [{ line: 4 }] });
@@ -1491,7 +1492,7 @@ test("a linked reload works under a directory named with a literal ${...} and no
   await c.event("stopped");
   fs.writeFileSync(left, twinModule("left").replace("n + n", "n * 10"));
   assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
-  assert.equal((await c.stack())[0].source.name, "left.sal (디버그 시작 시점)");
+  assert.equal((await c.stack())[0].source.name, "left.sal (at debug start)");
   await c.request("continue", { threadId: 1 });
   await c.event("stopped");
   const [fresh] = await c.stack();
@@ -1559,8 +1560,8 @@ test("linked hot reload is negotiated only between this adapter and this compile
   await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
   await c.event("stopped");
   const answer = await c.raw("salus/reload");
-  assert.deepEqual([answer.success, answer.message], [false, "이 Salus 실행 파일은 여러 파일 프로그램의 함수 본문 적용(핫 리로드)을 " +
-    "지원하지 않습니다. Salus를 갱신하거나, 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요."]);
+  assert.deepEqual([answer.success, answer.message], [false, "This Salus binary does not support hot-reloading function bodies for multi-file programs. " +
+    "Update Salus or restart the debug session to run edited modules."]);
   assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
   assert.equal(c.history.some(m => m.event === "salus/sources"), false);
   await c.request("continue", { threadId: 1 });
@@ -1589,11 +1590,11 @@ test("a recorded linked session negotiates revisions through recordReload and ke
   await c.event("stopped");
   assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
   fs.writeFileSync(file("ward/left.sal"), left.replace("n + n", "n +"));
-  assert.match((await c.raw("salus/reload")).message, /수정한 소스를 검사하지 못했습니다\. \[E_SYNTAX\] left\.sal 4행/);
+  assert.match((await c.raw("salus/reload")).message, /Modified source failed checks\. \[E_SYNTAX\] left\.sal line 4/);
   fs.writeFileSync(file("ward/left.sal"), left.replace("n + n", "n * 10"));
   assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
   const [active] = await c.stack();
-  assert.equal(active.source.name, "left.sal (디버그 시작 시점)");
+  assert.equal(active.source.name, "left.sal (at debug start)");
   await c.request("continue", { threadId: 1 });
   await c.event("stopped");
   assert.equal((await c.locals((await c.stack())[0])).values.k, "20");
@@ -1642,7 +1643,7 @@ test("recorded linked reload is negotiated only between this adapter and this co
   }
   const baseline = process.env.SALUS_BASELINE_RECORD_RELOAD_COMPILER;
   if (baseline) runs.push({ label: "parent compiler", binary: baseline,
-    message: /^이 Salus 실행 파일은 기록하는 디버그 세션에서 여러 파일 프로그램의 함수 본문을 적용하지 않습니다\. Salus를 갱신하거나/ });
+    message: /^This Salus binary does not hot-reload multi-file programs during a recorded debug session\. Update Salus or/ });
   if (!runs.length) return t.skip("the parent adapter needs the repository history");
   for (const { label, Session, binary: tool, message } of runs) {
     const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
@@ -1683,7 +1684,7 @@ test("replayed and pinned linked sessions refuse to reload without sending a rel
   const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
   await startLinked(replay, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record });
   await replay.event("stopped");
-  assert.match((await replay.raw("salus/reload")).message, /^실행 기록 재생은/);
+  assert.match((await replay.raw("salus/reload")).message, /^Recording replay fixes/);
   await replay.request("continue", { threadId: 1 });
   await replay.event("stopped");
   await replay.request("continue", { threadId: 1 });
@@ -1694,7 +1695,7 @@ test("replayed and pinned linked sessions refuse to reload without sending a rel
     observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
   await startLinked(pinned, { "ward/left.sal": [{ line: 5 }] }, { schedulePath: "v1" });
   await pinned.event("stopped");
-  assert.equal((await pinned.raw("salus/reload")).message, "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.");
+  assert.equal((await pinned.raw("salus/reload")).message, "Sources are fixed during deterministic replay. Apply edits in a regular F5 debug session.");
   assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
   await pinned.request("continue", { threadId: 1 });
   await pinned.event("stopped");
@@ -1720,14 +1721,14 @@ test("linked stepping crosses modules by frame and a panic stops in the library 
   assert.deepEqual(frames(await c.stack()).map(f => f.slice(0, 3)),
     [["ward.right::check", file("ward/right.sal"), 9], ["main", file("unwind.sal"), 7]]);
   const panic = await c.step("continue");
-  assert.deepEqual([panic.reason, panic.description], ["exception", "런타임 패닉"]);
+  assert.deepEqual([panic.reason, panic.description], ["exception", "Runtime panic"]);
   assert.equal((await c.request("exceptionInfo", { threadId: 1 })).exceptionId, "E_RUNTIME");
   const original = fs.readFileSync(file("ward/right.sal"), "utf8");
   const [check, main] = await c.stack();
   assert.deepEqual(frames([check, main]), [["ward.right::check", file("ward/right.sal"), 9, original.split("\n")[8].indexOf("assert") + 1],
     ["main", file("unwind.sal"), 7, 13]]);
   const value = async name => (await c.request("evaluate", { expression: name, frameId: check.id, context: "watch" })).result;
-  assert.deepEqual([await value("ok"), await value("g")], ["false", "<opaque>"]);
+  assert.deepEqual([await value("ok"), await value("g")], ["false", "Guard { label: <masked> }"]);
   // 멈춘 동안 저장한 편집은 실행 중인 원문을 바꾸지 않는다. 참조는 디버그 시작 때의 바이트를 연다.
   fs.writeFileSync(file("ward/right.sal"), original.replace("assert(ok)", "assert(true)"));
   const [stale] = await c.stack();
@@ -1817,18 +1818,18 @@ test("a pinned cooperative schedule replays a lost update inside a module with a
   assert.equal((await c.event("stopped")).body.reason, "breakpoint");
   const [increment] = await c.stack();
   assert.deepEqual([increment.name, increment.source.path, increment.line], ["lib.race::increment", race, 5]);
-  assert.equal((await c.request("threads")).threads[0].name, "Salus 작업 2");
+  assert.equal((await c.request("threads")).threads[0].name, "Salus Task 2");
   const info = await c.request("dataBreakpointInfo", { name: "cell", frameId: increment.id });
   assert.equal((await c.request("setDataBreakpoints", { breakpoints: [{ dataId: info.dataId }] })).breakpoints[0].verified, true);
   // 이 경로에서는 작업 2가 저장하기 전에 작업 3도 같은 0을 읽는다.
   const second = await c.step("continue");
   assert.equal(second.reason, "breakpoint");
-  assert.equal((await c.request("threads")).threads[0].name, "Salus 작업 3");
+  assert.equal((await c.request("threads")).threads[0].name, "Salus Task 3");
   assert.equal((await c.locals((await c.stack())[0])).values.previous, "0");
   await c.request("setBreakpoints", { source: { path: race }, breakpoints: [] });
   // 첫 저장만 값을 바꾼다(0 → 1). 두 번째 저장은 같은 1을 쓰므로 데이터 중단점이 멈추지 않는다.
   const data = await c.step("continue");
-  assert.deepEqual([data.reason, data.description], ["data breakpoint", "AtomicI32 값 변경 (0 → 1)"]);
+  assert.deepEqual([data.reason, data.description], ["data breakpoint", "AtomicI32 value changed (0 -> 1)"]);
   assert.deepEqual((await c.stack()).map(f => [f.name, f.source.path, f.line]).slice(0, 2),
     [["lib.race::increment", race, 5], ["lib.race::update", race, 8]]);
   assert.equal((await c.step("continue")).reason, "exception");
@@ -1845,7 +1846,7 @@ test("a pinned cooperative schedule replays a lost update inside a module with a
   await edited.request("configurationDone");
   const refused = await launch;
   assert.equal(refused.success, false);
-  assert.match(refused.message, /스케줄 재현을 시작하지 못했습니다/);
+  assert.match(refused.message, /Cannot start schedule replay/);
   await edited.event("terminated");
   assert.equal(edited.history.filter(m => m.event === "stopped").length, 0);
   assert.match(edited.stderr, /replay source has changed/);
@@ -1930,7 +1931,7 @@ fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
   await linked.request("configurationDone");
   const refused = await launch;
   assert.equal(refused.success, false);
-  assert.match(refused.message, /오류를 보고했습니다/);
+  assert.match(refused.message, /reported errors before starting/);
   await linked.event("terminated");
   assert.match(linked.stderr, /E_MODULE_UNSUPPORTED/);
 });
@@ -1978,7 +1979,7 @@ test("a source under a non-UTF-8 directory is opened only by reference with its 
   await c.step("stepOut");
   await c.step("stepIn");
   const [later] = await c.stack();
-  assert.deepEqual([later.name, later.source.path, later.source.name], ["lib.calc::half", undefined, "calc.sal (리비전 2)"]);
+  assert.deepEqual([later.name, later.source.path, later.source.name], ["lib.calc::half", undefined, "calc.sal (revision 2)"]);
   assert.equal((await c.request("source", { sourceReference: later.source.sourceReference })).content, edited);
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
@@ -2094,7 +2095,7 @@ for (const first of ["air", "wind"]) for (const early of [false, true]) for (con
     const latest = id => c.history.filter(m => m.event === "breakpoint" && m.body.breakpoint.id === id).at(-1).body.breakpoint;
     if (early) {
       for (const name of names) assert.deepEqual([latest(ids[name]).verified, latest(ids[name]).line], [true, 3], name);
-      assert.deepEqual([latest(ids.original).verified, latest(ids.original).message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+      assert.deepEqual([latest(ids.original).verified, latest(ids.original).message], [false, "File is not part of this debug session."]);
     } else {
       for (const name of names) {
         const [b] = await set(name);
@@ -2102,7 +2103,7 @@ for (const first of ["air", "wind"]) for (const early of [false, true]) for (con
         ids[name] = b.id;
       }
       const [stray] = await set("original");
-      assert.deepEqual([stray.verified, stray.message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+      assert.deepEqual([stray.verified, stray.message], [false, "File is not part of this debug session."]);
     }
     if (which === "both") {
       assert.notEqual(ids.air, ids.wind);
@@ -2281,20 +2282,20 @@ for (const mode of ["disk", "stream", "unrepresentable", "overbuffer", "oversize
     if (mode === "unrepresentable") {
       assert.equal(response.success, false);
       // 문자열 한계는 UTF-16 코드 단위로 알린다. 바이트 수는 소스의 크기에만 붙는다. ⌈N/4⌉ = 한계 + 1이다.
-      assert.equal(response.message, `연결한 소스 big.sal(${STRING_CASE}바이트)는 UTF-8로 디코딩하면 ${STRING_LIMIT + 1} UTF-16 ` +
-        `코드 단위 이상이 되어 이 Node 런타임의 문자열 최대 길이(${STRING_LIMIT} UTF-16 코드 단위)를 넘으므로 디버깅할 수 없습니다.`);
+      assert.equal(response.message, `Linked source big.sal (${STRING_CASE} bytes) decodes to at least ${STRING_LIMIT + 1} UTF-16 ` +
+        `code units, exceeding Node maximum string length (${STRING_LIMIT} UTF-16 code units).`);
       await c.event("terminated");
       return;
     }
     if (mode === "overbuffer") {
       // Buffer로 담을 수 없는 크기는 문자열 한계보다 먼저 Buffer 한계로 알린다.
-      assert.deepEqual([response.success, response.message], [false, `연결한 소스 big.sal(${Number.MAX_SAFE_INTEGER}바이트)가 ` +
-        `이 Node 런타임의 Buffer 최대 크기(${BUFFER_LIMIT}바이트)를 넘어 디버깅할 수 없습니다.`]);
+      assert.deepEqual([response.success, response.message], [false, `Linked source big.sal (${Number.MAX_SAFE_INTEGER} bytes) ` +
+        `exceeds Node Buffer maximum size (${BUFFER_LIMIT} bytes) and cannot be debugged.`]);
       await c.event("terminated");
       return;
     }
     if (mode === "oversized") {
-      assert.deepEqual([response.success, response.message], [false, "Salus 디버그 채널에서 잘못된 메시지를 받아 디버깅을 중단했습니다."]);
+      assert.deepEqual([response.success, response.message], [false, "Received invalid message on Salus debug channel; aborted debugging."]);
       await c.event("terminated");
       assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
       return;
@@ -2368,9 +2369,9 @@ for (const mode of ["disk", "stream"]) for (const kind of ["hangul", "ascii", "c
     const response = await started;
     assert.equal(commands.includes("text 1"), mode === "stream");
     if (kind !== "hangul") {
-      const result = kind === "ascii" ? `(${text.length} UTF-16 코드 단위)` : "";
-      assert.deepEqual([response.success, response.message], [false, `연결한 소스 han.sal(${bytes}바이트)를 UTF-8로 디코딩한 결과${result}가 ` +
-        "이 Node 런타임의 문자열 최대 길이(8192 UTF-16 코드 단위)를 넘어 디버깅할 수 없습니다."]);
+      const result = kind === "ascii" ? `(${text.length} UTF-16 code units)` : "";
+      assert.deepEqual([response.success, response.message], [false, `Linked source han.sal (${bytes} bytes) decoded length ${result} ` +
+        "exceeds Node maximum string length (8192 UTF-16 code units)."]);
       await c.event("terminated");
       assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
       assert.equal(c.stdout, "");
@@ -2414,7 +2415,7 @@ function replayClient(t, record, state, options = {}) {
 
 const said = (c, pattern) => c.history.some(m => m.event === "output" && pattern.test(m.body.output));
 // 어댑터는 종료 코드만으로 기록 대조를 통과한 완주와 대조 없이 멈춘 세션을 구별할 수 없으므로, 일치·재현을 주장하지 않는다.
-const NO_CLAIM = /같은 스케줄|재생을 마쳤습니다|재현했습니다|일치했습니다/;
+const NO_CLAIM = /same schedule|finished replay|reproduced|matched/i;
 
 test("a v2 recording replays read-only under the adapter from a moved tree and stops in the module that panicked", async t => {
   const state = keyState(t);
@@ -2434,7 +2435,7 @@ test("a v2 recording replays read-only under the adapter from a moved tree and s
   assert.equal((await c.locals(stack[1])).values.line, "<masked>");
   const reload = await c.raw("salus/reload");
   assert.equal(reload.success, false);
-  assert.match(reload.message, /실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정/);
+  assert.match(reload.message, /Recording replay fixes the recorded file bundle read-only/);
   // 멈춘 동안 바꾼 디스크 파일은 실행 중인 원문을 바꾸지 않는다. 참조는 재생을 확인한 바이트를 연다.
   const left = fs.readFileSync(file("ward/left.sal"), "utf8");
   fs.writeFileSync(file("ward/left.sal"), left.replace("100 / n", "100 / (n + 1)"));
@@ -2450,7 +2451,7 @@ test("a v2 recording replays read-only under the adapter from a moved tree and s
   await c.event("terminated");
   assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
   // 종료 코드 1은 기록한 패닉과 같은 결과만의 근거가 아니므로 재현했다고 알리지 않는다. 일반 종료 알림만 남는다.
-  assert.ok(said(c, /Salus 프로그램이 끝났습니다\(종료 코드 1\)/));
+  assert.ok(said(c, /Salus program exited \(code 1\)\./));
   assert.ok(!said(c, NO_CLAIM));
   assert.equal(c.stdout, "read 4\n");
   assert.ok(c.stderr.endsWith(`${file("ward/left.sal")}:4:21: [E_RUNTIME] i32 division by zero\n`), c.stderr);
@@ -2469,7 +2470,7 @@ test("disconnecting a replay at a breakpoint leaves the recording unchanged and 
   await first.c.event("terminated");
   await new Promise(resolve => first.c.child.exitCode !== null || first.c.child.signalCode ? resolve() : first.c.child.once("close", resolve));
   assert.ok(!said(first.c, NO_CLAIM));
-  assert.ok(!said(first.c, /검증하지 못했습니다/));
+  assert.ok(!said(first.c, /Could not verify recording replay/));
   assert.deepEqual([fs.readFileSync(first.record), fs.statSync(first.record).mtimeMs], [before, stamp]);
   const again = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
   await startLinked(again, {}, { replayFile: first.record });
@@ -2529,8 +2530,8 @@ test("a replay that diverges after running exits 2 without a completion notice; 
   const consumed = Buffer.from("synthetic-long\n");
   for (const [label, events, result, stdout, message] of [
     ["matching", [[1, 3, 0]], 14, "read 14\n20\n40\n", undefined],
-    ["other result", [[1, 3, 0]], 15, "read 14\n20\n40\n", /재생을 검증하지 못했습니다\(종료 코드 2\)/],
-    ["residual tape", [[1, 3, 0], [1, 9, 0]], 14, "read 14\n20\n40\n", /재생을 검증하지 못했습니다\(종료 코드 2\)/]]) {
+    ["other result", [[1, 3, 0]], 15, "read 14\n20\n40\n", /Could not verify recording replay \(exit code 2\)/],
+    ["residual tape", [[1, 3, 0], [1, 9, 0]], 14, "read 14\n20\n40\n", /Could not verify recording replay \(exit code 2\)/]]) {
     const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
     const record = path.join(c.directory, "crafted.salrec");
     seal(record, v2Payload(c.directory, consumed, { events, outcome: outcome(result) }));
@@ -2560,7 +2561,7 @@ test("a replay that diverges after running exits 2 without a completion notice; 
     await c.request("configurationDone");
     const refused = await launch;
     assert.equal(refused.success, false, label);
-    assert.match(refused.message, /실행 기록 재생을 시작하지 못했습니다/);
+    assert.match(refused.message, /Cannot start recording replay/);
     await c.event("terminated");
     assert.ok(!c.history.some(m => m.event === "stopped" || m.event === "exited"), label);
     assert.equal(c.stdout, "");
@@ -2742,7 +2743,7 @@ test("closing the command pipe of a v2 replay never claims the recording was ver
     assert.ok(child.exitCode === 0 || child.signalCode !== null, `${cut}: ${child.exitCode} ${c.stderr}`);
     assert.equal(c.stdout, cut === "after output" ? "read 4\n" : "", cut);
     assert.ok(!said(c, NO_CLAIM), cut);
-    assert.ok(!said(c, /검증하지 못했습니다/), cut);
+    assert.ok(!said(c, /Could not verify recording replay/), cut);
     assert.ok(!c.stderr.includes("E_RUNTIME"), cut);
     assert.deepEqual(fs.readFileSync(record), before, cut);
   }
@@ -2786,7 +2787,7 @@ test("F5 with recordFile saves a linked session stopped in an imported file and 
   await closed(c.child);
   assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
   assert.equal(c.stdout, "read 14\n20\n40\n");
-  assert.ok(!said(c, /저장하지 못했습니다|저장했습니다/));
+  assert.ok(!said(c, /Could not save|Saved /));
   assert.deepEqual(recordInfo(record, state), { ...STORED, input: "external", events: 1, debugger: false });
   assert.deepEqual(recordInfo(record, state, ["--debug-sources", "1"]), { ...STORED, input: "external", events: 1, debugger: true });
   assert.equal(fs.statSync(path.join(state, "salus/record.key")).mode & 0o777, 0o600);
@@ -2960,9 +2961,9 @@ test("a destination that appears during a recorded session is never replaced and
   assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 2);
   assert.equal(c.stdout, "read 9\n40\n");
   assert.match(c.stderr, /salus: recording already exists; choose a new filename\n$/);
-  const notice = c.history.find(m => m.event === "output" && /실행 기록을 저장하지 못했습니다\(종료 코드 2\)/.test(m.body.output));
+  const notice = c.history.find(m => m.event === "output" && /Could not save recording \(exit code 2\)/.test(m.body.output));
   assert.equal(notice?.body.category, "important");
-  assert.ok(!said(c, /저장했습니다|Salus 프로그램이 끝났습니다/));
+  assert.ok(!said(c, /Saved|Salus program exited/));
   assert.deepEqual([fs.readFileSync(record, "utf8"), fs.statSync(record).mode & 0o777], ["winner", 0o640]);
   // 이미 있는 목적지는 프로그램 효과 전에 거부하므로 launch가 실패한다. 정지·종료 코드 이벤트와 출력이 없다.
   // 거부한 자식은 stdin을 읽지 않으므로 입력 없이 EOF만 준다.
@@ -2973,7 +2974,7 @@ test("a destination that appears during a recorded session is never replaced and
   await d.request("configurationDone");
   const refused = await launch;
   assert.equal(refused.success, false);
-  assert.match(refused.message, /기록하는 디버그 세션을 시작하지 못했습니다.*기록은 저장하지 않았습니다/);
+  assert.match(refused.message, /Cannot start recorded debug session/);
   await d.event("terminated");
   assert.ok(!d.history.some(m => m.event === "stopped" || m.event === "exited"));
   assert.deepEqual([d.stdout, d.stderr], ["", "salus: recording already exists; choose a new filename\n"]);
@@ -3128,14 +3129,14 @@ test("a kept revision recording replays from its source store and every frame op
   assert.deepEqual(frames(await c.stack()), [["ward.left::twice", file("ward/left.sal"), 5, 5], ["main", file("app.sal"), 5, 5]]);
   assert.equal((await c.stack())[0].source.sourceReference, undefined);
   // 함수 본문 적용은 보내지 않고 이전 읽기 전용 재생과 같이 거부한다.
-  assert.match((await c.raw("salus/reload")).message, /^실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정/);
+  assert.match((await c.raw("salus/reload")).message, /^Recording replay fixes the recorded file bundle read-only/);
   assert.ok(!commands.some(line => line.startsWith("reload")), commands.join("\n"));
   // 계속하면 기록한 순번에서 판 2를 적용해 디버그 콘솔에 알린다. 다음 정지는 판 2로 시작한 left::twice(2)다.
   assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/left.sal"][0].id]);
-  assert.deepEqual(lines(c, "기록한 함수 본문"), [{ category: "console",
-    output: "기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 2\n" }]);
+  assert.deepEqual(lines(c, "Applied recorded function bodies"), [{ category: "console",
+    output: "Applied recorded function bodies left.sal line 5 column 5 (task 1). Revision 2\n" }]);
   const [active, caller] = await c.stack();
-  assert.deepEqual([active.name, active.source.name, active.source.path], ["ward.left::twice", "left.sal (기록한 리비전 2)",
+  assert.deepEqual([active.name, active.source.name, active.source.path], ["ward.left::twice", "left.sal (recorded revision 2)",
     file("ward/left.sal")]);
   assert.ok(positive(active.source.sourceReference));
   assert.equal((await c.request("source", { sourceReference: active.source.sourceReference })).content, edited.left);
@@ -3145,7 +3146,7 @@ test("a kept revision recording replays from its source store and every frame op
   // 판 3은 이 정지에서 적용한다. right::twice(2)는 판 3으로 실행되며 판마다 다시 건 조건 중단점(n == 2)에서 멈춘다.
   assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/right.sal"][0].id]);
   const [right] = await c.stack();
-  assert.equal(right.source.name, "right.sal (기록한 리비전 3)");
+  assert.equal(right.source.name, "right.sal (recorded revision 3)");
   assert.equal((await c.request("source", { sourceReference: right.source.sourceReference })).content, edited.right);
   assert.equal((await c.locals(right)).values.k, "200");
   assert.equal(commands.filter(line => /^bp \d+ 2:5\th\tcn == 2$/.test(line)).length, 3, commands.join("\n"));
@@ -3153,13 +3154,13 @@ test("a kept revision recording replays from its source store and every frame op
   const refused = await c.request("setBreakpoints", { source: { sourceReference: right.source.sourceReference },
     breakpoints: [{ line: 5 }] });
   assert.deepEqual([refused.breakpoints[0].verified, refused.breakpoints[0].message],
-    [false, "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요."]);
+    [false, "Recorded revision source. Set breakpoints on the saved original file."]);
   assert.equal((await c.raw("source", { sourceReference: 2 * 3 + 1 })).success, false);
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
   assert.equal(c.stdout, "2\n2\n20\n200\n");
   assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
-  assert.equal(lines(c, "기록한 함수 본문").length, 2);
+  assert.equal(lines(c, "Applied recorded function bodies").length, 2);
   assert.ok(!said(c, NO_CLAIM));
   // 디스크가 마지막 판인 트리에서는 판 1의 left.sal이 처리계가 보낸 원문(저장소의 바이트)이고 판 2의 left.sal은 원래 경로다.
   const last = new Client(t, null, { files: { ...twinTree(), "ward/left.sal": edited.left, "ward/right.sal": edited.right },
@@ -3167,11 +3168,11 @@ test("a kept revision recording replays from its source store and every frame op
   await startLinked(last, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept });
   await last.event("stopped");
   const [historic] = await last.stack();
-  assert.equal(historic.source.name, "left.sal (기록한 리비전 1)");
+  assert.equal(historic.source.name, "left.sal (recorded revision 1)");
   assert.equal((await last.request("source", { sourceReference: historic.source.sourceReference })).content, original.left);
   // 판 1의 원문 참조는 이전과 같은 문구로 중단점을 거부한다.
   assert.equal((await last.request("setBreakpoints", { source: { sourceReference: historic.source.sourceReference },
-    breakpoints: [{ line: 5 }] })).breakpoints[0].message, "디버그를 시작할 때 읽은 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.");
+    breakpoints: [{ line: 5 }] })).breakpoints[0].message, "Snapshot source loaded when debugging began. Set breakpoints on the saved original file.");
   await last.step("continue");
   const leftPath = path.join(last.directory, "ward/left.sal");
   const [current] = await last.stack();
@@ -3187,7 +3188,7 @@ test("a kept revision recording replays from its source store and every frame op
   const asked = Date.now();
   const [piped] = await last.stack();
   assert.ok(Date.now() - asked < 1000, `stackTrace waited ${Date.now() - asked} ms on a FIFO`);
-  assert.equal(piped.source.name, "left.sal (기록한 리비전 2)");
+  assert.equal(piped.source.name, "left.sal (recorded revision 2)");
   assert.equal((await last.request("source", { sourceReference: piped.source.sourceReference })).content, edited.left);
   // 크기가 다른 큰 일반 파일은 읽지 않고(해시가 같을 수 없다) 같은 원문 참조로 연다.
   fs.rmSync(leftPath);
@@ -3200,7 +3201,7 @@ test("a kept revision recording replays from its source store and every frame op
   };
   let large;
   try { [large] = await last.stack(); } finally { fs.readFileSync = readFileSync; }
-  assert.equal(large.source.name, "left.sal (기록한 리비전 2)");
+  assert.equal(large.source.name, "left.sal (recorded revision 2)");
   assert.ok(!sizes.includes(8 << 20), sizes.join(","));
   await last.request("continue", { threadId: 1 });
   await last.event("terminated");
@@ -3240,21 +3241,21 @@ test("revisions recorded before the first go and twice at one stop are announced
   const early = await startLinked(replay, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept,
     stopOnEntry: true });
   assert.equal((await replay.event("stopped")).body.reason, "entry");
-  assert.deepEqual(lines(replay, "기록한 함수 본문").map(body => body.output),
-    ["기록한 함수 본문을 프로그램 시작 전에 적용했습니다. 리비전 2\n"]);
+  assert.deepEqual(lines(replay, "Applied recorded function bodies").map(body => body.output),
+    ["Applied recorded function bodies before program start. Revision 2\n"]);
   // main은 처음부터 판 2로 실행한다. app.sal의 판 2 바이트는 디스크와 같으므로 원래 경로다.
   const [entry] = await replay.stack();
   assert.deepEqual([entry.name, entry.source.path, entry.source.sourceReference], ["main", at("app.sal"), undefined]);
   assert.deepEqual((await replay.step("continue")).hitBreakpointIds, [early["ward/left.sal"][0].id]);
   const [stopped] = await replay.stack();
-  assert.equal(stopped.source.name, "left.sal (기록한 리비전 2)");
+  assert.equal(stopped.source.name, "left.sal (recorded revision 2)");
   assert.equal((await replay.request("source", { sourceReference: stopped.source.sourceReference })).content, ten);
   assert.equal((await replay.locals(stopped)).values.k, "10");
   // 같은 정지에서 판 3과 판 4를 차례로 알린다. 판 4로 시작한 left::twice(2)는 디스크와 같은 바이트이므로 원래 경로다.
   await replay.step("continue");
-  assert.deepEqual(lines(replay, "기록한 함수 본문").slice(1).map(body => body.output),
-    ["기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 3\n",
-     "기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 4\n"]);
+  assert.deepEqual(lines(replay, "Applied recorded function bodies").slice(1).map(body => body.output),
+    ["Applied recorded function bodies left.sal line 5 column 5 (task 1). Revision 3\n",
+     "Applied recorded function bodies left.sal line 5 column 5 (task 1). Revision 4\n"]);
   const [reverted] = await replay.stack();
   assert.deepEqual([reverted.source.path, reverted.source.sourceReference], [at("ward/left.sal"), undefined]);
   assert.equal((await replay.locals(reverted)).values.k, "4");
@@ -3269,30 +3270,37 @@ test("a recording launch without keepSources keeps the 0.33.0 failure wording", 
   const parent = extensionAt(t, EDITOR_REPLAY_BASELINE);
   const sessions = [["current", SalusDebugSession], ...(parent ? [["0.33.0", parent["debug-adapter"].SalusDebugSession]] : [])];
   const answers = [];
-  for (const [label, Session] of sessions) {
-    const state = freshState(t);
-    const c = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], { state, input: "", Session });
-    const record = path.join(state, "taken.salrec");
-    fs.writeFileSync(record, "already here");
-    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
-    const launch = c.raw("launch", { program: c.program, recordFile: record });
-    await c.event("initialized");
-    await c.request("configurationDone");
-    const answer = await launch;
-    await c.event("terminated");
-    assert.equal(fs.readFileSync(record, "utf8"), "already here", label);
-    answers.push([answer.success, answer.message]);
+  const prevLocale = process.env.SALUS_LOCALE;
+  process.env.SALUS_LOCALE = "ko";
+  try {
+    for (const [label, Session] of sessions) {
+      const state = freshState(t);
+      const c = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], { state, input: "", Session });
+      const record = path.join(state, "taken.salrec");
+      fs.writeFileSync(record, "already here");
+      await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+      const launch = c.raw("launch", { program: c.program, recordFile: record });
+      await c.event("initialized");
+      await c.request("configurationDone");
+      const answer = await launch;
+      await c.event("terminated");
+      assert.equal(fs.readFileSync(record, "utf8"), "already here", label);
+      answers.push([answer.success, answer.message]);
+    }
+    assert.deepEqual(answers[0], [false, "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 " +
+      "키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다."]);
+    if (parent) assert.deepEqual(answers[1], answers[0]);
+  } finally {
+    if (prevLocale === undefined) delete process.env.SALUS_LOCALE;
+    else process.env.SALUS_LOCALE = prevLocale;
   }
-  assert.deepEqual(answers[0], [false, "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 " +
-    "키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다."]);
-  if (parent) assert.deepEqual(answers[1], answers[0]);
 });
 
 // 시작 파일이 FIFO나 장치 파일이면 어댑터는 그 읽기를 기다리지 않고(처리계도 그 경로에서 기다리게 된다) 처리계를 띄우기
 // 전에 정의된 오류로 시작을 끝낸다. 종류는 열지 않고 stat으로 보므로 읽기 권한이 없는(000) FIFO와 열 수 없을 수 있는
 // /dev/tty도 같고, 여러 판 재생 구성(저장소에 시작 소스가 있어 CLI라면 재생할 수 있다)도 같다. 차단 읽기라면 FIFO에서는
 // 아래의 지연 작성자가 열 때까지 멈추고, 열기만 검사하면 000 FIFO는 CLI를 띄우며 /dev/null은 빈 원문으로 처리계를 띄운다.
-const NOT_REGULAR = "launch 설정의 program이 일반 파일이 아닙니다(FIFO나 장치 파일). Salus 원본 파일이나 .salproj를 지정하세요.";
+const NOT_REGULAR = "Program in launch configuration is not a regular file (FIFO or device). Specify a Salus source file or .salproj.";
 function delayedWriter(t, fifo) {
   const writer = spawn(process.execPath, ["-e", "setTimeout(() => { try { const fs = require('node:fs'); const fd = " +
     "fs.openSync(process.argv[1], fs.constants.O_RDWR | fs.constants.O_NONBLOCK); fs.writeSync(fd, 'x'); fs.closeSync(fd); " +
@@ -3369,7 +3377,7 @@ test("a hot reload whose candidate became a FIFO answers at once like one whose 
   }
   assert.ok(answers.fifo.waited < 1000, `salus/reload waited ${answers.fifo.waited} ms on a FIFO`);
   assert.deepEqual([answers.fifo.success, answers.fifo.message], [answers.deleted.success, answers.deleted.message]);
-  assert.match(answers.fifo.message, /^수정한 소스를 검사하지 못했습니다\. \[E_MODULE_NOT_FOUND\] app\.sal 2행 8열$/);
+  assert.match(answers.fifo.message, /^Modified source failed checks\. \[E_MODULE_NOT_FOUND\] app\.sal line 2 column 8$/);
   const solo = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], {});
   await solo.start([3]);
   await solo.event("stopped");
@@ -3379,7 +3387,7 @@ test("a hot reload whose candidate became a FIFO answers at once like one whose 
   const asked = Date.now();
   const refused = await solo.raw("salus/reload");
   assert.ok(Date.now() - asked < 1000, `single-source salus/reload waited ${Date.now() - asked} ms`);
-  assert.deepEqual([refused.success, refused.message], [false, "디버깅 중인 원본 파일을 읽을 수 없습니다."]);
+  assert.deepEqual([refused.success, refused.message], [false, "Cannot read the source file being debugged."]);
   await solo.request("continue", { threadId: 1 });
   await solo.event("terminated");
   assert.equal(solo.stdout, "1\n");
@@ -3396,9 +3404,9 @@ test("a missing revision text ends the replay instead of showing another revisio
   fs.renameSync(path.join(kept, sha256(edited.left)), moved);
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
-  assert.ok(said(c, /^기록한 리비전 2의 left\.sal 원문이 원래 경로에도 판별 원문 저장소에도 없어 디버깅을 중단했습니다\.\n$/));
+  assert.ok(said(c, /^Original source of recorded revision 2 \(left\.sal\) is missing on disk and in the source store; stopping debugging\.\n$/));
   assert.equal(c.history.filter(m => m.event === "stopped").length, 1);
-  assert.equal(lines(c, "기록한 함수 본문").length, 0);
+  assert.equal(lines(c, "Applied recorded function bodies").length, 0);
 });
 
 // 어느 조합도 조용히 다른 판의 원문을 보이지 않는다. 아래 세 시험이 조합마다 그 끝을 고정한다.
@@ -3490,7 +3498,7 @@ test("this adapter starts a revision replay only with a compiler that announces 
   await refused.request("configurationDone");
   const answer = await launch;
   assert.equal(answer.success, false);
-  assert.match(answer.message, /^여러 판 실행 기록 재생을 시작하지 못했습니다\./);
+  assert.match(answer.message, /^Cannot start multi-revision recording replay\./);
   await refused.event("terminated");
   assert.equal(refused.stderr, "salus: replay --debug --editor cannot replay a reloaded recording yet; use replay --debug in a terminal\n");
   // 판을 알리지 않는 처리계(여기서는 --sources-from을 빼고 여러 판이 아닌 기록을 재생하는 대역)와는 시작하지 않는다.
@@ -3508,8 +3516,8 @@ test("this adapter starts a revision replay only with a compiler that announces 
   await guarded.event("initialized");
   await guarded.request("configurationDone");
   const result = await started;
-  assert.deepEqual([result.success, result.message], [false, "이 Salus 실행 파일은 여러 판 실행 기록의 편집기 재생을 지원하지 " +
-    "않습니다. Salus를 갱신하거나, 터미널에서 salus replay --sources-from DIR --debug로 재생하세요."]);
+  assert.deepEqual([result.success, result.message], [false, "This Salus binary does not support editor replay of multi-revision recordings. " +
+    "Update Salus or run `salus replay --sources-from DIR --debug` in a terminal."]);
   await guarded.event("terminated");
   assert.equal(guarded.stdout, "");
   const strict = new Client(t, null, { files: twinTree(), entry: "app.sal", state, binary: silent,
@@ -3521,7 +3529,7 @@ test("this adapter starts a revision replay only with a compiler that announces 
   await strict.request("configurationDone");
   const blocked = await unauthenticated;
   assert.equal(blocked.success, false);
-  assert.match(blocked.message, /^Salus가 원문 저장소의 인증을 확인하지 않았습니다\./);
+  assert.match(blocked.message, /^Salus did not authenticate the source store\./);
   await strict.event("terminated");
   assert.equal(strict.stdout, "");
   // sourcesFrom은 replayFile과 함께 절대 경로로만 받는다.
@@ -3529,8 +3537,7 @@ test("this adapter starts a revision replay only with a compiler that announces 
   await bad.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
   for (const args of [{ replayFile: record, sourcesFrom: "kept" }, { sourcesFrom: kept }, { replayFile: record, sourcesFrom: 3 }]) {
     const reply = await bad.raw("launch", { program: bad.program, ...args });
-    assert.deepEqual([reply.success, reply.message], [false, "sourcesFrom에는 replayFile과 함께 판별 원문 저장소 디렉터리의 " +
-      "절대 경로를 지정하세요."], JSON.stringify(args));
+    assert.deepEqual([reply.success, reply.message], [false, "Specify an absolute directory path in sourcesFrom when using replayFile."], JSON.stringify(args));
   }
 });
 
@@ -3635,11 +3642,11 @@ test("a linked exploration opens the chosen normal result or module panic in the
   const normal = fakeVscode({ inputFile: "empty.txt" }, [items => items.find(item => item.result === 1)], folder);
   await loadSchedules(schedules, normal.vscode).exploreSchedules(target, path.join(c.directory, "store"), false, normal.replay);
   const [menu] = normal.log.picks;
-  assert.match(menu.options.title, /^Salus 스케줄 탐색 · 256회 · 실행 횟수 상한 · 파일 4개$/);
+  assert.match(menu.options.title, /^Salus Schedule Exploration - 256 runs - Run limit - 4 files$/);
   assert.deepEqual(menu.items.filter(i => i.store || i.run).map(i => i.label),
-    ["$(save) 이 목록에서 재현 구성 저장…", "$(terminal) 디버거 없이 MIR 실행으로 재현…"]);
+    ["$(save) Save replay profile from list...", "$(terminal) Replay with MIR interpreter without debugger..."]);
   const [config] = normal.log.started;
-  assert.deepEqual([config.stopOnEntry, config.stopOnPanic, config.name], [true, undefined, "Salus 재현 · app.sal · 반환 1"]);
+  assert.deepEqual([config.stopOnEntry, config.stopOnPanic, config.name], [true, undefined, "Salus Replay - app.sal - return 1"]);
   assert.equal(readConfigPath(config.scheduleInput), file("empty.txt"));
   assert.equal(readConfigPath(config.program), c.program);
   await c.start([], false, true, resolvedLaunch(config));
@@ -3654,9 +3661,9 @@ test("a linked exploration opens the chosen normal result or module panic in the
   const p = scheduleWorld(t);
   const panic = fakeVscode({ inputFile: "left.txt" }, [items => items[0]], p.folder);
   await loadSchedules(schedules, panic.vscode).exploreSchedules(p.target, path.join(p.c.directory, "store"), false, panic.replay);
-  assert.equal(panic.log.picks[0].items[0].label, "런타임 패닉 · left.sal 3행");
+  assert.equal(panic.log.picks[0].items[0].label, "Runtime Panic - left.sal line 3");
   const [pinned] = panic.log.started;
-  assert.deepEqual([pinned.stopOnPanic, pinned.stopOnEntry, pinned.name], [true, undefined, "Salus 재현 · app.sal · 패닉 left.sal 3행"]);
+  assert.deepEqual([pinned.stopOnPanic, pinned.stopOnEntry, pinned.name], [true, undefined, "Salus Replay - app.sal - panic left.sal line 3"]);
   const left = p.file("src/lib/left.sal");
   const breakpoints = await startLinked(p.c, { [SCHEDULE_ROOT + "/src/lib/race.sal"]: [{ line: 5, condition: "previous == 0" }] },
     resolvedLaunch(pinned));
@@ -3668,7 +3675,7 @@ test("a linked exploration opens the chosen normal result or module panic in the
   assert.deepEqual([check.name, check.source.path, check.line, main.source.path], ["lib.left::check", left, 3, p.c.program]);
   assert.equal((await p.c.locals(check)).values.count, "1");
   assert.equal((await p.c.locals(main)).values.gate, "<masked>");
-  await assert.rejects(p.c.request("salus/reload"), /결정적 재생에서는 소스가 고정됩니다/);
+  await assert.rejects(p.c.request("salus/reload"), /Sources are fixed during deterministic replay/);
   await p.c.request("continue", { threadId: 1 });
   await p.c.event("terminated");
   assert.equal(p.c.history.find(m => m.event === "exited").body.exitCode, 1);
@@ -3690,7 +3697,7 @@ test("saved linked witnesses are kept apart by panic file, resumed, deleted and 
   const { profiles } = require("../src/replay-profiles.cjs");
   const saved = await profiles(store, () => true, root);
   assert.deepEqual(saved.map(e => e.config.name.replace(/ · [0-9a-f]{12}$/, "")).sort(),
-    ["Salus 재현 · app.sal · 패닉 left.sal 3행", "Salus 재현 · app.sal · 패닉 right.sal 3행"]);
+    ["Salus Replay - app.sal - panic left.sal line 3", "Salus Replay - app.sal - panic right.sal line 3"]);
   assert.deepEqual(saved.map(e => e.config.schedulePath)[0], saved.map(e => e.config.schedulePath)[1]);
   // 폴더 안의 구성은 폴더 상대 경로이고, 문자 그대로의 ${...}는 file:./ 표기로 변수 치환을 피한다.
   assert.ok(saved.every(e => e.config.program === "src/app.sal" && /^(left|right)\.txt$/.test(e.config.scheduleInput)));
@@ -3716,7 +3723,7 @@ test("saved linked witnesses are kept apart by panic file, resumed, deleted and 
     await world.c.request("configurationDone");
     const refused = await launch;
     assert.equal(refused.success, false, label);
-    assert.match(refused.message, /스케줄 재현을 시작하지 못했습니다/);
+    assert.match(refused.message, /Cannot start schedule replay/);
     await world.c.event("terminated");
     assert.equal(world.c.history.filter(m => m.event === "stopped").length, 0, label);
     assert.equal(world.c.stdout, "", label);
@@ -3726,7 +3733,7 @@ test("saved linked witnesses are kept apart by panic file, resumed, deleted and 
   const remove = fakeVscode({}, [items => items.find(i => !i.entry), items => items.find(i => /left/.test(i.label))], folder);
   await loadSchedules(schedules, remove.vscode).replaySaved(target, store);
   assert.deepEqual((await profiles(store, () => true, root)).map(e => e.config.name.replace(/ · [0-9a-f]{12}$/, "")),
-    ["Salus 재현 · app.sal · 패닉 right.sal 3행"]);
+    ["Salus Replay - app.sal - panic right.sal line 3"]);
 });
 
 test("old CLIs and the parent extension keep the noDebug MIR replay for linked explorations without saving", async t => {
@@ -3748,7 +3755,7 @@ test("old CLIs and the parent extension keep the noDebug MIR replay for linked e
       const outcome = loadSchedules(schedules, ui.vscode).exploreSchedules({ ...target, compiler: cli.file }, store, save, ui.replay);
       if (kind === "ancient" && save) {
         // --fingerprint도 모르는 CLI에는 저장하지 않고 갱신을 안내한다.
-        await assert.rejects(outcome, /0\.9\.0 이상/);
+        await assert.rejects(outcome, /0\.9\.0 or newer/);
         assert.equal(cli.calls().length, 2);
         continue;
       }
@@ -3760,7 +3767,7 @@ test("old CLIs and the parent extension keep the noDebug MIR replay for linked e
       if (kind === "parent") {
         // 협상하지 않은 연결 보고서는 이전 판과 같은 목록(디버그·저장 항목 없음)과 같은 지문 고정 MIR 실행이다.
         assert.ok(ui.log.picks[0].items.every(i => !i.store && !i.run));
-        assert.match(ui.log.picks[0].options.placeHolder, /디버거로 재현할 수 없습니다/);
+        assert.match(ui.log.picks[0].options.placeHolder, /cannot be debugged directly here/);
         assert.deepEqual(ui.log.replayed, [pinned]);
         assert.equal(ui.log.info.length, save ? 1 : 0);
       }
@@ -3780,7 +3787,8 @@ test("old CLIs and the parent extension keep the noDebug MIR replay for linked e
 // 터미널의 debug --record로 끝나기 전에 멈춘 세션을 기록한 뒤, 같은 바이트의 트리를 어댑터로 재생한다. 어댑터는 처리계와 끝난
 // 자리를 협상하고, 끝난 정지에서 중단점·필터와 상관없이 멈춰 정지 사유와 디버그 콘솔로 알리며, 그 자리의 계속·단계 실행은
 // 거부 응답으로 답해 세션을 그대로 둔다. 처리계는 그 정지에서 프로그램을 더 실행하지 않는다.
-const END_REFUSED = "기록한 세션이 이 자리에서 끝났습니다. 계속하거나 단계 실행하면 기록에 없는 실행이 되므로 진행하지 " +
+const END_REFUSED = "The recorded session ended at this point. Continuing or stepping would leave the recording; inspect variables/call stack and stop the debug session.";
+const END_REFUSED_KO = "기록한 세션이 이 자리에서 끝났습니다. 계속하거나 단계 실행하면 기록에 없는 실행이 되므로 진행하지 " +
   "않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.";
 let interruptedSerial = 0;
 function recordInterrupted(t, state, files, commands, { entry = "app.sal", input } = {}) {
@@ -3809,9 +3817,9 @@ test("an interrupted recording replays under the adapter up to the stop where it
   assert.deepEqual(sent.slice(0, 2), ["sources 1", "ends 1"]);
   assert.equal((await c.step("continue")).reason, "breakpoint");
   const last = await c.step("continue");
-  assert.deepEqual([last.reason, last.description], ["end", "기록의 끝"]);
+  assert.deepEqual([last.reason, last.description], ["end", "End of recording"]);
   const before = sent.length;
-  assert.ok(said(c, /^기록한 세션은 이 자리\(right\.sal 4행 5열\(작업 1\)\)에서 끝났습니다\. 계속·단계 실행은 기록에 없는 실행이라 받지 않습니다\./));
+  assert.ok(said(c, /^The recorded session ended at this location \(right\.sal at line 4, column 5 \(task 1\)\)\. Continuing or stepping/));
   const frames = await c.stack();
   assert.deepEqual([frames[0].name, frames[0].source.path, frames[0].line], ["ward.right::dose", file("ward/right.sal"), 4]);
   assert.equal((await c.locals(frames[0])).values.n, "5");
@@ -3837,7 +3845,7 @@ test("the end of an interrupted recording is a panic stop, the read the program 
   const p = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
   await startLinked(p, {}, { replayFile: panic.record, replayInput: panic.fixture });
   const stop = (await p.event("stopped")).body;
-  assert.deepEqual([stop.reason, stop.description, stop.text], ["exception", "기록의 끝 · 런타임 패닉", "0으로 나누었습니다."]);
+  assert.deepEqual([stop.reason, stop.description, stop.text], ["exception", "End of recording - Runtime panic", "division by zero."]);
   assert.equal((await p.request("exceptionInfo", { threadId: 1 })).exceptionId, "E_RUNTIME");
   assert.deepEqual([(await p.raw("continue", { threadId: 1 })).message], [END_REFUSED]);
   assert.equal(p.stdout, panic.stdout);
@@ -3860,8 +3868,8 @@ test("the end of an interrupted recording is a panic stop, the read the program 
   const w = new Client(t, null, { files: waitingTree(), entry: "app.sal", state });
   await startLinked(w, {}, { replayFile: record, replayInput: consumed });
   const read = (await w.event("stopped")).body;
-  assert.deepEqual([read.reason, read.description], ["end", "기록의 끝 · 입력 대기"]);
-  assert.ok(said(w, /^기록한 세션은 프로그램이 입력을 기다리던 이 자리\(app\.sal 5행 16열\(작업 1\)\)에서 끝났습니다\./));
+  assert.deepEqual([read.reason, read.description], ["end", "End of recording - Waiting for input"]);
+  assert.ok(said(w, /^The recorded session ended at this input wait \(app\.sal at line 5, column 16 \(task 1\)\)\./));
   const [frame] = await w.stack();
   assert.deepEqual([frame.name, frame.line, frame.column], ["main", 5, 16]);
   assert.equal((await w.raw("stepIn", { threadId: 1 })).message, END_REFUSED);
@@ -3873,7 +3881,7 @@ test("the end of an interrupted recording is a panic stop, the read the program 
   const s = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
   await startLinked(s, { "app.sal": [{ line: 5 }] }, { replayFile: early.record, stopOnEntry: true });
   await s.event("terminated");
-  assert.ok(said(s, /^기록한 세션은 프로그램을 시작하기 전에 끝났습니다\./));
+  assert.ok(said(s, /^The recorded session ended before the program started\./));
   assert.equal(s.history.some(m => m.event === "stopped"), false);
   assert.equal(s.history.find(m => m.event === "exited").body.exitCode, 0);
   assert.deepEqual([s.stdout, s.stderr], ["", "salus: reached the end of the interrupted recording: the session ended before the " +
@@ -3904,10 +3912,10 @@ test("an interrupted revision recording replays from its source store up to its 
   const r = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
   await startLinked(r, {}, { replayFile: record, sourcesFrom: kept });
   const stop = (await r.event("stopped")).body;
-  assert.deepEqual([stop.reason, stop.description], ["end", "기록의 끝"]);
-  assert.equal(lines(r, "기록한 함수 본문을").length, 1);
+  assert.deepEqual([stop.reason, stop.description], ["end", "End of recording"]);
+  assert.equal(lines(r, "Applied recorded function bodies").length, 1);
   const frames = await r.stack();
-  assert.equal(frames[0].source.name, "left.sal (기록한 리비전 2)");
+  assert.equal(frames[0].source.name, "left.sal (recorded revision 2)");
   assert.equal((await r.locals(frames[0])).values.k, "20");
   assert.equal((await r.raw("next", { threadId: 1 })).message, END_REFUSED);
   assert.equal(r.stdout, "2\n2\n");
@@ -3972,7 +3980,7 @@ test("this extension with a CLI that does not know recorded ends opens neither k
   await c.request("configurationDone");
   const answer = await launch;
   assert.deepEqual([answer.success, answer.message],
-    [false, "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요."]);
+    [false, "Cannot start recording replay. Check terminal diagnostics for source, input, or encryption key."]);
   await c.event("terminated");
   assert.deepEqual([c.stdout, c.stderr], ["", "salus: invalid or unsupported recording\n"]);
   if (process.env.SALUS_BASELINE_INTERRUPTED_REPLAY_COMPILER) {
@@ -4053,7 +4061,7 @@ const ASK = ["module ask;", "fn step(n: i32) -> i32 {", "    let k: i32 = n + 1;
   "        total = total + step(i);", "        i = i + 1;", "    }", "    io::println(total);", "}"];
 const SINGLE_BASELINE = process.env.SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER;
 const SINGLE_PARENT_EXTENSION = "b699fef";
-const RECORDED_BREAKPOINT_TEXT = "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
+const RECORDED_BREAKPOINT_TEXT = "Recorded revision source. Set breakpoints on the saved original file.";
 
 // SOLO를 어댑터의 기록하는 세션(recordFile·keepSources)으로 기록한다. 두 번째 반복의 10행 정지에서 step 본문을 바꾼다.
 async function recordSoloRevision(t, state) {
@@ -4097,11 +4105,11 @@ test("keepSources records a single-file session whose replay from the store show
   assert.deepEqual([entry.source, entry.line], [{ name, path: replay.program }, 3]);
   await replay.request("continue", { threadId: 1 });
   assert.equal((await replay.event("stopped")).body.reason, "breakpoint");
-  assert.deepEqual(lines(replay, "기록한 함수 본문").map(body => [body.output, body.category]),
-    [[`기록한 함수 본문을 ${name} 10행 9열(작업 1)에서 적용했습니다. 리비전 2\n`, "console"]]);
+  assert.deepEqual(lines(replay, "Applied recorded function bodies").map(body => [body.output, body.category]),
+    [[`Applied recorded function bodies ${name} line 10 column 9 (task 1). Revision 2\n`, "console"]]);
   const stack = await replay.stack();
   assert.deepEqual(stack.map(frame => [frame.name, frame.source.name, frame.source.sourceReference, frame.line]),
-    [["step", `${name} (기록한 리비전 2)`, 2, 3], ["main", name, undefined, 10]]);
+    [["step", `${name} (recorded revision 2)`, 2, 3], ["main", name, undefined, 10]]);
   assert.equal((await replay.request("source", { source: stack[0].source, sourceReference: 2 })).content,
     edited.toString("utf8"));
   const refused = await replay.request("setBreakpoints", { source: stack[0].source, breakpoints: [{ line: 3 }] });
@@ -4111,7 +4119,7 @@ test("keepSources records a single-file session whose replay from the store show
   fs.writeFileSync(replay.program, edited);
   const swapped = await replay.stack();
   assert.deepEqual(swapped.map(frame => [frame.source.name, frame.source.sourceReference]),
-    [[name, undefined], [`${name} (기록한 리비전 1)`, 1]]);
+    [[name, undefined], [`${name} (recorded revision 1)`, 1]]);
   assert.equal((await replay.request("source", { source: swapped[1].source, sourceReference: 1 })).content,
     first.toString("utf8"));
   await replay.request("setBreakpoints", { source: { path: replay.program }, breakpoints: [] });
@@ -4220,13 +4228,13 @@ test("a single-file interrupted recording replays up to its end in this adapter 
   const name = path.basename(replay.program);
   await replay.start([], false, true, { replayFile: record });
   const stopped = (await replay.event("stopped")).body;
-  assert.deepEqual([stopped.reason, stopped.description], ["end", "기록의 끝"]);
-  assert.ok(said(replay, new RegExp(`기록한 세션은 이 자리\\(${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} 10행 9열\\(작업 1\\)\\)에서 끝났습니다`)));
+  assert.deepEqual([stopped.reason, stopped.description], ["end", "End of recording"]);
+  assert.ok(said(replay, new RegExp(`The recorded session ended at this location \\(${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} at line 10, column 9 \\(task 1\\)\\)`)));
   const [frame] = await replay.stack();
   assert.deepEqual([frame.name, frame.source.path, frame.line], ["main", replay.program, 10]);
   const step = await replay.raw("next", { threadId: 1 });
   assert.equal(step.success, false);
-  assert.match(step.message, /기록한 세션이 이 자리에서 끝났습니다/);
+  assert.match(step.message, /The recorded session ended at this point/);
   await replay.request("disconnect", { terminateDebuggee: true });
   await replay.event("terminated");
   await closed(replay.child);
@@ -4288,7 +4296,7 @@ test("single-file revision replays end safely in both combinations with the prev
   await fresh.request("configurationDone");
   const answer = await started;
   assert.equal(answer.success, false);
-  assert.match(answer.message, /로컬 모듈이 없는 프로그램이면 그 저장소를 지원하는 Salus인지/);
+  assert.match(answer.message, /source store support/);
   await fresh.event("terminated");
   assert.ok(fresh.stderr.startsWith("salus: --keep-sources requires a program that imports local modules\n"), fresh.stderr);
   assert.deepEqual([fs.existsSync(target), fs.existsSync(store)], [false, false]);
@@ -4328,7 +4336,7 @@ test("a replay from a source store leaves a special or missing start file to the
     assert.ok(Date.now() - asked < 3000, kind);
     await single.event("stopped");
     const [first] = await single.stack();
-    assert.deepEqual([first.source.sourceReference, first.source.name], [1, `${path.basename(single.program)} (기록한 리비전 1)`],
+    assert.deepEqual([first.source.sourceReference, first.source.name], [1, `${path.basename(single.program)} (recorded revision 1)`],
       kind);
     assert.equal((await single.request("source", { source: first.source, sourceReference: 1 })).content,
       solo.first.toString("utf8"), kind);
@@ -4398,7 +4406,7 @@ test("after the disk changes at the end of an interrupted recording the stack op
   assert.deepEqual([before.source.path, before.source.sourceReference], [replay.program, undefined]);
   fs.writeFileSync(replay.program, "// 다른 파일\n");
   const [after] = await replay.stack();
-  assert.deepEqual([after.source.name, after.source.sourceReference, after.line], [`${name} (디버그 시작 시점)`, 1, 10]);
+  assert.deepEqual([after.source.name, after.source.sourceReference, after.line], [`${name} (at debug start)`, 1, 10]);
   assert.equal((await replay.request("source", { source: after.source, sourceReference: 1 })).content, original);
   const refused = await replay.request("setBreakpoints", { source: after.source, breakpoints: [{ line: 3 }] });
   assert.equal(refused.breakpoints[0].verified, false);
@@ -4423,7 +4431,7 @@ test("after the disk changes at the end of an interrupted recording the stack op
     [[left, undefined], [c.program, undefined]]);
   fs.writeFileSync(left, "// 다른 파일\n");
   const [moved] = await c.stack();
-  assert.deepEqual([moved.source.name, typeof moved.source.sourceReference], ["left.sal (디버그 시작 시점)", "number"]);
+  assert.deepEqual([moved.source.name, typeof moved.source.sourceReference], ["left.sal (at debug start)", "number"]);
   assert.equal((await c.request("source", { source: moved.source, sourceReference: moved.source.sourceReference })).content,
     twinModule("left"));
   await c.request("disconnect", { terminateDebuggee: true });
@@ -4442,8 +4450,8 @@ test("console notices of a recorded revision and of the end stay on one line for
   await replay.event("stopped");
   await replay.request("continue", { threadId: 1 });
   await replay.event("stopped");
-  const [notice] = lines(replay, "기록한 함수 본문");
-  assert.equal(notice.output, "기록한 함수 본문을 two lines.sal 10행 9열(작업 1)에서 적용했습니다. 리비전 2\n");
+  const [notice] = lines(replay, "Applied recorded function bodies");
+  assert.equal(notice.output, "Applied recorded function bodies two lines.sal line 10 column 9 (task 1). Revision 2\n");
   await replay.request("setBreakpoints", { source: { path: replay.program }, breakpoints: [] });
   await replay.request("continue", { threadId: 1 });
   await replay.event("terminated");
@@ -4551,12 +4559,9 @@ test("the frame source follows the disk bytes like the b699fef adapter, whatever
 // 재생 구성의 resumeAfterEnd를 켜면 어댑터는 ends 1 뒤에 resumes 1로 협상하고, 끝난 자리에서 계속·단계 실행을 실제 실행으로
 // 이어 간다. 넘어가는 순간 디버그 콘솔에 알린다. 끄면(기본값) 이전과 같이 거부하고 resumes 1을 보내지 않는다. 기준은 같은
 // 프로그램을 중단 없이 디버그한 출력이다.
-const RESUMED_NOTICE = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제부터의 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 " +
-  "대조하지 않습니다.";
-const RESUMED_START_NOTICE = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 " +
-  "실제로 실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
-const RESUME_UPGRADE_TEXT = "이 Salus 실행 파일은 기록의 끝에서 이어 가기를 지원하지 않습니다. 계속하거나 단계 실행하면 기록에 " +
-  "없는 실행이 되므로 진행하지 않습니다. Salus를 갱신하거나 디버그 세션을 중지하세요.";
+const RESUMED_NOTICE = "Resuming live execution from the end of the recording. Output, input, and scheduling from this point are not checked against the recording.";
+const RESUMED_START_NOTICE = "The recorded session ended before the program started; resuming from the beginning live per resumeAfterEnd. Output, input, and scheduling are not checked against the recording.";
+const RESUME_UPGRADE_TEXT = "This Salus binary does not support resuming past the end of a recording. Update Salus or stop the debug session.";
 const RESUME_BASELINE = process.env.SALUS_BASELINE_RESUME_COMPILER;
 const consoleLines = c => c.history.filter(m => m.event === "output" && m.body.category === "console").map(m => m.body.output);
 // 이전 판의 어댑터 모듈 하나만 git에서 꺼낸다(그 어댑터는 Node 기본 모듈만 쓴다). 저장소 기록이 없으면 undefined다.
@@ -4597,9 +4602,9 @@ test("resumeAfterEnd continues or steps past the end of an interrupted recording
       observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
     await c.start([], false, true, { replayFile: record, resumeAfterEnd: true });
     const stop = (await c.event("stopped")).body;
-    assert.deepEqual([stop.reason, stop.description], ["end", "기록의 끝"]);
+    assert.deepEqual([stop.reason, stop.description], ["end", "End of recording"]);
     assert.deepEqual(sent.filter(protocol), ["ends 1", "resumes 1"]);
-    assert.ok(said(c, /에서 끝났습니다\. 계속하거나 단계 실행하면 이 자리에서 기록에 없는 실제 실행으로 이어 갑니다\(resumeAfterEnd\)\.\n$/));
+    assert.ok(said(c, /at line \d+, column \d+ \(task \d+\)\)\. Continue or step to resume live execution from this point \(resumeAfterEnd\)\.\n$/));
     assert.equal(consoleLines(c).includes(RESUMED_NOTICE + "\n"), false);
     const before = sent.length;
     await c.request(request, { threadId: 1 });
@@ -4643,7 +4648,7 @@ test("resumeAfterEnd runs a recording that ended before the start from the begin
   await startLinked(s, {}, { replayFile: early.record, resumeAfterEnd: true });
   await s.event("terminated");
   await closed(s.child);
-  assert.deepEqual(consoleLines(s).filter(line => line.startsWith("기록한 세션은")), [RESUMED_START_NOTICE + "\n"]);
+  assert.deepEqual(consoleLines(s).filter(line => line.startsWith("The recorded session")), [RESUMED_START_NOTICE + "\n"]);
   assert.deepEqual([s.stdout, relative(s), s.child.exitCode], [full.stdout, relative(full), full.child.exitCode]);
   // 패닉에서 멈춘 세션: 이어 간 계속은 그 패닉을 실제로 되감아 중단 없는 디버그와 같은 출력·종료 코드로 끝난다.
   const panic = recordInterrupted(t, state, recordedTree(), "panic on\nc\nq\n", { input: "synthetic\n" });
@@ -4654,7 +4659,7 @@ test("resumeAfterEnd runs a recording that ended before the start from the begin
   const p = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "" });
   await startLinked(p, {}, { replayFile: panic.record, replayInput: panic.fixture, resumeAfterEnd: true });
   const stop = (await p.event("stopped")).body;
-  assert.deepEqual([stop.reason, stop.description], ["exception", "기록의 끝 · 런타임 패닉"]);
+  assert.deepEqual([stop.reason, stop.description], ["exception", "End of recording - Runtime panic"]);
   await p.request("continue", { threadId: 1 });
   await p.event("terminated");
   await closed(p.child);
@@ -4675,7 +4680,7 @@ test("resumeAfterEnd never runs past the end with the 0.36.0 adapter or with the
       observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
     await old.start([], false, true, { replayFile: record, resumeAfterEnd: true });
     assert.equal((await old.event("stopped")).body.reason, "end");
-    assert.equal((await old.raw("continue", { threadId: 1 })).message, END_REFUSED);
+    assert.equal((await old.raw("continue", { threadId: 1 })).message, END_REFUSED_KO);
     assert.deepEqual(sent.filter(protocol), ["ends 1"]);
     await old.request("disconnect", { terminateDebuggee: true });
     await old.event("terminated");
@@ -4687,7 +4692,7 @@ test("resumeAfterEnd never runs past the end with the 0.36.0 adapter or with the
     observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
   await c.start([], false, true, { replayFile: record, resumeAfterEnd: true });
   assert.equal((await c.event("stopped")).body.reason, "end");
-  assert.ok(said(c, /계속·단계 실행은 기록에 없는 실행이라 받지 않습니다/));
+  assert.ok(said(c, /Continuing or stepping is not allowed/));
   for (const command of ["continue", "next"]) {
     const refused = await c.raw(command, { threadId: 1 });
     assert.deepEqual([refused.success, refused.message], [false, RESUME_UPGRADE_TEXT]);
@@ -4757,15 +4762,12 @@ test("resumeAfterEnd counts the end stop as a breakpoint visit so later hits mat
 // ----- 이어 간 세션을 새 기록으로 남기기(재생 구성의 resumeRecordFile, replay --debug --editor --record) ------------------------
 // resumeAfterEnd와 함께 준 resumeRecordFile은 처리계 인수 --record로 끝난 자리에서 이어 간 세션 전체를 새 기록으로 남긴다.
 // 채널 협상은 resumeAfterEnd와 같다. 이어 가지 않고 끝내면 아무것도 저장하지 않고 디버그 콘솔에 알린다.
-const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
-const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
-const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
-  "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
-const RESUMED_UNCONFIRMED = "Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.";
-const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
-  "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
-const RESUME_RECORD_CONFIG = "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 " +
-  "절대 경로를 지정하세요.";
+const RESUMED_NOT_RECORDED = "Did not save a new recording (resumeRecordFile) because execution did not resume past the recording end.";
+const RESUMED_SAVED = "Saved the resumed session as a new recording (resumeRecordFile).";
+const RESUMED_UNSAVED = "Could not save resumeRecordFile. Check the debug terminal for salus diagnostics or whether a file already exists.";
+const RESUMED_UNCONFIRMED = "Salus exited on signal, so saving resumeRecordFile could not be confirmed.";
+const RESUME_RECORD_EARLY = "Cannot start recording replay. Check terminal diagnostics for resumeRecordFile permissions, Salus support, source/input, and encryption key.";
+const RESUME_RECORD_CONFIG = "Specify an absolute file path in resumeRecordFile with replayFile and resumeAfterEnd(true).";
 const RECORD_RESUMED_BASELINE = process.env.SALUS_BASELINE_RECORD_RESUMED_COMPILER;
 // 이전 판 확장의 src 전체를 git에서 꺼낸다(vscode 모듈은 빈 대역). 저장소 기록이 없으면 undefined다.
 function extensionSourcesAt(t, commit) {
@@ -5071,16 +5073,23 @@ test("resumeRecordFile stops gracefully even before the adapter handles resumed 
   const load = extensionSourcesAt(t, "96f646e");
   if (!load) return t.skip("the parent extension needs the repository history");
   const stops = [];
-  for (const Session of [load("debug-adapter.cjs").SalusDebugSession, SalusDebugSession]) {
-    const sent = [];
-    const s = new Client(t, SOLO, { state, input: "", Session,
-      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
-    await s.start([], false, true, { replayFile: record, resumeAfterEnd: true });
-    assert.equal((await s.event("stopped")).body.reason, "end");
-    await s.request("disconnect", { terminateDebuggee: true });
-    await s.event("terminated");
-    await closed(s.child);
-    stops.push([s.child.exitCode, s.child.signalCode, sent, s.stdout, consoleLines(s)]);
+  const prevLocale = process.env.SALUS_LOCALE;
+  process.env.SALUS_LOCALE = "ko";
+  try {
+    for (const Session of [load("debug-adapter.cjs").SalusDebugSession, SalusDebugSession]) {
+      const sent = [];
+      const s = new Client(t, SOLO, { state, input: "", Session,
+        observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+      await s.start([], false, true, { replayFile: record, resumeAfterEnd: true });
+      assert.equal((await s.event("stopped")).body.reason, "end");
+      await s.request("disconnect", { terminateDebuggee: true });
+      await s.event("terminated");
+      await closed(s.child);
+      stops.push([s.child.exitCode, s.child.signalCode, sent, s.stdout, consoleLines(s)]);
+    }
+  } finally {
+    if (prevLocale === undefined) delete process.env.SALUS_LOCALE;
+    else process.env.SALUS_LOCALE = prevLocale;
   }
   const currentCommands = stops[1][2];
   assert.equal(currentCommands[currentCommands.indexOf("resumes 1") + 1], "resumeload 1");
@@ -5123,4 +5132,189 @@ test("resumeRecordFile accepts resumed without inputEnded and saves after readin
   }
   assert.deepEqual(runs[0], ["alpha\nbeta\n\n", 0, []]);
   assert.deepEqual(runs[1], ["alpha\nbeta\n\n", 0, [RESUMED_SAVED + "\n"]]);
+});
+
+const structuredProgram = [
+  "module dbg_dap_struct;",
+  "struct Inner { x: i32; note: str; }",
+  "struct Outer { inner: Inner; code: u32; }",
+  "struct SecretWrap { tag: i32; phi: Phi<str>; }",
+  "struct Empty {}",
+  "enum Mode { Idle, Active(i32), Named { code: u32 } }",
+  "fn main() {",
+  '    let outer = Outer { inner: Inner { x: 7, note: "NESTED-CANARY" }, code: 9 };',
+  '    let wrapped = SecretWrap { tag: 1, phi: Phi::new("WRAP-PHI-CANARY") };',
+  "    let empty = Empty {};",
+  "    let mode_a = Mode::Active(11);",
+  "    let mode_n = Mode::Named { code: 12 };",
+  '    let tup = (3, "TUP-CANARY");',
+  "    var vec = Vec::<i32>::new();",
+  "    vec.push(21);",
+  "    vec.push(22);",
+  "    let arr: [i32; 2] = [31, 32];",
+  '    let shared = Arc::new(Inner { x: 55, note: "ARC-CANARY" });',
+  '    let plain: str = "PLAIN-CANARY";',
+  '    let phi = Phi::new("PHI-CANARY");',
+  "    let atomic = AtomicI32::new(44);",
+  "    io::println(42);",
+  "}"
+];
+
+test("structured locals expand via DAP variablesReference without exposing .atomic and stale refs fail", async t => {
+  const c = new Client(t, structuredProgram);
+  const stopLine = structuredProgram.findIndex(line => line.includes("io::println(42);")) + 1;
+  await c.start([stopLine]);
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  const [frame] = await c.stack();
+  const { scopes } = await c.request("scopes", { frameId: frame.id });
+  const { variables } = await c.request("variables", { variablesReference: scopes[0].variablesReference });
+  assert.ok(variables.every(v => !Object.hasOwn(v, "atomic")));
+  const byName = Object.fromEntries(variables.map(v => [v.name, v]));
+
+  assert.equal(byName.empty.value, "<opaque>");
+  assert.equal(byName.empty.variablesReference, 0);
+  assert.equal(byName.atomic.value, "<opaque>");
+  assert.equal(byName.atomic.variablesReference, 0);
+  assert.equal(byName.plain.value, "<masked>");
+  assert.equal(byName.phi.value, "<masked>");
+  assert.equal(byName.wrapped.value, "<masked>");
+  assert.equal(byName.wrapped.variablesReference, 0);
+
+  assert.ok(byName.outer.variablesReference > 0);
+  assert.equal(byName.outer.namedVariables, 2);
+  const outerKids = (await c.request("variables", { variablesReference: byName.outer.variablesReference })).variables;
+  const outerByName = Object.fromEntries(outerKids.map(v => [v.name, v]));
+  assert.equal(outerByName.code.value, "9");
+  assert.ok(outerByName.inner.variablesReference > 0);
+  assert.equal(outerByName.inner.namedVariables, 2);
+  const innerKids = (await c.request("variables", { variablesReference: outerByName.inner.variablesReference })).variables;
+  assert.deepEqual(innerKids.map(v => [v.name, v.value]), [["x", "7"], ["note", "<masked>"]]);
+
+  assert.ok(byName.mode_a.variablesReference > 0);
+  assert.equal(byName.mode_a.namedVariables, 1);
+  assert.deepEqual((await c.request("variables", { variablesReference: byName.mode_a.variablesReference })).variables.map(v => [v.name, v.value]), [["_0", "11"]]);
+
+  assert.ok(byName.mode_n.variablesReference > 0);
+  assert.equal(byName.mode_n.namedVariables, 1);
+  assert.deepEqual((await c.request("variables", { variablesReference: byName.mode_n.variablesReference })).variables.map(v => [v.name, v.value]), [["code", "12"]]);
+
+  assert.ok(byName.tup.variablesReference > 0);
+  assert.equal(byName.tup.namedVariables, 2);
+  assert.deepEqual((await c.request("variables", { variablesReference: byName.tup.variablesReference })).variables.map(v => [v.name, v.value]), [["_0", "3"], ["_1", "<masked>"]]);
+
+  assert.ok(byName.shared.variablesReference > 0);
+  assert.equal(byName.shared.namedVariables, 1);
+  const sharedKids = (await c.request("variables", { variablesReference: byName.shared.variablesReference })).variables;
+  assert.equal(sharedKids[0].name, "value");
+  assert.ok(sharedKids[0].variablesReference > 0);
+
+  for (const [name, expected] of [["vec", ["21", "22"]], ["arr", ["31", "32"]]]) {
+    assert.ok(byName[name].variablesReference > 0, name);
+    assert.equal(byName[name].indexedVariables, 2, name);
+    const items = (await c.request("variables", { variablesReference: byName[name].variablesReference })).variables;
+    assert.deepEqual(items.map(v => [v.name, v.value]), [["[0]", expected[0]], ["[1]", expected[1]]], name);
+  }
+
+  const evalOuter = await c.request("evaluate", { expression: "outer", frameId: frame.id, context: "watch" });
+  assert.equal(evalOuter.variablesReference, byName.outer.variablesReference);
+
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  const stale = await c.raw("variables", { variablesReference: byName.outer.variablesReference });
+  assert.equal(stale.success, false);
+  assert.equal(stale.message, "Frame or variable is no longer from the current stop.");
+  assert.doesNotMatch(JSON.stringify(c.history.filter(m => m.command !== "source")), /(NESTED|TUP|ARC|PLAIN|WRAP-PHI|PHI)-CANARY/);
+});
+
+test("showStrings: true reveals non-PHI text while Phi<str> and PatientId remain masked", async t => {
+  const c = new Client(t, structuredProgram);
+  const stopLine = structuredProgram.findIndex(line => line.includes("io::println(42);")) + 1;
+  await c.start([stopLine], false, true, { showStrings: true });
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  const [frame] = await c.stack();
+  const { scopes } = await c.request("scopes", { frameId: frame.id });
+  const { variables } = await c.request("variables", { variablesReference: scopes[0].variablesReference });
+  const byName = Object.fromEntries(variables.map(v => [v.name, v]));
+
+  assert.equal(byName.plain.value, '"PLAIN-CANARY"');
+  assert.equal(byName.phi.value, "<masked>");
+  assert.equal(byName.wrapped.value, "<masked>");
+  assert.equal(byName.wrapped.variablesReference, 0);
+  const tupKids = (await c.request("variables", { variablesReference: byName.tup.variablesReference })).variables;
+  assert.equal(tupKids[1].value, '"TUP-CANARY"');
+  const outerKids = (await c.request("variables", { variablesReference: byName.outer.variablesReference })).variables;
+  const innerRef = outerKids.find(v => v.name === "inner").variablesReference;
+  const innerKids = (await c.request("variables", { variablesReference: innerRef })).variables;
+  assert.equal(innerKids.find(v => v.name === "note").value, '"NESTED-CANARY"');
+
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.doesNotMatch(JSON.stringify(c.history.filter(m => m.command !== "source")), /(WRAP-PHI|PHI)-CANARY/);
+
+  // Defense-in-depth: even with showStrings: true, PatientId locals from the bridge stay <masked>.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus pid mask "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = path.join(dir, "bridge.cjs");
+  fs.writeFileSync(script, `
+const fs = require("node:fs");
+const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
+send({event: "ready", lines: [2]});
+let buffer = "";
+fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
+  buffer += text;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const line = buffer.slice(0, end);
+    if (line === "stack") send({event: "stack", frames: [{id: 1, name: "main", line: 2, column: 5, locals: [
+      {name: "pid", type: "PatientId", value: "PID-CANARY"},
+      {name: "label", type: "str", value: '"PLAIN-CANARY"'}
+    ]}]});
+    if (line === "go") {
+      if (!globalThis.sentSite) { globalThis.sentSite = true; send({event: "site", task: 1, frame: 1, depth: 1, line: 2, column: 5, lineEntry: true}); }
+      else process.exit(0);
+    }
+  }
+});`);
+  const pidClient = new Client(t, ["module pid;", "fn main() { io::println(1); }"], { binary: process.execPath, prefix: [script], input: "" });
+  await pidClient.start([2], false, true, { showStrings: true });
+  assert.equal((await pidClient.event("stopped")).body.reason, "breakpoint");
+  const [pidFrame] = await pidClient.stack();
+  const pidVars = (await pidClient.locals(pidFrame)).values;
+  assert.deepEqual(pidVars, { pid: "<masked>", label: '"PLAIN-CANARY"' });
+  assert.equal((await pidClient.request("evaluate", { expression: "pid", frameId: pidFrame.id, context: "watch" })).result, "<masked>");
+  await pidClient.request("continue", { threadId: 1 });
+  await pidClient.event("terminated");
+  assert.doesNotMatch(JSON.stringify(pidClient.history.filter(m => m.command !== "source")), /PID-CANARY/);
+});
+
+test("showStrings combined with recordFile is rejected before launching a child", async t => {
+  const c = new Client(t, source);
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const refused = await c.raw("launch", { program: c.program, showStrings: true, recordFile: path.join(c.directory, "out.salrec") });
+  assert.deepEqual([refused.success, refused.message], [false, "Cannot combine showStrings with recordFile."]);
+  assert.equal(c.child, undefined);
+});
+
+test("runMode: 'native' without noDebug: true emits console notice and runs MIR debugger", async t => {
+  const c = new Client(t, source);
+  await c.start([], true, true, { runMode: "native" });
+  assert.equal((await c.event("stopped")).body.reason, "entry");
+  assert.ok(consoleLines(c).some(line =>
+    line.includes("runMode 'native' only applies when \"noDebug\": true; starting MIR debugger instead.")));
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "6\n");
+});
+
+test("live_io program launched under MIR debug reports actionable native noDebug/task hint", async t => {
+  const liveProgram = ["module live;", "fn main() {", "    let buf = bytes::new(1);", "}"];
+  const c = new Client(t, liveProgram, { input: "" });
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program });
+  await c.event("initialized");
+  await c.request("configurationDone");
+  const refused = await launch;
+  assert.equal(refused.success, false);
+  assert.equal(refused.message,
+    'This program uses native live I/O or extern "C" FFI, which cannot run under the MIR debugger. Run it without debugging ("noDebug": true with "runMode": "native") or launch via Salus tasks.');
+  await c.event("terminated");
 });

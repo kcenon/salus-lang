@@ -538,6 +538,7 @@ struct RunOptions {
     unsigned job_workers = 0;             // 0이면 단일 태스크 참조 실행기를 선택한다.
     std::ostream* job_stats = nullptr;    // 선택적인 네이티브 풀 측정값으로, 코디네이터가 기록한다.
     WorkerPriorities worker_priorities{}; // 비어 있으면 원래의 공유 디스패치 큐를 선택한다.
+    bool debug_show_strings = false;      // MIR 디버거에서 PHI가 아닌 str/String 표시를 허용한다.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

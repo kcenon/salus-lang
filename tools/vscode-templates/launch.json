@@ -24,14 +24,16 @@
       "type": "salus",
       "request": "launch",
       "program": "${file}",
-      "runMode": "ast"
+      "runMode": "ast",
+      "noDebug": true
     },
     {
       "name": "Salus: Build & Run Active File (Native)",
       "type": "salus",
       "request": "launch",
       "program": "${file}",
-      "runMode": "native"
+      "runMode": "native",
+      "noDebug": true
     }
   ]
 }
