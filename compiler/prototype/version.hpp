@@ -4,6 +4,6 @@
 
 namespace salus {
 
-inline constexpr std::string_view kSalusVersion = "0.2.0-alpha.1";
+inline constexpr std::string_view kSalusVersion = "0.2.0-alpha.2";
 
 } // namespace salus
