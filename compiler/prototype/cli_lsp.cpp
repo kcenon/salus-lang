@@ -659,6 +659,27 @@ std::pair<int, int> token_span_utf16(const std::string& text, int one_based_line
     return {start_u16, end_u16};
 }
 
+struct LspRange {
+    int start_line = 0;
+    int start_char = 0;
+    int end_line = 0;
+    int end_char = 0;
+    bool operator==(const LspRange&) const = default;
+};
+
+struct LspRelatedInfo {
+    std::string uri;
+    LspRange range;
+    std::string message;
+};
+
+struct LspDiagnostic {
+    LspRange range;
+    std::string code;
+    std::string message;
+    std::vector<LspRelatedInfo> related;
+};
+
 struct LspSession {
     struct CachedDoc {
         std::string text;
@@ -671,8 +692,8 @@ struct LspSession {
         std::shared_ptr<salus::detail::Analysis> last_good_analysis;
         std::string cached_inspect_json;
         std::uint64_t inspect_rev = 0;
-        std::vector<salus::Diagnostic> own_diags;
-        std::map<std::string, std::pair<std::string, std::vector<salus::Diagnostic>>> foreign_diags;
+        std::vector<LspDiagnostic> own_diags;
+        std::map<std::string, std::vector<LspDiagnostic>> foreign_diags;
         std::set<std::string> imported_uris;
         std::set<std::string> published_foreign_uris;
     };
@@ -697,6 +718,7 @@ struct LspSession {
     std::unordered_map<std::string, CachedManifest> manifest_cache;
     std::optional<std::filesystem::path> workspace_root;
     bool hierarchical_symbols = false;
+    bool client_handles_missing_module_quick_fix = false;
     bool lint_enabled = true;
     bool lint_require_main = false;
     std::size_t lint_max_errors = 32;
@@ -854,6 +876,13 @@ salus::modules::Reader make_doc_reader(const LspSession& session) {
     };
 }
 
+bool same_document_uri(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    const auto pa = uri_to_path(a);
+    const auto pb = uri_to_path(b);
+    return pa && pb && normalize_path_key(*pa) == normalize_path_key(*pb);
+}
+
 std::string resolve_open_or_file_uri(const LspSession& session, const std::filesystem::path& p) {
     const std::string key = normalize_path_key(p);
     for (const auto& [doc_uri, unused_doc] : session.docs) {
@@ -862,7 +891,7 @@ std::string resolve_open_or_file_uri(const LspSession& session, const std::files
             return doc_uri;
         }
     }
-    return path_to_uri(p);
+    return path_to_uri(p, false);
 }
 
 std::filesystem::path module_relative_file(std::string_view mod_name) {
@@ -2468,8 +2497,73 @@ std::string build_hierarchical_symbols_json(const Json::Array& syms) {
     return json_serialize(Json{std::move(out)});
 }
 
-void publish_diagnostics_for_uri(std::ostream& out, const std::string& target_uri, const std::string& source_text,
-                                 const std::vector<salus::Diagnostic>& list) {
+LspRange make_lsp_range(const std::string& text, const salus::Position& pos) {
+    const int line = std::max(0, pos.line - 1);
+    const auto [start_col, end_col] = token_span_utf16(text, pos.line, pos.column);
+    return {line, start_col, line, end_col};
+}
+
+LspRange import_name_range(const std::string& text, const salus::Import& imp) {
+    const LspRange start_rng = make_lsp_range(text, imp.pos);
+    const salus::Position& end_pos = imp.member_pos.line > 0 ? imp.member_pos : imp.pos;
+    const LspRange end_rng = make_lsp_range(text, end_pos);
+    return {start_rng.start_line, start_rng.start_char, end_rng.end_line, end_rng.end_char};
+}
+
+LspRange find_import_summary_range(const std::string& text, const std::shared_ptr<const salus::Program>& prog,
+                                   const std::optional<std::filesystem::path>& root,
+                                   const std::string& foreign_path) {
+    if (!prog || prog->imports.empty()) return {};
+    std::string wanted;
+    if (root && !root->empty() && !foreign_path.empty()) {
+        const std::filesystem::path fp(foreign_path);
+        std::filesystem::path rel = fp.lexically_relative(*root);
+        if (rel.empty() || rel.generic_string().starts_with("..")) {
+            const std::filesystem::path norm_fp(normalize_path_key(fp));
+            const std::filesystem::path norm_root(normalize_path_key(*root));
+            rel = norm_fp.lexically_relative(norm_root);
+        }
+        std::string rel_s = rel.generic_string();
+        if (!rel_s.empty() && !rel_s.starts_with("..") && rel_s.ends_with(".sal")) {
+            rel_s.resize(rel_s.size() - 4);
+            std::replace(rel_s.begin(), rel_s.end(), '/', '.');
+            wanted = std::move(rel_s);
+        }
+    }
+    const salus::Import* matched = nullptr;
+    if (!wanted.empty()) {
+        for (const auto& imp : prog->imports) {
+            if (imp.name == wanted) {
+                matched = &imp;
+                break;
+            }
+        }
+    }
+    if (!matched) matched = &prog->imports.front();
+    return import_name_range(text, *matched);
+}
+
+std::string relative_display_path(const std::optional<std::filesystem::path>& root,
+                                  const std::optional<std::filesystem::path>& workspace_root,
+                                  const std::string& foreign_path) {
+    const std::filesystem::path fp(foreign_path);
+    const std::optional<std::filesystem::path>& base = workspace_root ? workspace_root : root;
+    if (base && !base->empty()) {
+        std::filesystem::path rel = fp.lexically_relative(*base);
+        if (rel.empty() || rel.generic_string().starts_with("..")) {
+            const std::filesystem::path norm_fp(normalize_path_key(fp));
+            const std::filesystem::path norm_base(normalize_path_key(*base));
+            rel = norm_fp.lexically_relative(norm_base);
+        }
+        if (!rel.empty() && !rel.generic_string().starts_with("..")) {
+            return rel.generic_string();
+        }
+    }
+    return foreign_path;
+}
+
+void publish_diagnostics_for_uri(std::ostream& out, const std::string& target_uri,
+                                 const std::vector<LspDiagnostic>& list) {
     std::ostringstream payload;
     payload << "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
             << salus::editor::json_quoted(target_uri) << ",\"diagnostics\":[";
@@ -2477,44 +2571,56 @@ void publish_diagnostics_for_uri(std::ostream& out, const std::string& target_ur
     for (const auto& d : list) {
         if (!first) payload << ',';
         first = false;
-        const int line = std::max(0, d.pos.line - 1);
-        const auto [start_col, end_col] = token_span_utf16(source_text, d.pos.line, d.pos.column);
-        payload << "{\"range\":{\"start\":{\"line\":" << line << ",\"character\":" << start_col
-                << "},\"end\":{\"line\":" << line << ",\"character\":" << end_col
+        payload << "{\"range\":{\"start\":{\"line\":" << d.range.start_line
+                << ",\"character\":" << d.range.start_char
+                << "},\"end\":{\"line\":" << d.range.end_line
+                << ",\"character\":" << d.range.end_char
                 << "}},\"severity\":1,\"code\":" << salus::editor::json_quoted(d.code)
-                << ",\"source\":\"Salus\",\"message\":" << salus::editor::json_quoted(d.message) << "}";
+                << ",\"source\":\"Salus\",\"message\":" << salus::editor::json_quoted(d.message);
+        if (!d.related.empty()) {
+            payload << ",\"relatedInformation\":[";
+            for (std::size_t i = 0; i < d.related.size(); ++i) {
+                if (i) payload << ',';
+                const auto& r = d.related[i];
+                payload << "{\"location\":{\"uri\":" << salus::editor::json_quoted(r.uri)
+                        << ",\"range\":{\"start\":{\"line\":" << r.range.start_line
+                        << ",\"character\":" << r.range.start_char
+                        << "},\"end\":{\"line\":" << r.range.end_line
+                        << ",\"character\":" << r.range.end_char
+                        << "}}},\"message\":" << salus::editor::json_quoted(r.message) << "}";
+            }
+            payload << ']';
+        }
+        payload << '}';
     }
     payload << "]}}";
     send_lsp_message(out, payload.str());
 }
 
-void republish_merged_diagnostics(std::ostream& out, LspSession& session, const std::string& target_uri,
-                                  std::string_view fallback_text) {
-    std::string source_text;
-    std::vector<salus::Diagnostic> merged;
-    auto push_unique = [&](const salus::Diagnostic& d) {
+void republish_merged_diagnostics(std::ostream& out, LspSession& session, const std::string& target_uri) {
+    std::vector<LspDiagnostic> merged;
+    auto push_unique = [&](const LspDiagnostic& diag) {
         for (const auto& existing : merged) {
-            if (existing.pos.line == d.pos.line && existing.pos.column == d.pos.column &&
-                existing.code == d.code && existing.message == d.message) {
+            if (existing.range == diag.range && existing.code == diag.code && existing.message == diag.message) {
                 return;
             }
         }
-        merged.push_back(d);
+        merged.push_back(diag);
     };
-    if (const auto dit = session.docs.find(target_uri); dit != session.docs.end()) {
-        source_text = dit->second.text;
-        for (const auto& d : dit->second.own_diags) push_unique(d);
-    } else {
-        source_text = std::string(fallback_text);
+    for (const auto& [doc_uri, doc] : session.docs) {
+        if (same_document_uri(doc_uri, target_uri)) {
+            for (const auto& item : doc.own_diags) push_unique(item);
+        }
     }
     for (const auto& [other_uri, other_doc] : session.docs) {
-        if (other_uri == target_uri) continue;
-        const auto fit = other_doc.foreign_diags.find(target_uri);
-        if (fit == other_doc.foreign_diags.end()) continue;
-        if (source_text.empty()) source_text = fit->second.first;
-        for (const auto& d : fit->second.second) push_unique(d);
+        if (same_document_uri(other_uri, target_uri)) continue;
+        for (const auto& [f_uri, list] : other_doc.foreign_diags) {
+            if (same_document_uri(f_uri, target_uri)) {
+                for (const auto& item : list) push_unique(item);
+            }
+        }
     }
-    publish_diagnostics_for_uri(out, target_uri, source_text, merged);
+    publish_diagnostics_for_uri(out, target_uri, merged);
 }
 
 void publish_diagnostics(std::ostream& out, LspSession& session, const std::string& uri,
@@ -2530,9 +2636,9 @@ void publish_diagnostics(std::ostream& out, LspSession& session, const std::stri
         doc.foreign_diags.clear();
         doc.imported_uris.clear();
         doc.published_foreign_uris.clear();
-        republish_merged_diagnostics(out, session, uri, text);
+        republish_merged_diagnostics(out, session, uri);
         for (const auto& old_uri : old_foreign) {
-            republish_merged_diagnostics(out, session, old_uri, "");
+            republish_merged_diagnostics(out, session, old_uri);
         }
         return;
     }
@@ -2584,35 +2690,32 @@ void publish_diagnostics(std::ostream& out, LspSession& session, const std::stri
     }
     doc.imported_uris = std::move(next_imported);
 
-    std::vector<salus::Diagnostic> root_diags;
-    std::map<std::string, std::pair<std::string, std::vector<salus::Diagnostic>>> foreign_diags;
+    const auto prog_for_imports = diags.empty() ? nullptr : get_parsed_program(session, uri, text);
+    std::vector<LspDiagnostic> root_diags;
+    std::map<std::string, std::vector<LspDiagnostic>> foreign_diags;
     for (const auto& d : diags) {
         if (d.pos.file == 0 || d.pos.file >= files.size()) {
-            root_diags.push_back(d);
+            root_diags.push_back(LspDiagnostic{make_lsp_range(text, d.pos), d.code, d.message, {}});
             continue;
         }
         const auto& mod_file = files[d.pos.file];
         const std::string f_uri = mod_file.path.empty()
                                       ? uri
                                       : resolve_open_or_file_uri(session, std::filesystem::path(mod_file.path));
-        if (f_uri == uri) {
-            root_diags.push_back(d);
+        if (same_document_uri(f_uri, uri)) {
+            root_diags.push_back(LspDiagnostic{make_lsp_range(text, d.pos), d.code, d.message, {}});
         } else {
-            auto& bucket = foreign_diags[f_uri];
-            if (bucket.first.empty()) bucket.first = mod_file.text;
-            bucket.second.push_back(d);
-        }
-    }
-
-    if (root_diags.empty() && !foreign_diags.empty()) {
-        const auto& first_bucket = foreign_diags.begin()->second.second;
-        if (!first_bucket.empty()) {
-            const auto& fd = first_bucket.front();
-            salus::Position summary_pos{0, 1, 1};
-            if (const auto prog = get_parsed_program(session, uri, text); prog && !prog->imports.empty()) {
-                summary_pos = prog->imports.front().pos;
-            }
-            root_diags.push_back({summary_pos, fd.code, "imported module failed: " + fd.message});
+            const LspRange foreign_range = make_lsp_range(mod_file.text, d.pos);
+            foreign_diags[f_uri].push_back(LspDiagnostic{foreign_range, d.code, d.message, {}});
+            const LspRange summary_range = find_import_summary_range(text, prog_for_imports, root, mod_file.path);
+            const std::string display_label = relative_display_path(root, session.workspace_root, mod_file.path);
+            const std::string summary_msg = "Error in imported module " + display_label + ":" +
+                                            std::to_string(d.pos.line) + ":" + std::to_string(d.pos.column) + ": " +
+                                            d.message;
+            root_diags.push_back(LspDiagnostic{summary_range,
+                                               d.code,
+                                               summary_msg,
+                                               {LspRelatedInfo{f_uri, foreign_range, d.message}}});
         }
     }
 
@@ -2620,15 +2723,16 @@ void publish_diagnostics(std::ostream& out, LspSession& session, const std::stri
     doc.own_diags = std::move(root_diags);
     doc.foreign_diags = std::move(foreign_diags);
 
-    republish_merged_diagnostics(out, session, uri, text);
+    republish_merged_diagnostics(out, session, uri);
     std::set<std::string> new_foreign;
-    for (const auto& [f_uri, item] : doc.foreign_diags) {
+    for (const auto& [f_uri, unused_list] : doc.foreign_diags) {
+        (void)unused_list;
         new_foreign.insert(f_uri);
-        republish_merged_diagnostics(out, session, f_uri, item.first);
+        republish_merged_diagnostics(out, session, f_uri);
     }
     for (const auto& old_uri : old_foreign) {
         if (!new_foreign.contains(old_uri)) {
-            republish_merged_diagnostics(out, session, old_uri, "");
+            republish_merged_diagnostics(out, session, old_uri);
         }
     }
     doc.published_foreign_uris = std::move(new_foreign);
@@ -2636,11 +2740,18 @@ void publish_diagnostics(std::ostream& out, LspSession& session, const std::stri
     if (refresh_importers) {
         std::vector<std::string> importers;
         for (auto& [other_uri, other_doc] : session.docs) {
-            if (other_uri == uri) continue;
-            if (other_doc.imported_uris.contains(uri) || other_doc.foreign_diags.contains(uri)) {
-                other_doc.foreign_diags.erase(uri);
-                importers.push_back(other_uri);
+            if (same_document_uri(other_uri, uri)) continue;
+            bool matches = std::any_of(other_doc.imported_uris.begin(), other_doc.imported_uris.end(),
+                                       [&](const std::string& iu) { return same_document_uri(iu, uri); });
+            for (auto fit = other_doc.foreign_diags.begin(); fit != other_doc.foreign_diags.end();) {
+                if (same_document_uri(fit->first, uri)) {
+                    fit = other_doc.foreign_diags.erase(fit);
+                    matches = true;
+                } else {
+                    ++fit;
+                }
             }
+            if (matches) importers.push_back(other_uri);
         }
         for (const auto& imp_uri : importers) {
             publish_diagnostics(out, session, imp_uri, false);
@@ -2716,6 +2827,9 @@ std::optional<std::string> resolve_inspected_external_definition(
 
 void apply_lsp_config(LspSession& session, const Json* cfg) {
     if (!cfg || !cfg->is_object()) return;
+    if (const auto* cm = cfg->get("clientHandlesMissingModuleQuickFix"); cm && cm->is_bool()) {
+        session.client_handles_missing_module_quick_fix = cm->as_bool(false);
+    }
     if (const auto* lint = cfg->get("lint"); lint && lint->is_object()) {
         if (const auto* en = lint->get("enabled"); en && en->is_bool())
             session.lint_enabled = en->as_bool(true);
@@ -2844,10 +2958,10 @@ int run_lsp(std::istream& in, std::ostream& out) {
                     ++session.global_rev;
                 }
                 if (!uri.empty()) {
-                    republish_merged_diagnostics(out, session, uri, "");
+                    republish_merged_diagnostics(out, session, uri);
                 }
                 for (const auto& f_uri : foreign_to_clear) {
-                    republish_merged_diagnostics(out, session, f_uri, "");
+                    republish_merged_diagnostics(out, session, f_uri);
                 }
             }
         } else if (method == "textDocument/didSave" && params) {
@@ -3189,7 +3303,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             }
                         }
                     }
-                    if (missing_module) {
+                    if (missing_module && !session.client_handles_missing_module_quick_fix) {
                         actions.push_back(
                             "{\"title\":\"Add module declaration\",\"kind\":\"quickfix\",\"isPreferred\":true,"
                             "\"edit\":{\"changes\":{" + salus::editor::json_quoted(uri) +

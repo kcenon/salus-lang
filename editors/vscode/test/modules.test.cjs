@@ -1643,7 +1643,8 @@ test("activateNavigation: 기본 native 모드와 legacy 모드 전환, 신뢰 �
         documentSelector: SELECTOR,
         initializationOptions: {
           lint: { enabled: true, requireMain: true, maxErrors: 50 },
-          formatting: { insertSpaces: true, tabSize: 4 }
+          formatting: { insertSpaces: true, tabSize: 4 },
+          clientHandlesMissingModuleQuickFix: true
         }
       }, running: true });
     for (const key of ["editor.tabSize", "salus.compilerPath", "salus.lint.compilerPath"])
@@ -1687,6 +1688,62 @@ test("activateNavigation: 기본 native 모드와 legacy 모드 전환, 신뢰 �
   assert.deepEqual(client.notifications, ["salus/configurationChanged", "salus/configurationChanged", "salus/configurationChanged"]);
   await stop();
   assert.deepEqual([client.running, client.stops], [false, 1]);
+});
+
+test("native mode keeps missingModule quickfix and reconciles invalid compilerPath", async t => {
+  const dir = scratch(t);
+  const validBin = writeExecutable(path.join(dir, "salus-ok"), "#!/bin/sh\nexit 0\n");
+  const missingBin = path.join(dir, "missing-salus");
+
+  // 1. Default native mode serves provideCodeActions and salus.insertModuleDeclaration.
+  {
+    const doc = textDocument(Uri.file("/w/a.sal"), "fn main() {}\n");
+    const inserts = [];
+    const editor = { document: doc, async edit(build) {
+      build({ insert: (at, text) => inserts.push([[at.line, at.character], text]) });
+      const offset = doc.offsetAt(new Position(...inserts[0][0]));
+      doc.setText(doc.getText().slice(0, offset) + inserts[0][1] + doc.getText().slice(offset));
+      return true;
+    } };
+    const { log, clients, stop } = navigationSetup(t, { editor, settings: { "salus.compilerPath": validBin } });
+    const client = await waitForClient(clients);
+    client.answer = { line: 0, character: 0 };
+    const at = new Range(0, 0, 0, 2);
+    const syntax = { source: "Salus", code: "E_SYNTAX", range: at };
+    const actions = await log.codeActions[0].provider.provideCodeActions(doc, at, { diagnostics: [syntax] }, undefined);
+    assert.deepEqual(plain(actions), plain([{
+      title: "Add module declaration", kind: "quickfix", diagnostics: [syntax], isPreferred: true,
+      command: { command: "salus.insertModuleDeclaration", title: "Add module declaration", arguments: ["file:///w/a.sal", 1] }
+    }]));
+    assert.equal(await log.commands.get("salus.insertModuleDeclaration")("file:///w/a.sal", 1), true);
+    assert.equal(doc.getText(), "module demo;\nfn main() {}\n");
+    await stop();
+  }
+
+  // 2. Switching salus.lint.compilerPath to a missing path stops native LSP; restoring restarts it.
+  {
+    const statuses = [];
+    const { clients, listeners, state, stop } = navigationSetup(t, { settings: { "salus.lint.compilerPath": validBin } });
+    stop.onDidChangeStatus(active => statuses.push(active));
+    await waitForClient(clients);
+    assert.equal(stop.isNativeActive(), true);
+
+    state.settings["salus.lint.compilerPath"] = missingBin;
+    listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: k => k === "salus.lint.compilerPath" }));
+    const deadline1 = Date.now() + 2000;
+    while (stop.isNativeActive() && Date.now() < deadline1) await new Promise(r => setTimeout(r, 10));
+    assert.equal(stop.isNativeActive(), false);
+    assert.equal(clients[0].stops, 1);
+
+    state.settings["salus.lint.compilerPath"] = validBin;
+    listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: k => k === "salus.lint.compilerPath" }));
+    const deadline2 = Date.now() + 2000;
+    while (!stop.isNativeActive() && Date.now() < deadline2) await new Promise(r => setTimeout(r, 10));
+    assert.equal(stop.isNativeActive(), true);
+    assert.equal(clients.length, 2);
+    assert.ok(statuses.includes(false) && statuses.includes(true));
+    await stop();
+  }
 });
 
 // 각 행: 문서 내용·서버가 알려 준 위치(0 기준 행·열)·명령 인수의 판 → 결과, 삽입 위치와 문자열, 이름 선택 범위.

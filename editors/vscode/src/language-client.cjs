@@ -20,8 +20,9 @@ function readClientSettings(resource) {
 }
 
 function activateNavigation(context) {
-  let client, starting, stopped = false;
+  let client, starting, activeExecutable, activeMode, stopped = false;
   let nativeActive = false;
+  let reconciling = Promise.resolve();
   const statusListeners = new Set();
   const selector = ["file", "untitled", "vscode-remote"].map(scheme => ({ scheme, language: "salus" }));
   const insertModule = "salus.insertModuleDeclaration";
@@ -34,9 +35,22 @@ function activateNavigation(context) {
       try { listener(next); } catch {}
     }
   }
+  function sampleSalusDocument() {
+    const activeDoc = vscode.window?.activeTextEditor?.document;
+    if (activeDoc?.languageId === "salus") return activeDoc;
+    return vscode.workspace.textDocuments.find(d => d.languageId === "salus");
+  }
+  async function stopCurrentClient() {
+    const current = client;
+    client = undefined;
+    activeExecutable = undefined;
+    activeMode = undefined;
+    setNativeActive(false);
+    if (current?.isRunning()) await current.stop();
+  }
   // 빠른 수정에 사용할 위치는 열린 문서의 버전과 함께 조회한다. 그사이 내용을 고친 버퍼에 과거 위치의 삽입을 적용하지 않기 위해서다.
   async function modulePosition(document, version, token) {
-    if (nativeActive || !vscode.workspace.isTrusted || !client?.isRunning() || document.version !== version) return;
+    if (!vscode.workspace.isTrusted || !client?.isRunning() || document.version !== version) return;
     const uri = document.uri.toString();
     let pos;
     try { pos = await client.sendRequest("salus/missingModule", { uri, version }, ...(token ? [token] : [])); }
@@ -48,6 +62,8 @@ function activateNavigation(context) {
 
   function startLegacy() {
     if (stopped || !vscode.workspace.isTrusted || client) return;
+    activeMode = "legacy";
+    activeExecutable = undefined;
     const command = { module: context.asAbsolutePath("src/language-server.cjs"), transport: TransportKind.stdio };
     client = new LanguageClient("salusNavigation", "Salus Language Server", command, {
       documentSelector: selector,
@@ -63,6 +79,9 @@ function activateNavigation(context) {
       return { executable, name: doc.uri.fsPath, workspace: vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath };
     });
     return client.start().catch(() => {
+      client = undefined;
+      activeMode = undefined;
+      activeExecutable = undefined;
       setNativeActive(false);
       vscode.window.showErrorMessage(t("Failed to start the Salus language server. Check the Salus Language Server output panel."));
     });
@@ -73,25 +92,37 @@ function activateNavigation(context) {
     const lspMode = vscode.workspace.getConfiguration("salus").get("lsp.mode", "native");
     const run = lspMode === "native" ? async () => {
       let executable;
+      let compilerInvalid = false;
       try {
-        const sampleDoc = vscode.workspace.textDocuments.find(d => d.languageId === "salus");
-        executable = await resolveCompiler(sampleDoc, context);
+        executable = await resolveCompiler(sampleSalusDocument(), context);
       } catch {
         executable = undefined;
+        compilerInvalid = true;
       }
       if (stopped || !vscode.workspace.isTrusted || client) return;
+      if (compilerInvalid) {
+        setNativeActive(false);
+        return;
+      }
       if (executable) {
+        activeMode = "native";
+        activeExecutable = executable;
         client = new LanguageClient(
           "salusNavigation",
           "Salus Language Server (native)",
           { command: executable, args: ["lsp"] },
-          { documentSelector: selector, initializationOptions: readClientSettings() }
+          {
+            documentSelector: selector,
+            initializationOptions: { ...readClientSettings(), clientHandlesMissingModuleQuickFix: true }
+          }
         );
         try {
           await client.start();
           if (!stopped) setNativeActive(true);
         } catch {
           client = undefined;
+          activeMode = undefined;
+          activeExecutable = undefined;
           setNativeActive(false);
           vscode.window.showErrorMessage(t("Failed to start the native Salus language server (salus lsp)."));
         }
@@ -100,8 +131,40 @@ function activateNavigation(context) {
       await startLegacy();
     } : () => startLegacy();
     starting = Promise.resolve(run()).finally(() => {
-      if (!client) starting = undefined;
+      starting = undefined;
     });
+    return starting;
+  }
+  function reconcileServer() {
+    reconciling = reconciling.then(async () => {
+      await starting;
+      if (stopped || !vscode.workspace.isTrusted) return;
+      const nextMode = vscode.workspace.getConfiguration("salus").get("lsp.mode", "native");
+      if (nextMode !== "native") {
+        if (activeMode !== "legacy" || !client?.isRunning()) {
+          await stopCurrentClient();
+          await start();
+        }
+        return;
+      }
+      let nextExecutable;
+      let compilerInvalid = false;
+      try {
+        nextExecutable = await resolveCompiler(sampleSalusDocument(), context);
+      } catch {
+        nextExecutable = undefined;
+        compilerInvalid = true;
+      }
+      if (stopped || !vscode.workspace.isTrusted) return;
+      if (compilerInvalid || !nextExecutable) {
+        if (client) await stopCurrentClient();
+        return;
+      }
+      if (client?.isRunning() && activeMode === "native" && activeExecutable === nextExecutable) return;
+      if (client) await stopCurrentClient();
+      await start();
+    }).catch(() => {});
+    return reconciling;
   }
   function invalidate() {
     if (client?.isRunning()) return client.sendNotification("salus/configurationChanged", readClientSettings());
@@ -146,8 +209,13 @@ function activateNavigation(context) {
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration("salus.compilerPath") || event.affectsConfiguration("salus.lint.compilerPath") ||
           event.affectsConfiguration("salus.lint.enabled") || event.affectsConfiguration("salus.lint.requireMain") ||
-          event.affectsConfiguration("salus.lint.maxErrors"))
-        return invalidate();
+          event.affectsConfiguration("salus.lint.maxErrors")) {
+        invalidate();
+      }
+      if (event.affectsConfiguration("salus.lsp.mode") || event.affectsConfiguration("salus.compilerPath") ||
+          event.affectsConfiguration("salus.lint.compilerPath")) {
+        reconcileServer();
+      }
     })
   );
   start();
@@ -155,7 +223,12 @@ function activateNavigation(context) {
     stopped = true;
     setNativeActive(false);
     await starting;
+    await reconciling;
+    await starting;
     if (client?.isRunning()) await client.stop();
+    client = undefined;
+    activeExecutable = undefined;
+    activeMode = undefined;
   };
   stop.isNativeActive = () => nativeActive;
   stop.onDidChangeStatus = listener => {

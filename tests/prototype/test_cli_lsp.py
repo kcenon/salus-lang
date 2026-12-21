@@ -148,7 +148,94 @@ class NativeLspTests(unittest.TestCase):
             s_diags = [p["diagnostics"] for p in diags_by_uri if p["uri"] == s_uri and p["diagnostics"]]
             self.assertTrue(s_diags)
             self.assertTrue(all(d.get("source") == "Salus" for d in s_diags[-1]))
+            a_diags = [p["diagnostics"] for p in diags_by_uri if p["uri"] == a_uri and p["diagnostics"]]
+            self.assertTrue(a_diags)
+            self.assertEqual(a_diags[-1][0]["range"], {"start": {"line": 2, "character": 7}, "end": {"line": 2, "character": 17}})
+            self.assertEqual(
+                a_diags[-1][0]["relatedInformation"][0]["location"],
+                {"uri": s_uri, "range": s_diags[-1][0]["range"]},
+            )
             self.assertTrue(by_id[7]["result"])
+
+    def test_client_handles_missing_module_quick_fix_and_commented_import_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib").mkdir()
+            shared_p = root / "lib/shared.sal"
+            shared_p.write_text('module lib.shared;\n\nexport fn ping() -> i32 { "bad" }\n', encoding="utf-8")
+            importer_p = root / "other.sal"
+            imp_line = "import /* normal comment */ lib.shared;"
+            importer_src = f"module other;\n{imp_line}\nfn main() {{}}\n"
+            importer_p.write_text(importer_src, encoding="utf-8")
+            no_mod_src = "fn main() {}\n"
+            unfmt_src = "module unfmt; fn main(){}\n"
+
+            s_uri = shared_p.as_uri()
+            o_uri = importer_p.as_uri()
+            nm_uri = (root / "no_mod.sal").as_uri()
+            uf_uri = (root / "unfmt.sal").as_uri()
+
+            reqs = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "rootUri": root.as_uri(),
+                        "initializationOptions": {
+                            "lint": {"enabled": True, "requireMain": True, "maxErrors": 50},
+                            "clientHandlesMissingModuleQuickFix": True,
+                        },
+                        "capabilities": {},
+                    },
+                },
+                {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": nm_uri, "languageId": "salus", "version": 1, "text": no_mod_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "salus/missingModule", "params": {"uri": nm_uri, "version": 1}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "textDocument/codeAction",
+                    "params": {
+                        "textDocument": {"uri": nm_uri},
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}},
+                        "context": {"diagnostics": [{"code": "E_SYNTAX", "message": "expected 'module' declaration"}]},
+                    },
+                },
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": uf_uri, "languageId": "salus", "version": 1, "text": unfmt_src}}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "textDocument/codeAction",
+                    "params": {
+                        "textDocument": {"uri": uf_uri},
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}},
+                        "context": {"diagnostics": []},
+                    },
+                },
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": o_uri, "languageId": "salus", "version": 1, "text": importer_src}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in reqs),
+                                  capture_output=True, timeout=15, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            msgs = _read_messages(proc.stdout)
+            by_id = {m["id"]: m for m in msgs if "id" in m}
+            diags = [m["params"] for m in msgs if m.get("method") == "textDocument/publishDiagnostics"]
+
+            self.assertEqual(by_id[2]["result"], {"line": 0, "character": 0})
+            self.assertFalse(any(a.get("title") == "Add module declaration" for a in by_id[3]["result"]))
+            self.assertTrue(any(a.get("kind") == "source.formatDocument" for a in by_id[4]["result"]))
+
+            foreign = [p["diagnostics"] for p in diags if p["uri"] == s_uri and p["diagnostics"]][-1]
+            summary = [p["diagnostics"] for p in diags if p["uri"] == o_uri and p["diagnostics"]][-1][0]
+            col = imp_line.index("lib.shared")
+            self.assertEqual(summary["range"], {"start": {"line": 1, "character": col}, "end": {"line": 1, "character": col + len("lib.shared")}})
+            self.assertEqual(summary["relatedInformation"][0]["location"], {"uri": s_uri, "range": foreign[0]["range"]})
 
     def test_lsp_session_diagnostics_symbols_hover_definition_and_formatting(self) -> None:
         uri = "file:///tmp/salus_lsp_test.sal"
