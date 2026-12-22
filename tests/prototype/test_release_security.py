@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for #40 (release hardening & strip) and #530 (PHI-free panics; retired symbols/signing)."""
 
+import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -114,6 +116,125 @@ fn main() {
                 nm_ctl = subprocess.run(["nm", str(ctl_bin)], capture_output=True, text=True)
                 self.assertEqual(nm_ctl.returncode, 0, nm_ctl.stderr)
                 self.assertIn("salus_hit", nm_ctl.stdout)
+
+    def test_release_binary_excludes_recording_code_and_symbols(self):
+        forbidden = (b"save_recording", b"RecordSession", b"SALNAT01", b"recording_file")
+        cases = (
+            ("basic_sync", self.SAMPLE, 0, "42\n"),
+            (
+                "owning_sync",
+                """module owning_release;
+struct Guard {
+    label: str;
+    ~Guard() { }
+}
+fn main() {
+    let g = Guard { label: "ok" };
+    io::println(g.label);
+}
+""",
+                0,
+                "ok\n",
+            ),
+            (
+                "sync_result",
+                """module sync_result_release;
+fn main() -> Result<void> {
+    io::println("result-ok");
+    return Ok(());
+}
+""",
+                0,
+                "result-ok\n",
+            ),
+            (
+                "async_main",
+                """module async_release;
+async fn worker() -> i32 { 7 }
+async fn main() {
+    let v = worker().await;
+    io::println(v);
+}
+""",
+                0,
+                "7\n",
+            ),
+            (
+                "async_result",
+                """module async_result_release;
+async fn main() -> Result<void> {
+    io::println("async-result-ok");
+    return Ok(());
+}
+""",
+                0,
+                "async-result-ok\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name, code, expect_exit, expect_out in cases:
+                with self.subTest(case=name):
+                    src = root / f"{name}.sal"
+                    rel_bin = root / f"{name}_release"
+                    src.write_text(code, encoding="utf-8")
+
+                    built = subprocess.run(
+                        [str(SALUS), "build", "--release", "-o", str(rel_bin), str(src)],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(built.returncode, 0, built.stderr)
+
+                    run = subprocess.run([str(rel_bin)], capture_output=True, text=True)
+                    self.assertEqual(run.returncode, expect_exit, run.stderr)
+                    self.assertEqual(run.stdout, expect_out)
+
+                    raw = rel_bin.read_bytes()
+                    for marker in forbidden:
+                        self.assertNotIn(marker, raw, f"{marker!r} leaked into --release binary for {name}")
+
+                    if shutil.which("nm"):
+                        nm_text = ""
+                        nm_rel = subprocess.run(["nm", str(rel_bin)], capture_output=True, text=True)
+                        if nm_rel.returncode == 0:
+                            nm_text += nm_rel.stdout
+                        else:
+                            self.assertIn("no symbols", nm_rel.stderr.lower(), nm_rel.stderr)
+                        nm_dyn = subprocess.run(["nm", "-D", str(rel_bin)], capture_output=True, text=True)
+                        if nm_dyn.returncode == 0:
+                            nm_text += nm_dyn.stdout
+                        for marker in (b"save_recording", b"RecordSession", b"recording_file"):
+                            self.assertNotIn(marker.decode("ascii"), nm_text, f"{marker!r} symbol in {name}")
+
+            # Debug build control must still embed recording template and support --record + replay.
+            ctl_src = root / "ctl.sal"
+            ctl_bin = root / "ctl_debug"
+            salrec = root / "ctl.salrec"
+            state_dir = root / "state"
+            ctl_src.write_text(self.SAMPLE, encoding="utf-8")
+
+            built_ctl = subprocess.run(
+                [str(SALUS), "build", "-o", str(ctl_bin), str(ctl_src)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(built_ctl.returncode, 0, built_ctl.stderr)
+            self.assertIn(b"SALNAT01", ctl_bin.read_bytes())
+
+            env = dict(os.environ, XDG_STATE_HOME=str(state_dir))
+            rec_run = subprocess.run(
+                [str(ctl_bin), "--record", str(salrec)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(rec_run.returncode, 0, rec_run.stderr)
+            self.assertEqual(rec_run.stdout, "42\n")
+            self.assertTrue(salrec.is_file())
+
+            rep_run = subprocess.run(
+                [str(SALUS), "replay", str(salrec)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(rep_run.returncode, 0, rep_run.stderr)
+            self.assertEqual(rep_run.stdout, "42\n")
 
     # --- Release panic behavior & retirement of release_symbols/release_sign (#530) ---
 

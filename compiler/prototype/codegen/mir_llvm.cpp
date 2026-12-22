@@ -4858,6 +4858,27 @@ void emit_recordable_main(const Context& ctx, bool result, const RunOptions& opt
     out << "  ret i32 %status\n}\n";
 }
 
+// Release entry wrapper for non-task modules: reports panics cleanly without linking record/replay machinery.
+void emit_release_main(const Context& ctx, bool result, std::ostream& out) {
+    const Module& module = ctx.module;
+    RuntimeUse& runtime = ctx.runtime;
+    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
+    const auto status = emit_entry_call(ctx, out, 0);
+    emit_entry_report(ctx, result, status, out);
+    out << "  ret i32 " << status << "\n}\n\n";
+    (module.result_main ? runtime.native_main_result_release : runtime.native_main_release) = true;
+    if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    } else {
+        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    }
+    out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
+        << "_release(ptr " << kEntryThunk << ")\n";
+    out << "  ret i32 %status\n}\n";
+}
+
 // emit-llvm --no-salus-runtime의 진입점이다. Salus 런타임을 부르지 않는 모듈만 받는다. 기록 옵션은 실행 파일이
 // 기록할 수 없으므로 C 런타임의 strcmp·write만으로 찾아 종료 코드 2로 거부한다. 그 밖의 인수는 읽지 않는다.
 void emit_self_contained_main(const Context& ctx, std::ostream& out) {
@@ -5080,7 +5101,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     }
 
     // 기록 틀을 넣은 모듈은 파일 수와 상관없이 경로 표와 두 적중 훅 자리를 받는 래퍼 하나를 쓴다.
-    if (recording || module.result_main) {
+    if (recording) {
         const std::string table = emit_source_table(ctx, out);
         if (ctx.hits) {
             if (ctx.located()) runtime.hit_at = true;
@@ -5102,7 +5123,38 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
             << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
             << result_hook << ", " << path << ", " << fingerprint << ", "
-            << template_args(ctx, recording ? *recording : std::string{}) << ")\n";
+            << template_args(ctx, *recording) << ")\n";
+        out << "  ret i32 %status\n}\n";
+        return;
+    }
+    if (module.result_main) {
+        const std::string table = emit_source_table(ctx, out);
+        if (ctx.hits) {
+            if (ctx.located()) runtime.hit_at = true;
+            else runtime.hit = true;
+        }
+        const std::string legacy = ctx.hits && !ctx.located() ? "@salus_hit" : "null";
+        const std::string located = ctx.hits && ctx.located() ? "@salus_hit_at" : "null";
+        const std::string path = options.choices
+            ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
+        const std::string fingerprint = options.choices && options.fingerprint
+            ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
+        runtime.tasks_main_result_release = true;
+        runtime.coro_core = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+        if (module.live_io) {
+            runtime.live_task_options = true;
+            out << "  %option_ok = call i32 @salus_live_task_options(i32 %argc, ptr %argv)\n"
+                << "  %allowed = icmp ne i32 %option_ok, 0\n"
+                << "  br i1 %allowed, label %run, label %refused\n"
+                << "refused:\n  ret i32 2\nrun:\n";
+        }
+        out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
+            << ", ptr @salus.entry.coro_result)\n";
+        out << "  %status = call i32 @salus_tasks_main_result_release(i32 %argc, ptr %argv, ptr " << kEntryThunk
+            << ", " << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
+            << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
+            << result_hook << ", " << path << ", " << fingerprint << ")\n";
         out << "  ret i32 %status\n}\n";
         return;
     }
@@ -5256,7 +5308,10 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                                  "emit-llvm output with libsalus_rt.a or use salus build");
         emit_self_contained_main(context, body);
     } else if (module.tasks) {
-        emit_tasks_main(context, options, recording && !module.live_io ? &recording->template_bytes : nullptr, body);
+        emit_tasks_main(context, options, (!release && recording && !module.live_io) ? &recording->template_bytes : nullptr,
+                        body);
+    } else if (release) {
+        emit_release_main(context, options.result_trace != nullptr, body);
     } else if (recording) {
         emit_recordable_main(context, options.result_trace != nullptr, options,
                              module.live_io ? std::string{} : recording->template_bytes, body);

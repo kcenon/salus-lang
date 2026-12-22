@@ -21,6 +21,11 @@ std::streambuf* open_input(std::ifstream& file, const char* path) {
     return file.rdbuf();
 }
 
+const RecordHooks kRecordHooks{
+    &record_terminal_panic,
+    &record_terminal_note,
+};
+
 } // namespace
 
 RecordSession* active_record() { return active; }
@@ -38,6 +43,7 @@ RecordSession::RecordSession(std::string_view template_bytes, const char* destin
     template_.recording.child_first = child_first;
     template_.recording.newest_first = newest_first;
     coop::reset_host_limit();
+    g_record_hooks = &kRecordHooks;
     active = this;
 }
 
@@ -127,6 +133,7 @@ namespace {
 
 using salus::native::Panic;
 using salus::native::RecordSession;
+using salus::native::TaskRecordHooks;
 
 // 기록 옵션이 없는 스칼라 실행 파일은 이전 판과 같이 인수를 읽지 않는다.
 bool recording_option(std::string_view arg) { return arg == "--record" || arg == "--embed-input"; }
@@ -136,6 +143,49 @@ int scalar_usage(const char* program) {
               << " [--record SESSION.salrec [--embed-input] [--input FILE] [--schedule ORDER]]\n";
     return 2;
 }
+
+void* open_task_record(std::string_view template_bytes, const char* destination, bool embed, const char* input_file,
+                       const char* const* sources, std::int32_t count, bool child_first, bool newest_first,
+                       std::istream** out_input, salus::coop::ScheduleTape** out_tape, std::string* out_error) {
+    try {
+        auto* session = new RecordSession(template_bytes, destination, embed, input_file, sources, count, child_first,
+                                          newest_first);
+        *out_input = &session->input();
+        *out_tape = &session->tape();
+        return session;
+    } catch (const salus::replay::RecordError& error) {
+        if (out_error) *out_error = error.what();
+        return nullptr;
+    }
+}
+
+bool task_record_result(void* raw, std::int32_t value) {
+    return static_cast<RecordSession*>(raw)->result(value);
+}
+
+bool task_record_panic_source(void* raw, const char* source, std::int32_t line, std::int32_t col) {
+    return static_cast<RecordSession*>(raw)->panic(source, line, col);
+}
+
+bool task_record_panic_pos(void* raw, std::int32_t line, std::int32_t col, std::uint32_t file) {
+    return static_cast<RecordSession*>(raw)->panic(salus::Position{line, col, file});
+}
+
+void task_record_discard(void* raw) { static_cast<RecordSession*>(raw)->discard(); }
+
+void task_record_note(void* raw) { static_cast<RecordSession*>(raw)->note(); }
+
+void task_record_close(void* raw) { delete static_cast<RecordSession*>(raw); }
+
+const TaskRecordHooks kTaskRecordHooks{
+    &open_task_record,
+    &task_record_result,
+    &task_record_panic_source,
+    &task_record_panic_pos,
+    &task_record_discard,
+    &task_record_note,
+    &task_record_close,
+};
 
 } // namespace
 
@@ -209,6 +259,29 @@ std::int32_t salus_native_main(int argc, const char* const* argv, std::int32_t (
 std::int32_t salus_native_main_result(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
                                       std::int32_t count, std::int32_t order, const char* recording, std::int64_t size) {
     return run_native_main(argc, argv, entry, sources, count, order, recording, size, true);
+}
+
+int salus_tasks_main_native(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                            std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
+                            std::int32_t trace, salus::native::LegacyTaskHit hit, salus::native::LocatedTaskHit located,
+                            void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text,
+                            const char* recording, std::int64_t size) {
+    return salus::native::run_tasks_entry(argc, argv, entry, sources, count, line, col, order, trace, hit, located,
+                                          result, default_path, fingerprint_text,
+                                          std::string_view(recording, static_cast<std::size_t>(size)), false,
+                                          &kTaskRecordHooks);
+}
+
+int salus_tasks_main_native_result(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                                   std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
+                                   std::int32_t trace, salus::native::LegacyTaskHit hit,
+                                   salus::native::LocatedTaskHit located, void (*result)(std::int32_t),
+                                   const char* default_path, const char* fingerprint_text, const char* recording,
+                                   std::int64_t size) {
+    return salus::native::run_tasks_entry(argc, argv, entry, sources, count, line, col, order, trace, hit, located,
+                                          result, default_path, fingerprint_text,
+                                          std::string_view(recording, static_cast<std::size_t>(size)), true,
+                                          &kTaskRecordHooks);
 }
 
 } // extern "C"

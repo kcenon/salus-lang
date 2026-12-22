@@ -138,6 +138,9 @@ struct RuntimeUse {
     bool native_main = false;
     bool tasks_main_native_result = false;
     bool native_main_result = false;
+    bool tasks_main_result_release = false;
+    bool native_main_release = false;
+    bool native_main_result_release = false;
     bool result_checked = false;
     bool located = false;
     bool timed_open = false;
