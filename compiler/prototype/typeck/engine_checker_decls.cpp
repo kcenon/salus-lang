@@ -1523,6 +1523,10 @@ void Checker::collect_signatures() {
         if (!fn.type_parameter) {
             if (!impl_method_keys.contains({fn.pos.file, fn.name})) collect_signature(fn);
         } else {
+            if (fn.is_constexpr)
+                fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
+            if (fn.is_test)
+                fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
             static const std::unordered_set<std::string_view> reserved = {
                 "_", "void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str", "String",
                 "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
@@ -2214,6 +2218,10 @@ void Checker::collect_signatures() {
 }
 
 void Checker::collect_signature(const Function& fn) {
+    if (fn.type_parameter && fn.is_constexpr)
+        fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
+    if (fn.type_parameter && fn.is_test)
+        fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
     Signature sig;
     std::map<std::string, Position> seen;
     for (const Parameter& param : fn.params) {
@@ -2293,6 +2301,8 @@ void Checker::collect_signature(const Function& fn) {
             fail(fn.result.pos, "E_TYPE", "a Fn callback cannot be returned from a method");
     }
     if (fn.is_constexpr) {
+        if (fn.type_parameter)
+            fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
         if (!fn.contracts.empty() || !fn.defaults.empty())
             fail(fn.pos, "E_TYPE", "constexpr fn does not support contracts or default arguments");
         if (!fn.omitted_body && !constexpr_scalar(sig.result))
@@ -2301,9 +2311,11 @@ void Checker::collect_signature(const Function& fn) {
             if (!constexpr_scalar(sig.params[i]))
                 fail(fn.params[i].type.pos, "E_TYPE", "constexpr fn requires scalar parameters");
     }
-    if (fn.is_test && (!sig.params.empty() || is_i32_quantity(sig.result) ||
+    if (fn.is_test && (fn.type_parameter || !sig.params.empty() || is_i32_quantity(sig.result) ||
                        (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
-        fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
+        fail(fn.pos, "E_TYPE",
+             fn.type_parameter ? "#[test] functions cannot declare type parameters"
+                               : "#[test] functions must take no parameters and return void or i32");
     analysis_.signatures.emplace(&fn, std::move(sig));
 }
 
@@ -2345,6 +2357,10 @@ void Checker::check_main() {
              "the program has no entry point; add `fn main() { ... }`");
     }
     const Function& fn = *it->second;
+    if (fn.type_parameter) {
+        fail(fn.pos, "E_TYPE",
+             "`main` cannot declare type parameters; declare it as `fn main()`");
+    }
     const Signature& sig = analysis_.signatures.at(&fn);
     if (!fn.params.empty()) {
         fail(fn.pos, "E_TYPE",
