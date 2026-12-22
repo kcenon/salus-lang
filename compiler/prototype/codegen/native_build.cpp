@@ -346,7 +346,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
             // 링크 뒤 strip만 하면 임시 오브젝트 경로·시각이 LC_UUID와 서명에 남을 수 있다.
             words.insert(words.end(), {"-Wl,-dead_strip", "-Wl,-S"});
         } else {
-            words.insert(words.end(), {"-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
+            words.insert(words.end(), {"-pie", "-Wl,--gc-sections", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
         }
     } else {
         words.push_back("-O2");

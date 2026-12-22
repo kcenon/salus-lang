@@ -10,8 +10,8 @@ Salus is a safety-first systems programming language targeting medical software 
 
 Current ecosystem deliverables in the prototype:
 
-- `compiler/prototype/`: Zero-dependency C++20 compiler frontend, MIR VM, LLVM IR emitter, and C++20/C99 native runtime archive (`libsalus_rt.a`: 21 C++20 runtime core sources + Monocypher C99), paired with standalone C99 stdlib shims (`stdlib/salus/*_shim.c`)
-- `stdlib/salus/`: 23 standard library modules across pure core, synthetic clinical protocols, and runtime-backed systems
+- `compiler/prototype/`: Zero-dependency C++20 compiler frontend, MIR VM, LLVM IR emitter, and C++20/C99 native runtime archive (`libsalus_rt.a`: 23 C++20 runtime core sources + Monocypher C99), paired with standalone C99 stdlib shims (`stdlib/salus/*_shim.c`)
+- `stdlib/salus/`: 24 standard library modules across pure core, synthetic clinical protocols, and runtime-backed systems
 - `runtime/`: Standalone C99 ABI headers (`runtime/abi/salus_rt_*.h`) and opt-in C++20 live-link adapters for `kcenon/*` ecosystem libraries (`--backend kcenon`, pinned to upstream `main` SHAs in `runtime/adapters/kcenon.lock.json`)
 - `editors/vscode/`: VS Code / Antigravity extension (`0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.2`)
 - `VERSION`: Single authoritative toolchain version string (`0.2.0-alpha.2`)

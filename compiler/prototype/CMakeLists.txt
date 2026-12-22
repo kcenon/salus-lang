@@ -217,7 +217,7 @@ target_include_directories(salus_rt PUBLIC ${SALUS_LAYER_INCLUDE_DIRS})
 target_compile_options(salus_rt PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:${SALUS_WARN_FLAGS}>
   ${SALUS_RT_FRAME_FLAGS}
-  $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -fstack-protector-strong -ffp-contract=off>
+  $<$<NOT:$<BOOL:${MSVC}>>:-fPIC -ffunction-sections -fdata-sections -fstack-protector-strong -ffp-contract=off>
   $<$<AND:$<NOT:$<BOOL:${MSVC}>>,$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2>
   ${SALUS_INST_COMPILE_FLAGS}
 )

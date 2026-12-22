@@ -42,6 +42,7 @@ ACTIVE_SUMMARY_DOCS = (
     "docs/guide/faq.ko.md",
 )
 ABI_DOCS = (
+    "CLAUDE.md",
     "README.md",
     "README.ko.md",
     "docs/architecture.md",
@@ -87,8 +88,50 @@ HISTORICAL_SNAPSHOT_RE = re.compile(
     r"(?:Historical snapshot as of|당시 기준 스냅샷|2026-11-\d{2}\s+(?:snapshot|기준))"
 )
 SAFETY_CLASS_B_RE = re.compile(r"^\s*#!\[safety_class\(\s*B\s*\)\]", re.M)
-ABI_HEADER_COUNT_EN_RE = re.compile(r"\b(\d+)\s+(?:flat\s+)?C\s+ABI\s+headers\b")
-ABI_HEADER_COUNT_KO_RE = re.compile(r"(\d+)개(?:의)?\s*(?:flat\s+)?C\s+ABI\s+헤더")
+ABI_HEADER_COUNT_EN_RE = re.compile(
+    r"\b(\d+)\s+(?:flat\s+)?(?:(?:`?extern\s+\"C\"`?\s+(?:ABI\s+)?|(?:C\s+)?)ABI\s+|`?extern\s+\"C\"`?\s+)headers\b"
+)
+ABI_HEADER_COUNT_KO_RE = re.compile(
+    r"\b(\d+)(?:개(?:의)?|종)\s*(?:(?:flat\s+)?(?:`?extern\s+\"C\"`?\s+)?(?:C\s+)?ABI\s+헤더|`?extern\s+\"C\"`?\s+헤더)"
+)
+RUNTIME_CPP_COUNT_EN_RE = re.compile(
+    r"`?(\d+)`?\s+C\+\+20\s+(?:runtime\s+core\s+(?:`?\.cpp`?\s+(?:files|sources)|sources)|`?\.cpp`?\s+runtime\s+core\s+files)\b"
+)
+RUNTIME_CPP_COUNT_KO_RE = re.compile(
+    r"C\+\+20\s+(?:런타임\s+코어\s+)?(?:`?\.cpp`?|소스)\s+(\d+)개"
+)
+STDLIB_MODULE_COUNT_EN_RES = (
+    re.compile(r"\b(\d+)\s+(?:standard\s+library|`stdlib/salus/`)\s+modules\b"),
+    re.compile(r"`stdlib/salus/`\s+(?:spans\s+|\()\*{0,2}(\d+)\s+modules\b"),
+)
+STDLIB_MODULE_COUNT_KO_RES = (
+    re.compile(r"\b(\d+)개(?:의)?\s*(?:표준(?:\s+라이브러리)?\s+모듈|`stdlib/salus/`\s+모듈)"),
+    re.compile(r"`stdlib/salus/`(?:의)?\s*\*{0,2}(\d+)개\s+(?:표준\s+)?모듈"),
+)
+
+
+def _count_makefile_rt_sources(root: Path) -> int:
+    makefile = root / "compiler/prototype/Makefile"
+    if not makefile.is_file():
+        return 0
+    lines = makefile.read_text(encoding="utf-8", errors="replace").splitlines()
+    collecting = False
+    tokens: List[str] = []
+    for raw in lines:
+        if not collecting:
+            m = re.match(r"^\s*RT_SOURCES\s*:?=\s*(.*)$", raw)
+            if not m:
+                continue
+            rest = m.group(1)
+            collecting = True
+        else:
+            rest = raw
+        continued = rest.rstrip().endswith("\\")
+        chunk = rest.rstrip()[:-1] if continued else rest
+        tokens.extend(chunk.split())
+        if not continued:
+            break
+    return sum(1 for tok in tokens if tok.endswith(".cpp"))
 
 
 def _issue(code: str, path: str, line: int, message: str) -> dict:
@@ -311,23 +354,45 @@ def _check_stale_facts(root: Path, issues: List[dict]) -> int:
     abi_dir = root / "runtime/abi"
     abi_headers = sorted(abi_dir.glob("salus_rt_*.h")) if abi_dir.is_dir() else []
     abi_count = len(abi_headers)
-    if abi_count > 0:
+    rt_cpp_count = _count_makefile_rt_sources(root)
+    if abi_count > 0 or rt_cpp_count > 0 or stdlib_total > 0:
         for rel in ABI_DOCS:
             p = root / rel
             if not p.is_file():
                 continue
             checks += 1
-            pattern = ABI_HEADER_COUNT_KO_RE if rel.endswith(".ko.md") else ABI_HEADER_COUNT_EN_RE
+            is_ko = rel.endswith(".ko.md")
+            abi_pattern = ABI_HEADER_COUNT_KO_RE if is_ko else ABI_HEADER_COUNT_EN_RE
+            rt_pattern = RUNTIME_CPP_COUNT_KO_RE if is_ko else RUNTIME_CPP_COUNT_EN_RE
+            stdlib_patterns = STDLIB_MODULE_COUNT_KO_RES if is_ko else STDLIB_MODULE_COUNT_EN_RES
             for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if ALLOW_STALE_FACT_RE.search(line):
                     continue
-                for m in pattern.finditer(line):
-                    stated = int(m.group(1))
-                    if stated != abi_count:
-                        issues.append(
-                            _issue("stale-doc-fact", rel, lineno,
-                                   f"stated {stated} C ABI headers, actual runtime/abi/salus_rt_*.h count is {abi_count}")
-                        )
+                if abi_count > 0:
+                    for m in abi_pattern.finditer(line):
+                        stated = int(m.group(1))
+                        if stated != abi_count:
+                            issues.append(
+                                _issue("stale-doc-fact", rel, lineno,
+                                       f"stated {stated} C ABI headers, actual runtime/abi/salus_rt_*.h count is {abi_count}")
+                            )
+                if rt_cpp_count > 0:
+                    for m in rt_pattern.finditer(line):
+                        stated = int(m.group(1))
+                        if stated != rt_cpp_count:
+                            issues.append(
+                                _issue("stale-doc-fact", rel, lineno,
+                                       f"stated {stated} C++20 runtime core sources, actual RT_SOURCES .cpp count is {rt_cpp_count}")
+                            )
+                if stdlib_total > 0:
+                    for spat in stdlib_patterns:
+                        for m in spat.finditer(line):
+                            stated = int(m.group(1))
+                            if stated != stdlib_total:
+                                issues.append(
+                                    _issue("stale-doc-fact", rel, lineno,
+                                           f"stated {stated} stdlib modules, actual stdlib/salus/*.sal count is {stdlib_total}")
+                                )
     return checks
 
 

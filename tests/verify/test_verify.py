@@ -1373,6 +1373,7 @@ class StageInputsCoverReads(unittest.TestCase):
         ("verify-tests", "runtime/abi"): "위와 같다",
         **{("verify-tests", path): "가져온 tools/doccheck/parity.py가 받은 root 아래에서 확인하는 문서다(가짜 체크아웃)"
            for path in (
+               "CLAUDE.md",
                "docs/07-regulatory.ko.md",
                "docs/architecture.md",
                "docs/architecture.ko.md",

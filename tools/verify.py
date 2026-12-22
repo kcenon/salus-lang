@@ -123,6 +123,8 @@ _KO_TERMINOLOGY_SCAN = (
     "tools/doccheck/README.ko.md",
 )
 _PARITY_INPUTS = (
+    "CLAUDE.md",
+    "compiler/prototype/Makefile",
     "spec/claims.ko.md",
     "SECURITY.md",
     "editors/vscode/README.md",

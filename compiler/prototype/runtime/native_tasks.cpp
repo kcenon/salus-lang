@@ -4,7 +4,6 @@
 #include "native_error.hpp"
 #include "live_io.hpp"
 #include "native_object.hpp"
-#include "native_record.hpp"
 #include "native_task_abi.hpp"
 #include "native_text.hpp"
 #include "replay_fingerprint.hpp"
@@ -141,7 +140,10 @@ struct Sources {
     std::uint32_t index(const salus::Position& pos) const {
         return pos.file < static_cast<std::uint32_t>(std::max(count, 1)) ? pos.file : 0;
     }
-    const char* of(const salus::Position& pos) const { return paths[index(pos)]; }
+    const char* of(const salus::Position& pos) const {
+        if (!paths || count <= 0) return "<unknown>";
+        return paths[index(pos)];
+    }
 };
 
 using LegacyHit = void (*)(const char*, std::int32_t, std::int32_t);
@@ -197,10 +199,12 @@ void configure_pool_backend() noexcept {
 int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
               std::int32_t col, std::int32_t order, std::int32_t trace, salus::coop::TaskHit observe,
               void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text,
-              std::string_view recording = {}, bool checked = false) {
+              std::string_view recording = {}, bool checked = false,
+              const salus::native::TaskRecordHooks* hooks = nullptr) {
     configure_pool_backend();
     const CoroEntry coro_entry = std::exchange(g_coro_entry, {});
     const bool hit = static_cast<bool>(observe);
+    const bool recordable = hooks != nullptr && !recording.empty();
     salus::RunOptions options;
     options.child_first = order == 1;
     options.newest_first = order == 2;
@@ -218,9 +222,9 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
         else if (arg == "--schedule-path" && !order_set && i + 1 < argc) {
             path = argv[++i];
             order_set = path_given = true;
-        } else if (!recording.empty() && arg == "--record" && !record && i + 1 < argc) {
+        } else if (recordable && arg == "--record" && !record && i + 1 < argc) {
             record = argv[++i];
-        } else if (!recording.empty() && arg == "--embed-input" && !embed) {
+        } else if (recordable && arg == "--embed-input" && !embed) {
             embed = true;
         } else if (arg == "--schedule" && !order_set && i + 1 < argc && salus::select_schedule(argv[++i], options)) {
             path = nullptr;
@@ -254,7 +258,7 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
         } else {
             std::cerr << "usage: " << argv[0] << " [--schedule ORDER | --schedule-path TOKEN] [--input FILE]"
                       << " [--job-workers auto|0..64] [--job-worker-order GRADE[,GRADE] ...] [--job-stats]";
-            if (!recording.empty()) std::cerr << " [--record SESSION.salrec [--embed-input]]";
+            if (recordable) std::cerr << " [--record SESSION.salrec [--embed-input]]";
             std::cerr << '\n';
             return 2;
         }
@@ -284,17 +288,28 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
         return 2;
     }
     // 프로그램 효과보다 먼저 입력을 열고 목적지·키를 준비한다. 기록은 실제 워커 수(0·자동·지정)로 실행한 그대로다.
-    std::optional<salus::native::RecordSession> session;
+    struct TaskSessionGuard {
+        const salus::native::TaskRecordHooks* hooks = nullptr;
+        void* handle = nullptr;
+        ~TaskSessionGuard() {
+            if (handle && hooks && hooks->close) hooks->close(handle);
+        }
+        explicit operator bool() const noexcept { return handle != nullptr; }
+    } session;
     if (record) {
-        try {
-            session.emplace(recording, record, embed, input_file, sources.paths, sources.count, options.child_first,
-                            options.newest_first);
-        } catch (const salus::replay::RecordError& error) {
-            std::cerr << "salus: " << error.what() << '\n';
+        std::istream* recorded_input = nullptr;
+        salus::coop::ScheduleTape* recorded_tape = nullptr;
+        std::string open_error;
+        session.hooks = hooks;
+        session.handle = hooks->open(recording, record, embed, input_file, sources.paths, sources.count,
+                                     options.child_first, options.newest_first, &recorded_input, &recorded_tape,
+                                     &open_error);
+        if (!session) {
+            std::cerr << "salus: " << open_error << '\n';
             return 2;
         }
-        options.input = &session->input();
-        options.tape = &session->tape();
+        options.input = recorded_input;
+        options.tape = recorded_tape;
     }
     try {
         std::optional<salus::coop::ScheduleRun> choices;
@@ -339,25 +354,26 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
             throw;
         }
         if (result) result(value);
-        if (session && !session->result(value)) return 2;
+        if (session && !hooks->on_result(session.handle, value)) return 2;
         return checked ? value : 0;
     } catch (const salus::coop::ScheduleMismatch& mismatch) {
         std::cerr << "salus: " << mismatch.what() << '\n';
         return 2;
     } catch (const salus::native::Panic& panic) {
         // 기록은 원래 진단보다 먼저 게시한다. 게시하지 못하면 salus run --record와 같이 종료 코드 2다.
-        if (session && !session->panic(panic.source, panic.pos.line, panic.pos.column)) return 2;
+        if (session && !hooks->on_panic_source(session.handle, panic.source, panic.pos.line, panic.pos.column)) return 2;
         salus_report_error(panic.source, panic.pos.line, panic.pos.column, panic.message.c_str());
     } catch (const salus::Diagnostic& diagnostic) {
-        if (session && diagnostic.code != "E_RUNTIME") session->discard();
-        if (session && !session->panic({diagnostic.pos.line, diagnostic.pos.column, sources.index(diagnostic.pos)}))
+        if (session && diagnostic.code != "E_RUNTIME") hooks->on_discard(session.handle);
+        if (session &&
+            !hooks->on_panic_pos(session.handle, diagnostic.pos.line, diagnostic.pos.column, sources.index(diagnostic.pos)))
             return 2;
         salus_report_error(sources.of(diagnostic.pos), diagnostic.pos.line, diagnostic.pos.column, diagnostic.message.c_str());
     } catch (const std::exception& error) {
-        if (session) session->discard(); // 호스트의 실패는 기준 실행기가 재현하지 않는다.
+        if (session) hooks->on_discard(session.handle); // 호스트의 실패는 기준 실행기가 재현하지 않는다.
         std::cerr << "salus: runtime error: " << error.what() << '\n';
     }
-    if (session) session->note();
+    if (session) hooks->on_note(session.handle);
     return 1;
 }
 
@@ -382,6 +398,21 @@ struct CoroSuperviseState {
 };
 
 } // namespace
+
+namespace salus::native {
+
+int run_tasks_entry(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                    std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
+                    LegacyTaskHit hit, LocatedTaskHit located, void (*result)(std::int32_t),
+                    const char* default_path, const char* fingerprint_text, std::string_view recording, bool checked,
+                    const TaskRecordHooks* hooks) {
+    const Sources table{sources, count};
+    return run_tasks(argc, argv, entry, table, line, col, order, trace,
+                     located ? located_observer(located, table) : legacy_observer(hit), result, default_path,
+                     fingerprint_text, recording, checked, hooks);
+}
+
+} // namespace salus::native
 
 extern "C" {
 
@@ -852,29 +883,13 @@ int salus_tasks_main_located(int argc, const char* const* argv, std::int32_t (*e
                      default_path, fingerprint_text);
 }
 
-// 이 판이 방출하는 태스크 모듈의 진입 래퍼다. 단일 파일 모듈도 경로 표(항목 하나)를 넘긴다. 적중 훅은 둘 중
-// 하나만 null이 아니다(단일 파일은 hit, 다중 파일은 located). recording·size는 실행 파일의 빌드 틀이며
-// --record와 --embed-input을 받게 한다. 그 밖의 인수·출력·종료 코드는 위 래퍼들과 같다.
-int salus_tasks_main_native(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
-                            std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
-                            std::int32_t trace, LegacyHit hit, LocatedHit located, void (*result)(std::int32_t),
-                            const char* default_path, const char* fingerprint_text, const char* recording,
-                            std::int64_t size) {
-    const Sources table{sources, count};
-    return run_tasks(argc, argv, entry, table, line, col, order, trace,
-                     located ? located_observer(located, table) : legacy_observer(hit), result, default_path,
-                     fingerprint_text, std::string_view(recording, static_cast<std::size_t>(size)));
-}
-
-int salus_tasks_main_native_result(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
-                                   std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
-                                   std::int32_t trace, LegacyHit hit, LocatedHit located, void (*result)(std::int32_t),
-                                   const char* default_path, const char* fingerprint_text, const char* recording,
-                                   std::int64_t size) {
-    const Sources table{sources, count};
-    return run_tasks(argc, argv, entry, table, line, col, order, trace,
-                     located ? located_observer(located, table) : legacy_observer(hit), result, default_path,
-                     fingerprint_text, std::string_view(recording, static_cast<std::size_t>(size)), true);
+int salus_tasks_main_result_release(int argc, const char* const* argv, std::int32_t (*entry)(),
+                                      const char* const* sources, std::int32_t count, std::int32_t line,
+                                      std::int32_t col, std::int32_t order, std::int32_t trace, LegacyHit hit,
+                                      LocatedHit located, void (*result)(std::int32_t), const char* default_path,
+                                      const char* fingerprint_text) {
+    return salus::native::run_tasks_entry(argc, argv, entry, sources, count, line, col, order, trace, hit, located,
+                                          result, default_path, fingerprint_text, {}, true, nullptr);
 }
 
 // 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 사용하는 진입 ABI를 보존한다.

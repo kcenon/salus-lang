@@ -100,8 +100,9 @@ PLANS = {
                       ("claims", None), ("cli", ("mentions", ["E_MOVE", "E_BORROW"]))],
     "cli_pkg.cpp": [("cli-pkg-lock", None), ("cli-extern-bindgen", None), ("cli-lint-safety-class", None),
                     ("pkg-lock-imports", None), ("safety-class-phi-map", None), ("opus55-soundness", None)],
-    "engine_checker_calls.cpp": [("unit", None), ("safety-class-phi-map", None), ("nll-cross-feature", None),
-                                 ("mut-borrow-params", None), ("claims", None), ("cli-contract", None)],
+    "engine_checker_calls.cpp": [("unit", None), ("diagnostics", None), ("safety-class-phi-map", None),
+                                 ("nll-cross-feature", None), ("mut-borrow-params", None), ("claims", None),
+                                 ("cli-contract", None), ("declarative-sal-runner", None)],
     "mir_lower.cpp": [("unit", None), ("claims", None), ("g2-parity", None)],
     "mir_llvm.cpp": [("unit", None), ("release-security", None), ("claims", None), ("g2-parity", None)],
 }

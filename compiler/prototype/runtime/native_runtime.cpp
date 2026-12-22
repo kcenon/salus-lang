@@ -1,6 +1,6 @@
 #include "duration.hpp"
 #include "integer_unit_convert.hpp"
-#include "native_record.hpp"
+#include "native_error.hpp"
 #include "scalar_io.hpp"
 
 #include <cfenv>
@@ -52,6 +52,12 @@ void restore_fp_ftz_bits(std::uint64_t saved) noexcept {
 }
 
 } // namespace
+
+namespace salus::native {
+
+const RecordHooks* g_record_hooks = nullptr;
+
+} // namespace salus::native
 
 // 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
 // 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
@@ -160,10 +166,29 @@ void salus_report_error(const char* source, std::int32_t line, std::int32_t col,
 
 // 되감기 없는 모듈의 패닉은 여기서 곧바로 끝난다. 기록 중이면 원래 진단보다 먼저 그 위치로 게시한다.
 [[noreturn]] void salus_fail(const char* source, std::int32_t line, std::int32_t col, const char* message) {
-    salus::native::record_terminal_panic(source, line, col);
+    salus::native::notify_terminal_panic(source, line, col);
     salus_report_error(source, line, col, message);
-    salus::native::record_terminal_note();
+    salus::native::notify_terminal_note();
     std::exit(1);
+}
+
+std::int32_t salus_native_main_release(std::int32_t (*entry)()) {
+    try {
+        (void)entry();
+        return 0;
+    } catch (const salus::native::Panic& panic) {
+        salus_report_error(panic.source, panic.pos.line, panic.pos.column, panic.message.c_str());
+        return 1;
+    }
+}
+
+std::int32_t salus_native_main_result_release(std::int32_t (*entry)()) {
+    try {
+        return entry();
+    } catch (const salus::native::Panic& panic) {
+        salus_report_error(panic.source, panic.pos.line, panic.pos.column, panic.message.c_str());
+        return 1;
+    }
 }
 
 void salus_ffi_fenv_save(void* buf) {

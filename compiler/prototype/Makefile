@@ -67,10 +67,10 @@ $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 # 독립 실행형 런타임은 대상 실행 파일에 링크되며, 컴파일러 자체를 빌드하는 데 쓰는
 # 플래그(새니타이저 포함)와는 무관하다.
 $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(RT_FRAME_WARN) $(REPRO_FLAGS) $(INC_FLAGS) -O2 -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(RT_FRAME_WARN) $(REPRO_FLAGS) $(INC_FLAGS) -O2 -ffunction-sections -fdata-sections -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 $(DEP_FLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 $(FP_FLAGS) $(RT_FRAME_WARN) $(REPRO_FLAGS) -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(FP_FLAGS) $(RT_FRAME_WARN) $(REPRO_FLAGS) -ffunction-sections -fdata-sections -fPIC -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -c -o "$@" "$<"
 
 $(RUNTIME): $(RT_OBJS)
 ifeq ($(HOST_OS),Darwin)
@@ -110,10 +110,10 @@ $(TARGET_RT_DIR):
 	mkdir -p "$(TARGET_RT_DIR)"
 
 $(TARGET_RT_DIR)/rt-%.o: %.cpp | $(TARGET_RT_DIR)
-	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(RT_FRAME_WARN) $(INC_FLAGS) -O2 -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) $(STD_FLAGS) $(WARN_FLAGS) $(FP_FLAGS) $(RT_FRAME_WARN) $(INC_FLAGS) -O2 -ffunction-sections -fdata-sections -c -o "$@" "$<"
 
 $(TARGET_RT_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(TARGET_RT_DIR)
-	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) -x c -std=c99 $(FP_FLAGS) $(RT_FRAME_WARN) -O2 -c -o "$@" "$<"
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) -x c -std=c99 $(FP_FLAGS) $(RT_FRAME_WARN) -O2 -ffunction-sections -fdata-sections -c -o "$@" "$<"
 
 $(TARGET_RT_DIR)/libsalus_rt.a: $(TARGET_RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(TARGET_RT_OBJS))
