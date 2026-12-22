@@ -4,6 +4,9 @@ Runs examples/volume_3d_measure/main.sal across AST, MIR, and LLVM native engine
 and cross-checks IPP monotonicity, slice spacing uniformity, gantry tilt gating,
 3D Euclidean distance (<= 0.1 mm tolerance), LPS->RAS explicit flip, and lesion
 volume against an independent Python geometry oracle.
+
+Verification scope: pure-Salus in-memory 3D geometry math over synthetic slice
+metadata with zero DICOM pixel codec decoding or file/network I/O (see spec/clinical-stdlib-boundaries.md).
 """
 import math
 from pathlib import Path

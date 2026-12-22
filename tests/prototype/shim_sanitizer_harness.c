@@ -15,6 +15,7 @@
 #include "salus_rt_observability.h"
 #include "salus_rt_pacs.h"
 
+#include <pthread.h>
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@ extern int32_t salus_sqlite_close(int32_t handle);
     } while (0)
 
 static int test_framing(void) {
+
     CHECK(strcmp(salus_rt_bytes_backend_name(), "standalone-framing") == 0);
     int32_t h1 = salus_rt_bytes_new(1024);
     CHECK(h1 > 0);
@@ -640,6 +642,88 @@ static int test_tls_http_guards(void) {
     CHECK(strcmp(salus_rt_http_response_headers(999), "") == 0);
     CHECK(salus_rt_http_response_body_len(999) == SALUS_NET_ERR_NOT_FOUND);
     CHECK(strcmp(salus_rt_http_response_body_hex(999), "") == 0);
+    CHECK(salus_rt_tls_write_bytes_hex(999, "00ff", 1000) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(salus_rt_tls_write_bytes_hex(999, "zz", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_tls_write_bytes_hex(999, "0", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_tls_read_bytes_fetch(999, 16, 1000) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(strcmp(salus_rt_tls_last_read_hex(999), "") == 0);
+    CHECK(salus_rt_tls_read_str_fetch(999, 16, 1000) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(strcmp(salus_rt_tls_last_read_str(999), "") == 0);
+    CHECK(salus_rt_https_request_profile("GET", "127.0.0.1", 443, "/", "application/json", "", "", 0,
+                                         "ca", "", "", 2, 1000) == SALUS_NET_ERR_INVALID);
+    {
+        CHECK(salus_rt_dimse_echo_scp_start_bind("", "SAN_BIND", 0) == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dimse_echo_scp_start_bind("[::1", "SAN_BIND", 0) == SALUS_PACS_ERR_INVALID);
+        CHECK(salus_rt_dimse_echo_scp_start_bind("bad host", "SAN_BIND", 0) == SALUS_PACS_ERR_INVALID);
+        int32_t srv = salus_rt_dimse_echo_scp_start_bind("127.0.0.1", "SAN_BIND", 0);
+        CHECK(srv > 0);
+        int32_t port = salus_rt_dimse_scp_port(srv);
+        CHECK(port > 0);
+        CHECK(salus_rt_dimse_c_echo("127.0.0.1", port, "SAN_SCU", "SAN_BIND", 2000) == SALUS_PACS_OK);
+        CHECK(salus_rt_dimse_scp_stop(srv) == SALUS_PACS_OK);
+    }
+    return 0;
+}
+
+typedef struct {
+    int32_t handle;
+    int tid;
+    int failed;
+} DbSanWorkerArg;
+
+static void* db_san_worker(void* raw) {
+    DbSanWorkerArg* a = (DbSanWorkerArg*)raw;
+    char key[32];
+    char expect[32];
+    snprintf(key, sizeof(key), "thr_k_%d", a->tid);
+    snprintf(expect, sizeof(expect), "thr_val_%d", a->tid);
+    for (int iter = 0; iter < 40; ++iter) {
+        if (salus_rt_db_kv_fetch(a->handle, key) != SALUS_DB_OK ||
+            strcmp(salus_rt_db_kv_last_value(a->handle), expect) != 0) {
+            a->failed = 1;
+            return NULL;
+        }
+        int32_t cnt = salus_rt_db_journal_snapshot_pending(a->handle);
+        if (cnt != 2 ||
+            strcmp(salus_rt_db_journal_snapshot_key(a->handle, 0), "pend-a") != 0 ||
+            strcmp(salus_rt_db_journal_snapshot_payload(a->handle, 0), "pa") != 0 ||
+            strcmp(salus_rt_db_journal_snapshot_key(a->handle, 1), "pend-b") != 0) {
+            a->failed = 1;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static int test_db_multithread_tls(const char* dir) {
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/san_mt.db", dir);
+    int32_t h = salus_sqlite_open_wal(db_path);
+    CHECK(h > 0);
+    for (int i = 0; i < 4; ++i) {
+        char k[32], v[32];
+        snprintf(k, sizeof(k), "thr_k_%d", i);
+        snprintf(v, sizeof(v), "thr_val_%d", i);
+        CHECK(salus_sqlite_put(h, k, v, 100 + i) == SALUS_DB_OK);
+    }
+    CHECK(salus_rt_db_begin(h) == SALUS_DB_OK);
+    CHECK(salus_rt_db_journal_append(h, "pend-b", "pb", 302) == 1);
+    CHECK(salus_rt_db_journal_append(h, "pend-a", "pa", 301) == 1);
+    CHECK(salus_rt_db_commit(h) == SALUS_DB_OK);
+
+    pthread_t th[4];
+    DbSanWorkerArg args[4];
+    for (int i = 0; i < 4; ++i) {
+        args[i].handle = h;
+        args[i].tid = i;
+        args[i].failed = 0;
+        CHECK(pthread_create(&th[i], NULL, db_san_worker, &args[i]) == 0);
+    }
+    for (int i = 0; i < 4; ++i) {
+        CHECK(pthread_join(th[i], NULL) == 0);
+        CHECK(args[i].failed == 0);
+    }
+    CHECK(salus_sqlite_close(h) == SALUS_DB_OK);
     return 0;
 }
 
@@ -650,6 +734,7 @@ int main(int argc, char** argv) {
     if (test_pacs_bridge(dir) != 0) return 3;
     if (test_sqlite(dir) != 0) return 4;
     if (test_tls_http_guards() != 0) return 5;
+    if (test_db_multithread_tls(dir) != 0) return 6;
     printf("shim_sanitizer_harness: all 5 shims OK under ASan/UBSan\n");
     return 0;
 }

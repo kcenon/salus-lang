@@ -19,7 +19,8 @@ enum salus_net_status {
     SALUS_NET_ERR_FULL = -7,
     SALUS_NET_ERR_NOT_FOUND = -8,
     SALUS_NET_ERR_HTTP_PARSE = -9,
-    SALUS_NET_ERR_NUL = -10
+    SALUS_NET_ERR_NUL = -10,
+    SALUS_NET_ERR_UTF8 = -11
 };
 
 /* Cross-backend contract limits enforced identically by standalone C99 and kcenon::network. */
@@ -64,6 +65,16 @@ int32_t salus_rt_tls_connect(
 /* Writes up to SALUS_NET_MAX_IO_BYTES within a single monotonic timeout_ms deadline.
  * Returns bytes written (>= 0) or a negative salus_net_status error code. */
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms);
+int32_t salus_rt_tls_write_bytes_hex(int32_t stream_handle, const char* hex_bytes, int32_t timeout_ms);
+/* Binary TLS read preserving raw bytes (including NUL and arbitrary octets) encoded as lowercase hex.
+ * salus_rt_tls_read_bytes_fetch returns >0 byte count (stored per calling thread), 0 on clean EOF,
+ * or negative salus_net_status (e.g. SALUS_NET_ERR_TIMEOUT, SALUS_NET_ERR_IO, SALUS_NET_ERR_NOT_FOUND). */
+int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms);
+const char* salus_rt_tls_last_read_hex(int32_t stream_handle);
+/* Checked UTF-8 TLS read distinguishing data (>0 byte count), clean EOF (0), timeout (-2),
+ * invalid UTF-8 / embedded NUL / truncated sequence at EOF (SALUS_NET_ERR_UTF8), and TLS/IO errors. */
+int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms);
+const char* salus_rt_tls_last_read_str(int32_t stream_handle);
 /* Reads up to max_bytes (1..SALUS_NET_MAX_IO_BYTES) of valid UTF-8 without NUL, buffering
  * 0..3 incomplete trailing UTF-8 bytes per stream across record boundaries, timeouts, and
  * small max_bytes (< 4) calls; returns "" on timeout/EOF/error. Use max_bytes >= 4 to decode
@@ -118,6 +129,22 @@ int32_t salus_rt_https_request_ex(
     const char* ca_pem,
     const char* client_cert_pem,
     const char* client_key_pem,
+    int32_t timeout_ms);
+
+/* Explicit TLS profile variant of https_request_ex (SALUS_TLS_PROFILE_TLS13 or SALUS_TLS_PROFILE_TLS12_MIN). */
+int32_t salus_rt_https_request_profile(
+    const char* method,
+    const char* host,
+    int32_t port,
+    const char* path,
+    const char* content_type,
+    const char* extra_headers_crlf,
+    const char* body_or_hex,
+    int32_t binary_body,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t tls_profile,
     int32_t timeout_ms);
 
 int32_t salus_rt_http_response_status(int32_t resp_handle);

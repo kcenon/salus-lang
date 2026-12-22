@@ -852,6 +852,61 @@ class StdlibTuiTests(unittest.TestCase):
                     rproc.kill()
                     rproc.wait(timeout=3)
 
+    def test_buffer_draw_text_combining_jamo_and_control_stripping_three_engines(self) -> None:
+        src = (
+            "module test_tui_combining;\n"
+            "import salus.tui;\n"
+            "fn main() {\n"
+            "    let st = tui::style_plain();\n"
+            "\n"
+            "    var b1 = tui::buffer_new(6, 1);\n"
+            '    tui::buffer_draw_text(&mut b1, 0, 0, "e\\u{0301}x", &st, 6);\n'
+            '    let r1a = tui::buffer_row_text(&b1, 0);\n'
+            '    tui::buffer_set_cell(&mut b1, 1, 0, "Y", &st);\n'
+            '    let r1b = tui::buffer_row_text(&b1, 0);\n'
+            '    io::println(f"C1|{r1a}|{r1b}");\n'
+            "\n"
+            "    var b2 = tui::buffer_new(6, 1);\n"
+            '    tui::buffer_draw_text(&mut b2, 0, 0, "\\u{1100}\\u{1161}\\u{11a8}!", &st, 6);\n'
+            '    let r2a = tui::buffer_row_text(&b2, 0);\n'
+            '    tui::buffer_set_cell(&mut b2, 2, 0, "Z", &st);\n'
+            '    let r2b = tui::buffer_row_text(&b2, 0);\n'
+            '    io::println(f"J1|{r2a}|{r2b}");\n'
+            "\n"
+            "    var b3 = tui::buffer_new(2, 1);\n"
+            '    tui::buffer_draw_text(&mut b3, 0, 0, "e\\u{0301}z", &st, 1);\n'
+            '    io::println(f"END1|{tui::buffer_row_text(&b3, 0)}");\n'
+            "\n"
+            "    var b4 = tui::buffer_new(2, 1);\n"
+            '    tui::buffer_draw_text(&mut b4, 0, 0, "\\u{1100}\\u{1161}\\u{11a8}X", &st, 2);\n'
+            '    io::println(f"END2|{tui::buffer_row_text(&b4, 0)}");\n'
+            "\n"
+            "    var b5 = tui::buffer_new(6, 1);\n"
+            '    tui::buffer_draw_text(&mut b5, 0, 0, "A\\u{0007}\\u{200f}\\u{202e}\\u{feff}B", &st, 6);\n'
+            '    io::println(f"CTL|{tui::buffer_row_text(&b5, 0)}");\n'
+            "\n"
+            '    var many = "a";\n'
+            "    var i: i32 = 0;\n"
+            "    while i < 20 {\n"
+            '        many = f"{many}\\u{0301}";\n'
+            "        i += 1;\n"
+            "    }\n"
+            "    var b6 = tui::buffer_new(2, 1);\n"
+            "    tui::buffer_draw_text(&mut b6, 0, 0, many, &st, 2);\n"
+            "    let row6 = tui::buffer_row_text(&b6, 0);\n"
+            '    io::println(f"CAP|{text::byte_len(row6) <= 33}|{text::byte_len(row6)}");\n'
+            "}\n"
+        )
+        expected = (
+            "C1|e\u0301x    |e\u0301Y    \n"
+            "J1|\u1100\u1161\u11a8!   |\u1100\u1161\u11a8Z   \n"
+            "END1|e\u0301 \n"
+            "END2|\u1100\u1161\u11a8\n"
+            "CTL|AB    \n"
+            "CAP|true|32\n"
+        )
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

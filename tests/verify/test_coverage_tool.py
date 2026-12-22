@@ -292,5 +292,95 @@ class Gate(unittest.TestCase):
         self.assertIn("test_frontend_tables", text)
 
 
+class ShimCoverage(unittest.TestCase):
+    def test_shim_file_counts_and_summarize_shims_filter_non_shims(self):
+        root = Path("/repo")
+        data = export(
+            entry("/repo/stdlib/salus/framing_shim.c", (8, 10), (3, 4)),
+            entry("/repo/stdlib/salus/sqlite_shim.c", (12, 20), (2, 6)),
+            entry("/repo/tests/prototype/shim_sanitizer_harness.c", (50, 50), (10, 10)),
+            entry("/repo/runtime/abi/salus_rt_db.h", (1, 1), (0, 0)),
+        )
+        found = coverage.shim_file_counts(data, root=root)
+        self.assertEqual(set(found), {"stdlib/salus/framing_shim.c", "stdlib/salus/sqlite_shim.c"})
+        files, totals = coverage.summarize_shims(found)
+        self.assertEqual([f["file"] for f in files], ["stdlib/salus/framing_shim.c", "stdlib/salus/sqlite_shim.c"])
+        self.assertEqual(totals, {
+            "lines": {"count": 30, "covered": 20, "percent": 66.67},
+            "branches": {"count": 10, "covered": 5, "percent": 50.0},
+        })
+
+    def test_shims_only_skips_compiler_build_and_writes_shim_report(self):
+        fake_shims = {
+            "status": "passed",
+            "harness": coverage.SHIM_HARNESS,
+            "command": "clang ...",
+            "seconds": 0.4,
+            "files": [{"file": "stdlib/salus/framing_shim.c",
+                       "lines": {"count": 10, "covered": 8, "percent": 80.0},
+                       "branches": {"count": 4, "covered": 3, "percent": 75.0}}],
+            "totals": {"lines": {"count": 10, "covered": 8, "percent": 80.0},
+                       "branches": {"count": 4, "covered": 3, "percent": 75.0}},
+            "warnings": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "shims.json"
+            stdout = io.StringIO()
+            with mock.patch.object(coverage, "find_tool", return_value="/usr/bin/llvm-cov"), \
+                    mock.patch.object(coverage, "build", side_effect=AssertionError("compiler build must be skipped")), \
+                    mock.patch.object(coverage, "measure_shims", return_value=fake_shims) as m_shims, \
+                    mock.patch("sys.stdout", stdout), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO):
+                code = coverage.main(["--shims-only", "--json", str(out)])
+            self.assertEqual(code, 0)
+            m_shims.assert_called_once()
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(report["mode"], "shims-only")
+            self.assertEqual(report["suites_run"], [])
+            self.assertEqual(report["shims"]["totals"]["lines"]["covered"], 8)
+            self.assertIn("합계(C99 심)", stdout.getvalue())
+
+    def test_default_vs_with_shims_report_contract(self):
+        passed = {"suite": "unit", "path": "tests/unit/test_frontend.py", "status": "passed", "returncode": 0,
+                  "seconds": 0.5, "failures": [], "errors": [], "excluded": []}
+        def fake_run_suite(suite, binary, **kwargs):
+            prof_pattern = kwargs["env"]["LLVM_PROFILE_FILE"]
+            Path(prof_pattern.replace("%4m", "0001")).write_bytes(b"fake")
+            return dict(passed)
+        fake_export = export(entry(str(coverage.PROTO / "frontend.cpp"), (4, 8), (2, 4)))
+        fake_shims = {
+            "status": "passed",
+            "harness": coverage.SHIM_HARNESS,
+            "command": "clang ...",
+            "seconds": 0.3,
+            "files": [],
+            "totals": {"lines": {"count": 0, "covered": 0, "percent": None},
+                       "branches": {"count": 0, "covered": 0, "percent": None}},
+            "warnings": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_default = Path(tmp) / "default.json"
+            out_with = Path(tmp) / "with_shims.json"
+            with mock.patch.object(coverage, "find_tool", return_value="/usr/bin/llvm-cov"), \
+                    mock.patch.object(coverage, "build", return_value=(Path("/x/salus"), 0.5, "make")), \
+                    mock.patch.object(coverage.suite_runner, "run_suite", side_effect=fake_run_suite), \
+                    mock.patch.object(coverage, "stray_profiles", return_value=set()), \
+                    mock.patch.object(coverage, "outside_repository", return_value=[]), \
+                    mock.patch.object(coverage, "export", return_value=(fake_export, [])), \
+                    mock.patch.object(coverage, "source_files", return_value=["frontend.cpp"]), \
+                    mock.patch.object(coverage, "makefile_lists", return_value=(["frontend.cpp"], [])), \
+                    mock.patch.object(coverage, "measure_shims", return_value=fake_shims) as m_shims, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO):
+                code_def = coverage.main(["--suites", "unit", "--json", str(out_default)])
+                self.assertEqual(code_def, 0)
+                m_shims.assert_not_called()
+                code_with = coverage.main(["--suites", "unit", "--with-shims", "--json", str(out_with)])
+                self.assertEqual(code_with, 0)
+                m_shims.assert_called_once()
+            self.assertNotIn("shims", json.loads(out_default.read_text(encoding="utf-8")))
+            self.assertIn("shims", json.loads(out_with.read_text(encoding="utf-8")))
+
+
 if __name__ == "__main__":
     unittest.main()

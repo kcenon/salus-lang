@@ -17,6 +17,28 @@ export struct FhirPatient {
     export gender: str;
 }
 
+export struct FhirPatientPhi {
+    export id: Phi<str>;
+    export family: Phi<str>?;
+    export given: Phi<str>?;
+    export birth_date: Phi<str>?;
+    export gender: str?;
+}
+
+fn fhir_non_empty_opt(s: str) -> str? {
+    if strings::is_empty(s) {
+        return None;
+    }
+    return Some(s);
+}
+
+fn fhir_non_empty_phi(s: str) -> Phi<str>? {
+    if strings::is_empty(s) {
+        return None;
+    }
+    return Some(Phi::new(s));
+}
+
 export struct FhirObservation {
     export id: str;
     export status: str;
@@ -444,6 +466,25 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
         birth_date: birth_date,
         gender: gender,
     });
+}
+
+/// Converts a parsed `FhirPatient` into a PHI-wrapped `FhirPatientPhi` boundary view.
+#[req("REQ-MED-FHIR")]
+export fn patient_to_phi(p: &FhirPatient) -> FhirPatientPhi {
+    return FhirPatientPhi {
+        id: Phi::new(p.id),
+        family: fhir_non_empty_phi(p.family),
+        given: fhir_non_empty_phi(p.given),
+        birth_date: fhir_non_empty_phi(p.birth_date),
+        gender: fhir_non_empty_opt(p.gender),
+    };
+}
+
+/// Parses a FHIR R4 Patient JSON document into a PHI-wrapped `FhirPatientPhi` (CL-22).
+#[req("REQ-MED-FHIR")]
+export fn parse_patient_phi(doc: str) -> Result<FhirPatientPhi, FhirError> {
+    let p = parse_patient(doc)?;
+    return Ok(patient_to_phi(&p));
 }
 
 /// Parses and validates `status` from a FHIR R4 Observation JSON document (CL-22).
@@ -1391,7 +1432,7 @@ fn validate_base_r4_resource(doc: str, expected_type: str) -> str {
         }
         return "OK";
     }
-    return "OK";
+    return "ERR_BASE_UNSUPPORTED_RESOURCE_TYPE";
 }
 
 fn make_profile_invalid(profile_url: str, profile_status: str, detail: str) -> FhirIgReport {

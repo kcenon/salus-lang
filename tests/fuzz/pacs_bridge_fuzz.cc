@@ -1,4 +1,7 @@
 #include "salus_rt_pacs.h"
+#if defined(SALUS_ENABLE_PACS_TLS_FUZZ)
+#include "tls_bio_fuzz_common.hpp"
+#endif
 
 #include <cassert>
 #include <cstddef>
@@ -10,6 +13,18 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size == 0) return 0;
+
+#if defined(SALUS_ENABLE_PACS_TLS_FUZZ)
+    // Exercise OpenSSL memory BIO handshake/X.509 parsing alongside DIMSE/DICOM fuzzing.
+    salus::fuzz::fuzz_openssl_memory_bio(data, size);
+#endif
+
+#if defined(SALUS_ENABLE_PACS_FUZZ_HOOKS)
+    const size_t pacs_capped = size > 16384u ? 16384u : size;
+    (void)salus_rt_pacs_fuzz_ul_assoc_ac(data, pacs_capped);
+    (void)salus_rt_pacs_fuzz_dataset_span(data, pacs_capped, 0);
+    (void)salus_rt_pacs_fuzz_dataset_span(data, pacs_capped, 1);
+#endif
 
     static const std::string dcm_path =
         "/tmp/salus_pacs_fuzz_" + std::to_string(getpid()) + ".dcm";

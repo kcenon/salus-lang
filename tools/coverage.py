@@ -59,6 +59,15 @@ RUNTIME_ONLY = ("네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 
                 "생성된 네이티브 프로그램 안에서 실행된다")
 NO_REGIONS = "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
 UNLISTED = "Makefile의 SOURCES·RT_SOURCES에 없는 파일이다"
+C99_SHIMS = (
+    "stdlib/salus/framing_shim.c",
+    "stdlib/salus/observability_shim.c",
+    "stdlib/salus/pacs_bridge_shim.c",
+    "stdlib/salus/tls_http_shim.c",
+    "stdlib/salus/sqlite_shim.c",
+)
+SHIM_HARNESS = "tests/prototype/shim_sanitizer_harness.c"
+SHIM_COV_FLAGS = ("-std=c99", "-O1", "-g", "-fprofile-instr-generate", "-fcoverage-mapping")
 
 
 class Infra(Exception):
@@ -98,6 +107,29 @@ def first_line(argv):
         return None
     lines = [line.strip() for line in (out.stdout + out.stderr).splitlines() if line.strip()]
     return lines[0] if lines else None
+
+
+def find_openssl_flags():
+    """OpenSSL 헤더/라이브러리 컴파일 및 링크 플래그를 찾는다."""
+    env_root = os.environ.get("OPENSSL_ROOT_DIR")
+    prefixes = ([env_root] if env_root else []) + [
+        "/opt/homebrew/opt/openssl@3",
+        "/opt/homebrew/opt/openssl",
+        "/usr/local/opt/openssl@3",
+        "/usr/local/opt/openssl",
+    ]
+    for prefix in prefixes:
+        if prefix and (Path(prefix) / "include" / "openssl" / "ssl.h").is_file():
+            return [f"-I{prefix}/include"], [f"-L{prefix}/lib", "-lssl", "-lcrypto"]
+    pkg = shutil.which("pkg-config")
+    if pkg:
+        cflags = subprocess.run([pkg, "--cflags", "openssl"], capture_output=True, text=True)
+        libs = subprocess.run([pkg, "--libs", "openssl"], capture_output=True, text=True)
+        if cflags.returncode == 0 and libs.returncode == 0:
+            return cflags.stdout.split(), libs.stdout.split()
+    if Path("/usr/include/openssl/ssl.h").is_file():
+        return [], ["-lssl", "-lcrypto"]
+    return None
 
 
 # ---------------------------------------------------------------- 요약과 분류(가짜 입력으로 시험한다)
@@ -142,6 +174,47 @@ def file_counts(export, proto):
                 continue
             found[rel] = {"lines": counts(item["summary"], "lines"), "branches": counts(item["summary"], "branches")}
     return found
+
+
+def shim_file_counts(export_data, root=ROOT):
+    """llvm-cov export JSON에서 C99 stdlib 심 소스의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다."""
+    root_res = Path(root).resolve()
+    shim_set = set(C99_SHIMS)
+    found = {}
+    for block in export_data.get("data", []):
+        for item in block.get("files", []):
+            raw_name = item["filename"]
+            if os.path.isabs(raw_name):
+                try:
+                    rel = Path(raw_name).resolve().relative_to(root_res).as_posix()
+                except ValueError:
+                    continue
+            else:
+                rel = Path(raw_name).as_posix()
+            if rel in shim_set:
+                found[rel] = {
+                    "lines": counts(item["summary"], "lines"),
+                    "branches": counts(item["summary"], "branches"),
+                }
+    return found
+
+
+def summarize_shims(found):
+    """C99 stdlib 심 파일별 줄·분기 수치와 합계를 만든다."""
+    files = []
+    totals = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
+    for rel in C99_SHIMS:
+        part = found.get(rel)
+        if not part:
+            continue
+        row = {"file": rel}
+        for key in ("lines", "branches"):
+            row[key] = dict(part[key], percent=percent(part[key]))
+            add(totals[key], part[key])
+        files.append(row)
+    for key in totals:
+        totals[key]["percent"] = percent(totals[key])
+    return files, totals
 
 
 def percent(part):
@@ -244,6 +317,22 @@ def fmt(part):
 
 def render(report):
     """사람이 읽는 표다."""
+    if report.get("mode") == "shims-only":
+        out = [f"Salus C99 stdlib 심 커버리지 · 커밋 {report['commit'] or '알 수 없음'} · {report['date']}"]
+        if report["dirty"]:
+            out.append("커밋 전 변경이 있는 경로: " + ", ".join(report["dirty"]))
+        shim = report.get("shims") or {}
+        if report["status"] != "passed":
+            out.append("")
+            out.append(f"C99 심 하니스 실행이 통과하지 않아 커버리지 수치를 내지 않는다: {shim.get('detail', '')}".rstrip())
+            return "\n".join(out) + "\n"
+        out.append("")
+        out.append(f"{'심 파일':<36} {'줄':<22} {'분기':<22}")
+        for row in shim.get("files", []):
+            out.append(f"{row['file']:<36} {fmt(row['lines']):<22} {fmt(row['branches']):<22}")
+        tot = shim.get("totals") or {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
+        out.append(f"{'합계(C99 심)':<36} {fmt(tot['lines']):<22} {fmt(tot['branches']):<22}")
+        return "\n".join(out) + "\n"
     out = [f"Salus 처리계 층 1 커버리지 · 커밋 {report['commit'] or '알 수 없음'} · {report['date']}",
            f"묶음: {', '.join(report['suites_run'])}"]
     for item in report.get("excluded_tests", []):
@@ -289,6 +378,17 @@ def render(report):
         out.append(f"저장소 내용이 아닌 항목 {len(outside)}개가 작업 디렉터리에 있었다: {shown}")
     for item in report.get("stray_profiles", []):
         out.append(f"작업 디렉터리에 남은 프로파일을 옮겨 합산했다: {item['path']} ({item['suite']})")
+    shim = report.get("shims")
+    if shim and shim.get("status") == "passed":
+        out.append("")
+        out.append(f"{'심 파일':<36} {'줄':<22} {'분기':<22}")
+        for row in shim.get("files", []):
+            out.append(f"{row['file']:<36} {fmt(row['lines']):<22} {fmt(row['branches']):<22}")
+        tot = shim.get("totals") or {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
+        out.append(f"{'합계(C99 심)':<36} {fmt(tot['lines']):<22} {fmt(tot['branches']):<22}")
+    elif shim and shim.get("status") != "passed":
+        out.append("")
+        out.append(f"C99 심 하니스 실패: {shim.get('detail', '')}".rstrip())
     return "\n".join(out) + "\n"
 
 
@@ -344,6 +444,47 @@ def stray_profiles():
     return found
 
 
+def shim_file_counts(export_data, root=ROOT):
+    """llvm-cov export JSON에서 C99 stdlib 심 소스의 파일별 줄·분기 수를 {상대 경로: {...}}로 돌려준다."""
+    root_res = Path(root).resolve()
+    shim_set = set(C99_SHIMS)
+    found = {}
+    for block in export_data.get("data", []):
+        for item in block.get("files", []):
+            raw_name = item["filename"]
+            if os.path.isabs(raw_name):
+                try:
+                    rel = Path(raw_name).resolve().relative_to(root_res).as_posix()
+                except ValueError:
+                    continue
+            else:
+                rel = Path(raw_name).as_posix()
+            if rel in shim_set:
+                found[rel] = {
+                    "lines": counts(item["summary"], "lines"),
+                    "branches": counts(item["summary"], "branches"),
+                }
+    return found
+
+
+def summarize_shims(found):
+    """C99 stdlib 심 파일별 줄·분기 수치와 합계를 만든다."""
+    files = []
+    totals = {"lines": {"count": 0, "covered": 0}, "branches": {"count": 0, "covered": 0}}
+    for rel in C99_SHIMS:
+        part = found.get(rel)
+        if not part:
+            continue
+        row = {"file": rel}
+        for key in ("lines", "branches"):
+            row[key] = dict(part[key], percent=percent(part[key]))
+            add(totals[key], part[key])
+        files.append(row)
+    for key in totals:
+        totals[key]["percent"] = percent(totals[key])
+    return files, totals
+
+
 def build(build_dir, jobs, log):
     binary = PROTO / build_dir / "salus"
     stamp = PROTO / build_dir / STAMP
@@ -390,6 +531,72 @@ def source_files():
     return sorted(files)
 
 
+def measure_shims(llvm_profdata, llvm_cov, cc=None, work=None, root=ROOT):
+    """5개 C99 stdlib 심을 llvm 계측으로 컴파일하고 shim_sanitizer_harness.c를 실행해 커버리지를 잰다."""
+    compiler = cc or find_tool("clang", "CC") or shutil.which("cc")
+    if not compiler:
+        raise Infra("C99 심 계측용 clang을 찾지 못했다 (CC 환경 변수 또는 PATH 확인)")
+    openssl_flags = find_openssl_flags()
+    if not openssl_flags:
+        raise Infra("OpenSSL 헤더/라이브러리를 찾지 못했다 (OPENSSL_ROOT_DIR 또는 pkg-config openssl 확인)")
+    ssl_cflags, ssl_libs = openssl_flags
+    own_work = work is None
+    work_dir = Path(work) if work is not None else Path(tempfile.mkdtemp(prefix="salus-shim-cov-"))
+    try:
+        harness_bin = work_dir / "shim_cov_harness"
+        san_tmp = work_dir / "san_tmp"
+        san_tmp.mkdir(parents=True, exist_ok=True)
+        raw_path = work_dir / "shims.profraw"
+        argv = [
+            compiler,
+            *SHIM_COV_FLAGS,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{Path(root) / 'runtime/abi'}",
+            *ssl_cflags,
+            str(Path(root) / SHIM_HARNESS),
+            *(str(Path(root) / s) for s in C99_SHIMS),
+            *ssl_libs,
+            "-lsqlite3",
+            "-lpthread",
+            "-o",
+            str(harness_bin),
+        ]
+        started = time.monotonic()
+        comp = subprocess.run(argv, cwd=root, capture_output=True, text=True)
+        if comp.returncode != 0 or not harness_bin.is_file():
+            detail = (comp.stderr + comp.stdout)[-3000:]
+            raise Infra(f"C99 심 계측 빌드 실패: {shlex.join(argv)}\n{detail}")
+        env = dict(os.environ, LLVM_PROFILE_FILE=str(raw_path))
+        run = subprocess.run([str(harness_bin), str(san_tmp)], cwd=root, env=env, capture_output=True, text=True)
+        if run.returncode != 0:
+            detail = (run.stderr + run.stdout)[-2000:]
+            return {
+                "status": "failed",
+                "harness": SHIM_HARNESS,
+                "command": shlex.join(argv),
+                "seconds": round(time.monotonic() - started, 1),
+                "detail": detail or f"exit code {run.returncode}",
+            }
+        if not raw_path.is_file():
+            raise Infra("C99 심 하니스 실행 후 .profraw 파일이 생성되지 않았다")
+        data, warnings = export(llvm_profdata, llvm_cov, [raw_path], harness_bin, work_dir, "shims")
+        files, totals = summarize_shims(shim_file_counts(data, root))
+        return {
+            "status": "passed",
+            "harness": SHIM_HARNESS,
+            "command": shlex.join(argv),
+            "seconds": round(time.monotonic() - started, 1),
+            "files": files,
+            "totals": totals,
+            "warnings": warnings,
+        }
+    finally:
+        if own_work:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def measure(args):
     llvm_profdata = find_tool("llvm-profdata", "LLVM_PROFDATA")
     llvm_cov = find_tool("llvm-cov", "LLVM_COV")
@@ -398,6 +605,47 @@ def measure(args):
         raise Infra(f"{', '.join(missing)}을(를) 찾지 못했다. PATH, `xcrun -f`, {', '.join(KNOWN_TOOL_DIRS[:2])}를 "
                     "보았다. 처리계를 빌드하는 clang과 같은 LLVM 판의 도구를 PATH에 두거나 LLVM_PROFDATA·LLVM_COV로 "
                     "경로를 준다")
+    head = (git("rev-parse", "HEAD") or "").strip() or None
+    dirty_paths = [PROTO_REL, "tests", "tools"]
+    if getattr(args, "with_shims", False) or getattr(args, "shims_only", False):
+        dirty_paths.append("stdlib/salus")
+    dirty = sorted({line[3:] for line in (git("status", "--porcelain", "--", *dirty_paths) or "").splitlines()
+                    if line.strip()})
+    if getattr(args, "shims_only", False):
+        work = Path(tempfile.mkdtemp(prefix="salus-coverage-"))
+        try:
+            progress("C99 stdlib 심 계측 빌드·실행 중")
+            shim_res = measure_shims(llvm_profdata, llvm_cov, work=work)
+            report = {
+                "schema": SCHEMA,
+                "tool": "tools/coverage.py",
+                "mode": "shims-only",
+                "commit": head,
+                "date": date.today().isoformat(),
+                "dirty": dirty,
+                "suites_run": [],
+                "excluded_tests": [],
+                "environment": {
+                    "platform": f"{platform.system()} {platform.machine()}",
+                    "python": platform.python_version(),
+                    "cxx": first_line([os.environ.get("CXX") or "c++", "--version"]),
+                    "llvm_cov": first_line([llvm_cov, "--version"]),
+                    "llvm_profdata": first_line([llvm_profdata, "--version"]),
+                },
+                "status": shim_res["status"],
+                "suites": [],
+                "warnings": list(shim_res.get("warnings") or []),
+                "shims": shim_res,
+            }
+            if args.keep_profiles:
+                raw_out = Path(args.keep_profiles) / "shims"
+                raw_out.mkdir(parents=True, exist_ok=True)
+                prof = work / "shims.profraw"
+                if prof.is_file():
+                    shutil.copy2(prof, raw_out / "shims.profraw")
+            return report
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     if not shutil.which("make"):
         raise Infra("make를 찾지 못했다")
     names = list(args.suites or DEFAULT_SUITES) + (list(SLOW_SUITES) if args.with_cli else [])
@@ -413,9 +661,6 @@ def measure(args):
         if suite not in names:
             raise Infra(f"--exclude-test의 묶음 {suite}을(를) 이번에 돌리지 않는다")
         exclusions.append({"suite": suite, "test": test, "reason": reason})
-    head = (git("rev-parse", "HEAD") or "").strip() or None
-    dirty = sorted({line[3:] for line in (git("status", "--porcelain", "--", PROTO_REL, "tests", "tools") or "").splitlines()
-                    if line.strip()})
     report = {"schema": SCHEMA, "tool": "tools/coverage.py", "commit": head, "date": date.today().isoformat(),
               "dirty": dirty, "suites_run": names, "excluded_tests": exclusions,
               "environment": {"platform": f"{platform.system()} {platform.machine()}",
@@ -474,6 +719,13 @@ def measure(args):
             report.update(files=files, totals=totals, not_measured=not_measured)
             for suite in report["suites"]:
                 suite["coverage"] = suite_totals(per_suite[suite["suite"]], set(NOT_MEASURED))
+            if getattr(args, "with_shims", False):
+                progress("C99 stdlib 심 계측 빌드·실행 중")
+                shim_res = measure_shims(llvm_profdata, llvm_cov, work=work)
+                report["shims"] = shim_res
+                report["warnings"] += [f"shims: {w}" for w in shim_res.get("warnings") or []]
+                if shim_res["status"] != "passed":
+                    report["status"] = "failed"
         if args.keep_profiles:
             shutil.copytree(work / "raw", Path(args.keep_profiles) / "raw", dirs_exist_ok=True)
     finally:
@@ -491,6 +743,10 @@ def main(argv=None):
     ap.add_argument("--suites", type=lambda text: [s for s in text.split(",") if s],
                     help=f"돌릴 묶음(쉼표로 구분). 기본: {','.join(DEFAULT_SUITES)}")
     ap.add_argument("--with-cli", action="store_true", help="tests/prototype/test_cli.py(cli 묶음)까지 돌린다")
+    ap.add_argument("--with-shims", action="store_true",
+                    help="C99 stdlib 심 커버리지(tests/prototype/shim_sanitizer_harness.c)도 함께 잰다")
+    ap.add_argument("--shims-only", action="store_true",
+                    help="처리계 빌드 없이 C99 stdlib 심 커버리지만 잰다")
     ap.add_argument("--exclude-test", action="append", default=[], metavar="묶음:클래스.메서드=사유",
                     help="알려진 환경 제한으로 돌리지 않을 시험. 보고서에 사유와 함께 남는다")
     ap.add_argument("--build-dir", default=DEFAULT_BUILD, help=f"{PROTO_REL} 아래의 계측 빌드 디렉터리")

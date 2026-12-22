@@ -749,6 +749,61 @@ class StdlibMedicalModulesTests(unittest.TestCase):
         expected = ("true\ntrue\n" * 7) + "false\ntrue\n"
         self.assert_three_engines(src, expected)
 
+    def test_hl7_charset_and_order_groups_three_engines(self) -> None:
+        src = (
+            "module demo.test_hl7_526;\n"
+            "import salus.hl7;\n"
+            "fn check_cs(raw: str) {\n"
+            "    match hl7::parse(raw) {\n"
+            "        Ok(m) => {\n"
+            "            io::println(m.charset().is_none());\n"
+            '            io::println(m.charset().unwrap_or("NONE"));\n'
+            "            io::println(m.is_utf8_compatible_charset());\n"
+            "        },\n"
+            '        Err(e) => io::println(f"ERR|{e.code}"),\n'
+            "    }\n"
+            "}\n"
+            "fn main() {\n"
+            '    check_cs("MSH|^~\\\\&|A|B|C|D|2026||ORU^R01|C1|P|2.5");\n'
+            '    check_cs("MSH|^~\\\\&|A|B|C|D|2026||ORU^R01|C2|P|2.5||||||UNICODE UTF-8~ASCII");\n'
+            '    check_cs("MSH|^~\\\\&|A|B|C|D|2026||ORU^R01|C3|P|2.5||||||8859/1");\n'
+            '    check_cs("MSH|^~\\\\&|A|B|C|D|2026||ORU^R01|C4|P|2.5||||||KS X 1001");\n'
+            "\n"
+            '    let raw_oru = "'
+            "MSH|^~\\\\&|LAB|HOSP|HIS|HOSP|2026||ORU^R01|C5|P|2.5||||||UTF-8\\r"
+            "PID|1||P1\\r"
+            "OBX|0|ST|STRAY||ignored-in-group\\r"
+            "OBR|1|PL1|FL1|PANEL_A\\r"
+            "OBX|1|NM|GLU||95|mg/dL||||F\\r"
+            "NTE|1||fasting\\r"
+            "OBX|2|NM|NA||140|mmol/L||||F\\r"
+            "ORC|RE|PL2\\r"
+            "OBX|0|ST|INTERLEAVED||ignored-between-orc-and-obr\\r"
+            "OBR|2|PL2|FL2|PANEL_B\\r"
+            'OBX|1|ST|IMP||NORMAL||||F";\n'
+            "    match hl7::parse(raw_oru) {\n"
+            "        Ok(oru) => {\n"
+            "            let groups = oru.order_groups();\n"
+            "            let all_obs = oru.observations();\n"
+            '            io::println(f"{groups.len()}|{all_obs.len()}");\n'
+            '            io::println(f"{groups[0].universal_service_id}|{groups[0].observations.len()}|{groups[0].observations[0].value}|{groups[0].observations[0].notes[0]}");\n'
+            '            io::println(f"{groups[1].placer_order_number}|{groups[1].observations.len()}|{groups[1].observations[0].value}");\n'
+            "        },\n"
+            '        Err(e) => io::println(f"ERR|{e.code}"),\n'
+            "    }\n"
+            "}\n"
+        )
+        expected = (
+            "true\nNONE\ntrue\n"
+            "false\nUNICODE UTF-8\ntrue\n"
+            "false\n8859/1\nfalse\n"
+            "false\nKS X 1001\nfalse\n"
+            "2|5\n"
+            "PANEL_A|2|95|fasting\n"
+            "PL2|1|NORMAL\n"
+        )
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

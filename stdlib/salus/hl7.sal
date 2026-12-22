@@ -451,6 +451,14 @@ export struct Hl7Observation {
     export notes: Vec<str>;
 }
 
+export struct Hl7OrderGroup {
+    export set_id: str;
+    export placer_order_number: str;
+    export filler_order_number: str;
+    export universal_service_id: str;
+    export observations: Vec<Hl7Observation>;
+}
+
 export struct PatientDemographics {
     export patient_id: Phi<str>?;
     export family_name: Phi<str>?;
@@ -500,6 +508,40 @@ fn extract_field_from_seg(seg: str, seg_name: str, field_sep: str, field_index: 
         return None;
     }
     return Some(parts[idx]);
+}
+
+fn collect_obx_with_notes(segments: &Vec<str>, obx_idx: i32, field_sep: str, out: &mut Vec<Hl7Observation>) -> i32 {
+    let nte_prefix = f"NTE{field_sep}";
+    let n = segments.len();
+    let seg = segments[obx_idx];
+    var notes: Vec<str> = Vec::<str>::new();
+    var j: i32 = obx_idx + 1;
+    while j < n {
+        let nseg = segments[j];
+        if nseg == "NTE" || strings::starts_with(nseg, nte_prefix) {
+            let note_raw = extract_field_from_seg(nseg, "NTE", field_sep, 3).unwrap_or("");
+            if !strings::is_empty(note_raw) {
+                notes.push(note_raw);
+            }
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    let obs = Hl7Observation {
+        set_id: extract_field_from_seg(seg, "OBX", field_sep, 1).unwrap_or(""),
+        value_type: extract_field_from_seg(seg, "OBX", field_sep, 2).unwrap_or(""),
+        obs_id: extract_field_from_seg(seg, "OBX", field_sep, 3).unwrap_or(""),
+        obs_sub_id: extract_field_from_seg(seg, "OBX", field_sep, 4).unwrap_or(""),
+        value: extract_field_from_seg(seg, "OBX", field_sep, 5).unwrap_or(""),
+        units: extract_field_from_seg(seg, "OBX", field_sep, 6).unwrap_or(""),
+        ref_range: extract_field_from_seg(seg, "OBX", field_sep, 7).unwrap_or(""),
+        abnormal_flags: extract_field_from_seg(seg, "OBX", field_sep, 8).unwrap_or(""),
+        status: extract_field_from_seg(seg, "OBX", field_sep, 11).unwrap_or(""),
+        notes: notes,
+    };
+    out.push(obs);
+    return j;
 }
 
 export struct Hl7Message {
@@ -678,46 +720,89 @@ export struct Hl7Message {
     #[req("REQ-MED-HL7")]
     export fn observations(&self) -> Vec<Hl7Observation> {
         let obx_prefix = f"OBX{self.field_sep}";
-        let nte_prefix = f"NTE{self.field_sep}";
         var out: Vec<Hl7Observation> = Vec::<Hl7Observation>::new();
         var i: i32 = 0;
         let n = self.segments.len();
         while i < n {
             let seg = self.segments[i];
             if seg == "OBX" || strings::starts_with(seg, obx_prefix) {
-                var notes: Vec<str> = Vec::<str>::new();
-                var j: i32 = i + 1;
-                while j < n {
-                    let nseg = self.segments[j];
-                    if nseg == "NTE" || strings::starts_with(nseg, nte_prefix) {
-                        let note_raw = extract_field_from_seg(nseg, "NTE", self.field_sep, 3).unwrap_or("");
-                        if !strings::is_empty(note_raw) {
-                            notes.push(note_raw);
-                        }
-                        j += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let obs = Hl7Observation {
-                    set_id: extract_field_from_seg(seg, "OBX", self.field_sep, 1).unwrap_or(""),
-                    value_type: extract_field_from_seg(seg, "OBX", self.field_sep, 2).unwrap_or(""),
-                    obs_id: extract_field_from_seg(seg, "OBX", self.field_sep, 3).unwrap_or(""),
-                    obs_sub_id: extract_field_from_seg(seg, "OBX", self.field_sep, 4).unwrap_or(""),
-                    value: extract_field_from_seg(seg, "OBX", self.field_sep, 5).unwrap_or(""),
-                    units: extract_field_from_seg(seg, "OBX", self.field_sep, 6).unwrap_or(""),
-                    ref_range: extract_field_from_seg(seg, "OBX", self.field_sep, 7).unwrap_or(""),
-                    abnormal_flags: extract_field_from_seg(seg, "OBX", self.field_sep, 8).unwrap_or(""),
-                    status: extract_field_from_seg(seg, "OBX", self.field_sep, 11).unwrap_or(""),
-                    notes: notes,
-                };
-                out.push(obs);
-                i = j;
+                i = collect_obx_with_notes(&self.segments, i, self.field_sep, &mut out);
                 continue;
             }
             i += 1;
         }
         return out;
+    }
+
+    /// Groups repeating `OBR` order segments with their following `OBX` observations (and trailing `NTE` notes).
+    #[req("REQ-MED-HL7")]
+    export fn order_groups(&self) -> Vec<Hl7OrderGroup> {
+        let obr_prefix = f"OBR{self.field_sep}";
+        let obx_prefix = f"OBX{self.field_sep}";
+        let orc_prefix = f"ORC{self.field_sep}";
+        let pid_prefix = f"PID{self.field_sep}";
+        var groups: Vec<Hl7OrderGroup> = Vec::<Hl7OrderGroup>::new();
+        var in_group = false;
+        var cur_set_id = "";
+        var cur_placer = "";
+        var cur_filler = "";
+        var cur_service = "";
+        var cur_obs: Vec<Hl7Observation> = Vec::<Hl7Observation>::new();
+        var i: i32 = 0;
+        let n = self.segments.len();
+        while i < n {
+            let seg = self.segments[i];
+            if seg == "OBR" || strings::starts_with(seg, obr_prefix) {
+                if in_group {
+                    groups.push(Hl7OrderGroup {
+                        set_id: cur_set_id,
+                        placer_order_number: cur_placer,
+                        filler_order_number: cur_filler,
+                        universal_service_id: cur_service,
+                        observations: cur_obs,
+                    });
+                    cur_obs = Vec::<Hl7Observation>::new();
+                }
+                in_group = true;
+                cur_set_id = extract_field_from_seg(seg, "OBR", self.field_sep, 1).unwrap_or("");
+                cur_placer = extract_field_from_seg(seg, "OBR", self.field_sep, 2).unwrap_or("");
+                cur_filler = extract_field_from_seg(seg, "OBR", self.field_sep, 3).unwrap_or("");
+                cur_service = extract_field_from_seg(seg, "OBR", self.field_sep, 4).unwrap_or("");
+                i += 1;
+                continue;
+            }
+            if seg == "ORC" || strings::starts_with(seg, orc_prefix) ||
+               seg == "PID" || strings::starts_with(seg, pid_prefix) {
+                if in_group {
+                    groups.push(Hl7OrderGroup {
+                        set_id: cur_set_id,
+                        placer_order_number: cur_placer,
+                        filler_order_number: cur_filler,
+                        universal_service_id: cur_service,
+                        observations: cur_obs,
+                    });
+                    cur_obs = Vec::<Hl7Observation>::new();
+                    in_group = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_group && (seg == "OBX" || strings::starts_with(seg, obx_prefix)) {
+                i = collect_obx_with_notes(&self.segments, i, self.field_sep, &mut cur_obs);
+                continue;
+            }
+            i += 1;
+        }
+        if in_group {
+            groups.push(Hl7OrderGroup {
+                set_id: cur_set_id,
+                placer_order_number: cur_placer,
+                filler_order_number: cur_filler,
+                universal_service_id: cur_service,
+                observations: cur_obs,
+            });
+        }
+        return groups;
     }
 
     #[req("REQ-MED-HL7")]
@@ -733,6 +818,32 @@ export struct Hl7Message {
     #[req("REQ-MED-HL7")]
     export fn version(&self) -> str {
         self.field("MSH", 12).unwrap_or("")
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn charset(&self) -> str? {
+        match self.field("MSH", 18) {
+            None => return None,
+            Some(raw) => {
+                let reps = strings::split(raw, self.rep_sep);
+                let first = strings::trim(reps[0]);
+                if strings::is_empty(first) {
+                    return None;
+                }
+                return Some(first);
+            },
+        }
+    }
+
+    #[req("REQ-MED-HL7")]
+    export fn is_utf8_compatible_charset(&self) -> bool {
+        match self.charset() {
+            None => return true,
+            Some(cs) => {
+                let norm = strings::to_upper(strings::trim(cs));
+                return norm == "ASCII" || norm == "UNICODE UTF-8" || norm == "UTF-8" || norm == "UNICODE";
+            },
+        }
     }
 
     #[req("REQ-MED-HL7")]

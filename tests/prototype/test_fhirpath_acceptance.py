@@ -4,6 +4,9 @@ Runs examples/fhirpath_subset/main.sal across AST, MIR, and LLVM native engines
 and cross-checks 3-valued logic, empty-collection propagation, representative
 FHIR R4 / KR Core IG invariants, fail-closed unsupported operator diagnostics,
 and bounded evaluation depth against an independent Python reference oracle.
+
+Verification scope: pure-Salus in-memory expression evaluation with zero HTTP/TLS
+wire I/O or external terminology server calls (see spec/clinical-stdlib-boundaries.md).
 """
 from dataclasses import dataclass
 from pathlib import Path

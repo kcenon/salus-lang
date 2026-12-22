@@ -4,6 +4,9 @@ Runs examples/fhir_r5_compat/main.sal across AST, MIR, and LLVM native engines
 and cross-checks explicit fhirVersion negotiation, representative R4 vs R5
 breaking resource diffs, R4 acceptance preservation without silent coercion,
 and modifierExtension fail-closed rejection against an independent Python oracle.
+
+Verification scope: pure-Salus in-memory JSON/resource compatibility checks with
+zero HTTP/TLS wire I/O or external server calls (see spec/clinical-stdlib-boundaries.md).
 """
 from dataclasses import dataclass
 from pathlib import Path

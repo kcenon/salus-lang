@@ -311,16 +311,13 @@ export struct DbHandle {
         return Ok(0);
     }
 
+    /// Looks up `key`, returning `Some("")` for present empty strings and `None` on missing keys or errors.
     #[req("REQ-STD-DB")]
     export fn get(&self, key: str) -> str? {
-        if db_has_nul(key) {
-            return None;
+        match get_checked(self.handle, key) {
+            Ok(opt) => opt,
+            Err(_) => None,
         }
-        let val = get(self.handle, key);
-        if text::byte_len(val) == 0 {
-            return None;
-        }
-        return Some(val);
     }
 
     #[req("REQ-STD-DB")]
