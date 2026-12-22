@@ -160,7 +160,7 @@ python3 -B tools/mutate.py --file ownership.cpp --lines 90:120 --shard 1/4 --res
 | 대상 | 판정 묶음(차례대로) | 근거 |
 |---|---|---|
 | `spatial.cpp` | `unit` → `claims` → `cli`(본문에 `Point3`, `E_SPACE`, `Affine`이 든 시험 23건) | `salus_hypot3`, 좌표계 거리 검사(`CL-11`), 네이티브 런타임 기하 시험을 다룬다 |
-| `i32.cpp` | `unit` → `integer-unit-convert` → `i64-arithmetic` → `u32-bitwise` → `claims` | 정수 리터럴 파싱, 부호·비부호 오버플로(`CL-04`), 비트 시프트, 정수 단위 환산을 빠른 전용 묶음으로 판정한다 |
+| `i32.cpp` | `unit` → `integer-unit-convert` → `i64-arithmetic` → `u32-bitwise` → `claims` | 정수 리터럴 파싱, 부호·비부호 오버플로(`CL-06`), 비트 시프트, 정수 단위 환산을 빠른 전용 묶음으로 판정한다 |
 | `units.cpp` | `unit` → `semantic-units` → `units-display` → `integer-unit-convert` → `claims` → `m1-units` → `cli`(본문에 `E_UNIT`, `[Cel]`, `[degF]`, `[mg]`, `[mL]`, `[kg]`, `[mm]` 가운데 하나가 든 시험 82건) | 단위 해석·표기·환산의 빠른 묶음(`unit`, `semantic-units`, `units-display`, `integer-unit-convert`)을 먼저 돌린 뒤 `claims`, `m1-units` 오라클, `cli` 선택 시험을 실행한다 |
 | `ownership.cpp` | `unit` → `scoped-async-borrow` → `local-disjoint-borrows` → `mut-borrow-params` → `nll-cross-feature` → `ref-returns` → `claims` → `cli`(본문에 `E_MOVE` 또는 `E_BORROW`가 든 시험 63건) | NLL, 분리 대여, 가변 대여 매개변수, 참조 반환 전용 묶음을 약 1초 단위로 먼저 실행해 조기 판정한 뒤 `claims`(`CL-31`·`CL-62`)와 선택 `cli` 63건을 실행한다 |
 | `cli_pkg.cpp` | `cli-pkg-lock` → `cli-extern-bindgen` → `cli-lint-safety-class` → `pkg-lock-imports` → `safety-class-phi-map` → `opus55-soundness` | `salus pkg`, 잠금 파일 검증, `bindgen`, `salus lint`, 안전성 등급, AST 순회 검사를 직접 판정한다 |

@@ -43,7 +43,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 | `salus.env` | 프로세스 인자 및 환경 변수 접근 | 내장 런타임 |
 | `salus.fs` | `FsError`, `try_read_text`/`try_read_text_auto`, `write_text`(`0600` 소유자 전용 원자 쓰기), `append_text`, `exists`/`size`/`mkdir_all`/`remove`/`list_dir`, 통합 `path_join`/`basename`/`dirname` | 내장 런타임 |
 | `salus.net` | `listen`, `port`, `accept`, `connect`, `try_connect`, `read`, `write` (의도적으로 `#![safety_class(A)]` 평문 raw TCP 유지; Class B 의료 모듈은 `salus.tls`/`salus.http`/`salus.dicom` 사용) | 내장 TCP 런타임 |
-| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex`(별칭(alias) `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex`(CSPRNG 버퍼 소거), `uuid_v4` | 내장 / Monocypher |
+| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex`(별칭(alias) `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex`(CSPRNG 버퍼 소거), `uuid_v4` | 내장 런타임(3-엔진) / Monocypher |
 | `salus.tls` | RAII `TlsListener`/`TlsStream`(`listen_raii`, `connect_raii`, `TlsError`, `write_bytes`/`read_bytes`/`read_checked`, NUL 차단), `read_str_checked`(`SALUS_NET_ERR_UTF8 = -11`) 및 저수준 TLS 1.3/1.2 핸들 API | `tls_http_shim.c` / `kcenon` |
 | `salus.http` | RFC 9112 §6.3 `parse_body_framed`(엄격 CRLF, 청크 디코딩, request smuggling 차단), `parse_header`(엄격 CRLF, obs-fold 차단), `format_response`(상태코드 `100..599` 및 RFC 9110 §15 본문 없는(bodyless) 응답 규칙), keep-alive 조기 프레이밍 완료, `https_request_profile`(TLS 1.3/1.2 프로파일), NUL 차단 TLS 클라이언트/서버 보조 함수 | `tls_http_shim.c` / `kcenon` |
 | `salus.framing` | 순수 Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf`(`new_buf_raii`, `FramingError`, NUL 차단), 스레드 안전 MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
@@ -52,14 +52,14 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 | `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단 `-7`), SHA-256 롤링 해시 체인(`#SALUS_AUDIT_V2`), 외부 HMAC-SHA256 체크포인트 서명·검증(`write_checkpoint`, `verify_with_checkpoint`, `CL-54`) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단 `-7`), 분리된 운영 로그 및 상한이 있는(bounded) 메트릭(`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
-## 실행 엔진 호환성 매트릭스 (3-엔진 15종 vs. 네이티브 FFI 9종)
+## 실행 엔진 호환성 매트릭스 (3-엔진 16종 vs. 네이티브 FFI 8종)
 
 3-엔진 동등성 검증(`salus test --engines=both`) 기준으로 `stdlib/salus/`의 24개 모듈은 다음 두 실행 클래스로 정확히 나뉩니다:
 
 | 구분 | 모듈 수 | 대상 모듈 | AST / MIR 인터프리터 동작 |
 |---|---|---|---|
-| **3-엔진 지원 (순수 Salus + 내장 `LiveIo`)** | **15종** | **순수 Salus (10종)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**내장 런타임 / `LiveIo` (5종)**: `cli`, `env`, `fs`, `net`, `tui` | AST(`salus run`), MIR VM(`salus run --engine mir`), LLVM 네이티브(`salus build`)에서 모두 동일하게 실행됩니다. |
-| **네이티브 FFI (`extern "C"`) 기반** | **9종** | `audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | `salus build`(독립 C99 shim 또는 `--backend kcenon`)가 필요합니다. AST/MIR 인터프리터에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단으로 fail-closed 종료합니다. 단 `framing`(`mllp_wrap_str`/`mllp_unwrap_str`)과 `http`(`parse_body_framed`/`parse_header`/`format_response`)의 순수 Salus 헬퍼는 3개 엔진에서 모두 동작합니다. |
+| **3-엔진 지원 (순수 Salus + 내장 런타임·`LiveIo`)** | **16종** | **순수 Salus (10종)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**내장 런타임 / `LiveIo` (6종)**: `cli`, `crypto`, `env`, `fs`, `net`, `tui` | AST(`salus run`), MIR VM(`salus run --engine mir`), LLVM 네이티브(`salus build`)에서 모두 동일하게 실행됩니다. `salus.crypto` 훅은 내장 컴파일러/네이티브 런타임(`Monocypher`·`SHA-256`)에서 직접 동작합니다. |
+| **네이티브 FFI (`extern "C"`) 기반** | **8종** | `audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | `salus build`(독립 C99 shim 또는 `--backend kcenon`)가 필요합니다. AST/MIR 인터프리터에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단으로 fail-closed 종료합니다. 단 `framing`(`mllp_wrap_str`/`mllp_unwrap_str`)과 `http`(`parse_body_framed`/`parse_header`/`format_response`)의 순수 Salus 헬퍼는 3개 엔진에서 모두 동작합니다. |
 
 ## 더 읽을거리
 

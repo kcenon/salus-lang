@@ -43,7 +43,7 @@ See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the
 | `salus.env` | Process argument and environment access | Built-in runtime |
 | `salus.fs` | `FsError`, `try_read_text`/`try_read_text_auto`, `write_text` (`0600` owner-only atomic), `append_text`, `exists`/`size`/`mkdir_all`/`remove`/`list_dir`, unified `path_join`/`basename`/`dirname` | Built-in runtime |
 | `salus.net` | `listen`, `port`, `accept`, `connect`, `try_connect`, `read`, `write` (intentionally `#![safety_class(A)]` raw plaintext TCP; Class B medical modules use `salus.tls`/`salus.http`/`salus.dicom`) | Built-in TCP runtime |
-| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex` (alias `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex` (wiped CSPRNG), `uuid_v4` | Built-in / Monocypher |
+| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex` (alias `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex` (wiped CSPRNG), `uuid_v4` | Built-in runtime (3-engine) / Monocypher |
 | `salus.tls` | RAII `TlsListener`/`TlsStream` (`listen_raii`, `connect_raii`, `TlsError`, `write_bytes`/`read_bytes`/`read_checked`, NUL-guarded), `read_str_checked` (`SALUS_NET_ERR_UTF8 = -11`), plus low-level TLS 1.3/1.2 handle API | `tls_http_shim.c` / `kcenon` |
 | `salus.http` | RFC 9112 §6.3 `parse_body_framed` (strict CRLF, chunked decode, smuggling rejection), `parse_header` (strict CRLF, obs-fold safe), `format_response` (status `100..599` & RFC 9110 §15 bodyless rules), keep-alive early framing completion, `https_request_profile` (TLS 1.3/1.2 profile), NUL-guarded client/server TLS helpers | `tls_http_shim.c` / `kcenon` |
 | `salus.framing` | Pure-Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf` (`new_buf_raii`, `FramingError`, NUL-guarded), plus low-level thread-safe MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
@@ -52,14 +52,14 @@ See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the
 | `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded `-7`), SHA-256 rolling hash chain (`#SALUS_AUDIT_V2`), plus external HMAC-SHA256 checkpoint signing/verification (`write_checkpoint`, `verify_with_checkpoint`, `CL-54`) | `observability_shim.c` / `kcenon` |
 | `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded `-7`), plus separated operational logging & bounded metrics (`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
-## Execution Engine Compatibility Matrix (15 3-Engine vs. 9 Native-FFI Modules)
+## Execution Engine Compatibility Matrix (16 3-Engine vs. 8 Native-FFI Modules)
 
 When evaluating cross-engine parity (`salus test --engines=both`), the 24 modules in `stdlib/salus/` divide into two exact runtime compatibility classes:
 
 | Class | Count | Modules | Behavior in AST / MIR Interpreters |
 |---|---|---|---|
-| **3-Engine Verified (Pure Salus + Built-in `LiveIo`)** | **15** | **Pure Salus (10)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**Built-in Runtime / `LiveIo` (5)**: `cli`, `env`, `fs`, `net`, `tui` | Supported identically across AST (`salus run`), MIR VM (`salus run --engine mir`), and LLVM native (`salus build`). |
-| **Native-FFI (`extern "C"`) Backed** | **9** | `audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | Require `salus build` (standalone C99 shim or `--backend kcenon`). Calling an `extern "C"` entry point under `salus run` / `--engine mir` fails closed at runtime with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` after evaluating arguments. Pure-Salus protocol helpers inside `framing` (`mllp_wrap_str`/`mllp_unwrap_str`) and `http` (`parse_body_framed`/`parse_header`/`format_response`) run on all 3 engines. |
+| **3-Engine Verified (Pure Salus + Built-in Runtime / `LiveIo`)** | **16** | **Pure Salus (10)**: `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow`<br>**Built-in Runtime / `LiveIo` (6)**: `cli`, `crypto`, `env`, `fs`, `net`, `tui` | Supported identically across AST (`salus run`), MIR VM (`salus run --engine mir`), and LLVM native (`salus build`). `salus.crypto` hooks run directly via the built-in compiler/native runtime (`Monocypher` / `SHA-256`). |
+| **Native-FFI (`extern "C"`) Backed** | **8** | `audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls` | Require `salus build` (standalone C99 shim or `--backend kcenon`). Calling an `extern "C"` entry point under `salus run` / `--engine mir` fails closed at runtime with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` after evaluating arguments. Pure-Salus protocol helpers inside `framing` (`mllp_wrap_str`/`mllp_unwrap_str`) and `http` (`parse_body_framed`/`parse_header`/`format_response`) run on all 3 engines. |
 
 ## Further Reading
 
