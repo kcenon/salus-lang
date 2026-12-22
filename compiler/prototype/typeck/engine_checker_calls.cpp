@@ -144,15 +144,32 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         info.extern_callee = path;
         return record(e, std::move(info));
     }
-    if (const Function* associated = associated_callee(path, e.pos))
+    if (const Function* associated = associated_callee(path, e.pos)) {
+        if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
+            associated->type_parameter) {
+            fail(e.pos, "E_TYPE", "a compile-time scalar expression can only call a visible constexpr fn");
+        }
         return check_user_call(e, *associated, path, scope);
+    }
     const auto* owner = enum_owner(path, e.pos);
     if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) {
-        if (const Function* imported = module_callee(e, path, owner))
+        if (const Function* imported = module_callee(e, path, owner)) {
+            if (imported->type_parameter) {
+                fail(e.pos, "E_TYPE",
+                     imported->is_constexpr ? "constexpr fn does not support type parameters"
+                                            : "a constant expression can only call a visible constexpr fn");
+            }
             return check_user_call(e, *imported, path, scope);
+        }
         const auto local = analysis_.functions.find(scoped_name(e.pos.file, path));
-        if (!owner && local != analysis_.functions.end() && local->second->associated_type.empty())
+        if (!owner && local != analysis_.functions.end() && local->second->associated_type.empty()) {
+            if (local->second->type_parameter) {
+                fail(e.pos, "E_TYPE",
+                     local->second->is_constexpr ? "constexpr fn does not support type parameters"
+                                                 : "a constant expression can only call a visible constexpr fn");
+            }
             return check_user_call(e, *local->second, path, scope);
+        }
         fail(e.pos, "E_TYPE", "a compile-time scalar expression can only call a visible constexpr fn");
     }
     if (owner && owner->variant_indices.contains(variant_name(path)))
@@ -352,6 +369,10 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         if (!on_fail || on_fail->is_async) {
             fail(handler.pos, "E_TYPE",
                  "`task::supervise` failure handler must be a synchronous function `fn(i32)`");
+        }
+        if (on_fail->type_parameter) {
+            fail(handler.pos, "E_TYPE",
+                 "`task::supervise` failure handler cannot be a generic function; provide a non-generic `fn(i32)`");
         }
         const Signature& fail_sig = analysis_.signatures.at(on_fail);
         if (fail_sig.params.size() != 1 || fail_sig.params[0].kind != Kind::Int32 || fail_sig.params[0].quantity ||

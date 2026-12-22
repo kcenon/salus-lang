@@ -900,6 +900,16 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "}\n",
                 "[E_PHI]",
             ),
+            (
+                "lock_guard_modify_in_assert",
+                "module m;\nfn main() {\n"
+                "    let mtx: Mutex<i32> = Mutex::new(1);\n"
+                "    if let Ok(g) = mtx.lock() {\n"
+                "        assert({ g.set(9); true });\n"
+                "    }\n"
+                "}\n",
+                "a contract or assert predicate cannot modify a lock guard",
+            ),
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
