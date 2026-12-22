@@ -123,6 +123,8 @@ _KO_TERMINOLOGY_SCAN = (
     "tools/doccheck/README.ko.md",
 )
 _PARITY_INPUTS = (
+    "CLAUDE.md",
+    "compiler/prototype/Makefile",
     "spec/claims.ko.md",
     "SECURITY.md",
     "editors/vscode/README.md",
@@ -184,7 +186,7 @@ REGRESSION_SUITES = {
     "multi-param-generics": ("tests/prototype/test_multi_param_generics.py", PROCESSOR),
     "mut-borrow-params": ("tests/prototype/test_mut_borrow_params.py", PROCESSOR),
     "nll-and-cross-feature": ("tests/prototype/test_nll_and_cross_feature.py", PROCESSOR),
-    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/"),
+    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/", "tests/fuzz/"),
     "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
     "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
@@ -257,7 +259,7 @@ STAGE_INPUTS = {
     "m1-seed-catalog": ("tests/m1/", "review/m1-seeds.tsv", "review/m1-hl7/corpus/", "review/m1-fhir/corpus/",
                         "review/m1-dicom/corpus/"),
     "m2": ("tests/m2/", "review/m2-equivalence/"),
-    # MIR 명령 목록(compiler/prototype/mir.hpp)과 사전 등록 문서의 목록을 대조한다.
+    # MIR 명령 목록(compiler/prototype/mir/mir.hpp)과 사전 등록 문서의 목록을 대조한다.
     "g2-audit": (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES, "docs/prereg/g2-mir-inventory.md"),
     "g2-prototype": (PROCESSOR, "tests/g2/", "review/g2-coverage/", _EXAMPLES),
     "g2-engines": _ENGINES,
@@ -357,7 +359,7 @@ STAGE_INPUTS = {
     "g3b-reconcile-hu": (
         "tools/quarantine_cli.py",
         "tools/g3b_reconcile_walkthrough.py",
-        "compiler/prototype/cli_sbom.cpp",
+        "compiler/prototype/cli/cli_sbom.cpp",
         "docs/safety-manual.md",
         "docs/prereg/g3b-decision-package.md",
         "docs/prereg/g3b-med-ops-formative.md",

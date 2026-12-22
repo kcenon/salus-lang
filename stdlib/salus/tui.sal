@@ -1031,6 +1031,16 @@ fn is_zero_width_cp(cp: i32) -> bool {
     cp >= 0xe0100 && cp <= 0xe01ef
 }
 
+fn is_attachable_combining_cp(cp: i32) -> bool {
+    if cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) {
+        return false;
+    }
+    if (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff {
+        return false;
+    }
+    is_zero_width_cp(cp)
+}
+
 fn is_wide_emoji_or_symbol_cp(cp: i32) -> bool {
     if (cp >= 0x231a && cp <= 0x231b) || (cp >= 0x2329 && cp <= 0x232a) || (cp >= 0x23e9 && cp <= 0x23ec) || cp == 0x23f0 || cp == 0x23f3 {
         return true;
@@ -1570,8 +1580,9 @@ export fn buffer_draw_text(b: &mut Buffer, x: i32, y: i32, text: str, style: &St
     let n = text::byte_len(text);
     var byte_pos: i32 = 0;
     var cx: i32 = x;
+    var last_cell_x: i32 = -1;
 
-    while byte_pos < n && cx < x_limit {
+    while byte_pos < n {
         let lead = text::byte_at(text, byte_pos);
         let clen = utf8_char_len(lead);
         if byte_pos + clen > n {
@@ -1579,16 +1590,30 @@ export fn buffer_draw_text(b: &mut Buffer, x: i32, y: i32, text: str, style: &St
         }
         let w = scalar_width(text, byte_pos, n);
         if w == 0 {
+            let cp = decode_utf8_scalar(text, byte_pos);
+            if last_cell_x >= 0 && is_attachable_combining_cp(cp) {
+                let prev_idx = y * b.cols + last_cell_x;
+                let prev = b.glyphs[prev_idx];
+                if text::byte_len(prev) > 0 && text::byte_len(prev) + clen <= 32 {
+                    let comb = text::slice(text, byte_pos, byte_pos + clen);
+                    b.glyphs[prev_idx] = f"{prev}{comb}";
+                }
+            }
             byte_pos += clen;
             continue;
         }
+        if cx >= x_limit {
+            break;
+        }
         if cx + w <= 0 {
+            last_cell_x = -1;
             cx += w;
             byte_pos += clen;
             continue;
         }
         if w == 2 && cx < 0 {
             write_single_cell(b, 0, y, " ", fg, bg, attr);
+            last_cell_x = -1;
             cx += w;
             byte_pos += clen;
             continue;
@@ -1612,6 +1637,7 @@ export fn buffer_draw_text(b: &mut Buffer, x: i32, y: i32, text: str, style: &St
             b.bgs[idx + 1] = bg;
             b.attrs[idx + 1] = attr;
         }
+        last_cell_x = cx;
         cx += w;
         byte_pos += clen;
     }

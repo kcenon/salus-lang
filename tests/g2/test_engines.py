@@ -912,8 +912,9 @@ fn main() {
     def test_native_cpu_pool_overlaps_reuses_and_cancels_workers(self):
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
         library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        inc_flags = [arg for d in (ROOT / "compiler/prototype", *(ROOT / "compiler/prototype" / l for l in ("frontend", "typeck", "mir", "codegen", "runtime", "cli"))) for arg in ("-I", d)]
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread",
-                                 *flags, "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/cpu_job_pool.cpp",
+                                 *flags, *inc_flags, ROOT / "tests/g2/cpu_job_pool.cpp",
                                  SALUS.parent / library, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         run = self.run_command(self.bin)
@@ -923,8 +924,9 @@ fn main() {
     def test_native_task_abi_keeps_line_column_symbols_and_selects_the_source_table_entry(self):
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
         library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        inc_flags = [arg for d in (ROOT / "compiler/prototype", *(ROOT / "compiler/prototype" / l for l in ("frontend", "typeck", "mir", "codegen", "runtime", "cli"))) for arg in ("-I", d)]
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread", *flags,
-                                 "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/task_abi.cpp",
+                                 *inc_flags, ROOT / "tests/g2/task_abi.cpp",
                                  SALUS.parent / library, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         run = self.run_command(self.bin)
@@ -2671,6 +2673,54 @@ async fn main() {
                     plain = self.assert_recorded_like_plain(args, self.dir / f"{name} {' '.join(args)}.salrec")
                     self.assertEqual(plain.returncode, 1)
                     self.assertIn(message, plain.stderr.splitlines()[-1])
+
+    def test_async_tcp_io_reactor_ast_and_native(self):
+        source = '''module async_io_reactor;
+async fn srv(port_ch: Channel<i32>) {
+    let listener = tcp::listen_loopback_plaintext(0);
+    let p = tcp::port(listener);
+    port_ch.send(p).await;
+    let stream = tcp::accept(listener, 3000);
+    let buf = bytes::new(2);
+    let n = tcp::read(stream, buf, 2, 3000);
+    assert(n == 2);
+    let w = tcp::write(stream, buf, 3000);
+    assert(w == 2);
+    tcp::close_stream(stream);
+    tcp::close_listener(listener);
+}
+async fn cli(port_ch: Channel<i32>) {
+    let p = port_ch.recv().await;
+    let stream = tcp::try_connect_loopback_plaintext(p, 3000);
+    let st = tcp::connect_status(stream);
+    assert(st == 0);
+    let msg = bytes::from_text("ok", 2);
+    let w = tcp::write(stream, msg, 3000);
+    assert(w == 2);
+    let reply = bytes::new(2);
+    let r = tcp::read(stream, reply, 2, 3000);
+    assert(r == 2);
+    io::println(bytes::get(reply, 0));
+    tcp::close_stream(stream);
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(srv(ch));
+        s.spawn(cli(ch));
+    }).await;
+}
+'''
+        self.src.write_text(source, encoding="utf-8")
+        self.build()
+        for label, cmd in (
+            ("ast", [str(SALUS), "run", str(self.src)]),
+            ("mir", [str(SALUS), "run", "--engine", "mir", str(self.src)]),
+            ("native", [str(self.bin)]),
+        ):
+            with self.subTest(engine=label):
+                res = self.run_command(*cmd)
+                self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "111\n", ""), f"{label}: {res.stderr}")
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():

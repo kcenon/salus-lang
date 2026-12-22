@@ -16,17 +16,16 @@ under `runtime/abi/`:
 
 | Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`) |
 |---|---|---|
-| **Static Archive** | `libsalus_rt.a` (24 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
+| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
 | **External C++ Deps** | Zero external C++ dependencies (OpenSSL `3.0+` / SQLite3 C libs only) | 9 `kcenon` repos (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`; OpenSSL `>= 3.5` for `network`) |
 | **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
 
-## Runtime C ABI Surface (9 Headers under `runtime/abi/`)
+## Runtime C ABI Surface (8 Headers under `runtime/abi/`)
 
 | Phase | C ABI Header | Salus Stdlib / Role | Standalone Implementation | Opt-in `kcenon` Adapter |
 | --- | --- | --- | --- | --- |
-| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
-| R1 (Async) | `runtime/abi/salus_rt_exec.h` | Cooperative stackless async executor (`LocalSet` + `Send`) | `compiler/prototype/native_rt_exec.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
+| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
 | R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
@@ -50,7 +49,7 @@ All `kcenon` ecosystem repositories are declared centrally in
 
 ## Building and Static-Linking `kcenon` Runtime Adapters
 
-`salus build --backend kcenon` links pre-built `kcenon` static archives **natively in C++20 with zero Python invocations** (`compiler/prototype/native_build.cpp`). It resolves the adapter build directory using the following precedence:
+`salus build --backend kcenon` links pre-built `kcenon` static archives **natively in C++20 with zero Python invocations** (`compiler/prototype/codegen/native_build.cpp`). It resolves the adapter build directory using the following precedence:
 
 1. `--kcenon-prefix DIR` passed on the `salus build` CLI
 2. `SALUS_KCENON_PREFIX` environment variable

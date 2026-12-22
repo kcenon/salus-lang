@@ -102,8 +102,10 @@ jobs:
           C_FUZZ_FLAGS="-std=c99 -O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -Iruntime/abi"
           FUZZ_FLAGS="-std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer"
           COMP_LIB="compiler/prototype/build-fuzz/libsalus_compiler_lib.a"
+          PROTO_INC="-Icompiler/prototype -Icompiler/prototype/frontend -Icompiler/prototype/typeck -Icompiler/prototype/mir -Icompiler/prototype/codegen -Icompiler/prototype/runtime -Icompiler/prototype/cli"
+          SHARD="${{ matrix.shard }}"
 
-          export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1
+          export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
           export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 
           run_fuzzer() {
@@ -134,42 +136,42 @@ jobs:
               ;;
             c99-obs-pacs)
               clang $C_FUZZ_FLAGS -c stdlib/salus/observability_shim.c -o /tmp/salus-fuzz-bin/observability_shim.o
-              clang $C_FUZZ_FLAGS -DSALUS_PACS_NO_TLS=1 -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
+              clang $C_FUZZ_FLAGS -DSALUS_ENABLE_PACS_FUZZ_HOOKS=1 -c stdlib/salus/pacs_bridge_shim.c -o /tmp/salus-fuzz-bin/pacs_bridge_shim.o
 
               clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/observability_fuzz.cc /tmp/salus-fuzz-bin/observability_shim.o -lcrypto -lpthread -o /tmp/salus-fuzz-bin/observability_fuzz
-              clang++ $FUZZ_FLAGS -Iruntime/abi tests/fuzz/pacs_bridge_fuzz.cc /tmp/salus-fuzz-bin/pacs_bridge_shim.o -lpthread -o /tmp/salus-fuzz-bin/pacs_bridge_fuzz
+              clang++ $FUZZ_FLAGS -Iruntime/abi -DSALUS_ENABLE_PACS_TLS_FUZZ=1 -DSALUS_ENABLE_PACS_FUZZ_HOOKS=1 tests/fuzz/pacs_bridge_fuzz.cc /tmp/salus-fuzz-bin/pacs_bridge_shim.o -lssl -lcrypto -lpthread -o /tmp/salus-fuzz-bin/pacs_bridge_fuzz
 
               run_fuzzer observability tests/fuzz/corpus/observability
               run_fuzzer pacs_bridge tests/fuzz/corpus/pacs_bridge
               ;;
             compiler)
-              clang++ $FUZZ_FLAGS -Icompiler/prototype tests/fuzz/parse_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/parse_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype tests/fuzz/check_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/check_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype tests/fuzz/mir_lower_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/mir_lower_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC tests/fuzz/parse_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/parse_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC tests/fuzz/check_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/check_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC tests/fuzz/mir_lower_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/mir_lower_fuzz
 
               run_fuzzer parse tests/fuzz/corpus/parse
               run_fuzzer check tests/fuzz/corpus/check
               run_fuzzer mir_lower tests/fuzz/corpus/mir_lower
               ;;
             differential)
-              clang++ $FUZZ_FLAGS -Icompiler/prototype tests/fuzz/differential/ast_vs_mir_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/diff_ast_mir_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype tests/fuzz/differential/mir_vs_llvm_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/diff_mir_llvm_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC tests/fuzz/differential/ast_vs_mir_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/diff_ast_mir_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC tests/fuzz/differential/mir_vs_llvm_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/diff_mir_llvm_fuzz
 
               run_fuzzer diff_ast_mir tests/fuzz/corpus/diff_ast_mir
               run_fuzzer diff_mir_llvm tests/fuzz/corpus/diff_mir_llvm
               ;;
             sal-decoders-a)
-              clang++ $FUZZ_FLAGS -Icompiler/prototype -Itests/fuzz/sal tests/fuzz/sal/framing_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_framing_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype -Itests/fuzz/sal tests/fuzz/sal/http_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_http_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype -Itests/fuzz/sal tests/fuzz/sal/json_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_json_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC -Itests/fuzz/sal tests/fuzz/sal/framing_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_framing_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC -Itests/fuzz/sal tests/fuzz/sal/http_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_http_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC -Itests/fuzz/sal tests/fuzz/sal/json_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_json_fuzz
 
               run_fuzzer sal_framing tests/fuzz/corpus/sal_framing
               run_fuzzer sal_http tests/fuzz/corpus/sal_http
               run_fuzzer sal_json tests/fuzz/corpus/sal_json
               ;;
             sal-decoders-b)
-              clang++ $FUZZ_FLAGS -Icompiler/prototype -Itests/fuzz/sal tests/fuzz/sal/hl7_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_hl7_fuzz
-              clang++ $FUZZ_FLAGS -Icompiler/prototype -Itests/fuzz/sal tests/fuzz/sal/fhir_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_fhir_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC -Itests/fuzz/sal tests/fuzz/sal/hl7_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_hl7_fuzz
+              clang++ $FUZZ_FLAGS $PROTO_INC -Itests/fuzz/sal tests/fuzz/sal/fhir_fuzz.cc "$COMP_LIB" -ldl -lpthread -o /tmp/salus-fuzz-bin/sal_fhir_fuzz
 
               run_fuzzer sal_hl7 tests/fuzz/corpus/sal_hl7
               run_fuzzer sal_fhir tests/fuzz/corpus/sal_fhir

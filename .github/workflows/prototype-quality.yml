@@ -39,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Clang, LLVM coverage tools, and build dependencies
@@ -57,7 +58,7 @@ jobs:
       - name: Run 3-engine hazard acceptance scenarios (test_acceptance.py)
         run: python3 -IB tests/acceptance/test_acceptance.py compiler/prototype/build/salus -v
 
-      - name: Collect LLVM source coverage via tools/coverage.py (13 suites)
+      - name: Collect LLVM source coverage via tools/coverage.py (14 suites)
         env:
           CXX: clang++
           SALUS_CLANGXX: clang++
@@ -65,7 +66,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/salus-cov
           python3 -IB tools/coverage.py \
-            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics \
+            --suites unit,golden,diagnostics,cli-contract,examples,claims,g2-engines,g2-parity,cli-lsp,cli-pkg-lock,cli-sbom-provenance,cli-evidence-coverage,cli-seal-diagnostics,declarative-sal-runner \
             --jobs "$(nproc)" \
             --json /tmp/salus-cov/coverage-default.json \
             | tee /tmp/salus-cov/coverage-report.txt

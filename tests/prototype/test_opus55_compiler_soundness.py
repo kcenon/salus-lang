@@ -965,6 +965,41 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 self.assertEqual(rq.returncode, 1, f"N10-L3 {label} must fail check: {rq.stderr}")
                 self.assertIn("[E_UNIT]", rq.stderr)
 
+    def test_generic_entry_constexpr_test_and_supervise_handler_rejected_with_e_type(self) -> None:
+        seed_path = ROOT / "tests/fuzz/seeds/check/generic_main_crash.sal"
+        self.assertTrue(seed_path.is_file(), f"missing regression fuzz seed: {seed_path}")
+        cases = [
+            ("generic_main", "module p; fn main<T>() {}\n"),
+            ("generic_constexpr_const", "module p; constexpr fn t<T>(x: T) -> T { x } const A: i32 = t(1); fn main() {}\n"),
+            ("generic_constexpr_call", "module p; constexpr fn t<T>(x: T) -> T { x } constexpr fn u() -> i32 { t(1) } fn main() {}\n"),
+            (
+                "generic_supervise_on_fail",
+                "module p; async fn w() {} fn f<T>(n: i32) {} "
+                "async fn main() { let _ = task::supervise(1, 10, w(), f).await; }\n",
+            ),
+            ("generic_test_fn", "module p; #[test] fn t<T>() {} fn main() {}\n"),
+            ("fuzz_seed_generic_main", seed_path.read_text(encoding="utf-8")),
+        ]
+        commands = (
+            ("check", ("check",)),
+            ("run", ("run",)),
+            ("test", ("test",)),
+            ("emit-llvm", ("emit-llvm",)),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for name, src_txt in cases:
+                src = d / f"{name}.sal"
+                src.write_text(src_txt, encoding="utf-8")
+                for cmd_name, cmd_args in commands:
+                    with self.subTest(case=name, command=cmd_name):
+                        res = self.run_salus(*cmd_args, str(src), cwd=d)
+                        self.assertGreater(res.returncode, 0, f"{name} {cmd_name} should exit cleanly > 0: rc={res.returncode}")
+                        combined = res.stdout + res.stderr
+                        self.assertIn("[E_TYPE]", combined, f"{name} {cmd_name}: {combined}")
+                        for forbidden in ("unordered_map::at", "E_TEST_TOOL", "out_of_range", "logic_error"):
+                            self.assertNotIn(forbidden, combined, f"{name} {cmd_name}: {combined}")
+
 
 if __name__ == "__main__":
     unittest.main()

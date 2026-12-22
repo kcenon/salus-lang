@@ -1217,7 +1217,7 @@ class ChangeSelection(unittest.TestCase):
         self.assertEqual(set(matched), {"docs/usage.md"})
 
     def test_processor_change_runs_its_stages_but_not_unrelated_ones(self):
-        chosen, reason, _ = self.select("compiler/prototype/engine.cpp")
+        chosen, reason, _ = self.select("compiler/prototype/typeck/engine.cpp")
         self.assertIsNone(reason)
         self.assertLessEqual(self.processor_only | {"lint", "verify-tests"}, chosen)
         self.assertEqual(chosen & {"doc-tests", "design-syntax", "m1-hl7-corpus", "rust"}, set())
@@ -1250,7 +1250,7 @@ class ChangeSelection(unittest.TestCase):
                             ("review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-measure.jsonl",
                              "g3-linux-evidence-contract"),
                             ("review/m2-equivalence/rehearse.py", "m2-ack-measure"),
-                            ("compiler/prototype/main.cpp", "m2-ack-measure"),
+                            ("compiler/prototype/cli/main.cpp", "m2-ack-measure"),
                             ("stdlib/salus/datetime.sal", "pkg-lock-imports"),
                             ("stdlib/salus/codec.sal", "stdlib-codec-datetime"),
                             ("stdlib/salus/json.sal", "opus55-compiler-soundness"),
@@ -1373,6 +1373,7 @@ class StageInputsCoverReads(unittest.TestCase):
         ("verify-tests", "runtime/abi"): "위와 같다",
         **{("verify-tests", path): "가져온 tools/doccheck/parity.py가 받은 root 아래에서 확인하는 문서다(가짜 체크아웃)"
            for path in (
+               "CLAUDE.md",
                "docs/07-regulatory.ko.md",
                "docs/architecture.md",
                "docs/architecture.ko.md",

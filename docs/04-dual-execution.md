@@ -178,7 +178,7 @@ Opening DICOM files via `:load study.dcm` is a design item for the DICOM input s
 - Optimized MIR lowers to LLVM IR and then to machine code.
 - **Targets**: x86-64 and AArch64 (Linux, Windows, macOS), plus `wasm32` + WebGPU (web viewer), and long-term Cortex-R/M (embedded devices). v1 starts with Linux x86-64 only; additional targets are added only after passing differential tests on each target. `wasm32` and Cortex-R/M are long-term roadmap items ([08](08-roadmap.md) 8.12, 8.13).
 - **Floating-point determinism** (see 4.6):
-  - `fast-math` and FMA contraction are forbidden. [CL-69]
+  - `fast-math` and FMA contraction are forbidden (prototype native builds pass `-ffp-contract=off`, and `extern "C"` calls save/restore rounding and FTZ/DAZ state via `fegetenv`/`fesetenv` with `[W_FP_ENV]` warnings). [CL-69]
   - Instead of platform `libm`, both engines share a single deterministic math implementation. Adopting a correctly rounded open implementation (such as CORE-MATH) as SOUP is safer than writing one from scratch.
   - Because NaN bit patterns vary across platforms, comparisons and serialization canonicalize NaN to a single representation. [CL-69]
 

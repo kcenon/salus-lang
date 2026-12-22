@@ -133,7 +133,7 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertIn("--backend expects standalone or kcenon", res.stderr)
 
     def test_kcenon_prefix_zero_python_build(self) -> None:
-        native_build_src = (ROOT / "compiler/prototype/native_build.cpp").read_text(encoding="utf-8")
+        native_build_src = (ROOT / "compiler/prototype/codegen/native_build.cpp").read_text(encoding="utf-8")
         self.assertNotIn("python3", native_build_src)
         self.assertNotIn("kcenon_deps.py", native_build_src)
 

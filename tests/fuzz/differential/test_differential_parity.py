@@ -200,12 +200,20 @@ int main(int argc, char** argv) {
                 [cxx, "-std=c++20", "-O1", "-c", str(driver), "-o", str(driver_obj)],
                 check=True, capture_output=True, text=True,
             )
+            proto_inc = [
+                arg
+                for d in (
+                    ROOT / "compiler/prototype",
+                    *(ROOT / "compiler/prototype" / layer for layer in ("frontend", "typeck", "mir", "codegen", "runtime", "cli")),
+                )
+                for arg in ("-I", str(d))
+            ]
             for name, src, corpus in targets:
                 with self.subTest(fuzzer=name):
                     self.assertTrue(src.is_file(), f"missing fuzzer source: {src}")
                     bin_path = Path(tmp) / f"{name}_smoke"
                     comp = subprocess.run(
-                        [cxx, "-std=c++20", "-O1", "-I", str(ROOT / "compiler/prototype"),
+                        [cxx, "-std=c++20", "-O1", *proto_inc,
                          "-I", str(ROOT / "tests/fuzz/sal"), str(src), str(driver_obj),
                          *link_inputs, "-ldl", "-lpthread", "-o", str(bin_path)],
                         capture_output=True, text=True,

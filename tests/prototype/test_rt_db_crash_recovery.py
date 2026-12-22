@@ -370,6 +370,160 @@ class TestRtDbCrashRecovery(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, f"database adapter syntax check failed:\n{res.stderr}")
 
+    def test_concurrent_threads_isolated_fetch_and_empty_db_get(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        if not BINARY.is_file():
+            self.skipTest("prototype binary not built")
+
+        c_mt_src = r"""
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "salus_rt_db.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+extern int32_t salus_sqlite_open_wal(const char* path);
+extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
+extern int32_t salus_sqlite_close(int32_t handle);
+
+typedef struct {
+    int32_t handle;
+    int tid;
+    int failed;
+} DbWorkerArg;
+
+static void* db_worker(void* raw) {
+    DbWorkerArg* a = (DbWorkerArg*)raw;
+    char key[32];
+    char expect[32];
+    snprintf(key, sizeof(key), "key_%d", a->tid);
+    snprintf(expect, sizeof(expect), "payload_%d", a->tid);
+    for (int i = 0; i < 80; ++i) {
+        if (salus_rt_db_kv_fetch(a->handle, key) != SALUS_DB_OK) {
+            a->failed = 1;
+            return NULL;
+        }
+        if (strcmp(salus_rt_db_kv_last_value(a->handle), expect) != 0) {
+            a->failed = 2;
+            return NULL;
+        }
+        int32_t cnt = salus_rt_db_journal_snapshot_pending(a->handle);
+        if (cnt != 2 ||
+            strcmp(salus_rt_db_journal_snapshot_key(a->handle, 0), "jp-a") != 0 ||
+            strcmp(salus_rt_db_journal_snapshot_payload(a->handle, 0), "va") != 0 ||
+            strcmp(salus_rt_db_journal_snapshot_key(a->handle, 1), "jp-b") != 0) {
+            a->failed = 3;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 99;
+    int32_t h = salus_sqlite_open_wal(argv[1]);
+    if (h <= 0) return 10;
+    for (int t = 0; t < 4; ++t) {
+        char k[32], v[32];
+        snprintf(k, sizeof(k), "key_%d", t);
+        snprintf(v, sizeof(v), "payload_%d", t);
+        if (salus_sqlite_put(h, k, v, 100 + t) != SALUS_DB_OK) return 11;
+    }
+    if (salus_rt_db_begin(h) != SALUS_DB_OK) return 12;
+    if (salus_rt_db_journal_append(h, "jp-b", "vb", 202) != 1) return 13;
+    if (salus_rt_db_journal_append(h, "jp-a", "va", 201) != 1) return 14;
+    if (salus_rt_db_commit(h) != SALUS_DB_OK) return 15;
+
+    pthread_t th[4];
+    DbWorkerArg args[4];
+    for (int t = 0; t < 4; ++t) {
+        args[t].handle = h;
+        args[t].tid = t;
+        args[t].failed = 0;
+        if (pthread_create(&th[t], NULL, db_worker, &args[t]) != 0) return 16;
+    }
+    for (int t = 0; t < 4; ++t) {
+        if (pthread_join(th[t], NULL) != 0) return 17;
+        if (args[t].failed != 0) return 20 + args[t].failed;
+    }
+    if (salus_sqlite_close(h) != SALUS_DB_OK) return 18;
+    return 0;
+}
+"""
+        sal_empty_src = """
+module test_db_empty_get;
+import salus.db;
+import salus.env;
+
+fn main() -> i32 {
+    if env::arg_count() < 1 { return 90; }
+    let db_path = env::arg(0);
+    match db::open_wal_raii(db_path) {
+        Err(_) => { return 91; },
+        Ok(raw_dbh) => {
+            var dbh = raw_dbh;
+            if dbh.put("empty", "", 1).is_err() { return 92; }
+            if dbh.put("nonempty", "hello", 2).is_err() { return 93; }
+            match dbh.get("empty") {
+                Some(v) => {
+                    if v != "" { return 94; }
+                },
+                None => { return 95; },
+            }
+            match dbh.get("nonempty") {
+                Some(v) => {
+                    if v != "hello" { return 96; }
+                },
+                None => { return 97; },
+            }
+            match dbh.get("missing") {
+                Some(_) => { return 98; },
+                None => {},
+            }
+            io::println("DB_EMPTY_GET_OK");
+            return 0;
+        },
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "sqlite_shim.o"
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+
+            mt_c = tmpdir / "db_mt.c"
+            mt_bin = tmpdir / "db_mt"
+            mt_c.write_text(c_mt_src, encoding="utf-8")
+            comp_mt = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", str(mt_c), str(shim_obj), "-lsqlite3", "-lpthread",
+                 "-o", str(mt_bin)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_mt.returncode, 0, comp_mt.stderr)
+            mt_run = subprocess.run([str(mt_bin), str(tmpdir / "mt.db")], capture_output=True, text=True, timeout=20)
+            self.assertEqual(mt_run.returncode, 0, f"DB multithread fetch failed rc={mt_run.returncode} stderr={mt_run.stderr}")
+
+            sal_file = tmpdir / "db_empty_get.sal"
+            sal_bin = tmpdir / "db_empty_get"
+            sal_file.write_text(sal_empty_src, encoding="utf-8")
+            bld = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "--link-lib", "sqlite3",
+                 "-o", str(sal_bin), str(sal_file)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stdout}\n{bld.stderr}")
+            s_run = subprocess.run([str(sal_bin), str(tmpdir / "empty.db")], capture_output=True, text=True, timeout=15)
+            self.assertEqual(s_run.returncode, 0, f"DbHandle::get empty check failed rc={s_run.returncode} stderr={s_run.stderr}")
+            self.assertIn("DB_EMPTY_GET_OK", s_run.stdout)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -794,6 +794,132 @@ fn main() {
 """
         self.assert_all_engines(positive_src, "mtx=55\nrw=88\nlocked\n")
 
+    def test_async_lock_guard_across_suspension_and_rwlock_upgrade_deadlock(self) -> None:
+        reject_cases = [
+            (
+                "mutex_guard_across_await",
+                "module ag1;\nasync fn tick() {}\n"
+                "async fn main() {\n"
+                "    let m = Mutex::new(1);\n"
+                "    if let Ok(_g) = m.lock() { tick().await; }\n"
+                "}\n",
+            ),
+            (
+                "arc_mutex_guard_across_await",
+                "module ag2;\nasync fn tick() {}\n"
+                "async fn main() {\n"
+                "    let m = Arc::new(Mutex::new(1));\n"
+                "    if let Ok(_g) = m.lock() { tick().await; }\n"
+                "}\n",
+            ),
+            (
+                "param_guard_across_await",
+                "module ag3;\nasync fn tick() {}\n"
+                "async fn bad(g: MutexGuard<i32>) { tick().await; }\n"
+                "fn main() {}\n",
+            ),
+            (
+                "rwlock_read_guard_across_await",
+                "module ag4;\nasync fn tick() {}\n"
+                "async fn main() {\n"
+                "    let rw = RwLock::new(1);\n"
+                "    if let Ok(_g) = rw.read() { tick().await; }\n"
+                "}\n",
+            ),
+            (
+                "rwlock_write_guard_across_await",
+                "module ag5;\nasync fn tick() {}\n"
+                "async fn main() {\n"
+                "    let rw = RwLock::new(1);\n"
+                "    if let Ok(_g) = rw.write() { tick().await; }\n"
+                "}\n",
+            ),
+            (
+                "guard_partial_conditional_drop_before_await",
+                "module ag6;\nasync fn tick() {}\n"
+                "fn drop_g(_g: MutexGuard<i32>) {}\n"
+                "async fn work(cond: bool) {\n"
+                "    let x: i32 = 1;\n"
+                "    let m: Mutex<i32> = Mutex::new(x);\n"
+                "    if let Ok(g) = m.lock() {\n"
+                "        if cond { drop_g(g); }\n"
+                "        tick().await;\n"
+                "    }\n"
+                "}\nfn main() {}\n",
+            ),
+            (
+                "guard_across_spawn",
+                "module ag7;\nasync fn noop() {}\n"
+                "async fn main() {\n"
+                "    let m = Arc::new(Mutex::new(1));\n"
+                "    if let Ok(_g) = m.lock() {\n"
+                "        task::scope(async |s| { s.spawn(noop()); }).await;\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "guard_across_for_await",
+                "module ag8;\nstruct Feed { async fn next(&self) -> Option<i32> { None } }\n"
+                "async fn main() {\n"
+                "    let m = Arc::new(Mutex::new(1));\n"
+                "    if let Ok(_g) = m.lock() {\n"
+                "        for await _x in (Feed {}) {}\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "guard_in_flight_call_arg_across_await",
+                "module ag9;\nasync fn tick() -> i32 { 1 }\n"
+                "fn consume(_g: MutexGuard<i32>, _v: i32) {}\n"
+                "async fn bad() -> Result<void, LockError> {\n"
+                "    let x: i32 = 1;\n"
+                "    let m: Arc<Mutex<i32>> = Arc::new(Mutex::new(x));\n"
+                "    consume(m.lock()?, tick().await);\n"
+                "    Ok(())\n"
+                "}\nfn main() {}\n",
+            ),
+        ]
+        for name, code in reject_cases:
+            with self.subTest(reject=name):
+                self.assert_static_rejected(code, "E_BORROW", "suspension")
+
+        ok_src = """module async_guard_drop_ok;
+async fn tick() -> i32 { 7 }
+fn drop_guard(_g: MutexGuard<i32>) {}
+async fn main() {
+    let init: i32 = 40;
+    let m: Arc<Mutex<i32>> = Arc::new(Mutex::new(init));
+    if let Ok(g) = m.lock() {
+        g.set(41);
+        drop_guard(g);
+        let t = tick().await;
+        if let Ok(g2) = m.lock() {
+            io::println(g2.get() + t);
+        }
+    }
+    {
+        if let Ok(_scoped) = m.lock() {}
+    }
+    let _after = tick().await;
+}
+"""
+        self.assert_all_engines(ok_src, "48\n")
+
+        self.assert_runtime_panic(
+            "module rw_upgrade_dl;\nfn main() {\n"
+            "    let rw: RwLock<i32> = RwLock::new(1);\n"
+            "    if let Ok(_r) = rw.read() { let _ = rw.write(); }\n"
+            "}\n",
+            "deadlock",
+        )
+        self.assert_runtime_panic(
+            "module rw_try_upgrade_dl;\nfn main() {\n"
+            "    let rw: RwLock<i32> = RwLock::new(1);\n"
+            "    if let Ok(_r) = rw.try_read() { let _ = rw.write(); }\n"
+            "}\n",
+            "deadlock",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

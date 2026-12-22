@@ -552,6 +552,41 @@ class ParityChecks(unittest.TestCase):
         _, issues = self.parity.check(self.root)
         self.assertEqual(issues, [])
 
+    def test_runtime_stdlib_and_expanded_abi_count_checks(self):
+        self.put("compiler/prototype/Makefile", "RT_SOURCES := a.cpp b.cpp c.cpp\n")
+        self.put("stdlib/salus/one.sal", "#![safety_class(B)]\n")
+        self.put("stdlib/salus/two.sal", "#![safety_class(B)]\n")
+        self.put("stdlib/salus/three.sal", "#![safety_class(B)]\n")
+        self.put("stdlib/salus/four.sal", "#![safety_class(B)]\n")
+        self.put("runtime/abi/salus_rt_a.h", "#pragma once\n")
+        self.put("runtime/abi/salus_rt_b.h", "#pragma once\n")
+        self.put(
+            "CLAUDE.md",
+            "- `libsalus_rt.a`: 2 C++20 runtime core sources + Monocypher\n"
+            "- `stdlib/salus/`: 3 standard library modules\n",
+        )
+        self.put("docs/guide/status.md", 'Runs behind 5 `extern "C"` ABI headers with 2 C++20 runtime core `.cpp` files.\n')
+        self.put("docs/guide/status.ko.md", '5종 `extern "C"` C ABI 헤더와 C++20 런타임 코어 `.cpp` 2개, 3개 표준 라이브러리 모듈.\n')
+        _, issues = self.parity.check(self.root)
+        stale = [(i["path"], i["message"]) for i in issues if i["code"] == "stale-doc-fact"]
+        self.assertEqual(
+            {p for p, _ in stale},
+            {"CLAUDE.md", "docs/guide/status.md", "docs/guide/status.ko.md"},
+        )
+        self.assertTrue(any("RT_SOURCES .cpp count is 3" in m for _, m in stale))
+        self.assertTrue(any("stdlib/salus/*.sal count is 4" in m for _, m in stale))
+        self.assertTrue(any("salus_rt_*.h count is 2" in m for _, m in stale))
+
+        self.put(
+            "CLAUDE.md",
+            "- `libsalus_rt.a`: 3 C++20 runtime core sources + Monocypher\n"
+            "- `stdlib/salus/`: 4 standard library modules\n",
+        )
+        self.put("docs/guide/status.md", 'Runs behind 2 `extern "C"` ABI headers with 3 C++20 runtime core `.cpp` files.\n')
+        self.put("docs/guide/status.ko.md", '2종 `extern "C"` C ABI 헤더와 C++20 런타임 코어 `.cpp` 3개, 4개 표준 라이브러리 모듈.\n')
+        _, issues = self.parity.check(self.root)
+        self.assertEqual(issues, [])
+
     def test_hangul_in_english_doc_enforcement(self):
         # Without a .ko.md sibling, Hangul in EN docs is ignored (preserves DocumentChecks)
         self.put("docs/solo.md", "# Solo\n임시 한국어 본문\n")

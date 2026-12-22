@@ -1,3 +1,5 @@
+// Intentionally remains Safety Class A: exposes raw unencrypted plaintext TCP sockets
+// with raw integer status codes; Class B medical modules must use `salus.tls`/`salus.http`/`salus.dicom` (CL-13).
 #![safety_class(A)]
 module salus.net;
 

@@ -18,6 +18,7 @@
   - 상위 등급 모듈(Class B)은 하위 등급 모듈(Class A)을 `import`할 수 없습니다(`[E_PROFILE]`, `CL-13` 참조 — `stdlib/salus/` 24종 중 23종은 `#![safety_class(B)]`로, `salus.net`은 Class A로 표기되어 있으며 혼합 등급 링크 시 `salus lint`가 `W_MED_MIXED_SAFETY_CLASS`(`[CL-13]`) 경고를 보고합니다. 다만 `CL-13`은 전체 적격성·근거 승인 전까지 `spec/claims.ko.md`에서 `설계만(Design only)` 상태를 유지합니다).
   - **IEC 62304 §5.3.5 비분리(Non-Segregation) 주의**: 정적 모듈 `import` 방향 제한은 컴파일 시점 심볼 경계만 검사하며 런타임 메모리·CPU·결함 분리를 제공하지 않습니다(`docs/07-regulatory.ko.md`). OS·프로세스 경계로 분리하지 않으면 동일 프로세스 장애 도메인을 공유합니다.
   - Class B는 일반 함수, 중첩 함수 및 `~T()` 소멸자 내부에서 `.unwrap()`, `.expect()`, 명시적 `panic(...)` 호출을 금지합니다(`[E_PROFILE]`).
+  - 시제품 `#![safety_class(C)]`는 typeck와 LLVM 코드 생성에서 `#[init]` 외 동적 할당 금지, 고정 배열·상수 범위 외 `for`/`while`/`loop`의 `#[bounded(N)]` 런타임 패닉 상한(`E_RUNTIME`, SMT 종료 증명 아님), 비-`#[init]` 함수의 LLVM `"warn-stack-size"="8192"`, `async` 및 공개 경계 순수 실수 차단을 추가로 강제하며, `extern "C"` FFI 호출은 `-ffp-contract=off`와 `fegetenv`/`fesetenv` 반올림·FTZ 보존(`[W_FP_ENV]`)을 적용합니다.
   - 공개(exported) 비테스트 Class B 함수는 `#[req("...")]` 추적을 반드시 선언해야 합니다(`[E_PROFILE]`).
   - Class B의 `#[allow(plaintext, ...)]`는 비어 있지 않은 `reason = "..."` 속성이 필수입니다(`[E_TYPE]`).
 - **`unsafe` 감사**: 모든 `unsafe { ... }` 블록(`~T()` 소멸자 내부 포함)은 `unsafe-audit.json` 감사 대상이며, 비어 있지 않은 `#[safety("...")]` 안전 근거를 반드시 명시해야 합니다(`CL-42`).

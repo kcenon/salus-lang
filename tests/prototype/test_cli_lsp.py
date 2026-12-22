@@ -848,6 +848,28 @@ class NativeLspTests(unittest.TestCase):
             self.assertEqual(edits[0]["range"]["start"]["character"], expected_start)
             self.assertEqual(edits[0]["range"]["end"]["character"], expected_end)
 
+            # prepareRename at imported call site `helper::dose` in main.sal with UTF-16 Korean prefix
+            dose_char = expected_start + 1
+            cross_reqs = [
+                {"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"rootUri": tmp_path.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": main_uri, "languageId": "salus", "version": 1, "text": main_src}}},
+                {"jsonrpc": "2.0", "id": 11, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": main_uri}, "position": {"line": 3, "character": dose_char}}},
+                {"jsonrpc": "2.0", "id": 12, "method": "textDocument/rename", "params": {"textDocument": {"uri": main_uri}, "position": {"line": 3, "character": dose_char}, "newName": "calc_dose"}},
+                {"jsonrpc": "2.0", "id": 13, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            cproc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in cross_reqs), capture_output=True, timeout=15)
+            self.assertEqual(cproc.returncode, 0)
+            cby_id = {m["id"]: m for m in _read_messages(cproc.stdout) if "id" in m}
+            prep = cby_id[11]["result"]
+            self.assertIsNotNone(prep)
+            self.assertEqual(prep["placeholder"], "dose")
+            self.assertEqual(prep["range"]["start"], {"line": 3, "character": expected_start})
+            self.assertEqual(prep["range"]["end"], {"line": 3, "character": expected_end})
+            cedits = cby_id[12]["result"]["changes"][main_uri]
+            self.assertEqual(len(cedits), 1)
+            self.assertEqual(cedits[0]["range"], prep["range"])
+
     def test_lsp_publishes_safety_class_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

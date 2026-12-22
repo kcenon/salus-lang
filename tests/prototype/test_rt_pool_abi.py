@@ -104,11 +104,22 @@ export fn main() -> i32 {
     match pool::create_raii(2) {
         Result::Ok(wp) => {
             var pool_raii = wp;
+            if !pool_raii.is_valid() { return 28; }
+            if pool_raii.backend_name() != "standalone" { return 29; }
             if pool_raii.queued_count() != 0 { return 25; }
             if pool_raii.run_i32(pool::prio_high(), 11, 8) <= 0 { return 26; }
+            if pool_raii.peak_active() < 1 { return 30; }
+            if pool_raii.claims() < 1 { return 31; }
+            if pool_raii.cancel_pending() != 0 { return 32; }
+            if pool_raii.run_i32(pool::prio_normal(), 11, 8) != -3 { return 33; }
         }
         Result::Err(_) => { return 27; }
     }
+
+    // Leaving a raw pool active at exit must still join and drain via ~PoolRegistry.
+    let leaked_ok: i32 = pool::create(2);
+    if leaked_ok < 1 { return 34; }
+    if pool::run_i32(leaked_ok, pool::prio_low(), 5, 4) <= 0 { return 35; }
 
     io::println("SALUS_TEST_OK");
     return 0;
@@ -467,6 +478,32 @@ class TestRtPoolAbi(unittest.TestCase):
             data_env["repositories"]["thread_system"]["adapter"],
             "runtime/adapters/kcenon_thread_pool.cpp",
         )
+
+    def test_un_destroyed_pool_clean_exit(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+        harness_src = """
+#include "salus_rt_pool.h"
+#include <cstdint>
+int main() {
+    int32_t ph = salus_rt_pool_create(2);
+    if (ph < 1) return 1;
+    if (salus_rt_pool_run_i32(ph, SALUS_RT_PRIO_NORMAL, 9, 4) < 0) return 2;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            h_cpp = Path(tmp) / "leak_teardown.cpp"
+            h_bin = Path(tmp) / "leak_teardown"
+            h_cpp.write_text(harness_src, encoding="utf-8")
+            comp = subprocess.run(
+                [cxx, "-std=c++20", "-pthread", "-O2", f"-I{ABI_DIR}", str(h_cpp), str(RUNTIME_LIB), "-o", str(h_bin)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            run = subprocess.run([str(h_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"un-destroyed pool/exec failed: {run.stderr}")
 
 
 if __name__ == "__main__":

@@ -647,6 +647,187 @@ export fn main() -> i32 {
             self.assertEqual(run.returncode, 0, f"neg charset failed rc={run.returncode} stderr={run.stderr}")
             self.assertIn("SALUS_NEG_CHARSET_OK", run.stdout)
 
+    def test_unstopped_scp_atexit_teardown(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
+
+        harness_c = """
+#include "salus_rt_pacs.h"
+#include <stdlib.h>
+#include <unistd.h>
+
+static int32_t g_srv_handle = 0;
+
+static void verify_scp_stopped(void) {
+    if (g_srv_handle <= 0) _Exit(10);
+    if (salus_rt_dimse_scp_port(g_srv_handle) != SALUS_PACS_ERR_NOT_FOUND) _Exit(11);
+    if (salus_rt_dimse_scp_stop(g_srv_handle) != SALUS_PACS_ERR_NOT_FOUND) _Exit(12);
+}
+
+int main(void) {
+    if (atexit(verify_scp_stopped) != 0) return 1;
+    g_srv_handle = salus_rt_dimse_echo_scp_start("EXIT_TEST_SCP", 0);
+    if (g_srv_handle <= 0) return 2;
+    if (salus_rt_dimse_scp_port(g_srv_handle) <= 0) return 3;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+            c_src = tmpdir / "scp_atexit.c"
+            c_bin = tmpdir / "scp_atexit"
+            c_src.write_text(harness_c, encoding="utf-8")
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", str(c_src), str(shim_obj), "-lpthread", *ldflags, "-o", str(c_bin)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            run = subprocess.run([str(c_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"atexit SCP teardown check failed rc={run.returncode} stderr={run.stderr}")
+
+    def test_scp_bind_host_validation_and_concurrent_associations(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        ossl = find_openssl_flags()
+        if ossl:
+            cflags, ldflags = ossl
+        else:
+            cflags, ldflags = ["-DSALUS_PACS_NO_TLS=1"], []
+
+        harness_c = r"""
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "salus_rt_pacs.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+typedef struct {
+    int32_t port;
+    int32_t ds_handle;
+    int failed;
+} EchoWorkerArg;
+
+static void* echo_store_worker(void* raw) {
+    EchoWorkerArg* arg = (EchoWorkerArg*)raw;
+    for (int i = 0; i < 3; ++i) {
+        if (salus_rt_dimse_c_echo("127.0.0.1", arg->port, "PAR_SCU", "PAR_SCP", 3000) != SALUS_PACS_OK) {
+            arg->failed = 1;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 99;
+    const char* store_dir = argv[1];
+
+    /* Invalid bind hosts must fail closed before binding. */
+    if (salus_rt_dimse_echo_scp_start_bind("", "BAD", 0) != SALUS_PACS_ERR_INVALID) return 10;
+    if (salus_rt_dimse_echo_scp_start_bind("[::1", "BAD", 0) != SALUS_PACS_ERR_INVALID) return 11;
+    if (salus_rt_dimse_echo_scp_start_bind("bad host", "BAD", 0) != SALUS_PACS_ERR_INVALID) return 12;
+    if (salus_rt_dimse_echo_scp_start_bind("127.0.0.1:80", "BAD", 0) != SALUS_PACS_ERR_INVALID) return 13;
+    if (salus_rt_dimse_store_scp_start_bind("bad\nhost", "BAD", 0, store_dir) != SALUS_PACS_ERR_INVALID) return 14;
+
+    /* Valid IPv4 bind for echo SCP, hold a stalled socket open while 4 threads run concurrent C-ECHO. */
+    int32_t echo_srv = salus_rt_dimse_echo_scp_start_bind("127.0.0.1", "PAR_SCP", 0);
+    if (echo_srv <= 0) return 20;
+    int32_t echo_port = salus_rt_dimse_scp_port(echo_srv);
+    if (echo_port <= 0) return 21;
+
+    int stalled = socket(AF_INET, SOCK_STREAM, 0);
+    if (stalled < 0) return 22;
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons((uint16_t)echo_port);
+    if (inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr) != 1) return 23;
+    if (connect(stalled, (struct sockaddr*)&sin, sizeof(sin)) != 0) return 24;
+    const uint8_t partial[2] = {0x01, 0x00};
+    (void)send(stalled, partial, sizeof(partial), 0);
+
+    pthread_t th[4];
+    EchoWorkerArg args[4];
+    for (int i = 0; i < 4; ++i) {
+        args[i].port = echo_port;
+        args[i].ds_handle = 0;
+        args[i].failed = 0;
+        if (pthread_create(&th[i], NULL, echo_store_worker, &args[i]) != 0) return 25;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (pthread_join(th[i], NULL) != 0) return 26;
+        if (args[i].failed) return 27;
+    }
+
+    /* Stopping while stalled worker is still open must wake via wake_fd and return promptly. */
+    if (salus_rt_dimse_scp_stop(echo_srv) != SALUS_PACS_OK) return 28;
+    close(stalled);
+
+    /* Explicit store SCP bind + C-STORE roundtrip. */
+    int32_t store_srv = salus_rt_dimse_store_scp_start_bind("127.0.0.1", "STR_SCP", 0, store_dir);
+    if (store_srv <= 0) return 30;
+    int32_t store_port = salus_rt_dimse_scp_port(store_srv);
+    int32_t ds = salus_rt_dicom_new();
+    if (ds <= 0) return 31;
+    if (salus_rt_dicom_set_tag(ds, "00080016", "UI", "1.2.840.10008.5.1.4.1.1.2") != SALUS_PACS_OK) return 32;
+    if (salus_rt_dicom_set_tag(ds, "00080018", "UI", "1.2.840.999.1.526") != SALUS_PACS_OK) return 33;
+    if (salus_rt_dicom_set_tag(ds, "00100010", "PN", "Kim^Bind") != SALUS_PACS_OK) return 34;
+    if (salus_rt_dimse_c_store("127.0.0.1", store_port, "PAR_SCU", "STR_SCP", ds, 3000) != SALUS_PACS_OK) return 35;
+    if (salus_rt_dimse_scp_received_count(store_srv) != 1) return 36;
+    if (salus_rt_dimse_scp_stop(store_srv) != SALUS_PACS_OK) return 37;
+    (void)salus_rt_dicom_free(ds);
+
+    /* IPv6 [::1] bind check when host loopback IPv6 is enabled. */
+    int32_t v6_srv = salus_rt_dimse_echo_scp_start_bind("[::1]", "V6_SCP", 0);
+    if (v6_srv > 0) {
+        int32_t v6_port = salus_rt_dimse_scp_port(v6_srv);
+        if (v6_port <= 0) return 40;
+        if (salus_rt_dimse_c_echo("::1", v6_port, "V6_SCU", "V6_SCP", 3000) != SALUS_PACS_OK) return 41;
+        if (salus_rt_dimse_scp_stop(v6_srv) != SALUS_PACS_OK) return 42;
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            store_dir = tmpdir / "store"
+            store_dir.mkdir()
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+            c_src = tmpdir / "scp_bind_conc.c"
+            c_bin = tmpdir / "scp_bind_conc"
+            c_src.write_text(harness_c, encoding="utf-8")
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", str(c_src), str(shim_obj), "-lpthread", *ldflags, "-o", str(c_bin)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            run = subprocess.run([str(c_bin), str(store_dir)], capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, f"scp bind/concurrency check failed rc={run.returncode} stderr={run.stderr}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -4,6 +4,9 @@ Runs examples/dicom_mpps/main.sal across AST, MIR, and LLVM native engines and
 cross-checks N-CREATE / N-SET state transitions, duplicate N-CREATE (0x0111),
 out-of-order N-SET (0x0112), terminal state immutability (0x0110), and
 completion/discontinuation gates against an independent Python reference oracle.
+
+Verification scope: pure-Salus in-memory state machine and transition logic with
+zero DIMSE network/socket or filesystem wire I/O (see spec/clinical-stdlib-boundaries.md).
 """
 from dataclasses import dataclass
 from pathlib import Path

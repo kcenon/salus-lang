@@ -50,6 +50,13 @@ class SbomSealedIntegrityTests(unittest.TestCase):
             cdx = json.loads(r_cdx.stdout)
             self.assertEqual(cdx["bomFormat"], "CycloneDX")
             self.assertEqual(cdx["specVersion"], "1.5")
+            self.assertRegex(
+                cdx.get("serialNumber", ""),
+                r"^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            )
+            for comp in cdx["components"]:
+                for lic_entry in comp.get("licenses", []):
+                    self.assertNotEqual(lic_entry.get("license", {}).get("id"), "NOASSERTION")
             by_name = {c["name"]: c for c in cdx["components"]}
             self.assertIn("salus", by_name)
             self.assertEqual(by_name["monocypher"]["licenses"], [{"expression": "BSD-2-Clause OR CC0-1.0"}])

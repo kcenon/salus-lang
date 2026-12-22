@@ -12,17 +12,16 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20/C++23 어댑터 (`--backend kcenon`) |
 |---|---|---|
-| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 24개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
+| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
 | **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL `3.0+` / SQLite3 C 라이브러리만 사용) | `kcenon` 9개 저장소 (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`, `network`는 OpenSSL `>= 3.5` 필요) |
 | **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
 
-## 런타임 C ABI 표면 (`runtime/abi/` 헤더 9종)
+## 런타임 C ABI 표면 (`runtime/abi/` 헤더 8종)
 
 | 단계 | C ABI 헤더 | Salus 표준 라이브러리 / 역할 | 독립 기본 구현 | 선택형 `kcenon` 어댑터 |
 | --- | --- | --- | --- | --- |
-| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
-| R1 (비동기) | `runtime/abi/salus_rt_exec.h` | 협력적 stackless 비동기 실행기 (`LocalSet` + `Send`) | `compiler/prototype/native_rt_exec.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
+| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
 | R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
@@ -42,7 +41,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 ## `kcenon` 런타임 어댑터 빌드 및 정적 링크
 
-`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**합니다(`compiler/prototype/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾습니다:
+`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**합니다(`compiler/prototype/codegen/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾습니다:
 
 1. `salus build` CLI의 `--kcenon-prefix DIR` 옵션
 2. `SALUS_KCENON_PREFIX` 환경 변수

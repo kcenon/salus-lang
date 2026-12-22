@@ -15,6 +15,12 @@
   "personal_milestone_ready": true,
   "status": "verified",
   "blocking_findings": 0,
+  "superseding_notes": {
+    "policy": "Preserved historical baseline record at 7c5444a; post-#530/#531 retired Python tool/wrapper references below map to native CLI or current product tooling.",
+    "retired_path_map": {
+      "tools/salus_evidence.py": "compiler/prototype/cli_sbom.cpp (native `salus evidence` command, retired in #530; see docs/verification/model-sim-retirement.md)"
+    }
+  },
   "findings": [
     {
       "id": "RA-F01",

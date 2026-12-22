@@ -62,15 +62,15 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 
 ## 4. Standard Library & Flat C ABI Runtime Bridge
 
-The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **15 3-engine modules** (10 pure-Salus computation/protocol modules + 5 built-in `LiveIo` modules: `cli`, `env`, `fs`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **9 native-FFI modules** (`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-15-3-engine-vs-9-native-ffi-modules)):
+The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **16 3-engine modules** (10 pure-Salus computation/protocol modules + 6 built-in runtime / `LiveIo` modules: `cli`, `crypto`, `env`, `fs`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **8 native-FFI modules** (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-16-3-engine-vs-8-native-ffi-modules)):
 
 ![Standard Library Architecture (24 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 
-Below the nine C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
+Below the eight C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
 
 ![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20/C++23](images/diagrams/runtime-abi-layers.svg)
 
-- **Default Standalone C99 Shims (`libsalus_rt.a` + `*_shim.c`)**: `libsalus_rt.a` (`24` C++20 runtime core `.cpp` files + `monocypher.c`) paired with self-contained C99 shims (`5` `stdlib/salus/*_shim.c` files) for OpenSSL `3.0+` TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 de-identification, and separated audit/log channels — zero external C++ dependencies and offline CI reproducibility.
+- **Default Standalone C99 Shims (`libsalus_rt.a` + `*_shim.c`)**: `libsalus_rt.a` (`23` C++20 runtime core `.cpp` files + `monocypher.c`) paired with self-contained C99 shims (`5` `stdlib/salus/*_shim.c` files) for OpenSSL `3.0+` TLS/HTTPS, SQLite3 WAL, DICOM Part 10 / PS3.15 de-identification, and separated audit/log channels — zero external C++ dependencies and offline CI reproducibility.
 - **Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`)**: Optional static-link adapters (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`; OpenSSL `>= 3.5` when `network` is enabled) spanning 9 `kcenon` repositories (`common_system`, `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge`), resolved natively in C++20 without invoking Python (see [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md)).
 
 ---
@@ -84,7 +84,7 @@ The codebase maintains a strict **4-layer language isolation boundary** so the c
 | Directory | Layer | Language / Stack | Responsibility |
 |---|---|---|---|
 | `compiler/prototype/` | Layer 1 (Core) | C++20 + C99 (Monocypher/PicoSHA2) | Self-contained parser, checker, AST/MIR engines, LLVM emitter, LSP, DAP |
-| `runtime/` | Layer 1 (Core) | C ABI + optional C++20/C++23 | Nine `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
+| `runtime/` | Layer 1 (Core) | C ABI + optional C++20/C++23 | Eight `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
 | `stdlib/salus/` | Layer 1 (Core) | Salus + C99 shims | 24 standard and prototype clinical domain modules + 5 standalone C shims |
 | `tests/ui/declarative/`, `tests/run/declarative/` | Layer 2 (Tests) | `.sal` + native runner | Zero-Python declarative UI diagnostic and 3-engine execution fixtures (`salus test`) |
 | `examples/` | Showcase & TUI | `.sal` / `.salproj` | Single-file exercises, 11 medical domain projects, 6 archetypes, 4 TUI & hybrid CLI/TUI apps |

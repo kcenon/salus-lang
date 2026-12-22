@@ -414,6 +414,19 @@ A directly awaited `async` `&self` method holds a shared borrow of the receiver 
 
 Shared struct parameters (`async fn fetch(client: &Client, n: i32)`) and `&PatientId` parameters on async functions follow the same rules. Await them directly at the call site (`fetch(&client, n).await`), and `client` cannot be moved or mutated even while trailing arguments suspend. An already-borrowed parameter is reborrowed by name (`fetch(client, 1).await`). The same applies to `&Vec<T>` and `&Arc<T>` parameters and to async methods combining `&self` with shared parameters (`a.compare(&b, later().await).await`). A borrowed `Vec` does not move its elements while awaiting, and a borrowed `Arc` does not change its reference count. Binding such a call's future to a name, returning it, or discarding it with `let _ =` produces `E_TYPE`; spawning it onto a child task with `s.spawn(...)` produces `E_BORROW`. Borrows passed to tasks are part of Borrow Checking Phase 2. [Roadmap 8.5](../08-roadmap.md#85-core-challenge-of-p1a-the-borrow-checker)
 
+### Supported vs. Unsupported Borrow Forms
+
+| Form | Status | Rules and Diagnostics |
+|---|---|---|
+| Named struct `&T` / `&mut T` (and `&self` / `&mut self`) | **Supported** | CFG NLL local borrows, forwarded `&mut T` parameters, disjoint field borrows, and non-dangling `&T` struct returns (`E_BORROW` / `E_LIFETIME`). |
+| Local `&str` & `&Cell<i32>` | **Supported** | Shared string views in functions and `let` / synchronous call borrows of `Cell<i32>` (`E_LIFETIME` if outliving owner). |
+| `Vec<T>` shared iteration & `[T; N]` / `&mut Vec<T>` indexing | **Supported** | Shared element views in iteration and in-place element indexing; a shared `Vec` element cannot expose a mutable shared handle (`Channel` / `AtomicI32`: `E_BORROW`). |
+| Synchronous `move \|...\|` closures | **Supported** | Captures owned values explicitly by move (`move`). |
+| Scalar `&mut T` (e.g. `&mut i32`) | **Unsupported** | Rejected at `check` (`E_TYPE`: mutable `&mut` reference needs a named struct owner). |
+| Struct interior references | **Unsupported** | Storing `&T` or `&mut T` inside struct fields is not supported (`E_TYPE` / `E_BORROW`). |
+| Slices (`&[T]`, `&mut [T]`) | **Unsupported** | Deferred primitive before v1 (`P1` planned). |
+| Borrowing / non-`move` capturing closures & task-spanning borrows | **Unsupported** | Non-`move` closures cannot capture bindings, and `&T` / `&str` borrows cannot be passed into `async move` or `s.spawn(...)` (`E_BORROW`). |
+
 ## Owned Collection: Vec
 
 ```salus
@@ -576,10 +589,11 @@ Conditions that indicate a program bug halt execution with a **panic** rather th
 | `i32` overflow, division or remainder by zero (`/` / `%`) | The operator |
 | Floating-point division by zero, or floating-point arithmetic producing infinity or NaN | The operator |
 | Array or `Vec` index out of bounds | Opening bracket |
+| Nested call depth exceeds `256` frames (`288` with destructor unwind reserve) | The call expression |
 | `assert(condition)` is false | `assert` |
 | `pre`/`post` contract violation | The contract line |
 
-On panic, destructors of live values run in reverse order before exiting. Use `salus test --engines=both` to verify that all three engines report the same location and cleanup order.
+All three engines enforce a nested call depth limit of **`256`** frames including the entry frame (`call_limit`), plus **`32`** reserved cleanup frames (`cleanup_call_reserve`, up to `288` total) so destructors can still run cleanly while unwinding. On panic, destructors of live values run in reverse order before exiting. Use `salus test --engines=both` to verify that all three engines report the same location and cleanup order.
 
 ## Summary: What Is Caught and When
 

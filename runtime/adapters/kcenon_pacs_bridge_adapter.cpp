@@ -48,10 +48,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <csignal>
 #include <fcntl.h>
 #include <memory>
 #include <mutex>
@@ -1077,21 +1079,88 @@ int64_t now_ms() noexcept {
         .count();
 }
 
-bool wait_fd_rw(int fd, bool want_write, int64_t deadline_ms) noexcept {
-    const int64_t rem = deadline_ms - now_ms();
-    if (rem <= 0) return false;
-    struct pollfd pfd{};
-    pfd.fd = fd;
-    pfd.events = want_write ? POLLOUT : POLLIN;
-    pfd.revents = 0;
-    const int timeout_ms = (rem > 60000) ? 60000 : static_cast<int>(rem);
-    const int rc = ::poll(&pfd, 1, timeout_ms);
-    if (rc <= 0) return false;
-    if ((pfd.revents & (POLLERR | POLLNVAL)) != 0) return false;
+void ensure_sigpipe_ignored() noexcept {
+#if defined(SIGPIPE)
+    static const bool ignored = []() noexcept {
+        std::signal(SIGPIPE, SIG_IGN);
+        return true;
+    }();
+    (void)ignored;
+#endif
+}
+
+bool parse_bind_host(const char* raw_host, std::string& out_host) {
+    out_host.clear();
+    if (!raw_host || raw_host[0] == '\0') return false;
+    const std::string_view sv(raw_host);
+    for (unsigned char c : sv) {
+        if (c <= 0x20u || c == 0x7Fu) return false;
+    }
+    std::string_view inner = sv;
+    bool bracketed = false;
+    if (sv.front() == '[') {
+        if (sv.size() <= 2u || sv.back() != ']') return false;
+        inner = sv.substr(1u, sv.size() - 2u);
+        bracketed = true;
+    } else if (sv.find('[') != std::string_view::npos || sv.find(']') != std::string_view::npos) {
+        return false;
+    }
+    if (inner.empty() || inner.size() >= 512u ||
+        inner.find('[') != std::string_view::npos || inner.find(']') != std::string_view::npos) {
+        return false;
+    }
+    const std::size_t pct = inner.find('%');
+    const std::string_view ip_only = (pct != std::string_view::npos) ? inner.substr(0u, pct) : inner;
+    if (pct != std::string_view::npos && pct + 1u >= inner.size()) return false;
+    if (ip_only.empty()) return false;
+    const std::string ip_str(ip_only);
+    struct in_addr ipv4{};
+    struct in6_addr ipv6{};
+    if (!bracketed && pct == std::string_view::npos && ::inet_pton(AF_INET, ip_str.c_str(), &ipv4) == 1) {
+        out_host = std::string(inner);
+        return true;
+    }
+    if (::inet_pton(AF_INET6, ip_str.c_str(), &ipv6) == 1) {
+        out_host = std::string(inner);
+        return true;
+    }
+    if (bracketed || pct != std::string_view::npos || inner.find(':') != std::string_view::npos) {
+        return false;
+    }
+    out_host = std::string(inner);
     return true;
 }
 
+bool wait_fd_rw(int fd, bool want_write, int64_t deadline_ms, int wake_fd = -1) noexcept {
+    for (;;) {
+        const int64_t rem = deadline_ms - now_ms();
+        if (rem <= 0) return false;
+        struct pollfd pfds[2]{};
+        nfds_t nfds = 1;
+        pfds[0].fd = fd;
+        pfds[0].events = want_write ? POLLOUT : POLLIN;
+        pfds[0].revents = 0;
+        if (wake_fd >= 0) {
+            pfds[1].fd = wake_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+        }
+        const int timeout_ms = (rem > 60000) ? 60000 : static_cast<int>(rem);
+        const int rc = ::poll(pfds, nfds, timeout_ms);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (rc == 0) return false;
+        if (wake_fd >= 0 && (pfds[1].revents & POLLIN) != 0) return false;
+        if ((pfds[0].revents & (POLLERR | POLLNVAL)) != 0) return false;
+        return true;
+    }
+}
+
 bool set_nonblocking_and_nosigpipe(int fd) noexcept {
+    ensure_sigpipe_ignored();
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0) return false;
     if (::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return false;
@@ -1106,6 +1175,7 @@ bool set_nonblocking_and_nosigpipe(int fd) noexcept {
 
 struct ScpConnTransport {
     int fd = -1;
+    int wake_fd = -1;
 #ifdef PACS_WITH_TLS
     SSL* ssl = nullptr;
 #endif
@@ -1137,7 +1207,7 @@ bool scp_write_all(ScpConnTransport& t, const uint8_t* data, std::size_t len, in
             }
             const int err = SSL_get_error(t.ssl, n);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (!wait_fd_rw(t.fd, err == SSL_ERROR_WANT_WRITE, deadline_ms)) return false;
+                if (!wait_fd_rw(t.fd, err == SSL_ERROR_WANT_WRITE, deadline_ms, t.wake_fd)) return false;
                 continue;
             }
             return false;
@@ -1154,7 +1224,7 @@ bool scp_write_all(ScpConnTransport& t, const uint8_t* data, std::size_t len, in
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!wait_fd_rw(t.fd, true, deadline_ms)) return false;
+            if (!wait_fd_rw(t.fd, true, deadline_ms, t.wake_fd)) return false;
             continue;
         }
         return false;
@@ -1175,7 +1245,7 @@ bool scp_read_exact(ScpConnTransport& t, uint8_t* dst, std::size_t len, int64_t 
             }
             const int err = SSL_get_error(t.ssl, n);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (!wait_fd_rw(t.fd, err == SSL_ERROR_WANT_WRITE, deadline_ms)) return false;
+                if (!wait_fd_rw(t.fd, err == SSL_ERROR_WANT_WRITE, deadline_ms, t.wake_fd)) return false;
                 continue;
             }
             return false;
@@ -1189,7 +1259,7 @@ bool scp_read_exact(ScpConnTransport& t, uint8_t* dst, std::size_t len, int64_t 
         if (n == 0) return false;
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!wait_fd_rw(t.fd, false, deadline_ms)) return false;
+            if (!wait_fd_rw(t.fd, false, deadline_ms, t.wake_fd)) return false;
             continue;
         }
         return false;
@@ -1222,7 +1292,9 @@ struct DimseServerSlot {
     int wake_pipe[2]{-1, -1};
     int32_t port = 0;
     std::mutex mu;
+    std::condition_variable conn_cv;
     bool stop_requested = false;
+    int active_conns = 0;
     int32_t received_count = 0;
 #ifdef PACS_WITH_TLS
     SSL_CTX* tls_ctx = nullptr;
@@ -1245,9 +1317,13 @@ struct DimseServerSlot {
         }
         if (wake_pipe[1] >= 0) {
             const char x = 'x';
-            (void)::write(wake_pipe[1], &x, 1);
+            if (::write(wake_pipe[1], &x, 1) < 0) {}
         }
         if (worker.joinable()) worker.join();
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            conn_cv.wait(lock, [this]() { return active_conns == 0; });
+        }
         if (listen_fd >= 0) { ::close(listen_fd); listen_fd = -1; }
         if (wake_pipe[0] >= 0) { ::close(wake_pipe[0]); wake_pipe[0] = -1; }
         if (wake_pipe[1] >= 0) { ::close(wake_pipe[1]); wake_pipe[1] = -1; }
@@ -1263,11 +1339,34 @@ struct DimseServerSlot {
 struct ServerRegistry {
     std::mutex mu;
     salus::kcenon_rt::GenSlotTable<std::shared_ptr<DimseServerSlot>, kMaxServers> table;
+
+    ~ServerRegistry() {
+        std::vector<std::shared_ptr<DimseServerSlot>> remaining;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            remaining = table.drain_locked();
+        }
+        for (auto& server : remaining) {
+            if (server) server->stop_and_join();
+        }
+    }
 };
 
 ServerRegistry& server_registry() noexcept {
-    static auto* const reg = new ServerRegistry();
-    return *reg;
+    static ServerRegistry reg;
+    return reg;
+}
+
+void stop_all_servers_atexit() noexcept {
+    std::vector<std::shared_ptr<DimseServerSlot>> remaining;
+    {
+        auto& reg = server_registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        remaining = reg.table.drain_locked();
+    }
+    for (auto& server : remaining) {
+        if (server) server->stop_and_join();
+    }
 }
 
 std::shared_ptr<DimseServerSlot> lookup_server(int32_t handle) noexcept {
@@ -1281,6 +1380,7 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
     using namespace kcenon::pacs::encoding;
     ScpConnTransport tr;
     tr.fd = cfd;
+    tr.wake_fd = srv->wake_pipe[0];
     if (!set_nonblocking_and_nosigpipe(cfd)) return;
 
     const int64_t assoc_deadline = now_ms() + 15000LL;
@@ -1298,7 +1398,7 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
             if (rc == 1) break;
             const int err = SSL_get_error(ssl, rc);
             if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                if (!wait_fd_rw(cfd, err == SSL_ERROR_WANT_WRITE, assoc_deadline)) return;
+                if (!wait_fd_rw(cfd, err == SSL_ERROR_WANT_WRITE, assoc_deadline, tr.wake_fd)) return;
                 continue;
             }
             return;
@@ -1478,16 +1578,46 @@ void scp_accept_loop(std::shared_ptr<DimseServerSlot> srv) {
         if ((pfds[1].revents & POLLIN) != 0) break;
         if ((pfds[0].revents & POLLIN) != 0) {
             const int cfd = ::accept(srv->listen_fd, nullptr, nullptr);
-            if (cfd >= 0) {
-                scp_handle_connection(srv, cfd);
+            if (cfd < 0) continue;
+            {
+                std::lock_guard<std::mutex> lock(srv->mu);
+                if (srv->stop_requested || srv->active_conns >= SALUS_PACS_MAX_SCP_CONCURRENCY) {
+                    ::close(cfd);
+                    continue;
+                }
+                srv->active_conns += 1;
+            }
+            try {
+                std::thread([srv, cfd]() noexcept {
+                    try {
+                        scp_handle_connection(srv, cfd);
+                    } catch (...) {
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(srv->mu);
+                        srv->active_conns -= 1;
+                    }
+                    srv->conn_cv.notify_all();
+                }).detach();
+            } catch (...) {
+                {
+                    std::lock_guard<std::mutex> lock(srv->mu);
+                    srv->active_conns -= 1;
+                }
+                srv->conn_cv.notify_all();
+                ::close(cfd);
             }
         }
     }
 }
 
-int32_t start_scp_common(const char* ae_title, int32_t port, const char* store_dir,
+int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t port, const char* store_dir,
                          bool use_tls, const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    if (!is_valid_ae(ae_title) || port < 0 || port > 65535) return SALUS_PACS_ERR_INVALID;
+    std::string bare_host;
+    if (!parse_bind_host(bind_host, bare_host) ||
+        !is_valid_ae(ae_title) || port < 0 || port > 65535) {
+        return SALUS_PACS_ERR_INVALID;
+    }
     const bool has_store = (store_dir && store_dir[0] != '\0');
     if (has_store) {
         struct stat st{};
@@ -1530,25 +1660,46 @@ int32_t start_scp_common(const char* ae_title, int32_t port, const char* store_d
         }
 #endif
 
-        const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+        ensure_sigpipe_ignored();
+        char port_str[16];
+        std::snprintf(port_str, sizeof(port_str), "%d", port);
+        struct addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+        hints.ai_flags = AI_PASSIVE;
+        struct addrinfo* res = nullptr;
+        if (::getaddrinfo(bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
+            return SALUS_PACS_ERR_IO;
+        }
+        int lfd = -1;
+        for (struct addrinfo* rp = res; rp != nullptr; rp = rp->ai_next) {
+            const int sfd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+            if (sfd < 0) continue;
+            const int yes = 1;
+            (void)::setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+            if (::bind(sfd, rp->ai_addr, rp->ai_addrlen) == 0 && ::listen(sfd, 32) == 0) {
+                lfd = sfd;
+                break;
+            }
+            ::close(sfd);
+        }
+        ::freeaddrinfo(res);
         if (lfd < 0) return SALUS_PACS_ERR_IO;
         srv->listen_fd = lfd;
-        const int yes = 1;
-        (void)::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-        struct sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(0x7f000001u);
-        addr.sin_port = htons(static_cast<uint16_t>(port));
-        if (::bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(lfd, 16) != 0) {
+        struct sockaddr_storage bound_addr{};
+        socklen_t alen = sizeof(bound_addr);
+        if (::getsockname(lfd, reinterpret_cast<struct sockaddr*>(&bound_addr), &alen) != 0) {
             return SALUS_PACS_ERR_IO;
         }
-        socklen_t alen = sizeof(addr);
-        if (::getsockname(lfd, reinterpret_cast<struct sockaddr*>(&addr), &alen) != 0) {
+        if (bound_addr.ss_family == AF_INET) {
+            srv->port = static_cast<int32_t>(ntohs(reinterpret_cast<const struct sockaddr_in*>(&bound_addr)->sin_port));
+        } else if (bound_addr.ss_family == AF_INET6) {
+            srv->port = static_cast<int32_t>(ntohs(reinterpret_cast<const struct sockaddr_in6*>(&bound_addr)->sin6_port));
+        } else {
             return SALUS_PACS_ERR_IO;
         }
-        srv->port = static_cast<int32_t>(ntohs(addr.sin_port));
 
         if (::pipe(srv->wake_pipe) != 0) return SALUS_PACS_ERR_IO;
 
@@ -1569,6 +1720,10 @@ int32_t start_scp_common(const char* ae_title, int32_t port, const char* store_d
             (void)reg.table.take_locked(handle, dropped);
             return SALUS_PACS_ERR_IO;
         }
+        static std::once_flag s_scp_atexit_once;
+        std::call_once(s_scp_atexit_once, []() noexcept {
+            (void)std::atexit(stop_all_servers_atexit);
+        });
         return handle;
     } catch (...) {
         return SALUS_PACS_ERR_IO;
@@ -2398,17 +2553,32 @@ int32_t salus_rt_bridge_hl7_orm_hex_to_mwl(const char* hl7_orm_hex, int32_t dst_
     }
 }
 
+int32_t salus_rt_dimse_echo_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port) {
+    return start_scp_common(bind_host, ae_title, port, "", false, nullptr, nullptr, nullptr);
+}
+
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
-    return start_scp_common(ae_title, port, "", false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, "", false, nullptr, nullptr, nullptr);
+}
+
+int32_t salus_rt_dimse_store_scp_start_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                            const char* store_dir) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
 }
 
 int32_t salus_rt_dimse_store_scp_start(const char* ae_title, int32_t port, const char* store_dir) {
-    return start_scp_common(ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, false, nullptr, nullptr, nullptr);
+}
+
+int32_t salus_rt_dimse_store_scp_start_tls_bind(const char* bind_host, const char* ae_title, int32_t port,
+                                                const char* store_dir,
+                                                const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    return start_scp_common(bind_host, ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_store_scp_start_tls(const char* ae_title, int32_t port, const char* store_dir,
                                            const char* cert_pem, const char* key_pem, const char* ca_pem) {
-    return start_scp_common(ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
+    return start_scp_common("127.0.0.1", ae_title, port, store_dir, true, cert_pem, key_pem, ca_pem);
 }
 
 int32_t salus_rt_dimse_scp_port(int32_t server_handle) {

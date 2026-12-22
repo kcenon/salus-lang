@@ -369,7 +369,11 @@ def run_suite(
                     )
             elif spec.kind == "sal_mir":
                 # Never mix -fsanitize=address with uninstrumented compiler/prototype/build/*.o.
-                inc_flags = [f"-I{root / 'compiler/prototype'}", f"-I{root / 'tests/fuzz/sal'}"]
+                inc_flags = [
+                    f"-I{root / 'compiler/prototype'}",
+                    *(f"-I{root / 'compiler/prototype' / layer}" for layer in ("frontend", "typeck", "mir", "codegen", "runtime", "cli")),
+                    f"-I{root / 'tests/fuzz/sal'}",
+                ]
                 if has_libfuzzer:
                     san_label = "libfuzzer"
                     _checked_run(
