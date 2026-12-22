@@ -248,7 +248,7 @@ foreach(_salus_notice LICENSE NOTICE TRADEMARKS.md THIRD-PARTY-NOTICES.txt)
   endif()
 endforeach()
 
-set(SALUS_PKG_VERSION "0.2.0-alpha.2")
+set(SALUS_PKG_VERSION "0.2.0-alpha.3")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" _salus_version_raw)
   string(STRIP "${_salus_version_raw}" SALUS_PKG_VERSION)

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 > **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
 
+## [0.2.0-alpha.3] - 2026-12-22
+
+### Compiler, Concurrency & Runtime Hardening
+- **FFI Exception Safety, SBOM CLI, LSP & Workflow Fixes (`#516`, `#548`)**: Guarded `extern "C"` FFI pool/network boundaries against C++ unwind and job-cancellation leaks, checked `pthread_key_create` / `pthread_setspecific` status across C99 shims, emitted deterministic CycloneDX 1.5 `serialNumber` (`urn:uuid:`) and `license.name` in `salus sbom`, enabled cross-file `prepareRename` in `salus lsp`, fixed macOS non-deterministic `tar` provenance metadata and `.vsix` SBOM attestations, and documented non-destructive superseding notes on retired G4 dossier paths.
+- **Layered Compiler & Runtime Teardown Architecture (`#525`, `#549`)**: Documented the C99-vs-`kcenon` consolidation decision (`ADR-015`), modularized `compiler/prototype/` into `frontend/`, `typeck/`, `mir/`, `codegen/`, `runtime/`, and `cli/` directories, and hardened runtime destructor/teardown ordering.
+- **Safety Class C, Async Locks/DNS & Coroutine Executor (`#524`, `#550`)**: Closed Safety Class C allocation/panic holes across lowering and codegen, eliminated lock-across-`.await` and blocking-DNS hazards with `ADR-016`, retired dead `salus_rt_exec` scaffolding (`native_rt_exec.cpp` / `runtime/abi/salus_rt_exec.h`), and strengthened async runtime ownership checks.
+
+### Clinical Stdlib Boundaries & Qualification
+- **Clinical Stdlib Hardening & C99 Shim Coverage (`#526`, `#551`)**: Added configurable non-loopback `*_bind` DICOM SCP helpers, bounded concurrent SCP associations (`16`), `wake_fd` clean shutdown, and OpenSSL 4 compatibility; isolated `salus.db` per-thread TLS state with `Option<str>` fidelity; added binary `write_bytes`/`read_bytes`, checked UTF-8 reads, and HTTP keep-alive/TLS profile bounds in `salus.tls`/`salus.http`; enforced closed R4 resource typing, `FhirPatientPhi`, HL7 `MSH-18` / `OBR->OBX` order groups, and TUI Jamo/control-char handling; and added `--with-shims`/`--shims-only` coverage plus `spec/clinical-stdlib-boundaries.{md,ko.md}`.
+- **Unified Snapshot & Target-Approval Refresh (`#516`)**: Bumped authoritative `VERSION` to `0.2.0-alpha.3` and scheduled unified quality/coverage snapshot and single-ancestor Darwin-arm64 / Linux-aarch64 4-suite target-approval evidence refresh on `develop`.
+
 ## [0.2.0-alpha.2] - 2026-12-21
 
 ### Security & Soundness
