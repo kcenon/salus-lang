@@ -1,0 +1,6145 @@
+{
+ "schema": 1,
+ "tool": "tools/coverage.py",
+ "commit": "9310a8e2b06fc70e5529def45d19f2f9cfcc2455",
+ "date": "2026-12-22",
+ "dirty": [],
+ "suites_run": [
+  "unit",
+  "golden",
+  "diagnostics",
+  "cli-contract",
+  "examples",
+  "claims",
+  "g2-engines",
+  "g2-parity",
+  "cli-lsp",
+  "cli-pkg-lock",
+  "cli-sbom-provenance",
+  "cli-evidence-coverage",
+  "cli-seal-diagnostics",
+  "declarative-sal-runner"
+ ],
+ "excluded_tests": [],
+ "environment": {
+  "platform": "Darwin arm64",
+  "python": "3.15.3",
+  "cxx": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "llvm_cov": "Apple LLVM version 21.0.0",
+  "llvm_profdata": "Apple LLVM version 21.0.0"
+ },
+ "status": "passed",
+ "suites": [
+  {
+   "suite": "unit",
+   "path": "tests/unit/test_frontend.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 2.4,
+   "include": [],
+   "exclude": [],
+   "tests_run": 3,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58377,
+     "covered": 13209,
+     "percent": 22.63
+    },
+    "branches": {
+     "count": 45594,
+     "covered": 9277,
+     "percent": 20.35
+    }
+   }
+  },
+  {
+   "suite": "golden",
+   "path": "tests/prototype/test_frontend_golden.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 1.0,
+   "include": [],
+   "exclude": [],
+   "tests_run": 6,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 5631,
+     "percent": 9.59
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 3803,
+     "percent": 8.22
+    }
+   }
+  },
+  {
+   "suite": "diagnostics",
+   "path": "tests/prototype/test_diagnostics_catalog.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 61.0,
+   "include": [],
+   "exclude": [],
+   "tests_run": 20,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 26000,
+     "percent": 44.27
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 15559,
+     "percent": 33.61
+    }
+   }
+  },
+  {
+   "suite": "cli-contract",
+   "path": "tests/prototype/test_cli_contract.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 8.5,
+   "include": [],
+   "exclude": [],
+   "tests_run": 17,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 10591,
+     "percent": 18.03
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 6879,
+     "percent": 14.86
+    }
+   }
+  },
+  {
+   "suite": "examples",
+   "path": "tests/prototype/test_examples.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 157.0,
+   "include": [],
+   "exclude": [],
+   "tests_run": 12,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 24506,
+     "percent": 41.73
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 15288,
+     "percent": 33.03
+    }
+   }
+  },
+  {
+   "suite": "claims",
+   "path": "tests/claims/test_claims.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 20.1,
+   "include": [],
+   "exclude": [],
+   "tests_run": 4,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 19734,
+     "percent": 33.6
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 12247,
+     "percent": 26.46
+    }
+   }
+  },
+  {
+   "suite": "g2-engines",
+   "path": "tests/g2/test_engines.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 95.5,
+   "include": [],
+   "exclude": [],
+   "tests_run": 108,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 18520,
+     "percent": 31.53
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 11821,
+     "percent": 25.54
+    }
+   }
+  },
+  {
+   "suite": "g2-parity",
+   "path": "tests/g2/test_engine_parity.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 52.7,
+   "include": [],
+   "exclude": [],
+   "tests_run": 21,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 16400,
+     "percent": 27.92
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 10360,
+     "percent": 22.38
+    }
+   }
+  },
+  {
+   "suite": "cli-lsp",
+   "path": "tests/prototype/test_cli_lsp.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 0.3,
+   "include": [],
+   "exclude": [],
+   "tests_run": 15,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 11153,
+     "percent": 18.99
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 7095,
+     "percent": 15.33
+    }
+   }
+  },
+  {
+   "suite": "cli-pkg-lock",
+   "path": "tests/prototype/test_cli_pkg_lock.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 0.2,
+   "include": [],
+   "exclude": [],
+   "tests_run": 6,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 3582,
+     "percent": 6.1
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 1939,
+     "percent": 4.19
+    }
+   }
+  },
+  {
+   "suite": "cli-sbom-provenance",
+   "path": "tests/prototype/test_cli_sbom_provenance.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 12.7,
+   "include": [],
+   "exclude": [],
+   "tests_run": 3,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 7140,
+     "percent": 12.16
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 3791,
+     "percent": 8.19
+    }
+   }
+  },
+  {
+   "suite": "cli-evidence-coverage",
+   "path": "tests/prototype/test_cli_evidence_coverage.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 0.9,
+   "include": [],
+   "exclude": [],
+   "tests_run": 5,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 6836,
+     "percent": 11.64
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 4089,
+     "percent": 8.83
+    }
+   }
+  },
+  {
+   "suite": "cli-seal-diagnostics",
+   "path": "tests/prototype/test_cli_seal_diagnostics.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 2.4,
+   "include": [],
+   "exclude": [],
+   "tests_run": 5,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 564,
+     "percent": 0.96
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 362,
+     "percent": 0.78
+    }
+   }
+  },
+  {
+   "suite": "declarative-sal-runner",
+   "path": "tests/prototype/test_declarative_sal_runner.py",
+   "status": "passed",
+   "returncode": 0,
+   "seconds": 78.3,
+   "include": [],
+   "exclude": [],
+   "tests_run": 8,
+   "failures": [],
+   "errors": [],
+   "unexpected_successes": [],
+   "skipped": [],
+   "excluded": [],
+   "coverage": {
+    "lines": {
+     "count": 58729,
+     "covered": 25172,
+     "percent": 42.86
+    },
+    "branches": {
+     "count": 46286,
+     "covered": 17035,
+     "percent": 36.8
+    }
+   }
+  }
+ ],
+ "warnings": [
+  "unit: warning: 1 functions have mismatched data"
+ ],
+ "stray_profiles": [],
+ "outside_repository": [
+  "compiler/prototype/build/",
+  "review/g2-coverage/__pycache__/",
+  "tests/dicom/__pycache__/",
+  "tests/prototype/__pycache__/",
+  "tests/verify/__pycache__/",
+  "tools/__pycache__/",
+  "tools/doccheck/__pycache__/"
+ ],
+ "build": {
+  "dir": "compiler/prototype/build-coverage",
+  "command": "make -C compiler/prototype BUILD_DIR=build-coverage 'CXXFLAGS=-O0 -fprofile-instr-generate -fcoverage-mapping' -j14 all",
+  "seconds": 0.0
+ },
+ "files": [
+  {
+   "file": "cli/cli_file.hpp",
+   "lines": {
+    "count": 103,
+    "covered": 89,
+    "percent": 86.41
+   },
+   "branches": {
+    "count": 94,
+    "covered": 61,
+    "percent": 64.89
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 6,
+     "branches_covered": 6
+    },
+    "golden": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    },
+    "diagnostics": {
+     "lines_covered": 16,
+     "branches_covered": 8
+    },
+    "cli-contract": {
+     "lines_covered": 20,
+     "branches_covered": 9
+    },
+    "examples": {
+     "lines_covered": 30,
+     "branches_covered": 22
+    },
+    "claims": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    },
+    "g2-engines": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    },
+    "g2-parity": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    },
+    "cli-lsp": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 74,
+     "branches_covered": 38
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 64,
+     "branches_covered": 30
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 71,
+     "branches_covered": 37
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 59,
+     "branches_covered": 29
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    }
+   }
+  },
+  {
+   "file": "cli/cli_impact.cpp",
+   "lines": {
+    "count": 203,
+    "covered": 171,
+    "percent": 84.24
+   },
+   "branches": {
+    "count": 174,
+    "covered": 118,
+    "percent": 67.82
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 171,
+     "branches_covered": 118
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/cli_lsp.cpp",
+   "lines": {
+    "count": 3248,
+    "covered": 2428,
+    "percent": 74.75
+   },
+   "branches": {
+    "count": 2976,
+    "covered": 1515,
+    "percent": 50.91
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 2428,
+     "branches_covered": 1515
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/cli_pkg.cpp",
+   "lines": {
+    "count": 1442,
+    "covered": 533,
+    "percent": 36.96
+   },
+   "branches": {
+    "count": 916,
+    "covered": 147,
+    "percent": 16.05
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 26,
+     "branches_covered": 11
+    },
+    "examples": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 445,
+     "branches_covered": 113
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 396,
+     "branches_covered": 67
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 99,
+     "branches_covered": 43
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 16,
+     "branches_covered": 11
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/cli_recording.cpp",
+   "lines": {
+    "count": 505,
+    "covered": 298,
+    "percent": 59.01
+   },
+   "branches": {
+    "count": 348,
+    "covered": 128,
+    "percent": 36.78
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 5,
+     "branches_covered": 1
+    },
+    "diagnostics": {
+     "lines_covered": 17,
+     "branches_covered": 8
+    },
+    "cli-contract": {
+     "lines_covered": 235,
+     "branches_covered": 74
+    },
+    "examples": {
+     "lines_covered": 17,
+     "branches_covered": 8
+    },
+    "claims": {
+     "lines_covered": 17,
+     "branches_covered": 8
+    },
+    "g2-engines": {
+     "lines_covered": 229,
+     "branches_covered": 85
+    },
+    "g2-parity": {
+     "lines_covered": 16,
+     "branches_covered": 2
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 17,
+     "branches_covered": 7
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 16,
+     "branches_covered": 2
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/cli_sbom.cpp",
+   "lines": {
+    "count": 2156,
+    "covered": 1696,
+    "percent": 78.66
+   },
+   "branches": {
+    "count": 1542,
+    "covered": 843,
+    "percent": 54.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 138,
+     "branches_covered": 75
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 1003,
+     "branches_covered": 419
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 422,
+     "branches_covered": 218
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 305,
+     "branches_covered": 200
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/cli_test.cpp",
+   "lines": {
+    "count": 1254,
+    "covered": 1166,
+    "percent": 92.98
+   },
+   "branches": {
+    "count": 1054,
+    "covered": 831,
+    "percent": 78.84
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 480,
+     "branches_covered": 292
+    },
+    "examples": {
+     "lines_covered": 470,
+     "branches_covered": 263
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 373,
+     "branches_covered": 193
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1063,
+     "branches_covered": 711
+    }
+   }
+  },
+  {
+   "file": "cli/cli_trace.cpp",
+   "lines": {
+    "count": 189,
+    "covered": 189,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 150,
+    "covered": 133,
+    "percent": 88.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 189,
+     "branches_covered": 131
+    },
+    "examples": {
+     "lines_covered": 110,
+     "branches_covered": 66
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/git_history.cpp",
+   "lines": {
+    "count": 143,
+    "covered": 131,
+    "percent": 91.61
+   },
+   "branches": {
+    "count": 136,
+    "covered": 85,
+    "percent": 62.5
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 131,
+     "branches_covered": 85
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "cli/main.cpp",
+   "lines": {
+    "count": 1877,
+    "covered": 801,
+    "percent": 42.67
+   },
+   "branches": {
+    "count": 2000,
+    "covered": 866,
+    "percent": 43.3
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 287,
+     "branches_covered": 252
+    },
+    "diagnostics": {
+     "lines_covered": 301,
+     "branches_covered": 267
+    },
+    "cli-contract": {
+     "lines_covered": 758,
+     "branches_covered": 769
+    },
+    "examples": {
+     "lines_covered": 444,
+     "branches_covered": 381
+    },
+    "claims": {
+     "lines_covered": 260,
+     "branches_covered": 218
+    },
+    "g2-engines": {
+     "lines_covered": 456,
+     "branches_covered": 385
+    },
+    "g2-parity": {
+     "lines_covered": 270,
+     "branches_covered": 228
+    },
+    "cli-lsp": {
+     "lines_covered": 143,
+     "branches_covered": 118
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 210,
+     "branches_covered": 179
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 186,
+     "branches_covered": 154
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 203,
+     "branches_covered": 178
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 16,
+     "branches_covered": 32
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 5,
+     "branches_covered": 10
+    }
+   }
+  },
+  {
+   "file": "cli/repl.cpp",
+   "lines": {
+    "count": 1238,
+    "covered": 154,
+    "percent": 12.44
+   },
+   "branches": {
+    "count": 864,
+    "covered": 97,
+    "percent": 11.23
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 154,
+     "branches_covered": 97
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "codegen/mir_llvm.cpp",
+   "lines": {
+    "count": 5235,
+    "covered": 4117,
+    "percent": 78.64
+   },
+   "branches": {
+    "count": 3420,
+    "covered": 2425,
+    "percent": 70.91
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 3412,
+     "branches_covered": 1936
+    },
+    "cli-contract": {
+     "lines_covered": 774,
+     "branches_covered": 488
+    },
+    "examples": {
+     "lines_covered": 3354,
+     "branches_covered": 1976
+    },
+    "claims": {
+     "lines_covered": 3154,
+     "branches_covered": 1771
+    },
+    "g2-engines": {
+     "lines_covered": 2912,
+     "branches_covered": 1727
+    },
+    "g2-parity": {
+     "lines_covered": 2828,
+     "branches_covered": 1665
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 704,
+     "branches_covered": 480
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 800,
+     "branches_covered": 543
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 3159,
+     "branches_covered": 1896
+    }
+   }
+  },
+  {
+   "file": "codegen/mir_llvm_support.cpp",
+   "lines": {
+    "count": 434,
+    "covered": 397,
+    "percent": 91.47
+   },
+   "branches": {
+    "count": 176,
+    "covered": 120,
+    "percent": 68.18
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 382,
+     "branches_covered": 110
+    },
+    "cli-contract": {
+     "lines_covered": 335,
+     "branches_covered": 76
+    },
+    "examples": {
+     "lines_covered": 389,
+     "branches_covered": 111
+    },
+    "claims": {
+     "lines_covered": 381,
+     "branches_covered": 108
+    },
+    "g2-engines": {
+     "lines_covered": 373,
+     "branches_covered": 103
+    },
+    "g2-parity": {
+     "lines_covered": 377,
+     "branches_covered": 105
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 252,
+     "branches_covered": 55
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 333,
+     "branches_covered": 79
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 390,
+     "branches_covered": 115
+    }
+   }
+  },
+  {
+   "file": "codegen/mir_llvm_support.hpp",
+   "lines": {
+    "count": 1,
+    "covered": 1,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "codegen/native_build.cpp",
+   "lines": {
+    "count": 1315,
+    "covered": 443,
+    "percent": 33.69
+   },
+   "branches": {
+    "count": 917,
+    "covered": 229,
+    "percent": 24.97
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 286,
+     "branches_covered": 135
+    },
+    "cli-contract": {
+     "lines_covered": 339,
+     "branches_covered": 145
+    },
+    "examples": {
+     "lines_covered": 342,
+     "branches_covered": 150
+    },
+    "claims": {
+     "lines_covered": 304,
+     "branches_covered": 150
+    },
+    "g2-engines": {
+     "lines_covered": 310,
+     "branches_covered": 164
+    },
+    "g2-parity": {
+     "lines_covered": 266,
+     "branches_covered": 119
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 337,
+     "branches_covered": 163
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 335,
+     "branches_covered": 168
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 365,
+     "branches_covered": 168
+    }
+   }
+  },
+  {
+   "file": "frontend/duration.hpp",
+   "lines": {
+    "count": 34,
+    "covered": 34,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 22,
+    "covered": 19,
+    "percent": 86.36
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 31,
+     "branches_covered": 14
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 34,
+     "branches_covered": 19
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 31,
+     "branches_covered": 12
+    }
+   }
+  },
+  {
+   "file": "frontend/editor_text.hpp",
+   "lines": {
+    "count": 50,
+    "covered": 50,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 28,
+    "covered": 27,
+    "percent": 96.43
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 50,
+     "branches_covered": 27
+    },
+    "golden": {
+     "lines_covered": 37,
+     "branches_covered": 23
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 38,
+     "branches_covered": 16
+    },
+    "examples": {
+     "lines_covered": 25,
+     "branches_covered": 10
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 25,
+     "branches_covered": 13
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 42,
+     "branches_covered": 20
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 22,
+     "branches_covered": 9
+    }
+   }
+  },
+  {
+   "file": "frontend/float_bounds.hpp",
+   "lines": {
+    "count": 15,
+    "covered": 14,
+    "percent": 93.33
+   },
+   "branches": {
+    "count": 28,
+    "covered": 25,
+    "percent": 89.29
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 8,
+     "branches_covered": 18
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 10,
+     "branches_covered": 9
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 5,
+     "branches_covered": 7
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 5,
+     "branches_covered": 4
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 5,
+     "branches_covered": 4
+    }
+   }
+  },
+  {
+   "file": "frontend/format.cpp",
+   "lines": {
+    "count": 125,
+    "covered": 125,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 214,
+    "covered": 195,
+    "percent": 91.12
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 119,
+     "branches_covered": 158
+    },
+    "golden": {
+     "lines_covered": 125,
+     "branches_covered": 181
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 114,
+     "branches_covered": 122
+    },
+    "examples": {
+     "lines_covered": 122,
+     "branches_covered": 183
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 119,
+     "branches_covered": 142
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "frontend/i32.cpp",
+   "lines": {
+    "count": 302,
+    "covered": 242,
+    "percent": 80.13
+   },
+   "branches": {
+    "count": 302,
+    "covered": 224,
+    "percent": 74.17
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 100,
+     "branches_covered": 81
+    },
+    "golden": {
+     "lines_covered": 43,
+     "branches_covered": 25
+    },
+    "diagnostics": {
+     "lines_covered": 191,
+     "branches_covered": 156
+    },
+    "cli-contract": {
+     "lines_covered": 58,
+     "branches_covered": 35
+    },
+    "examples": {
+     "lines_covered": 148,
+     "branches_covered": 108
+    },
+    "claims": {
+     "lines_covered": 139,
+     "branches_covered": 98
+    },
+    "g2-engines": {
+     "lines_covered": 76,
+     "branches_covered": 58
+    },
+    "g2-parity": {
+     "lines_covered": 188,
+     "branches_covered": 169
+    },
+    "cli-lsp": {
+     "lines_covered": 50,
+     "branches_covered": 38
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 43,
+     "branches_covered": 23
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 39,
+     "branches_covered": 19
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 46,
+     "branches_covered": 30
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 106,
+     "branches_covered": 89
+    }
+   }
+  },
+  {
+   "file": "frontend/i32.hpp",
+   "lines": {
+    "count": 7,
+    "covered": 7,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 4,
+    "covered": 4,
+    "percent": 100.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 7,
+     "branches_covered": 4
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 4,
+     "branches_covered": 1
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 4,
+     "branches_covered": 1
+    },
+    "claims": {
+     "lines_covered": 4,
+     "branches_covered": 1
+    },
+    "g2-engines": {
+     "lines_covered": 7,
+     "branches_covered": 4
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 7,
+     "branches_covered": 3
+    }
+   }
+  },
+  {
+   "file": "frontend/integer_unit_convert.hpp",
+   "lines": {
+    "count": 81,
+    "covered": 49,
+    "percent": 60.49
+   },
+   "branches": {
+    "count": 56,
+    "covered": 21,
+    "percent": 37.5
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 48,
+     "branches_covered": 20
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 25,
+     "branches_covered": 7
+    }
+   }
+  },
+  {
+   "file": "frontend/modules.cpp",
+   "lines": {
+    "count": 884,
+    "covered": 623,
+    "percent": 70.48
+   },
+   "branches": {
+    "count": 808,
+    "covered": 364,
+    "percent": 45.05
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 13,
+     "branches_covered": 8
+    },
+    "golden": {
+     "lines_covered": 103,
+     "branches_covered": 28
+    },
+    "diagnostics": {
+     "lines_covered": 379,
+     "branches_covered": 212
+    },
+    "cli-contract": {
+     "lines_covered": 108,
+     "branches_covered": 30
+    },
+    "examples": {
+     "lines_covered": 369,
+     "branches_covered": 183
+    },
+    "claims": {
+     "lines_covered": 323,
+     "branches_covered": 170
+    },
+    "g2-engines": {
+     "lines_covered": 258,
+     "branches_covered": 133
+    },
+    "g2-parity": {
+     "lines_covered": 94,
+     "branches_covered": 25
+    },
+    "cli-lsp": {
+     "lines_covered": 509,
+     "branches_covered": 246
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 215,
+     "branches_covered": 95
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 334,
+     "branches_covered": 157
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 94,
+     "branches_covered": 25
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 42,
+     "branches_covered": 11
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 490,
+     "branches_covered": 292
+    }
+   }
+  },
+  {
+   "file": "frontend/navigation.cpp",
+   "lines": {
+    "count": 663,
+    "covered": 454,
+    "percent": 68.48
+   },
+   "branches": {
+    "count": 648,
+    "covered": 329,
+    "percent": 50.77
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 284,
+     "branches_covered": 190
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 447,
+     "branches_covered": 315
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "frontend/parse.cpp",
+   "lines": {
+    "count": 3477,
+    "covered": 3031,
+    "percent": 87.17
+   },
+   "branches": {
+    "count": 2490,
+    "covered": 1826,
+    "percent": 73.33
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1964,
+     "branches_covered": 1066
+    },
+    "golden": {
+     "lines_covered": 1572,
+     "branches_covered": 819
+    },
+    "diagnostics": {
+     "lines_covered": 2467,
+     "branches_covered": 1336
+    },
+    "cli-contract": {
+     "lines_covered": 898,
+     "branches_covered": 475
+    },
+    "examples": {
+     "lines_covered": 2359,
+     "branches_covered": 1289
+    },
+    "claims": {
+     "lines_covered": 1757,
+     "branches_covered": 949
+    },
+    "g2-engines": {
+     "lines_covered": 1538,
+     "branches_covered": 838
+    },
+    "g2-parity": {
+     "lines_covered": 1360,
+     "branches_covered": 712
+    },
+    "cli-lsp": {
+     "lines_covered": 1644,
+     "branches_covered": 881
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 519,
+     "branches_covered": 242
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 1423,
+     "branches_covered": 695
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 844,
+     "branches_covered": 423
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 2308,
+     "branches_covered": 1370
+    }
+   }
+  },
+  {
+   "file": "frontend/parse_lexer.hpp",
+   "lines": {
+    "count": 416,
+    "covered": 400,
+    "percent": 96.15
+   },
+   "branches": {
+    "count": 362,
+    "covered": 325,
+    "percent": 89.78
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 326,
+     "branches_covered": 254
+    },
+    "golden": {
+     "lines_covered": 263,
+     "branches_covered": 198
+    },
+    "diagnostics": {
+     "lines_covered": 331,
+     "branches_covered": 265
+    },
+    "cli-contract": {
+     "lines_covered": 157,
+     "branches_covered": 121
+    },
+    "examples": {
+     "lines_covered": 276,
+     "branches_covered": 218
+    },
+    "claims": {
+     "lines_covered": 194,
+     "branches_covered": 151
+    },
+    "g2-engines": {
+     "lines_covered": 258,
+     "branches_covered": 206
+    },
+    "g2-parity": {
+     "lines_covered": 257,
+     "branches_covered": 206
+    },
+    "cli-lsp": {
+     "lines_covered": 215,
+     "branches_covered": 177
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 156,
+     "branches_covered": 95
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 223,
+     "branches_covered": 174
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 166,
+     "branches_covered": 111
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 324,
+     "branches_covered": 259
+    }
+   }
+  },
+  {
+   "file": "frontend/project.cpp",
+   "lines": {
+    "count": 509,
+    "covered": 350,
+    "percent": 68.76
+   },
+   "branches": {
+    "count": 356,
+    "covered": 169,
+    "percent": 47.47
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 27,
+     "branches_covered": 4
+    },
+    "cli-contract": {
+     "lines_covered": 30,
+     "branches_covered": 5
+    },
+    "examples": {
+     "lines_covered": 28,
+     "branches_covered": 4
+    },
+    "claims": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 28,
+     "branches_covered": 3
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 244,
+     "branches_covered": 107
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 310,
+     "branches_covered": 141
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 90,
+     "branches_covered": 45
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "frontend/spatial.cpp",
+   "lines": {
+    "count": 56,
+    "covered": 56,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 20,
+    "covered": 19,
+    "percent": 95.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 55,
+     "branches_covered": 15
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 8,
+     "branches_covered": 3
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 55,
+     "branches_covered": 16
+    },
+    "claims": {
+     "lines_covered": 55,
+     "branches_covered": 17
+    },
+    "g2-engines": {
+     "lines_covered": 56,
+     "branches_covered": 19
+    },
+    "g2-parity": {
+     "lines_covered": 55,
+     "branches_covered": 16
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 8,
+     "branches_covered": 2
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "frontend/syntax.hpp",
+   "lines": {
+    "count": 99,
+    "covered": 95,
+    "percent": 95.96
+   },
+   "branches": {
+    "count": 138,
+    "covered": 117,
+    "percent": 84.78
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 76,
+     "branches_covered": 92
+    },
+    "golden": {
+     "lines_covered": 36,
+     "branches_covered": 27
+    },
+    "diagnostics": {
+     "lines_covered": 83,
+     "branches_covered": 90
+    },
+    "cli-contract": {
+     "lines_covered": 40,
+     "branches_covered": 30
+    },
+    "examples": {
+     "lines_covered": 89,
+     "branches_covered": 99
+    },
+    "claims": {
+     "lines_covered": 63,
+     "branches_covered": 74
+    },
+    "g2-engines": {
+     "lines_covered": 67,
+     "branches_covered": 67
+    },
+    "g2-parity": {
+     "lines_covered": 45,
+     "branches_covered": 51
+    },
+    "cli-lsp": {
+     "lines_covered": 63,
+     "branches_covered": 72
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 44,
+     "branches_covered": 33
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 47,
+     "branches_covered": 46
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 45,
+     "branches_covered": 35
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 85,
+     "branches_covered": 98
+    }
+   }
+  },
+  {
+   "file": "frontend/trace_links.hpp",
+   "lines": {
+    "count": 15,
+    "covered": 15,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 26,
+    "covered": 25,
+    "percent": 96.15
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 15,
+     "branches_covered": 25
+    },
+    "golden": {
+     "lines_covered": 14,
+     "branches_covered": 13
+    },
+    "diagnostics": {
+     "lines_covered": 14,
+     "branches_covered": 14
+    },
+    "cli-contract": {
+     "lines_covered": 15,
+     "branches_covered": 18
+    },
+    "examples": {
+     "lines_covered": 14,
+     "branches_covered": 13
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 14,
+     "branches_covered": 13
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 14,
+     "branches_covered": 11
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 14,
+     "branches_covered": 13
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 14,
+     "branches_covered": 13
+    }
+   }
+  },
+  {
+   "file": "frontend/units.cpp",
+   "lines": {
+    "count": 522,
+    "covered": 509,
+    "percent": 97.51
+   },
+   "branches": {
+    "count": 368,
+    "covered": 331,
+    "percent": 89.95
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 468,
+     "branches_covered": 300
+    },
+    "golden": {
+     "lines_covered": 76,
+     "branches_covered": 38
+    },
+    "diagnostics": {
+     "lines_covered": 342,
+     "branches_covered": 213
+    },
+    "cli-contract": {
+     "lines_covered": 93,
+     "branches_covered": 63
+    },
+    "examples": {
+     "lines_covered": 300,
+     "branches_covered": 205
+    },
+    "claims": {
+     "lines_covered": 283,
+     "branches_covered": 190
+    },
+    "g2-engines": {
+     "lines_covered": 261,
+     "branches_covered": 163
+    },
+    "g2-parity": {
+     "lines_covered": 220,
+     "branches_covered": 152
+    },
+    "cli-lsp": {
+     "lines_covered": 87,
+     "branches_covered": 42
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 76,
+     "branches_covered": 38
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 76,
+     "branches_covered": 38
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 76,
+     "branches_covered": 38
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 444,
+     "branches_covered": 275
+    }
+   }
+  },
+  {
+   "file": "frontend/units.hpp",
+   "lines": {
+    "count": 1,
+    "covered": 1,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/mir.hpp",
+   "lines": {
+    "count": 48,
+    "covered": 39,
+    "percent": 81.25
+   },
+   "branches": {
+    "count": 50,
+    "covered": 39,
+    "percent": 78.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 17,
+     "branches_covered": 10
+    },
+    "golden": {
+     "lines_covered": 8,
+     "branches_covered": 3
+    },
+    "diagnostics": {
+     "lines_covered": 22,
+     "branches_covered": 22
+    },
+    "cli-contract": {
+     "lines_covered": 11,
+     "branches_covered": 8
+    },
+    "examples": {
+     "lines_covered": 32,
+     "branches_covered": 29
+    },
+    "claims": {
+     "lines_covered": 22,
+     "branches_covered": 23
+    },
+    "g2-engines": {
+     "lines_covered": 34,
+     "branches_covered": 30
+    },
+    "g2-parity": {
+     "lines_covered": 32,
+     "branches_covered": 30
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 8,
+     "branches_covered": 3
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 14,
+     "branches_covered": 10
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 31,
+     "branches_covered": 31
+    }
+   }
+  },
+  {
+   "file": "mir/mir_breakpoints.cpp",
+   "lines": {
+    "count": 175,
+    "covered": 55,
+    "percent": 31.43
+   },
+   "branches": {
+    "count": 170,
+    "covered": 35,
+    "percent": 20.59
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 13,
+     "branches_covered": 11
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 55,
+     "branches_covered": 35
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/mir_debug.cpp",
+   "lines": {
+    "count": 1103,
+    "covered": 311,
+    "percent": 28.2
+   },
+   "branches": {
+    "count": 966,
+    "covered": 169,
+    "percent": 17.49
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 127,
+     "branches_covered": 63
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 285,
+     "branches_covered": 139
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/mir_lower.cpp",
+   "lines": {
+    "count": 2948,
+    "covered": 2729,
+    "percent": 92.57
+   },
+   "branches": {
+    "count": 1906,
+    "covered": 1564,
+    "percent": 82.06
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1028,
+     "branches_covered": 814
+    },
+    "golden": {
+     "lines_covered": 368,
+     "branches_covered": 343
+    },
+    "diagnostics": {
+     "lines_covered": 2417,
+     "branches_covered": 1308
+    },
+    "cli-contract": {
+     "lines_covered": 508,
+     "branches_covered": 527
+    },
+    "examples": {
+     "lines_covered": 1774,
+     "branches_covered": 1215
+    },
+    "claims": {
+     "lines_covered": 1497,
+     "branches_covered": 1051
+    },
+    "g2-engines": {
+     "lines_covered": 1250,
+     "branches_covered": 1023
+    },
+    "g2-parity": {
+     "lines_covered": 1267,
+     "branches_covered": 963
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 387,
+     "branches_covered": 369
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 540,
+     "branches_covered": 469
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1894,
+     "branches_covered": 1301
+    }
+   }
+  },
+  {
+   "file": "mir/mir_reload.cpp",
+   "lines": {
+    "count": 317,
+    "covered": 137,
+    "percent": 43.22
+   },
+   "branches": {
+    "count": 260,
+    "covered": 65,
+    "percent": 25.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 20,
+     "branches_covered": 11
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 137,
+     "branches_covered": 64
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/mir_reload.hpp",
+   "lines": {
+    "count": 12,
+    "covered": 4,
+    "percent": 33.33
+   },
+   "branches": {
+    "count": 20,
+    "covered": 0,
+    "percent": 0.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 4,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/mir_vm.cpp",
+   "lines": {
+    "count": 3289,
+    "covered": 2530,
+    "percent": 76.92
+   },
+   "branches": {
+    "count": 2052,
+    "covered": 1425,
+    "percent": 69.44
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 965,
+     "branches_covered": 685
+    },
+    "golden": {
+     "lines_covered": 187,
+     "branches_covered": 272
+    },
+    "diagnostics": {
+     "lines_covered": 2032,
+     "branches_covered": 1076
+    },
+    "cli-contract": {
+     "lines_covered": 558,
+     "branches_covered": 439
+    },
+    "examples": {
+     "lines_covered": 1719,
+     "branches_covered": 946
+    },
+    "claims": {
+     "lines_covered": 1666,
+     "branches_covered": 913
+    },
+    "g2-engines": {
+     "lines_covered": 1583,
+     "branches_covered": 980
+    },
+    "g2-parity": {
+     "lines_covered": 1524,
+     "branches_covered": 922
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 363,
+     "branches_covered": 362
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1567,
+     "branches_covered": 921
+    }
+   }
+  },
+  {
+   "file": "mir/recording.cpp",
+   "lines": {
+    "count": 376,
+    "covered": 216,
+    "percent": 57.45
+   },
+   "branches": {
+    "count": 564,
+    "covered": 156,
+    "percent": 27.66
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 103,
+     "branches_covered": 81
+    },
+    "cli-contract": {
+     "lines_covered": 156,
+     "branches_covered": 92
+    },
+    "examples": {
+     "lines_covered": 103,
+     "branches_covered": 84
+    },
+    "claims": {
+     "lines_covered": 103,
+     "branches_covered": 77
+    },
+    "g2-engines": {
+     "lines_covered": 189,
+     "branches_covered": 129
+    },
+    "g2-parity": {
+     "lines_covered": 62,
+     "branches_covered": 40
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 92,
+     "branches_covered": 66
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 62,
+     "branches_covered": 40
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "mir/recording.hpp",
+   "lines": {
+    "count": 22,
+    "covered": 19,
+    "percent": 86.36
+   },
+   "branches": {
+    "count": 30,
+    "covered": 11,
+    "percent": 36.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 1,
+     "branches_covered": 2
+    },
+    "cli-contract": {
+     "lines_covered": 13,
+     "branches_covered": 8
+    },
+    "examples": {
+     "lines_covered": 1,
+     "branches_covered": 2
+    },
+    "claims": {
+     "lines_covered": 1,
+     "branches_covered": 2
+    },
+    "g2-engines": {
+     "lines_covered": 11,
+     "branches_covered": 8
+    },
+    "g2-parity": {
+     "lines_covered": 1,
+     "branches_covered": 1
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 1,
+     "branches_covered": 1
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 1,
+     "branches_covered": 1
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/recording_file.cpp",
+   "lines": {
+    "count": 538,
+    "covered": 243,
+    "percent": 45.17
+   },
+   "branches": {
+    "count": 462,
+    "covered": 115,
+    "percent": 24.89
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 227,
+     "branches_covered": 108
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 79,
+     "branches_covered": 40
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 24,
+     "branches_covered": 8
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 24,
+     "branches_covered": 8
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "mir/reload_interface.cpp",
+   "lines": {
+    "count": 278,
+    "covered": 197,
+    "percent": 70.86
+   },
+   "branches": {
+    "count": 318,
+    "covered": 135,
+    "percent": 42.45
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 172,
+     "branches_covered": 115
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 104,
+     "branches_covered": 63
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 124,
+     "branches_covered": 66
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/replay_fingerprint.cpp",
+   "lines": {
+    "count": 36,
+    "covered": 36,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 24,
+    "covered": 22,
+    "percent": 91.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 36,
+     "branches_covered": 22
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 30,
+     "branches_covered": 9
+    },
+    "cli-contract": {
+     "lines_covered": 36,
+     "branches_covered": 15
+    },
+    "examples": {
+     "lines_covered": 30,
+     "branches_covered": 9
+    },
+    "claims": {
+     "lines_covered": 30,
+     "branches_covered": 9
+    },
+    "g2-engines": {
+     "lines_covered": 36,
+     "branches_covered": 14
+    },
+    "g2-parity": {
+     "lines_covered": 22,
+     "branches_covered": 2
+    },
+    "cli-lsp": {
+     "lines_covered": 13,
+     "branches_covered": 2
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 21,
+     "branches_covered": 9
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 30,
+     "branches_covered": 10
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 30,
+     "branches_covered": 9
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 13,
+     "branches_covered": 2
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "mir/routine.hpp",
+   "lines": {
+    "count": 80,
+    "covered": 75,
+    "percent": 93.75
+   },
+   "branches": {
+    "count": 30,
+    "covered": 20,
+    "percent": 66.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "golden": {
+     "lines_covered": 74,
+     "branches_covered": 17
+    },
+    "diagnostics": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "cli-contract": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "examples": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "claims": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "g2-engines": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "g2-parity": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    },
+    "cli-lsp": {
+     "lines_covered": 75,
+     "branches_covered": 18
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 74,
+     "branches_covered": 17
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 75,
+     "branches_covered": 20
+    }
+   }
+  },
+  {
+   "file": "mir/schedule_path.cpp",
+   "lines": {
+    "count": 96,
+    "covered": 96,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 50,
+    "covered": 49,
+    "percent": 98.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 96,
+     "branches_covered": 49
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 63,
+     "branches_covered": 25
+    },
+    "examples": {
+     "lines_covered": 78,
+     "branches_covered": 35
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 73,
+     "branches_covered": 34
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "mir/schedule_path.hpp",
+   "lines": {
+    "count": 1,
+    "covered": 1,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/schedule_tape.cpp",
+   "lines": {
+    "count": 71,
+    "covered": 33,
+    "percent": 46.48
+   },
+   "branches": {
+    "count": 30,
+    "covered": 15,
+    "percent": 50.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 7,
+     "branches_covered": 1
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 30,
+     "branches_covered": 14
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "mir/schedule_tape.hpp",
+   "lines": {
+    "count": 3,
+    "covered": 1,
+    "percent": 33.33
+   },
+   "branches": {
+    "count": 2,
+    "covered": 0,
+    "percent": 0.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/trace_hit.hpp",
+   "lines": {
+    "count": 63,
+    "covered": 63,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 24,
+    "covered": 24,
+    "percent": 100.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 63,
+     "branches_covered": 24
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 11,
+     "branches_covered": 2
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 49,
+     "branches_covered": 13
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "mir/trace_site.hpp",
+   "lines": {
+    "count": 5,
+    "covered": 4,
+    "percent": 80.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 4,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/arc_storage.hpp",
+   "lines": {
+    "count": 3,
+    "covered": 3,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/io_reactor.cpp",
+   "lines": {
+    "count": 258,
+    "covered": 136,
+    "percent": 52.71
+   },
+   "branches": {
+    "count": 149,
+    "covered": 55,
+    "percent": 36.91
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 136,
+     "branches_covered": 55
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/io_reactor.hpp",
+   "lines": {
+    "count": 3,
+    "covered": 2,
+    "percent": 66.67
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 2,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/live_io.cpp",
+   "lines": {
+    "count": 1739,
+    "covered": 443,
+    "percent": 25.47
+   },
+   "branches": {
+    "count": 1475,
+    "covered": 296,
+    "percent": 20.07
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 59,
+     "branches_covered": 80
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 213,
+     "branches_covered": 171
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 179,
+     "branches_covered": 135
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 138,
+     "branches_covered": 96
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 94,
+     "branches_covered": 50
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 117,
+     "branches_covered": 74
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 51,
+     "branches_covered": 76
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/live_io.hpp",
+   "lines": {
+    "count": 45,
+    "covered": 45,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 102,
+    "covered": 78,
+    "percent": 76.47
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 44,
+     "branches_covered": 57
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 44,
+     "branches_covered": 65
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 45,
+     "branches_covered": 65
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 40,
+     "branches_covered": 56
+    }
+   }
+  },
+  {
+   "file": "runtime/native_arrays.cpp",
+   "lines": {
+    "count": 80,
+    "covered": 74,
+    "percent": 92.5
+   },
+   "branches": {
+    "count": 62,
+    "covered": 41,
+    "percent": 66.13
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 74,
+     "branches_covered": 41
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/native_cell.hpp",
+   "lines": {
+    "count": 12,
+    "covered": 12,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 4,
+    "covered": 2,
+    "percent": 50.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 12,
+     "branches_covered": 2
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/native_object.cpp",
+   "lines": {
+    "count": 49,
+    "covered": 14,
+    "percent": 28.57
+   },
+   "branches": {
+    "count": 8,
+    "covered": 2,
+    "percent": 25.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 14,
+     "branches_covered": 2
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/native_object.hpp",
+   "lines": {
+    "count": 11,
+    "covered": 0,
+    "percent": 0.0
+   },
+   "branches": {
+    "count": 10,
+    "covered": 0,
+    "percent": 0.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/native_text.cpp",
+   "lines": {
+    "count": 611,
+    "covered": 133,
+    "percent": 21.77
+   },
+   "branches": {
+    "count": 394,
+    "covered": 73,
+    "percent": 18.53
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 17,
+     "branches_covered": 6
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 20,
+     "branches_covered": 15
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 116,
+     "branches_covered": 67
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/scalar_io.cpp",
+   "lines": {
+    "count": 577,
+    "covered": 335,
+    "percent": 58.06
+   },
+   "branches": {
+    "count": 422,
+    "covered": 241,
+    "percent": 57.11
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 176,
+     "branches_covered": 149
+    },
+    "golden": {
+     "lines_covered": 12,
+     "branches_covered": 7
+    },
+    "diagnostics": {
+     "lines_covered": 252,
+     "branches_covered": 116
+    },
+    "cli-contract": {
+     "lines_covered": 67,
+     "branches_covered": 33
+    },
+    "examples": {
+     "lines_covered": 197,
+     "branches_covered": 104
+    },
+    "claims": {
+     "lines_covered": 116,
+     "branches_covered": 57
+    },
+    "g2-engines": {
+     "lines_covered": 137,
+     "branches_covered": 94
+    },
+    "g2-parity": {
+     "lines_covered": 128,
+     "branches_covered": 68
+    },
+    "cli-lsp": {
+     "lines_covered": 39,
+     "branches_covered": 32
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 12,
+     "branches_covered": 7
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 9,
+     "branches_covered": 6
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 12,
+     "branches_covered": 8
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 9,
+     "branches_covered": 5
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 169,
+     "branches_covered": 73
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/scheduler.cpp",
+   "lines": {
+    "count": 830,
+    "covered": 632,
+    "percent": 76.14
+   },
+   "branches": {
+    "count": 546,
+    "covered": 338,
+    "percent": 61.9
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 227,
+     "branches_covered": 87
+    },
+    "golden": {
+     "lines_covered": 110,
+     "branches_covered": 31
+    },
+    "diagnostics": {
+     "lines_covered": 530,
+     "branches_covered": 262
+    },
+    "cli-contract": {
+     "lines_covered": 323,
+     "branches_covered": 148
+    },
+    "examples": {
+     "lines_covered": 510,
+     "branches_covered": 253
+    },
+    "claims": {
+     "lines_covered": 403,
+     "branches_covered": 170
+    },
+    "g2-engines": {
+     "lines_covered": 625,
+     "branches_covered": 325
+    },
+    "g2-parity": {
+     "lines_covered": 516,
+     "branches_covered": 247
+    },
+    "cli-lsp": {
+     "lines_covered": 140,
+     "branches_covered": 42
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 110,
+     "branches_covered": 31
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 531,
+     "branches_covered": 253
+    }
+   },
+   "note": "네이티브 런타임(rt-*.o, -O2 고정)에도 들어간다. 처리계 실행 파일 안의 실행만 집계했다"
+  },
+  {
+   "file": "runtime/scheduler.hpp",
+   "lines": {
+    "count": 5,
+    "covered": 5,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 2,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 2,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 3,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 2,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/sync_storage.hpp",
+   "lines": {
+    "count": 116,
+    "covered": 114,
+    "percent": 98.28
+   },
+   "branches": {
+    "count": 64,
+    "covered": 35,
+    "percent": 54.69
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 114,
+     "branches_covered": 28
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 100,
+     "branches_covered": 33
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "runtime/vector_retain.hpp",
+   "lines": {
+    "count": 19,
+    "covered": 16,
+    "percent": 84.21
+   },
+   "branches": {
+    "count": 12,
+    "covered": 6,
+    "percent": 50.0
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 4,
+     "branches_covered": 2
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 16,
+     "branches_covered": 5
+    },
+    "claims": {
+     "lines_covered": 2,
+     "branches_covered": 1
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 16,
+     "branches_covered": 6
+    }
+   }
+  },
+  {
+   "file": "typeck/analysis.hpp",
+   "lines": {
+    "count": 59,
+    "covered": 59,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 62,
+    "covered": 55,
+    "percent": 88.71
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 35,
+     "branches_covered": 21
+    },
+    "golden": {
+     "lines_covered": 13,
+     "branches_covered": 5
+    },
+    "diagnostics": {
+     "lines_covered": 53,
+     "branches_covered": 36
+    },
+    "cli-contract": {
+     "lines_covered": 17,
+     "branches_covered": 6
+    },
+    "examples": {
+     "lines_covered": 53,
+     "branches_covered": 42
+    },
+    "claims": {
+     "lines_covered": 46,
+     "branches_covered": 37
+    },
+    "g2-engines": {
+     "lines_covered": 37,
+     "branches_covered": 25
+    },
+    "g2-parity": {
+     "lines_covered": 38,
+     "branches_covered": 27
+    },
+    "cli-lsp": {
+     "lines_covered": 33,
+     "branches_covered": 15
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 9,
+     "branches_covered": 3
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 12,
+     "branches_covered": 4
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 15,
+     "branches_covered": 6
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 59,
+     "branches_covered": 55
+    }
+   }
+  },
+  {
+   "file": "typeck/engine.cpp",
+   "lines": {
+    "count": 1291,
+    "covered": 640,
+    "percent": 49.57
+   },
+   "branches": {
+    "count": 978,
+    "covered": 272,
+    "percent": 27.81
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 231,
+     "branches_covered": 110
+    },
+    "golden": {
+     "lines_covered": 123,
+     "branches_covered": 39
+    },
+    "diagnostics": {
+     "lines_covered": 253,
+     "branches_covered": 132
+    },
+    "cli-contract": {
+     "lines_covered": 234,
+     "branches_covered": 74
+    },
+    "examples": {
+     "lines_covered": 466,
+     "branches_covered": 188
+    },
+    "claims": {
+     "lines_covered": 247,
+     "branches_covered": 118
+    },
+    "g2-engines": {
+     "lines_covered": 137,
+     "branches_covered": 61
+    },
+    "g2-parity": {
+     "lines_covered": 178,
+     "branches_covered": 77
+    },
+    "cli-lsp": {
+     "lines_covered": 431,
+     "branches_covered": 160
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 115,
+     "branches_covered": 37
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 118,
+     "branches_covered": 37
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 373,
+     "branches_covered": 119
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 518,
+     "branches_covered": 223
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_checker.hpp",
+   "lines": {
+    "count": 1064,
+    "covered": 980,
+    "percent": 92.11
+   },
+   "branches": {
+    "count": 950,
+    "covered": 759,
+    "percent": 79.89
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 616,
+     "branches_covered": 320
+    },
+    "golden": {
+     "lines_covered": 239,
+     "branches_covered": 87
+    },
+    "diagnostics": {
+     "lines_covered": 786,
+     "branches_covered": 486
+    },
+    "cli-contract": {
+     "lines_covered": 274,
+     "branches_covered": 115
+    },
+    "examples": {
+     "lines_covered": 763,
+     "branches_covered": 464
+    },
+    "claims": {
+     "lines_covered": 688,
+     "branches_covered": 404
+    },
+    "g2-engines": {
+     "lines_covered": 411,
+     "branches_covered": 211
+    },
+    "g2-parity": {
+     "lines_covered": 552,
+     "branches_covered": 271
+    },
+    "cli-lsp": {
+     "lines_covered": 415,
+     "branches_covered": 206
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 192,
+     "branches_covered": 69
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 192,
+     "branches_covered": 69
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 310,
+     "branches_covered": 135
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 952,
+     "branches_covered": 713
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_checker_calls.cpp",
+   "lines": {
+    "count": 2468,
+    "covered": 2125,
+    "percent": 86.1
+   },
+   "branches": {
+    "count": 1954,
+    "covered": 1441,
+    "percent": 73.75
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 807,
+     "branches_covered": 533
+    },
+    "golden": {
+     "lines_covered": 89,
+     "branches_covered": 43
+    },
+    "diagnostics": {
+     "lines_covered": 1821,
+     "branches_covered": 1095
+    },
+    "cli-contract": {
+     "lines_covered": 543,
+     "branches_covered": 259
+    },
+    "examples": {
+     "lines_covered": 1283,
+     "branches_covered": 808
+    },
+    "claims": {
+     "lines_covered": 1220,
+     "branches_covered": 783
+    },
+    "g2-engines": {
+     "lines_covered": 800,
+     "branches_covered": 438
+    },
+    "g2-parity": {
+     "lines_covered": 900,
+     "branches_covered": 509
+    },
+    "cli-lsp": {
+     "lines_covered": 434,
+     "branches_covered": 251
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 197,
+     "branches_covered": 109
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 197,
+     "branches_covered": 109
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 304,
+     "branches_covered": 136
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1554,
+     "branches_covered": 1098
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_checker_decls.cpp",
+   "lines": {
+    "count": 5171,
+    "covered": 3711,
+    "percent": 71.77
+   },
+   "branches": {
+    "count": 4248,
+    "covered": 2494,
+    "percent": 58.71
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1438,
+     "branches_covered": 928
+    },
+    "golden": {
+     "lines_covered": 661,
+     "branches_covered": 341
+    },
+    "diagnostics": {
+     "lines_covered": 2956,
+     "branches_covered": 1659
+    },
+    "cli-contract": {
+     "lines_covered": 614,
+     "branches_covered": 368
+    },
+    "examples": {
+     "lines_covered": 2600,
+     "branches_covered": 1439
+    },
+    "claims": {
+     "lines_covered": 1646,
+     "branches_covered": 993
+    },
+    "g2-engines": {
+     "lines_covered": 939,
+     "branches_covered": 605
+    },
+    "g2-parity": {
+     "lines_covered": 1146,
+     "branches_covered": 671
+    },
+    "cli-lsp": {
+     "lines_covered": 1048,
+     "branches_covered": 638
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 349,
+     "branches_covered": 183
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 349,
+     "branches_covered": 183
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 600,
+     "branches_covered": 329
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 2741,
+     "branches_covered": 2000
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_checker_expr.cpp",
+   "lines": {
+    "count": 2057,
+    "covered": 1819,
+    "percent": 88.43
+   },
+   "branches": {
+    "count": 2260,
+    "covered": 1816,
+    "percent": 80.35
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1070,
+     "branches_covered": 978
+    },
+    "golden": {
+     "lines_covered": 133,
+     "branches_covered": 121
+    },
+    "diagnostics": {
+     "lines_covered": 1510,
+     "branches_covered": 1290
+    },
+    "cli-contract": {
+     "lines_covered": 231,
+     "branches_covered": 246
+    },
+    "examples": {
+     "lines_covered": 1245,
+     "branches_covered": 1128
+    },
+    "claims": {
+     "lines_covered": 1129,
+     "branches_covered": 1025
+    },
+    "g2-engines": {
+     "lines_covered": 923,
+     "branches_covered": 828
+    },
+    "g2-parity": {
+     "lines_covered": 888,
+     "branches_covered": 872
+    },
+    "cli-lsp": {
+     "lines_covered": 692,
+     "branches_covered": 658
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 70,
+     "branches_covered": 87
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 70,
+     "branches_covered": 87
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 304,
+     "branches_covered": 272
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1684,
+     "branches_covered": 1641
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_internal.hpp",
+   "lines": {
+    "count": 62,
+    "covered": 32,
+    "percent": 51.61
+   },
+   "branches": {
+    "count": 58,
+    "covered": 30,
+    "percent": 51.72
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 31,
+     "branches_covered": 20
+    },
+    "golden": {
+     "lines_covered": 24,
+     "branches_covered": 11
+    },
+    "diagnostics": {
+     "lines_covered": 31,
+     "branches_covered": 23
+    },
+    "cli-contract": {
+     "lines_covered": 26,
+     "branches_covered": 12
+    },
+    "examples": {
+     "lines_covered": 32,
+     "branches_covered": 29
+    },
+    "claims": {
+     "lines_covered": 32,
+     "branches_covered": 22
+    },
+    "g2-engines": {
+     "lines_covered": 32,
+     "branches_covered": 30
+    },
+    "g2-parity": {
+     "lines_covered": 32,
+     "branches_covered": 29
+    },
+    "cli-lsp": {
+     "lines_covered": 26,
+     "branches_covered": 20
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 32,
+     "branches_covered": 29
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_interpreter.cpp",
+   "lines": {
+    "count": 3172,
+    "covered": 2837,
+    "percent": 89.44
+   },
+   "branches": {
+    "count": 2190,
+    "covered": 1784,
+    "percent": 81.46
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 845,
+     "branches_covered": 744
+    },
+    "golden": {
+     "lines_covered": 210,
+     "branches_covered": 273
+    },
+    "diagnostics": {
+     "lines_covered": 2297,
+     "branches_covered": 1355
+    },
+    "cli-contract": {
+     "lines_covered": 665,
+     "branches_covered": 616
+    },
+    "examples": {
+     "lines_covered": 2086,
+     "branches_covered": 1323
+    },
+    "claims": {
+     "lines_covered": 1701,
+     "branches_covered": 1118
+    },
+    "g2-engines": {
+     "lines_covered": 1558,
+     "branches_covered": 1112
+    },
+    "g2-parity": {
+     "lines_covered": 1533,
+     "branches_covered": 1047
+    },
+    "cli-lsp": {
+     "lines_covered": 263,
+     "branches_covered": 281
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 295,
+     "branches_covered": 329
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1925,
+     "branches_covered": 1305
+    }
+   }
+  },
+  {
+   "file": "typeck/engine_types.cpp",
+   "lines": {
+    "count": 829,
+    "covered": 754,
+    "percent": 90.95
+   },
+   "branches": {
+    "count": 930,
+    "covered": 713,
+    "percent": 76.67
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 350,
+     "branches_covered": 346
+    },
+    "golden": {
+     "lines_covered": 161,
+     "branches_covered": 158
+    },
+    "diagnostics": {
+     "lines_covered": 669,
+     "branches_covered": 579
+    },
+    "cli-contract": {
+     "lines_covered": 223,
+     "branches_covered": 214
+    },
+    "examples": {
+     "lines_covered": 558,
+     "branches_covered": 506
+    },
+    "claims": {
+     "lines_covered": 539,
+     "branches_covered": 481
+    },
+    "g2-engines": {
+     "lines_covered": 477,
+     "branches_covered": 407
+    },
+    "g2-parity": {
+     "lines_covered": 449,
+     "branches_covered": 397
+    },
+    "cli-lsp": {
+     "lines_covered": 338,
+     "branches_covered": 317
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 111,
+     "branches_covered": 95
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 111,
+     "branches_covered": 95
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 143,
+     "branches_covered": 148
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 679,
+     "branches_covered": 628
+    }
+   }
+  },
+  {
+   "file": "typeck/ownership.cpp",
+   "lines": {
+    "count": 2112,
+    "covered": 1888,
+    "percent": 89.39
+   },
+   "branches": {
+    "count": 1795,
+    "covered": 1426,
+    "percent": 79.44
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 1581,
+     "branches_covered": 1181
+    },
+    "golden": {
+     "lines_covered": 354,
+     "branches_covered": 251
+    },
+    "diagnostics": {
+     "lines_covered": 1539,
+     "branches_covered": 1009
+    },
+    "cli-contract": {
+     "lines_covered": 133,
+     "branches_covered": 110
+    },
+    "examples": {
+     "lines_covered": 1525,
+     "branches_covered": 1026
+    },
+    "claims": {
+     "lines_covered": 1486,
+     "branches_covered": 983
+    },
+    "g2-engines": {
+     "lines_covered": 1191,
+     "branches_covered": 834
+    },
+    "g2-parity": {
+     "lines_covered": 1003,
+     "branches_covered": 679
+    },
+    "cli-lsp": {
+     "lines_covered": 975,
+     "branches_covered": 652
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1711,
+     "branches_covered": 1241
+    }
+   }
+  },
+  {
+   "file": "typeck/ownership.hpp",
+   "lines": {
+    "count": 1,
+    "covered": 1,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 0,
+    "covered": 0,
+    "percent": null
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "claims": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-engines": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "g2-parity": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-lsp": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 1,
+     "branches_covered": 0
+    }
+   }
+  },
+  {
+   "file": "typeck/pattern_coverage.hpp",
+   "lines": {
+    "count": 25,
+    "covered": 25,
+    "percent": 100.0
+   },
+   "branches": {
+    "count": 18,
+    "covered": 17,
+    "percent": 94.44
+   },
+   "by_suite": {
+    "unit": {
+     "lines_covered": 25,
+     "branches_covered": 16
+    },
+    "golden": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "diagnostics": {
+     "lines_covered": 25,
+     "branches_covered": 16
+    },
+    "cli-contract": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "examples": {
+     "lines_covered": 25,
+     "branches_covered": 17
+    },
+    "claims": {
+     "lines_covered": 25,
+     "branches_covered": 16
+    },
+    "g2-engines": {
+     "lines_covered": 25,
+     "branches_covered": 16
+    },
+    "g2-parity": {
+     "lines_covered": 15,
+     "branches_covered": 9
+    },
+    "cli-lsp": {
+     "lines_covered": 25,
+     "branches_covered": 14
+    },
+    "cli-pkg-lock": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-sbom-provenance": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "cli-evidence-coverage": {
+     "lines_covered": 15,
+     "branches_covered": 7
+    },
+    "cli-seal-diagnostics": {
+     "lines_covered": 0,
+     "branches_covered": 0
+    },
+    "declarative-sal-runner": {
+     "lines_covered": 25,
+     "branches_covered": 16
+    }
+   }
+  }
+ ],
+ "totals": {
+  "lines": {
+   "count": 58729,
+   "covered": 42293,
+   "percent": 72.01
+  },
+  "branches": {
+   "count": 46286,
+   "covered": 27436,
+   "percent": 59.27
+  }
+ },
+ "not_measured": [
+  {
+   "file": "runtime/cpu_job_pool.cpp",
+   "reason": "계측 빌드에 들어가 계측되지만 이 묶음들에서 처리계 실행 파일이 부르지 않는다. 이 파일의 시험은 tests/g2/test_engines.py가 clang++로 따로 빌드하는 실행 파일(계측하지 않음)이 맡는다",
+   "lines": {
+    "count": 651,
+    "covered": 0
+   },
+   "branches": {
+    "count": 412,
+    "covered": 0
+   }
+  },
+  {
+   "file": "cli/cli_lsp.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/cli_recording.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/cli_subcommands.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/cli_test.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/cli_trace.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/git_history.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "cli/repl.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "frontend/format.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "frontend/modules.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "frontend/navigation.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "frontend/project.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "frontend/spatial.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "mir/mir_breakpoints.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "mir/reload_interface.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "mir/replay_fingerprint.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/cpu_job_pool.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/native_error.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/native_live_io.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_observe.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_owned.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_record.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_record.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/native_rt_pool.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_runtime.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_sync.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_sync.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/native_task_abi.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/native_tasks.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/native_text.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/scalar_io.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "runtime/task_runtime.cpp",
+   "reason": "네이티브 런타임 전용 소스다. Makefile이 rt-*.o를 -O2 고정 플래그로 빌드해 계측 플래그가 닿지 않고, 생성된 네이티브 프로그램 안에서 실행된다"
+  },
+  {
+   "file": "runtime/task_runtime.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "typeck/engine_interpreter.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  },
+  {
+   "file": "version.hpp",
+   "reason": "실행 코드 영역이 없다(선언·상수만 있거나, 이 빌드에서 쓰는 곳이 없어 코드가 생기지 않았다)"
+  }
+ ]
+}

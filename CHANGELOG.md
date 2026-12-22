@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 > **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
 
+## [0.2.0-alpha.3] - 2026-12-22
+
+### Compiler, Concurrency & Runtime Hardening
+- **FFI Exception Safety, SBOM CLI, LSP & Workflow Fixes (`#516`, `#548`)**: Guarded `extern "C"` FFI pool/network boundaries against C++ unwind and job-cancellation leaks, checked `pthread_key_create` / `pthread_setspecific` status across C99 shims, emitted deterministic CycloneDX 1.5 `serialNumber` (`urn:uuid:`) and `license.name` in `salus sbom`, enabled cross-file `prepareRename` in `salus lsp`, fixed macOS non-deterministic `tar` provenance metadata and `.vsix` SBOM attestations, and documented non-destructive superseding notes on retired G4 dossier paths.
+- **Layered Compiler & Runtime Teardown Architecture (`#525`, `#549`)**: Documented the C99-vs-`kcenon` consolidation decision (`ADR-015`), modularized `compiler/prototype/` into `frontend/`, `typeck/`, `mir/`, `codegen/`, `runtime/`, and `cli/` directories, and hardened runtime destructor/teardown ordering.
+- **Safety Class C, Async Locks/DNS & Coroutine Executor (`#524`, `#550`)**: Closed Safety Class C allocation/panic holes across lowering and codegen, eliminated lock-across-`.await` and blocking-DNS hazards with `ADR-016`, retired dead `salus_rt_exec` scaffolding (`native_rt_exec.cpp` / `runtime/abi/salus_rt_exec.h`), and strengthened async runtime ownership checks.
+- **Generic Signature ICE Fixes & Lock Guard Mutation Coverage (`#516`, `#553`)**: Rejected generic `main`, `constexpr fn`, `#[test] fn`, and `task::supervise` `on_fail` handlers with `E_TYPE` before `signatures.at()` lookups, added the `fuzz-nightly` `generic_main_crash.sal` regression seed, and closed the `assert({ g.set(9); true })` lock-guard mutation gap.
+- **Release Recording Strip (`CL-01`) & Quality Tool Alignment (`#516`, `#554`)**: Decoupled runtime panic/task entrypoints from `RecordSession` / `SALNAT01` in `--release` binaries while preserving the single `libsalus_rt.a` (23 `RT_SOURCES`), enabled section GC for Linux release links, aligned `prototype-quality.yml` to 14 suites with `fetch-depth: 0`, and expanded `tools/doccheck/parity.py` checks across `CLAUDE.md`, `RT_SOURCES`, ABI headers, and stdlib modules.
+
+### Clinical Stdlib Boundaries & Qualification
+- **Clinical Stdlib Hardening & C99 Shim Coverage (`#526`, `#551`)**: Added configurable non-loopback `*_bind` DICOM SCP helpers, bounded concurrent SCP associations (`16`), `wake_fd` clean shutdown, and OpenSSL 4 compatibility; isolated `salus.db` per-thread TLS state with `Option<str>` fidelity; added binary `write_bytes`/`read_bytes`, checked UTF-8 reads, and HTTP keep-alive/TLS profile bounds in `salus.tls`/`salus.http`; enforced closed R4 resource typing, `FhirPatientPhi`, HL7 `MSH-18` / `OBR->OBX` order groups, and TUI Jamo/control-char handling; and added `--with-shims`/`--shims-only` coverage plus `spec/clinical-stdlib-boundaries.{md,ko.md}`.
+- **Documentation & Spec Reconciliation (`#516`, `#555`)**: Reclassified `salus.crypto` as a 3-engine module (`16` 3-engine + `8` native-FFI) across active EN/KO docs and anchors, fixed the `CL-04` -> `CL-06` typo in `docs/prereg/toolchain-quality.{md,ko.md}`, clarified solo-maintainer self-verification (`0` independent human reviewers; `#32` open) in `README.{md,ko.md}`, and documented `256` nested-call / CPU-job limits and supported vs. unsupported borrow forms.
+- **Unified Snapshot & Target-Approval Refresh (`#516`, `#552`)**: Bumped authoritative `VERSION` to `0.2.0-alpha.3`, published 14-suite quality/coverage snapshot `review/quality/quality-9310a8e.md` (`72.01%` line / `59.27%` branch coverage across `78` files), and refreshed single-ancestor Darwin-arm64 and Linux-aarch64 4-suite target-approval evidence.
+
 ## [0.2.0-alpha.2] - 2026-12-21
 
 ### Security & Soundness

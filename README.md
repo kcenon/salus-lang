@@ -7,7 +7,7 @@
 
 Salus is a **safety-first systems programming language** targeting medical systems (Network, PACS, 3D View Rendering, HL7) as its primary domain.
 
-> **Status**: Pre-Alpha Research Prototype (`v0.2.0-alpha.2`; Track L **P3**, **G0–G2** self-verified by solo maintainer — 0 independent human reviewers, **G3–G4** pending; conservative audit `#479`, `#32` open). For learning, evaluation, and prototyping with synthetic data only — **not for medical device software, production, or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md) · [Versioning Policy](docs/versioning-policy.md) · [Changelog](CHANGELOG.md) · [POSIX Platform Policy (ADR-013)](docs/adr/adr-013-posix-v1-platform-policy.md)
+> **Status**: Pre-Alpha Research Prototype (`v0.2.0-alpha.3`; Track L **P3**, **G0–G2** self-verified by solo maintainer — 0 independent human reviewers, **G3–G4** pending; conservative audit `#479`, `#32` open). For learning, evaluation, and prototyping with synthetic data only — **not for medical device software, production, or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md) · [Versioning Policy](docs/versioning-policy.md) · [Changelog](CHANGELOG.md) · [POSIX Platform Policy (ADR-013)](docs/adr/adr-013-posix-v1-platform-policy.md)
 
 [System Architecture](docs/architecture.md) · [Docs Hub](docs/README.md) · [User Guide](docs/guide/README.md) · [Current Status](docs/guide/status.md) · [Quick Start](#running-the-language-experiment-prototype) · [Examples](examples/README.md) · [CLI Usage](docs/usage.md) · [VS Code](editors/vscode/README.md)
 
@@ -107,7 +107,7 @@ In the release design, native binaries are signed and language debugging/tracing
 
 ## 4. Current Status
 
-Salus is developed as an active **language design draft** and **working three-engine C++20/LLVM prototype (`v0.2.0-alpha.2`)**. Gate details, claim statuses, versioning policy, and platform boundaries live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), [Versioning Policy](docs/versioning-policy.md), [Changelog](CHANGELOG.md), [ADR-013](docs/adr/adr-013-posix-v1-platform-policy.md), and [Claims Register](spec/claims.md).
+Salus is developed as an active **language design draft** and **working three-engine C++20/LLVM prototype (`v0.2.0-alpha.3`)**. Gate details, claim statuses, versioning policy, and platform boundaries live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), [Versioning Policy](docs/versioning-policy.md), [Changelog](CHANGELOG.md), [ADR-013](docs/adr/adr-013-posix-v1-platform-policy.md), and [Claims Register](spec/claims.md).
 
 | Architecture Layer | Current State |
 |---|---|
@@ -115,8 +115,8 @@ Salus is developed as an active **language design draft** and **working three-en
 | **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX-only v0.x/v1 targets (`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`) with unboxed LLVM aggregates, stackless MIR coroutines, and `-O3` release hardening (`#483`–`#490`). |
 | **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, `Mutex<T>`/`RwLock<T>`, priority CPU pools, and `task::supervise`. |
 | **Stdlib & Runtime Backends** | 24 `stdlib/salus/` modules (`23/24` Class B annotated, `salus.net` Class A; **16 3-engine modules** + **8 native-FFI modules** failing closed cleanly in AST/MIR) over 8 flat `extern "C"` headers backed by `libsalus_rt.a` (23 C++20 runtime core `.cpp` files + `monocypher.c` + 5 auto-linked `*_shim.c` C99 shims) and opt-in `kcenon` C++20/C++23 adapters (**9 repos** + pinned `simdutf` `5.2.5` in `kcenon.lock.json`). |
-| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, `0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.2`) with LSP/DAP/Test Explorer/icons; Linux x86-64 + macOS arm64 full CI regression, standalone C99 shim ASan/UBSan, doccheck parity, and zero-Python core boundary checks (`#485`–`#523`). |
-| **Readiness & Audit Posture** | Conservative remediation roadmap `#479` (`#480`–`#490`, `#516` Phases A–B): **`v0.2.0-alpha.2` pre-release research prototype (`TRL 3–4`)**; **not approved for clinical or production use** — 0 independent external human reviewers, preview-PDF G0 standards basis only (`#32` remains open). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
+| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, `0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.3`) with LSP/DAP/Test Explorer/icons; Linux x86-64 + macOS arm64 full CI regression, standalone C99 shim ASan/UBSan + `--with-shims` coverage, doccheck parity, and zero-Python core boundary checks (`#485`–`#526`). |
+| **Readiness & Audit Posture** | Conservative remediation roadmap `#479` (`#480`–`#490`) & `#516` Phases A–C (`#517`–`#526`): **`v0.2.0-alpha.3` pre-release research prototype (`TRL 3–4`)**; **not approved for clinical or production use** — 0 independent external human reviewers, preview-PDF G0 standards basis only (`#32` remains open). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
 
 ## 5. Toolchain
 
