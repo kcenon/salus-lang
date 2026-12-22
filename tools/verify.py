@@ -184,7 +184,7 @@ REGRESSION_SUITES = {
     "multi-param-generics": ("tests/prototype/test_multi_param_generics.py", PROCESSOR),
     "mut-borrow-params": ("tests/prototype/test_mut_borrow_params.py", PROCESSOR),
     "nll-and-cross-feature": ("tests/prototype/test_nll_and_cross_feature.py", PROCESSOR),
-    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/"),
+    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/", "tests/fuzz/"),
     "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
     "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
