@@ -169,6 +169,7 @@ async fn main() {
 - Priorities are `task::Priority::Low`, `Normal`, and `High` (default `Normal`). Priority affects **start order**.
 - `s.join_next().await` returns results in **submission order**, not completion order, so output is invariant to the number of workers.
 - Job functions cannot perform external effects such as I/O; doing so triggers `E_TYPE` at the submission site.
+- At most **`256`** uncollected CPU jobs per scope and queued jobs in the native worker pool (`kJobLimit`) may be pending at once; overflowing this queue limit fails closed rather than allocating unbounded work.
 
 Built executables let you choose the worker count at runtime:
 
@@ -283,6 +284,7 @@ Several predefined schedules can be selected by name: `--schedule receiver-first
 - Calling an async function without awaiting it is `E_TYPE`. Either `.await` it directly or `spawn` it in a scope. To discard it intentionally, write `let _ = f(…);`, in which case the function body does not execute. Binding an owned future to a name without awaiting it is also `E_TYPE`.
 - Time uses virtual ticks. Async integration with wall-clock time, networking, and file I/O does not exist yet.
 - References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
+- Pending CPU jobs are bounded at **`256`** (`kJobLimit`) uncollected jobs per scope and queued pool entries.
 - Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.
 
 For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#verifying-channel-receive-order).
