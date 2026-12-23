@@ -9,11 +9,21 @@
 #include "project.hpp"
 #include "syntax.hpp"
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace salus::cli {
+
+struct ReportPathNormalizer {
+    std::filesystem::path base_dir;
+    std::vector<std::filesystem::path> stdlib_dirs;
+
+    explicit ReportPathNormalizer(const std::filesystem::path& base, const char* driver = nullptr);
+    std::string normalize(const std::string& raw) const;
+    bool is_stdlib(const std::string& path_or_normalized) const;
+};
 
 struct BuildReportRequest {
     std::string report_dir;
@@ -43,6 +53,7 @@ struct BuildReportOutcome {
     bool reproducible = false;
     std::string build_report_json_path;
     std::string build_report_md_path;
+    std::string build_report_html_path;
 };
 
 struct VerifyReportRequest {
@@ -69,6 +80,7 @@ struct VerifyReportOutcome {
     bool reproducible = false;
     std::string verification_report_json_path;
     std::string verification_report_md_path;
+    std::string verification_report_html_path;
 };
 
 bool emit_build_report(const BuildReportRequest& req, BuildReportOutcome& out, std::string& error_out);

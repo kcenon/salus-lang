@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,5 +43,6 @@ int test_command(int argc, char** argv);
 // root는 검사 대상의 모든 소스가 로컬 import를 찾는 프로젝트의 모듈 뿌리다.
 int project_tests(const std::string& target, const char* driver, const std::string& root);
 ProjectTestReport run_project_tests_report(const std::string& target, const char* driver, const std::string& root,
-                                           bool emit_stdout = true);
+                                           bool emit_stdout = true,
+                                           const std::function<std::string(const std::string&)>& format_path = {});
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -57,6 +58,7 @@ TraceReport collect_trace_report(const std::string& path, const std::optional<st
                                  const std::optional<std::string>& root = std::nullopt,
                                  const std::vector<std::string>& evidence = {},
                                  bool emit_text = false,
-                                 bool require_non_empty = true);
+                                 bool require_non_empty = true,
+                                 const std::function<std::string(const std::string&)>& format_path = {});
 int impact_command(const std::string& target, const std::string& range, bool json);
 }

@@ -1152,10 +1152,11 @@ ProvenanceReport collect_provenance_report(const std::string& raw_arg,
                                            const char* driver,
                                            bool verify_reproducible,
                                            bool release_profile,
-                                           bool require_kcenon_lock) {
+                                           bool require_kcenon_lock,
+                                           std::string_view display_entry) {
     ProvenanceReport out;
     out.runtime_backend = backend.backend;
-    out.entry = target;
+    out.entry = display_entry.empty() ? target : std::string(display_entry);
     out.source_digest = salus::modules::digest(files);
     out.binary_digest = salus::replay::source_digest(bin_bytes);
     out.binary_size = bin_bytes.size();

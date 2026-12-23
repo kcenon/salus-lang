@@ -647,8 +647,10 @@ struct Index {
     }
 };
 
-void print_evidence_json(std::ostream& os, const EvidenceResult& ev, bool include_verifies) {
-    os << '{' << json_file_field(ev.site.file) << ",\"suite\":" << json_quoted(ev.suite);
+void print_evidence_json(std::ostream& os, const EvidenceResult& ev, bool include_verifies,
+                         const std::function<std::string(const std::string&)>& format_path = {}) {
+    const std::string ev_file = format_path ? format_path(ev.site.file) : ev.site.file;
+    os << '{' << json_file_field(ev_file) << ",\"suite\":" << json_quoted(ev.suite);
     if (!ev.target.empty()) os << ",\"target\":" << json_quoted(ev.target);
     os << ",\"test_id\":" << json_quoted(ev.test_id) << ",\"function\":" << json_quoted(ev.function)
        << ",\"status\":" << json_quoted(ev.status);
@@ -664,7 +666,14 @@ void print_evidence_json(std::ostream& os, const EvidenceResult& ev, bool includ
 }
 
 // 요구사항마다 구현 위치와 검증 테스트를 함께 내보낸다. 누락 진단도 별도 배열에 담아 편집기가 결과 행과 연결할 수 있게 한다.
-void print_json(std::ostream& os, const Index& index) {
+void print_json(std::ostream& os, const Index& index,
+                const std::function<std::string(const std::string&)>& format_path = {}) {
+    auto formatted_site = [&](const Site& s) -> Site {
+        if (!format_path) return s;
+        Site copy = s;
+        copy.file = format_path(s.file);
+        return copy;
+    };
     os << "{\"salusTrace\":1,\"allInputsChecked\":" << (index.all_inputs ? "true" : "false") << ",\"rows\":[";
     bool first = true;
     for (const auto& [id, row] : index.rows) {
@@ -675,26 +684,26 @@ void print_json(std::ostream& os, const Index& index) {
         if (row.external) os << ",\"external\":true";
         if (row.parent) os << ",\"parent\":" << json_quoted(*row.parent);
         if (!row.groups.empty()) os << ",\"groups\":" << editor::json_ids(row.groups);
-        if (row.required) os << ",\"inventory\":{" << site_fields(*row.required) << '}';
+        if (row.required) os << ",\"inventory\":{" << site_fields(formatted_site(*row.required)) << '}';
         os << ",\"implementations\":[";
         for (std::size_t i = 0; i < row.implementations.size(); ++i) {
             if (i) os << ',';
             const auto& impl = row.implementations[i];
-            os << '{' << site_fields(impl.site) << ",\"kind\":" << json_quoted(impl.kind);
+            os << '{' << site_fields(formatted_site(impl.site)) << ",\"kind\":" << json_quoted(impl.kind);
             if (!impl.hazard.empty()) os << ",\"hazard\":" << json_quoted(impl.hazard);
             os << '}';
         }
         os << "],\"tests\":[";
         for (std::size_t i = 0; i < row.tests.size(); ++i) {
             if (i) os << ',';
-            os << '{' << site_fields(row.tests[i]) << '}';
+            os << '{' << site_fields(formatted_site(row.tests[i])) << '}';
         }
         os << ']';
         if (!row.evidence.empty()) {
             os << ",\"evidence\":[";
             for (std::size_t i = 0; i < row.evidence.size(); ++i) {
                 if (i) os << ',';
-                print_evidence_json(os, row.evidence[i], false);
+                print_evidence_json(os, row.evidence[i], false, format_path);
             }
             os << ']';
         }
@@ -705,7 +714,7 @@ void print_json(std::ostream& os, const Index& index) {
         os << ",\"evidence\":[";
         for (std::size_t i = 0; i < index.evidence_records.size(); ++i) {
             if (i) os << ',';
-            print_evidence_json(os, index.evidence_records[i], true);
+            print_evidence_json(os, index.evidence_records[i], true, format_path);
         }
         os << ']';
     }
@@ -713,7 +722,7 @@ void print_json(std::ostream& os, const Index& index) {
     for (std::size_t i = 0; i < index.issues.size(); ++i) {
         if (i) os << ',';
         const auto& issue = index.issues[i];
-        os << '{' << site_fields(issue.site) << ",\"code\":" << json_quoted(issue.code)
+        os << '{' << site_fields(formatted_site(issue.site)) << ",\"code\":" << json_quoted(issue.code)
            << ",\"message\":" << json_quoted(issue.message);
         if (!issue.id.empty()) os << ",\"id\":" << json_quoted(issue.id);
         os << '}';
@@ -842,7 +851,8 @@ int trace_sources(const std::string& path, const std::optional<std::string>& inv
 
 TraceReport collect_trace_report(const std::string& path, const std::optional<std::string>& inventory,
                                  const std::optional<std::string>& root, const std::vector<std::string>& evidence,
-                                 bool emit_text, bool require_non_empty) {
+                                 bool emit_text, bool require_non_empty,
+                                 const std::function<std::string(const std::string&)>& format_path) {
     const Index index = build_trace_index(path, inventory, root, evidence, require_non_empty);
     if (emit_text) print_text(index);
 
@@ -853,7 +863,7 @@ TraceReport collect_trace_report(const std::string& path, const std::optional<st
     out.has_evidence_inputs = index.has_evidence_inputs;
 
     std::ostringstream js;
-    print_json(js, index);
+    print_json(js, index, format_path);
     out.json = std::move(js).str();
 
     out.rows.reserve(index.rows.size());

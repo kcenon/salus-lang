@@ -1196,13 +1196,17 @@ void write_junit(const Report& report, const Options& opts) {
     out << "  </testsuite>\n</testsuites>\n";
 }
 
-void print_json(std::ostream& os, const Report& report, const Options& opts) {
+void print_json(std::ostream& os, const Report& report, const Options& opts,
+                const std::function<std::string(const std::string&)>& format_path = {}) {
+    auto fmt = [&](const std::string& p) -> std::string {
+        return format_path ? format_path(p) : p;
+    };
     os << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
     bool comma = false;
     for (const auto& t : report.cases) {
         if (comma) os << ',';
         comma = true;
-        os << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
+        os << "{\"file\":" << json_quoted(fmt(t.file)) << ",\"name\":" << json_quoted(t.name) << ',';
         json_pos(os, t.pos);
         if (t.test_id) os << ",\"test_id\":" << json_quoted(*t.test_id);
         os << ",\"status\":" << json_quoted(t.status);
@@ -1215,7 +1219,7 @@ void print_json(std::ostream& os, const Report& report, const Options& opts) {
                 // failure의 행·열은 사례의 file 안 위치다. 가져온 모듈에서 실패하면 행·열은 테스트 함수를
                 // 가리키고 실제 위치는 origin에 둔다. 이 필드를 모르는 클라이언트도 다른 파일의 행을 쓰지 않는다.
                 json_issue(os, {t.pos, t.failure->code, t.failure->message});
-                os << ",\"origin\":{\"file\":" << json_quoted(t.failure_file) << ',';
+                os << ",\"origin\":{\"file\":" << json_quoted(fmt(t.failure_file)) << ',';
                 json_pos(os, t.failure->pos);
                 os << '}';
             }
@@ -1228,7 +1232,7 @@ void print_json(std::ostream& os, const Report& report, const Options& opts) {
     for (const auto& [file, d] : report.errors) {
         if (comma) os << ',';
         comma = true;
-        os << "{\"file\":" << json_quoted(file) << ',';
+        os << "{\"file\":" << json_quoted(fmt(file)) << ',';
         json_issue(os, d);
         os << '}';
     }
@@ -1375,7 +1379,8 @@ int project_tests(const std::string& target, const char* driver, const std::stri
 }
 
 ProjectTestReport run_project_tests_report(const std::string& target, const char* driver, const std::string& root,
-                                           bool emit_stdout) {
+                                           bool emit_stdout,
+                                           const std::function<std::string(const std::string&)>& format_path) {
     Options opts;
     opts.target = target;
     opts.engines = "both";
@@ -1407,7 +1412,7 @@ ProjectTestReport run_project_tests_report(const std::string& target, const char
         out.error_list.push_back({file, d.pos.line, d.code, d.message});
     }
     std::ostringstream js;
-    print_json(js, report, opts);
+    print_json(js, report, opts, format_path);
     out.json = std::move(js).str();
     return out;
 }
