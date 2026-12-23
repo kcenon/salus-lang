@@ -15,7 +15,7 @@ on:
       - "tests/g2/test_target_approval_contract.py"
       - ".github/workflows/macos-arm64-target-approval.yml"
   pull_request:
-    branches: [develop, main]
+    branches: [main]
     paths:
       - "VERSION"
       - "compiler/prototype/**"

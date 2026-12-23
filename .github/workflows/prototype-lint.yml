@@ -15,8 +15,35 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cpp: ${{ steps.filter.outputs.cpp }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect C++/runtime/stdlib changes
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ github.base_ref }}" = "main" ]; then
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|runtime/|stdlib/|tools/lint\.py|\.clang-tidy|\.clang-format|\.github/workflows/prototype-lint\.yml)'; then
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cpp=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint-and-format:
     name: C/C++ & Python Lint / Typecheck / Action Pins
+    needs: [changes]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -25,12 +52,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install lint and static analysis tools
+      - name: Install Python lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pip
+          python3 -m pip install --break-system-packages ruff==0.8.4 mypy==1.14.1
+
+      - name: Install C++ static analysis tools
+        if: needs.changes.outputs.cpp == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang clang-format clang-tidy cmake ninja-build python3-pip
-          python3 -m pip install --break-system-packages ruff==0.8.4 mypy==1.14.1
+            clang clang-format clang-tidy cmake ninja-build
 
       - name: Audit GitHub Actions 40-hex SHA pins
         run: python3 -IB tools/audit_action_pins.py --check-sha
@@ -45,15 +78,18 @@ jobs:
         run: mypy --config-file mypy.ini tools/audit_action_pins.py tools/check_boundary.py tools/drill_audit.py tools/product_fuzz_evidence.py tools/validate_ref.py tools/kcenon_deps.py tools/generate_release_sbom.py tools/sealed_diag_drill.py tools/doccheck/terminology.py
 
       - name: Run C++ static lint (-Werror)
+        if: needs.changes.outputs.cpp == 'true'
         run: python3 -IB tools/lint.py
 
       - name: Verify CMake default build and compile_commands.json
+        if: needs.changes.outputs.cpp == 'true'
         run: |
           cmake -S compiler/prototype -B compiler/prototype/build-cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build compiler/prototype/build-cmake -j"$(nproc)"
           test -f compiler/prototype/build-cmake/compile_commands.json
 
       - name: Run clang-tidy in parallel across compiler/prototype layers
+        if: needs.changes.outputs.cpp == 'true'
         run: |
           find compiler/prototype/frontend compiler/prototype/typeck compiler/prototype/mir compiler/prototype/codegen compiler/prototype/runtime compiler/prototype/cli -name '*.cpp' -print0 \
             | sort -z \

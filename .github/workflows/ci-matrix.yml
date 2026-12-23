@@ -41,6 +41,8 @@ jobs:
 
   compiler-matrix:
     name: Compiler Matrix (${{ matrix.label }})
+    needs: [changes]
+    if: github.event_name != 'pull_request' || github.base_ref == 'main' || needs.changes.outputs.compiler == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:

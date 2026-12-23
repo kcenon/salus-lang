@@ -4,7 +4,10 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
-      - "runtime/adapters/**"
+      - "runtime/adapters/*.cpp"
+      - "runtime/adapters/*.hpp"
+      - "runtime/adapters/CMakeLists.txt"
+      - "runtime/adapters/kcenon.lock.json"
       - "runtime/abi/**"
       - "stdlib/salus/*_shim.c"
       - "tests/adapters/kcenon_soak_harness.cpp"
