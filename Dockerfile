@@ -46,7 +46,7 @@ FROM ${BASE_IMAGE} AS cli
 
 ARG TARGETARCH
 ARG TARGETPLATFORM
-ARG SALUS_VERSION=0.2.0-alpha.3
+ARG SALUS_VERSION=0.2.0-alpha.4
 ARG VCS_REF=unknown
 
 LABEL org.opencontainers.image.title="Salus Language Toolchain" \

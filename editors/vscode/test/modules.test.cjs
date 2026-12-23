@@ -180,9 +180,14 @@ function fakeVscode(state = {}) {
     EndOfLine: { LF: 1, CRLF: 2 }, FileType: { File: 1, Directory: 2 },
     DiagnosticSeverity: { Error: 0, Warning: 1 }, ProgressLocation: { Notification: 15 },
     DebugConfigurationProviderTriggerKind: { Initial: 1, Dynamic: 2 },
-    TaskGroup: { Build: "build-group" }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Shared: 2 },
-    TaskScope: { Global: "global-scope" }, TestRunProfileKind: { Run: 1, Debug: 2 },
+    TaskGroup: { Build: "build-group", Test: "test-group" }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Shared: 2 },
+    TaskScope: { Global: "global-scope", Workspace: "workspace-scope" }, TestRunProfileKind: { Run: 1, Debug: 2 },
     CodeActionKind: { QuickFix: "quickfix" },
+    StatusBarAlignment: { Left: 1, Right: 2 }, OverviewRulerLane: { Left: 1, Center: 2, Right: 4, Full: 7 },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ThemeIcon: class { constructor(id) { this.id = id; } },
+    TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
+    CodeLens: class { constructor(range, command) { Object.assign(this, { range, command }); } },
     Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
     DiagnosticRelatedInformation: class { constructor(location, message) { Object.assign(this, { location, message }); } },
     Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
@@ -230,6 +235,7 @@ function fakeVscode(state = {}) {
         log.watchers.push(glob);
         return watcher;
       },
+      registerTextDocumentContentProvider: () => new Disposable(),
       findFiles: async () => state.files || [],
       fs: {
         stat: async uri => { if (!fs.existsSync(uri.fsPath)) { const e = new Error("missing"); e.code = "FileNotFound"; throw e; }
@@ -238,7 +244,7 @@ function fakeVscode(state = {}) {
         createDirectory: async uri => fs.mkdirSync(uri.fsPath, { recursive: true })
       }
     }, listeners),
-    window: {
+    window: events({
       get activeTextEditor() { return state.editor; },
       get visibleTextEditors() { return state.editor ? [state.editor] : []; },
       showErrorMessage: async message => { log.errors.push(message); },
@@ -253,8 +259,12 @@ function fakeVscode(state = {}) {
       showWorkspaceFolderPick: async () => state.folders?.[0],
       createOutputChannel: name => { log.outputs.push(name); return { appendLine() {}, show() {}, dispose() {} }; },
       createTerminal: options => { log.terminals.push(options); return { show() {} }; },
+      createWebviewPanel: (viewType, title) => ({ viewType, title, webview: { html: "" }, reveal() {}, onDidDispose: () => new Disposable(), dispose() {} }),
+      createStatusBarItem: (alignment, priority) => ({ alignment, priority, text: "", tooltip: "", command: undefined, show() {}, hide() {}, dispose() {} }),
+      createTextEditorDecorationType: () => ({ dispose() {} }),
+      registerTreeDataProvider: id => { (log.treeViews ||= []).push(id); return new Disposable(); },
       withProgress: (options, task) => task({}, { isCancellationRequested: false, onCancellationRequested: () => new Disposable() })
-    },
+    }, listeners),
     commands: {
       registerCommand(name, handler) {
         assert.ok(!log.commands.has(name), "명령은 한 번만 등록한다: " + name);
@@ -267,17 +277,24 @@ function fakeVscode(state = {}) {
       createDiagnosticCollection(name) {
         log.collections.push(name);
         const uris = new Map();
+        const store = name === "salus" ? log.diagnostics : (log.extraDiagnostics ||= new Map());
         return {
-          set: (uri, list) => { uris.set(uri.toString(), uri); log.diagnostics.set(uri.toString(), list); },
-          delete: uri => { uris.delete(uri.toString()); log.diagnostics.delete(uri.toString()); },
-          *[Symbol.iterator]() { for (const [key, list] of log.diagnostics) yield [uris.get(key) || Uri.parse(key), list]; },
+          set: (uri, list) => { uris.set(uri.toString(), uri); store.set(uri.toString(), list); },
+          delete: uri => { uris.delete(uri.toString()); store.delete(uri.toString()); },
+          clear: () => { uris.clear(); store.clear(); },
+          *[Symbol.iterator]() { for (const [key, list] of store) yield [uris.get(key) || Uri.parse(key), list]; },
           dispose() {}
         };
       },
       registerCodeActionsProvider(selector, provider, metadata) {
         log.codeActions.push({ selector, provider, metadata });
         return new Disposable();
-      }
+      },
+      registerCompletionItemProvider: () => new Disposable(),
+      registerDocumentLinkProvider: () => new Disposable(),
+      registerDefinitionProvider: () => new Disposable(),
+      registerReferenceProvider: () => new Disposable(),
+      registerCodeLensProvider: () => new Disposable()
     },
     debug: events({
       get activeDebugSession() { return state.session; },
@@ -289,6 +306,10 @@ function fakeVscode(state = {}) {
       startDebugging: async (folder, config, options) => { log.started.push({ folder, config, options }); return true; }
     }, listeners),
     tasks: events({
+      registerTaskProvider(type, provider) {
+        (log.taskProviders ||= []).push({ type, provider });
+        return new Disposable();
+      },
       // 실행한 작업마다 시작·종료 사건을 차례로 보낸다. 종료 코드는 state.exits에서 하나씩 꺼낸다(없으면 0).
       async executeTask(task) {
         log.executed.push(task);
@@ -985,6 +1006,11 @@ const TASK_CASES = [
     act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)),
     tasks: [{ ...BUILD_VIEW, options: { cwd: "$WS/src", env: { SALUS_CLANGXX: "clang++-18" } } }],
     infos: ["Built executable: $WS/src/.salus-build/app"] },
+  { id: "build-profile", pins: "salus.build.* 설정은 네이티브 빌드 인수로 전달되고 기본값에서는 빈 목록이다",
+    settings: { "salus.build.profile": "release", "salus.build.safetyClass": "C" },
+    act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)),
+    tasks: [{ ...BUILD_VIEW, args: ["build", "-o", "$WS/src/.salus-build/app", "--release", "--safety-class", "C", "$WS/src/app.sal"] }],
+    infos: ["Built executable: $WS/src/.salus-build/app"] },
   { id: "build-and-run-workers", pins: "빌드가 성공하면 산출물을 워커 설정과 함께 문제 일치자 없이 실행한다",
     settings: { "salus.native.jobWorkers": 2, "salus.native.workerPriorities": [["High", "Normal"], ["Low", "Normal"]],
       "salus.native.jobStats": true },
@@ -1324,7 +1350,7 @@ test("activateTesting: 테스트 컨트롤러·실행 프로필·명령·감시 
   // [이름, 종류(Run=1), 기본 프로필] 순서다. AST가 기본이다.
   assert.deepEqual(controller.profiles.map(p => [p.name, p.kind, p.isDefault]), [["AST Interpreter", 1, true],
     ["Compare AST, MIR & Native", 1, false], ["MIR Interpreter", 1, false], ["Native", 1, false]]);
-  assert.deepEqual([...log.commands.keys()], ["salus.testFile", "salus.testById"]);
+  assert.deepEqual([...log.commands.keys()], ["salus.testFile", "salus.testById", "salus.testByTestId"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   assert.equal(controller.items.size, 0); // 신뢰하지 않은 창에서는 탐색하지 않는다.
 });
@@ -1933,18 +1959,25 @@ function extensionSetup(t, documents = d => [], settings = {}) {
 test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기능을 한 번씩 연다", async t => {
   const { log, clients, extension } = extensionSetup(t);
   const registered = [...log.commands.keys()].sort();
-  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.cleanSourceStore", "salus.debugFile",
-    "salus.exploreSchedules", "salus.insertModuleDeclaration", "salus.lintDocument", "salus.recordRun", "salus.reloadFunctions",
-    "salus.replayRecording", "salus.replaySavedSchedule", "salus.runFile", "salus.runFileWith", "salus.runProject",
-    "salus.saveSchedule", "salus.startRepl", "salus.testById", "salus.testFile", "salus.traceFile", "salus.traceImpact",
-    "salus.verifyProject"]);
-  // 팔레트에 내보낸 명령과 등록한 명령이 일치한다. 내부 빠른 수정 명령 하나만 package.json에 없다.
-  assert.deepEqual(manifest.contributes.commands.map(c => c.command).concat("salus.insertModuleDeclaration").sort(), registered);
-  assert.deepEqual(log.collections, ["salus"]);
+  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.buildProject",
+    "salus.checkUnits", "salus.cleanSourceStore", "salus.debugFile", "salus.debugTest", "salus.exploreSchedules",
+    "salus.generateProvenance", "salus.generateSbom", "salus.insertModuleDeclaration", "salus.lintDocument",
+    "salus.newProject", "salus.openReport", "salus.pkgCommand", "salus.previewDocs", "salus.recordRun",
+    "salus.refreshSafetyViews", "salus.reloadFunctions", "salus.replayRecording", "salus.replaySavedSchedule",
+    "salus.runClinicalLint", "salus.runFile", "salus.runFileWith", "salus.runProject", "salus.runSingleTest",
+    "salus.saveSchedule", "salus.sealDiagnostics", "salus.startRepl", "salus.testById", "salus.testByTestId",
+    "salus.testFile", "salus.traceFile", "salus.traceImpact", "salus.unsealDiagnostics", "salus.verifyBinary",
+    "salus.verifyProject", "salus.verifyProjectWithReport"]);
+  // 팔레트에 내보낸 명령과 등록한 명령이 일치한다. 내부 빠른 수정·CodeLens 명령만 package.json에 없다.
+  assert.deepEqual(manifest.contributes.commands.map(c => c.command).concat(
+    "salus.insertModuleDeclaration", "salus.runSingleTest", "salus.debugTest").sort(), registered);
+  assert.deepEqual(log.collections, ["salus", "salus-clinical-lint"]);
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2], ["salus", undefined]]);
   assert.deepEqual(log.debugFactories.map(f => f.type), ["salus"]);
+  assert.deepEqual((log.taskProviders || []).map(p => p.type), ["salus"]);
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
-  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup"]);
+  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup", "Salus Safety", "Salus DX"]);
+  assert.deepEqual(log.treeViews, ["salus.traceabilityView", "salus.auditView"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   await waitForClient(clients);
   assert.deepEqual(clients.map(c => [c.id, c.running]), [["salusNavigation", true]]);
@@ -2295,4 +2328,54 @@ test("launch templates set noDebug: true for AST/native modes and run Hospital G
   assert.equal(gw.runMode, "native");
   assert.equal(gw.noDebug, true);
   assert.match(gw.program, /examples\/hospital_gateway\/main\.sal$/);
+});
+
+test("activateTaskProvider discovers .salproj tasks and resolves declarative tasks.json salus tasks", async t => {
+  const dir = scratch(t);
+  const { ws, salus } = taskWorkspace(dir);
+  const projUri = Uri.file(path.join(ws, "app.salproj"));
+  const { vscode, log } = fakeVscode({
+    settings: { "salus.compilerPath": salus },
+    folders: [{ uri: Uri.file(ws), name: "ws" }],
+    files: [projUri]
+  });
+  fresh("task-provider.cjs", { vscode }).activateTaskProvider(context(dir));
+  assert.equal(log.taskProviders.length, 1);
+  const provider = log.taskProviders[0].provider;
+
+  const provided = await provider.provideTasks();
+  assert.deepEqual(provided.map(item => item.definition.command), ["build", "verify", "lint", "audit", "sbom"]);
+  assert.deepEqual(provided[0].execution.args, ["build", "--release", "--report-format", "all", path.join(ws, "app.salproj")]);
+
+  const resolved = await provider.resolveTask({
+    name: "Audit C",
+    definition: { type: "salus", command: "audit", safetyClass: "C", target: "src/app.sal" }
+  });
+  assert.equal(resolved.name, "Audit C");
+  assert.equal(resolved.execution.command, salus);
+  assert.deepEqual(resolved.execution.args, ["audit", "--safety-class", "C", path.join(ws, "src/app.sal")]);
+
+  // Programmatic tasks created by createSalusTask carry `definition.id` and must be ignored by resolveTask.
+  assert.equal(await provider.resolveTask({
+    name: "Internal",
+    definition: { type: "salus", command: "run", id: "123-1" }
+  }), undefined);
+
+  // Two consecutive createSalusTask invocations produce distinct ids and satisfy package.json taskDefinitions.
+  const { createSalusTask } = fresh("tasks.cjs", { vscode });
+  const target = { name: "app.sal", cwd: ws, scope: vscode.TaskScope.Workspace };
+  const t1 = createSalusTask(target, "Record Run", salus, ["run", "--engine", "ast", "a.sal"]);
+  const t2 = createSalusTask(target, "Record Run", salus, ["run", "--engine", "mir", "b.sal"]);
+  assert.equal(t1.definition.type, "salus");
+  assert.equal(t1.definition.command, "run");
+  assert.equal(t2.definition.type, "salus");
+  assert.equal(t2.definition.command, "run");
+  assert.notEqual(t1.definition.id, t2.definition.id);
+  const schema = manifest.contributes.taskDefinitions.find(d => d.type === "salus");
+  assert.ok(schema);
+  assert.ok(schema.properties.id, "taskDefinitions.properties must include id to preserve unique task keys");
+  for (const reqKey of schema.required || []) {
+    assert.ok(t1.definition[reqKey], `createSalusTask definition missing required field: ${reqKey}`);
+    assert.ok(t2.definition[reqKey], `createSalusTask definition missing required field: ${reqKey}`);
+  }
 });

@@ -4,5 +4,5 @@ fn c02() { let a: f32 = 7.0; io::println(a % a); } // expect-error: E_TYPE got f
 fn c03() { let a: u8 = 7; io::println(a % a); } // expect-error: E_TYPE got u8 and u8
 fn c04() { let a = 7.0[mg]; io::println(a % 2.0[mg]); } // expect-error: E_TYPE got f64[mg] and f64[mg]
 fn c05() { let a: i32[mg] = 7[mg]; io::println(a % 2[mg]); } // expect-error: E_UNIT not `%`
-fn c06() { var a = 7.5; a %= 2.0; } // expect-error: E_TYPE remainder is defined only for i32
+fn c06() { var a = 7.5; a %= 2.0; } // expect-error: E_TYPE remainder is defined only for i32, i64, u32, and u64
 fn main() {}

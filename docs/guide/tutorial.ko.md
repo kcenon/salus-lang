@@ -264,7 +264,7 @@ salus run --input orders.txt check.sal
 - 셋째 줄의 `// stdin: …` 주석은 이 안내서의 자동 테스트 러너(runner)가 읽는 표식(marker)입니다. 언어 기능이 아니므로 지워도 무방합니다.
 - `io::read_line()`은 줄 끝 문자까지 함께 반환하며, 입력이 끝나면(EOF) 빈 문자열을 반환합니다. `text::field(raw, "\n", 0)`으로 줄 끝 문자를 제거합니다.
 - 빈 줄은 `continue`로 건너뛰고, `END` 뒤에 오는 `S|STD`는 읽지 않습니다.
-- 문자열에서 숫자를 파싱하는 내장 함수는 아직 없습니다. 따라서 속도를 숫자 대신 기호 코드(`SLOW`, `STD`, `STAT`)로 입력받았습니다.
+- 문자열에서 숫자로의 암묵적 변환이 없으므로 이 예제에서는 기호 코드(`SLOW`, `STD`, `STAT`)를 `match`로 분기해 처리했습니다. 실제 숫자 문자열 파싱에는 `salus.strings`의 `strings::parse_i32`·`strings::parse_i64` 또는 내장 `text::parse_i32`·`text::parse_i64`를 사용할 수 있습니다.
 - `#[test]` 함수는 `main`과 같은 파일에 작성합니다. `PumpRate::of(…)`는 상수 자리에서 컴파일 타임에 범위를 검사하는 생성자입니다.
 
 ## 5단계: 도구로 확인하기
@@ -322,7 +322,7 @@ salus build -o check check.sal
 ./check < orders.txt
 ```
 
-출력은 인터프리터와 같습니다. 생성된 실행 파일은 `salus` 도구나 소스 파일 없이 단독으로 실행됩니다. 다만 현재 `build` 산출물은 개발용이며, 코드 서명과 보안 강화(hardening)가 적용된 배포용 빌드(`build --release`)는 아직 설계 단계입니다.
+출력은 인터프리터와 같습니다. 생성된 실행 파일은 `salus` 도구나 소스 파일 없이 단독으로 실행됩니다. `salus build --release -o check check.sal`로 빌드하면 `-O3` 최적화, PIE, stack-protector, 심볼 제거, 릴리스 트레이스/기록 차단이 적용되며(`CL-01`), 코드 서명과 제품 배포 적격성 평가는 별도 릴리스 절차를 따릅니다.
 
 ## 6단계: 디버거로 들여다보기
 

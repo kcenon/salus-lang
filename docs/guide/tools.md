@@ -10,21 +10,35 @@ A single `salus` command handles checking, running, testing, traceability, forma
 
 | Command | What it does |
 |---|---|
+| `salus new DIR` | Creates a starter Salus project (`--template basic\|minimal\|service\|gateway`, `--backend standalone\|kcenon`) |
 | `salus check FILE` | Runs static checks only. Exits 0 with no output on success |
 | `salus run FILE` | Checks and runs `main`. Use `--engine mir` to select the MIR interpreter |
-| `salus build -o OUT FILE` | Builds a native executable (`--release` enables PIE, stack-protector, symbol stripping, and blocks trace hooks; requires `clang++`) |
-| `salus pkg SUBCMD` | Manages package dependencies, `salus.lock`, and local vendoring (`salus pkg --help`) |
+| `salus build -o OUT FILE` | Builds a native executable (`--release` enables `-O3`, PIE, stack-protector, symbol stripping, and blocks trace/record hooks; requires `clang++`) |
+| `salus emit-llvm FILE` | Emits LLVM IR lowered from checked MIR (`--no-salus-runtime` for runtime-free code) |
+| `salus pkg SUBCMD` | Manages package dependencies, `salus.lock`, and vendoring (`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`, e.g., `salus pkg verify FILE.salproj`) |
 | `salus test [FILE\|DIR]` | Runs `#[test]` functions |
 | `salus trace [FILE\|DIR]` | Checks links between requirement IDs, implementations, and tests |
 | `salus verify FILE.salproj` | Runs check + trace + three-engine tests in one step |
-| `salus fmt FILE` | Prints formatted source code |
-| `salus units --help` | Lists the supported unit display and input options |
+| `salus coverage-matrix FILE` | Emits JSON/text statement & branch traceability coverage summary (`--json`) |
+| `salus fmt FILE` | Prints formatted source code (`--write` edits in place; `--check` exits 1 if unformatted) |
+| `salus doc FILE\|DIR` | Extracts documentation comments (`--json` \| `--markdown`) |
+| `salus lint FILE` | Runs extra static safety/style lints (`--json`, `--deny-warnings`) |
+| `salus audit FILE` | Audits `unsafe` blocks, `extern "C"` declarations, and plaintext markers (`--safety-class A\|B\|C`) |
+| `salus bindgen HEADER.h` | Generates Salus `extern "C"` FFI binding declarations from a C header |
+| `salus units [SUBCMD]` | Formats and checks clinical unit inputs (`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | Evaluates expressions interactively |
 | `salus debug FILE` | Launches the MIR source debugger |
 | `salus replay REC.salrec` | Replays a recorded execution |
-| `salus inspect FILE` | Emits symbol, type, and reference information as JSON for editors |
-| `salus project FILE.salproj` | Emits resolved entry source, check scope, and requirements paths as JSON |
 | `salus sources DIR --keep REC.salrec` | Finds source files in a replay source store not needed by any recording (deletes only when `--prune` is passed) |
+| `salus inspect FILE` | Emits symbol, type, and reference information as JSON for editors |
+| `salus lsp` | Starts the Language Server Protocol (LSP) stdio server for editors |
+| `salus project FILE.salproj` | Emits resolved entry source, check scope, and requirements paths as JSON |
+| `salus sbom FILE` | Generates CycloneDX 1.5 or SPDX 2.3 SBOM (`--format`, `--kcenon-lock`) |
+| `salus provenance -b BIN FILE` | Generates `salus.provenance.v1` JSON binding source, MIR, and binary digests |
+| `salus verify-binary --provenance PROV BIN` | Verifies a built binary against its provenance digest (`fail-closed` / `degraded`) |
+| `salus evidence --binary BIN ...` | Generates release qualification evidence manifest (`salus.evidence.v1`, Class `A\|B`) |
+| `salus seal ... -o BUNDLE INPUT` | Encrypts and seals a consented diagnostic bundle (AEAD) |
+| `salus unseal ... BUNDLE` | Decrypts and verifies a sealed diagnostic bundle (`--meta-only` inspects header) |
 
 Run `salus --help` to see all options.
 
@@ -134,12 +148,15 @@ true
 |---|---|---|
 | `#[req("ID")]` | Implementation function | This function implements the requirement |
 | `#[risk_control("ID", hazard = "HZ-...")]` | Implementation function | This function implements the risk control for the named `hazard` |
+| `#[test]` / `#[test("TEST-ID")]` | Test function | Marks a test function and optionally assigns a unique test case ID |
 | `#[verifies("ID", ...)]` | `#[test]` function | This test verifies the listed IDs |
 
 ```sh
-salus trace examples/traceability.sal                                   # Show impl and test locations per ID
-salus trace --requirements ids.txt examples/traceability.sal            # Verify all listed IDs are implemented and tested
+salus trace examples/traceability.sal                                        # Show impl and test locations per ID
+salus trace --requirements ids.txt examples/traceability.sal                 # Verify all listed IDs are implemented and tested
+salus trace --evidence e2e.json examples/traceability.sal                    # Include external E2E/CI evidence (salusEvidence: 1)
 salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal   # Run tests verifying a specific ID
+salus test --test-id UT-01 --engines=both examples/traceability.sal          # Run the test carrying #[test("UT-01")]
 ```
 
 ```text
@@ -153,7 +170,7 @@ REQ-BATCH-SIZE [requirement]
 2 IDs, 0 issues (static links)
 ```
 
-A requirements list file is a plain text file with one ID per line. If a listed ID has no implementation, `E_TRACE_IMPLEMENTATION` is reported; if it has no verifying test, `E_TRACE_TEST` is reported, and the exit code is 1.
+A requirements list file is a UTF-8 text file with one ID per line; `#` comments and inline metadata (`# group=F-01,F-02`, `# parent=ID`, `# kind=external|requirement`) are supported. If a listed ID has no implementation (and is not `kind=external`), `E_TRACE_IMPLEMENTATION` is reported; if it has neither a `#[test]` nor a passing `--evidence` entry, `E_TRACE_TEST` is reported, and the exit code is 1. Duplicate `#[test("ID")]` or evidence test IDs emit `E_TRACE_DUPLICATE_TEST_ID`, unknown IDs in `--evidence` emit `E_TRACE_EVIDENCE_UNKNOWN_ID`, malformed evidence JSON emits `E_TRACE_EVIDENCE`, and failed external evidence emits `E_TRACE_EVIDENCE_FAILED`.
 
 `trace` only verifies that **static links exist**. Determining whether a test adequately verifies its requirement remains a human judgment.
 
@@ -173,27 +190,34 @@ Use a `.salproj` file to share the entry file and verification scope across your
 entry "app.sal";                        // Required: entry source file
 checks ".";                             // Files/dirs scanned by test and trace (defaults to entry)
 requirements "requirements.txt";        // List of requirement IDs to implement and verify
+report "dist/report";                   // Optional: emit build/verification report bundle into DIR
+report_format "both";                   // Optional: "json", "markdown", "html", "both" (json+md, default), or "all"
 ```
 
 Paths are resolved relative to the directory containing the `.salproj` file. The directory containing `entry` becomes the module root.
 
 ```sh
-salus run examples/traceability.salproj         # Execute the project entry source
-salus verify examples/traceability.salproj      # Check + trace + three-engine tests
-salus project examples/traceability.salproj     # Emit resolved manifest paths as JSON
+salus run examples/traceability.salproj                                 # Execute the project entry source
+salus build --release -o dist/app examples/traceability.salproj         # Build native binary (+ report when report is set)
+salus build --report dist/report --report-format all examples/traceability.salproj  # Emit build-report.{json,md,html} + companions
+salus verify examples/traceability.salproj                              # Check + trace + three-engine tests
+salus verify --evidence e2e.json examples/traceability.salproj          # Check + trace with external evidence + tests
+salus verify --report dist/vrep --report-format all --binary dist/app examples/traceability.salproj  # Emit verification-report.{json,md,html}
+salus project examples/traceability.salproj                             # Emit resolved manifest paths as JSON
 ```
 
-`verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
+When `report` is configured in `.salproj` or passed via `--report DIR`, `salus build` emits `build-report.json`, `build-report.md`, and/or self-contained offline `build-report.html` (according to `report_format`: `"json"`, `"markdown"`, `"html"`, `"both"` [default JSON+Markdown], or `"all"`) alongside companion `audit.json`, `sbom.cdx.json`, `provenance.json`, and `trace.json` files. All primary and companion artifacts use portable relative and `stdlib/salus/...` paths with project-vs-stdlib audit counts (`--no-report` disables generation, `--verify-reproducible` runs a host `--release` comparison, and `--strict-report` fails the build on traceability or reproducibility errors). Passing `--report DIR` to `salus verify` emits `verification-report.{json,md,html}` plus `tests.json` and the same companion artifacts. `verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
 
 ## Formatting
 
 ```sh
 salus fmt app.sal                       # Print formatted source to stdout
+salus fmt --write app.sal               # Format and overwrite in place
 salus fmt --check app.sal               # Exit 1 if formatting differs (for CI)
 salus fmt --indent-width 2 --stdin < app.sal
 ```
 
-The default indentation is 4 spaces. Use `--indent-width 1` through `16` or `--use-tabs` to customize it. Because `fmt` does not modify files in place, redirect output to a temporary file and move it over the original to overwrite.
+The default indentation is 4 spaces. Use `--indent-width 1` through `16` or `--use-tabs` to customize it. Use `--write` to update the file cleanly in place, or omit it to inspect formatted output on stdout.
 
 ## Interactive Interpreter (REPL)
 

@@ -162,3 +162,69 @@ test("cancelling a native test also stops its linker children and removes the pr
   await assert.rejects(fs.stat(privateDir), { code: "ENOENT" });
   await assert.rejects(fs.stat(path.join(dir, "child-finished")), { code: "ENOENT" });
 });
+
+test("compiler inspects #[test(\"ID\")] metadata and runSuite filters by --test-id", async t => {
+  const dir = await work(t);
+  const file = path.join(dir, "test_ids.sal");
+  const source = [
+    "module unit_ids;",
+    '#[test("UT-01")] #[verifies("REQ-A")] fn first_unit() { assert(true); }',
+    '#[test("UT-02")] #[verifies("REQ-A")] fn second_unit() { assert(false); }',
+    ""
+  ].join("\n");
+  await fs.writeFile(file, source);
+  const inspected = await inspectSource(compiler, source);
+  const syms = inspected.symbols.filter(s => s.test).map(s => [s.name, s.test_id, s.verifies]);
+  assert.deepEqual(syms.sort(([a], [b]) => a.localeCompare(b)), [
+    ["first_unit", "UT-01", ["REQ-A"]],
+    ["second_unit", "UT-02", ["REQ-A"]]
+  ]);
+  const signal = new AbortController().signal;
+  const report = await runSuite(compiler, file, ["first_unit"], "ast", undefined, signal, undefined, undefined, undefined, "UT-01");
+  assert.deepEqual(report.cases.map(c => [c.name, c.test_id, c.status]), [["first_unit", "UT-01", "passed"]]);
+});
+
+test("reports.cjs sanitizes HTML offline and discovers project build/verify reports", async t => {
+  const { sanitizeReportHtml, discoverProjectReports } = require("../src/reports.cjs");
+  const raw = '<html><head><meta http-equiv="Content-Security-Policy" content="script-src *"><style>body{}</style>' +
+    '<script>alert(1)</script></head><body><h1>Report</h1><SCRIPT src="bad.js"></SCRIPT></body></html>';
+  const clean = sanitizeReportHtml(raw);
+  assert.doesNotMatch(clean, /<script/i);
+  assert.match(clean, /default-src 'none'; style-src 'unsafe-inline'; img-src data:;/);
+  assert.match(clean, /<style>body\{\}<\/style>/);
+
+  const dir = await work(t);
+  const repDir = path.join(dir, "dist/report");
+  await fs.mkdir(repDir, { recursive: true });
+  await fs.writeFile(path.join(repDir, "build-report.html"), "<html></html>");
+  await fs.writeFile(path.join(repDir, "audit.json"), "{}");
+  const found = discoverProjectReports(dir, undefined);
+  assert.deepEqual(found.map(f => f.file), ["build-report.html", "audit.json"]);
+});
+
+test("project-lang.cjs parses all 7 .salproj directives, completions and links", async t => {
+  const { parseProjectDirectives, projectCompletions, projectLinks } = require("../src/project-lang.cjs");
+  const text = [
+    "// header",
+    'entry "src/app.sal";',
+    'runtime_backend "standalone";',
+    'report "dist/report";',
+    'report_format "all";'
+  ].join("\n");
+  const parsed = parseProjectDirectives(text);
+  assert.deepEqual(parsed.map(p => [p.key, p.value]), [
+    ["entry", "src/app.sal"],
+    ["runtime_backend", "standalone"],
+    ["report", "dist/report"],
+    ["report_format", "all"]
+  ]);
+  assert.deepEqual(projectCompletions('report_format "').map(c => c.label), ["json", "markdown", "html", "both", "all"]);
+  assert.deepEqual(projectCompletions('runtime_backend "s').map(c => c.label), ["standalone"]);
+  assert.ok(projectCompletions("re").some(c => c.label === "requirements"));
+  const dir = await work(t);
+  const links = projectLinks(text, dir);
+  assert.deepEqual(links.map(l => [l.key, l.targetPath]), [
+    ["entry", path.join(dir, "src/app.sal")],
+    ["report", path.join(dir, "dist/report")]
+  ]);
+});

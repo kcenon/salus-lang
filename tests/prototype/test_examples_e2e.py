@@ -95,10 +95,16 @@ class ExamplesEndToEnd(unittest.TestCase):
         specs: list[tuple[str, tuple[str, ...], bool]] = []
         seen: set[tuple[str, tuple[str, ...], bool]] = set()
         for case in cls.release_runs:
-            spec = (case.target, case.flags, True)
+            is_traced = "--trace-result" in case.flags or "--trace-tasks" in case.flags
+            spec = (case.target, case.flags, not is_traced)
             if spec not in seen:
                 seen.add(spec)
                 specs.append(spec)
+            if is_traced:
+                rel_spec = (case.target, (), True)
+                if rel_spec not in seen:
+                    seen.add(rel_spec)
+                    specs.append(rel_spec)
         for target in NETWORK_E2E_TARGETS:
             for release in (False, True):
                 spec = (target, (), release)
@@ -461,16 +467,21 @@ class ExamplesEndToEnd(unittest.TestCase):
 
     def test_release_build_and_execute_all_run_examples(self):
         for case in self.release_runs:
+            is_traced = "--trace-result" in case.flags or "--trace-tasks" in case.flags
             with self.subTest(case.id, target=case.target, flags=case.flags):
-                exe = self._exe(case.target, flags=case.flags, release=True)
+                exe = self._exe(case.target, flags=case.flags, release=not is_traced)
                 rc, out_tpl, err_tpl = case.expect
-                want = (rc, expand(out_tpl), RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(err_tpl)))
+                exp_err = expand(err_tpl)
+                want_err = exp_err if is_traced else RELEASE_DIAG_PATH_RE.sub(r"\1\2", exp_err)
+                want = (rc, expand(out_tpl), want_err)
                 got = self._run_exe(exe, args=case.native_args, stdin=case.stdin)
                 self.assertEqual(got, want)
-                self.assertNotIn(str(ROOT), got[2])
+                if not is_traced:
+                    self.assertNotIn(str(ROOT), got[2])
                 if case.merged is not None:
                     merged_got = self._run_exe(exe, args=case.native_args, stdin=case.stdin, merge=True)
-                    want_merged = RELEASE_DIAG_PATH_RE.sub(r"\1\2", expand(case.merged))
+                    exp_merged = expand(case.merged)
+                    want_merged = exp_merged if is_traced else RELEASE_DIAG_PATH_RE.sub(r"\1\2", exp_merged)
                     self.assertEqual(merged_got, (want[0], want_merged, ""))
 
         repl = subprocess.run(

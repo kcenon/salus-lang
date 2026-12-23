@@ -632,4 +632,37 @@ test("native salus lsp stdio parity covers initialize, incremental didChange, sy
   });
   const missingPos = await rpc.sendRequest("salus/missingModule", { uri: missingUri, version: 1 });
   assert.deepEqual(missingPos, { line: 0, character: "/* 😀 */ ".length });
+
+  const hintDocUri = pathToFileURL(path.join(dir, "hints.sal")).href;
+  const hintSrc = [
+    "module hints;",
+    "fn main() {",
+    "  let inferred = 500[mg];",
+    "  let explicitly: i32 = 1;",
+    '  let hidden = Phi::new("X");',
+    "}"
+  ].join("\n") + "\n";
+  await rpc.sendNotification("textDocument/didOpen", {
+    textDocument: { uri: hintDocUri, languageId: "salus", version: 1, text: hintSrc }
+  });
+  const hints = await rpc.sendRequest("textDocument/inlayHint", { textDocument: { uri: hintDocUri } });
+  assert.ok(hints.some(h => h.position.line === 2 && h.label.includes("mg")));
+  assert.ok(!hints.some(h => h.position.line === 3));
+  assert.ok(hints.some(h => h.position.line === 4 && h.label.includes("Phi")));
+  const sem = await rpc.sendRequest("textDocument/semanticTokens/full", { textDocument: { uri: hintDocUri } });
+  assert.ok(Array.isArray(sem.data) && sem.data.length >= 5 && sem.data.length % 5 === 0);
+});
+
+test("dx-tools.cjs builds salus new, pkg, and units CLI argument arrays", () => {
+  const { buildNewProjectArgs, buildPkgArgs, buildUnitsArgs } = require("../src/dx-tools.cjs");
+  assert.deepEqual(buildNewProjectArgs({ template: "service", backend: "kcenon", targetDir: "/tmp/svc" }), [
+    "new", "--template", "service", "--backend", "kcenon", "/tmp/svc"
+  ]);
+  assert.deepEqual(buildPkgArgs("add", "./vendor/mod"), ["pkg", "add", "./vendor/mod"]);
+  assert.deepEqual(buildUnitsArgs({ mode: "format", kind: "dose", value: "500", unit: "mg" }), [
+    "units", "format", "--kind", "dose", "500", "mg"
+  ]);
+  assert.deepEqual(buildUnitsArgs({ mode: "parse-entry", allowAlias: "mcg=ug", entry: "500 mg" }), [
+    "units", "parse-entry", "--allow-alias", "mcg=ug", "500 mg"
+  ]);
 });

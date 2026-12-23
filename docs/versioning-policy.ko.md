@@ -2,7 +2,7 @@
 
 > **언어**: [English](versioning-policy.md) | **한국어**
 
-- **단일 기준 버전 파일**: [`VERSION`](../VERSION) (`0.2.0-alpha.3`)
+- **단일 기준 버전 파일**: [`VERSION`](../VERSION) (`0.2.0-alpha.4`)
 - **상태**: Pre-Alpha 엔지니어링 정책 (`clinical_regulatory_ready: false`, `v1_release_ready: false`, 단독 메인테이너 `bus factor = 1`)
 - **추적 이슈**: [#479](https://github.com/kcenon/salus-lang/issues/479) · [#490](https://github.com/kcenon/salus-lang/issues/490) · [보안 정책](../SECURITY.ko.md)
 
@@ -20,23 +20,23 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 | **정식 출시(GA)** | `1.0.0` (`v1.x`) | 정식 릴리스 | Class A/B 의료 시스템 툴체인 (`#32` 승인 및 `bus factor > 1` 인력 확보 조건) |
 
 > [!IMPORTANT]
-> `v0.2.0-alpha.3` 같은 알파/베타 Git 태그는 소프트웨어 형상 관리, SBOM·출처(provenance) 추적성, 재현 빌드 검증을 위한 엔지니어링 기준선입니다. 임상 적합성, IEC 62304 도구 적격성 평가, 실제 환자 환경 사용 승인을 의미하지 않습니다(`clinical_regulatory_ready: false`).
+> `v0.2.0-alpha.4` 같은 알파/베타 Git 태그는 소프트웨어 형상 관리, SBOM·출처(provenance) 추적성, 재현 빌드 검증을 위한 엔지니어링 기준선입니다. 임상 적합성, IEC 62304 도구 적격성 평가, 실제 환자 환경 사용 승인을 의미하지 않습니다(`clinical_regulatory_ready: false`).
 
 ---
 
 ## 2. 단일 기준 버전(Single Source of Truth) 매핑
 
-모든 구성 요소는 루트 [`VERSION`](../VERSION)(`0.2.0-alpha.3`)과 일치하도록 자동 검증됩니다.
+모든 구성 요소는 루트 [`VERSION`](../VERSION)(`0.2.0-alpha.4`)과 일치하도록 자동 검증됩니다.
 
 | 배포/실행 대상 | 바인딩 방식 | 일치 검증 규칙 |
 |---|---|---|
 | **컴파일러 CLI 및 `version.hpp`** | `compiler/prototype/version.hpp`의 `salus::kSalusVersion` (`salus --version`) | `tests/prototype/test_cli_lint_and_safety_class.py`와 `release-multiplatform.yml`이 검증 |
 | **LSP 서버 (`salus lsp`)** | `initialize` 응답의 `result.serverInfo.version`이 `salus::kSalusVersion` 사용 | 기존 불일치 값 `0.4.0` 제거 |
-| **CycloneDX / SPDX SBOM** | `salus sbom`이 `salus`, `libsalus_rt`, C99 shim 버전에 `salus::kSalusVersion` 기록 | `compiler/prototype/cli_sbom.cpp`의 고정 문자열 `0.1.6` 제거 |
+| **CycloneDX / SPDX SBOM** | `salus sbom`이 `salus`, `libsalus_rt`, C99 shim 버전에 `salus::kSalusVersion` 기록 | `compiler/prototype/cli/cli_sbom.cpp`의 고정 문자열 `0.1.6` 제거 |
 | **적격성 검증 키트** | `tools/qualification_kit.py`가 `ROOT / "VERSION"`에서 `TOOL_VERSION` 읽기 | `salus --version == f"salus {TOOL_VERSION}"` 강제 |
-| **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.3` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
+| **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.4` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
 | **VS Code 확장 (`.vsix`)** | `editors/vscode/package.json`에는 `VERSION`의 숫자 코어(`0.2.0`)를 기록하고, `package.cjs`가 코어 일치 검증 후 사전 릴리스 접미사가 있으면 `vsce package --pre-release` 전달 | VS Code Marketplace와 `@vscode/vsce`가 `-alpha.N` 접미사를 허용하지 않는 제약 대응 |
-| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.3`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json` 및 GitHub OIDC/Sigstore 아티팩트 증명 업로드 |
+| **Git 태그 및 Release** | 태그 `v<VERSION>`(`v0.2.0-alpha.4`); `release-multiplatform.yml`이 `${GITHUB_REF_NAME#v} == VERSION` 검증 | `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json` 및 GitHub OIDC/Sigstore 아티팩트 증명 업로드 |
 
 ---
 

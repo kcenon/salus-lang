@@ -42,7 +42,7 @@ async fn main() {
 
 - Functions that can wait are declared with `async fn`, and suspension points are marked with `.await`. Call sites make it visible where execution may yield to another task.
 - Spawn tasks with `s.spawn(…)` inside `task::scope(async |s| { … }).await`.
-- Channels currently carry `i32` values (`Channel<i32>`). Sending another type produces `E_TYPE`.
+- Channels support typed values via `Channel<T>` (e.g., `i32`, `f64`, `str`, constructed with `channel::bounded::<T>(capacity)` or `channel::bounded(capacity)`). Sending an incompatible type produces `E_TYPE`.
 - If no runnable task remains to wake waiting tasks (deadlock), the runtime reports `E_RUNTIME`.
 
 ## Async Iteration
@@ -134,7 +134,7 @@ audit:drop-config
 
 `second` is moved into the `async move` block, and `first` is dropped when `main` returns. Once both handles are gone, `Config`'s destructor runs once.
 
-Task submission in this prototype follows the existing transfer rules: you cannot pass an `Arc` handle or an aggregate containing an `Arc` to `s.spawn` or `s.spawn_parallel`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
+Task submission accepts `Arc<T>` handles (and aggregates containing `Arc`) when `T` is `Send` (for example, `Arc<Mutex<T>>`), while non-`Send` payloads (such as `Rc` or raw pointers) are rejected at compile time with `E_TYPE`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
 
 ## CPU Jobs
 
@@ -279,10 +279,10 @@ Several predefined schedules can be selected by name: `--schedule receiver-first
 
 ## Current Limitations
 
-- Channels carry `i32` only.
-- `Arc` handles cannot be passed to tasks (`s.spawn`, `s.spawn_parallel`). They are currently limited to sharing ownership within a single task.
+- Channels are generic (`Channel<T>`, e.g., `i32`, `f64`, `str`).
+- `Arc<T>` handles may be transferred into tasks (`s.spawn`) when `T` satisfies `Send` (such as `Arc<Mutex<T>>`); non-`Send` `Arc` payloads remain rejected (`E_TYPE`).
 - Calling an async function without awaiting it is `E_TYPE`. Either `.await` it directly or `spawn` it in a scope. To discard it intentionally, write `let _ = f(…);`, in which case the function body does not execute. Binding an owned future to a name without awaiting it is also `E_TYPE`.
-- Time uses virtual ticks. Async integration with wall-clock time, networking, and file I/O does not exist yet.
+- Deterministic simulation time uses virtual ticks; prototype async socket polling via `LiveIo` / scheduler (`salus.net` / `tls` / `http`) exists alongside virtual timers, whereas high-level async runtime abstractions (async file streams and P3 clinical network stacks) remain pending.
 - References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
 - Pending CPU jobs are bounded at **`256`** (`kJobLimit`) uncollected jobs per scope and queued pool entries.
 - Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.

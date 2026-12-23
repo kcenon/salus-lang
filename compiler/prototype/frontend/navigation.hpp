@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 
 namespace salus::navigation {
 
@@ -11,6 +12,7 @@ struct Span { Position start, end; }; // 1부터 시작하는 유니코드 스�
 struct TestHeader {
     std::string name;
     std::set<std::string> verifies;
+    std::optional<std::string> test_id{};
 };
 
 // 편집기 검사용으로만 수집한다. 런타임 AST는 토큰 범위를 갖지 않는다.

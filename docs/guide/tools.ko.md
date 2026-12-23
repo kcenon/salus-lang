@@ -10,21 +10,35 @@
 
 | 명령 | 하는 일 |
 |---|---|
+| `salus new DIR` | 새 Salus 프로젝트 생성(`--template basic\|minimal\|service\|gateway`, `--backend standalone\|kcenon`) |
 | `salus check FILE` | 정적 검사만 수행 (통과 시 출력 없이 종료 코드 0) |
 | `salus run FILE` | 검사 후 `main` 실행 (`--engine mir`로 MIR 인터프리터 선택) |
-| `salus build -o OUT FILE` | 네이티브 실행 파일 빌드 (`--release`로 PIE·stack-protector·심볼 제거·트레이스 훅 차단 적용; `clang++` 필요) |
-| `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 로컬 벤더링 관리 (`salus pkg --help`) |
+| `salus build -o OUT FILE` | 네이티브 실행 파일 빌드 (`--release`로 `-O3`·PIE·stack-protector·심볼 제거·트레이스/기록 차단 적용; `clang++` 필요) |
+| `salus emit-llvm FILE` | 검증된 MIR을 LLVM IR로 출력 (`--no-salus-runtime`으로 무런타임 출력 가능) |
+| `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 벤더링 관리 (`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`, 예: `salus pkg verify FILE.salproj`) |
 | `salus test [FILE\|DIR]` | `#[test]` 함수 실행 |
 | `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트 간의 연결 검사 |
 | `salus verify FILE.salproj` | 검사 + 추적성 검증 + 3개 실행 엔진 테스트 일괄 실행 |
-| `salus fmt FILE` | 포매팅된 소스 코드 출력 |
-| `salus units --help` | 지원하는 단위 표시 및 입력 옵션 안내 |
+| `salus coverage-matrix FILE` | JSON/텍스트 문장·분기 추적성 커버리지 요약 출력(`--json`) |
+| `salus fmt FILE` | 포매팅된 소스 코드 출력(`--write`로 제자리 수정, `--check`로 서식 차이 검사) |
+| `salus doc FILE\|DIR` | 문서 주석 추출(`--json` \| `--markdown`) |
+| `salus lint FILE` | 추가 정적 안전·스타일 린트 검사(`--json`, `--deny-warnings`) |
+| `salus audit FILE` | `unsafe` 블록·`extern "C"`·평문 표기 감사(`--safety-class A\|B\|C`) |
+| `salus bindgen HEADER.h` | C 헤더에서 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `salus units [SUBCMD]` | 임상 단위 표시 및 입력 파싱(`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | 대화형으로 식(expression) 평가 |
 | `salus debug FILE` | MIR 소스 디버거 실행 |
 | `salus replay REC.salrec` | 기록된 실행 재현(replay) |
-| `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
-| `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
 | `salus sources DIR --keep REC.salrec` | 리플레이용 소스 저장소(source store)에서 어떤 기록에도 필요하지 않은 소스 탐색 (`--prune` 지정 시에만 삭제) |
+| `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
+| `salus lsp` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
+| `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
+| `salus sbom FILE` | CycloneDX 1.5 또는 SPDX 2.3 SBOM 생성(`--format`, `--kcenon-lock`) |
+| `salus provenance -b BIN FILE` | 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |
+| `salus verify-binary --provenance PROV BIN` | 빌드된 바이너리를 provenance 해시와 대조 검증(`fail-closed` / `degraded`) |
+| `salus evidence --binary BIN ...` | 릴리스 적격성 평가 증거 매니페스트(`salus.evidence.v1`, Class `A\|B`) 생성 |
+| `salus seal ... -o BUNDLE INPUT` | 동의된 진단 번들 암호화 봉인(AEAD) |
+| `salus unseal ... BUNDLE` | 봉인된 진단 번들 복호화 및 무결성 검증(`--meta-only`로 헤더 확인) |
 
 전체 옵션은 `salus --help`에서 확인할 수 있습니다.
 
@@ -134,12 +148,15 @@ true
 |---|---|---|
 | `#[req("ID")]` | 구현 함수 | 해당 요구사항을 구현하는 함수 |
 | `#[risk_control("ID", hazard = "HZ-…")]` | 구현 함수 | 지정한 위해 요소(`hazard`)에 대한 위험 통제를 구현하는 함수 |
+| `#[test]` / `#[test("TEST-ID")]` | 테스트 함수 | 테스트 함수를 표시하고 선택적으로 고유 테스트 케이스 ID를 부여 |
 | `#[verifies("ID", …)]` | `#[test]` 함수 | 지정한 ID들을 검증하는 테스트 |
 
 ```sh
-salus trace examples/traceability.sal                                   # ID별 구현과 테스트 위치
-salus trace --requirements ids.txt examples/traceability.sal            # 목록의 ID가 모두 구현·검증되었는지
+salus trace examples/traceability.sal                                        # ID별 구현과 테스트 위치
+salus trace --requirements ids.txt examples/traceability.sal                 # 목록의 ID가 모두 구현·검증되었는지 확인
+salus trace --evidence e2e.json examples/traceability.sal                    # 외부 E2E·CI 증적(salusEvidence: 1) 합산
 salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal   # 그 ID의 테스트만 실행
+salus test --test-id UT-01 --engines=both examples/traceability.sal          # #[test("UT-01")]이 붙은 테스트만 실행
 ```
 
 ```text
@@ -153,7 +170,7 @@ REQ-BATCH-SIZE [requirement]
 2 IDs, 0 issues (static links)
 ```
 
-요구사항 목록 파일은 ID를 한 줄에 하나씩 적은 일반 텍스트 파일입니다. 목록에 있는 ID의 구현이 없으면 `E_TRACE_IMPLEMENTATION`이, 검증 테스트가 없으면 `E_TRACE_TEST`가 보고되며 종료 코드는 1입니다.
+요구사항 목록 파일은 ID를 한 줄에 하나씩 적은 UTF-8 텍스트 파일이며, `#` 주석 줄과 인라인 메타데이터(`# group=F-01,F-02`, `# parent=ID`, `# kind=external|requirement`)를 지원합니다. `kind=external`이 아닌 목록 ID의 구현이 없으면 `E_TRACE_IMPLEMENTATION`이, `#[test]`도 통과한 `--evidence` 증적도 없으면 `E_TRACE_TEST`가 보고되며 종료 코드는 1입니다. 중복된 테스트 ID는 `E_TRACE_DUPLICATE_TEST_ID`, 증적의 미등록 ID는 `E_TRACE_EVIDENCE_UNKNOWN_ID`, 잘못된 증적 JSON은 `E_TRACE_EVIDENCE`, 실패한 외부 증적은 `E_TRACE_EVIDENCE_FAILED`가 보고됩니다.
 
 `trace`가 확인하는 것은 **정적 연결이 존재한다**는 사실뿐입니다. 테스트가 해당 요구사항을 충분히 검증하는지는 사람이 판단해야 합니다.
 
@@ -173,27 +190,34 @@ salus trace --impact 970f286..b6912f6 examples/traceability.sal
 entry "app.sal";                        // 필수. 실행할 시작 소스
 checks ".";                             // 테스트와 추적에서 읽을 파일이나 폴더. 생략하면 entry
 requirements "requirements.txt";        // 구현·검증되어야 할 요구사항 ID 목록
+report "dist/report";                   // 선택. 빌드·검증 리포트 번들을 생성할 출력 디렉터리
+report_format "both";                   // 선택. "json", "markdown", "html", "both"(기본값) 또는 "all"
 ```
 
 경로는 `.salproj` 파일이 있는 디렉터리를 기준으로 해석합니다. `entry`가 위치한 디렉터리가 모듈 루트(root)가 됩니다.
 
 ```sh
-salus run examples/traceability.salproj         # entry를 실행한다
-salus verify examples/traceability.salproj      # 검사 → 추적 → 세 실행기 테스트
-salus project examples/traceability.salproj     # 해석된 경로를 JSON으로 본다
+salus run examples/traceability.salproj                                 # entry를 실행한다
+salus build --release -o dist/app examples/traceability.salproj         # 네이티브 빌드 (report 지정 시 리포트 자동 생성)
+salus build --report dist/report --report-format all examples/traceability.salproj  # build-report.{json,md,html} 및 동반 JSON 생성
+salus verify examples/traceability.salproj                              # 검사 → 추적 → 세 실행기 테스트
+salus verify --evidence e2e.json examples/traceability.salproj          # 외부 증적과 함께 검사 → 추적 → 테스트
+salus verify --report dist/vrep --report-format all --binary dist/app examples/traceability.salproj  # verification-report.{json,md,html} 생성
+salus project examples/traceability.salproj                             # 해석된 경로를 JSON으로 본다
 ```
 
-`verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 AST·MIR·네이티브 실행 엔진 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
+`.salproj`에 `report`를 지정하거나 `--report DIR`을 전달하면 `salus build`가 `report_format`(`"json"`, `"markdown"`, `"html"`, 기본값 `"both"`[JSON+Markdown], 또는 `"all"`)에 따라 `build-report.json` / `build-report.md` 및 독립 실행형 오프라인 HTML(`build-report.html`)과 동반 파일(`audit.json`, `sbom.cdx.json`, `provenance.json`, `trace.json`)을 함께 생성합니다. 모든 기본·동반 산출물은 이식 가능한 상대 경로 및 `stdlib/salus/...` 표기와 프로젝트 대 표준 라이브러리 감사 카운트를 사용합니다(`--no-report`로 비활성화, `--verify-reproducible`로 호스트 `--release` 재현성 비교, `--strict-report`로 추적성·재현성 실패 시 빌드 실패 처리). `salus verify --report DIR`은 3-엔진 테스트 결과(`tests.json`)와 동반 산출물을 묶은 `verification-report.{json,md,html}`을 생성합니다. `verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 AST·MIR·네이티브 실행 엔진 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
 
 ## 코드 포매팅
 
 ```sh
 salus fmt app.sal                       # 서식을 맞춘 소스를 표준 출력에 쓴다
+salus fmt --write app.sal               # 파일을 제자리에서 직접 포매팅해 덮어쓴다
 salus fmt --check app.sal               # 바꿀 것이 있으면 종료 코드 1(CI용)
 salus fmt --indent-width 2 --stdin < app.sal
 ```
 
-기본 들여쓰기는 공백 4칸입니다. `--indent-width` (`1`~`16`) 또는 `--use-tabs`로 변경할 수 있습니다. `fmt`는 원본 파일을 직접 수정하지 않으므로, 덮어쓰려면 출력을 임시 파일로 리다이렉트한 뒤 원본 파일로 옮겨야 합니다.
+기본 들여쓰기는 공백 4칸입니다. `--indent-width` (`1`~`16`) 또는 `--use-tabs`로 변경할 수 있습니다. 파일을 직접 덮어쓰려면 `--write` 옵션을 전달하고, 미리 보기만 하려면 생략해 표준 출력을 확인합니다.
 
 ## 대화형 인터프리터(REPL)
 

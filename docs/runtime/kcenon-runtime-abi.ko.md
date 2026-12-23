@@ -12,7 +12,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20/C++23 어댑터 (`--backend kcenon`) |
 |---|---|---|
-| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
+| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | 정적 어댑터 아카이브 6종(`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
 | **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL `3.0+` / SQLite3 C 라이브러리만 사용) | `kcenon` 9개 저장소 (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`, `network`는 OpenSSL `>= 3.5` 필요) |
 | **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
@@ -50,7 +50,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 프리픽스 안에 `salus-kcenon-links.v1` 매니페스트(`tools/kcenon_deps.py --build`가 자동 생성)가 있으면 사전 해석된 아카이브 경로와 링크 플래그를 그대로 사용하며, `tools/kcenon_deps.py` 없이 `runtime/adapters/CMakeLists.txt`로 직접 빌드한 순수 CMake 프리픽스에 대해서도 C++20에서 `.a` 아카이브를 직접 탐색해 링크합니다.
 
-`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`main`/잠금 SHA 기본값, 재현 가능한 CI 고정용 `--use-lock runtime/adapters/kcenon.lock.json`, 상위 개발 브랜치 사전 테스트용 `--ref develop` 또는 `SALUS_KCENON_REF=develop`) 및 CMake 부트스트랩 보조 도구로만 사용됩니다:
+`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`main` 기본값, `kcenon.lock.json` 고정 재현 빌드 시 `--use-lock runtime/adapters/kcenon.lock.json` 필수, 상위 개발 브랜치 사전 테스트용 `--ref develop` 또는 `SALUS_KCENON_REF=develop`) 및 CMake 부트스트랩 보조 도구로만 사용됩니다:
 
 ```bash
 # kcenon 런타임 정적 어댑터 조합 사전 빌드:
@@ -71,4 +71,4 @@ salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.s
 
 1. **`extern "C"` 경계에서 C++ 예외 전파 완전 차단**: 모든 어댑터는 C++ 예외를 내부에서 포착해 단순한 음수 오류 코드로 변환합니다.
 2. **독립 기본 라이브러리 `libsalus_rt.a`**: 외부 라이브러리 없이 빌드되므로 CI, 크로스 컴파일, 결정론적 리플레이에 영향을 주지 않습니다.
-3. **의료 안전 경계와 주장 상태**: `CL-09`(필수 네트워크 타임아웃)는 `spec/claims.ko.md` 기준 `증거 확보(프로토타입 범위)` 상태입니다. 프로토타입 C ABI 경계 테스트에서는 로그 마스킹(`CL-04` 설계 목표), 감사·로그 채널 분리(`CL-10` 설계 목표), 원시 SQLite WAL `SIGKILL` 크래시 복구(`CL-29` 설계 목표)를 함께 검증하지만, `CL-04`·`CL-10`·`CL-29` 주장은 전체 언어·제품 종단 간 검증 완료 전까지 `설계만(Design only)` 상태를 유지합니다.
+3. **의료 안전 경계와 주장 상태**: `CL-09`(필수 연산별 네트워크 타임아웃; 동기 연결 `getaddrinfo()` 및 P3 목표 유휴·keepalive 타이머 제외)는 `spec/claims.ko.md` 기준 `증거 확보(프로토타입 범위)` 상태입니다. 프로토타입 C ABI 경계 테스트에서는 로그 마스킹(`CL-04` 설계 목표), 감사·로그 채널 분리(`CL-10` 설계 목표), 원시 SQLite WAL `SIGKILL` 크래시 복구(`CL-29` 설계 목표)를 함께 검증하지만, `CL-04`·`CL-10`·`CL-29` 주장은 전체 언어·제품 종단 간 검증 완료 전까지 `설계만(Design only)` 상태를 유지합니다.

@@ -15,7 +15,7 @@ This guide covers building the prototype and checking, running, testing, and bui
 | Python 3.9 or later | Repository verification script (`tools/verify.py`) | Not required to use the language |
 | Git | `salus trace --impact` | Only that command is unavailable |
 
-The tested environments are macOS arm64 and Linux x86-64. Behavior on other platforms has not been verified.
+The tested environments are Linux x86-64 (`x86_64-unknown-linux-gnu`), Linux arm64 (`aarch64-unknown-linux-gnu`), and macOS arm64 (`aarch64-apple-darwin`). Windows native builds are unsupported (`ADR-013`, fail-closed; use WSL2 or Linux Docker). [Platform Support](../container.md#platform-support-tiers)
 
 ## Installing a Prebuilt Release
 

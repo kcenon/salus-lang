@@ -619,6 +619,117 @@ class ParityChecks(unittest.TestCase):
         flagged = [(i["path"], i["line"]) for i in issues if i["code"] == "hangul-in-english-doc"]
         self.assertEqual(flagged, [("docs/pair.md", 5), ("docs/pair.md", 12)])
 
+    def test_word_abi_retired_script_ucum_and_svg_checks(self):
+        self.write_claims_pair()
+        self.put("README.md", "> **Language**: **English** | [한국어](README.ko.md)\n1 `Evidenced`, 0 `Tested`, 1 `Design only`.\n")
+        self.put("README.ko.md", "> **언어**: [English](README.md) | **한국어**\n증거 확보 1건, 시험함 0건, 설계만 1건.\n")
+        for n in ("pool", "net", "bytes", "db", "obs", "pacs", "sha", "ksx"):
+            self.put(f"runtime/abi/salus_rt_{n}.h", "#pragma once\n")
+        for i in range(4):
+            self.put(f"stdlib/salus/m{i}.sal", "#![safety_class(B)]\n")
+        self.put("compiler/prototype/frontend/units.cpp", "constexpr std::array<Atom, 31> kAtoms{};\n")
+        self.put("runtime/adapters/kcenon_ecosystem.json", '{"repositories":{"a":{},"b":{}}}\n')
+        self.put("docs/README.md", 'Nine exception-free extern "C" ABI headers.\n')
+        self.put("SECURITY.md", "Runs python3 tools/salus_sbom_provenance.py in CI.\n")
+        self.put("spec/diagnostics.md", "Supports 30 curated UCUM atoms.\n")
+        self.put("spec/diagnostics.ko.md", "정규 단위 30종을 지원한다.\n")
+        self.put(
+            "docs/images/diagrams/system-overview-layers.svg",
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<text>23 Standard Library Modules</text>'
+            '<text>Six exception-free headers</text>'
+            '<text>23 Evidenced</text>'
+            '</svg>\n',
+        )
+        self.put(
+            "docs/images/diagrams/stdlib-module-architecture.svg",
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<text>Pure-Salus Core (9 Modules)</text>'
+            '<text>All nine kcenon ecosystem systems</text>'
+            '<text>Bridges 8 repos: thread</text>'
+            '</svg>\n',
+        )
+        self.put("docs/images/diagrams/broken.svg", "<svg><broken></svg>\n")
+
+        _, issues = self.parity.check(self.root)
+        stale_msgs = {(i["path"], i["message"]) for i in issues if i["code"] == "stale-doc-fact"}
+        self.assertTrue(any(p == "docs/README.md" and "stated 9 C ABI headers" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "SECURITY.md" and "salus_sbom_provenance.py" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "spec/diagnostics.md" and "30 UCUM unit atoms" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "spec/diagnostics.ko.md" and "30 UCUM unit atoms" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "docs/images/diagrams/system-overview-layers.svg" and "23 stdlib" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "docs/images/diagrams/system-overview-layers.svg" and "6 C ABI" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "docs/images/diagrams/system-overview-layers.svg" and "23 Evidenced" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "docs/images/diagrams/stdlib-module-architecture.svg" and "9 kcenon" in m for p, m in stale_msgs), issues)
+        self.assertTrue(any(p == "docs/images/diagrams/stdlib-module-architecture.svg" and "8 kcenon" in m for p, m in stale_msgs), issues)
+        # Tier sub-header "(9 Modules)" must not false-positive against 4 total stdlib modules
+        self.assertFalse(any("9 stdlib" in m for _, m in stale_msgs), issues)
+        invalid_svgs = [i for i in issues if i["code"] == "invalid-svg-xml"]
+        self.assertEqual([i["path"] for i in invalid_svgs], ["docs/images/diagrams/broken.svg"])
+
+        # Fix all reported items and verify clean pass
+        (self.root / "docs/images/diagrams/broken.svg").unlink()
+        self.put("docs/README.md", 'Eight exception-free extern "C" ABI headers.\n')
+        self.put("SECURITY.md", "Runs salus sbom.\n")
+        self.put("spec/diagnostics.md", "Supports 31 curated UCUM atoms.\n")
+        self.put("spec/diagnostics.ko.md", "정규 단위 31종을 지원한다.\n")
+        self.put(
+            "docs/images/diagrams/system-overview-layers.svg",
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<text>4 Standard Library Modules</text>'
+            '<text>Eight exception-free headers</text>'
+            '<text>1 Evidenced</text>'
+            '</svg>\n',
+        )
+        self.put(
+            "docs/images/diagrams/stdlib-module-architecture.svg",
+            '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<text>Pure-Salus Core (9 Modules)</text>'
+            '<text>All two kcenon ecosystem systems</text>'
+            '<text>Bridges 2 repos: a, b</text>'
+            '</svg>\n',
+        )
+        _, issues = self.parity.check(self.root)
+        self.assertEqual(issues, [])
+
+
+class AnchorChecks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ("docs", "docs/prereg", "examples", "spec", "compiler/prototype"):
+            (self.root / name).mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, str(REPO / "tools/doccheck"))
+        import anchors as anchors_mod
+        self.anchors = anchors_mod
+
+    def put(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_non_md_links_backtick_links_historical_exemptions_and_flat_proto(self):
+        self.put("docs/images/diagrams/ok.svg", "<svg/>\n")
+        self.put("compiler/prototype/version.hpp", "#pragma once\n")
+        self.put("docs/active.md", (
+            "[valid svg](images/diagrams/ok.svg)\n"
+            "[missing svg](images/diagrams/nope.svg)\n"
+            "Syntax example: `[ignored](missing.md#heading)`\n"
+            "Allowed: [old](missing.sh) <!-- doccheck-allow: stale-path -->\n"
+            "Existing header `compiler/prototype/version.hpp` and moved `compiler/prototype/cli_sbom.cpp`\n"
+        ))
+        self.put("docs/prereg/hist.md", "[old](missing.py) `compiler/prototype/cli_sbom.cpp`\n")
+        self.put("docs/anomalies.md", "[old](missing.py) `compiler/prototype/foo.cpp`\n")
+
+        _, issues = self.anchors.check(self.root)
+        broken = [(i["path"], i["line"], i["message"]) for i in issues if i["code"] == "broken-link"]
+        self.assertEqual(len(broken), 2, broken)
+        self.assertEqual(broken[0][:2], ("docs/active.md", 2))
+        self.assertEqual(broken[1][:2], ("docs/active.md", 5))
+        self.assertIn("compiler/prototype/cli_sbom.cpp", broken[1][2])
+        self.assertEqual([i for i in issues if i["code"] == "broken-anchor"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

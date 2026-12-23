@@ -4858,7 +4858,7 @@ void emit_recordable_main(const Context& ctx, bool result, const RunOptions& opt
     out << "  ret i32 %status\n}\n";
 }
 
-// Release entry wrapper for non-task modules: reports panics cleanly without linking record/replay machinery.
+// Release entry wrapper for non-task modules: rejects recording options and reports panics without linking record/replay machinery.
 void emit_release_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
@@ -4867,15 +4867,13 @@ void emit_release_main(const Context& ctx, bool result, std::ostream& out) {
     emit_entry_report(ctx, result, status, out);
     out << "  ret i32 " << status << "\n}\n\n";
     (module.result_main ? runtime.native_main_result_release : runtime.native_main_release) = true;
+    out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
     if (module.live_io) {
         runtime.live_set_args = true;
-        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
-            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
-    } else {
-        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+        out << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
     }
     out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
-        << "_release(ptr " << kEntryThunk << ")\n";
+        << "_release(i32 %argc, ptr %argv, ptr " << kEntryThunk << ")\n";
     out << "  ret i32 %status\n}\n";
 }
 
@@ -5308,10 +5306,15 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                                  "emit-llvm output with libsalus_rt.a or use salus build");
         emit_self_contained_main(context, body);
     } else if (module.tasks) {
-        emit_tasks_main(context, options, (!release && recording && !module.live_io) ? &recording->template_bytes : nullptr,
-                        body);
+        RunOptions effective_options = options;
+        if (release) {
+            effective_options.result_trace = nullptr;
+            effective_options.task_trace = nullptr;
+        }
+        emit_tasks_main(context, effective_options,
+                        (!release && recording && !module.live_io) ? &recording->template_bytes : nullptr, body);
     } else if (release) {
-        emit_release_main(context, options.result_trace != nullptr, body);
+        emit_release_main(context, false, body);
     } else if (recording) {
         emit_recordable_main(context, options.result_trace != nullptr, options,
                              module.live_io ? std::string{} : recording->template_bytes, body);

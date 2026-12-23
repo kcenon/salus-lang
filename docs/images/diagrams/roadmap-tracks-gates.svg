@@ -56,20 +56,20 @@
   <rect x="154.6" y="120" width="57.0" height="40" rx="8.0" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
   <text x="183.1" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">P1a</text>
   <line x1="211.6" y1="140" x2="222.4" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
-  <rect x="224.39999999999998" y="120" width="48.0" height="40" rx="20.0" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8" filter="url(#card-shadow)"/>
-  <text x="248.39999999999998" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#78350F">G1</text>
+  <rect x="224.39999999999998" y="120" width="48.0" height="40" rx="20.0" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+  <text x="248.39999999999998" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">G1</text>
   <line x1="272.4" y1="140" x2="283.2" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
-  <rect x="285.2" y="120" width="57.0" height="40" rx="8.0" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
-  <text x="313.7" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312E81">P1b</text>
+  <rect x="285.2" y="120" width="57.0" height="40" rx="8.0" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+  <text x="313.7" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">P1b</text>
   <line x1="342.2" y1="140" x2="353.0" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
-  <rect x="355.0" y="120" width="57.0" height="40" rx="8.0" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
-  <text x="383.5" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312E81">P2</text>
+  <rect x="355.0" y="120" width="57.0" height="40" rx="8.0" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+  <text x="383.5" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">P2</text>
   <line x1="412.0" y1="140" x2="422.8" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
-  <rect x="424.8" y="120" width="48.0" height="40" rx="20.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
-  <text x="448.8" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">G2</text>
+  <rect x="424.8" y="120" width="48.0" height="40" rx="20.0" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+  <text x="448.8" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064E3B">G2</text>
   <line x1="472.8" y1="140" x2="483.6" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
-  <rect x="485.6" y="120" width="57.0" height="40" rx="8.0" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
-  <text x="514.1" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312E81">P3</text>
+  <rect x="485.6" y="120" width="57.0" height="40" rx="8.0" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8" filter="url(#card-shadow)"/>
+  <text x="514.1" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#78350F">P3</text>
   <line x1="542.6" y1="140" x2="553.4" y2="140" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
   <rect x="555.4" y="120" width="48.0" height="40" rx="20.0" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
   <text x="579.4" y="144.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">G3</text>
@@ -94,7 +94,7 @@
   <text x="127.0" y="255.46" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064E3B">M1 · Corpora &amp; Oracles</text>
   <text x="127.0" y="283" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#047857">398 UCUM · 42 HU · HL7/DICOM</text>
   <line x1="230" y1="270" x2="252" y2="270" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
-  <polyline points="127.0,240 127.0,208 248.39999999999998,208 248.39999999999998,194" fill="none" stroke="#D97706" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+  <polyline points="127.0,240 127.0,208 248.39999999999998,208 248.39999999999998,162" fill="none" stroke="#059669" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-emerald)"/>
   <rect x="254" y="240" width="212" height="60" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
   <path d="M 264 240 H 456 Q 466 240 466 250 V 263 H 254 V 250 Q 254 240 264 240 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
   <text x="360.0" y="255.46" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064E3B">M2 + M3 · MVP Ref</text>
@@ -112,8 +112,8 @@
   <text x="831.0" y="255.46" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064E3B">M5 · Volume Baseline</text>
   <text x="831.0" y="283" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#047857">IPP / Spacing / Tilt (Post-v1 3D)</text>
   <line x1="840.5999999999998" y1="240" x2="840.5999999999998" y2="162" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arrow-crimson)"/>
-  <rect x="148.39999999999998" y="170" width="200" height="22" rx="6" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
-  <text x="248.39999999999998" y="184.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#78350F">P1a Exit Approved → At G1</text>
+  <rect x="365" y="170" width="200" height="22" rx="6" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+  <text x="465" y="184.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#78350F">G2 Passed → In P3 (Next: G3)</text>
   <rect x="615.7999999999998" y="170" width="188" height="22" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
   <text x="709.7999999999998" y="184.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#7F1D1D">v1 Target = P0..P3b + P5</text>
   <rect x="24" y="318" width="912" height="46" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>

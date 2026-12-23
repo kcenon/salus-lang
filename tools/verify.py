@@ -125,6 +125,9 @@ _KO_TERMINOLOGY_SCAN = (
 _PARITY_INPUTS = (
     "CLAUDE.md",
     "compiler/prototype/Makefile",
+    "compiler/prototype/frontend/units.cpp",
+    "runtime/adapters/kcenon_ecosystem.json",
+    "docs/images/diagrams/",
     "spec/claims.ko.md",
     "SECURITY.md",
     "editors/vscode/README.md",
@@ -275,6 +278,7 @@ STAGE_INPUTS = {
         PROCESSOR,
         "VERSION",
         "Dockerfile",
+        "stdlib/",
         "editors/vscode/package.json",
         "tools/qualification_kit.py",
         "tests/prototype/test_cli_lint_and_safety_class.py",
@@ -303,6 +307,7 @@ STAGE_INPUTS = {
     "cli-evidence-coverage": (
         PROCESSOR,
         "runtime/adapters/kcenon.lock.json",
+        "stdlib/",
         "tests/prototype/test_cli_evidence_coverage.py",
     ),
     "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),

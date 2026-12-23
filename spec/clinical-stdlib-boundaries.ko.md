@@ -18,14 +18,14 @@
 
 - **스레드별 fetch·snapshot 격리**: `salus_rt_db_kv_fetch`와 `salus_rt_db_journal_snapshot_pending`은 조회 값과 스냅샷 행을 핸들 키와 함께 호출 스레드 전용 상태(`SalusDbTlsState` / `thread_local DbTlsState`)에 저장해, 동일 핸들을 공유하는 스레드들이 서로의 읽기 버퍼를 덮어쓰지 않도록 격리합니다. `salus_sqlite_close` 호출 시 호출 스레드의 해당 핸들 캐시도 즉시 정리합니다.
 - **슬롯 단위 I/O 락 및 close 장벽**: DB 핸들 슬롯은 슬롯별 락으로 I/O를 동기화하고 진행 중 연산 수를 추적해 `close`가 진행 중 호출이 끝날 때까지 대기하도록 하여 공유 핸들에서의 use-after-close를 방지합니다.
-- **빈 문자열 존재 표현 (`DbHandle::get`)**: `DbHandle::get(&self, key)`는 `get_checked`로 위임하여, 키가 존재하되 값이 빈 문자열인 경우 `Some("")`를 반환하고 키가 없을 때만 `None`을 반환합니다.
+- **빈 문자열 존재 표현 (`DbHandle::get`)**: `DbHandle::get(&self, key)`는 `get_checked`로 위임하여 키가 존재하되 값이 빈 문자열인 경우 `Some("")`를 반환하지만, 키 부재(`Ok(None)`)와 조회·입력 오류(`Err(DbError)`)는 모두 `None`으로 반환합니다. 키 부재와 DB·입력 오류를 구분해야 하는 호출자는 `get_checked`를 사용해야 합니다.
 
 ## 3. TLS · HTTP 및 Safety Class A TCP (`salus.tls`, `salus.http`, `salus.net`)
 
 | 모듈 | 계약 경계 | 근거 / 오류 의미론 |
 |---|---|---|
 | **`salus.net`** | 의도적으로 `#![safety_class(A)]`를 유지합니다. | 암호화되지 않은 평문 TCP 소켓과 원시 정수 상태 코드를 노출하므로, Class B 의료 모듈은 raw TCP 대신 `salus.tls`, `salus.http`, `salus.dicom`을 사용해야 합니다. |
-| **`salus.tls` 바이너리 및 검사 I/O** | `write_bytes` / `write_bytes_hex`는 NUL을 포함한 임의 바이트(`0..255`)를 전송합니다. `read_bytes` / `read_bytes_hex`는 스레드별 16진수 버퍼로 원시 바이트를 보존해 `Result<Vec<i32>?, TlsError>`를 반환합니다. `read_str_checked` / `TlsStream::read_checked`는 `Ok(Some(text))`, 정상 EOF(`Ok(None)`), 타임아웃(`-2`), 잘못된 UTF-8 / EOF 절단(`SALUS_NET_ERR_UTF8 = -11`), TLS/IO 오류(`-6`)를 구분합니다. | 기존 `read_str`은 타임아웃·EOF·오류를 모두 `""`로 돌려주며 하위 호환 용도로만 유지됩니다. |
+| **`salus.tls` 바이너리 및 검사 I/O** | `write_bytes` / `write_bytes_hex`는 NUL을 포함한 임의 바이트(`0..255`)를 전송합니다. 스레드별 16진수 버퍼로 원시 바이트를 보존하여 `read_bytes`는 `Result<Vec<i32>?, TlsError>`를, `read_bytes_hex`는 `Result<str?, TlsError>`를 반환합니다. `read_str_checked` / `TlsStream::read_checked`는 `Ok(Some(text))`, 정상 EOF(`Ok(None)`), 타임아웃(`-2`), 잘못된 UTF-8 / EOF 절단(`SALUS_NET_ERR_UTF8 = -11`), TLS/IO 오류(`-6`)를 구분합니다. | 기존 `read_str`은 타임아웃·EOF·오류를 모두 `""`로 돌려주며 하위 호환 용도로만 유지됩니다. |
 | **`salus.http` keep-alive 조기 완료** | 클라이언트 요청 루프(`http_request_impl`, `https_request_impl`)는 `http_response_framing_complete`로 프레이밍을 점진 검사해 헤더와 선언된 `Content-Length`, chunked 종료자(`0\r\n...\r\n`), 또는 본문 없는 상태(`HEAD`/`204`/`304`)가 완료되면 HTTP/1.1 keep-alive 소켓의 서버측 EOF를 기다리지 않고 즉시 반환합니다. | 지속 연결 clinical FHIR/REST 서버에서 인위적인 타임아웃 지연을 막으면서 RFC 9112 smuggling 및 잘못된 chunk 차단을 유지합니다. |
 | **`https_request_profile`** | 명시적 `tls_profile` 인자로 `0`(TLS 1.3 최소, 기본) 또는 `1`(레거시 임상 서버용 TLS 1.2 최소)을 선택하며 NUL 및 헤더 제어문자·공백 검사를 적용합니다. | `https_request` / `https_request_ex`의 TLS 1.3 기본값을 약화시키지 않고 엔드포인트별로만 TLS 1.2를 허용합니다. |
 

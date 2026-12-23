@@ -7,6 +7,7 @@ const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = requir
 const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
 const { activateImpact } = require("./impact.cjs");
+const { buildProfileArgs } = require("./task-provider.cjs");
 const { t } = require("./i18n.cjs");
 
 const { recordRun, replayRecording, replayArgs, activateSourceStore } = require("./recordings.cjs");
@@ -100,6 +101,20 @@ async function startTask(task, { signal, onStart } = {}) {
   return { done };
 }
 
+function createSalusTask(target, label, command, args, { build = false, compiler = true, clang } = {}) {
+  const firstArg = Array.isArray(args) ? args[0] : undefined;
+  const taskCommand = typeof firstArg === "string" && /^[a-z][a-z0-9-]*$/.test(firstArg) ? firstArg : "exec";
+  const definition = { type: "salus", command: taskCommand, id: `${process.pid}-${++sequence}` };
+  const processInfo = taskProcess(command, args, target.cwd, clang);
+  const result = new vscode.Task(definition, target.scope, `${label}: ${target.name}`, "salus",
+    new vscode.ProcessExecution(processInfo.command, processInfo.args, processInfo.options), compiler ? ["$salus-compiler"] : []);
+  if (build) result.group = vscode.TaskGroup.Build;
+  result.presentationOptions = {
+    reveal: vscode.TaskRevealKind.Always, focus: !build, panel: vscode.TaskPanelKind.Shared, clear: true
+  };
+  return result;
+}
+
 function activateTasks(context) {
   const busy = new Set();
   const savedSchedules = path.join(context.globalStorageUri.fsPath, "schedules-v1");
@@ -108,17 +123,7 @@ function activateTasks(context) {
   activateImpact(context);
   activateSourceStore(context);
 
-  function task(target, label, command, args, { build = false, compiler = true, clang } = {}) {
-    const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
-    const processInfo = taskProcess(command, args, target.cwd, clang);
-    const result = new vscode.Task(definition, target.scope, `${label}: ${target.name}`, "salus",
-      new vscode.ProcessExecution(processInfo.command, processInfo.args, processInfo.options), compiler ? ["$salus-compiler"] : []);
-    if (build) result.group = vscode.TaskGroup.Build;
-    result.presentationOptions = {
-      reveal: vscode.TaskRevealKind.Always, focus: !build, panel: vscode.TaskPanelKind.Shared, clear: true
-    };
-    return result;
-  }
+  const task = createSalusTask;
 
   // release()까지 산출물 경로를 붙잡아 그 사이 다른 빌드가 이를 교체하지 못하게 한다.
   // 현재 소스와 출력 경로를 정해 네이티브 빌드를 실행한다. 실행 명령은 빌드의 성공 여부를 확인한 다음 산출물을 사용한다.
@@ -130,8 +135,10 @@ function activateTasks(context) {
     busy.add(key);
     const release = () => busy.delete(key);
     try {
+      const buildCfg = vscode.workspace.getConfiguration("salus.build", target.uri);
+      const profileArgs = buildProfileArgs(buildCfg, target.cwd);
       const job = await startTask(task(target, t("Build"), target.compiler,
-        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath,
+        ["build", "-o", output.file, ...profileArgs, ...scheduleArgs({schedulePath: options?.schedulePath,
           scheduleFingerprint: options?.scheduleFingerprint}), target.source], { build: true, clang }), options);
       const code = await job.done;
       if (code !== 0) {
@@ -271,4 +278,4 @@ function activateTasks(context) {
   };
 }
 
-module.exports = { activateTasks };
+module.exports = { activateTasks, createSalusTask, startTask };

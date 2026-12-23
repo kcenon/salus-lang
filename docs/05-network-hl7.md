@@ -28,7 +28,7 @@ Current execution evidence consists of ACKs, final FHIR `Patient` resources, and
 |---|---|---|
 | Transport security | TLS 1.3 preferred. TLS 1.2 (approved cipher suites) allowed via configuration; TLS 1.1 and below forbidden. Certificate verification is mandatory. Behavior in isolated networks that cannot reach revocation checks (OCSP/CRL) is specified in configuration. TLS is not implemented from scratch; a vetted implementation is used as SOUP [CL-49] | Requires both `bind_plaintext`/`connect_plaintext` and `#[allow(plaintext, ...)]` (below) |
 | Node authentication | First-class mTLS support (IHE ATNA node authentication) | — |
-| Timeouts | Default timeouts apply to connect, write, and mid-message read. Long-lived idle connections such as MLLP have separate idle timeout and keepalive settings | Values may be adjusted, but "infinite" does not exist [CL-09] |
+| Timeouts | Target v1 default timeouts apply to connect, write, mid-message read, and dedicated MLLP idle timeout/keepalive settings. Prototype scope enforces bounded per-operation connect/write/read timeouts, while synchronous connect `getaddrinfo()` is not deadline-bounded and idle/keepalive timers remain target P3 work | Values may be adjusted, but "infinite" does not exist [CL-09] |
 | Message size & nesting | Protocol-specific size caps (HL7 messages, DICOM PDUs) and nesting depth caps (DICOM SQ, FHIR JSON) | Explicitly raise limits |
 | Queues | Bounded, with backpressure | Adjust capacity |
 | Retries | Exponential backoff + jitter, applied automatically only to idempotent operations | Specify via policy object |

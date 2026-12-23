@@ -707,6 +707,7 @@ struct LspSession {
         std::filesystem::path project_dir;
         std::filesystem::path entry_dir;
         std::filesystem::path checks_path;
+        std::optional<std::filesystem::path> requirements_path;
         std::string manifest_key;
         std::string entry_file_key;
         std::string entry_dir_key;
@@ -785,6 +786,9 @@ std::optional<LspSession::CachedManifest> resolve_project_for(
                     if (!m.checks.empty()) {
                         entry.checks_path = std::filesystem::path(m.checks);
                         entry.checks_key = normalize_path_key(entry.checks_path);
+                    }
+                    if (m.requirements && !m.requirements->empty()) {
+                        entry.requirements_path = std::filesystem::path(*m.requirements);
                     }
                     entry.valid = true;
                 } catch (...) {
@@ -1522,11 +1526,136 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
     }
 }
 
+struct TraceAttrStringCtx {
+    std::string prefix;
+    std::size_t value_start_byte = 0;
+};
+
+std::optional<TraceAttrStringCtx> trace_attr_string_at(const std::string& line, std::size_t col) {
+    bool in_str = false;
+    std::size_t quote_col = 0;
+    for (std::size_t i = 0; i < col && i < line.size(); ++i) {
+        if (line[i] == '"' && (i == 0 || line[i - 1] != '\\')) {
+            if (!in_str) {
+                in_str = true;
+                quote_col = i;
+            } else {
+                in_str = false;
+            }
+        }
+    }
+    if (!in_str) return std::nullopt;
+    const auto attr_start = line.rfind("#[", quote_col);
+    if (attr_start == std::string::npos) return std::nullopt;
+    const auto close_br = line.find(']', attr_start + 2);
+    if (close_br != std::string::npos && close_br < quote_col) return std::nullopt;
+    std::size_t name_start = attr_start + 2;
+    while (name_start < quote_col && (line[name_start] == ' ' || line[name_start] == '\t')) ++name_start;
+    std::size_t name_end = name_start;
+    while (name_end < quote_col && is_ident_char(line[name_end])) ++name_end;
+    const std::string_view attr_name = std::string_view(line).substr(name_start, name_end - name_start);
+    if (attr_name != "req" && attr_name != "risk_control" && attr_name != "verifies") return std::nullopt;
+    const auto open_p = line.find('(', name_end);
+    if (open_p == std::string::npos || open_p >= quote_col) return std::nullopt;
+    if (attr_name == "risk_control") {
+        // Complete the primary RC ID, not secondary key=value string arguments such as hazard = "...".
+        const std::string_view args_slice = std::string_view(line).substr(open_p + 1, quote_col - (open_p + 1));
+        if (args_slice.find('=') != std::string_view::npos) return std::nullopt;
+    }
+    return TraceAttrStringCtx{line.substr(quote_col + 1, col - (quote_col + 1)), quote_col + 1};
+}
+
+std::string make_range_json(int line, int start_col, int end_col);
+std::map<std::string, std::string> collect_workspace_files(
+    const std::optional<std::filesystem::path>& workspace_root,
+    const std::unordered_map<std::string, LspSession::CachedDoc>& docs);
+
+std::vector<std::string> collect_trace_ids(LspSession& session, const std::string& uri) {
+    std::vector<std::string> ids;
+    std::set<std::string> seen;
+    auto push_id = [&](const std::string& id) {
+        if (id.empty() || seen.count(id)) return;
+        const bool ok = std::isalnum(static_cast<unsigned char>(id.front())) &&
+                        std::all_of(id.begin(), id.end(), [](char c) {
+                            const auto u = static_cast<unsigned char>(c);
+                            return std::isalnum(u) || c == '_' || c == '-' || c == '.';
+                        });
+        if (ok) {
+            seen.insert(id);
+            ids.push_back(id);
+        }
+    };
+    if (const auto p = uri_to_path(uri)) {
+        if (const auto proj = resolve_project_for(session, *p); proj && proj->requirements_path) {
+            if (const auto req_text = salus::cli::read_file(proj->requirements_path->string())) {
+                std::istringstream in(*req_text);
+                std::string raw_line;
+                while (std::getline(in, raw_line)) {
+                    std::size_t i = 0;
+                    while (i < raw_line.size() && (raw_line[i] == ' ' || raw_line[i] == '\t' || raw_line[i] == '-' ||
+                                                   raw_line[i] == '|')) {
+                        ++i;
+                    }
+                    if (i >= raw_line.size() || raw_line[i] == '#') continue;
+                    std::size_t j = i;
+                    while (j < raw_line.size()) {
+                        const auto u = static_cast<unsigned char>(raw_line[j]);
+                        if (std::isalnum(u) || raw_line[j] == '_' || raw_line[j] == '-' || raw_line[j] == '.') ++j;
+                        else break;
+                    }
+                    if (j > i) push_id(raw_line.substr(i, j - i));
+                }
+            }
+        }
+    }
+    const auto ws_root = workspace_scan_root(session, uri);
+    for (const auto& [f_uri, f_text] : collect_workspace_files(ws_root, session.docs)) {
+        (void)f_uri;
+        std::size_t pos = 0;
+        while ((pos = f_text.find("#[", pos)) != std::string::npos) {
+            const std::size_t end_b = f_text.find(']', pos + 2);
+            if (end_b == std::string::npos) break;
+            const std::string_view attr = std::string_view(f_text).substr(pos + 2, end_b - (pos + 2));
+            if (attr.find("req") != std::string_view::npos ||
+                attr.find("risk_control") != std::string_view::npos) {
+                const auto q1 = attr.find('"');
+                if (q1 != std::string_view::npos) {
+                    const auto q2 = attr.find('"', q1 + 1);
+                    if (q2 != std::string_view::npos) push_id(std::string(attr.substr(q1 + 1, q2 - (q1 + 1))));
+                }
+            }
+            pos = end_b + 1;
+        }
+    }
+    return ids;
+}
+
 std::string build_completions(LspSession& session, const std::string& uri, const std::string& text,
                               std::int64_t line_idx, std::int64_t ch_idx) {
     const std::string line = line_at(text, line_idx);
     const std::size_t col =
         ch_idx < 0 ? 0 : std::min<std::size_t>(utf16_to_utf8_byte(line, ch_idx), line.size());
+
+    if (const auto attr_ctx = trace_attr_string_at(line, col)) {
+        const int start_u16 = utf8_byte_to_utf16(line, attr_ctx->value_start_byte);
+        const int end_u16 = static_cast<int>(ch_idx < start_u16 ? start_u16 : ch_idx);
+        const std::string range_json = make_range_json(static_cast<int>(line_idx), start_u16, end_u16);
+        std::vector<std::string> attr_items;
+        for (const auto& id : collect_trace_ids(session, uri)) {
+            if (!starts_with_icase(id, attr_ctx->prefix)) continue;
+            attr_items.push_back("{\"label\":" + salus::editor::json_quoted(id) +
+                                 ",\"kind\":12,\"detail\":\"Requirement / Risk Control ID\",\"textEdit\":{\"range\":" +
+                                 range_json + ",\"newText\":" + salus::editor::json_quoted(id) + "}}");
+        }
+        std::string out = "[";
+        for (std::size_t i = 0; i < attr_items.size(); ++i) {
+            if (i) out.push_back(',');
+            out += attr_items[i];
+        }
+        out.push_back(']');
+        return out;
+    }
+
     std::size_t word_start = col;
     while (word_start > 0 && is_ident_or_utf8(line[word_start - 1])) --word_start;
     std::size_t word_end = col;
@@ -2337,6 +2466,213 @@ std::string build_signature_help(LspSession& session, const std::string& uri, co
 
 bool pos_in_range(std::int64_t line, std::int64_t ch, const Json& range);
 
+std::vector<std::string_view> split_lines_view(std::string_view text) {
+    std::vector<std::string_view> lines;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const auto nl = text.find('\n', pos);
+        if (nl == std::string_view::npos) {
+            std::string_view s = text.substr(pos);
+            if (!s.empty() && s.back() == '\r') s.remove_suffix(1);
+            lines.push_back(s);
+            break;
+        }
+        std::string_view s = text.substr(pos, nl - pos);
+        if (!s.empty() && s.back() == '\r') s.remove_suffix(1);
+        lines.push_back(s);
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+std::string build_inlay_hints(LspSession& session, const std::string& uri, const std::string& text, const Json* range_json) {
+    const auto inspected = JsonParser(inspect_document_json(session, uri, text)).parse();
+    if (!inspected || !inspected->get("symbols")) return "[]";
+    const auto lines = split_lines_view(text);
+    const auto& syms = inspected->get("symbols")->as_array();
+    std::set<std::pair<std::int64_t, std::int64_t>> seen;
+    std::vector<std::string> hints;
+    for (const auto& sym : syms) {
+        if (!sym.get("kind") || sym.get("kind")->as_int() != 13) continue;
+        if (!sym.get("detail") || !sym.get("detail")->is_string()) continue;
+        const std::string& detail = sym.get("detail")->as_string();
+        if (!detail.starts_with("let ") && !detail.starts_with("var ")) continue;
+        const auto colon = detail.find(": ");
+        if (colon == std::string::npos) continue;
+        const std::string type_str = detail.substr(colon + 2);
+        if (type_str.empty() || type_str.find("<error>") != std::string::npos || type_str == "<unknown>") continue;
+
+        const auto* sel = sym.get("selectionRange");
+        const auto* end_pos = sel ? sel->get("end") : nullptr;
+        if (!end_pos) continue;
+        const auto line = end_pos->get("line") ? end_pos->get("line")->as_int(-1) : -1;
+        const auto ch = end_pos->get("character") ? end_pos->get("character")->as_int(-1) : -1;
+        if (line < 0 || ch < 0 || static_cast<std::size_t>(line) >= lines.size()) continue;
+        if (range_json && !pos_in_range(line, ch, *range_json)) continue;
+
+        const std::string_view line_text = lines[static_cast<std::size_t>(line)];
+        std::size_t after = utf16_to_utf8_byte(line_text, ch);
+        while (after < line_text.size() && (line_text[after] == ' ' || line_text[after] == '\t')) ++after;
+        if (after < line_text.size() && line_text[after] == ':') continue;
+        if (!seen.emplace(line, ch).second) continue;
+
+        hints.push_back("{\"position\":{\"line\":" + std::to_string(line) + ",\"character\":" +
+                        std::to_string(ch) + "},\"label\":" + salus::editor::json_quoted(": " + type_str) +
+                        ",\"kind\":1,\"paddingLeft\":false,\"paddingRight\":false}");
+    }
+    std::string out = "[";
+    for (std::size_t i = 0; i < hints.size(); ++i) {
+        if (i) out.push_back(',');
+        out += hints[i];
+    }
+    out.push_back(']');
+    return out;
+}
+
+std::string build_semantic_tokens(LspSession& session, const std::string& uri, const std::string& text) {
+    const auto inspected = JsonParser(inspect_document_json(session, uri, text)).parse();
+    if (!inspected || !inspected->get("occurrences") || !inspected->get("symbols")) return "{\"data\":[]}";
+    const auto& syms = inspected->get("symbols")->as_array();
+    const auto& occs = inspected->get("occurrences")->as_array();
+
+    // Compute line start byte offsets for mapping occurrences to unsafe { ... } spans.
+    std::vector<std::size_t> line_starts{0};
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') line_starts.push_back(i + 1);
+    }
+    const auto lines = split_lines_view(text);
+    const std::string masked = mask_salus_comments_and_strings(text);
+    std::vector<std::pair<std::size_t, std::size_t>> unsafe_spans;
+    for (std::size_t pos = 0; (pos = masked.find("unsafe", pos)) != std::string::npos;) {
+        const bool left_ok = pos == 0 || !is_ident_char(masked[pos - 1]);
+        const bool right_ok = pos + 6 >= masked.size() || !is_ident_char(masked[pos + 6]);
+        std::size_t brace = pos + 6;
+        while (brace < masked.size() &&
+               (masked[brace] == ' ' || masked[brace] == '\t' || masked[brace] == '\r' || masked[brace] == '\n')) {
+            ++brace;
+        }
+        if (left_ok && right_ok && brace < masked.size() && masked[brace] == '{') {
+            int depth = 0;
+            std::size_t end_b = brace;
+            for (; end_b < masked.size(); ++end_b) {
+                if (masked[end_b] == '{') ++depth;
+                else if (masked[end_b] == '}' && --depth == 0) {
+                    ++end_b;
+                    break;
+                }
+            }
+            unsafe_spans.emplace_back(pos, end_b);
+        }
+        pos += 6;
+    }
+
+    auto inside_unsafe = [&](std::int64_t line, std::int64_t ch) {
+        if (unsafe_spans.empty() || line < 0 || static_cast<std::size_t>(line) >= line_starts.size()) return false;
+        const std::size_t abs_off =
+            line_starts[static_cast<std::size_t>(line)] + utf16_to_utf8_byte(lines[static_cast<std::size_t>(line)], ch);
+        for (const auto& [s, e] : unsafe_spans) {
+            if (abs_off >= s && abs_off < e) return true;
+        }
+        return false;
+    };
+
+    auto apply_domain_mods = [](std::string_view type_hint, unsigned& mods) {
+        if (type_hint.find("Phi<") != std::string_view::npos || type_hint.find("PatientId") != std::string_view::npos) {
+            mods |= (1u << 3); // phi
+        }
+        if (type_hint.find('[') != std::string_view::npos && type_hint.find(']') != std::string_view::npos) {
+            mods |= (1u << 4); // unit
+        }
+    };
+
+    struct TokEntry {
+        std::int64_t line;
+        std::int64_t start;
+        std::int64_t len;
+        int type;
+        unsigned mods;
+    };
+    std::vector<TokEntry> tokens;
+
+    for (const auto& occ : occs) {
+        const auto* rng = occ.get("range");
+        if (!rng) continue;
+        const auto* st = rng->get("start");
+        const auto* en = rng->get("end");
+        if (!st || !en) continue;
+        const auto sl = st->get("line") ? st->get("line")->as_int(-1) : -1;
+        const auto sc = st->get("character") ? st->get("character")->as_int(-1) : -1;
+        const auto el = en->get("line") ? en->get("line")->as_int(-1) : -1;
+        const auto ec = en->get("character") ? en->get("character")->as_int(-1) : -1;
+        if (sl < 0 || sc < 0 || sl != el || ec <= sc) continue;
+
+        int type = -1;
+        unsigned mods = 0;
+        const std::string occ_detail =
+            (occ.get("detail") && occ.get("detail")->is_string()) ? occ.get("detail")->as_string() : std::string{};
+        if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+            const auto idx = static_cast<std::size_t>(occ.get("symbol")->as_int(-1));
+            if (idx >= syms.size()) continue;
+            const auto& sym = syms[idx];
+            const auto kind = sym.get("kind") ? sym.get("kind")->as_int(0) : 0;
+            const std::string sym_detail =
+                (sym.get("detail") && sym.get("detail")->is_string()) ? sym.get("detail")->as_string() : std::string{};
+            switch (kind) {
+            case 12: type = 0; break; // function
+            case 23: type = 1; break; // struct
+            case 10: type = 2; break; // enum
+            case 22: type = 3; break; // enumMember
+            case 8:  type = 4; break; // property
+            case 14: type = 5; mods |= (1u << 1); break; // variable (const) + readonly
+            case 13:
+                if (sym_detail.starts_with("var ")) { type = 5; mods |= (1u << 2); }
+                else if (sym_detail.starts_with("let ")) { type = 5; mods |= (1u << 1); }
+                else { type = 6; mods |= (1u << 1); }
+                break;
+            default: continue;
+            }
+            if (occ.get("declaration") && occ.get("declaration")->as_bool(false)) mods |= (1u << 0);
+            apply_domain_mods(sym_detail, mods);
+            apply_domain_mods(occ_detail, mods);
+        } else if (occ.get("definition") || occ_detail.find(" -> ") != std::string::npos) {
+            type = 0; // external function / method call
+            apply_domain_mods(occ_detail, mods);
+        } else {
+            continue;
+        }
+        if (inside_unsafe(sl, sc)) mods |= (1u << 5);
+        tokens.push_back({sl, sc, ec - sc, type, mods});
+    }
+
+    std::sort(tokens.begin(), tokens.end(), [](const TokEntry& a, const TokEntry& b) {
+        if (a.line != b.line) return a.line < b.line;
+        if (a.start != b.start) return a.start < b.start;
+        return a.len > b.len;
+    });
+
+    std::ostringstream os;
+    os << "{\"data\":[";
+    bool first = true;
+    std::int64_t prev_line = 0;
+    std::int64_t prev_start = 0;
+    std::int64_t last_line = -1;
+    std::int64_t last_end = -1;
+    for (const auto& tok : tokens) {
+        if (tok.line == last_line && tok.start < last_end) continue;
+        const std::int64_t d_line = tok.line - prev_line;
+        const std::int64_t d_start = d_line == 0 ? (tok.start - prev_start) : tok.start;
+        if (!first) os << ',';
+        first = false;
+        os << d_line << ',' << d_start << ',' << tok.len << ',' << tok.type << ',' << tok.mods;
+        prev_line = tok.line;
+        prev_start = tok.start;
+        last_line = tok.line;
+        last_end = tok.start + tok.len;
+    }
+    os << "]}";
+    return os.str();
+}
+
 struct CrossFileSymbol {
     std::string module_name;
     std::string member_name;
@@ -2902,9 +3238,13 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 "\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,"
                 "\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":true,"
                 "\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,"
-                "\"documentFormattingProvider\":true,"
+                "\"documentFormattingProvider\":true,\"inlayHintProvider\":true,"
+                "\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"function\",\"struct\",\"enum\","
+                "\"enumMember\",\"property\",\"variable\",\"parameter\",\"type\",\"namespace\"],"
+                "\"tokenModifiers\":[\"declaration\",\"readonly\",\"mutable\",\"phi\",\"unit\",\"unsafe\"]},"
+                "\"full\":true},"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
-                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},"
+                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\",\"\\\"\"]}},"
                 "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"" +
                 std::string(salus::kSalusVersion) + "\"}}";
             if (id) send_response(out, *id, caps);
@@ -3372,6 +3712,24 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
                 if (const auto it = session.docs.find(uri); it != session.docs.end()) {
                     result = build_signature_help(session, uri, it->second.text, line, ch);
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/inlayHint" && id) {
+            std::string result = "[]";
+            if (params && params->get("textDocument") && params->get("textDocument")->get("uri")) {
+                const std::string uri = params->get("textDocument")->get("uri")->as_string();
+                if (const auto it = session.docs.find(uri); it != session.docs.end()) {
+                    result = build_inlay_hints(session, uri, it->second.text, params->get("range"));
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/semanticTokens/full" && id) {
+            std::string result = "{\"data\":[]}";
+            if (params && params->get("textDocument") && params->get("textDocument")->get("uri")) {
+                const std::string uri = params->get("textDocument")->get("uri")->as_string();
+                if (const auto it = session.docs.find(uri); it != session.docs.end()) {
+                    result = build_semantic_tokens(session, uri, it->second.text);
                 }
             }
             send_response(out, *id, result);

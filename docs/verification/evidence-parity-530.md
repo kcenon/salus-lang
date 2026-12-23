@@ -1,5 +1,7 @@
 # Issue #530 Field-by-Field Parity: `tools/salus_evidence.py` vs Native `salus evidence`
 
+> **Language**: **English** | [한국어](evidence-parity-530.ko.md)
+
 This parity matrix maps every input, validation gate, and output artifact of the retired `tools/salus_evidence.py` (`salus-evidence-package-v1`) wrapper against native `compiler/prototype/build/salus` subcommands as part of `#530`.
 
 ## Validation Gates and Profile Enforcement
@@ -9,7 +11,7 @@ This parity matrix maps every input, validation gate, and output artifact of the
 | Non-release profile refusal (G4 criterion 6) | String check `profile == "release"`, `provenance.get("profile") == "release"`, `provenance.get("reproducible") is True`, `host_release_comparison == "match"` | Always rebuilds default standalone/kcenon `--release` host binary (`salus::mir::matches_host_release`) and compares exact binary bytes | Strengthened in native CLI (cannot be spoofed by passing synthetic JSON metadata) |
 | Valid release `binary_digest` | `_is_hex64(provenance.get("binary_digest"))` | Computes `binary_digest` directly from `--binary` file bytes via `salus::replay::source_digest` | Strengthened in native CLI (computed from binary rather than trusted JSON) |
 | IEC 62304 safety class check | Accepts `"A"` or `"B"`, raises `E_EVIDENCE_CLASS` otherwise | `--safety-class A\|B` flag + `salus::detail::analyze(..., safety_class)` enforcement | Equivalent (fail-closed exit code 2 on invalid class or analysis violation) |
-| Usability handoff validation (`E_EVIDENCE_USABILITY`) | Requires non-empty string `formative_usability`, non-negative int (non-bool) `representative_user_participants`, non-empty `residual_use_risks`, non-empty `manufacturer_duties` | `--usability-handoff FILE` validates `formative_usability`, `representative_user_participants` (strict `Type::Int >= 0`), `residual_use_risks` (`array_len >= 1`), `manufacturer_duties` (`array_len >= 1`) before creating output dir | 1:1 parity (`compiler/prototype/cli_sbom.cpp` + `live_io.cpp`); fails with `E_EVIDENCE_USABILITY` (exit 2) before directory creation |
+| Usability handoff validation (`E_EVIDENCE_USABILITY`) | Requires non-empty string `formative_usability`, non-negative int (non-bool) `representative_user_participants`, non-empty `residual_use_risks`, non-empty `manufacturer_duties` | `--usability-handoff FILE` validates `formative_usability`, `representative_user_participants` (strict `Type::Int >= 0`), `residual_use_risks` (`array_len >= 1`), `manufacturer_duties` (`array_len >= 1`) before creating output dir | 1:1 parity (`compiler/prototype/cli/cli_sbom.cpp` + `compiler/prototype/runtime/live_io.cpp`); fails with `E_EVIDENCE_USABILITY` (exit 2) before directory creation |
 | Input self-overwrite guard | Writes into `out_dir` directly | Checks path equivalence (`aliases_output`) on `manifest.json` and `usability/handoff.json` against `--binary`, input source/project, linked modules, and `--usability-handoff` | Strengthened in native CLI |
 
 ## Output Artifacts

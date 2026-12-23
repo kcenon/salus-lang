@@ -42,7 +42,7 @@ IEC·ISO 공개 본문과 목차에서 확인한 범위 및 전문 대조 항목
 module pump.control; // 위 등급은 이 모듈의 공개 경계와 검사 규칙에 적용하는 설계 선언이다.
 ```
 
-아래 표는 **Salus의 기본 프로파일**입니다. 규격이 요구하는 항목이 아니라, IEC 62304의 등급별 활동을 뒷받침하기 위해 Salus가 정한 코딩 표준입니다. 프로파일의 규칙 가운데 컴파일러가 검사하는 항목을 위반한 코드는 컴파일되지 않습니다 [CL-13]. 이중 리뷰나 커버리지 기준 같은 절차 규칙은 컴파일러가 아니라 검토와 증거 패키지로 확인합니다. v1은 Class A/B 프로파일까지 다룹니다. Class C 프로파일 검사는 Class C 제품 적용과 함께 장기 로드맵 과제입니다([08](08-roadmap.ko.md) 8.13) [CL-18].
+아래 표는 **Salus의 목표 v1 기본 프로파일**입니다. 규격이 요구하는 항목이 아니라, IEC 62304의 등급별 활동을 뒷받침하기 위해 Salus가 정한 코딩 표준입니다. 프로파일의 규칙 가운데 컴파일러가 검사하는 항목을 위반한 코드는 컴파일되지 않습니다 [CL-13]. 이중 리뷰나 커버리지 기준 같은 절차 규칙은 컴파일러가 아니라 검토와 증거 패키지로 확인합니다. v1은 Class A/B 프로파일까지 다룹니다. Class C 프로파일 검사는 Class C 제품 적용과 함께 장기 로드맵 과제입니다([08](08-roadmap.ko.md) 8.13) [CL-18]. 현재 시제품 컴파일러(`engine.cpp`)는 Class B/C에서 평문·PHI 위험 통제 어트리뷰트 검사(`[E_PHI]`)를 강제하며, Class A 평문 강제와 전체 `std.net` 프로파일 규칙(`CL-13`·`CL-49`)은 아직 `설계만` 상태입니다.
 
 | 규칙 | A | B | C |
 |---|---|---|---|
@@ -65,7 +65,7 @@ module pump.control; // 위 등급은 이 모듈의 공개 경계와 검사 규�
 
 - IEC 62304는 특정 커버리지 기준(MC/DC 등)이나 코딩 규칙을 요구하지 않습니다. MC/DC는 항공 분야 DO-178C의 레벨 A 기준입니다. 위 표는 Salus가 기본으로 제공하는 프로파일이며, 조직이 자체 기준에 맞게 조정합니다.
 - 요구사항–시험–위험 통제 사이의 추적성은 **모든 등급**에서 필요합니다(IEC 62304 5.1.1). 표의 함수 단위 `#[req]`는 그보다 세밀한 Salus의 정책입니다.
-- 평문 네트워크 규칙은 안전 등급과 무관한 보안 규칙입니다. 따라서 Class A에서도 위험 통제 ID가 필요합니다. 평문 채널로 PHI가 흐르면 PHI 정책도 별도로 선언해야 합니다([05](05-network-hl7.ko.md) 5.1). [CL-49]
+- 평문 네트워크 규칙은 안전 등급과 무관한 목표 v1 보안 규칙이므로 `std.net` 프로파일 검사(`CL-49`) 완성 시 Class A에서도 위험 통제 ID가 필요합니다(현재 시제품 정적 검사기는 Class B/C에서만 미표기 평문·PHI를 차단하고 Class A는 통과시키며, `CL-13`·`CL-49`는 `설계만` 상태). 평문 채널로 PHI가 흐르면 PHI 정책도 별도로 선언해야 합니다([05](05-network-hl7.ko.md) 5.1). [CL-49]
 - Class C에서 `unsafe`를 전면 금지하면 모터나 센서에 접근할 수 없습니다. 따라서 승인된 HAL 모듈에만 `unsafe`를 허용합니다.
 - **신뢰 기반과 표준 라이브러리의 등급**
   - 할당자, 런타임, 원자 연산, 수학 함수 같은 컴파일러 내장 `core`는 `unsafe` 없이 구현할 수 없습니다. 따라서 `core`는 등급 밖의 신뢰 기반으로 두고, 그 근거는 안전 매뉴얼로 제공합니다.
@@ -195,7 +195,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - Salus SBOM은 구성 요소마다 지원 수준(`salus:support_status`)과 지원 종료일(`salus:eol_date`)을 담습니다. FDA 가이던스는 이 정보를 SBOM 또는 부록 등 별도 자료로 제출할 수 있다고 설명합니다(7.1). [CL-64]
   - 국내 제품 조직은 SBOM을 공급망 점검과 보안 근거에 활용할 수 있습니다. SBOM을 보유하거나 공유하는 경우 그 정보를 보호합니다(7.1). 제품별 보안 대책과 검증 자료는 제품 조직이 작성합니다.
 - `salus audit`
-  - 현재 프로토타입(`compiler/prototype/main.cpp`)은 `#[allow(plaintext, ...)]` 예외, `unsafe` 블록, `extern` 함수, 비-`unsafe` `LiveIo` 시스템 권한 호출(`network`·`filesystem`·`env`·`terminal`·`json`·`map`·`bytes`·`time`·`io`), `runtime_backend`(`standalone` 대 `kcenon`)를 추출합니다.
+  - 현재 프로토타입(`compiler/prototype/cli/main.cpp`)은 `#[allow(plaintext, ...)]` 예외, `unsafe` 블록, `extern` 함수, 비-`unsafe` `LiveIo` 시스템 권한 호출(`network`·`filesystem`·`env`·`terminal`·`json`·`map`·`bytes`·`time`·`io`), `runtime_backend`(`standalone` 대 `kcenon`)를 추출합니다.
   - v1 및 CI 릴리스 파이프라인 계획 범위: SBOM 구성 요소의 취약점 DB(OSV 등) 대조 및 외부 임상 용어 체계(SNOMED CT 등)의 라이선스·판 점검.
 - **SOUP 목록 문서**는 이 메타데이터에서 생성합니다. 이상 목록 URL과 검증 방법이 함께 포함됩니다.
 
@@ -205,7 +205,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - 산출물에 타임스탬프, 빌드 경로, 난수 시드를 포함하지 않습니다.
   - 서명은 바이너리와 분리해 재현성을 깨지 않도록 합니다.
   - 현재 CI(`.github/workflows/reproducible-build.yml`)에서는 **동일** 러너 아키텍처(`ubuntu-24.04` `x86_64`) 내 독립 두 빌드의 바이트 동일성과 `salus provenance`의 `host_release_comparison`을 검증하며, 서로 다른 호스트 환경 간 교차 검증은 향후 과제입니다.
-- **서명과 출처**: 릴리스 워크플로에서 분리 서명과 GitHub OIDC 빌드 출처 증명(SLSA/in-toto 형식)을 생성하며, 네이티브 `salus provenance`는 자체 JSON 출처 스키마(`salus.provenance.v1`, `salus verify-binary`가 fail-closed 검증)를 출력합니다.
+- **서명과 출처**: 릴리스 워크플로는 `SHA256SUMS`와 함께 GitHub OIDC/Sigstore 빌드 출처·SBOM 증명(`actions/attest-build-provenance`, `actions/attest-sbom`, 스키마 `salus.toolchain_release_provenance.v1`; 별도 키 기반 분리 서명 도구는 `#530`에서 폐기)을 배포하며, 네이티브 `salus provenance`는 컴파일된 프로그램용 자체 JSON 출처 스키마(`salus.provenance.v1`, `salus verify-binary`가 fail-closed 검증)를 출력합니다.
 - **동일성 증명**: "검증한 바이너리와 배포한 바이너리가 같다"는 사실을 해시로 증명합니다. [CL-59]
 
 ## 7.6 증거 패키지

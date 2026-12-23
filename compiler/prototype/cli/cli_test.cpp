@@ -28,6 +28,7 @@ struct Options {
     std::set<std::string> filters;
     std::optional<std::string> input;
     std::optional<std::string> verifies;
+    std::optional<std::string> test_id;
     std::optional<std::string> root; // 프로젝트의 모듈 뿌리다. 없으면 범위로 받은 디렉터리나 파일의 디렉터리를 쓴다.
     std::optional<std::string> project; // --project로 받은 .salproj다. 범위는 넓히지 않고 모듈 뿌리만 정한다.
     std::optional<std::string> junit;
@@ -87,6 +88,9 @@ Options options(int argc, char** argv) {
         } else if (arg == "--verifies" && !opts.verifies && i + 1 < argc) {
             opts.verifies = argv[++i];
             if (!valid_trace_id(*opts.verifies)) throw std::runtime_error("--verifies needs an exact trace ID");
+        } else if (arg == "--test-id" && !opts.test_id && i + 1 < argc) {
+            opts.test_id = argv[++i];
+            if (!valid_trace_id(*opts.test_id)) throw std::runtime_error("--test-id needs an exact trace ID");
         } else if (arg == "--input" && !opts.input && i + 1 < argc) {
             opts.input = argv[++i];
         } else if (arg == "--project" && !opts.project && i + 1 < argc) {
@@ -563,6 +567,7 @@ struct Case {
     std::string status;
     std::optional<Diagnostic> failure;
     std::set<std::string> verifies;
+    std::optional<std::string> test_id;
     std::string failure_file; // 실패 위치가 가져온 모듈에 있을 때 그 파일이며, 그 밖에는 비어 있다.
     double duration_sec = 0.0;
 };
@@ -934,11 +939,11 @@ struct TestTarget {
 void run_declarative_ui(const TestTarget& target, std::string source, const FileDirectives& directives,
                         const Options& opts, Report& report, std::set<std::string>& matched,
                         std::vector<modules::File>& files) {
-    if (opts.verifies) return;
+    if (opts.verifies || opts.test_id) return;
     const std::string& file = target.entry;
     if (!matches_filter(opts, target.case_name, matched)) return;
 
-    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, 0.0};
+    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, {}, 0.0};
     if (!opts.list) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<Diagnostic> actual;
@@ -1055,10 +1060,11 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
         if (!analysis.main || analysis.main->pos.file != 0)
             throw std::runtime_error("declarative run test requires an entry function in " + file);
         if (file_opts.verifies && !analysis.main->trace.verifies.contains(*file_opts.verifies)) return;
+        if (file_opts.test_id) return;
         if (!file_opts.list && !sel.any()) return;
         if (!matches_filter(file_opts, target.case_name, matched)) return;
 
-        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, 0.0};
+        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, {}, 0.0};
         if (!file_opts.list) {
             std::optional<mir::Module> module;
             if (sel.mir || sel.native) {
@@ -1097,9 +1103,10 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
         if (!fn.is_test) continue;
         has_file0_test = true;
         if (file_opts.verifies && !fn.trace.verifies.contains(*file_opts.verifies)) continue;
+        if (file_opts.test_id && fn.trace.test_id != file_opts.test_id) continue;
         if (!file_opts.list && !sel.any()) continue;
         if (!matches_filter(file_opts, fn.name, matched)) continue;
-        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
+        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, fn.trace.test_id, {}, 0.0};
         if (!file_opts.list) {
             analysis.main = &fn;
             if (sel.mir || sel.native) {
@@ -1124,12 +1131,12 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
     }
 }
 
-void json_pos(Position p) {
-    std::cout << "\"line\":" << p.line << ",\"column\":" << p.column;
+void json_pos(std::ostream& os, Position p) {
+    os << "\"line\":" << p.line << ",\"column\":" << p.column;
 }
-void json_issue(const Diagnostic& d) {
-    json_pos(d.pos);
-    std::cout << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
+void json_issue(std::ostream& os, const Diagnostic& d) {
+    json_pos(os, d.pos);
+    os << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
 }
 
 void write_junit(const Report& report, const Options& opts) {
@@ -1151,14 +1158,34 @@ void write_junit(const Report& report, const Options& opts) {
     for (const auto& t : report.cases) {
         out << "    <testcase classname=\"" << xml_escape(t.file) << "\" name=\"" << xml_escape(t.name)
             << "\" time=\"" << t.duration_sec << "\"";
+        const bool has_props = t.test_id.has_value() || !t.verifies.empty();
+        if (!t.failure && !has_props) {
+            out << "/>\n";
+            continue;
+        }
+        out << ">\n";
+        if (has_props) {
+            out << "      <properties>\n";
+            if (t.test_id) {
+                out << "        <property name=\"test_id\" value=\"" << xml_escape(*t.test_id) << "\"/>\n";
+            }
+            if (!t.verifies.empty()) {
+                std::string joined;
+                for (const auto& v : t.verifies) {
+                    if (!joined.empty()) joined += ',';
+                    joined += v;
+                }
+                out << "        <property name=\"verifies\" value=\"" << xml_escape(joined) << "\"/>\n";
+            }
+            out << "      </properties>\n";
+        }
         if (t.failure) {
-            out << ">\n      <failure type=\"" << xml_escape(t.failure->code)
+            out << "      <failure type=\"" << xml_escape(t.failure->code)
                 << "\" message=\"" << xml_escape(t.failure->message) << "\">"
                 << xml_escape(diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure))
-                << "</failure>\n    </testcase>\n";
-        } else {
-            out << "/>\n";
+                << "</failure>\n";
         }
+        out << "    </testcase>\n";
     }
     for (const auto& [file, d] : report.errors) {
         out << "    <testcase classname=\"" << xml_escape(file) << "\" name=\"&lt;load-error&gt;\" time=\"0.000000\">\n"
@@ -1169,48 +1196,59 @@ void write_junit(const Report& report, const Options& opts) {
     out << "  </testsuite>\n</testsuites>\n";
 }
 
+void print_json(std::ostream& os, const Report& report, const Options& opts,
+                const std::function<std::string(const std::string&)>& format_path = {}) {
+    auto fmt = [&](const std::string& p) -> std::string {
+        return format_path ? format_path(p) : p;
+    };
+    os << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
+    bool comma = false;
+    for (const auto& t : report.cases) {
+        if (comma) os << ',';
+        comma = true;
+        os << "{\"file\":" << json_quoted(fmt(t.file)) << ",\"name\":" << json_quoted(t.name) << ',';
+        json_pos(os, t.pos);
+        if (t.test_id) os << ",\"test_id\":" << json_quoted(*t.test_id);
+        os << ",\"status\":" << json_quoted(t.status);
+        if (!t.verifies.empty()) os << ",\"verifies\":" << editor::json_ids(t.verifies);
+        if (t.failure) {
+            os << ",\"failure\":{";
+            if (t.failure_file.empty()) {
+                json_issue(os, *t.failure);
+            } else {
+                // failure의 행·열은 사례의 file 안 위치다. 가져온 모듈에서 실패하면 행·열은 테스트 함수를
+                // 가리키고 실제 위치는 origin에 둔다. 이 필드를 모르는 클라이언트도 다른 파일의 행을 쓰지 않는다.
+                json_issue(os, {t.pos, t.failure->code, t.failure->message});
+                os << ",\"origin\":{\"file\":" << json_quoted(fmt(t.failure_file)) << ',';
+                json_pos(os, t.failure->pos);
+                os << '}';
+            }
+            os << '}';
+        }
+        os << '}';
+    }
+    os << "],\"errors\":[";
+    comma = false;
+    for (const auto& [file, d] : report.errors) {
+        if (comma) os << ',';
+        comma = true;
+        os << "{\"file\":" << json_quoted(fmt(file)) << ',';
+        json_issue(os, d);
+        os << '}';
+    }
+    os << "]}\n";
+}
+
 void print(const Report& report, const Options& opts) {
     write_junit(report, opts);
     if (opts.json) {
-        std::cout << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
-        bool comma = false;
-        for (const auto& t : report.cases) {
-            if (comma) std::cout << ',';
-            comma = true;
-            std::cout << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
-            json_pos(t.pos);
-            std::cout << ",\"status\":" << json_quoted(t.status);
-            if (!t.verifies.empty()) std::cout << ",\"verifies\":" << editor::json_ids(t.verifies);
-            if (t.failure) {
-                std::cout << ",\"failure\":{";
-                if (t.failure_file.empty()) {
-                    json_issue(*t.failure);
-                } else {
-                    // failure의 행·열은 사례의 file 안 위치다. 가져온 모듈에서 실패하면 행·열은 테스트 함수를
-                    // 가리키고 실제 위치는 origin에 둔다. 이 필드를 모르는 클라이언트도 다른 파일의 행을 쓰지 않는다.
-                    json_issue({t.pos, t.failure->code, t.failure->message});
-                    std::cout << ",\"origin\":{\"file\":" << json_quoted(t.failure_file) << ',';
-                    json_pos(t.failure->pos);
-                    std::cout << '}';
-                }
-                std::cout << '}';
-            }
-            std::cout << '}';
-        }
-        std::cout << "],\"errors\":[";
-        comma = false;
-        for (const auto& [file, d] : report.errors) {
-            if (comma) std::cout << ',';
-            comma = true;
-            std::cout << "{\"file\":" << json_quoted(file) << ',';
-            json_issue(d);
-            std::cout << '}';
-        }
-        std::cout << "]}\n";
+        print_json(std::cout, report, opts);
     } else {
         std::size_t passed = 0;
         for (const auto& t : report.cases) {
-            std::cout << t.status << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ")\n";
+            std::cout << t.status;
+            if (t.test_id) std::cout << " [" << *t.test_id << ']';
+            std::cout << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ")\n";
             if (t.failure) std::cerr << diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure);
             if (t.status == "passed") ++passed;
         }
@@ -1280,7 +1318,7 @@ std::vector<TestTarget> discover_test_targets(const std::string& raw_target,
 }
 
 // 발견한 테스트와 실제 실행 결과를 같은 보고서에 모은다. 필터를 적용한 뒤 남은 테스트가 없는 경우도 진단 대상으로 남긴다.
-int run_tests(const Options& opts, const char* driver) {
+Report run_tests_core(const Options& opts, const char* driver, bool emit_stdout) {
     Report report;
     std::string input;
     std::set<std::string> matched;
@@ -1289,8 +1327,8 @@ int run_tests(const Options& opts, const char* driver) {
         if (!bytes) {
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_INPUT", "cannot read the test input file"});
             report.exit_code = 2;
-            print(report, opts);
-            return report.exit_code;
+            if (emit_stdout) print(report, opts);
+            return report;
         }
         input = *bytes;
     }
@@ -1315,14 +1353,20 @@ int run_tests(const Options& opts, const char* driver) {
     if (report.errors.empty()) {
         for (const auto& name : opts.filters) if (!matched.contains(name))
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "test not found: " + name});
-        if (opts.verifies && opts.filters.empty() && matched.empty())
+        if (opts.test_id && opts.filters.empty() && matched.empty())
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test has test ID " + *opts.test_id});
+        else if (opts.verifies && opts.filters.empty() && matched.empty())
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test verifies " + *opts.verifies});
         else if (opts.filters.empty() && !opts.list && matched.empty())
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
         if (!report.errors.empty()) report.exit_code = 1;
     }
-    print(report, opts);
-    return report.exit_code;
+    if (emit_stdout) print(report, opts);
+    return report;
+}
+
+int run_tests(const Options& opts, const char* driver) {
+    return run_tests_core(opts, driver, true).exit_code;
 }
 } // namespace
 
@@ -1332,6 +1376,45 @@ int project_tests(const std::string& target, const char* driver, const std::stri
     opts.engines = "both";
     opts.root = root;
     return run_tests(opts, driver);
+}
+
+ProjectTestReport run_project_tests_report(const std::string& target, const char* driver, const std::string& root,
+                                           bool emit_stdout,
+                                           const std::function<std::string(const std::string&)>& format_path) {
+    Options opts;
+    opts.target = target;
+    opts.engines = "both";
+    opts.root = root;
+    const Report report = run_tests_core(opts, driver, emit_stdout);
+
+    ProjectTestReport out;
+    out.exit_code = report.exit_code;
+    out.engines = opts.engines;
+    out.cases.reserve(report.cases.size());
+    for (const auto& t : report.cases) {
+        ++out.total;
+        if (t.status == "passed") ++out.passed;
+        else ++out.failed;
+        out.cases.push_back({
+            t.name,
+            t.file,
+            t.pos.line,
+            t.status,
+            t.test_id,
+            {t.verifies.begin(), t.verifies.end()},
+            t.failure ? std::optional<std::string>(t.failure->code) : std::nullopt,
+            t.failure ? std::optional<std::string>(t.failure->message) : std::nullopt,
+        });
+    }
+    out.error_list.reserve(report.errors.size());
+    for (const auto& [file, d] : report.errors) {
+        ++out.errors;
+        out.error_list.push_back({file, d.pos.line, d.code, d.message});
+    }
+    std::ostringstream js;
+    print_json(js, report, opts, format_path);
+    out.json = std::move(js).str();
+    return out;
 }
 
 // target이 프로젝트의 entry이거나 checks(파일 또는 그 디렉터리 아래)인지 본다. 편집기의 findProject와 같은

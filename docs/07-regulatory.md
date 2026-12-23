@@ -40,7 +40,7 @@ The scope verified against publicly available IEC/ISO texts and tables of conten
 module pump.control; // The class above is a design declaration applied to this module's public boundary and check rules.
 ```
 
-The table below defines **Salus's default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18].
+The table below defines **Salus's target v1 default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18]. In the current prototype compiler (`engine.cpp`), Class B and Class C enforce static plaintext/PHI risk-control checks (`[E_PHI]`), whereas Class A plaintext rules and full `std.net` profile checks (`CL-13`, `CL-49`) remain `Design only`.
 
 | Rule | A | B | C |
 |---|---|---|---|
@@ -63,7 +63,7 @@ The table below defines **Salus's default profiles**. These are not items mandat
 
 - IEC 62304 does not mandate specific coverage criteria (such as MC/DC) or coding rules. MC/DC is the aviation DO-178C Level A criterion. The table above is Salus's default profile, which organizations tailor to their own standards.
 - Traceability among requirements, tests, and risk controls is required for **all classes** (IEC 62304 5.1.1). Per-function `#[req]` in the table is a finer-grained Salus policy.
-- The plaintext networking rule is a security rule independent of safety class, so a risk control ID is required even in Class A. If PHI flows over a plaintext channel, a PHI policy must also be declared separately ([05](05-network-hl7.md) 5.1). [CL-49]
+- The plaintext networking rule is a target v1 security rule independent of safety class, requiring a risk control ID even in Class A once full `std.net` profile enforcement (`CL-49`) is active (today's prototype static checker blocks unannotated plaintext/PHI in Class B/C while Class A passes; `CL-13` and `CL-49` remain `Design only`). If PHI flows over a plaintext channel, a PHI policy must also be declared separately ([05](05-network-hl7.md) 5.1). [CL-49]
 - Banning `unsafe` outright in Class C would prevent accessing motors or sensors; therefore, `unsafe` is permitted only in approved HAL modules.
 - **Trusted base and standard library classes**
   - Compiler-intrinsic `core` (allocator, runtime, atomics, math functions) cannot be implemented without `unsafe`. `core` is therefore placed as a trusted base outside the class hierarchy, with its rationale provided in the safety manual.
@@ -193,7 +193,7 @@ The safety class is determined from the dependency graph by checking the class o
   - Salus SBOMs embed each component's support level and end-of-support date (`salus:support_status`, `salus:eol_date`). FDA guidance notes this information may be submitted either in the SBOM or as separate documentation such as an appendix (7.1). [CL-64]
   - Domestic product organizations can use the SBOM for supply-chain checks and security evidence. When retaining or sharing an SBOM, protect its contents (7.1). Product-specific security measures and verification materials are authored by the product organization.
 - `salus audit`
-  - Prototype implementation (`compiler/prototype/main.cpp`) inventories `#[allow(plaintext, ...)]` exceptions, `unsafe` blocks, `extern` functions, non-`unsafe` `LiveIo` capability calls (`network`, `filesystem`, `env`, `terminal`, `json`, `map`, `bytes`, `time`, `io`), and active `runtime_backend` (`standalone` vs `kcenon`).
+  - Prototype implementation (`compiler/prototype/cli/main.cpp`) inventories `#[allow(plaintext, ...)]` exceptions, `unsafe` blocks, `extern` functions, non-`unsafe` `LiveIo` capability calls (`network`, `filesystem`, `env`, `terminal`, `json`, `map`, `bytes`, `time`, `io`), and active `runtime_backend` (`standalone` vs `kcenon`).
   - Planned v1 / CI release pipeline scope: cross-checking SBOM components against vulnerability databases (OSV, etc.) and auditing external clinical terminology licenses and editions (SNOMED CT, etc.).
 - **The SOUP list document** is generated from this metadata, including anomaly list URLs and verification methods.
 
@@ -203,7 +203,7 @@ The safety class is determined from the dependency graph by checking the class o
   - Timestamps, build paths, and random seeds are excluded from outputs.
   - Signatures are detached from the binary so they do not break reproducibility.
   - In CI, `.github/workflows/reproducible-build.yml` currently verifies byte-identical compiler/runtime/sample rebuilds across two independent builds on the **same** runner architecture (`ubuntu-24.04` `x86_64`), and `salus provenance` emits `host_release_comparison`; cross-host reproducibility across distinct OS/architecture environments remains future work.
-- **Signing and provenance**: Release workflows attach detached signatures and GitHub OIDC build provenance attestations (SLSA/in-toto style) as CI release steps, while native `salus provenance` emits custom JSON provenance (`salus.provenance.v1`, validated fail-closed by `salus verify-binary`).
+- **Signing and provenance**: Release workflows publish `SHA256SUMS` alongside GitHub OIDC/Sigstore build provenance and SBOM attestations (`actions/attest-build-provenance`, `actions/attest-sbom`, schema `salus.toolchain_release_provenance.v1`; standalone key-file signing was retired in `#530`), while native `salus provenance` emits compiled program JSON provenance (`salus.provenance.v1`, validated fail-closed by `salus verify-binary`).
 - **Identity proof**: Proves via hash that "the verified binary and the deployed binary are identical." [CL-59]
 
 ## 7.6 Evidence Package

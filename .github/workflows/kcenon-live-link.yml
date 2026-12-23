@@ -130,6 +130,7 @@ jobs:
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
 
   macos-arm64:
+    if: github.event_name != 'pull_request' || github.base_ref == 'main'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

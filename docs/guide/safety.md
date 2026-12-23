@@ -52,7 +52,7 @@ fn main() {
 }
 ```
 
-Supported units (in UCUM notation):
+Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and alias `mcg`):
 
 | Category | Units |
 |---|---|
@@ -61,7 +61,12 @@ Supported units (in UCUM notation):
 | Time | `ns`, `ms`, `s`, `min`, `h` |
 | Pressure | `mm[Hg]` |
 | Temperature | `K`, `Cel`, `[degF]`, `[degR]` |
-| Ratio | `%` |
+| Radiation Absorbed Dose | `mGy`, `Gy` |
+| Radiation Equivalent Dose | `uSv`, `mSv`, `Sv` |
+| Radioactivity | `Bq`, `kBq`, `MBq` |
+| Frequency | `Hz`, `kHz` |
+| CT Attenuation | `HU` |
+| Ratio / Unitless | `%` (`1` for dimensionless scalars) |
 
 `mcg` is an alias for `ug`, so `250[mcg]` prints as `250 ug`. Writing volume as `cc` produces `E_UNIT` (`forbidden unit abbreviation 'cc' ...; use 'mL' instead`). `cc` is an ISMP error-prone abbreviation recommended against due to misreading risk. Blocking other forbidden abbreviations (`U`, `IU`, etc.) is currently design-only.
 
@@ -404,9 +409,9 @@ fn main() {
 }
 ```
 
-Current borrow checking is Phase 1. It covers shared borrows in synchronous functions, borrowing local `String` values, shared iteration over `Vec`, and synchronous `&mut self` methods. A mutable receiver is borrowed exclusively from the start of argument evaluation until the call returns. Reading or mutating overlapping fields while evaluating arguments produces `E_BORROW`; read the needed values into local variables first, then call the method.
+Current borrow checking covers CFG NLL local `&T`/`&mut T` bindings, shared borrows in synchronous and `async` calls, local `String` values, shared iteration over `Vec`, general and forwarded `&mut T` struct parameters, disjoint field borrows, `[T; N]` / `&mut Vec<T>` indexing, and non-dangling `&T` struct returns (see the exact boundary table below). A mutable receiver `&mut self` is borrowed exclusively from the start of argument evaluation until the call returns. Reading or mutating overlapping fields while evaluating arguments produces `E_BORROW`; read the needed values into local variables first, then call the method.
 
-A mutable receiver may assign new values to fields of `self`. Replacing an owned field installs the new value first and then destroys the previous value. Even if the previous value's destructor panics, the enclosing value is cleaned up with the new field in place. General struct `&mut` references, storing references, and passing borrows to tasks belong to the next phase.
+A mutable receiver may assign new values to fields of `self`. Replacing an owned field installs the new value first and then destroys the previous value. Even if the previous value's destructor panics, the enclosing value is cleaned up with the new field in place. Scalar `&mut T` references (e.g., `&mut i32`), storing references inside structs, and passing borrows to tasks belong to the deferred/Phase 2 boundary.
 
 A value receiver `self` is cleaned up like an owned function parameter. If the method returns a value, the caller takes ownership of it. The caller moves the receiver before evaluating trailing arguments; if a trailing argument or async call ends in a panic or cancellation, the moved value is still cleaned up. Owned fields of a struct with a destructor cannot be partially moved out even inside a value-receiver method.
 

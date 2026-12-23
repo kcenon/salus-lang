@@ -13,8 +13,8 @@ Current ecosystem deliverables in the prototype:
 - `compiler/prototype/`: Zero-dependency C++20 compiler frontend, MIR VM, LLVM IR emitter, and C++20/C99 native runtime archive (`libsalus_rt.a`: 23 C++20 runtime core sources + Monocypher C99), paired with standalone C99 stdlib shims (`stdlib/salus/*_shim.c`)
 - `stdlib/salus/`: 24 standard library modules across pure core, synthetic clinical protocols, and runtime-backed systems
 - `runtime/`: Standalone C99 ABI headers (`runtime/abi/salus_rt_*.h`) and opt-in C++20 live-link adapters for `kcenon/*` ecosystem libraries (`--backend kcenon`, pinned to upstream `main` SHAs in `runtime/adapters/kcenon.lock.json`)
-- `editors/vscode/`: VS Code / Antigravity extension (`0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.3`)
-- `VERSION`: Single authoritative toolchain version string (`0.2.0-alpha.3`)
+- `editors/vscode/`: VS Code / Antigravity extension (`0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.4`)
+- `VERSION`: Single authoritative toolchain version string (`0.2.0-alpha.4`)
 - `docs/`, `spec/`, `tools/`: Language specification, Track L/M pre-registration gates, claim ledger ([spec/claims.md](spec/claims.md)), and verification scripts
 
 ## Quick Build & Test
@@ -27,7 +27,7 @@ make -C compiler/prototype all
 ./compiler/prototype/build/salus check examples/prototype.sal
 ./compiler/prototype/build/salus test --engines=both examples/logic.sal
 
-# Full local verification and guardrails
+# Default quick verification (add --full for all verification stages) and guardrails
 python3 -IB tools/verify.py
 python3 -IB tools/check_boundary.py
 python3 -IB tools/kcenon_deps.py --verify-lock

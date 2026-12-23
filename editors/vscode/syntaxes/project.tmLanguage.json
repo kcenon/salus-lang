@@ -5,6 +5,7 @@
   "patterns": [
     { "include": "source.salus#comments" },
     { "include": "source.salus#string-literal" },
-    { "name": "keyword.control.directive.salproj", "match": "\\b(?:entry|checks|requirements)\\b" }
+    { "name": "keyword.control.directive.salproj", "match": "\\b(?:entry|checks|requirements|runtime_backend|kcenon_adapters|report|report_format)\\b" },
+    { "name": "punctuation.terminator.statement.salproj", "match": ";" }
   ]
 }

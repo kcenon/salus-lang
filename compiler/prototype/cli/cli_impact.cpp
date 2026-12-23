@@ -69,7 +69,8 @@ Units load(const history::Comparison& repo, const history::Paths& paths, const s
         for (const auto& [name, fn] : blob.unit->functions) {
             for (const auto& id : fn->trace.requirements) ids[id].requirement = true;
             for (const auto& [id, hazard] : fn->trace.controls) ids[id].hazards.insert(hazard);
-            for (const auto& id : fn->trace.verifies) ids[id].tests.push_back({file, name, fn->pos});
+            for (const auto& id : fn->trace.verifies)
+                ids[id].tests.push_back({file, name, fn->pos, fn->trace.test_id});
         }
     }
     return units;
@@ -86,7 +87,7 @@ struct File {
     }
     std::optional<Site> site(const Function* fn) const {
         if (!fn) return {};
-        return Site{path, fn->name, fn->pos};
+        return Site{path, fn->name, fn->pos, fn->trace.test_id};
     }
 };
 
@@ -220,7 +221,9 @@ std::string location(const Site& s) {
     const bool escape = std::ranges::any_of(s.file, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
     auto path = escape ? json_quoted(s.file) : s.file;
     if (!valid_utf8(s.file)) path = "hex(" + hex_path(s.file) + ')';
-    return path + ':' + std::to_string(s.pos.line) + ':' + std::to_string(s.pos.column) + ' ' + s.name;
+    std::string out = path + ':' + std::to_string(s.pos.line) + ':' + std::to_string(s.pos.column) + ' ' + s.name;
+    if (s.test_id) out += " [" + *s.test_id + ']';
+    return out;
 }
 std::string describe(const Catalog& catalog, const std::string& id) {
     auto it = catalog.find(id);

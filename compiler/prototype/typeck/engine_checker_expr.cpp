@@ -1663,8 +1663,8 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                        (left.kind == Kind::Int64 && right.kind == Kind::Int64) ||
                        (left.kind == Kind::UInt32 && right.kind == Kind::UInt32) ||
                        (left.kind == Kind::UInt64 && right.kind == Kind::UInt64)))
-        fail(e.pos, "E_TYPE", "operator `%` needs two i32 operands, got " + type_text(left) + " and " +
-             type_text(right) + "; the remainder is defined only for i32");
+        fail(e.pos, "E_TYPE", "operator `%` needs two matching i32, i64, u32, or u64 operands, got " + type_text(left) + " and " +
+             type_text(right) + "; the remainder is defined only for i32, i64, u32, and u64");
     if (left.kind == Kind::Float32 || right.kind == Kind::Float32) {
         if (left.kind != right.kind)
             fail(e.pos, "E_TYPE", "f32 arithmetic requires two f32 operands");

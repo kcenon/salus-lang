@@ -52,6 +52,7 @@ on:
       - ".devcontainer/**"
       - ".gitattributes"
       - ".github/workflows/**"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -61,8 +62,74 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      sanitizers: ${{ steps.filter.outputs.sanitizers }}
+      track_m: ${{ steps.filter.outputs.track_m }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed areas for regression gating
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ github.base_ref }}" = "main" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+            echo "track_m=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE_SHA...HEAD")"
+          if echo "$changed" | grep -Eq '^(compiler/|runtime/|stdlib/|tests/(prototype|unit|g2|perf|claims|ui|run|verify|acceptance|dicom|m1|m2|bench|fuzz)/|tools/(verify|lint|check_boundary|suite_runner|kcenon_deps|qualification_kit|coverage|quality|mutate|bench|acceptance|cvd_drill|sealed_diag_drill|drill_audit|g4_review_dossier|g3b_reconcile_walkthrough|product_fuzz_evidence|gateway_journal|quarantine_cli|m2_adt_a08_a40|validate_ref|generate_release_sbom)\.py|examples/|scripts/|\.github/workflows/prototype-regression\.yml|VERSION|Dockerfile)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|runtime/|stdlib/|tests/(prototype|claims|unit|g2|fuzz)/|tools/(verify|suite_runner)\.py|\.github/workflows/prototype-regression\.yml)'; then
+            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sanitizers=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$changed" | grep -Eq '^(compiler/prototype/|stdlib/salus/|review/(m1-|m2-|gateway-model|g1-|prototype-rust)|tests/(m1|m2)/|tests/prototype/test_(comparison|pilot|m2_)|tools/(verify|suite_runner|m2_adt_a08_a40)\.py|\.github/workflows/prototype-regression\.yml)'; then
+            echo "track_m=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "track_m=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  prototype-docs-fast:
+    name: Linux x86-64 Docs, Terminology & Boundary Gate
+    needs: [changes]
+    if: needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit GitHub Actions 40-hex SHA pins
+        run: python3 -IB tools/audit_action_pins.py --check-sha
+
+      - name: Enforce zero-Python compiler boundary and test_cli.py line-count ratchet
+        run: python3 -IB tools/check_boundary.py
+
+      - name: Verify documentation syntax, anchors, parity, and terminology
+        run: |
+          python3 -IB tools/doccheck/check.py --syntax
+          python3 -IB tools/doccheck/terminology.py
+          python3 -IB -m unittest discover -s tests/doc -p 'test_*.py' -v
+
   prototype-suites:
     name: Linux x86-64 Prototype & Stdlib Regression
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -111,6 +178,8 @@ jobs:
 
   prototype-sanitizers:
     name: Linux x86-64 ASan/UBSan Compiler, Engine & Claims Harness
+    needs: [changes]
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -154,6 +223,8 @@ jobs:
 
   prototype-track-m-reference:
     name: Linux x86-64 Track M Reference Suites
+    needs: [changes]
+    if: needs.changes.outputs.track_m == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -181,6 +252,10 @@ jobs:
 
   prototype-suites-macos:
     name: macOS arm64 Prototype & Stdlib Regression
+    needs: [changes]
+    # Run macOS arm64 regression on main PRs and manual dispatch to avoid
+    # hosted macOS arm64 runner capacity timeouts blocking develop PRs.
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 55
     steps:
@@ -196,7 +271,7 @@ jobs:
           echo "${openssl_root}/bin" >> "$GITHUB_PATH"
 
       - name: Build Salus compiler and runtime
-        run: make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
+        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
 
       - name: Run C++ static lint (-Werror)
         run: python3 -IB tools/lint.py
@@ -218,25 +293,6 @@ jobs:
             VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
             VerificationCLI.test_full_mode_registers_every_stage_in_order \
             VerificationCLI.test_ci_profile_runs_only_selected_stages_and_matches_workflow
-
-  prototype-cli-macos:
-    name: macOS arm64 CLI & C99 Shim ASan/UBSan
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pinned OpenSSL 3 dependency
-        run: |
-          bash scripts/ci/pin_brew.sh openssl@3
-          openssl_root="$(brew --prefix openssl@3)"
-          echo "OPENSSL_ROOT_DIR=${openssl_root}" >> "$GITHUB_ENV"
-          echo "${openssl_root}/bin" >> "$GITHUB_PATH"
-
-      - name: Build Salus compiler and sanitized runtime with Clang
-        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
 
       - name: Build and run standalone C shims under ASan/UBSan and -Werror
         run: |

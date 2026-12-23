@@ -95,7 +95,7 @@ salus replay timeout.salrec --debug                         # 디버거에서 �
 
 ### 빌드한 실행 파일에서 기록하기
 
-`salus build`로 생성한 실행 파일은 컴파일러나 소스 파일 없이도 스스로 실행을 기록할 수 있습니다.
+`live_io` 바이너리 I/O를 사용하지 않는 프로그램의 비-`--release` `salus build` 실행 파일은 컴파일러나 소스 파일 없이도 스스로 실행을 기록할 수 있습니다. 반면 `--release` 실행 파일은 `[CL-01]`에 따라 실행 기록 기능을 제거하므로 `--record` 또는 `--embed-input` 전달 시 종료 코드 2로 거부합니다:
 
 ```sh
 salus build -o shift examples/cleanup_panic.sal

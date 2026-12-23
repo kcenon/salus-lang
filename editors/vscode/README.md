@@ -13,7 +13,7 @@ In a new `.sal` file, type `sal-main` and accept the completion to insert a runn
 
 ## Installation
 
-VSIX packages are not tracked in Git. In a fresh clone, build one yourself with `npm ci` and `npm run package`; the filename uses the numeric core version from `package.json` (currently `0.2.0` pre-release aligned with root [`VERSION`](../../VERSION) `0.2.0-alpha.3`). The instructions below use the filename from `0.33.0`, the last release whose installed package was audited end-to-end. Features marked `(0.34.0)`–`(0.38.1)` (and legacy `0.39.0` snapshots) in this document are included in packages built from source. [Building the Package from Source](#building-the-package-from-source) In VS Code, run **Extensions: Install from VSIX...** and select the VSIX matching your OS and CPU. On Apple Silicon Macs, you can also install from the terminal as shown below. The package bundles the Salus interpreter, compiler, and native runtime. [Installing from a VSIX in VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VSIX packages are not tracked in Git. In a fresh clone, build one yourself with `npm ci` and `npm run package`; the filename uses the numeric core version from `package.json` (currently `0.2.0` pre-release aligned with root [`VERSION`](../../VERSION) `0.2.0-alpha.4`). The instructions below use the filename from `0.33.0`, the last release whose installed package was audited end-to-end. Features marked `(0.34.0)`–`(0.38.1)` (and legacy `0.39.0` snapshots) in this document are included in packages built from source. [Building the Package from Source](#building-the-package-from-source) In VS Code, run **Extensions: Install from VSIX...** and select the VSIX matching your OS and CPU. On Apple Silicon Macs, you can also install from the terminal as shown below. The package bundles the Salus interpreter, compiler, and native runtime. [Installing from a VSIX in VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
 code --install-extension editors/vscode/salus-darwin-arm64-0.33.0.vsix
@@ -439,8 +439,50 @@ Linting for saved files uses the file's saved path with unsaved edits as the ent
 | `salus.lint.enabled` | Defaults to `true`. Disabling stops automatic linting on edit; run and build commands remain available. |
 | `salus.lint.maxErrors` | Maximum diagnostics requested per check. Defaults to `50`; set to `1` to show only the first error. |
 | `salus.lint.requireMain` | Defaults to `true`. Set to `false` in library workspaces without an entry point; type, unit, and ownership checks still run on function bodies. |
+| `salus.lsp.mode` | Selects language server backend (`native` runs built-in `salus lsp` stdio server; `legacy` uses the JS fallback server). |
+| `salus.clinicalLint.enabled` | Runs `salus lint --json` on save and publishes clinical warning diagnostics (`W_MED_*`) with Quick Fixes. |
+| `salus.safetyDecorations.enabled` | Highlights `unsafe { ... }` blocks and `#[allow(plaintext)]` attributes in the editor gutter and overview ruler. |
+| `salus.codeLens.enabled` | Displays CodeLens actions above `#[test]`, `#[req]`, and `#[risk_control]` declarations. |
+| `salus.trace.evidenceFiles` | Optional verification evidence JSON/report file paths forwarded to `salus trace --evidence`. |
+| `salus.build.profile` | Native build profile (`debug` by default; `release` passes `--release` and strips debug recording instrumentation). |
+| `salus.build.safetyClass` | Optional IEC 62304 safety class (`""`, `A`, `B`, or `C`) passed via `--safety-class`. |
+| `salus.build.backend` | Optional runtime backend (`""`, `standalone`, or `kcenon`) passed via `--backend`. |
+| `salus.build.verifyReproducible` | Passes `--verify-reproducible` during native builds when generating build reports. |
+| `salus.build.strictReport` | Passes `--strict-report` during native builds so report verification failures fail the build. |
+| `salus.build.reportFormat` | Build report output format (`""`, `json`, `markdown`, `html`, `both`, or `all`). |
+| `salus.build.reportDir` | Build report output directory passed via `--report`. |
 
 When no path is configured, the extension searches `compiler/prototype/build/salus` in the document's workspace folder, then the bundled binary, then `salus` on `PATH`. When developing the prototype, rebuild the workspace binary with `make -C compiler/prototype` from the repository root. In Restricted Mode, syntax highlighting and snippets remain available; trusting the workspace enables linting, running, and building. [VS Code Workspace Trust](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
+
+## Safety, Traceability, LSP, and Build Tasks
+
+Recent releases bundle project manifest tooling, clinical static governance, native LSP semantic intelligence, and declarative task automation:
+
+- **`.salproj` Language Support & Offline Reports**: Opening a `.salproj` manifest provides syntax highlighting, directive/path completions (`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), snippets (`salproj-minimal`, `salproj-safety`), and clickable `Cmd+Click`/`F12` navigation. **Salus: Build Project (Release & Report)** and **Salus: Verify Project & Open Report** generate offline JSON/Markdown/HTML reports and open sanitized script-free HTML views via **Salus: Open Offline Report**.
+- **Test IDs & Clinical Snippets**: Annotate tests with `#[test("UT-*")]` and run subsets via **Salus: Run Test by Test ID (UT-\*)**. Clinical safety snippets include `sal-req`, `sal-verifies`, `sal-test-id`, `sal-audit-fn`, `sal-phi`, and `sal-clinical-unit`.
+- **Clinical Safety Linter & Safety Views**: Saving `.sal` or `.salproj` files runs `salus lint --json` to flag `W_MED_*` warnings (with QuickFix support to add a clinical reason to `#[allow(plaintext)]`). The **Salus Safety** Activity Bar view displays the **Traceability Matrix** and **Static Safety Audit**, paired with gutter/ruler decorations on `unsafe` blocks and `#[allow(plaintext)]` attributes, CodeLens test/requirement actions, and commands to generate SBOMs (`salus sbom`), binary provenance (`salus provenance`), verify binaries (`salus verify-binary`), and seal/unseal clinical diagnostic bundles (`salus seal` / `salus unseal`).
+- **Native LSP & DX Commands**: In `native` LSP mode (`salus lsp`), editors receive inferred type inlay hints, semantic token modifiers (`phi`, `unit`, `unsafe`), and trace-ID completion inside `#[req("...")]` and `#[verifies("...")]`. Developer commands add **New Salus Project...** (`salus new`), **Run Package Manager (`salus pkg`)...**, **Preview Generated Markdown Docs** (`salus doc`), and **Check / Format Clinical Unit** (`salus units`).
+- **Declarative `salus` Task Provider & Build Profiles**: Discovered `.salproj` manifests expose ready-to-run build, verify, lint, audit, and SBOM tasks in **Terminal → Run Task...**. Custom `.vscode/tasks.json` entries with `"type": "salus"` support `build`, `verify`, `test`, `trace`, `lint`, `audit`, `sbom`, `provenance`, and `verify-binary`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Release Audit & Report Build",
+      "type": "salus",
+      "command": "build",
+      "target": "app.salproj",
+      "profile": "release",
+      "safetyClass": "C",
+      "reportDir": "dist/report",
+      "reportFormat": "all",
+      "verifyReproducible": true,
+      "strictReport": true
+    }
+  ]
+}
+```
 
 ## Building the Package from Source
 

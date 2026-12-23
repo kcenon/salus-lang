@@ -20,12 +20,12 @@ Syntax and commands that work in the current prototype, collected on one page. E
 |---|---|
 | Immutable / mutable bindings | `let limit: i32 = 8;` · `var used: i32 = 0;` |
 | Constants | `const BEDS: i32 = 8;` · `constexpr fn twice(n: i32) -> i32 { n * 2 }` |
-| Integers | `i32` (default), `i64`, `u8`, `u16`, `u32`. Literals: `1_000`, `0xFF`, `0b1010` |
+| Integers | `i32` (default), `i64`, `u8`, `u16`, `u32`, `u64`. Literals: `1_000`, `0xFF`, `0b1010` |
 | Floating-point | `f64` (default for untyped numbers), `f32` |
 | Other primitive types | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | Conversions | `n as i64` when lossless; `u8::try_from(n)` (`Result`) when lossy |
 | Arrays | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
-| Remainder | `a % b` · `n %= 10` (unitless `i32` only; sign follows the left operand: `-7 % 3` is `-1`) |
+| Remainder | `a % b` · `n %= 10` (unitless `i32`, `i64`, `u32`, or `u64` of matching type; sign follows the left operand: `-7 % 3` is `-1`) |
 | Tuples | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read-only), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | Optional values | `T?` or `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
@@ -77,7 +77,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Borrowing | `fn f(series: &Series)` → `f(&series)` |
 | Shared ownership | `Arc::new(v)` · `handle.clone()` |
 
-Supported units: `ug` (`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `%`. [Types for Safety](safety.md)
+Supported units (31 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `%` (`1`). [Types for Safety](safety.md)
 
 ## Concurrency
 

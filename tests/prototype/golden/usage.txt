@@ -3,9 +3,9 @@ usage: salus <command> [options] [target]
 Core CLI Commands:
   salus new [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR
   salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]
-  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE
+  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [--report DIR] [options] FILE
   salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME
-  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
+  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--test-id ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
   salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin
   salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]
   salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]
@@ -14,8 +14,8 @@ Core CLI Commands:
   salus -h | --help | -v | --version
 
 Verification, Debugging & Compliance Commands:
-  salus verify FILE.salproj
-  salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
+  salus verify [--requirements IDS.txt] [--evidence FILE]... [--report DIR] [options] FILE.salproj
+  salus trace [--json] [--requirements IDS.txt] [--evidence FILE]... [FILE|DIR]
   salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
   salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
   salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE
@@ -49,6 +49,7 @@ Details:
            FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer
   project  print resolved entry, checks and requirements paths as JSON
   verify   check the project entry, trace requirements, then compare AST, MIR and native tests
+           --report DIR [--report-format json|markdown|html|both|all] [--binary BIN] [--verify-reproducible] emits verification-report
            check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks
   modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,
            the given directory for test and trace) and calls its export fn as b::name(...)
@@ -132,6 +133,8 @@ Details:
          of the files it was built from, with engine native, without the compiler or sources at run time
          --trace-mir records executed MIR coverage points and their source locations; with local modules
          each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column
+         --report DIR [--report-format json|markdown|html|both|all] [--evidence FILE]... [--verify-reproducible] [--strict-report]
+         or .salproj report "DIR"; emits build-report.{json,md,html} and companion artifacts; --no-report suppresses it
   debug  verify FILE, then run it in the MIR interpreter under a source debugger
          reads debugger commands from standard input and writes the debugger to standard error
          (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output

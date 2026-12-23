@@ -4,14 +4,14 @@
 
 This document defines the **target** GA support lifecycle and Coordinated Vulnerability Disclosure (CVD) policy alongside **actual current Pre-Alpha solo-maintainer capacity** for Salus (`#72`, `#480`, FD&C Act §524B).
 
-> **Pre-Alpha Solo-Maintainer Capacity Notice (`#480`, `#490`)**: On `develop` (`0.2.0-alpha.3` alpha pre-release aligned with `VERSION`, **bus factor = 1**), Salus is maintained by a single developer (`kcenon`) on a **best-effort** basis with **no binding response, triage, or support SLAs**. The multi-year support window and `48 hours` / `72 hours` / `90 days` targets below are **Target v1.x GA Policy Commitments** contingent on v1.0 GA staffing, funding, and external RA readiness.
+> **Pre-Alpha Solo-Maintainer Capacity Notice (`#480`, `#490`)**: On `develop` (`0.2.0-alpha.4` alpha pre-release aligned with `VERSION`, **bus factor = 1**), Salus is maintained by a single developer (`kcenon`) on a **best-effort** basis with **no binding response, triage, or support SLAs**. The multi-year support window and `48 hours` / `72 hours` / `90 days` targets below are **Target v1.x GA Policy Commitments** contingent on v1.0 GA staffing, funding, and external RA readiness.
 
 ## 1. Supported Versions and Target GA Support Lifecycle
 
 | Release Line | Security Support Window | Patch Cadence | SBOM EOL Tracking |
 | --- | --- | --- | --- |
 | `v1.x` (Target GA) | Target GA commitment: **Minimum 3 years** from GA release date (contingent on v1.0 GA staffing; exact EOL fixed at GA sign-off) | Critical/High: out-of-band emergency patch; Medium/Low: quarterly (target) | Every SOUP component carries `salus:support_status` and `salus:eol_date` in `sbom.cdx.json` |
-| Pre-Alpha / Pre-v1 (`develop`) | **None (best-effort only; bus factor = 1)** | Continuous best-effort on `develop` | Tracked via `salus sbom` / `tools/salus_sbom_provenance.py` (`#482`) |
+| Pre-Alpha / Pre-v1 (`develop`) | **None (best-effort only; bus factor = 1)** | Continuous best-effort on `develop` | Tracked via native `salus sbom` (`CycloneDX` / `SPDX`) |
 
 ## 2. Private Intake Channel and Initial Acknowledgement
 
@@ -35,8 +35,8 @@ This document defines the **target** GA support lifecycle and Coordinated Vulner
 
 ## 5. Patch Delivery and Verification Responsibilities
 
-- **Maintainer responsibility**: Produce a reproducible patched release (`provenance.json`), updated `sbom.cdx.json`, signed `SHA256SUMS`, and regression tests.
-- **Operator/deployer responsibility**: Verify downloaded binaries against `SHA256SUMS` and run `salus verify-binary` / deployment integrity self-check (`check_deployment_integrity`) before placing patched builds into service.
+- **Maintainer responsibility**: Publish reproducible release archives (`<artifact>.provenance.json`, schema `salus.toolchain_release_provenance.v1`), updated CycloneDX SBOMs (`<artifact>.cyclonedx.sbom.json`), `SHA256SUMS`, GitHub OIDC/Sigstore artifact attestations (`actions/attest-build-provenance`, `actions/attest-sbom`), and regression tests.
+- **Operator/deployer responsibility**: Verify downloaded toolchain archives against `SHA256SUMS` and GitHub OIDC attestations (`gh attestation verify`), and validate compiled Salus program binaries using native `salus provenance` (`salus.provenance.v1`) and `salus verify-binary --provenance` / deployment integrity self-checks (`check_deployment_integrity`) before placing patched builds into service.
 
 ## 6. Internal Records and Simulated Defect Drill
 

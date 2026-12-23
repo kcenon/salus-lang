@@ -8,6 +8,7 @@ const { parse } = require("jsonc-parser");
 const { planLaunch } = require(process.env.SALUS_TEST_LAUNCH_CONFIG || "../src/launch-config.cjs");
 const { configPath, readConfigPath } = require("../src/replay-profiles.cjs");
 const { taskProcess } = require("../src/task-process.cjs");
+const { buildProfileArgs, buildTaskArgs } = require("../src/task-provider.cjs");
 
 const profile = {type: "salus", request: "launch", name: "합성 · 예제", program: "한글/프로필 '$x'.sal", runMode: "mir"};
 const spaces = {insertSpaces: true, tabSize: 2, eol: "\n"};
@@ -93,4 +94,110 @@ test("task processes receive literal path, cwd, linker and argv bytes after VS C
   assert.deepEqual(JSON.parse(result.stdout), [fs.realpathSync(dir), clang, args, "000aff"]);
   assert.deepEqual(taskProcess("salus", ["check", "x.sal"], "/tmp", "clang++"),
     {command: "salus", args: ["check", "x.sal"], options: {cwd: "/tmp", env: {SALUS_CLANGXX: "clang++"}}});
+});
+
+test("buildProfileArgs returns empty array for defaults and emits configured build profile flags", () => {
+  const ws = path.resolve("/tmp/salus-ws");
+  assert.deepEqual(buildProfileArgs({}, ws), []);
+  assert.deepEqual(buildProfileArgs({
+    profile: "debug",
+    safetyClass: "",
+    backend: "",
+    reportDir: "",
+    reportFormat: "",
+    verifyReproducible: false,
+    strictReport: false
+  }, ws), []);
+
+  // Invalid enum values are ignored cleanly without corrupting CLI flags.
+  assert.deepEqual(buildProfileArgs({ safetyClass: "D", backend: "llvm", reportFormat: "xml" }, ws), []);
+
+  const configured = new Map([
+    ["profile", "release"],
+    ["safetyClass", "C"],
+    ["backend", "kcenon"],
+    ["reportDir", "dist/report"],
+    ["reportFormat", "all"],
+    ["verifyReproducible", true],
+    ["strictReport", true]
+  ]);
+  const cfgObj = { get: (key, fallback) => configured.has(key) ? configured.get(key) : fallback };
+  assert.deepEqual(buildProfileArgs(cfgObj, ws), [
+    "--release",
+    "--safety-class", "C",
+    "--backend", "kcenon",
+    "--report", path.join(ws, "dist/report"),
+    "--report-format", "all",
+    "--verify-reproducible",
+    "--strict-report"
+  ]);
+});
+
+test("buildTaskArgs constructs CLI arguments for declarative salus tasks", () => {
+  const ws = path.resolve("/tmp/salus-ws");
+  assert.deepEqual(buildTaskArgs({
+    command: "build",
+    output: "build/app",
+    profile: "release",
+    safetyClass: "B",
+    backend: "standalone",
+    reportDir: "dist/out",
+    reportFormat: "html",
+    verifyReproducible: true,
+    strictReport: true,
+    target: "app.salproj"
+  }, ws), [
+    "build",
+    "-o", path.join(ws, "build/app"),
+    "--release",
+    "--safety-class", "B",
+    "--backend", "standalone",
+    "--report", path.join(ws, "dist/out"),
+    "--report-format", "html",
+    "--verify-reproducible",
+    "--strict-report",
+    path.join(ws, "app.salproj")
+  ]);
+
+  assert.deepEqual(buildTaskArgs({
+    command: "verify",
+    reportDir: "dist/verify",
+    reportFormat: "both",
+    verifyReproducible: true,
+    target: "app.salproj"
+  }, ws), [
+    "verify",
+    "--report", path.join(ws, "dist/verify"),
+    "--report-format", "both",
+    "--verify-reproducible",
+    path.join(ws, "app.salproj")
+  ]);
+
+  assert.deepEqual(buildTaskArgs({ command: "test", engines: "both", target: "tests" }, ws), [
+    "test", "--engines", "both", path.join(ws, "tests")
+  ]);
+  assert.deepEqual(buildTaskArgs({ command: "audit", backend: "kcenon", safetyClass: "C", target: "app.sal" }, ws), [
+    "audit", "--backend", "kcenon", "--safety-class", "C", path.join(ws, "app.sal")
+  ]);
+  assert.deepEqual(buildTaskArgs({ command: "sbom", backend: "standalone", args: ["--format", "spdx"], target: "app.salproj" }, ws), [
+    "sbom", "--backend", "standalone", "--format", "spdx", path.join(ws, "app.salproj")
+  ]);
+  assert.deepEqual(buildTaskArgs({ command: "provenance", backend: "standalone", args: ["-b", "dist/app"], target: "app.salproj" }, ws), [
+    "provenance", "--backend", "standalone", "-b", "dist/app", path.join(ws, "app.salproj")
+  ]);
+  assert.deepEqual(buildTaskArgs({
+    command: "verify-binary",
+    args: ["--provenance", "dist/prov.json", "--policy", "fail-closed"],
+    target: "dist/app"
+  }, ws), [
+    "verify-binary", "--provenance", "dist/prov.json", "--policy", "fail-closed", path.join(ws, "dist/app")
+  ]);
+  assert.deepEqual(buildTaskArgs({ command: "lint", args: ["--deny-warnings"], target: "src/app.sal" }, ws), [
+    "lint", "--deny-warnings", path.join(ws, "src/app.sal")
+  ]);
+  assert.deepEqual(buildTaskArgs({ command: "trace", args: ["--json"], target: "src" }, ws), [
+    "trace", "--json", path.join(ws, "src")
+  ]);
+
+  assert.throws(() => buildTaskArgs({ command: "unknown" }, ws), /Unsupported Salus task command/);
 });
