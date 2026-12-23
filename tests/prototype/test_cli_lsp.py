@@ -1291,6 +1291,86 @@ class NativeLspTests(unittest.TestCase):
             self.assertEqual(by_id[7]["uri"], target_uri)
             self.assertEqual(by_id[7]["range"]["start"], {"line": 0, "character": 1 + u16_len(rows[0].split("get")[0])})
 
+    def test_lsp_inlay_hints_semantic_tokens_and_trace_id_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "reqs.txt").write_text("# Safety specs\nREQ-DOSE-01 Weight-based dosing\nRC-LIMIT-02 Max bolus\n", encoding="utf-8")
+            (root / "app.salproj").write_text('entry "app.sal";\nrequirements "reqs.txt";\n', encoding="utf-8")
+            app = root / "app.sal"
+            src = (
+                "module clinic;\n"
+                '#[req("REQ-")]\n'
+                "fn main() {\n"
+                "    let inferred_mass = 500[mg];\n"
+                "    let explicit_int: i32 = 7;\n"
+                "    var counter = explicit_int + 1;\n"
+                '    let patient = Phi::new("P-001");\n'
+                "    unsafe {\n"
+                "        let raw = counter + explicit_int;\n"
+                "    }\n"
+                "}\n"
+                '#[verifies("RC-")]\n'
+                "#[test]\n"
+                "fn check_limit() { assert(true); }\n"
+            )
+            app.write_text(src, encoding="utf-8")
+            app_uri = app.as_uri()
+            req_col = len('#[req("REQ-')
+            ver_col = len('#[verifies("RC-')
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "salus", "version": 1, "text": src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/inlayHint", "params": {"textDocument": {"uri": app_uri}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": app_uri}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 1, "character": req_col}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": app_uri}, "position": {"line": 11, "character": ver_col}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m["result"] for m in _read_messages(proc.stdout) if "id" in m}
+
+            caps = by_id[1]["capabilities"]
+            self.assertTrue(caps["inlayHintProvider"])
+            self.assertEqual(caps["semanticTokensProvider"]["full"], True)
+            self.assertIn('"', caps["completionProvider"]["triggerCharacters"])
+            mod_names = caps["semanticTokensProvider"]["legend"]["tokenModifiers"]
+            self.assertEqual(mod_names, ["declaration", "readonly", "mutable", "phi", "unit", "unsafe"])
+
+            hints = by_id[2]
+            labels = {h["position"]["line"]: h["label"] for h in hints}
+            self.assertIn(3, labels)
+            self.assertIn("f64[mg]", labels[3])
+            self.assertNotIn(4, labels)  # explicit `: i32` suppresses inlay hint
+            self.assertIn(5, labels)
+            self.assertEqual(labels[5], ": i32")
+            self.assertIn(6, labels)
+            self.assertIn("Phi", labels[6])
+
+            data = by_id[3]["data"]
+            self.assertTrue(len(data) >= 5 and len(data) % 5 == 0)
+            decoded = []
+            cur_line, cur_start = 0, 0
+            for idx in range(0, len(data), 5):
+                dl, ds, ln, tt, mods = data[idx:idx + 5]
+                cur_line += dl
+                cur_start = (cur_start + ds) if dl == 0 else ds
+                decoded.append((cur_line, cur_start, ln, tt, mods))
+            # Line 3 has inferred_mass (unit bit 1<<4), line 5 has counter (mutable bit 1<<2),
+            # line 6 has patient (phi bit 1<<3), line 8 is inside unsafe (unsafe bit 1<<5).
+            self.assertTrue(any(ln == 3 and (m & (1 << 4)) for ln, _, _, _, m in decoded))
+            self.assertTrue(any(ln == 5 and (m & (1 << 2)) for ln, _, _, _, m in decoded))
+            self.assertTrue(any(ln == 6 and (m & (1 << 3)) for ln, _, _, _, m in decoded))
+            self.assertTrue(any(ln == 8 and (m & (1 << 5)) for ln, _, _, _, m in decoded))
+
+            req_labels = [item["label"] for item in by_id[4]]
+            self.assertIn("REQ-DOSE-01", req_labels)
+            self.assertNotIn("RC-LIMIT-02", req_labels)
+            rc_labels = [item["label"] for item in by_id[5]]
+            self.assertIn("RC-LIMIT-02", rc_labels)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

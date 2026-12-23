@@ -235,6 +235,7 @@ function fakeVscode(state = {}) {
         log.watchers.push(glob);
         return watcher;
       },
+      registerTextDocumentContentProvider: () => new Disposable(),
       findFiles: async () => state.files || [],
       fs: {
         stat: async uri => { if (!fs.existsSync(uri.fsPath)) { const e = new Error("missing"); e.code = "FileNotFound"; throw e; }
@@ -1950,8 +1951,9 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   const { log, clients, extension } = extensionSetup(t);
   const registered = [...log.commands.keys()].sort();
   assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.buildProject",
-    "salus.cleanSourceStore", "salus.debugFile", "salus.debugTest", "salus.exploreSchedules", "salus.generateProvenance",
-    "salus.generateSbom", "salus.insertModuleDeclaration", "salus.lintDocument", "salus.openReport", "salus.recordRun",
+    "salus.checkUnits", "salus.cleanSourceStore", "salus.debugFile", "salus.debugTest", "salus.exploreSchedules",
+    "salus.generateProvenance", "salus.generateSbom", "salus.insertModuleDeclaration", "salus.lintDocument",
+    "salus.newProject", "salus.openReport", "salus.pkgCommand", "salus.previewDocs", "salus.recordRun",
     "salus.refreshSafetyViews", "salus.reloadFunctions", "salus.replayRecording", "salus.replaySavedSchedule",
     "salus.runClinicalLint", "salus.runFile", "salus.runFileWith", "salus.runProject", "salus.runSingleTest",
     "salus.saveSchedule", "salus.sealDiagnostics", "salus.startRepl", "salus.testById", "salus.testByTestId",
@@ -1964,7 +1966,7 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2], ["salus", undefined]]);
   assert.deepEqual(log.debugFactories.map(f => f.type), ["salus"]);
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
-  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup", "Salus Safety"]);
+  assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup", "Salus Safety", "Salus DX"]);
   assert.deepEqual(log.treeViews, ["salus.traceabilityView", "salus.auditView"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   await waitForClient(clients);
