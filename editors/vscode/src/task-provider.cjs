@@ -149,8 +149,9 @@ function activateTaskProvider(context) {
       const tasks = [];
       for (const uri of manifests) {
         if (!["file", "vscode-remote"].includes(uri.scheme)) continue;
-        const folder = vscode.workspace.getWorkspaceFolder(uri) || vscode.TaskScope.Global;
-        const cwd = folder?.uri?.fsPath || path.dirname(uri.fsPath);
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (!folder) continue;
+        const cwd = folder.uri?.fsPath || path.dirname(uri.fsPath);
         const rel = vscode.workspace.asRelativePath(uri, false);
         let compiler;
         try {
@@ -199,11 +200,11 @@ function activateTaskProvider(context) {
     async resolveTask(task) {
       if (!vscode.workspace.isTrusted) return undefined;
       const definition = task?.definition;
-      if (!definition || definition.type !== "salus") return undefined;
+      if (!definition || definition.type !== "salus" || definition.id) return undefined;
       if (typeof definition.command !== "string" || !SUPPORTED_COMMANDS.has(definition.command)) {
         return undefined;
       }
-      const scope = task.scope || vscode.workspace.workspaceFolders?.[0] || vscode.TaskScope.Global;
+      const scope = task.scope || vscode.workspace.workspaceFolders?.[0] || vscode.TaskScope.Workspace;
       const baseUri = scope?.uri || vscode.window.activeTextEditor?.document.uri || context.globalStorageUri;
       const cwd = scope?.uri?.fsPath
         || (vscode.window.activeTextEditor ? path.dirname(vscode.window.activeTextEditor.document.uri.fsPath) : process.cwd());

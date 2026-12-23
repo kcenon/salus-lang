@@ -219,6 +219,7 @@
             "enum": ["build", "verify", "test", "trace", "lint", "audit", "sbom", "provenance", "verify-binary"],
             "description": "%salus.task.command.description%"
           },
+          "id": { "type": "string", "description": "%salus.task.id.description%" },
           "target": { "type": "string", "description": "%salus.task.target.description%" },
           "output": { "type": "string", "description": "%salus.task.output.description%" },
           "profile": { "type": "string", "enum": ["debug", "release"], "description": "%salus.task.profile.description%" },

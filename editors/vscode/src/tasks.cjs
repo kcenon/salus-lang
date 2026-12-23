@@ -102,7 +102,9 @@ async function startTask(task, { signal, onStart } = {}) {
 }
 
 function createSalusTask(target, label, command, args, { build = false, compiler = true, clang } = {}) {
-  const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
+  const firstArg = Array.isArray(args) ? args[0] : undefined;
+  const taskCommand = typeof firstArg === "string" && /^[a-z][a-z0-9-]*$/.test(firstArg) ? firstArg : "exec";
+  const definition = { type: "salus", command: taskCommand, id: `${process.pid}-${++sequence}` };
   const processInfo = taskProcess(command, args, target.cwd, clang);
   const result = new vscode.Task(definition, target.scope, `${label}: ${target.name}`, "salus",
     new vscode.ProcessExecution(processInfo.command, processInfo.args, processInfo.options), compiler ? ["$salus-compiler"] : []);

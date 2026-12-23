@@ -95,6 +95,7 @@
   "salus.config.build.reportFormat.description": "Build report output format (`json`, `markdown`, `html`, `both`, or `all`) passed via `--report-format`.",
   "salus.config.build.reportDir.description": "Directory path passed via `--report` for native build reports.",
   "salus.task.command.description": "Salus CLI subcommand to execute (`build`, `verify`, `test`, `trace`, `lint`, `audit`, `sbom`, `provenance`, or `verify-binary`).",
+  "salus.task.id.description": "Optional unique execution identifier used to isolate programmatic task invocations.",
   "salus.task.target.description": "Source file, .salproj manifest, directory, or binary target path (resolved relative to workspace folder).",
   "salus.task.output.description": "Output binary path passed to `salus build -o`.",
   "salus.task.profile.description": "Build profile (`debug` or `release`) for `salus build` tasks.",

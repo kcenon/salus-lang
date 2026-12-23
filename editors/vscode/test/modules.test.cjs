@@ -180,8 +180,8 @@ function fakeVscode(state = {}) {
     EndOfLine: { LF: 1, CRLF: 2 }, FileType: { File: 1, Directory: 2 },
     DiagnosticSeverity: { Error: 0, Warning: 1 }, ProgressLocation: { Notification: 15 },
     DebugConfigurationProviderTriggerKind: { Initial: 1, Dynamic: 2 },
-    TaskGroup: { Build: "build-group" }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Shared: 2 },
-    TaskScope: { Global: "global-scope" }, TestRunProfileKind: { Run: 1, Debug: 2 },
+    TaskGroup: { Build: "build-group", Test: "test-group" }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Shared: 2 },
+    TaskScope: { Global: "global-scope", Workspace: "workspace-scope" }, TestRunProfileKind: { Run: 1, Debug: 2 },
     CodeActionKind: { QuickFix: "quickfix" },
     StatusBarAlignment: { Left: 1, Right: 2 }, OverviewRulerLane: { Left: 1, Center: 2, Right: 4, Full: 7 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -2354,4 +2354,28 @@ test("activateTaskProvider discovers .salproj tasks and resolves declarative tas
   assert.equal(resolved.name, "Audit C");
   assert.equal(resolved.execution.command, salus);
   assert.deepEqual(resolved.execution.args, ["audit", "--safety-class", "C", path.join(ws, "src/app.sal")]);
+
+  // Programmatic tasks created by createSalusTask carry `definition.id` and must be ignored by resolveTask.
+  assert.equal(await provider.resolveTask({
+    name: "Internal",
+    definition: { type: "salus", command: "run", id: "123-1" }
+  }), undefined);
+
+  // Two consecutive createSalusTask invocations produce distinct ids and satisfy package.json taskDefinitions.
+  const { createSalusTask } = fresh("tasks.cjs", { vscode });
+  const target = { name: "app.sal", cwd: ws, scope: vscode.TaskScope.Workspace };
+  const t1 = createSalusTask(target, "Record Run", salus, ["run", "--engine", "ast", "a.sal"]);
+  const t2 = createSalusTask(target, "Record Run", salus, ["run", "--engine", "mir", "b.sal"]);
+  assert.equal(t1.definition.type, "salus");
+  assert.equal(t1.definition.command, "run");
+  assert.equal(t2.definition.type, "salus");
+  assert.equal(t2.definition.command, "run");
+  assert.notEqual(t1.definition.id, t2.definition.id);
+  const schema = manifest.contributes.taskDefinitions.find(d => d.type === "salus");
+  assert.ok(schema);
+  assert.ok(schema.properties.id, "taskDefinitions.properties must include id to preserve unique task keys");
+  for (const reqKey of schema.required || []) {
+    assert.ok(t1.definition[reqKey], `createSalusTask definition missing required field: ${reqKey}`);
+    assert.ok(t2.definition[reqKey], `createSalusTask definition missing required field: ${reqKey}`);
+  }
 });

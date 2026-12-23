@@ -95,6 +95,7 @@
   "salus.config.build.reportFormat.description": "네이티브 빌드 보고서 형식(`json`, `markdown`, `html`, `both`, `all`)을 `--report-format`에 전달합니다.",
   "salus.config.build.reportDir.description": "네이티브 빌드 보고서를 출력할 디렉터리 경로를 `--report`에 전달합니다.",
   "salus.task.command.description": "실행할 Salus CLI 하위 명령(`build`, `verify`, `test`, `trace`, `lint`, `audit`, `sbom`, `provenance`, `verify-binary`)입니다.",
+  "salus.task.id.description": "프로그래밍 방식 작업 실행을 구분하기 위한 선택적 고유 식별자입니다.",
   "salus.task.target.description": "대상 소스 파일, .salproj 매니페스트, 디렉터리 또는 바이너리 경로입니다(작업 폴더 기준 상대 경로 허용).",
   "salus.task.output.description": "`salus build -o`에 전달할 출력 바이너리 경로입니다.",
   "salus.task.profile.description": "`salus build` 작업의 빌드 프로필(`debug` 또는 `release`)입니다.",
