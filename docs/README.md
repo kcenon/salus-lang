@@ -25,7 +25,7 @@
 | Document | Scope |
 |---|---|
 | [System Architecture Guide](architecture.md) | End-to-end 4-layer architecture, C++20 compiler pipeline, 3-engine execution triad, stdlib tiers, and verification rail |
-| [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md) | Nine exception-free `extern "C"` ABI headers comparing standalone C99 shims against opt-in `kcenon` C++20/C++23 static adapters |
+| [kcenon Runtime C ABI](runtime/kcenon-runtime-abi.md) | Eight exception-free `extern "C"` ABI headers comparing standalone C99 shims against opt-in `kcenon` C++20/C++23 static adapters |
 | [TUI Architecture (`ADR-011`)](tui-architecture.md) | Deterministic Tier-0 ANSI framebuffer separated from the crash-safe Tier-1 `term::*` linear RAII terminal driver |
 | [Repository Language Boundary](python-dependencies.md) | Strict 4-layer separation isolating the 0%-Python compiler/runtime core from Python QA tooling and independent oracles |
 | [C & C++ Toolchain Dependencies](cpp-dependencies.md) | Self-contained C++20 compiler build prerequisites, Clang native linking paths, vendored crypto, and container workflows |

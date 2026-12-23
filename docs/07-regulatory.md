@@ -193,7 +193,7 @@ The safety class is determined from the dependency graph by checking the class o
   - Salus SBOMs embed each component's support level and end-of-support date (`salus:support_status`, `salus:eol_date`). FDA guidance notes this information may be submitted either in the SBOM or as separate documentation such as an appendix (7.1). [CL-64]
   - Domestic product organizations can use the SBOM for supply-chain checks and security evidence. When retaining or sharing an SBOM, protect its contents (7.1). Product-specific security measures and verification materials are authored by the product organization.
 - `salus audit`
-  - Prototype implementation (`compiler/prototype/main.cpp`) inventories `#[allow(plaintext, ...)]` exceptions, `unsafe` blocks, `extern` functions, non-`unsafe` `LiveIo` capability calls (`network`, `filesystem`, `env`, `terminal`, `json`, `map`, `bytes`, `time`, `io`), and active `runtime_backend` (`standalone` vs `kcenon`).
+  - Prototype implementation (`compiler/prototype/cli/main.cpp`) inventories `#[allow(plaintext, ...)]` exceptions, `unsafe` blocks, `extern` functions, non-`unsafe` `LiveIo` capability calls (`network`, `filesystem`, `env`, `terminal`, `json`, `map`, `bytes`, `time`, `io`), and active `runtime_backend` (`standalone` vs `kcenon`).
   - Planned v1 / CI release pipeline scope: cross-checking SBOM components against vulnerability databases (OSV, etc.) and auditing external clinical terminology licenses and editions (SNOMED CT, etc.).
 - **The SOUP list document** is generated from this metadata, including anomaly list URLs and verification methods.
 

@@ -1,5 +1,7 @@
 # Model-Sim Retirement and Product Verification Disposition Matrix (#531)
 
+> **Language**: **English** | [한국어](model-sim-retirement.ko.md)
+
 ## 1. Overview and Count Reconciliation
 
 As part of GitHub Issue #531, all legacy Python reference-model test suites in `CI_PROFILES["model-sim"]` are audited method-by-method, real product verification gaps are ported onto native/MIR/AST Salus product tests, G3/G3b fuzz evidence is re-sourced from Python random loops onto product C99/Salus libFuzzer targets (`tools/product_fuzz_evidence.py`), non-product reference model modules (`tools/{med_core,med_hl7_fhir,net_audit_policy,med_dicom,p4_pacs}.py`) are retired, and only `#101` Track M reproducibility suites remain under `CI_PROFILES["track-m-reference"]`.

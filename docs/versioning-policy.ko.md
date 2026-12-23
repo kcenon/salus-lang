@@ -32,7 +32,7 @@ Salus는 저장소 루트 [`VERSION`](../VERSION)을 단일 기준점(single sou
 |---|---|---|
 | **컴파일러 CLI 및 `version.hpp`** | `compiler/prototype/version.hpp`의 `salus::kSalusVersion` (`salus --version`) | `tests/prototype/test_cli_lint_and_safety_class.py`와 `release-multiplatform.yml`이 검증 |
 | **LSP 서버 (`salus lsp`)** | `initialize` 응답의 `result.serverInfo.version`이 `salus::kSalusVersion` 사용 | 기존 불일치 값 `0.4.0` 제거 |
-| **CycloneDX / SPDX SBOM** | `salus sbom`이 `salus`, `libsalus_rt`, C99 shim 버전에 `salus::kSalusVersion` 기록 | `compiler/prototype/cli_sbom.cpp`의 고정 문자열 `0.1.6` 제거 |
+| **CycloneDX / SPDX SBOM** | `salus sbom`이 `salus`, `libsalus_rt`, C99 shim 버전에 `salus::kSalusVersion` 기록 | `compiler/prototype/cli/cli_sbom.cpp`의 고정 문자열 `0.1.6` 제거 |
 | **적격성 검증 키트** | `tools/qualification_kit.py`가 `ROOT / "VERSION"`에서 `TOOL_VERSION` 읽기 | `salus --version == f"salus {TOOL_VERSION}"` 강제 |
 | **OCI 컨테이너 (`Dockerfile`)** | `ARG SALUS_VERSION=0.2.0-alpha.3` 및 `docker-multiarch.yml`의 `VERSION` 주입 | `org.opencontainers.image.version` 레이블에 반영 |
 | **VS Code 확장 (`.vsix`)** | `editors/vscode/package.json`에는 `VERSION`의 숫자 코어(`0.2.0`)를 기록하고, `package.cjs`가 코어 일치 검증 후 사전 릴리스 접미사가 있으면 `vsce package --pre-release` 전달 | VS Code Marketplace와 `@vscode/vsce`가 `-alpha.N` 접미사를 허용하지 않는 제약 대응 |

@@ -38,7 +38,7 @@
   <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
   <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">표준 라이브러리 아키텍처 (24개 모듈)</text>
   <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">stdlib/salus/ 3계층 모듈 구조 및 C ABI 경계</text>
-  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">순수 Salus 3-엔진 코어를 런타임 I/O·임상 게이트웨이 래퍼 및 6개 C ABI 헤더와 명확히 분리</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">순수 Salus 3-엔진 코어를 런타임 I/O·임상 게이트웨이 래퍼 및 8개 C ABI 헤더와 명확히 분리</text>
   <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
   <rect x="24" y="94" width="912" height="142" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
   <path d="M 34 94 H 926 Q 936 94 936 104 V 120 H 24 V 104 Q 24 94 34 94 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
@@ -126,17 +126,21 @@
   <polyline points="900,334 948,334 948,492 938,492" fill="none" stroke="#0D9488" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
   <rect x="24" y="462" width="912" height="54" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
   <path d="M 34 462 H 926 Q 936 462 936 472 V 484 H 24 V 472 Q 24 462 34 462 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
-  <text x="38" y="476.78" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#312E81">예외 없는 6종 C ABI 헤더 (runtime/abi/)  →  독립 C99 shim (*_shim.c) 또는 선택형 kcenon C++20 어댑터</text>
-  <rect x="38.0" y="490" width="118.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="97.0" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_pool.h</text>
-  <rect x="184.8" y="490" width="114.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="241.8" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_net.h</text>
-  <rect x="327.6" y="490" width="124.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="389.6" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_bytes.h</text>
-  <rect x="480.40000000000003" y="490" width="110.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="535.4000000000001" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_db.h</text>
-  <rect x="619.2" y="490" width="156.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="697.2" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_observability.h</text>
-  <rect x="804.0" y="490" width="118.0" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
-  <text x="863.0" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#312E81">salus_rt_pacs.h</text>
+  <text x="38" y="476.78" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#312E81">예외 없는 8종 C ABI 헤더 (runtime/abi/)  →  독립 C99 shim (*_shim.c) 또는 선택형 kcenon C++20 어댑터</text>
+  <rect x="45" y="490" width="96" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="93" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_pool.h</text>
+  <rect x="147" y="490" width="90" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="192" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_net.h</text>
+  <rect x="243" y="490" width="100" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="293" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_bytes.h</text>
+  <rect x="349" y="490" width="86" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="392" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_db.h</text>
+  <rect x="441" y="490" width="142" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="512" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_observability.h</text>
+  <rect x="589" y="490" width="96" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="637" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_pacs.h</text>
+  <rect x="691" y="490" width="106" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="744" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_sha256.h</text>
+  <rect x="803" y="490" width="112" height="20" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="859" y="503.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="7.8" font-weight="700" fill="#312E81">salus_rt_ksx1001.h</text>
 </svg>
