@@ -34,8 +34,36 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect Docker/container packaging changes
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ github.base_ref }}" = "main" ]; then
+            echo "docker=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(Dockerfile|\.dockerignore|LICENSE|NOTICE|TRADEMARKS\.md|THIRD-PARTY-NOTICES\.txt|VERSION|compiler/prototype/Makefile|compiler/prototype/CMakeLists\.txt|\.github/workflows/docker-multiarch\.yml)'; then
+            echo "docker=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docker=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-test:
     name: Build & Smoke Test (${{ matrix.platform }} / ${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
