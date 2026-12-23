@@ -25,6 +25,16 @@
   "salus.command.replaySavedSchedule.title": "Replay Saved Schedule",
   "salus.command.buildFile.title": "Native Build",
   "salus.command.buildAndRunFile.title": "Native Build and Run",
+  "salus.command.runClinicalLint.title": "Run Clinical Safety Lint",
+  "salus.command.refreshSafetyViews.title": "Refresh Safety & Traceability Views",
+  "salus.command.generateSbom.title": "Generate SBOM (CycloneDX / SPDX)",
+  "salus.command.generateProvenance.title": "Generate Binary Provenance",
+  "salus.command.verifyBinary.title": "Verify Binary Against Provenance",
+  "salus.command.sealDiagnostics.title": "Seal Clinical Diagnostic Bundle",
+  "salus.command.unsealDiagnostics.title": "Unseal Clinical Diagnostic Bundle",
+  "salus.viewsContainer.safety.title": "Salus Safety",
+  "salus.view.traceability.name": "Traceability Matrix",
+  "salus.view.audit.name": "Static Safety Audit",
   "salus.debugger.launch.program.description": "Path to the Salus file or .salproj to run or debug. Imported local module files are also debugged.",
   "salus.debugger.launch.runMode.description": "Execution mode when running without debugging (ast, mir, or native). Omit to use salus.run.engine; F5 debugging uses MIR.",
   "salus.debugger.launch.showStrings.description": "Display non-PHI str and String variable values in the debugger (PHI and PatientId remain <masked>).",
@@ -64,5 +74,10 @@
   "salus.config.lint.enabled.description": "Run compiler static checks on edited Salus documents.",
   "salus.config.lint.requireMain.description": "Check that programs declare a main entrypoint (disable when editing library-only modules).",
   "salus.config.lint.maxErrors.description": "Maximum number of diagnostics displayed per check.",
-  "salus.config.lint.compilerPath.deprecationMessage": "Use salus.compilerPath, which applies uniformly to checking, running, debugging and building."
+  "salus.config.lint.compilerPath.deprecationMessage": "Use salus.compilerPath, which applies uniformly to checking, running, debugging and building.",
+  "salus.config.clinicalLint.enabled.description": "Run clinical static warnings (`salus lint --json`) on save and publish isolated warning diagnostics.",
+  "salus.config.clinicalLint.includeStdlib.description": "Include clinical lint warnings originating from imported stdlib/salus modules.",
+  "salus.config.safetyDecorations.enabled.description": "Highlight unsafe blocks and #[allow(plaintext)] attributes in Salus source editors.",
+  "salus.config.codeLens.enabled.description": "Show CodeLens actions above #[test], #[req], and #[risk_control] declarations.",
+  "salus.config.trace.evidenceFiles.description": "Optional verification evidence JSON/report file paths passed to `salus trace --evidence`."
 }

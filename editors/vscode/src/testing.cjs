@@ -266,6 +266,22 @@ function activateTesting(context) {
     vscode.commands.registerCommand("salus.testByTestId", arg => testFile(arg, "test-id")),
     new vscode.Disposable(() => { for (const j of jobs.values()) j.abort(); for (const j of runs) j.abort(); }));
   for (const doc of vscode.workspace.textDocuments) discover(doc.uri);
+
+  return {
+    async runTestCase(targetUri, testName, engineName = "ast") {
+      const uri = await savedSource(targetUri);
+      if (!uri) return;
+      const file = await currentFile(uri);
+      if (!file) return;
+      const item = file.children.get(testName);
+      if (!item) return;
+      const engine = profiles.has(engineName) ? engineName : "ast";
+      const request = new vscode.TestRunRequest([item], undefined, profiles.get(engine));
+      const token = new vscode.CancellationTokenSource();
+      try { return await runTests(request, token.token, engine); }
+      finally { token.dispose(); }
+    }
+  };
 }
 
 module.exports = { activateTesting };
