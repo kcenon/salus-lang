@@ -16,7 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Tooling, Documentation Parity & CI
 - **Docs, CI Gating, Lint & Verification Parity (`#561`, `#565`, `#569`, `#571`, `#572`)**: Synchronized user guides, CLI references, claim summaries, runtime docs, 14 SVG diagrams, and doccheck parity/anchor checks (`#561`, `#569`); gated unchanged-path and redundant macOS checks on `develop` PRs (`#565`); aligned `tools/verify.py` `STAGE_INPUTS` and `StageInputsCoverReads` exceptions (`#571`); filtered imported `salus.*` stdlib noise by default in `salus lint` with `--include-stdlib` opt-in; and modernized `tools/vscode-templates/tasks.json` (`#572`).
-- **Pre-Release Bump & Qualification Evidence (`bd0cb19`)**: Bumped authoritative `VERSION` to `0.2.0-alpha.4` and refreshed single-ancestor quality/coverage and Darwin-arm64 / Linux-aarch64 4-suite target-approval evidence.
+- **Pre-Release Bump & Qualification Evidence (`#573`, `bd0cb19`)**: Bumped authoritative `VERSION` to `0.2.0-alpha.4`, published 14-suite quality/coverage snapshot `review/quality/quality-bd0cb19.md` (`73.02%` line / `59.68%` branch coverage across `79` files), and refreshed single-ancestor Darwin-arm64 and Linux-aarch64 4-suite target-approval evidence.
 
 ## [0.2.0-alpha.3] - 2026-12-22
 
