@@ -125,6 +125,9 @@ _KO_TERMINOLOGY_SCAN = (
 _PARITY_INPUTS = (
     "CLAUDE.md",
     "compiler/prototype/Makefile",
+    "compiler/prototype/frontend/units.cpp",
+    "runtime/adapters/kcenon_ecosystem.json",
+    "docs/images/diagrams/",
     "spec/claims.ko.md",
     "SECURITY.md",
     "editors/vscode/README.md",
