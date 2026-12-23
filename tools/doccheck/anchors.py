@@ -16,6 +16,11 @@ SKIP_DIRS = {".git", "build", "node_modules", ".salus-build"}
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 LINK_RE = re.compile(r"(!?\[[^\]]*\]\()([^)\s]+)(\))")
+INLINE_CODE_RE = re.compile(r"``[^`]*``|`[^`]+`")
+ALLOW_STALE_PATH_RE = re.compile(r"doccheck-allow:\s*stale-path\b")
+FLAT_PROTO_RE = re.compile(r"compiler/prototype/([A-Za-z0-9_.-]+\.(?:cpp|hpp|c|h))\b")
+HISTORICAL_LINK_PREFIXES = ("docs/prereg/", "docs/adr/", "docs/analysis-", "review/")
+HISTORICAL_LINK_FILES = {"docs/anomalies.md", "docs/anomalies.ko.md"}
 LINE_ANCHOR_RE = re.compile(r"^L\d+(?:-L\d+)?$")
 
 
@@ -78,7 +83,13 @@ def check(root: Path) -> tuple[dict, list[dict]]:
     checked_links = 0
     issues: list[dict] = []
 
+    has_proto_dir = (root / "compiler/prototype").is_dir()
+
     for p in md_files:
+        rel_posix = p.relative_to(root).as_posix()
+        is_historical = rel_posix in HISTORICAL_LINK_FILES or any(
+            rel_posix.startswith(pref) for pref in HISTORICAL_LINK_PREFIXES
+        )
         text = p.read_text(encoding="utf-8", errors="replace")
         in_fence = False
         fence_char = ""
@@ -98,7 +109,10 @@ def check(root: Path) -> tuple[dict, list[dict]]:
             if in_fence:
                 continue
 
-            for m in LINK_RE.finditer(line):
+            allow_stale = bool(ALLOW_STALE_PATH_RE.search(line))
+            scan_line = INLINE_CODE_RE.sub("", line)
+            reported_targets: set[str] = set()
+            for m in LINK_RE.finditer(scan_line):
                 href = m.group(2)
                 if href.startswith(("http://", "https://", "mailto:", "file://")):
                     continue
@@ -109,17 +123,28 @@ def check(root: Path) -> tuple[dict, list[dict]]:
                 if target_rel == "":
                     target_path = p
                 else:
-                    if not target_rel.endswith(".md"):
-                        continue
                     target_path = (p.parent / target_rel).resolve()
+                    if not target_rel.endswith(".md"):
+                        if not is_historical and not allow_stale:
+                            checked_links += 1
+                            if not target_path.exists():
+                                issues.append({
+                                    "code": "broken-link",
+                                    "path": rel_posix,
+                                    "line": lineno,
+                                    "message": f"link target '{target_rel}' does not exist",
+                                })
+                                reported_targets.add(target_rel)
+                        continue
                     if target_path not in slugs_by_file and not target_path.is_file():
                         checked_links += 1
                         issues.append({
                             "code": "broken-link",
-                            "path": p.relative_to(root).as_posix(),
+                            "path": rel_posix,
                             "line": lineno,
                             "message": f"link target '{target_rel}' does not exist",
                         })
+                        reported_targets.add(target_rel)
                         continue
                 if not raw_anchor:
                     continue
@@ -132,10 +157,27 @@ def check(root: Path) -> tuple[dict, list[dict]]:
                 if anchor not in slugs_by_file[target_path]:
                     issues.append({
                         "code": "broken-anchor",
-                        "path": p.relative_to(root).as_posix(),
+                        "path": rel_posix,
                         "line": lineno,
                         "message": f"anchor '#{anchor}' not found in {target_path.relative_to(root).as_posix()}",
                     })
+
+            if has_proto_dir and not is_historical and not allow_stale:
+                for fm_proto in FLAT_PROTO_RE.finditer(line):
+                    fname = fm_proto.group(1)
+                    proto_rel = f"compiler/prototype/{fname}"
+                    if (root / proto_rel).exists():
+                        continue
+                    if any(t.endswith(proto_rel) for t in reported_targets):
+                        continue
+                    checked_links += 1
+                    issues.append({
+                        "code": "broken-link",
+                        "path": rel_posix,
+                        "line": lineno,
+                        "message": f"moved or missing path '{proto_rel}' does not exist",
+                    })
+                    reported_targets.add(proto_rel)
 
     stats = {"files": len(md_files), "checked": checked_links, "broken": len(issues)}
     return stats, issues

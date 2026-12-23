@@ -12,7 +12,9 @@ Implemented checks:
 
 from __future__ import annotations
 
+import json
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -45,6 +47,10 @@ ABI_DOCS = (
     "CLAUDE.md",
     "README.md",
     "README.ko.md",
+    "docs/README.md",
+    "docs/README.ko.md",
+    "docs/04-dual-execution.md",
+    "docs/04-dual-execution.ko.md",
     "docs/architecture.md",
     "docs/architecture.ko.md",
     "docs/runtime/kcenon-runtime-abi.md",
@@ -55,6 +61,16 @@ ABI_DOCS = (
     "docs/guide/stdlib.ko.md",
     "docs/guide/faq.md",
     "docs/guide/faq.ko.md",
+)
+UCUM_DOCS = (
+    "spec/diagnostics.md",
+    "spec/diagnostics.ko.md",
+    "docs/guide/safety.md",
+    "docs/guide/safety.ko.md",
+    "docs/guide/cheatsheet.md",
+    "docs/guide/cheatsheet.ko.md",
+    "docs/guide/status.md",
+    "docs/guide/status.ko.md",
 )
 
 EN_FWD_RE = re.compile(
@@ -88,8 +104,32 @@ HISTORICAL_SNAPSHOT_RE = re.compile(
     r"(?:Historical snapshot as of|당시 기준 스냅샷|2026-11-\d{2}\s+(?:snapshot|기준))"
 )
 SAFETY_CLASS_B_RE = re.compile(r"^\s*#!\[safety_class\(\s*B\s*\)\]", re.M)
+WORD_COUNTS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+}
+COUNT_TOKEN_EN = r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+
+
+def _parse_count_token(tok: str) -> int:
+    low = tok.lower()
+    return WORD_COUNTS[low] if low in WORD_COUNTS else int(low)
+
+
 ABI_HEADER_COUNT_EN_RE = re.compile(
-    r"\b(\d+)\s+(?:flat\s+)?(?:(?:`?extern\s+\"C\"`?\s+(?:ABI\s+)?|(?:C\s+)?)ABI\s+|`?extern\s+\"C\"`?\s+)headers\b"
+    rf"\b({COUNT_TOKEN_EN})\s+(?:(?:flat|exception-free|zero-exception)\s+)*"
+    rf"(?:(?:`?extern\s+\"C\"`?\s+(?:ABI\s+)?|(?:C\s+)?)ABI\s+|`?extern\s+\"C\"`?\s+)headers\b",
+    re.IGNORECASE,
 )
 ABI_HEADER_COUNT_KO_RE = re.compile(
     r"\b(\d+)(?:개(?:의)?|종)\s*(?:(?:flat\s+)?(?:`?extern\s+\"C\"`?\s+)?(?:C\s+)?ABI\s+헤더|`?extern\s+\"C\"`?\s+헤더)"
@@ -108,6 +148,60 @@ STDLIB_MODULE_COUNT_KO_RES = (
     re.compile(r"\b(\d+)개(?:의)?\s*(?:표준(?:\s+라이브러리)?\s+모듈|`stdlib/salus/`\s+모듈)"),
     re.compile(r"`stdlib/salus/`(?:의)?\s*\*{0,2}(\d+)개\s+(?:표준\s+)?모듈"),
 )
+UCUM_ATOM_COUNT_EN_RE = re.compile(
+    r"\b(\d+)\s+(?:curated\s+(?:UCUM\s+|unit\s+)?atoms?|canonical\s+units?)\b",
+    re.IGNORECASE,
+)
+UCUM_ATOM_COUNT_KO_RE = re.compile(
+    r"(?:정규\s*단위|임상[·\s]*표준\s*단위\s*원자|지원\s*단위)\D{0,10}(\d+)\s*(?:개|종)"
+)
+SVG_STDLIB_EN_RES = (
+    re.compile(r"\b(\d+)\s+(?:Standard\s+Library\s+Modules|stdlib\s+modules)\b"),
+    re.compile(r"stdlib/salus/\s+[—-]\s+(\d+)\s+Modules\b"),
+)
+SVG_STDLIB_KO_RES = (
+    re.compile(r"\b(\d+)개\s+표준\s+라이브러리\s+모듈"),
+    re.compile(r"stdlib/salus/\s+[—-]\s+(\d+)개\s+모듈"),
+)
+SVG_ABI_EN_RE = re.compile(
+    rf"\b({COUNT_TOKEN_EN})\s+(?:(?:zero-exception|exception-free)\s+(?:C\s+ABI\s+)?|C\s+ABI\s+)headers\b",
+    re.IGNORECASE,
+)
+SVG_ABI_KO_RES = (
+    re.compile(r"예외\s*없는\s*(\d+)종\s*(?:C\s+ABI\s+)?헤더"),
+    re.compile(r"\b(\d+)(?:개|종)\s*C\s+ABI\s+헤더"),
+)
+SVG_KCENON_EN_RES = (
+    re.compile(rf"\b(?:all\s+)?({COUNT_TOKEN_EN})\s+kcenon\s+(?:ecosystem\s+systems|repos)\b", re.IGNORECASE),
+    re.compile(r"\bBridges\s+(\d+)\s+repos\b"),
+    re.compile(r"--backend\s+kcenon,\s*(\d+)\s+repos\b"),
+)
+SVG_KCENON_KO_RE = re.compile(r"\b(\d+)개\s*(?:kcenon\s+생태계\s+시스템|저장소)")
+SVG_EVIDENCED_EN_RE = re.compile(r"\b(\d+)\s+Evidenced\b")
+SVG_EVIDENCED_KO_RE = re.compile(r"(?:증거(?:\s*확보)?\s*(\d+)|(\d+)건\s*(?:검증|증거))")
+
+
+def _count_ucum_atoms(root: Path) -> int:
+    units = root / "compiler/prototype/frontend/units.cpp"
+    if not units.is_file():
+        return 0
+    m = re.search(
+        r"std::array<\s*Atom\s*,\s*(\d+)\s*>\s*kAtoms",
+        units.read_text(encoding="utf-8", errors="replace"),
+    )
+    return int(m.group(1)) if m else 0
+
+
+def _count_kcenon_repos(root: Path) -> int:
+    eco = root / "runtime/adapters/kcenon_ecosystem.json"
+    if not eco.is_file():
+        return 0
+    try:
+        data = json.loads(eco.read_text(encoding="utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return 0
+    repos = data.get("repositories") if isinstance(data, dict) else None
+    return len(repos) if isinstance(repos, dict) else 0
 
 
 def _count_makefile_rt_sources(root: Path) -> int:
@@ -256,7 +350,9 @@ def _verify_breakdown_lines(
             )
 
 
-def _check_claims_totals(root: Path, issues: List[dict]) -> int:
+def _check_claims_totals(
+    root: Path, issues: List[dict]
+) -> Tuple[int, Optional[Dict[str, int]]]:
     checked = 0
     en_rel = "spec/claims.md"
     ko_rel = "spec/claims.ko.md"
@@ -284,7 +380,7 @@ def _check_claims_totals(root: Path, issues: List[dict]) -> int:
             )
 
     if en_counts is None:
-        return checked
+        return checked, None
 
     for rel in ACTIVE_SUMMARY_DOCS:
         p = root / rel
@@ -293,10 +389,97 @@ def _check_claims_totals(root: Path, issues: List[dict]) -> int:
         checked += 1
         lines = list(enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1))
         _verify_breakdown_lines(rel, lines, en_counts, korean=rel.endswith(".ko.md"), issues=issues)
-    return checked
+    return checked, en_counts
 
 
-def _check_stale_facts(root: Path, issues: List[dict]) -> int:
+def _check_svg_diagrams(
+    root: Path,
+    issues: List[dict],
+    stdlib_total: int,
+    abi_count: int,
+    kcenon_repos: int,
+    en_claims: Optional[Dict[str, int]],
+) -> int:
+    diag_dir = root / "docs/images/diagrams"
+    if not diag_dir.is_dir():
+        return 0
+    checks = 0
+    for p in sorted(diag_dir.glob("*.svg")):
+        checks += 1
+        rel = p.relative_to(root).as_posix()
+        try:
+            ET.parse(p)
+        except ET.ParseError as exc:
+            issues.append(_issue("invalid-svg-xml", rel, 1, f"invalid SVG XML: {exc}"))
+            continue
+        is_ko = p.name.endswith(".ko.svg")
+        for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if ALLOW_STALE_FACT_RE.search(line):
+                continue
+            if stdlib_total > 0:
+                for pat in SVG_STDLIB_KO_RES if is_ko else SVG_STDLIB_EN_RES:
+                    for m in pat.finditer(line):
+                        stated = int(m.group(1))
+                        if stated != stdlib_total:
+                            issues.append(
+                                _issue(
+                                    "stale-doc-fact",
+                                    rel,
+                                    lineno,
+                                    f"SVG stated {stated} stdlib modules, actual is {stdlib_total}",
+                                )
+                            )
+            if abi_count > 0:
+                abi_pats = SVG_ABI_KO_RES if is_ko else (SVG_ABI_EN_RE,)
+                for pat in abi_pats:
+                    for m in pat.finditer(line):
+                        stated = _parse_count_token(m.group(1))
+                        if stated != abi_count:
+                            issues.append(
+                                _issue(
+                                    "stale-doc-fact",
+                                    rel,
+                                    lineno,
+                                    f"SVG stated {stated} C ABI headers, actual is {abi_count}",
+                                )
+                            )
+            if kcenon_repos > 0:
+                kc_pats = (SVG_KCENON_KO_RE,) if is_ko else SVG_KCENON_EN_RES
+                for pat in kc_pats:
+                    for m in pat.finditer(line):
+                        stated = _parse_count_token(m.group(1))
+                        if stated != kcenon_repos:
+                            issues.append(
+                                _issue(
+                                    "stale-doc-fact",
+                                    rel,
+                                    lineno,
+                                    f"SVG stated {stated} kcenon repos, actual is {kcenon_repos}",
+                                )
+                            )
+            if en_claims is not None and p.name in (
+                "system-overview-layers.svg",
+                "system-overview-layers.ko.svg",
+            ):
+                ev_pat = SVG_EVIDENCED_KO_RE if is_ko else SVG_EVIDENCED_EN_RE
+                for m in ev_pat.finditer(line):
+                    tok = m.group(1) if m.group(1) is not None else m.group(2)
+                    stated = int(tok)
+                    if stated != en_claims["evidenced"]:
+                        issues.append(
+                            _issue(
+                                "stale-doc-fact",
+                                rel,
+                                lineno,
+                                f"SVG stated {stated} Evidenced claims, actual is {en_claims['evidenced']}",
+                            )
+                        )
+    return checks
+
+
+def _check_stale_facts(
+    root: Path, issues: List[dict], en_claims: Optional[Dict[str, int]] = None
+) -> int:
     checks = 0
     for rel in ("docs/tui-architecture.md", "docs/tui-architecture.ko.md"):
         p = root / rel
@@ -319,6 +502,18 @@ def _check_stale_facts(root: Path, issues: List[dict]) -> int:
             if not ALLOW_STALE_FACT_RE.search(line) and re.search(r"\b0\.20\.0\b", line):
                 issues.append(
                     _issue("stale-doc-fact", rel, lineno, "phantom version 0.20.0 in regulatory doc")
+                )
+
+    for rel in ("SECURITY.md", "SECURITY.ko.md"):
+        p = root / rel
+        if not p.is_file():
+            continue
+        checks += 1
+        for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if not ALLOW_STALE_FACT_RE.search(line) and "salus_sbom_provenance.py" in line:
+                issues.append(
+                    _issue("stale-doc-fact", rel, lineno,
+                           "retired script salus_sbom_provenance.py referenced in security policy")
                 )
 
     stdlib_dir = root / "stdlib/salus"
@@ -370,7 +565,7 @@ def _check_stale_facts(root: Path, issues: List[dict]) -> int:
                     continue
                 if abi_count > 0:
                     for m in abi_pattern.finditer(line):
-                        stated = int(m.group(1))
+                        stated = _parse_count_token(m.group(1))
                         if stated != abi_count:
                             issues.append(
                                 _issue("stale-doc-fact", rel, lineno,
@@ -393,6 +588,32 @@ def _check_stale_facts(root: Path, issues: List[dict]) -> int:
                                     _issue("stale-doc-fact", rel, lineno,
                                            f"stated {stated} stdlib modules, actual stdlib/salus/*.sal count is {stdlib_total}")
                                 )
+
+    ucum_atoms = _count_ucum_atoms(root)
+    if ucum_atoms > 0:
+        for rel in UCUM_DOCS:
+            p = root / rel
+            if not p.is_file():
+                continue
+            checks += 1
+            pat = UCUM_ATOM_COUNT_KO_RE if rel.endswith(".ko.md") else UCUM_ATOM_COUNT_EN_RE
+            for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if ALLOW_STALE_FACT_RE.search(line):
+                    continue
+                for m in pat.finditer(line):
+                    stated = int(m.group(1))
+                    if stated != ucum_atoms:
+                        issues.append(
+                            _issue(
+                                "stale-doc-fact",
+                                rel,
+                                lineno,
+                                f"stated {stated} UCUM unit atoms, actual kAtoms count in units.cpp is {ucum_atoms}",
+                            )
+                        )
+
+    kcenon_repos = _count_kcenon_repos(root)
+    checks += _check_svg_diagrams(root, issues, stdlib_total, abi_count, kcenon_repos, en_claims)
     return checks
 
 
@@ -446,8 +667,8 @@ def check(root: Path) -> Tuple[dict, List[dict]]:
     """Run all parity, claims-total, stale-fact, and EN Hangul checks under root."""
     root = Path(root)
     issues: List[dict] = []
-    claims_checked = _check_claims_totals(root, issues)
-    stale_checks = _check_stale_facts(root, issues)
+    claims_checked, en_claims = _check_claims_totals(root, issues)
+    stale_checks = _check_stale_facts(root, issues, en_claims=en_claims)
     checked_en_docs = _check_hangul_in_english_docs(root, issues)
     stats = {
         "checked_en_docs": checked_en_docs,

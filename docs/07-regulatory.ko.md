@@ -195,7 +195,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - Salus SBOM은 구성 요소마다 지원 수준(`salus:support_status`)과 지원 종료일(`salus:eol_date`)을 담습니다. FDA 가이던스는 이 정보를 SBOM 또는 부록 등 별도 자료로 제출할 수 있다고 설명합니다(7.1). [CL-64]
   - 국내 제품 조직은 SBOM을 공급망 점검과 보안 근거에 활용할 수 있습니다. SBOM을 보유하거나 공유하는 경우 그 정보를 보호합니다(7.1). 제품별 보안 대책과 검증 자료는 제품 조직이 작성합니다.
 - `salus audit`
-  - 현재 프로토타입(`compiler/prototype/main.cpp`)은 `#[allow(plaintext, ...)]` 예외, `unsafe` 블록, `extern` 함수, 비-`unsafe` `LiveIo` 시스템 권한 호출(`network`·`filesystem`·`env`·`terminal`·`json`·`map`·`bytes`·`time`·`io`), `runtime_backend`(`standalone` 대 `kcenon`)를 추출합니다.
+  - 현재 프로토타입(`compiler/prototype/cli/main.cpp`)은 `#[allow(plaintext, ...)]` 예외, `unsafe` 블록, `extern` 함수, 비-`unsafe` `LiveIo` 시스템 권한 호출(`network`·`filesystem`·`env`·`terminal`·`json`·`map`·`bytes`·`time`·`io`), `runtime_backend`(`standalone` 대 `kcenon`)를 추출합니다.
   - v1 및 CI 릴리스 파이프라인 계획 범위: SBOM 구성 요소의 취약점 DB(OSV 등) 대조 및 외부 임상 용어 체계(SNOMED CT 등)의 라이선스·판 점검.
 - **SOUP 목록 문서**는 이 메타데이터에서 생성합니다. 이상 목록 URL과 검증 방법이 함께 포함됩니다.
 

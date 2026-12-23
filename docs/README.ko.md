@@ -25,7 +25,7 @@
 | 문서 | 다루는 내용 |
 |---|---|
 | [시스템 아키텍처 가이드](architecture.ko.md) | 4계층 전체 스택, C++20 컴파일러 파이프라인, 3-엔진 실행 모델, 표준 라이브러리 계층, 상시 검증 레일 |
-| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 9종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터 비교 |
+| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 8종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터 비교 |
 | [TUI 아키텍처 (`ADR-011`)](tui-architecture.ko.md) | 결정론적 Tier-0 ANSI 프레임버퍼와 패닉 시 터미널 복원 보장을 갖춘 Tier-1 `term::*` 선형 RAII 드라이버 |
 | [저장소 언어·의존성 경계](python-dependencies.ko.md) | Python 없는(Zero-Python) 컴파일러·런타임 코어(0%)와 Python QA 도구·독립 검증 오라클을 분리하는 4계층 아키텍처 |
 | [C 및 C++ 툴체인 의존성](cpp-dependencies.ko.md) | 외부 의존성 없는 C++20 컴파일러 빌드 요건, Clang 네이티브 링크 경로, 내장 암호 라이브러리 구성 |

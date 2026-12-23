@@ -32,7 +32,7 @@ All deliverables derive their version string from root [`VERSION`](../VERSION) (
 |---|---|---|
 | **Compiler CLI & `version.hpp`** | `salus::kSalusVersion` in `compiler/prototype/version.hpp` (`salus --version`) | Checked by `tests/prototype/test_cli_lint_and_safety_class.py` and `release-multiplatform.yml` |
 | **LSP Server (`salus lsp`)** | `initialize` `result.serverInfo.version` uses `salus::kSalusVersion` | Replaces legacy stale `0.4.0` string |
-| **CycloneDX / SPDX SBOM** | `salus sbom` emits `salus::kSalusVersion` for `salus`, `libsalus_rt`, and C99 shims | Replaces legacy `0.1.6` literals in `compiler/prototype/cli_sbom.cpp` |
+| **CycloneDX / SPDX SBOM** | `salus sbom` emits `salus::kSalusVersion` for `salus`, `libsalus_rt`, and C99 shims | Replaces legacy `0.1.6` literals in `compiler/prototype/cli/cli_sbom.cpp` |
 | **Qualification Kit** | `tools/qualification_kit.py` reads `ROOT / "VERSION"` as `TOOL_VERSION` | Asserts `salus --version == f"salus {TOOL_VERSION}"` |
 | **OCI Containers (`Dockerfile`)** | `ARG SALUS_VERSION` defaults to `0.2.0-alpha.3` and `.github/workflows/docker-multiarch.yml` injects `VERSION` | Populates `org.opencontainers.image.version` |
 | **VS Code Extension (`.vsix`)** | `editors/vscode/package.json` stores numeric `X.Y.Z` (`0.2.0`) matching `VERSION`'s core; `package.cjs` rejects core mismatch and passes `--pre-release` when `VERSION` carries `-alpha`/`-beta`/`-rc` | Required because VS Code Marketplace / `@vscode/vsce` rejects hyphenated SemVer suffixes in `"version"` |
