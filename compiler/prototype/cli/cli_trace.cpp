@@ -599,8 +599,8 @@ struct Index {
     }
 
     // 프로젝트 전체에서의 부재는 모든 입력을 검사한 뒤에만 의미가 있다.
-    void finish(const std::string& target) {
-        if (all_inputs && rows.empty() && issues.empty())
+    void finish(const std::string& target, bool require_non_empty = true) {
+        if (require_non_empty && all_inputs && rows.empty() && issues.empty())
             issue({target, {}, {}, {}}, "E_TRACE_EMPTY", "no trace IDs found in the selected sources or inventory");
         for (const auto& [tid, tsite] : seen_test_ids) {
             if (rows.contains(tid)) {
@@ -647,78 +647,78 @@ struct Index {
     }
 };
 
-void print_evidence_json(const EvidenceResult& ev, bool include_verifies) {
-    std::cout << '{' << json_file_field(ev.site.file) << ",\"suite\":" << json_quoted(ev.suite);
-    if (!ev.target.empty()) std::cout << ",\"target\":" << json_quoted(ev.target);
-    std::cout << ",\"test_id\":" << json_quoted(ev.test_id) << ",\"function\":" << json_quoted(ev.function)
-              << ",\"status\":" << json_quoted(ev.status);
+void print_evidence_json(std::ostream& os, const EvidenceResult& ev, bool include_verifies) {
+    os << '{' << json_file_field(ev.site.file) << ",\"suite\":" << json_quoted(ev.suite);
+    if (!ev.target.empty()) os << ",\"target\":" << json_quoted(ev.target);
+    os << ",\"test_id\":" << json_quoted(ev.test_id) << ",\"function\":" << json_quoted(ev.function)
+       << ",\"status\":" << json_quoted(ev.status);
     if (include_verifies) {
-        std::cout << ",\"verifies\":[";
+        os << ",\"verifies\":[";
         for (std::size_t i = 0; i < ev.verifies.size(); ++i) {
-            if (i) std::cout << ',';
-            std::cout << json_quoted(ev.verifies[i]);
+            if (i) os << ',';
+            os << json_quoted(ev.verifies[i]);
         }
-        std::cout << ']';
+        os << ']';
     }
-    std::cout << '}';
+    os << '}';
 }
 
 // 요구사항마다 구현 위치와 검증 테스트를 함께 내보낸다. 누락 진단도 별도 배열에 담아 편집기가 결과 행과 연결할 수 있게 한다.
-void print_json(const Index& index) {
-    std::cout << "{\"salusTrace\":1,\"allInputsChecked\":" << (index.all_inputs ? "true" : "false") << ",\"rows\":[";
+void print_json(std::ostream& os, const Index& index) {
+    os << "{\"salusTrace\":1,\"allInputsChecked\":" << (index.all_inputs ? "true" : "false") << ",\"rows\":[";
     bool first = true;
     for (const auto& [id, row] : index.rows) {
-        if (!first) std::cout << ',';
+        if (!first) os << ',';
         first = false;
-        std::cout << "{\"id\":" << json_quoted(id) << ",\"kind\":" << json_quoted(row.kind());
-        if (row.kind() == "risk_control") std::cout << ",\"hazard\":" << json_quoted(row.hazard());
-        if (row.external) std::cout << ",\"external\":true";
-        if (row.parent) std::cout << ",\"parent\":" << json_quoted(*row.parent);
-        if (!row.groups.empty()) std::cout << ",\"groups\":" << editor::json_ids(row.groups);
-        if (row.required) std::cout << ",\"inventory\":{" << site_fields(*row.required) << '}';
-        std::cout << ",\"implementations\":[";
+        os << "{\"id\":" << json_quoted(id) << ",\"kind\":" << json_quoted(row.kind());
+        if (row.kind() == "risk_control") os << ",\"hazard\":" << json_quoted(row.hazard());
+        if (row.external) os << ",\"external\":true";
+        if (row.parent) os << ",\"parent\":" << json_quoted(*row.parent);
+        if (!row.groups.empty()) os << ",\"groups\":" << editor::json_ids(row.groups);
+        if (row.required) os << ",\"inventory\":{" << site_fields(*row.required) << '}';
+        os << ",\"implementations\":[";
         for (std::size_t i = 0; i < row.implementations.size(); ++i) {
-            if (i) std::cout << ',';
+            if (i) os << ',';
             const auto& impl = row.implementations[i];
-            std::cout << '{' << site_fields(impl.site) << ",\"kind\":" << json_quoted(impl.kind);
-            if (!impl.hazard.empty()) std::cout << ",\"hazard\":" << json_quoted(impl.hazard);
-            std::cout << '}';
+            os << '{' << site_fields(impl.site) << ",\"kind\":" << json_quoted(impl.kind);
+            if (!impl.hazard.empty()) os << ",\"hazard\":" << json_quoted(impl.hazard);
+            os << '}';
         }
-        std::cout << "],\"tests\":[";
+        os << "],\"tests\":[";
         for (std::size_t i = 0; i < row.tests.size(); ++i) {
-            if (i) std::cout << ',';
-            std::cout << '{' << site_fields(row.tests[i]) << '}';
+            if (i) os << ',';
+            os << '{' << site_fields(row.tests[i]) << '}';
         }
-        std::cout << ']';
+        os << ']';
         if (!row.evidence.empty()) {
-            std::cout << ",\"evidence\":[";
+            os << ",\"evidence\":[";
             for (std::size_t i = 0; i < row.evidence.size(); ++i) {
-                if (i) std::cout << ',';
-                print_evidence_json(row.evidence[i], false);
+                if (i) os << ',';
+                print_evidence_json(os, row.evidence[i], false);
             }
-            std::cout << ']';
+            os << ']';
         }
-        std::cout << '}';
+        os << '}';
     }
-    std::cout << ']';
+    os << ']';
     if (index.has_evidence_inputs) {
-        std::cout << ",\"evidence\":[";
+        os << ",\"evidence\":[";
         for (std::size_t i = 0; i < index.evidence_records.size(); ++i) {
-            if (i) std::cout << ',';
-            print_evidence_json(index.evidence_records[i], true);
+            if (i) os << ',';
+            print_evidence_json(os, index.evidence_records[i], true);
         }
-        std::cout << ']';
+        os << ']';
     }
-    std::cout << ",\"errors\":[";
+    os << ",\"errors\":[";
     for (std::size_t i = 0; i < index.issues.size(); ++i) {
-        if (i) std::cout << ',';
+        if (i) os << ',';
         const auto& issue = index.issues[i];
-        std::cout << '{' << site_fields(issue.site) << ",\"code\":" << json_quoted(issue.code)
-                  << ",\"message\":" << json_quoted(issue.message);
-        if (!issue.id.empty()) std::cout << ",\"id\":" << json_quoted(issue.id);
-        std::cout << '}';
+        os << '{' << site_fields(issue.site) << ",\"code\":" << json_quoted(issue.code)
+           << ",\"message\":" << json_quoted(issue.message);
+        if (!issue.id.empty()) os << ",\"id\":" << json_quoted(issue.id);
+        os << '}';
     }
-    std::cout << "]}\n";
+    os << "]}\n";
 }
 
 void print_site(const char* role, const Site& site) {
@@ -783,7 +783,7 @@ int trace_command(int argc, char** argv) {
             Index index;
             index.all_inputs = false;
             index.issue({e.file, {}, e.diagnostic.pos, {}}, e.diagnostic.code, e.diagnostic.message);
-            if (json) print_json(index); else print_text(index);
+            if (json) print_json(std::cout, index); else print_text(index);
             return e.status;
         }
     }
@@ -795,9 +795,10 @@ int trace_command(int argc, char** argv) {
     return trace_sources(path, inventory, json, root, evidence_files);
 }
 
-// 지정한 검사 범위의 소스를 모두 읽고 목록과 대조한다. 일부 입력을 읽지 못했다면 전체 프로젝트에 구현이 없다고 단정할 수 없다.
-int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json,
-                  const std::optional<std::string>& root, const std::vector<std::string>& evidence) {
+namespace {
+Index build_trace_index(const std::string& path, const std::optional<std::string>& inventory,
+                        const std::optional<std::string>& root, const std::vector<std::string>& evidence,
+                        bool require_non_empty) {
     Index index;
     const auto input_error = [&](const std::string& file, const std::exception& e) {
         index.all_inputs = false;
@@ -826,8 +827,72 @@ int trace_sources(const std::string& path, const std::optional<std::string>& inv
         try { index.add_evidence(ev_path); }
         catch (const std::exception& e) { input_error(ev_path, e); }
     }
-    index.finish(path);
-    if (json) print_json(index); else print_text(index);
+    index.finish(path, require_non_empty);
+    return index;
+}
+} // namespace
+
+// 지정한 검사 범위의 소스를 모두 읽고 목록과 대조한다. 일부 입력을 읽지 못했다면 전체 프로젝트에 구현이 없다고 단정할 수 없다.
+int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json,
+                  const std::optional<std::string>& root, const std::vector<std::string>& evidence) {
+    const Index index = build_trace_index(path, inventory, root, evidence, true);
+    if (json) print_json(std::cout, index); else print_text(index);
     return index.status;
+}
+
+TraceReport collect_trace_report(const std::string& path, const std::optional<std::string>& inventory,
+                                 const std::optional<std::string>& root, const std::vector<std::string>& evidence,
+                                 bool emit_text, bool require_non_empty) {
+    const Index index = build_trace_index(path, inventory, root, evidence, require_non_empty);
+    if (emit_text) print_text(index);
+
+    TraceReport out;
+    out.status = index.status;
+    out.all_inputs_checked = index.all_inputs;
+    out.evidence_records_count = index.evidence_records.size();
+    out.has_evidence_inputs = index.has_evidence_inputs;
+
+    std::ostringstream js;
+    print_json(js, index);
+    out.json = std::move(js).str();
+
+    out.rows.reserve(index.rows.size());
+    for (const auto& [id, row] : index.rows) {
+        const bool has_passing_ev = std::ranges::any_of(
+            row.evidence, [](const EvidenceResult& e) { return e.status == "passed"; });
+        const bool is_impl = row.external || !row.implementations.empty();
+        const bool is_ver = !row.tests.empty() || has_passing_ev;
+        out.rows.push_back({
+            id,
+            std::string(row.kind()),
+            std::string(row.hazard()),
+            row.external,
+            row.parent,
+            {row.groups.begin(), row.groups.end()},
+            row.implementations.size(),
+            row.tests.size(),
+            row.evidence.size(),
+            has_passing_ev,
+        });
+        for (const auto& g : row.groups) {
+            auto& gs = out.groups[g];
+            ++gs.total;
+            if (is_impl) ++gs.implemented;
+            if (is_ver) ++gs.verified;
+        }
+    }
+
+    out.issues.reserve(index.issues.size());
+    for (const auto& issue : index.issues) {
+        out.issues.push_back({
+            issue.site.file,
+            issue.site.pos.line,
+            issue.site.pos.column,
+            issue.code,
+            issue.message,
+            issue.id,
+        });
+    }
+    return out;
 }
 } // namespace salus::cli

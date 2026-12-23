@@ -18,6 +18,7 @@
 #include "cli_file.hpp"
 #include "cli_lsp.hpp"
 #include "cli_recording.hpp"
+#include "cli_report.hpp"
 #include "cli_subcommands.hpp"
 #include "cli_test.hpp"
 #include "cli_trace.hpp"
@@ -89,7 +90,7 @@ constexpr std::string_view usage_text =
     "Core CLI Commands:\n"
     "  salus new [--template basic|minimal|service|gateway] [--backend standalone|kcenon] DIR\n"
     "  salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]\n"
-    "  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE\n"
+    "  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [--report DIR] [options] FILE\n"
     "  salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME\n"
     "  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--test-id ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
     "  salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin\n"
@@ -100,7 +101,7 @@ constexpr std::string_view usage_text =
     "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
-    "  salus verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj\n"
+    "  salus verify [--requirements IDS.txt] [--evidence FILE]... [--report DIR] [options] FILE.salproj\n"
     "  salus trace [--json] [--requirements IDS.txt] [--evidence FILE]... [FILE|DIR]\n"
     "  salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"
     "  salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
@@ -135,6 +136,7 @@ constexpr std::string_view usage_text =
     "           FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer\n"
     "  project  print resolved entry, checks and requirements paths as JSON\n"
     "  verify   check the project entry, trace requirements, then compare AST, MIR and native tests\n"
+    "           --report DIR [--report-format json|markdown|both] [--binary BIN] [--verify-reproducible] emits verification-report\n"
     "           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks\n"
     "  modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,\n"
     "           the given directory for test and trace) and calls its export fn as b::name(...)\n"
@@ -218,6 +220,8 @@ constexpr std::string_view usage_text =
     "         of the files it was built from, with engine native, without the compiler or sources at run time\n"
     "         --trace-mir records executed MIR coverage points and their source locations; with local modules\n"
     "         each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column\n"
+    "         --report DIR [--report-format json|markdown|both] [--evidence FILE]... [--verify-reproducible] [--strict-report]\n"
+    "         or .salproj report \"DIR\"; emits build-report.{json,md} and companion artifacts; --no-report suppresses it\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
@@ -490,6 +494,16 @@ struct Command {
     salus::DocModules doc_modules;
     bool doc_omissions = false;
     std::optional<char> safety_class;
+    std::optional<std::string> report_dir;
+    std::string report_format = "both";
+    bool report_format_set = false;
+    bool no_report = false;
+    bool verify_reproducible = false;
+    bool strict_report = false;
+    std::vector<std::string> evidence_files;
+    std::string raw_target_arg;
+    std::optional<std::string> manifest_path;
+    std::optional<salus::project::Manifest> manifest;
 };
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -785,7 +799,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::Build: {
-            (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
+            const auto analysis = salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -796,6 +810,45 @@ int compile(const std::string& path, const std::string& source, const Command& c
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
+            }
+            if (!command.no_report && command.report_dir) {
+                salus::cli::BuildReportRequest req{
+                    *command.report_dir,
+                    command.report_format,
+                    command.raw_target_arg.empty() ? path : command.raw_target_arg,
+                    command.manifest_path,
+                    command.manifest,
+                    path,
+                    command.output,
+                    files,
+                    program,
+                    analysis,
+                    module,
+                    command.backend,
+                    command.backend_cli_set,
+                    command.release_build,
+                    command.target_triple,
+                    command.safety_class,
+                    command.evidence_files,
+                    command.verify_reproducible,
+                    driver,
+                };
+                salus::cli::BuildReportOutcome rep_out;
+                std::string rep_err;
+                if (!salus::cli::emit_build_report(req, rep_out, rep_err)) {
+                    std::cerr << "salus: " << rep_err << '\n';
+                    return exit_usage;
+                }
+                if (command.strict_report) {
+                    if (rep_out.trace_status != 0) {
+                        std::cerr << "salus: build report traceability check failed under --strict-report\n";
+                        return exit_diagnosed;
+                    }
+                    if (command.verify_reproducible && !rep_out.reproducible) {
+                        std::cerr << "salus: build reproducibility verification failed under --strict-report\n";
+                        return exit_diagnosed;
+                    }
+                }
             }
             break;
         }
@@ -876,7 +929,12 @@ int inspect_source(int argc, char** argv) {
 // 프로젝트 검증은 시작 소스 검사, 지정된 요구사항 목록 대조, 테스트 순으로 진행한다. 앞 단계 실패 시 그 종료 코드를 그대로 돌려준다.
 int project_command(const std::string& path, const char* driver, bool verify,
                     const std::optional<std::string>& requirements_override = std::nullopt,
-                    const std::vector<std::string>& evidence_files = {}) {
+                    const std::vector<std::string>& evidence_files = {},
+                    const std::optional<std::string>& cli_report_dir = std::nullopt,
+                    const std::optional<std::string>& cli_report_format = std::nullopt,
+                    bool no_report = false,
+                    const std::optional<std::string>& binary_path = std::nullopt,
+                    bool verify_reproducible = false) {
     if (!salus::project::is_manifest(path)) return usage_error("expected a .salproj file");
     const auto project = salus::project::load(path);
     if (!verify) {
@@ -886,18 +944,103 @@ int project_command(const std::string& path, const char* driver, bool verify,
                   << (project.requirements ? json_quoted(*project.requirements) : "null");
         if (project.runtime_backend) std::cout << ",\"runtimeBackend\":" << json_quoted(*project.runtime_backend);
         if (project.kcenon_adapters) std::cout << ",\"kcenonAdapters\":" << json_quoted(*project.kcenon_adapters);
+        if (project.report) std::cout << ",\"report\":" << json_quoted(*project.report);
+        if (project.report_format) std::cout << ",\"reportFormat\":" << json_quoted(*project.report_format);
         std::cout << "}\n";
         return std::cout ? exit_ok : exit_usage;
     }
-    const int checked = compile_file(project.entry, Command{}, driver);
-    if (checked != exit_ok) return checked;
+
+    const std::optional<std::string> effective_report =
+        no_report ? std::nullopt : (cli_report_dir ? cli_report_dir : project.report);
+    const std::string effective_format =
+        cli_report_format ? *cli_report_format : project.report_format.value_or("both");
+    if (binary_path && !effective_report)
+        return usage_error("--binary requires --report DIR or a .salproj with report");
+    if (verify_reproducible && (!effective_report || !binary_path))
+        return usage_error("--verify-reproducible requires --report DIR and --binary BIN");
+
     const auto reqs = requirements_override ? requirements_override : project.requirements;
-    if (reqs || !evidence_files.empty()) {
-        const int traced =
-            salus::cli::trace_sources(project.checks, reqs, false, salus::project::module_root(project), evidence_files);
-        if (traced != exit_ok) return traced;
+    if (!effective_report) {
+        const int checked = compile_file(project.entry, Command{}, driver);
+        if (checked != exit_ok) return checked;
+        if (reqs || !evidence_files.empty()) {
+            const int traced =
+                salus::cli::trace_sources(project.checks, reqs, false, salus::project::module_root(project), evidence_files);
+            if (traced != exit_ok) return traced;
+        }
+        return salus::cli::project_tests(project.checks, driver, salus::project::module_root(project));
     }
-    return salus::cli::project_tests(project.checks, driver, salus::project::module_root(project));
+
+    const auto entry_source = salus::cli::read_file(project.entry);
+    if (!entry_source) {
+        std::cerr << "salus: cannot read '" << project.entry << "'\n";
+        return exit_usage;
+    }
+    std::vector<salus::modules::File> entry_files{{project.entry, *entry_source, {}}};
+    salus::Program entry_program;
+    salus::detail::Analysis entry_analysis;
+    try {
+        entry_program = salus::parse(*entry_source);
+        const std::filesystem::path named(project.entry);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(entry_program, root, entry_files);
+        const bool require_main = std::ranges::none_of(entry_program.functions, [](const salus::Function& fn) {
+            return fn.is_test && fn.pos.file == 0;
+        });
+        entry_analysis = salus::detail::analyze(entry_program, require_main, nullptr, nullptr, nullptr, std::nullopt);
+    } catch (const salus::Diagnostic& diagnostic) {
+        report(salus::modules::path_of(entry_files, diagnostic, project.entry), diagnostic);
+        return exit_diagnosed;
+    }
+
+    std::optional<salus::mir::Module> entry_mir;
+    if (binary_path) {
+        try {
+            entry_mir = salus::cli::lower_linked(entry_program, entry_files, false);
+        } catch (const std::exception&) {
+            entry_mir.reset();
+        }
+    }
+
+    const bool trace_configured = reqs.has_value() || !evidence_files.empty();
+    const salus::cli::TraceReport trace_rep = salus::cli::collect_trace_report(
+        project.checks, reqs, salus::project::module_root(project), evidence_files, trace_configured, trace_configured);
+    const salus::cli::ProjectTestReport test_rep =
+        salus::cli::run_project_tests_report(project.checks, driver, salus::project::module_root(project), true);
+
+    salus::cli::VerifyReportRequest vreq{
+        *effective_report,
+        effective_format,
+        path,
+        project,
+        reqs,
+        evidence_files,
+        binary_path,
+        verify_reproducible,
+        exit_ok,
+        entry_files,
+        entry_program,
+        entry_analysis,
+        entry_mir,
+        trace_rep,
+        test_rep,
+        project.runtime_backend.value_or("standalone"),
+        driver,
+    };
+    salus::cli::VerifyReportOutcome vout;
+    std::string verr;
+    if (!salus::cli::emit_verify_report(vreq, vout, verr)) {
+        std::cerr << "salus: " << verr << '\n';
+        return exit_usage;
+    }
+    if (trace_rep.status != exit_ok) return trace_rep.status;
+    if (test_rep.exit_code != exit_ok) return test_rep.exit_code;
+    if (verify_reproducible && binary_path && !vout.reproducible) {
+        std::cerr << "salus: binary does not match a fresh host --release build\n";
+        return exit_diagnosed;
+    }
+    return exit_ok;
 }
 
 int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) {
@@ -1287,145 +1430,6 @@ std::string json_escape(std::string_view text) {
     return out;
 }
 
-namespace {
-std::string_view live_io_op_name(salus::live_io::Op op) {
-    using L = salus::live_io::Op;
-    switch (op) {
-        case L::BytesNew: return "BytesNew";
-        case L::BytesFromText: return "BytesFromText";
-        case L::BytesLen: return "BytesLen";
-        case L::BytesGet: return "BytesGet";
-        case L::BytesPush: return "BytesPush";
-        case L::BytesClear: return "BytesClear";
-        case L::Listen: return "Listen";
-        case L::Port: return "Port";
-        case L::Accept: return "Accept";
-        case L::Connect: return "Connect";
-        case L::Read: return "Read";
-        case L::Write: return "Write";
-        case L::BytesToText: return "BytesToText";
-        case L::FileRead: return "FileRead";
-        case L::FilePublishNew: return "FilePublishNew";
-        case L::TryConnect: return "TryConnect";
-        case L::ConnectStatus: return "ConnectStatus";
-        case L::TermIsTty: return "TermIsTty";
-        case L::TermOpen: return "TermOpen";
-        case L::TermCols: return "TermCols";
-        case L::TermRows: return "TermRows";
-        case L::TermWrite: return "TermWrite";
-        case L::TermReadEvent: return "TermReadEvent";
-        case L::EnvArgCount: return "EnvArgCount";
-        case L::EnvArg: return "EnvArg";
-        case L::EnvHas: return "EnvHas";
-        case L::EnvGet: return "EnvGet";
-        case L::IoEprintln: return "IoEprintln";
-        case L::TimeNowUnixMs: return "TimeNowUnixMs";
-        case L::TimeMonotonicMs: return "TimeMonotonicMs";
-        case L::FileWrite: return "FileWrite";
-        case L::FileAppend: return "FileAppend";
-        case L::FileExists: return "FileExists";
-        case L::FileSize: return "FileSize";
-        case L::FileRemove: return "FileRemove";
-        case L::FsMkdirAll: return "FsMkdirAll";
-        case L::FsListDir: return "FsListDir";
-        case L::MapNew: return "MapNew";
-        case L::MapSet: return "MapSet";
-        case L::MapGet: return "MapGet";
-        case L::MapHas: return "MapHas";
-        case L::MapRemove: return "MapRemove";
-        case L::MapLen: return "MapLen";
-        case L::MapKeys: return "MapKeys";
-        case L::JsonValid: return "JsonValid";
-        case L::JsonHas: return "JsonHas";
-        case L::JsonGetStr: return "JsonGetStr";
-        case L::JsonGetI64: return "JsonGetI64";
-        case L::JsonEscape: return "JsonEscape";
-        case L::ListenAddr: return "ListenAddr";
-        case L::ConnectAddr: return "ConnectAddr";
-        case L::TryConnectAddr: return "TryConnectAddr";
-        case L::JsonIsStr: return "JsonIsStr";
-        case L::JsonIsI64: return "JsonIsI64";
-        case L::JsonArrayLen: return "JsonArrayLen";
-        case L::JsonGetNumStr: return "JsonGetNumStr";
-        case L::BytesIsValidUtf8: return "BytesIsValidUtf8";
-    }
-    return "Unknown";
-}
-
-std::string_view live_io_capability_category(salus::live_io::Op op) {
-    using L = salus::live_io::Op;
-    switch (op) {
-        case L::BytesNew:
-        case L::BytesFromText:
-        case L::BytesLen:
-        case L::BytesGet:
-        case L::BytesPush:
-        case L::BytesClear:
-        case L::BytesToText:
-        case L::BytesIsValidUtf8:
-            return "bytes";
-        case L::Listen:
-        case L::Port:
-        case L::Accept:
-        case L::Connect:
-        case L::Read:
-        case L::Write:
-        case L::TryConnect:
-        case L::ConnectStatus:
-        case L::ListenAddr:
-        case L::ConnectAddr:
-        case L::TryConnectAddr:
-            return "network";
-        case L::FileRead:
-        case L::FilePublishNew:
-        case L::FileWrite:
-        case L::FileAppend:
-        case L::FileExists:
-        case L::FileSize:
-        case L::FileRemove:
-        case L::FsMkdirAll:
-        case L::FsListDir:
-            return "filesystem";
-        case L::TermIsTty:
-        case L::TermOpen:
-        case L::TermCols:
-        case L::TermRows:
-        case L::TermWrite:
-        case L::TermReadEvent:
-            return "terminal";
-        case L::EnvArgCount:
-        case L::EnvArg:
-        case L::EnvHas:
-        case L::EnvGet:
-            return "env";
-        case L::IoEprintln:
-            return "io";
-        case L::TimeNowUnixMs:
-        case L::TimeMonotonicMs:
-            return "time";
-        case L::MapNew:
-        case L::MapSet:
-        case L::MapGet:
-        case L::MapHas:
-        case L::MapRemove:
-        case L::MapLen:
-        case L::MapKeys:
-            return "map";
-        case L::JsonValid:
-        case L::JsonHas:
-        case L::JsonGetStr:
-        case L::JsonGetI64:
-        case L::JsonEscape:
-        case L::JsonIsStr:
-        case L::JsonIsI64:
-        case L::JsonArrayLen:
-        case L::JsonGetNumStr:
-            return "json";
-    }
-    return "unknown";
-}
-} // namespace
-
 int audit_command(int argc, char** argv) {
     bool as_json = false;
     bool library = false;
@@ -1475,139 +1479,31 @@ int audit_command(int argc, char** argv) {
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
         const auto analysis = salus::detail::analyze(program, !library, nullptr, nullptr, nullptr, safety_class);
-
-        struct AllowEntry {
-            std::string file;
-            int line;
-            int column;
-            std::string function;
-            std::string risk;
-            std::string phi;
-            std::string reason;
-        };
-        struct UnsafeEntry {
-            std::string file;
-            int line;
-            int column;
-            std::string function;
-            std::string rationale;
-        };
-        struct LiveIoEntry {
-            std::string file;
-            int line;
-            int column;
-            std::string function;
-            std::string call;
-            std::string op;
-            std::string category;
-            bool may_block;
-        };
-        std::vector<AllowEntry> allows;
-        std::vector<UnsafeEntry> unsafes;
-        std::vector<LiveIoEntry> live_ios;
-
-        auto file_of = [&](const salus::Position& pos) -> std::string {
-            return pos.file < files.size() ? files[pos.file].path : target;
-        };
-
-        salus::cli_sub::AstWalkCallbacks cb;
-        cb.on_stmt = [&](const salus::Statement& st, const std::string& fn_name) {
-            if (st.plaintext_allow) {
-                const auto& a = *st.plaintext_allow;
-                allows.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name, a.risk, a.phi, a.reason});
-            }
-        };
-        cb.on_expr = [&](const salus::Expr& e, const std::string& fn_name, bool, bool) {
-            if (e.is_unsafe) {
-                unsafes.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name, e.safety_rationale});
-            }
-            const auto it = analysis.exprs.find(&e);
-            if (it != analysis.exprs.end() &&
-                (it->second.builtin == salus::detail::Builtin::LiveIo ||
-                 it->second.builtin == salus::detail::Builtin::LiveDrop)) {
-                live_ios.push_back({
-                    file_of(e.pos),
-                    e.pos.line,
-                    e.pos.column,
-                    fn_name,
-                    e.text,
-                    std::string(live_io_op_name(it->second.live_op)),
-                    std::string(live_io_capability_category(it->second.live_op)),
-                    salus::live_io::may_block(it->second.live_op),
-                });
-            }
-        };
-        salus::cli_sub::walk_program_ast(program, cb);
+        const auto audit = salus::cli_sub::collect_audit(program, analysis, files, target, runtime_backend);
 
         if (as_json) {
-            std::cout << "{\"runtime_backend\":" << json_escape(runtime_backend)
-                      << ",\"plaintext_allows\":[";
-            for (std::size_t i = 0; i < allows.size(); ++i) {
-                const auto& a = allows[i];
-                if (i) std::cout << ',';
-                std::cout << "{\"file\":" << json_escape(a.file)
-                          << ",\"line\":" << a.line
-                          << ",\"column\":" << a.column
-                          << ",\"function\":" << json_escape(a.function)
-                          << ",\"risk\":" << json_escape(a.risk)
-                          << ",\"phi\":" << json_escape(a.phi)
-                          << ",\"reason\":" << json_escape(a.reason) << '}';
-            }
-            std::cout << "],\"unsafe_blocks\":[";
-            for (std::size_t i = 0; i < unsafes.size(); ++i) {
-                const auto& u = unsafes[i];
-                if (i) std::cout << ',';
-                std::cout << "{\"file\":" << json_escape(u.file)
-                          << ",\"line\":" << u.line
-                          << ",\"column\":" << u.column
-                          << ",\"function\":" << json_escape(u.function)
-                          << ",\"rationale\":" << json_escape(u.rationale) << '}';
-            }
-            std::cout << "],\"extern_functions\":[";
-            for (std::size_t i = 0; i < program.extern_functions.size(); ++i) {
-                const auto& ex = program.extern_functions[i];
-                if (i) std::cout << ',';
-                std::cout << "{\"file\":" << json_escape(file_of(ex.pos))
-                          << ",\"line\":" << ex.pos.line
-                          << ",\"column\":" << ex.pos.column
-                          << ",\"abi\":" << json_escape(ex.abi)
-                          << ",\"name\":" << json_escape(ex.name) << '}';
-            }
-            std::cout << "],\"live_io_capabilities\":[";
-            for (std::size_t i = 0; i < live_ios.size(); ++i) {
-                const auto& l = live_ios[i];
-                if (i) std::cout << ',';
-                std::cout << "{\"file\":" << json_escape(l.file)
-                          << ",\"line\":" << l.line
-                          << ",\"column\":" << l.column
-                          << ",\"function\":" << json_escape(l.function)
-                          << ",\"call\":" << json_escape(l.call)
-                          << ",\"op\":" << json_escape(l.op)
-                          << ",\"category\":" << json_escape(l.category)
-                          << ",\"may_block\":" << (l.may_block ? "true" : "false") << '}';
-            }
-            std::cout << "]}\n";
+            std::cout << salus::cli_sub::format_audit_json(audit);
         } else {
-            std::cout << "runtime_backend: " << runtime_backend << '\n';
-            std::cout << "plaintext_allows: " << allows.size() << '\n';
-            for (const auto& a : allows) {
+            std::cout << "runtime_backend: " << audit.runtime_backend << '\n';
+            std::cout << "plaintext_allows: " << audit.allows.size() << '\n';
+            for (const auto& a : audit.allows) {
                 std::cout << "  " << a.file << ':' << a.line << ':' << a.column
                           << " fn=" << a.function << " risk=" << a.risk << " phi=" << a.phi;
                 if (!a.reason.empty()) std::cout << " reason=" << json_escape(a.reason);
                 std::cout << '\n';
             }
-            std::cout << "unsafe_blocks: " << unsafes.size() << '\n';
-            for (const auto& u : unsafes) {
+            std::cout << "unsafe_blocks: " << audit.unsafes.size() << '\n';
+            for (const auto& u : audit.unsafes) {
                 std::cout << "  " << u.file << ':' << u.line << ':' << u.column
                           << " fn=" << u.function << " safety=" << json_escape(u.rationale) << '\n';
             }
-            std::cout << "extern_functions: " << program.extern_functions.size() << '\n';
-            for (const auto& ex : program.extern_functions) {
-                std::cout << "  " << file_of(ex.pos) << ':' << ex.pos.line << ':' << ex.pos.column
+            std::cout << "extern_functions: " << audit.externs.size() << '\n';
+            for (const auto& ex : audit.externs) {
+                std::cout << "  " << ex.file << ':' << ex.line << ':' << ex.column
                           << " abi=" << ex.abi << " fn=" << ex.name << '\n';
             }
-            std::cout << "live_io_capabilities: " << live_ios.size() << '\n';
-            for (const auto& l : live_ios) {
+            std::cout << "live_io_capabilities: " << audit.live_ios.size() << '\n';
+            for (const auto& l : audit.live_ios) {
                 std::cout << "  " << l.file << ':' << l.line << ':' << l.column
                           << " fn=" << l.function << " call=" << l.call
                           << " op=" << l.op << " category=" << l.category
@@ -1781,35 +1677,85 @@ int main(int argc, char** argv) try {
         return project_command(argv[2], argv[0], false);
     }
     if (argc >= 2 && std::string_view(argv[1]) == "verify") {
-        std::optional<std::string> reqs, path;
+        std::optional<std::string> reqs, path, report_dir, report_format, binary_path;
         std::vector<std::string> evidence;
         bool has_flags = false;
+        bool no_report = false;
+        bool verify_reproducible = false;
+        constexpr std::string_view verify_usage =
+            "expected verify [--requirements IDS.txt] [--evidence FILE]... [--report DIR] "
+            "[--report-format json|markdown|both] [--no-report] [--binary BIN] [--verify-reproducible] FILE.salproj";
         for (int i = 2; i < argc; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--requirements") {
                 has_flags = true;
                 if (reqs || i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-')
-                    return usage_error("expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj");
+                    return usage_error(verify_usage);
                 reqs = argv[++i];
             } else if (arg == "--evidence") {
                 has_flags = true;
                 if (i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-')
-                    return usage_error("expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj");
+                    return usage_error(verify_usage);
                 evidence.emplace_back(argv[++i]);
+            } else if (arg == "--report") {
+                has_flags = true;
+                if (report_dir || i + 1 >= argc || !argv[i + 1][0])
+                    return usage_error(verify_usage);
+                report_dir = argv[++i];
+            } else if (arg.starts_with("--report=")) {
+                has_flags = true;
+                const std::string_view val = arg.substr(9);
+                if (report_dir || val.empty()) return usage_error(verify_usage);
+                report_dir = std::string(val);
+            } else if (arg == "--report-format") {
+                has_flags = true;
+                if (report_format || i + 1 >= argc) return usage_error(verify_usage);
+                const std::string_view fmt = argv[++i];
+                if (fmt != "json" && fmt != "markdown" && fmt != "both")
+                    return usage_error("--report-format expects json, markdown or both");
+                report_format = std::string(fmt);
+            } else if (arg.starts_with("--report-format=")) {
+                has_flags = true;
+                const std::string_view fmt = arg.substr(16);
+                if (report_format) return usage_error(verify_usage);
+                if (fmt != "json" && fmt != "markdown" && fmt != "both")
+                    return usage_error("--report-format expects json, markdown or both");
+                report_format = std::string(fmt);
+            } else if (arg == "--no-report") {
+                has_flags = true;
+                if (no_report) return usage_error(verify_usage);
+                no_report = true;
+            } else if (arg == "--binary") {
+                has_flags = true;
+                if (binary_path || i + 1 >= argc || !argv[i + 1][0])
+                    return usage_error(verify_usage);
+                binary_path = argv[++i];
+            } else if (arg.starts_with("--binary=")) {
+                has_flags = true;
+                const std::string_view val = arg.substr(9);
+                if (binary_path || val.empty()) return usage_error(verify_usage);
+                binary_path = std::string(val);
+            } else if (arg == "--verify-reproducible") {
+                has_flags = true;
+                if (verify_reproducible) return usage_error(verify_usage);
+                verify_reproducible = true;
             } else if (!arg.empty() && !arg.starts_with('-') && !path) {
                 path = std::string(arg);
             } else {
                 return usage_error(has_flags
-                    ? "expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj"
+                    ? verify_usage
                     : "expected project or verify followed by a .salproj file");
             }
         }
+        if (no_report && report_dir)
+            return usage_error("--no-report cannot be combined with --report");
         if (!path) {
             return usage_error(has_flags
-                ? "expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj"
+                ? verify_usage
                 : "expected project or verify followed by a .salproj file");
         }
-        return project_command(*path, argv[0], true, reqs, evidence);
+        return project_command(*path, argv[0], true, reqs, evidence, report_dir, report_format, no_report, binary_path,
+                               verify_reproducible);
     }
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
@@ -1986,6 +1932,32 @@ int main(int argc, char** argv) try {
                 settings.sanitize_native = true;
             } else if (arg == "--release" && command == "build" && !settings.release_build) {
                 settings.release_build = true;
+            } else if (arg == "--report" && command == "build" && !settings.report_dir && i + 1 < option_end - 1 && argv[i + 1][0]) {
+                settings.report_dir = argv[++i];
+            } else if (arg.starts_with("--report=") && command == "build" && !settings.report_dir && arg.size() > 9) {
+                settings.report_dir = std::string(arg.substr(9));
+            } else if (arg == "--report-format" && command == "build" && !settings.report_format_set && i + 1 < option_end - 1) {
+                const std::string_view fmt = argv[++i];
+                if (fmt != "json" && fmt != "markdown" && fmt != "both")
+                    return usage_error("--report-format expects json, markdown or both");
+                settings.report_format = std::string(fmt);
+                settings.report_format_set = true;
+            } else if (arg.starts_with("--report-format=") && command == "build" && !settings.report_format_set) {
+                const std::string_view fmt = arg.substr(16);
+                if (fmt != "json" && fmt != "markdown" && fmt != "both")
+                    return usage_error("--report-format expects json, markdown or both");
+                settings.report_format = std::string(fmt);
+                settings.report_format_set = true;
+            } else if (arg == "--no-report" && command == "build" && !settings.no_report) {
+                settings.no_report = true;
+            } else if (arg == "--evidence" && command == "build" && i + 1 < option_end - 1 && argv[i + 1][0]) {
+                settings.evidence_files.emplace_back(argv[++i]);
+            } else if (arg.starts_with("--evidence=") && command == "build" && arg.size() > 11) {
+                settings.evidence_files.emplace_back(arg.substr(11));
+            } else if (arg == "--verify-reproducible" && command == "build" && !settings.verify_reproducible) {
+                settings.verify_reproducible = true;
+            } else if (arg == "--strict-report" && command == "build" && !settings.strict_report) {
+                settings.strict_report = true;
             } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < option_end - 1) {
                 settings.target_triple = argv[++i];
             } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < option_end - 1) {
@@ -2106,6 +2078,8 @@ int main(int argc, char** argv) try {
             return usage_error("--explore-schedules requires ast or mir engine");
         if (settings.action == Action::RunNative && settings.record)
             return usage_error("--record requires ast or mir engine");
+        if (settings.no_report && settings.report_dir)
+            return usage_error("--no-report cannot be combined with --report");
         if (settings.editor && !salus::mir::editor_channels_open())
             return usage_error("debug --editor requires a readable descriptor 3 and a writable descriptor 4");
     } else {
@@ -2113,14 +2087,31 @@ int main(int argc, char** argv) try {
     }
 
     const std::string target_arg = argv[option_end - 1];
+    settings.raw_target_arg = target_arg;
     if ((command == "build" || settings.action == Action::RunNative) && salus::project::is_manifest(target_arg)) {
         const auto manifest = salus::project::load(target_arg);
         if (!settings.backend_cli_set && manifest.runtime_backend)
             settings.backend.backend = *manifest.runtime_backend;
         if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
             settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
+        if (command == "build") {
+            settings.manifest_path = target_arg;
+            settings.manifest = manifest;
+            if (!settings.no_report) {
+                if (!settings.report_dir && manifest.report)
+                    settings.report_dir = *manifest.report;
+                if (!settings.report_format_set && manifest.report_format)
+                    settings.report_format = *manifest.report_format;
+            }
+        }
     }
     if (command == "build") {
+        if (settings.verify_reproducible && (settings.no_report || !settings.report_dir))
+            return usage_error("--verify-reproducible requires --report DIR or a .salproj with report");
+        if (settings.strict_report && (settings.no_report || !settings.report_dir))
+            return usage_error("--strict-report requires --report DIR or a .salproj with report");
+        if (!settings.evidence_files.empty() && (settings.no_report || !settings.report_dir))
+            return usage_error("--evidence on salus build requires --report DIR or a .salproj with report");
         std::error_code ec;
         if (!settings.output.empty()) {
             if (std::filesystem::is_directory(settings.output, ec) && !ec) {

@@ -3884,7 +3884,7 @@ private:
 // 매니페스트도 소스 Lexer를 재사용해 주석·BOM 처리가 같다. 중복 키는 오류다.
 project::Manifest project::parse(std::string_view source) {
     Lexer lexer(source);
-    std::optional<std::string> entry, checks, requirements, runtime_backend, kcenon_adapters;
+    std::optional<std::string> entry, checks, requirements, runtime_backend, kcenon_adapters, report, report_format;
     for (Token key = lexer.next(); key.kind != Tok::End; key = lexer.next()) {
         std::optional<std::string>* slot = nullptr;
         if (key.kind == Tok::Ident) {
@@ -3893,6 +3893,8 @@ project::Manifest project::parse(std::string_view source) {
             else if (key.text == "requirements") slot = &requirements;
             else if (key.text == "runtime_backend") slot = &runtime_backend;
             else if (key.text == "kcenon_adapters") slot = &kcenon_adapters;
+            else if (key.text == "report") slot = &report;
+            else if (key.text == "report_format") slot = &report_format;
         }
         if (!slot) {
             project_error(key.pos, key.kind == Tok::Ident
@@ -3915,6 +3917,9 @@ project::Manifest project::parse(std::string_view source) {
         if (slot == &runtime_backend && value.text != "standalone" && value.text != "kcenon") {
             project_error(value.pos, "unknown runtime_backend '" + value.text + "'; expected 'standalone' or 'kcenon'");
         }
+        if (slot == &report_format && value.text != "json" && value.text != "markdown" && value.text != "both") {
+            project_error(value.pos, "unknown report_format '" + value.text + "'; expected 'json', 'markdown' or 'both'");
+        }
 
         const Token end = lexer.next();
         if (end.kind != Tok::Punct || end.text != ";") {
@@ -3930,6 +3935,8 @@ project::Manifest project::parse(std::string_view source) {
     manifest.requirements = std::move(requirements);
     manifest.runtime_backend = std::move(runtime_backend);
     manifest.kcenon_adapters = std::move(kcenon_adapters);
+    manifest.report = std::move(report);
+    manifest.report_format = std::move(report_format);
     return manifest;
 }
 

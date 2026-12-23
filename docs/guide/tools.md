@@ -176,18 +176,23 @@ Use a `.salproj` file to share the entry file and verification scope across your
 entry "app.sal";                        // Required: entry source file
 checks ".";                             // Files/dirs scanned by test and trace (defaults to entry)
 requirements "requirements.txt";        // List of requirement IDs to implement and verify
+report "dist/report";                   // Optional: emit build/verification report bundle into DIR
+report_format "both";                   // Optional: "json", "markdown", or "both" (default "both")
 ```
 
 Paths are resolved relative to the directory containing the `.salproj` file. The directory containing `entry` becomes the module root.
 
 ```sh
 salus run examples/traceability.salproj                                 # Execute the project entry source
+salus build --release -o dist/app examples/traceability.salproj         # Build native binary (+ report when report is set)
+salus build --report dist/report examples/traceability.salproj          # Emit build-report.{json,md} and companion JSONs
 salus verify examples/traceability.salproj                              # Check + trace + three-engine tests
 salus verify --evidence e2e.json examples/traceability.salproj          # Check + trace with external evidence + tests
+salus verify --report dist/vrep --binary dist/app examples/traceability.salproj  # Emit verification-report.{json,md}
 salus project examples/traceability.salproj                             # Emit resolved manifest paths as JSON
 ```
 
-`verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
+When `report` is configured in `.salproj` or passed via `--report DIR`, `salus build` emits `build-report.json` / `build-report.md` alongside companion `audit.json`, `sbom.cdx.json`, `provenance.json`, and `trace.json` files using deterministic relative paths (`--no-report` disables generation, `--verify-reproducible` runs a host `--release` comparison, and `--strict-report` fails the build on traceability or reproducibility errors). Passing `--report DIR` to `salus verify` emits `verification-report.json` / `verification-report.md` plus `tests.json` and the same companion artifacts. `verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
 
 ## Formatting
 
