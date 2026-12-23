@@ -1608,8 +1608,9 @@ int coverage_matrix_command(int argc, char** argv) {
             total_decisions += decisions;
             if (fi) std::cout << ',';
             std::cout << "{\"name\":" << json_escape(fn.name)
-                      << ",\"is_test\":" << (fn.is_test ? "true" : "false")
-                      << ",\"mir_decision_points\":" << decisions
+                      << ",\"is_test\":" << (fn.is_test ? "true" : "false");
+            if (fn.trace.test_id) std::cout << ",\"test_id\":" << json_escape(*fn.trace.test_id);
+            std::cout << ",\"mir_decision_points\":" << decisions
                       << ",\"requirements\":[";
             std::size_t ri = 0;
             for (const auto& r : fn.trace.requirements) {

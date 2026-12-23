@@ -28,6 +28,7 @@ struct Options {
     std::set<std::string> filters;
     std::optional<std::string> input;
     std::optional<std::string> verifies;
+    std::optional<std::string> test_id;
     std::optional<std::string> root; // 프로젝트의 모듈 뿌리다. 없으면 범위로 받은 디렉터리나 파일의 디렉터리를 쓴다.
     std::optional<std::string> project; // --project로 받은 .salproj다. 범위는 넓히지 않고 모듈 뿌리만 정한다.
     std::optional<std::string> junit;
@@ -87,6 +88,9 @@ Options options(int argc, char** argv) {
         } else if (arg == "--verifies" && !opts.verifies && i + 1 < argc) {
             opts.verifies = argv[++i];
             if (!valid_trace_id(*opts.verifies)) throw std::runtime_error("--verifies needs an exact trace ID");
+        } else if (arg == "--test-id" && !opts.test_id && i + 1 < argc) {
+            opts.test_id = argv[++i];
+            if (!valid_trace_id(*opts.test_id)) throw std::runtime_error("--test-id needs an exact trace ID");
         } else if (arg == "--input" && !opts.input && i + 1 < argc) {
             opts.input = argv[++i];
         } else if (arg == "--project" && !opts.project && i + 1 < argc) {
@@ -563,6 +567,7 @@ struct Case {
     std::string status;
     std::optional<Diagnostic> failure;
     std::set<std::string> verifies;
+    std::optional<std::string> test_id;
     std::string failure_file; // 실패 위치가 가져온 모듈에 있을 때 그 파일이며, 그 밖에는 비어 있다.
     double duration_sec = 0.0;
 };
@@ -934,11 +939,11 @@ struct TestTarget {
 void run_declarative_ui(const TestTarget& target, std::string source, const FileDirectives& directives,
                         const Options& opts, Report& report, std::set<std::string>& matched,
                         std::vector<modules::File>& files) {
-    if (opts.verifies) return;
+    if (opts.verifies || opts.test_id) return;
     const std::string& file = target.entry;
     if (!matches_filter(opts, target.case_name, matched)) return;
 
-    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, 0.0};
+    Case test{file, target.case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, {}, 0.0};
     if (!opts.list) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<Diagnostic> actual;
@@ -1055,10 +1060,11 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
         if (!analysis.main || analysis.main->pos.file != 0)
             throw std::runtime_error("declarative run test requires an entry function in " + file);
         if (file_opts.verifies && !analysis.main->trace.verifies.contains(*file_opts.verifies)) return;
+        if (file_opts.test_id) return;
         if (!file_opts.list && !sel.any()) return;
         if (!matches_filter(file_opts, target.case_name, matched)) return;
 
-        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, 0.0};
+        Case test{file, target.case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, {}, 0.0};
         if (!file_opts.list) {
             std::optional<mir::Module> module;
             if (sel.mir || sel.native) {
@@ -1097,9 +1103,10 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
         if (!fn.is_test) continue;
         has_file0_test = true;
         if (file_opts.verifies && !fn.trace.verifies.contains(*file_opts.verifies)) continue;
+        if (file_opts.test_id && fn.trace.test_id != file_opts.test_id) continue;
         if (!file_opts.list && !sel.any()) continue;
         if (!matches_filter(file_opts, fn.name, matched)) continue;
-        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
+        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, fn.trace.test_id, {}, 0.0};
         if (!file_opts.list) {
             analysis.main = &fn;
             if (sel.mir || sel.native) {
@@ -1151,14 +1158,34 @@ void write_junit(const Report& report, const Options& opts) {
     for (const auto& t : report.cases) {
         out << "    <testcase classname=\"" << xml_escape(t.file) << "\" name=\"" << xml_escape(t.name)
             << "\" time=\"" << t.duration_sec << "\"";
+        const bool has_props = t.test_id.has_value() || !t.verifies.empty();
+        if (!t.failure && !has_props) {
+            out << "/>\n";
+            continue;
+        }
+        out << ">\n";
+        if (has_props) {
+            out << "      <properties>\n";
+            if (t.test_id) {
+                out << "        <property name=\"test_id\" value=\"" << xml_escape(*t.test_id) << "\"/>\n";
+            }
+            if (!t.verifies.empty()) {
+                std::string joined;
+                for (const auto& v : t.verifies) {
+                    if (!joined.empty()) joined += ',';
+                    joined += v;
+                }
+                out << "        <property name=\"verifies\" value=\"" << xml_escape(joined) << "\"/>\n";
+            }
+            out << "      </properties>\n";
+        }
         if (t.failure) {
-            out << ">\n      <failure type=\"" << xml_escape(t.failure->code)
+            out << "      <failure type=\"" << xml_escape(t.failure->code)
                 << "\" message=\"" << xml_escape(t.failure->message) << "\">"
                 << xml_escape(diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure))
-                << "</failure>\n    </testcase>\n";
-        } else {
-            out << "/>\n";
+                << "</failure>\n";
         }
+        out << "    </testcase>\n";
     }
     for (const auto& [file, d] : report.errors) {
         out << "    <testcase classname=\"" << xml_escape(file) << "\" name=\"&lt;load-error&gt;\" time=\"0.000000\">\n"
@@ -1179,6 +1206,7 @@ void print(const Report& report, const Options& opts) {
             comma = true;
             std::cout << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
             json_pos(t.pos);
+            if (t.test_id) std::cout << ",\"test_id\":" << json_quoted(*t.test_id);
             std::cout << ",\"status\":" << json_quoted(t.status);
             if (!t.verifies.empty()) std::cout << ",\"verifies\":" << editor::json_ids(t.verifies);
             if (t.failure) {
@@ -1210,7 +1238,9 @@ void print(const Report& report, const Options& opts) {
     } else {
         std::size_t passed = 0;
         for (const auto& t : report.cases) {
-            std::cout << t.status << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ")\n";
+            std::cout << t.status;
+            if (t.test_id) std::cout << " [" << *t.test_id << ']';
+            std::cout << ' ' << t.name << " (" << t.file << ':' << t.pos.line << ")\n";
             if (t.failure) std::cerr << diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure);
             if (t.status == "passed") ++passed;
         }
@@ -1315,7 +1345,9 @@ int run_tests(const Options& opts, const char* driver) {
     if (report.errors.empty()) {
         for (const auto& name : opts.filters) if (!matched.contains(name))
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "test not found: " + name});
-        if (opts.verifies && opts.filters.empty() && matched.empty())
+        if (opts.test_id && opts.filters.empty() && matched.empty())
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test has test ID " + *opts.test_id});
+        else if (opts.verifies && opts.filters.empty() && matched.empty())
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test verifies " + *opts.verifies});
         else if (opts.filters.empty() && !opts.list && matched.empty())
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});

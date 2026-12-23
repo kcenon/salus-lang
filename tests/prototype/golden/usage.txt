@@ -5,7 +5,7 @@ Core CLI Commands:
   salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]
   salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE
   salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME
-  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
+  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--test-id ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
   salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin
   salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]
   salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]
@@ -14,8 +14,8 @@ Core CLI Commands:
   salus -h | --help | -v | --version
 
 Verification, Debugging & Compliance Commands:
-  salus verify FILE.salproj
-  salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
+  salus verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj
+  salus trace [--json] [--requirements IDS.txt] [--evidence FILE]... [FILE|DIR]
   salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
   salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
   salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE

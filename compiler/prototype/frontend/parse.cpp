@@ -415,6 +415,11 @@ private:
             if (fn.is_test) syntax_error(pos, "duplicate #[test]");
             fn.is_test = true;
             advance();
+            if (is_punct("(")) {
+                advance();
+                fn.trace.test_id = attribute_id();
+                expect_punct(")", "after test ID");
+            }
         } else if (is_word("init")) {
             if (fn.is_init) syntax_error(pos, "duplicate #[init]");
             fn.is_init = true;
@@ -1561,7 +1566,8 @@ private:
 
         function.pos = cur_.pos;
         if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
-            locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
+            locations_->incomplete_tests.emplace(
+                cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies, function.trace.test_id});
         function.name = expect_name("a function name");
         if (!function.associated_type.empty()) {
             function.name = (function.associated_receiver_type.empty() ? function.associated_type

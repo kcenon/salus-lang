@@ -91,7 +91,7 @@ constexpr std::string_view usage_text =
     "  salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]\n"
     "  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE\n"
     "  salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME\n"
-    "  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
+    "  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--test-id ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
     "  salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "  salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]\n"
     "  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]\n"
@@ -100,8 +100,8 @@ constexpr std::string_view usage_text =
     "  salus -h | --help | -v | --version\n"
     "\n"
     "Verification, Debugging & Compliance Commands:\n"
-    "  salus verify FILE.salproj\n"
-    "  salus trace [--json] [--requirements IDS.txt] [FILE|DIR]\n"
+    "  salus verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj\n"
+    "  salus trace [--json] [--requirements IDS.txt] [--evidence FILE]... [FILE|DIR]\n"
     "  salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"
     "  salus debug [--show-strings] [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "  salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE\n"
@@ -874,7 +874,9 @@ int inspect_source(int argc, char** argv) {
 }
 
 // 프로젝트 검증은 시작 소스 검사, 지정된 요구사항 목록 대조, 테스트 순으로 진행한다. 앞 단계 실패 시 그 종료 코드를 그대로 돌려준다.
-int project_command(const std::string& path, const char* driver, bool verify) {
+int project_command(const std::string& path, const char* driver, bool verify,
+                    const std::optional<std::string>& requirements_override = std::nullopt,
+                    const std::vector<std::string>& evidence_files = {}) {
     if (!salus::project::is_manifest(path)) return usage_error("expected a .salproj file");
     const auto project = salus::project::load(path);
     if (!verify) {
@@ -889,8 +891,10 @@ int project_command(const std::string& path, const char* driver, bool verify) {
     }
     const int checked = compile_file(project.entry, Command{}, driver);
     if (checked != exit_ok) return checked;
-    if (project.requirements) {
-        const int traced = salus::cli::trace_sources(project.checks, project.requirements, false, salus::project::module_root(project));
+    const auto reqs = requirements_override ? requirements_override : project.requirements;
+    if (reqs || !evidence_files.empty()) {
+        const int traced =
+            salus::cli::trace_sources(project.checks, reqs, false, salus::project::module_root(project), evidence_files);
         if (traced != exit_ok) return traced;
     }
     return salus::cli::project_tests(project.checks, driver, salus::project::module_root(project));
@@ -1772,9 +1776,40 @@ int main(int argc, char** argv) try {
         catch (const salus::Diagnostic& d) { report(path, d); return exit_diagnosed; }
         return exit_ok;
     }
-    if (argc >= 2 && (std::string_view(argv[1]) == "project" || std::string_view(argv[1]) == "verify")) {
+    if (argc >= 2 && std::string_view(argv[1]) == "project") {
         if (argc != 3) return usage_error("expected project or verify followed by a .salproj file");
-        return project_command(argv[2], argv[0], std::string_view(argv[1]) == "verify");
+        return project_command(argv[2], argv[0], false);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "verify") {
+        std::optional<std::string> reqs, path;
+        std::vector<std::string> evidence;
+        bool has_flags = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--requirements") {
+                has_flags = true;
+                if (reqs || i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-')
+                    return usage_error("expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj");
+                reqs = argv[++i];
+            } else if (arg == "--evidence") {
+                has_flags = true;
+                if (i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-')
+                    return usage_error("expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj");
+                evidence.emplace_back(argv[++i]);
+            } else if (!arg.empty() && !arg.starts_with('-') && !path) {
+                path = std::string(arg);
+            } else {
+                return usage_error(has_flags
+                    ? "expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj"
+                    : "expected project or verify followed by a .salproj file");
+            }
+        }
+        if (!path) {
+            return usage_error(has_flags
+                ? "expected verify [--requirements IDS.txt] [--evidence FILE]... FILE.salproj"
+                : "expected project or verify followed by a .salproj file");
+        }
+        return project_command(*path, argv[0], true, reqs, evidence);
     }
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);

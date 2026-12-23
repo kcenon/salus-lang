@@ -47,7 +47,7 @@ AST(`salus run`) 또는 MIR(`salus run --engine mir`) 인터프리터에서 `ext
 
 `.salproj`의 `entry`, `checks`, `requirements`에 오타가 있거나 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.
 
-`run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. `test --project`의 선언 파일을 읽을 수 없을 때도 `E_PROJECT_IO`와 종료 코드 2다. 대상이 그 프로젝트의 `entry`나 `checks` 범위 밖이면 진단 코드 없이 사용법 오류(종료 코드 2)로 거부한다. [재현 가능한 예제](../examples/traceability.salproj)
+`run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. 중복된 `#[test("ID")]`나 외부 증적 `test_id`는 `E_TRACE_DUPLICATE_TEST_ID`, 형식이 잘못된 `--evidence` 보고서는 `E_TRACE_EVIDENCE`, 미등록 ID를 검증하는 외부 증적은 `E_TRACE_EVIDENCE_UNKNOWN_ID`, 실패한 외부 증적 항목은 `E_TRACE_EVIDENCE_FAILED`를 낸다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. `test --project`의 선언 파일을 읽을 수 없을 때도 `E_PROJECT_IO`와 종료 코드 2다. 대상이 그 프로젝트의 `entry`나 `checks` 범위 밖이면 진단 코드 없이 사용법 오류(종료 코드 2)로 거부한다. [재현 가능한 예제](../examples/traceability.salproj)
 
 ## 로컬 모듈 진단
 

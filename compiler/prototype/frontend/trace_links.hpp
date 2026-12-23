@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@ struct TraceLinks {
     std::set<std::string> requirements;
     std::map<std::string, std::string> controls; // 통제 ID로 대응하는 위해 ID를 찾는다.
     std::set<std::string> verifies;
+    std::optional<std::string> test_id{};
     bool operator==(const TraceLinks&) const = default;
 };
 
