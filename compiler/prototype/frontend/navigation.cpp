@@ -22,6 +22,7 @@ struct Symbol {
     int parent;
     bool test = false;
     std::set<std::string> verifies;
+    std::optional<std::string> test_id{};
 };
 struct Occurrence {
     Span range;
@@ -132,6 +133,7 @@ public:
             auto& symbol = symbols[add(test.name, "#[test] fn " + test.name, FunctionSymbol, pos)];
             symbol.test = true;
             symbol.verifies = test.verifies;
+            symbol.test_id = test.test_id;
         }
         std::map<std::string, const detail::StructInfo*> imported_types;
         if (!program.modules.empty()) {
@@ -287,7 +289,7 @@ private:
         const auto extent = syntax_.declarations.find(key);
         const int id = static_cast<int>(symbols.size());
         symbols.push_back({name, std::move(description), kind, selection,
-                           extent == syntax_.declarations.end() ? selection : extent->second, parent, false, {}});
+                           extent == syntax_.declarations.end() ? selection : extent->second, parent, false, {}, {}});
         occurrences.push_back({selection, id, true, {}, {}});
         return id;
     }
@@ -302,6 +304,7 @@ private:
                            method ? Method : FunctionSymbol, fn.pos, parent);
         symbols[id].test = fn.is_test;
         symbols[id].verifies = fn.trace.verifies;
+        symbols[id].test_id = fn.trace.test_id;
         function_ids_.emplace(&fn, id);
         if (parent < 0) declare(functions_, fn.name, id);
     }
@@ -638,6 +641,10 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
         item += ",\"detail\":";
         editor::json_string(item, s.detail);
         if (s.test) item += ",\"test\":true";
+        if (s.test_id) {
+            item += ",\"test_id\":";
+            editor::json_string(item, *s.test_id);
+        }
         if (!s.verifies.empty()) item += ",\"verifies\":" + editor::json_ids(s.verifies);
         if (!first) output << ',';
         first = false;

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -242,6 +243,250 @@ fn test_lib() { assert(classify(5) == 1); }
             lby = {fn["name"]: fn for fn in mlib["functions"]}
             self.assertGreaterEqual(lby["classify"]["mir_decision_points"], 1)
             self.assertTrue(lby["classify"]["requirements"][0]["verified"])
+
+    def test_trace_test_id_evidence_and_inventory_hierarchy(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        src = """module clinic.trace_rfc;
+
+#[req("REQ-CORE")]
+#[risk_control("RC-GUARD", hazard = "HZ-01")]
+export fn validate(x: i32) -> i32 {
+    if x < 0 {
+        0
+    } else {
+        x
+    }
+}
+
+#[test("UT-01")]
+#[verifies("REQ-CORE", "RC-GUARD")]
+fn test_validate() {
+    assert(validate(-1) == 0);
+}
+
+#[test]
+fn test_plain_compat() {
+    assert(validate(3) == 3);
+}
+
+fn main() -> i32 {
+    0
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            f = p / "trace_rfc.sal"
+            f.write_text(src, encoding="utf-8")
+            reqs = p / "reqs.txt"
+            reqs.write_text(
+                "# group=F-01: Core\n"
+                "REQ-CORE # group=F-01,F-02 # keep comment\n"
+                "NFR-01 # parent=F-02 group=F-02 kind=external\n",
+                encoding="utf-8",
+            )
+            proj = p / "proj.salproj"
+            proj.write_text('entry "trace_rfc.sal";\nrequirements "reqs.txt";\n', encoding="utf-8")
+            ev1 = p / "e2e.json"
+            ev1.write_text(
+                json.dumps({
+                    "salusEvidence": 1,
+                    "suite": "tests/smoke_e2e.sh",
+                    "target": "./dist/app",
+                    "results": [
+                        {
+                            "test_id": "E2E-01",
+                            "function": "tc_e2e_01",
+                            "verifies": ["REQ-CORE", "NFR-01"],
+                            "status": "passed",
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            ev2 = p / "gates.json"
+            ev2.write_text(
+                json.dumps({
+                    "salusEvidence": 1,
+                    "suite": "Makefile",
+                    "results": [
+                        {
+                            "test_id": "SG-01",
+                            "verifies": ["RC-GUARD"],
+                            "status": "passed",
+                        }
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            # Formatter preserves #[test("UT-01")] cleanly
+            r_fmt = run_salus("fmt", "--check", str(f))
+            self.assertEqual(r_fmt.returncode, 0, r_fmt.stdout + r_fmt.stderr)
+
+            # Inspect reports optional test_id on symbols (omitted on plain tests)
+            r_ins = run_salus("inspect", str(f))
+            self.assertEqual(r_ins.returncode, 0, r_ins.stderr)
+            ins = json.loads(r_ins.stdout)
+            sym_by_name = {s["name"]: s for s in ins["symbols"]}
+            self.assertEqual(sym_by_name["test_validate"].get("test_id"), "UT-01")
+            self.assertNotIn("test_id", sym_by_name["test_plain_compat"])
+
+            # test --json, --junit, --list, --test-id filtering
+            junit_path = p / "junit.xml"
+            r_test = run_salus("test", "--json", "--junit", str(junit_path), str(f))
+            self.assertEqual(r_test.returncode, 0, r_test.stderr)
+            tjson = json.loads(r_test.stdout)
+            case_map = {c["name"]: c for c in tjson["cases"]}
+            self.assertEqual(case_map["test_validate"].get("test_id"), "UT-01")
+            self.assertNotIn("test_id", case_map["test_plain_compat"])
+
+            tree = ET.parse(junit_path)
+            tcs = {tc.attrib["name"]: tc for tc in tree.getroot().findall(".//testcase")}
+            props_ut = {
+                pr.attrib["name"]: pr.attrib["value"]
+                for pr in tcs["test_validate"].findall("./properties/property")
+            }
+            self.assertEqual(props_ut, {"test_id": "UT-01", "verifies": "RC-GUARD,REQ-CORE"})
+            self.assertIsNone(tcs["test_plain_compat"].find("properties"))
+
+            r_filt = run_salus("test", "--test-id", "UT-01", "--engines=both", str(f))
+            self.assertEqual(r_filt.returncode, 0, r_filt.stdout + r_filt.stderr)
+            self.assertIn("[UT-01] test_validate", r_filt.stdout)
+            self.assertNotIn("test_plain_compat", r_filt.stdout)
+            self.assertIn("1 passed, 0 failed, 0 errors", r_filt.stdout)
+
+            # coverage-matrix includes optional test_id
+            r_cov = run_salus("coverage-matrix", "--json", str(f))
+            self.assertEqual(r_cov.returncode, 0, r_cov.stderr)
+            cov_fn = {fn["name"]: fn for fn in json.loads(r_cov.stdout)["functions"]}
+            self.assertEqual(cov_fn["test_validate"].get("test_id"), "UT-01")
+            self.assertNotIn("test_id", cov_fn["test_plain_compat"])
+
+            # trace --json aggregates static links, inventory metadata, and multi-file evidence
+            r_tr = run_salus(
+                "trace", "--json", "--requirements", str(reqs),
+                "--evidence", str(ev1), "--evidence", str(ev2), str(f),
+            )
+            self.assertEqual(r_tr.returncode, 0, r_tr.stderr)
+            tr = json.loads(r_tr.stdout)
+            self.assertEqual(tr["salusTrace"], 1)
+            self.assertTrue(tr["allInputsChecked"])
+            self.assertEqual(tr["errors"], [])
+            rows = {row["id"]: row for row in tr["rows"]}
+            self.assertEqual(rows["REQ-CORE"]["groups"], ["F-01", "F-02"])
+            self.assertEqual(rows["REQ-CORE"]["tests"][0]["test_id"], "UT-01")
+            self.assertEqual(rows["NFR-01"]["external"], True)
+            self.assertEqual(rows["NFR-01"]["parent"], "F-02")
+            self.assertEqual(rows["NFR-01"]["groups"], ["F-02"])
+            self.assertEqual([e["test_id"] for e in rows["NFR-01"]["evidence"]], ["E2E-01"])
+            self.assertEqual([e["test_id"] for e in rows["RC-GUARD"]["evidence"]], ["SG-01"])
+            self.assertEqual([e["test_id"] for e in tr["evidence"]], ["E2E-01", "SG-01"])
+
+            # Backward-compatible trace --json without --evidence omits top-level evidence and group keys when absent
+            simple_reqs = p / "simple.txt"
+            simple_reqs.write_text("REQ-CORE\n", encoding="utf-8")
+            r_compat = run_salus("trace", "--json", "--requirements", str(simple_reqs), str(f))
+            self.assertEqual(r_compat.returncode, 0, r_compat.stderr)
+            compat = json.loads(r_compat.stdout)
+            self.assertNotIn("evidence", compat)
+            crow = {row["id"]: row for row in compat["rows"]}["REQ-CORE"]
+            self.assertNotIn("groups", crow)
+            self.assertNotIn("external", crow)
+
+            # salus verify --requirements ... --evidence ... executes end-to-end
+            r_ver = run_salus(
+                "verify", "--requirements", str(reqs), "--evidence", str(ev1), "--evidence", str(ev2), str(proj),
+            )
+            self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+            self.assertIn("3 IDs, 0 issues (static links, 2 evidence)", r_ver.stdout)
+            self.assertIn("2 passed, 0 failed, 0 errors", r_ver.stdout)
+
+            # Duplicate test_id between .sal and --evidence emits E_TRACE_DUPLICATE_TEST_ID
+            ev_dup = p / "dup.json"
+            ev_dup.write_text(
+                json.dumps({
+                    "salusEvidence": 1,
+                    "suite": "dup",
+                    "results": [{"test_id": "UT-01", "verifies": ["REQ-CORE"], "status": "passed"}],
+                }),
+                encoding="utf-8",
+            )
+            r_dup = run_salus("trace", "--json", "--evidence", str(ev_dup), str(f))
+            self.assertEqual(r_dup.returncode, 1)
+            self.assertIn("E_TRACE_DUPLICATE_TEST_ID", [e["code"] for e in json.loads(r_dup.stdout)["errors"]])
+
+            # Conflict between #[test("REQ-CORE")] and #[req("REQ-CORE")] emits E_TRACE_CONFLICT
+            f_conf = p / "conflict.sal"
+            f_conf.write_text(
+                'module c;\n#[req("REQ-CORE")] fn handle_req() {}\n'
+                '#[test("REQ-CORE")] #[verifies("REQ-CORE")] fn t() {}\n',
+                encoding="utf-8",
+            )
+            r_conf = run_salus("trace", "--json", str(f_conf))
+            self.assertEqual(r_conf.returncode, 1)
+            self.assertIn("E_TRACE_CONFLICT", [e["code"] for e in json.loads(r_conf.stdout)["errors"]])
+
+            # Invalid inventory metadata emits E_TRACE_INVENTORY
+            bad_inv = p / "bad_inv.txt"
+            bad_inv.write_text("REQ-CORE # group=bad! kind=invalid\n", encoding="utf-8")
+            r_inv = run_salus("trace", "--json", "--requirements", str(bad_inv), str(f))
+            self.assertEqual(r_inv.returncode, 1)
+            self.assertIn("E_TRACE_INVENTORY", [e["code"] for e in json.loads(r_inv.stdout)["errors"]])
+
+            # Git impact report includes test_id on retest entries when present
+            if shutil.which("git"):
+                repo = p / "repo"
+                repo.mkdir()
+                git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                git_env.update({
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_SYSTEM": os.devnull,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": str(p),
+                    "GIT_AUTHOR_NAME": "Salus Test",
+                    "GIT_AUTHOR_EMAIL": "salus@example.invalid",
+                    "GIT_COMMITTER_NAME": "Salus Test",
+                    "GIT_COMMITTER_EMAIL": "salus@example.invalid",
+                })
+                subprocess.run(
+                    ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "init", "-q", "-b", "main"],
+                    env=git_env, check=True,
+                )
+                sfile = repo / "app.sal"
+                sfile.write_text(
+                    'module imp;\n#[req("REQ-A")] fn f() -> i32 { 1 }\n'
+                    '#[test("UT-99")] #[verifies("REQ-A")] fn chk() { assert(f() == 1); }\n',
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "add", "app.sal"],
+                    env=git_env, check=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "init"],
+                    env=git_env, check=True,
+                )
+                sfile.write_text(
+                    'module imp;\n#[req("REQ-A")] fn f() -> i32 { 2 }\n'
+                    '#[test("UT-99")] #[verifies("REQ-A")] fn chk() { assert(f() == 1); }\n',
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "add", "app.sal"],
+                    env=git_env, check=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "upd"],
+                    env=git_env, check=True,
+                )
+                r_imp = subprocess.run(
+                    [str(SALUS), "trace", "--json", "--impact", "HEAD", str(sfile)],
+                    env=git_env, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(r_imp.returncode, 0, r_imp.stderr)
+                imp = json.loads(r_imp.stdout)
+                self.assertEqual(imp["retest"][0].get("test_id"), "UT-99")
 
 
 if __name__ == "__main__":
