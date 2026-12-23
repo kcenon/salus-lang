@@ -7,6 +7,7 @@ const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = requir
 const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
 const { activateImpact } = require("./impact.cjs");
+const { buildProfileArgs } = require("./task-provider.cjs");
 const { t } = require("./i18n.cjs");
 
 const { recordRun, replayRecording, replayArgs, activateSourceStore } = require("./recordings.cjs");
@@ -101,7 +102,9 @@ async function startTask(task, { signal, onStart } = {}) {
 }
 
 function createSalusTask(target, label, command, args, { build = false, compiler = true, clang } = {}) {
-  const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
+  const firstArg = Array.isArray(args) ? args[0] : undefined;
+  const taskCommand = typeof firstArg === "string" && /^[a-z][a-z0-9-]*$/.test(firstArg) ? firstArg : "exec";
+  const definition = { type: "salus", command: taskCommand, id: `${process.pid}-${++sequence}` };
   const processInfo = taskProcess(command, args, target.cwd, clang);
   const result = new vscode.Task(definition, target.scope, `${label}: ${target.name}`, "salus",
     new vscode.ProcessExecution(processInfo.command, processInfo.args, processInfo.options), compiler ? ["$salus-compiler"] : []);
@@ -132,8 +135,10 @@ function activateTasks(context) {
     busy.add(key);
     const release = () => busy.delete(key);
     try {
+      const buildCfg = vscode.workspace.getConfiguration("salus.build", target.uri);
+      const profileArgs = buildProfileArgs(buildCfg, target.cwd);
       const job = await startTask(task(target, t("Build"), target.compiler,
-        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath,
+        ["build", "-o", output.file, ...profileArgs, ...scheduleArgs({schedulePath: options?.schedulePath,
           scheduleFingerprint: options?.scheduleFingerprint}), target.source], { build: true, clang }), options);
       const code = await job.done;
       if (code !== 0) {

@@ -439,8 +439,50 @@ Salus 파일을 저장할 때마다 자동으로 포매팅(formatting)하려면 
 | `salus.lint.enabled` | 기본값은 `true`입니다. 비활성화하면 편집 중 자동 검사와 진단 표시가 멈춥니다. 실행·빌드 명령은 계속 사용할 수 있습니다. |
 | `salus.lint.maxErrors` | 한 번에 요청할 최대 진단 수입니다. 기본값은 50이며 1로 설정하면 첫 오류만 표시합니다. |
 | `salus.lint.requireMain` | 기본값은 `true`입니다. 진입점이 없는 라이브러리 폴더에서는 `false`로 설정합니다. 함수 본문의 타입·단위·소유권 검사는 계속 적용됩니다. |
+| `salus.lsp.mode` | 언어 서버 백엔드(`native`는 내장 `salus lsp` stdio 서버, `legacy`는 JS 대체 서버)를 선택합니다. |
+| `salus.clinicalLint.enabled` | 저장 시 `salus lint --json`을 실행해 임상 경고(`W_MED_*`)와 빠른 수정을 제공합니다. |
+| `salus.safetyDecorations.enabled` | 편집기 여백과 개요 눈금자에 `unsafe { ... }` 블록과 `#[allow(plaintext)]` 속성을 강조 표시합니다. |
+| `salus.codeLens.enabled` | `#[test]`, `#[req]`, `#[risk_control]` 선언 위에 CodeLens 동작을 표시합니다. |
+| `salus.trace.evidenceFiles` | `salus trace --evidence`에 전달할 검증 증적 JSON/보고서 경로 목록입니다. |
+| `salus.build.profile` | 네이티브 빌드 프로필입니다(`debug`가 기본이며 `release`는 `--release`를 전달하고 기록 코드를 제외합니다). |
+| `salus.build.safetyClass` | 네이티브 빌드 시 `--safety-class`에 전달할 IEC 62304 안전 등급(`""`, `A`, `B`, `C`)입니다. |
+| `salus.build.backend` | 네이티브 빌드 시 `--backend`에 전달할 런타임 백엔드(`""`, `standalone`, `kcenon`)입니다. |
+| `salus.build.verifyReproducible` | 네이티브 빌드 보고서 생성 시 재현성 검증(`--verify-reproducible`)을 수행합니다. |
+| `salus.build.strictReport` | 빌드 보고서의 추적성·재현성 검증이 실패하면 빌드를 실패로 처리합니다(`--strict-report`). |
+| `salus.build.reportFormat` | 빌드 보고서 형식(`""`, `json`, `markdown`, `html`, `both`, `all`)입니다. |
+| `salus.build.reportDir` | `--report`에 전달할 빌드 보고서 출력 디렉터리입니다. |
 
 경로를 따로 지정하지 않으면 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`, 확장에 포함된 도구, `PATH`의 `salus` 순서로 찾습니다. 프로토타입을 직접 개발하는 경우에는 저장소 루트에서 `make -C compiler/prototype`으로 작업 폴더의 실행 파일을 갱신합니다. 제한 모드에서는 구문 강조와 스니펫을 쓸 수 있고 작업 공간을 신뢰하면 린트·실행·빌드가 활성화됩니다. [VS Code 작업 공간 신뢰](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
+
+## 안전성과 추적성, LSP 및 빌드 작업
+
+최신 확장에는 프로젝트 매니페스트 지원, 임상 정적 거버넌스, 네이티브 LSP 의미 분석, 선언적 작업 자동화 기능이 포함됩니다.
+
+- **`.salproj` 언어 지원 및 오프라인 보고서**: `.salproj` 파일을 열면 구문 강조, 지시어/경로 자동 완성(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), 스니펫(`salproj-minimal`, `salproj-safety`), **Cmd+Click**/**F12** 이동을 제공합니다. **Salus: 프로젝트 빌드 (릴리스 및 보고서)** 및 **Salus: 프로젝트 검증 및 보고서 열기** 명령은 오프라인 JSON/Markdown/HTML 보고서를 생성하고 스크립트가 제거된 보안 HTML 뷰어로 엽니다(**Salus: 오프라인 보고서 열기**).
+- **테스트 ID 및 임상 스니펫**: `#[test("UT-*")]`로 테스트를 식별하고 **Salus: 테스트 ID(UT-\*)로 실행**으로 원하는 항목만 실행할 수 있습니다. `sal-req`, `sal-verifies`, `sal-test-id`, `sal-audit-fn`, `sal-phi`, `sal-clinical-unit` 스니펫도 제공합니다.
+- **임상 안전 린트 및 안전성 뷰**: `.sal` 또는 `.salproj` 저장 시 `salus lint --json`으로 `W_MED_*` 경고를 표시하며, `#[allow(plaintext)]`에 임상 사유를 채우는 빠른 수정을 제공합니다. **Salus 안전 및 추적성** 활동 표시줄에서 **요구사항 추적 매트릭스**와 **정적 안전 감사**를 확인할 수 있으며, `unsafe` 블록과 `#[allow(plaintext)]` 여백 강조, CodeLens 실행, SBOM(`salus sbom`)·출처 증명(`salus provenance`)·바이너리 검증(`salus verify-binary`)·진단 번들 봉인/개봉(`salus seal`/`salus unseal`) 명령을 지원합니다.
+- **네이티브 LSP 및 개발자 도구**: `native` LSP 모드(`salus lsp`)에서 추론 타입 인레이 힌트, 의미 토큰 수정자(`phi`, `unit`, `unsafe`), `#[req("...")]`/`#[verifies("...")]` 추적 ID 자동 완성을 제공합니다. **새 Salus 프로젝트 만들기...**(`salus new`), **패키지 관리자 실행(`salus pkg`)...**, **생성된 Markdown 문서 미리 보기**(`salus doc`), **임상 단위 검사 / 서식 지정**(`salus units`) 명령도 사용할 수 있습니다.
+- **선언적 `salus` TaskProvider 및 빌드 프로필**: 작업 공간의 `.salproj`를 검색해 **터미널 → 작업 실행...**에 빌드·검증·린트·감사·SBOM 작업을 제공합니다. `.vscode/tasks.json`에서 `"type": "salus"` 구성을 사용하면 `build`, `verify`, `test`, `trace`, `lint`, `audit`, `sbom`, `provenance`, `verify-binary` 작업을 선언적으로 구성할 수 있습니다.
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Release Audit & Report Build",
+      "type": "salus",
+      "command": "build",
+      "target": "app.salproj",
+      "profile": "release",
+      "safetyClass": "C",
+      "reportDir": "dist/report",
+      "reportFormat": "all",
+      "verifyReproducible": true,
+      "strictReport": true
+    }
+  ]
+}
+```
 
 ## 소스에서 패키지 만들기
 

@@ -209,6 +209,31 @@
         "pattern": { "regexp": "^(.+):(\\d+):(\\d+): \\[(E_[A-Z0-9_]+)\\] (.+)$", "file": 1, "line": 2, "column": 3, "code": 4, "message": 5 }
       }
     ],
+    "taskDefinitions": [
+      {
+        "type": "salus",
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": ["build", "verify", "test", "trace", "lint", "audit", "sbom", "provenance", "verify-binary"],
+            "description": "%salus.task.command.description%"
+          },
+          "id": { "type": "string", "description": "%salus.task.id.description%" },
+          "target": { "type": "string", "description": "%salus.task.target.description%" },
+          "output": { "type": "string", "description": "%salus.task.output.description%" },
+          "profile": { "type": "string", "enum": ["debug", "release"], "description": "%salus.task.profile.description%" },
+          "safetyClass": { "type": "string", "enum": ["A", "B", "C"], "description": "%salus.task.safetyClass.description%" },
+          "backend": { "type": "string", "enum": ["standalone", "kcenon"], "description": "%salus.task.backend.description%" },
+          "reportDir": { "type": "string", "description": "%salus.task.reportDir.description%" },
+          "reportFormat": { "type": "string", "enum": ["json", "markdown", "html", "both", "all"], "description": "%salus.task.reportFormat.description%" },
+          "verifyReproducible": { "type": "boolean", "description": "%salus.task.verifyReproducible.description%" },
+          "strictReport": { "type": "boolean", "description": "%salus.task.strictReport.description%" },
+          "engines": { "type": "string", "enum": ["ast", "mir", "native", "both"], "description": "%salus.task.engines.description%" },
+          "args": { "type": "array", "items": { "type": "string" }, "description": "%salus.task.args.description%" }
+        }
+      }
+    ],
     "configuration": {
       "title": "Salus",
       "properties": {
@@ -310,6 +335,34 @@
         "salus.trace.evidenceFiles": {
           "type": "array", "default": [], "items": { "type": "string" }, "scope": "resource",
           "description": "%salus.config.trace.evidenceFiles.description%"
+        },
+        "salus.build.profile": {
+          "type": "string", "enum": ["debug", "release"], "default": "debug", "scope": "resource",
+          "description": "%salus.config.build.profile.description%"
+        },
+        "salus.build.safetyClass": {
+          "type": "string", "enum": ["", "A", "B", "C"], "default": "", "scope": "resource",
+          "description": "%salus.config.build.safetyClass.description%"
+        },
+        "salus.build.backend": {
+          "type": "string", "enum": ["", "standalone", "kcenon"], "default": "", "scope": "resource",
+          "description": "%salus.config.build.backend.description%"
+        },
+        "salus.build.verifyReproducible": {
+          "type": "boolean", "default": false, "scope": "resource",
+          "description": "%salus.config.build.verifyReproducible.description%"
+        },
+        "salus.build.strictReport": {
+          "type": "boolean", "default": false, "scope": "resource",
+          "description": "%salus.config.build.strictReport.description%"
+        },
+        "salus.build.reportFormat": {
+          "type": "string", "enum": ["", "json", "markdown", "html", "both", "all"], "default": "", "scope": "resource",
+          "description": "%salus.config.build.reportFormat.description%"
+        },
+        "salus.build.reportDir": {
+          "type": "string", "default": "", "scope": "resource",
+          "description": "%salus.config.build.reportDir.description%"
         }
       }
     },

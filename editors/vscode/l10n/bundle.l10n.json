@@ -419,5 +419,11 @@
   "Enter unit symbol (e.g. mg, mm[Hg])": "Enter unit symbol (e.g. mg, mm[Hg])",
   "Clinical Unit Entry": "Clinical Unit Entry",
   "Enter value and unit (e.g. 500 mg)": "Enter value and unit (e.g. 500 mg)",
-  "Unit check failed.": "Unit check failed."
+  "Unit check failed.": "Unit check failed.",
+  "Build Release ({0})": "Build Release ({0})",
+  "Verify Project ({0})": "Verify Project ({0})",
+  "Clinical Lint ({0})": "Clinical Lint ({0})",
+  "Safety Audit ({0})": "Safety Audit ({0})",
+  "Generate SBOM ({0})": "Generate SBOM ({0})",
+  "Salus: {0}": "Salus: {0}"
 }

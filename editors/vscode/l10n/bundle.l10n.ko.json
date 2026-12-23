@@ -419,5 +419,11 @@
   "Enter unit symbol (e.g. mg, mm[Hg])": "단위 기호를 입력하세요 (예: mg, mm[Hg])",
   "Clinical Unit Entry": "임상 단위 입력 문자열",
   "Enter value and unit (e.g. 500 mg)": "값과 단위를 입력하세요 (예: 500 mg)",
-  "Unit check failed.": "단위 검사에 실패했습니다."
+  "Unit check failed.": "단위 검사에 실패했습니다.",
+  "Build Release ({0})": "릴리스 빌드 ({0})",
+  "Verify Project ({0})": "프로젝트 검증 ({0})",
+  "Clinical Lint ({0})": "임상 안전 린트 ({0})",
+  "Safety Audit ({0})": "안전성 감사 ({0})",
+  "Generate SBOM ({0})": "SBOM 생성 ({0})",
+  "Salus: {0}": "Salus: {0}"
 }
