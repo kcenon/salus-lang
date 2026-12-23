@@ -174,7 +174,7 @@ void enforce_safety_class(const salus::Program& program, char cls) {
     salus::detail::enforce_safety_class(program, nullptr, nullptr, cls ? std::optional<char>(cls) : std::nullopt);
 }
 int pkg_command(int argc, char** argv) {
-    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|install|tree|list ...");
+    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|install|tree|list|vendor ...");
     const std::string_view sub = argv[2];
 
     struct LockEntry {
@@ -941,7 +941,7 @@ int pkg_command(int argc, char** argv) {
         }
         return salus::cli::write_file_atomic(out_path, buf.str(), false) ? exit_ok : exit_usage;
     }
-    return usage_error("expected pkg verify, lock, add, remove, update, install, tree or list");
+    return usage_error("expected pkg verify, lock, add, remove, update, install, tree, list or vendor");
 }
 
 int bindgen_command(int argc, char** argv) {

@@ -31,7 +31,7 @@ Salus 프로토타입 컴파일러 빌드, AST·MIR 인터프리터 실행, 그�
 
 ## 3계층 Python QA 및 오라클 작업
 
-Git으로 추적되는 235개 Python 파일(`review/` 59, `tests/` 140, `tools/` 36)은 모두 3계층에만 존재하며 코어 계층에는 0개입니다:
+Git으로 추적되는 236개 Python 파일(`review/` 59, `tests/` 140, `tools/` 37)은 모두 3계층에만 존재하며 코어 계층에는 0개입니다:
 
 - **문서 검사 및 저장소 회귀 검증**: `tools/doccheck/check.py`(Python 3.9+ 표준 라이브러리)가 `[CL-*]` 보장 태그·앵커·EBNF 문법을 검사하고, `tools/verify.py`(`--fast`, `--changed`, `--full`)가 C++·Rust·Node.js·새니타이저·동작 일치 검증을 일괄 조율합니다. [문서 검사기 안내](../tools/doccheck/README.ko.md) · [전체 검증 사용법](usage.ko.md#한-번에-검증하기)
 - **연구 검증 및 독립 오라클**: M1 유리수 단위 오라클(`review/m1-units/rehearse.py`), G2 커버리지 스크립트(`review/g2-coverage/measure.py`), 게이트웨이 상태 모델(`review/gateway-model/README.ko.md`)이 컴파일러·런타임과 독립적으로 결과를 대조합니다.

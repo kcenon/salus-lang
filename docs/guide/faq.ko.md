@@ -60,7 +60,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 어떤 환경에서 동작하나요?
 
-테스트된 환경은 macOS arm64와 Linux x86-64입니다. 제품의 공식 타깃은 Linux x86-64 하나로 계획되어 있으며, macOS arm64는 개발 환경으로 사용합니다. Windows는 아직 테스트하지 않았습니다. [준비물](getting-started.ko.md#준비물)
+검증된 POSIX 환경은 Linux x86-64(`x86_64-unknown-linux-gnu`), Linux arm64(`aarch64-unknown-linux-gnu`), macOS arm64(`aarch64-apple-darwin`, 개발 호스트)입니다. Windows 네이티브 빌드는 지원하지 않으며 fail-closed로 차단됩니다(`ADR-013`; WSL2 또는 Linux Docker 사용). [준비물](getting-started.ko.md#준비물) · [컨테이너 및 플랫폼 등급](../container.ko.md#플랫폼-지원-등급)
 
 ### `clang++`가 꼭 필요한가요?
 
@@ -68,7 +68,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 설치 프로그램이나 패키지가 있나요?
 
-없습니다. 저장소에서 `make -C compiler/prototype`로 직접 빌드해 `compiler/prototype/build/salus`를 사용합니다. VS Code 확장 역시 저장소에서 VSIX 패키지로 빌드해 설치합니다. [빌드하기](getting-started.ko.md#빌드하기) · [VS Code 및 Antigravity에서 쓰기](getting-started.ko.md#vs-code-및-antigravity에서-쓰기)
+POSIX 타깃용 배포 아카이브(`.tar.gz` 및 `./install.sh`), 멀티 아키텍처 컨테이너 이미지, VS Code `.vsix` 확장 패키지가 제공되며, 저장소에서 `make -C compiler/prototype`로 직접 빌드해 사용할 수도 있습니다. OS 패키지 관리자 저장소(`apt`, `brew`)는 아직 없습니다. [배포본 설치하기](getting-started.ko.md#배포본-설치하기) · [VS Code 및 Antigravity에서 쓰기](getting-started.ko.md#vs-code-및-antigravity에서-쓰기)
 
 ### 설치가 정상적으로 되었는지 어떻게 확인하나요?
 
@@ -90,11 +90,11 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### 나머지 연산자 `%`는 실수에도 사용할 수 있나요?
 
-사용할 수 없습니다. `%`는 단위 없는 `i32` 두 개에만 적용됩니다. 부호는 왼쪽 피연산자를 따르며(`-7 % 3`은 `-1`), 0으로 나누면 `/`와 마찬가지로 `E_RUNTIME`으로 실행이 중단됩니다. `f64`나 단위 수량에 사용하면 `E_TYPE` 또는 `E_UNIT`이 발생합니다. 실수의 나머지 연산은 설계 명세에 정의되어 있지 않아 프로토타입에서도 허용하지 않습니다. [정수와 실수](language.ko.md#정수와-실수)
+사용할 수 없습니다. `%`는 같은 타입의 단위 없는 정수(`i32`, `i64`, `u32`, `u64`) 두 개에만 적용됩니다. 부호는 왼쪽 피연산자를 따르며(`-7 % 3`은 `-1`), 0으로 나누면 `/`와 마찬가지로 `E_RUNTIME`으로 실행이 중단됩니다. `f64`·`f32`나 단위 수량에 사용하면 `E_TYPE` 또는 `E_UNIT`이 발생합니다. 실수의 나머지 연산은 설계 명세에 정의되어 있지 않아 프로토타입에서도 허용하지 않습니다. [정수와 실수](language.ko.md#정수와-실수)
 
 ### 문자열을 숫자로 변환하려면 어떻게 해야 하나요?
 
-문자열에서 숫자를 파싱하는 내장 함수는 아직 없습니다. 현재는 입력을 코드 문자열로 받아 `match`로 값에 매핑하는 방식을 사용합니다. [실습](tutorial.ko.md#4단계-입력을-읽고-테스트-붙이기)에서도 이 방식을 사용합니다.
+`stdlib/salus/strings.sal`의 `strings::parse_i32`·`strings::parse_i64` 또는 내장 `text::parse_i32`·`text::parse_i64` 함수를 사용할 수 있습니다. 고정 기호 토큰은 [실습](tutorial.ko.md#4단계-입력을-읽고-테스트-붙이기)처럼 `match`로 매핑하는 방식도 함께 쓸 수 있습니다.
 
 ### 구조체를 전달했더니 `E_MOVE`가 발생합니다.
 
@@ -106,7 +106,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### `check`는 통과했는데 `build`나 `run --engine mir`가 `E_MIR`로 실패합니다.
 
-MIR lowering 패스가 해당 구문을 아직 lowering하지 못하는 경우입니다. AST 인터프리터(`salus run`)로는 실행할 수 있습니다. 디버거, 실행 기록, 네이티브 빌드는 모두 MIR을 기반으로 하므로, 이 도구들을 사용하려면 해당 구문을 지원하는 형태로 바꾸어 작성해야 합니다.
+MIR lowering 패스가 해당 구문을 아직 lowering하지 못하는 경우입니다. AST 인터프리터(`salus run`, `run --record`, `replay --engine ast` 포함)로는 실행할 수 있지만, 대화형 디버거(`salus debug`)와 네이티브 빌드는 MIR을 기반으로 하므로 이 도구들을 사용하려면 해당 구문을 지원하는 형태로 바꾸어 작성해야 합니다.
 
 ### 오류의 상세 내용을 사용자에게 알리려면 어떻게 해야 하나요? `main`이 `Err`를 반환하면 메시지가 한 줄뿐입니다.
 
@@ -150,7 +150,7 @@ MIR lowering 패스가 해당 구문을 아직 lowering하지 못하는 경우�
 
 ### 실행 엔진이 3개인데 어떤 것을 사용해야 하나요?
 
-일상적인 실행에서는 `salus run`(AST)이 가장 빠릅니다. 디버거와 실행 기록 리플레이는 MIR 인터프리터 위에서 동작합니다. `salus build`는 소스 파일 없이 단독 실행할 수 있는 바이너리를 생성합니다. 커밋 전에는 `salus test --engines=both`로 3개 실행 엔진의 결과가 동일한지 확인하는 것을 권장합니다. [실행 방식 고르기](tools.ko.md#실행-방식-고르기)
+일상적인 실행에서는 `salus run`(AST)이 가장 빠르며 `--record` 및 `replay --engine ast`도 지원합니다. 대화형 디버거(`salus debug`)는 MIR 인터프리터 위에서 동작하며, 비릴리스 `salus build` 실행 파일도 `--record`를 지원합니다(`--release`에서는 `CL-01`에 따라 차단됨). `salus build`는 소스 파일 없이 단독 실행할 수 있는 바이너리를 생성합니다. 커밋 전에는 `salus test --engines=both`로 3개 실행 엔진의 결과가 동일한지 확인하는 것을 권장합니다. [실행 방식 고르기](tools.ko.md#실행-방식-고르기)
 
 ### `E_TEST_DIFF`가 발생했습니다. 사용자 코드가 잘못된 것인가요?
 

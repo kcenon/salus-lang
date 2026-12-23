@@ -66,7 +66,7 @@ AST·MIR과 네이티브 참조 모드는 CPU job을 하나씩 실행합니다. 
 
 ### 4.4.2 혼합 실행(mixed mode)
 
-> **시제품 기능 경계 (Pre-Alpha)**: 아래 v1 혼합 실행 목표와 달리, 현재 시제품의 AST 및 MIR 인터프리터는 동적 `extern "C"` 디스패치를 수행하지 않습니다. `salus run`(AST 또는 `--engine mir`)에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단과 함께 fail-closed 종료합니다. `extern "C"` 기반 9개 `stdlib/salus/` 모듈(`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 `salus build`를 사용해야 하며, 나머지 14개 순수·내장 모듈은 3개 실행 엔진에서 동일하게 실행됩니다.
+> **시제품 기능 경계 (Pre-Alpha)**: 아래 v1 혼합 실행 목표와 달리, 현재 시제품의 AST 및 MIR 인터프리터는 동적 `extern "C"` 디스패치를 수행하지 않습니다. `salus run`(AST 또는 `--engine mir`)에서 `extern "C"` 함수를 호출하면 인자를 평가한 뒤 `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)` 진단과 함께 fail-closed 종료합니다. `extern "C"` 기반 8개 `stdlib/salus/` 모듈(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 `salus build`를 사용해야 하며, 나머지 16개 모듈(순수 10종 + `crypto`·`tui` 포함 내장·`LiveIo` 6종)은 전체 24개 표준 라이브러리 모듈 중 3개 실행 엔진 모두에서 동일하게 실행됩니다.
 
 - 표준 라이브러리 중 무거운 부분은 미리 컴파일한 네이티브 모듈로 배포합니다. 코덱, 암호, `med.render`, 선형대수가 여기에 해당하며, 인터프리터는 FFI로 이들을 호출합니다.
 - 덕분에 인터프리터에서도 볼륨 렌더링과 JPEG 2000 디코딩은 네이티브 속도로 동작합니다. 느린 구간은 **지금 수정하고 있는 사용자 코드**뿐입니다.

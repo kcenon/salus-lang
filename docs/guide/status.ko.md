@@ -39,7 +39,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 | **패턴** | exhaustive `match`(리터럴, 범위, 문자열, 제네릭·일반 열거형, `\|`, 가드, borrow된 스칼라 역참조), `if let`, `while let`, `let ... else` |
 | **안전 타입** | UCUM 단위 수량(임상·표준 단위 31종, 지수, `mcg` 별칭(alias), `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal 범위 타입(정수·`f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 로그 기반 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
 | **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), CFG NLL 기반 지역 `&T`/`&mut T`, 호출 지점 aliasing 검사를 포함한 일반·전달 `&mut T` 매개변수, 개별 필드 borrow 분할(disjoint field borrow), 구별되는 FFI 원시 포인터 타입(`*const T`/`*mut U`), 댕글링 차단 `&T` 참조 반환, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()` + `.clone()`, `pre`/`post`/`assert` 계약 |
-| **동시성** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `AtomicI32`, 태스크 스코프, `Channel<i32>`, 우선순위 CPU job, 가상 시계·타임아웃, `task::supervise`, `Send`/`Sync` 검사 |
+| **동시성** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, `AtomicI32`, 태스크 스코프, `Channel<T>`, 우선순위 CPU job, 가상 시계·타임아웃, `task::supervise`, `Send`/`Sync` 검사 |
 
 ### 도구와 런타임
 

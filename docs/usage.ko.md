@@ -88,7 +88,7 @@ python3 -IB tools/verify.py --changed --base main   # 비교 기준을 바꾼다
 python3 -IB tools/verify.py --full                  # pull request 직전에 한 번: 모든 단계
 ```
 
-- `--fast`는 기본 검증(빌드와 검증 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 단계만 실행합니다. 지금은 `lint`(컴파일러 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 테스트, 진단 카탈로그, CLI 계약, 문서 검사와 그 테스트, 설계 문법, 테스트 파일 등록 검사, M1의 테스트 세트(corpus)·사전, M2 대조, G2 감사·프로토타입 관찰, G1 사전 점검(dry run) 내보내기 경계, 도구 테스트 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)입니다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 테스트, 검증 스크립트 자체 테스트는 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남습니다.
+- `--fast`는 기본 검증(빌드와 검증 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 `90`개 단계(전체 `152`개 중)만 실행합니다. 지금은 `lint`(컴파일러 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 테스트, 진단 카탈로그, CLI 계약, 문서 검사와 그 테스트, 설계 문법, 테스트 파일 등록 검사, M1의 테스트 세트(corpus)·사전, M2 대조, G2 감사·프로토타입 관찰, G1 사전 점검(dry run) 내보내기 경계, 도구 테스트 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)입니다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 테스트, 검증 스크립트 자체 테스트는 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남습니다.
 - `--changed`는 `기준...HEAD`의 차이, 커밋하지 않은 변경, 추적하지 않는 새 파일을 합친 경로 목록으로 단계를 고릅니다. 이름을 바꾼 파일은 옛 경로와 새 경로를 둘 다 봅니다. 단계마다 그 단계가 읽는 경로를 `tools/verify.py`의 `STAGE_INPUTS`에 적어 두었고, 바뀐 경로가 하나라도 걸리는 단계만 실행합니다. 예를 들어 `docs/` 아래의 Markdown만 바뀌면 저장소 문서를 훑는 단계(`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`)는 실행하고 컴파일러만 쓰는 단계(`cli`, 새니타이저 단계 등)는 건너뜁니다. `examples`는 `docs/usage.md`에 적힌 문구가 그대로 있는지와 그 문구의 줄·바이트 수치를 대조하므로 `docs/usage.md`나 `README.md`가 바뀌면 함께 실행됩니다.
 - 불확실하면 더 많이 실행하는 쪽으로 정했습니다. `tools/verify.py`(단계 정의와 대응표가 이 파일에 있습니다), `compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`이 바뀌었거나, 내용을 읽는 단계가 대응표에 없는 경로가 하나라도 있으면 아무것도 건너뛰지 않습니다. 테스트 파일의 이름만 훑는 `suite-registry`의 `tests/`·`review/`처럼 넓은 항목(`Broad`)에만 걸리는 경로도 여기에 듭니다. 그런 항목은 단계를 실행하기는 하지만 그 경로를 아는 경로로 치지 않습니다. 예를 들어 `tests/` 아래의 새 도우미, `review/` 아래의 새 디렉터리, `examples/` 아래의 `.sal`·`.md`·`.salproj`가 아닌 새 파일은 전체를 실행합니다. 그 사유는 출력의 `전체 실행 · …` 줄과 JSON의 `selection.full_reason`에 남습니다. 읽는 경로를 다 확인하지 못한 단계(`coverage-tool`·`mutate-tool`·`quality-tool`)는 늘 실행합니다. 대응표가 테스트 파일의 경로를 덮는지 보는 검사가 `verify-tests`에 있어, `tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`도 실행됩니다. 바뀐 경로가 없으면 늘 도는 단계만 실행하고, 비교 기준을 잘못 준 경우가 눈에 띄도록 출력에 `경고 · … 바뀐 경로가 없다`가, JSON에 `selection.warning`이 남습니다. 저장소 최상위의 `.vscode/`는 `.gitignore`에 넣어 편집기 설정 파일이 새 파일로 잡히지 않게 했습니다.
 - `--fast`·`--changed`가 건너뛴 단계는 상태 `skipped`("건너뜀")와 사유로 남고 통과로 세지 않습니다. 실행한 단계가 모두 통과하면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `selective`이고, 사람용 출력의 마지막 줄 가까이에 `선택 실행 · 건너뛴 단계 N개`가 나옵니다. 빠진 단계(`--allow-missing-tool`)도 함께 있으면 `status`는 `selective`이고 빠진 단계는 `unavailable_stages`에 따로 남습니다. `--changed`가 위 규칙으로 전체를 실행했으면 건너뛴 단계가 없어 `status`는 `--full`과 같은 `passed`·`incomplete`지만 `mode`는 `changed`입니다. `tools/quality.py`는 `mode`가 `full`인 결과만 단계 지표로 사용합니다.
@@ -96,7 +96,7 @@ python3 -IB tools/verify.py --full                  # pull request 직전에 한
 - JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검증 사례)가 있습니다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없습니다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라집니다. 단계별 실측은 [컴파일러 품질 지표](prereg/toolchain-quality.ko.md#단계별-소요-시간과-단계-선택)에 있습니다.
 - pull request를 올리기 직전의 마지막 확인은 `--full`입니다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않습니다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 실행하고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 실행합니다.
 
-`lint` 단계는 `python3 -B tools/lint.py`를 실행합니다. `compiler/prototype/*.cpp`를 `clang++ -fsyntax-only`로 파일마다 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올립니다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했습니다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 셉니다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2입니다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 셉니다. 경고 목록은 Apple clang 21에서 정했습니다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적습니다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남깁니다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝납니다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했습니다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했습니다(실행해 보지 못한 검사 구성은 넣지 않습니다).
+`lint` 단계는 `python3 -B tools/lint.py`를 실행합니다. `compiler/prototype/**/*.cpp`를 재귀적으로(`rglob("*.cpp")`) 파일마다 `clang++ -fsyntax-only`로 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올립니다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했습니다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 셉니다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2입니다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 셉니다. 경고 목록은 Apple clang 21에서 정했습니다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적습니다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남깁니다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝납니다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했습니다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했습니다(실행해 보지 못한 검사 구성은 넣지 않습니다).
 
 ## 위해 통제 하나를 검증하기
 
@@ -123,7 +123,7 @@ python3 -B tools/coverage.py --json /tmp/coverage.json
 python3 -B tools/coverage.py --with-cli --exclude-test "cli:클래스.메서드=사유"
 ```
 
-`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 스위트 8개를 실행한 뒤 스위트별 합계와 파일별 줄·분기 표를 출력합니다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸립니다. 스위트가 하나라도 실패하면 수치 대신 실패한 테스트를 보여 주고 종료 코드 1로 끝납니다. 환경 때문에 실행할 수 없는 테스트는 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 테스트는 보고서에 남습니다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나옵니다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나옵니다. 디렉터리를 훑는 테스트의 수치가 그 항목에 따라 달라질 수 있기 때문입니다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1입니다. `tools/verify.py`의 단계가 아니어서 `--full`에서는 실행되지 않습니다.
+`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 스위트 9개(`unit`, `golden`, `diagnostics`, `cli-contract`, `declarative-sal-runner`, `examples`, `claims`, `g2-engines`, `g2-parity`)를 실행한 뒤 스위트별 합계와 파일별 줄·분기 표를 출력합니다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸립니다. 스위트가 하나라도 실패하면 수치 대신 실패한 테스트를 보여 주고 종료 코드 1로 끝납니다. 환경 때문에 실행할 수 없는 테스트는 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 테스트는 보고서에 남습니다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나옵니다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나옵니다. 디렉터리를 훑는 테스트의 수치가 그 항목에 따라 달라질 수 있기 때문입니다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1입니다. `tools/verify.py`의 단계가 아니어서 `--full`에서는 실행되지 않습니다.
 
 ## 처리계 소스에 변이 넣어 보기
 
@@ -135,7 +135,7 @@ python3 -B tools/mutate.py --file ownership.cpp --workers 4
 python3 -B tools/mutate.py --file ownership.cpp --summary
 ```
 
-판정 스위트가 등록된 파일은 `ownership.cpp`와 `units.cpp`입니다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뜁니다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 테스트를 더한 뒤 생존 변이만 다시 판정합니다. 환경 때문에 실행할 수 없는 테스트는 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남습니다. 스위트에 없는 테스트 이름을 주면 종료 코드 2로 멈춥니다. `--suites cli --results 다른파일.json`은 등록한 판정 스위트 대신 그 스위트 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남습니다. 잡힌 변이의 기록에는 실패한 테스트 ID가 함께 남습니다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸습니다. 동치 변이(equivalent mutant)로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적습니다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 스위트 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143입니다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌립니다. `tools/verify.py`의 단계가 아닙니다.
+판정 스위트가 등록된 파일(총 `8`종)은 `spatial.cpp`, `i32.cpp`, `units.cpp`, `ownership.cpp`, `cli_pkg.cpp`, `engine_checker_calls.cpp`, `mir_lower.cpp`, `mir_llvm.cpp`입니다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뜁니다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 테스트를 더한 뒤 생존 변이만 다시 판정합니다. 환경 때문에 실행할 수 없는 테스트는 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남습니다. 스위트에 없는 테스트 이름을 주면 종료 코드 2로 멈춥니다. `--suites cli --results 다른파일.json`은 등록한 판정 스위트 대신 그 스위트 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남습니다. 잡힌 변이의 기록에는 실패한 테스트 ID가 함께 남습니다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸습니다. 동치 변이(equivalent mutant)로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적습니다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 스위트 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143입니다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌립니다. `tools/verify.py`의 단계가 아닙니다.
 
 변이 컴파일러는 일부러 고장 낸 프로그램이므로, 테스트 중에 SIGSEGV나 SIGABRT로 종료될 수 있습니다. macOS에서는 그때마다 크래시 리포트가 `~/Library/Logs/DiagnosticReports`에 `.ips` 파일로 남고, 설정에 따라 대화 상자도 뜹니다. 변이의 판정은 테스트 결과로 하므로 이 리포트와 무관합니다. 자식 프로세스의 예외 포트를 비워 보고를 막는 방법이 알려져 있으나 이 도구는 그 방법을 쓰지 않고 리포트가 생기는 대로 둡니다. 대화 상자를 끄는 것은 사용자가 직접 정할 기계 설정입니다. 끄려면 `defaults write com.apple.CrashReporter DialogType none`, 되돌리려면 `defaults write com.apple.CrashReporter DialogType crashreport`를 실행합니다. 이 설정은 대화 상자만 바꾸며 `.ips` 파일은 계속 남습니다.
 
@@ -2280,6 +2280,26 @@ clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
 ```
 
 직접 링크한 `balance-direct`는 `replies 3, total -1`을 출력하고 기록한다. 빌드할 때 `--trace-result`를 주지 않았으므로 `result` 줄은 없고, `--info`는 `{"version":1,"engine":"native","input":"external","events":0}`, 재생의 `--trace-result`는 `result i32:-33`이다. 입출력을 쓰는 `reply_balance`에 `--no-salus-runtime`을 주면 IR을 내지 않고 `salus: --no-salus-runtime: this program calls the Salus runtime; link the ordinary emit-llvm output with libsalus_rt.a or use salus build`, 종료 코드 2다. 런타임을 부르지 않는 `quiet`는 아카이브 없이 링크된다. 그 진입점은 각 인수를 `--record`·`--embed-input`과 비교할 뿐이므로, 두 기록 옵션이 없으면 다른 인수(`anything`, `--input x`)는 무시하고 종료 코드 0이다. 어느 자리에든 `--record`나 `--embed-input`이 있으면 `salus: this executable was emitted with --no-salus-runtime and cannot record; build it with salus build, or link emit-llvm output without that option to libsalus_rt.a`, 종료 코드 2이고 기록 파일을 만들지 않는다. 같은 `quiet.sal`을 `salus build`로 빌드하면 기록하며, 재생의 `--trace-result`는 `result i32:-12`다.
+
+## 추가 CLI 하위 명령 (프로젝트 생성·정적 감사·패키징·릴리스 증거)
+
+`check`, `run`, `build`, `emit-llvm`, `test`, `trace`, `verify`, `fmt`, `repl`, `debug`, `replay`, `pkg`(`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`), 에디터 보조 명령(`inspect`, `lsp`, `project`, `sources`) 외에 다음 하위 명령을 지원합니다:
+
+| 하위 명령 | 구문 및 역할 |
+|---|---|
+| `new` | `salus new [--template basic\|minimal\|service\|gateway] [--backend standalone\|kcenon] DIR` — 새 Salus 프로젝트 생성 |
+| `doc` | `salus doc [--json \| --markdown] FILE\|DIR` — 문서 주석을 JSON 또는 Markdown으로 추출 |
+| `lint` | `salus lint [--json] [--library] [--deny-warnings] FILE` — 추가 정적 안전·스타일 린트 검사 |
+| `audit` | `salus audit [--json] [--library] [--backend standalone\|kcenon] [--safety-class A\|B\|C] FILE` — `unsafe` 블록·`extern "C"`·평문 표기 요약 |
+| `bindgen` | `salus bindgen [--json] HEADER.h` — C 헤더로부터 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `units` | `salus units format [--kind dose\|measurement] VALUE UNIT` / `salus units parse-entry [--allow-alias a=b,...] ENTRY` — 임상 단위 형식화 및 파싱 |
+| `coverage-matrix` | `salus coverage-matrix [--json] [--library] FILE` — 함수별 문장·분기 추적성 커버리지 요약 |
+| `sbom` | `salus sbom [--json] [--format cyclonedx\|spdx] [--backend standalone\|kcenon] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — CycloneDX 1.5 / SPDX 2.3 SBOM 생성 |
+| `provenance` | `salus provenance -b BINARY [--json] [--backend standalone\|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |
+| `verify-binary` | `salus verify-binary --provenance PROV.json [--policy fail-closed\|degraded] BINARY` — 빌드된 바이너리를 `salus.provenance.v1` 해시와 대조 검증 |
+| `evidence` | `salus evidence --binary BIN --safety-class A\|B [--backend standalone\|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] [--usability-handoff FILE] -o OUT_DIR FILE.salproj\|FILE.sal` — `salus.evidence.v1` 릴리스 검증 번들 생성 |
+| `seal` | `salus seal --consent ID [--retention 1..90] [--channel diag\|ops\|audit\|security] (--key-file FILE \| --key KEY \| SALUS_SEAL_KEY) -o BUNDLE INPUT` — 동의된 진단 번들 AEAD 암호화 봉인 |
+| `unseal` | `salus unseal (--key-file FILE \| --key KEY \| SALUS_SEAL_KEY) [--meta-only] [--now-unix SECS] BUNDLE` — 봉인된 진단 번들 복호화 및 검증 |
 
 ## 진단의 위치를 읽고 예제 고치기
 

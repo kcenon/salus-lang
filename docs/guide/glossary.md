@@ -11,7 +11,7 @@ This glossary collects terms used across the repository's documentation, ordered
 | Ownership | The rule that a value has only one owning binding at a time. When the owner leaves scope, the value is released |
 | Move | Transferring ownership of a value to another binding or function. Using the original binding afterward produces `E_MOVE` |
 | Borrow | Granting access via `&` without transferring ownership. A shared borrow allows reading; an exclusive borrow (`&mut self`) allows writing |
-| Borrow checking Phase 1 / Phase 2 | Phase 1 is the currently implemented scope (shared borrows in synchronous functions, `&mut self`, etc.). Phase 2 covers general `&mut` references, storing references, and borrows passed to tasks, and is scheduled for P3 |
+| Borrow checking Phase 1 / Phase 2 | Phase 1 covers CFG NLL local `&T`/`&mut T` borrows, general & forwarded `&mut T` parameters, disjoint field borrows, `[T; N]` / `&mut Vec` indexing, and `&T` returns. Phase 2 covers storing references inside structs and task-spanning borrows (planned) |
 | Destructor | `~Type() { ... }`. Runs once when the owner's lifetime ends. Multiple values are released in reverse creation order |
 | RAII | The C++ idiom of tying resource acquisition and release to value lifetimes. Salus destructors follow this model |
 | Receiver | The `self` parameter of a method: `&self` (read), `&mut self` (write), or `self` (takes ownership) |
@@ -34,7 +34,7 @@ This glossary collects terms used across the repository's documentation, ordered
 | CPU job | Pure computation submitted with `s.spawn_parallel(...)`. Runs on worker threads in native builds |
 | Owned future | `async move { ... }`. Deferred work that owns captured outer values |
 | Virtual tick | The prototype's unit of time. Not a wall clock; advances to the next deadline only when no task is ready to run |
-| `unsafe` | A block isolating operations not guaranteed by the checker. Design-only and not yet implemented |
+| `unsafe` | Block isolating `extern "C"` FFI or unchecked operations not guaranteed by the safe checker; requires `#[safety("...")] unsafe { ... }` rationale attribute |
 | UB (Undefined Behavior) | Behavior whose result is unspecified by the language. Eliminating UB in safe code is a design goal |
 
 ## Implementation and Tools
@@ -64,7 +64,7 @@ This glossary collects terms used across the repository's documentation, ordered
 | doccheck | Tool (`tools/doccheck`) that checks claim tags and examples in documentation |
 | Verification script | `tools/verify.py`. Runs the prototype's baseline verification cases in one command |
 | Sanitizers | Runtime instrumentation for detecting memory errors and undefined behavior (ASan, UBSan) |
-| Hardening | Build settings that make exploitation harder. Corresponds to `build --release` in the design and is not yet implemented |
+| Hardening | Build settings (`salus build --release`) enabling `-O3`, PIE, stack-protector, symbol stripping, and release trace/record guards (`CL-01`); binary signing is a separate release step |
 
 ## Project Progress
 
@@ -121,7 +121,7 @@ This glossary collects terms used across the repository's documentation, ordered
 | LPS / RAS | Patient-based coordinate systems whose positive axes point Left-Posterior-Superior and Right-Anterior-Superior, respectively |
 | Loopback | Communication restricted to the same machine. DICOM exercises in this repository use plaintext loopback only |
 | IEC 62304 | Software lifecycle standard for medical devices, classifying software into safety classes A, B, and C |
-| Safety class profile | Design feature (`#![safety_class(B)]`) enabling compiler-enforced coding rules per safety class. Not yet implemented |
+| Safety class profile | Compiler-checked profile annotation (`#![safety_class(A\|B\|C)]`) enforcing Class A/B/C static rules across `typeck`, `modules`, and LLVM codegen (`#[init]`, `#[bounded(N)]`, `#[req]`) |
 | Hazard / Risk control | A hazard is a potential source of harm; a risk control reduces that risk. Linked in source code via `#[risk_control("RC-...", hazard = "HZ-...")]` |
 | SOUP | Software of Unknown Provenance: off-the-shelf software not developed for medical use, requiring evaluation before adoption |
 | SBOM | Software Bill of Materials |

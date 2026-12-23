@@ -264,7 +264,7 @@ salus run --input orders.txt check.sal
 - The `// stdin: ...` comment on line 3 is a marker read by this guide's automated test runner; it is not a language feature and can be removed.
 - `io::read_line()` includes the trailing newline and returns an empty string at EOF. `text::field(raw, "\n", 0)` strips the newline.
 - Blank lines are skipped with `continue`, and `S|STD` after `END` is never read.
-- There is no built-in string-to-number parser yet, so paces are passed as symbolic codes (`SLOW`, `STD`, `STAT`) rather than numbers.
+- There is no implicit conversion from `str`, so this step maps symbolic pace codes (`SLOW`, `STD`, `STAT`) with `match`; when parsing numeric strings, use `strings::parse_i32` / `strings::parse_i64` (from `salus.strings`) or `text::parse_i32` / `text::parse_i64`.
 - `#[test]` functions live in the same file as `main`. `PumpRate::of(...)` is a compile-time-checked constructor for constant values.
 
 ## Step 5: Verifying with the Tools
@@ -322,7 +322,7 @@ salus build -o check check.sal
 ./check < orders.txt
 ```
 
-The output matches the interpreter, and the built binary runs without `salus` or the source file. Note that current `build` outputs are for development only; signed, hardened release builds (`build --release`) are still in the design stage.
+The output matches the interpreter, and the built binary runs without `salus` or the source file. Use `salus build --release -o check check.sal` for `-O3` optimization, PIE, stack-protector, symbol stripping, and release trace/record guards (`CL-01`); binary code signing and product deployment qualification remain separate release processes (`SECURITY.md`, `07-regulatory.md`).
 
 ## Step 6: Inspecting with the Debugger
 
