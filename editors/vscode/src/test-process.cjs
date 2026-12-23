@@ -19,7 +19,7 @@ function reportedFile(d, file) {
 }
 
 // 프로세스 종료 코드와 보고서의 사례·오류를 함께 검사한다. 형식이 깨진 JSON이나 중단된 실행을 테스트 통과로 표시하지 않게 한다.
-function readReport(bytes, status, file, names, engines, verifies) {
+function readReport(bytes, status, file, names, engines, verifies, testId) {
   try {
     const report = JSON.parse(bytes);
     if (report.salusTests !== 1 || report.engines !== engines || !Array.isArray(report.cases) || !Array.isArray(report.errors) ||
@@ -28,6 +28,7 @@ function readReport(bytes, status, file, names, engines, verifies) {
     for (const t of report.cases) {
       if (t.file !== file || !identifier.test(t.name) || !names.has(t.name) || seen.has(t.name) ||
           (verifies && (!Array.isArray(t.verifies) || !t.verifies.includes(verifies))) ||
+          (testId && t.test_id !== testId) ||
           !(t.status === "passed" && !t.failure || t.status === "failed" && issue(t.failure))) throw new Error();
       seen.add(t.name);
     }
@@ -44,13 +45,14 @@ const unknownOption = /^salus test: invalid test option or extra path/m;
 // 선택한 테스트와 입력을 컴파일러에 전달한다. 취소 시 네이티브 빌드를 포함한 자식 작업의 수명을 함께 관리한다.
 // project(.salproj)를 주면 file이 속한 프로젝트의 entry 디렉터리를 모듈 뿌리로 쓴다. 실행 범위는 file과
 // names 그대로이며 프로젝트의 다른 checks 소스는 실행하지 않는다.
-async function runSuite(executable, file, names, engines, clang, signal, inputFile, verifies, project) {
+async function runSuite(executable, file, names, engines, clang, signal, inputFile, verifies, project, testId) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "salus-test-"));
   try {
     if (signal.aborted) throw new Error(t("Test run cancelled."));
     const args = ["test", "--json", "--engines=" + engines];
     if (inputFile) args.push("--input", inputFile);
     if (verifies) args.push("--verifies", verifies);
+    if (testId) args.push("--test-id", testId);
     for (const name of names) args.push("--filter", name);
     if (project) args.push("--project", project);
     args.push(file);
@@ -85,9 +87,9 @@ async function runSuite(executable, file, names, engines, clang, signal, inputFi
           // --project를 모르는 이전 컴파일러는 보고서 없이 사용법 오류로 끝난다. 그 컴파일러는 로컬 모듈도 모르므로
           // 프로젝트 문맥 없이 같은 파일·이름만 다시 실행한다. 새 컴파일러의 소속 거부 등은 그대로 오류다.
           if (project && status === 2 && size === 0 && unknownOption.test(stderr)) {
-            return resolve(runSuite(executable, file, names, engines, clang, signal, inputFile, verifies));
+            return resolve(runSuite(executable, file, names, engines, clang, signal, inputFile, verifies, undefined, testId));
           }
-          resolve(readReport(Buffer.concat(chunks).toString("utf8"), status, file, new Set(names), engines, verifies));
+          resolve(readReport(Buffer.concat(chunks).toString("utf8"), status, file, new Set(names), engines, verifies, testId));
         } catch (error) { reject(error); }
       });
     });

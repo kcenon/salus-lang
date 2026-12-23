@@ -10,6 +10,7 @@ const { t } = require("./i18n.cjs");
 function activateTesting(context) {
   const controller = vscode.tests.createTestController("salus-tests", "Salus");
   const jobs = new Map(), runs = new Set(), manifests = new Map();
+  const verifiesByTest = new WeakMap(), testIdByTest = new WeakMap();
   const supported = uri => ["file", "vscode-remote"].includes(uri.scheme) && uri.path.endsWith(".sal");
   const opened = uri => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
 
@@ -60,11 +61,23 @@ function activateTesting(context) {
       file.error = undefined;
       for (const test of tests) {
         const range = test.range;
-        const item = file.children.get(test.name) || controller.createTestItem(test.name, test.name, uri);
+        const testId = typeof test.test_id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(test.test_id)
+          ? test.test_id : undefined;
+        const label = testId ? `[${testId}] ${test.name}` : test.name;
+        let item = file.children.get(test.name);
+        if (item) {
+          item.label = label;
+        } else {
+          item = controller.createTestItem(test.name, label, uri);
+        }
         item.range = new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
         const ids = Array.isArray(test.verifies) ? test.verifies.filter(id =>
           typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) : [];
-        item.tags = ids.map(id => new vscode.TestTag(id));
+        verifiesByTest.set(item, ids);
+        if (testId) testIdByTest.set(item, testId);
+        else testIdByTest.delete(item);
+        const tags = testId && !ids.includes(testId) ? [testId, ...ids] : ids;
+        item.tags = tags.map(id => new vscode.TestTag(id));
         item.description = ids.length ? ids.join(", ") : undefined;
         file.children.add(item);
         names.add(item.id);
@@ -120,7 +133,7 @@ function activateTesting(context) {
   }
 
   // 선택한 트리 항목을 파일별로 묶고 사례별 결과를 원래 테스트 항목에 돌려준다. 한 파일의 실패를 다른 테스트의 실패로 표시하지 않는다.
-  async function runTests(request, token, engines, verifies) {
+  async function runTests(request, token, engines, verifies, testId) {
     const run = controller.createTestRun(request);
     const abort = new AbortController();
     runs.add(abort);
@@ -163,7 +176,7 @@ function activateTesting(context) {
           const owner = await findProject(compiler, uri.fsPath, folder, abort.signal, manifests);
           tests.forEach(t => run.started(t));
           const report = await runSuite(compiler, uri.fsPath, tests.map(t => t.id), engines, clang, abort.signal,
-            input && path.resolve(base, input), verifies, owner?.manifest);
+            input && path.resolve(base, input), verifies, owner?.manifest, testId);
           const cases = new Map(report.cases.map(c => [c.name, c]));
           for (const test of tests) {
             const result = cases.get(test.id);
@@ -194,30 +207,43 @@ function activateTesting(context) {
     profiles.set(engine, controller.createRunProfile(name, vscode.TestRunProfileKind.Run,
       (request, token) => runTests(request, token, engine), engine === "ast"));
   }
-  async function testFile(arg, chooseId) {
+  async function testFile(arg, mode) {
     const uri = await savedSource(arg);
     if (!uri) return;
     const file = await currentFile(uri);
     if (!file) { vscode.window.showInformationMessage(t("No #[test] functions found in this file.")); return; }
-    let include = [file], verifies;
-    if (chooseId && !file.error) {
+    let include = [file], verifies, testId;
+    if ((mode === true || mode === "verifies") && !file.error) {
       const byId = new Map();
       file.children.forEach(item => {
-        for (const tag of item.tags) {
-          if (!byId.has(tag.id)) byId.set(tag.id, []);
-          byId.get(tag.id).push(item);
+        for (const id of verifiesByTest.get(item) || []) {
+          if (!byId.has(id)) byId.set(id, []);
+          byId.get(id).push(item);
         }
       });
       if (!byId.size) { vscode.window.showInformationMessage(t("No #[verifies] tests found in this file.")); return; }
       verifies = await vscode.window.showQuickPick([...byId.keys()].sort(), {title: t("Requirement or Risk Control ID to Test")});
       if (!verifies) return;
       include = byId.get(verifies);
+    } else if (mode === "test-id" && !file.error) {
+      const byTestId = new Map();
+      file.children.forEach(item => {
+        const id = testIdByTest.get(item);
+        if (id) {
+          if (!byTestId.has(id)) byTestId.set(id, []);
+          byTestId.get(id).push(item);
+        }
+      });
+      if (!byTestId.size) { vscode.window.showInformationMessage(t("No #[test(\"ID\")] functions found in this file.")); return; }
+      testId = await vscode.window.showQuickPick([...byTestId.keys()].sort(), {title: t("Test ID to Run")});
+      if (!testId) return;
+      include = byTestId.get(testId);
     }
     const configured = vscode.workspace.getConfiguration("salus.test", uri).get("engines", "ast");
     const engine = profiles.has(configured) ? configured : "ast";
     const request = new vscode.TestRunRequest(include, undefined, profiles.get(engine));
     const token = new vscode.CancellationTokenSource();
-    try { return await runTests(request, token.token, engine, verifies); }
+    try { return await runTests(request, token.token, engine, verifies, testId); }
     finally { token.dispose(); }
   }
   controller.resolveHandler = item => item ? discover(item.uri) : discoverAll();
@@ -237,6 +263,7 @@ function activateTesting(context) {
     }),
     vscode.commands.registerCommand("salus.testFile", arg => testFile(arg, false)),
     vscode.commands.registerCommand("salus.testById", arg => testFile(arg, true)),
+    vscode.commands.registerCommand("salus.testByTestId", arg => testFile(arg, "test-id")),
     new vscode.Disposable(() => { for (const j of jobs.values()) j.abort(); for (const j of runs) j.abort(); }));
   for (const doc of vscode.workspace.textDocuments) discover(doc.uri);
 }

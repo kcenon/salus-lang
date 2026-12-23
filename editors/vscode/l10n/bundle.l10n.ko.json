@@ -340,5 +340,17 @@
   "Locals": "지역 변수",
   "Expressions are not evaluated; enter only a local variable name in the current frame.": "식은 평가하지 않습니다. 현재 프레임의 지역 변수 이름만 입력하세요.",
   "Local variable not found in current frame.": "현재 프레임에 없는 지역 변수입니다.",
-  "Cannot pause while running without debugging.": "디버깅 없이 실행하는 중에는 일시 중지할 수 없습니다."
+  "Cannot pause while running without debugging.": "디버깅 없이 실행하는 중에는 일시 중지할 수 없습니다.",
+  "Open or create a .salproj file to run project commands.": "프로젝트 명령을 실행하려면 .salproj 파일을 열거나 만드세요.",
+  "Select Salus Project Manifest": "Salus 프로젝트 매니페스트 선택",
+  "Build Project": "프로젝트 빌드",
+  "{0} succeeded. Offline report generated.": "{0}이(가) 완료되었고 오프라인 보고서가 생성되었습니다.",
+  "Open Report": "보고서 열기",
+  "{0} succeeded.": "{0}이(가) 완료되었습니다.",
+  "{0} failed (exit code {1}). Check the report and terminal.": "{0}이(가) 실패했습니다(종료 코드 {1}). 보고서와 터미널을 확인하세요.",
+  "{0} failed (exit code {1}). Check the task terminal.": "{0}이(가) 실패했습니다(종료 코드 {1}). 작업 터미널을 확인하세요.",
+  "No generated Salus reports found. Run Build Project or Verify Project first.": "생성된 Salus 보고서가 없습니다. 먼저 프로젝트 빌드 또는 검증을 실행하세요.",
+  "Open Salus Report": "Salus 보고서 열기",
+  "No #[test(\"ID\")] functions found in this file.": "이 파일에서 #[test(\"ID\")] 함수를 찾지 못했습니다.",
+  "Test ID to Run": "실행할 테스트 ID"
 }
