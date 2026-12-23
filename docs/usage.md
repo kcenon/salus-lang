@@ -2290,7 +2290,7 @@ In addition to `check`, `run`, `build`, `emit-llvm`, `test`, `trace`, `verify`, 
 |---|---|
 | `new` | `salus new [--template basic\|minimal\|service\|gateway] [--backend standalone\|kcenon] DIR` — Scaffolds a new Salus project. |
 | `doc` | `salus doc [--json \| --markdown] FILE\|DIR` — Extracts documentation comments in JSON or Markdown format. |
-| `lint` | `salus lint [--json] [--library] [--deny-warnings] FILE` — Runs additional static safety and style lint checks. |
+| `lint` | `salus lint [--json] [--library] [--deny-warnings] [--include-stdlib] FILE` — Runs additional static safety and style lint checks (imported `salus.*` stdlib modules are skipped by default unless `--include-stdlib` is passed; direct linting of a stdlib file is unaffected). |
 | `audit` | `salus audit [--json] [--library] [--backend standalone\|kcenon] [--safety-class A\|B\|C] FILE` — Summarizes `unsafe` blocks, `extern "C"` declarations, and plaintext markers. |
 | `bindgen` | `salus bindgen [--json] HEADER.h` — Generates Salus `extern "C"` FFI binding declarations from a C header. |
 | `units` | `salus units format [--kind dose\|measurement] VALUE UNIT` / `salus units parse-entry [--allow-alias a=b,...] ENTRY` — Formats and validates clinical unit expressions. |
