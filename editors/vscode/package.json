@@ -56,7 +56,14 @@
       { "command": "salus.saveSchedule", "category": "Salus", "title": "%salus.command.saveSchedule.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.replaySavedSchedule", "category": "Salus", "title": "%salus.command.replaySavedSchedule.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildFile", "category": "Salus", "title": "%salus.command.buildFile.title%", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.buildAndRunFile", "category": "Salus", "title": "%salus.command.buildAndRunFile.title%", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
+      { "command": "salus.buildAndRunFile", "category": "Salus", "title": "%salus.command.buildAndRunFile.title%", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.runClinicalLint", "category": "Salus", "title": "%salus.command.runClinicalLint.title%", "icon": "$(shield)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.refreshSafetyViews", "category": "Salus", "title": "%salus.command.refreshSafetyViews.title%", "icon": "$(refresh)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.generateSbom", "category": "Salus", "title": "%salus.command.generateSbom.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.generateProvenance", "category": "Salus", "title": "%salus.command.generateProvenance.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.verifyBinary", "category": "Salus", "title": "%salus.command.verifyBinary.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.sealDiagnostics", "category": "Salus", "title": "%salus.command.sealDiagnostics.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.unsealDiagnostics", "category": "Salus", "title": "%salus.command.unsealDiagnostics.title%", "enablement": "isWorkspaceTrusted" }
     ],
     "menus": {
       "commandPalette": [
@@ -83,7 +90,17 @@
         { "command": "salus.saveSchedule", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.replaySavedSchedule", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.buildFile", "when": "editorLangId == salus" },
-        { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
+        { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" },
+        { "command": "salus.runClinicalLint", "when": "editorLangId == salus || editorLangId == salus-project" },
+        { "command": "salus.refreshSafetyViews", "when": "isWorkspaceTrusted" },
+        { "command": "salus.generateSbom", "when": "isWorkspaceTrusted" },
+        { "command": "salus.generateProvenance", "when": "isWorkspaceTrusted" },
+        { "command": "salus.verifyBinary", "when": "isWorkspaceTrusted" },
+        { "command": "salus.sealDiagnostics", "when": "isWorkspaceTrusted" },
+        { "command": "salus.unsealDiagnostics", "when": "isWorkspaceTrusted" }
+      ],
+      "view/title": [
+        { "command": "salus.refreshSafetyViews", "when": "view == salus.traceabilityView || view == salus.auditView", "group": "navigation" }
       ],
       "explorer/context": [
         { "command": "salus.runProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@1" },
@@ -92,6 +109,8 @@
         { "command": "salus.verifyProjectWithReport", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@4" },
         { "command": "salus.debugFile", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@5" },
         { "command": "salus.openReport", "when": "resourceExtname == .salproj || resourceFilename == build-report.html || resourceFilename == verification-report.html", "group": "salus@6" },
+        { "command": "salus.runClinicalLint", "when": "(resourceExtname == .salproj || resourceLangId == salus) && isWorkspaceTrusted", "group": "salus@7" },
+        { "command": "salus.generateSbom", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@8" },
         { "command": "salus.traceImpact", "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceLangId == salus)", "group": "navigation@8" }
       ],
       "editor/title": [
@@ -118,6 +137,29 @@
         { "command": "salus.saveSchedule", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@5" },
         { "command": "salus.replaySavedSchedule", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@6" },
         { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "salus-safety",
+          "title": "%salus.viewsContainer.safety.title%",
+          "icon": "images/salus-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "salus-safety": [
+        {
+          "id": "salus.traceabilityView",
+          "name": "%salus.view.traceability.name%",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "id": "salus.auditView",
+          "name": "%salus.view.audit.name%",
+          "when": "isWorkspaceTrusted"
+        }
       ]
     },
     "breakpoints": [{ "language": "salus" }],
@@ -240,6 +282,26 @@
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
           "deprecationMessage": "%salus.config.lint.compilerPath.deprecationMessage%"
+        },
+        "salus.clinicalLint.enabled": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "%salus.config.clinicalLint.enabled.description%"
+        },
+        "salus.clinicalLint.includeStdlib": {
+          "type": "boolean", "default": false, "scope": "resource",
+          "description": "%salus.config.clinicalLint.includeStdlib.description%"
+        },
+        "salus.safetyDecorations.enabled": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "%salus.config.safetyDecorations.enabled.description%"
+        },
+        "salus.codeLens.enabled": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "%salus.config.codeLens.enabled.description%"
+        },
+        "salus.trace.evidenceFiles": {
+          "type": "array", "default": [], "items": { "type": "string" }, "scope": "resource",
+          "description": "%salus.config.trace.evidenceFiles.description%"
         }
       }
     },

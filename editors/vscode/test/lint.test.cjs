@@ -220,3 +220,96 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
   await assert.rejects(pending, /cancelled/);
   await assert.rejects(checkSource(process.execPath, "wait", controller.signal), /cancelled/);
 });
+
+test("clinical-lint.cjs filters stdlib warnings, parses JSON and builds plaintext QuickFix edits", () => {
+  const { isStdlibPath, parseClinicalLintOutput, buildPlaintextReasonEdit } = require("../src/clinical-lint.cjs");
+  assert.equal(isStdlibPath("/repo/stdlib/salus/dicom.sal"), true);
+  assert.equal(isStdlibPath("/repo/src/app.sal"), false);
+
+  const app = "/repo/src/app.sal";
+  const sample = JSON.stringify({
+    warnings: [
+      { file: "/repo/stdlib/salus/dicom.sal", line: 57, column: 5, function: "f", code: "W_MED_UNSAFE_BLOCK", message: "stdlib warn", fix: "stdlib fix" },
+      { file: app, line: 12, column: 3, function: "main", code: "W_MED_PLAINTEXT_NO_REASON", message: "missing reason", fix: "add reason" }
+    ]
+  });
+  const filtered = parseClinicalLintOutput(sample, app, false);
+  assert.deepEqual(filtered.map(w => [w.code, w.line, w.column]), [["W_MED_PLAINTEXT_NO_REASON", 12, 3]]);
+  assert.equal(parseClinicalLintOutput(sample, "/repo/proj.salproj", true).length, 2);
+
+  const line = "  #[allow(plaintext)] let raw = id.reveal(\"audit\");";
+  const edit = buildPlaintextReasonEdit(line);
+  assert.ok(edit);
+  assert.equal(line.slice(0, edit.start) + edit.newText + line.slice(edit.end),
+    '  #[allow(plaintext, reason = "clinical rationale")] let raw = id.reveal("audit");');
+  assert.equal(buildPlaintextReasonEdit('#[allow(plaintext, reason = "ok")]'), null);
+});
+
+test("safety-views.cjs splits project vs stdlib audit findings and scans safety boundary lines", () => {
+  const { groupTraceRows, splitAuditByScope, findSafetyBoundaryLines } = require("../src/safety-views.cjs");
+  const grouped = groupTraceRows({
+    salusTrace: 1,
+    rows: [
+      { id: "REQ-1", kind: "requirement", implementations: [{ file: "a.sal", line: 1 }], tests: [{ file: "a.sal", line: 5 }] },
+      { id: "REQ-2", kind: "requirement", implementations: [{ file: "a.sal", line: 9 }], tests: [] },
+      { id: "RC-1", kind: "risk_control", hazard: "HZ-1", implementations: [], tests: [] }
+    ],
+    errors: []
+  });
+  assert.deepEqual(grouped.summary, { total: 3, traced: 1, untested: 1, unimplemented: 1, errorCount: 0 });
+
+  const split = splitAuditByScope({
+    runtime_backend: "standalone",
+    unsafe_blocks: [
+      { file: "/repo/stdlib/salus/dicom.sal", line: 57, function: "b" },
+      { file: "/repo/src/qc.sal", line: 10, function: "u" }
+    ],
+    plaintext_allows: [{ file: "/repo/src/qc.sal", line: 2, function: "p" }],
+    extern_functions: [],
+    live_io_capabilities: [{ file: "/repo/src/qc.sal", line: 20, function: "io", may_block: true }]
+  });
+  assert.equal(split.counts.stdlibTotal, 1);
+  assert.equal(split.counts.projectUnsafe, 1);
+  assert.equal(split.counts.projectPlaintext, 1);
+  assert.equal(split.counts.projectBlockingIo, 1);
+
+  const src = [
+    "// unsafe { ignored comment",
+    "/* /* nested unsafe { */ */",
+    'let s = "unsafe { #[allow(plaintext)]";',
+    "unsafe {",
+    "  #[allow(plaintext)]",
+    "}"
+  ].join("\n");
+  assert.deepEqual(findSafetyBoundaryLines(src).map(h => [h.line, h.kind]), [
+    [3, "unsafe"],
+    [4, "plaintext"]
+  ]);
+});
+
+test("codelens.cjs finds trace attributes, requirements lines, and test CodeLenses", () => {
+  const { findTraceAttributeMatches, findTestsInSource, findRequirementLine, buildCodeLenses } = require("../src/codelens.cjs");
+  const src = [
+    'module sample;',
+    '#[req("REQ-10")]',
+    'fn main() {}',
+    '#[test("UT-01")]',
+    '#[verifies("REQ-10", "RC-20")]',
+    'fn test_req10() { assert(true); }'
+  ].join("\n");
+  const attrs = findTraceAttributeMatches(src);
+  assert.deepEqual(attrs.map(a => [a.kind, a.id, a.line]), [
+    ["req", "REQ-10", 1],
+    ["test_id", "UT-01", 3],
+    ["verifies", "REQ-10", 4],
+    ["verifies", "RC-20", 4]
+  ]);
+  const tests = findTestsInSource(src);
+  assert.deepEqual(tests, [{ name: "test_req10", testId: "UT-01", attrLine: 3, fnLine: 5, hasMain: true }]);
+  const reqText = "# comment REQ-10\nREQ-10: Dose calculation\nRC-20 Hazard\n";
+  assert.deepEqual(findRequirementLine(reqText, "REQ-10"), { line: 1, startCol: 0, endCol: 6 });
+  const lenses = buildCodeLenses(src, id => id === "REQ-10" ? { tests: [{ name: "test_req10" }] } : undefined);
+  assert.ok(lenses.some(l => l.kind === "run-test" && l.title === "Run Test" && l.line === 3));
+  assert.ok(lenses.some(l => l.kind === "debug-test" && l.title === "Debug" && l.line === 3));
+  assert.ok(lenses.some(l => l.kind === "trace-id" && l.title === "Traced: 1 test(s)" && l.line === 1));
+});

@@ -9,6 +9,9 @@ const { t } = require("./i18n.cjs");
 const { activateTesting } = require("./testing.cjs");
 const { activateProjectLanguage } = require("./project-lang.cjs");
 const { activateReports } = require("./reports.cjs");
+const { activateClinicalLint } = require("./clinical-lint.cjs");
+const { activateSafetyViews } = require("./safety-views.cjs");
+const { activateCodeLens } = require("./codelens.cjs");
 let stopNavigation;
 
 // 컴파일러가 알려준 위치를 그 위치가 속한 소스의 범위로 바꿔 문제 패널과 밑줄이 같은 토큰을 가리키게 한다.
@@ -266,9 +269,12 @@ function activate(context) {
   );
   const runProgram = activateTasks(context);
   activateDebug(context, runProgram);
-  activateTesting(context);
+  const testingApi = activateTesting(context);
   activateProjectLanguage(context);
   activateReports(context);
+  activateClinicalLint(context);
+  const safetyApi = activateSafetyViews(context);
+  activateCodeLens(context, testingApi, safetyApi);
   refresh();
 }
 
