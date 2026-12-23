@@ -31,7 +31,7 @@ The repository enforces strict layer separation between shipping toolchain/runti
 
 ## Layer 3 Repository QA & Oracle Scopes
 
-Repository automation tracks 235 Python files strictly inside Layer 3 (`59` in `review/`, `140` in `tests/`, `36` in `tools/` — zero inside `compiler/`, `runtime/`, or `stdlib/`):
+Repository automation tracks 236 Python files strictly inside Layer 3 (`59` in `review/`, `140` in `tests/`, `37` in `tools/` — zero inside `compiler/`, `runtime/`, or `stdlib/`):
 
 - **Documentation checks and repository verification**: `tools/doccheck/check.py` (Python 3.9+ stdlib) checks `[CL-*]` claim tags, anchors, and EBNF syntax across design docs. `tools/verify.py` (`--fast`, `--changed`, `--full`) orchestrates full C++, Rust, Node.js, sanitizer, and parity verification. [Doccheck Guide](../tools/doccheck/README.md) · [Full Verification Usage](usage.md#verify-everything-at-once)
 - **Research verification and reproduction**: M1 exact-ratio unit oracles (`review/m1-units/rehearse.py`), G2 coverage scripts (`review/g2-coverage/measure.py`), and gateway property models (`review/gateway-model/README.md`) cross-check compiler behavior independently.

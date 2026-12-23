@@ -10,7 +10,7 @@
       "phase": "R0",
       "ref": null,
       "release_ref": "main",
-      "opt_in_flag": "SALUS_USE_KCENON_COMMON",
+      "opt_in_flag": "always (Tier 0 dependency)",
       "adapter": null
     },
     "thread_system": {
@@ -58,7 +58,7 @@
       "phase": "R5",
       "ref": null,
       "release_ref": "main",
-      "opt_in_flag": "SALUS_USE_KCENON_MONITORING",
+      "opt_in_flag": "SALUS_USE_KCENON_LOGGER",
       "adapter": "runtime/adapters/kcenon_logger_monitoring_adapter.cpp"
     },
     "pacs_system": {

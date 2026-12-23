@@ -536,6 +536,7 @@ class CliCrossTargetTest(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file())
         text = WORKFLOW.read_text(encoding="utf-8")
         for token in (
+            "branches: [main]",
             "ubuntu-latest",
             "ubuntu-24.04-arm",
             "macos-latest",
@@ -576,7 +577,7 @@ class CliCrossTargetTest(unittest.TestCase):
         ):
             self.assertIn(token, text)
 
-        for removed in ("openssl ecparam", "release_signing.pem", ".tar.gz.pub", ".vsix.pub"):
+        for removed in ("branches: [develop, main]", "openssl ecparam", "release_signing.pem", ".tar.gz.pub", ".vsix.pub"):
             self.assertNotIn(removed, text)
 
         package_cjs = (ROOT / "editors/vscode/scripts/package.cjs").read_text(encoding="utf-8")

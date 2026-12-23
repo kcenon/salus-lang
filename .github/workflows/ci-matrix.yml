@@ -33,7 +33,7 @@ jobs:
             echo "compiler=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/)'; then
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/abi/|runtime/adapters/CMakeLists\.txt|runtime/adapters/.*\.(cpp|hpp|c|h)|\.github/workflows/ci-matrix\.yml)'; then
             echo "compiler=true" >> "$GITHUB_OUTPUT"
           else
             echo "compiler=false" >> "$GITHUB_OUTPUT"
@@ -72,7 +72,9 @@ jobs:
   compiler-matrix-macos:
     name: Compiler Matrix (macos-arm64-clang)
     needs: [changes]
-    if: needs.changes.outputs.compiler == 'true'
+    # Run redundant macOS smoke job on main PRs / manual dispatch only;
+    # develop PRs already run full macOS regression via prototype-regression.yml.
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true')
     runs-on: macos-latest
     timeout-minutes: 20
     steps:

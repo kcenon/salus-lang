@@ -8,8 +8,8 @@ Salus는 네이티브 GitHub Actions 러너(`ubuntu-latest` 및 `ubuntu-24.04-ar
 
 | 타깃 | 용도 | 포함 구성 요소 |
 | --- | --- | --- |
-| `cli` (기본값) | Salus 프로그램 컴파일, 검사 및 실행 | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
-| `dev` | 전체 개발 및 검증(`tools/verify.py`) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
+| `cli` | Salus 프로그램 컴파일, 검사 및 실행(`--target cli`로 선택 빌드) | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
+| `dev` (기본값) | 전체 개발 및 검증(`tools/verify.py`, 기본 진입점 `/bin/bash -l`) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
 
 ## 빠른 시작
 
@@ -64,4 +64,4 @@ salus build --release --target aarch64-unknown-linux-gnu --sysroot /path/to/sysr
 | --- | --- | --- |
 | Tier 1 (공식 CI) | `linux/amd64`, `linux/arm64` | 네이티브 러너 빌드, 3-엔진 smoke test, ASan/UBSan, SBOM + SLSA 출처 증명(provenance) |
 | Tier 2 (개발자 호스트) | `macos/arm64` | 네이티브 로컬 개발 및 `tools/verify.py` |
-| Tier 3 (실험적) | Windows (`emit-llvm` + 외부 `clang++`) | 이식 가능한 정적 검사기, VM 및 LLVM IR 출력 |
+| 미지원 (`ADR-013`) | Windows | fail-closed 차단(`ADR-013` POSIX 전용 v0.x/v1 정책; WSL2 또는 Linux Docker 사용) |

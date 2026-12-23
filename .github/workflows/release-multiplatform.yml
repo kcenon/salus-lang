@@ -1,10 +1,12 @@
 name: Multi-Platform Native Toolchain Release
 
+# Multi-platform release builds run only on release tags and PRs targeting main
+# to avoid hosted macOS arm64 runner queue timeouts on develop PRs.
 on:
   push:
     tags: ["v*"]
   pull_request:
-    branches: [develop, main]
+    branches: [main]
     paths:
       - compiler/prototype/**
       - stdlib/**

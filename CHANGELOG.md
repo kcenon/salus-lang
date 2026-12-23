@@ -30,7 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Toolchain, Runtime & Verification
 - **Strict Verification & Editor CI (`#520`, `#540`)**: Enforced fail-closed `tools/verify.py` `ci-profile` gates and wired VS Code extension host suites into CI.
 - **Test & Fuzzer Consolidation (`#529`, `#531`, `#534`–`#539`)**: Extended declarative `.sal` / `.case` runner directives, ported Wave 1–3 `test_cli.py` cases, retired legacy Python model-simulation suites with product-boundary enforcement (`tools/check_boundary.py`), and re-sourced G3/G3b fuzzers.
-- **Native CLI Release Tooling (`#530`, `#533`)**: Retired Python release/evidence wrappers in favor of native C++20 CLI subcommands (`salus sbom`, `salus provenance`, `salus evidence`, `salus provenance --verify` / `verify-binary`).
+- **Native CLI Release Tooling (`#530`, `#533`)**: Retired Python release/evidence wrappers in favor of native C++20 CLI subcommands (`salus sbom`, `salus provenance`, `salus evidence`, `salus verify-binary`).
 - **Packaging, Stdlib Discovery & Target Approval (`#509`, `#511`, `#512`)**: Added `tools/install-release.sh` with relocatable stdlib/runtime discovery, bundled multi-platform `.vsix` extensions in release archives, added `macos-arm64` target-approval CI, and refreshed Darwin-arm64 / Linux-aarch64 4-suite qualification bundles at `0.2.0-alpha.2`.
 
 ### Medical Domain & TUI

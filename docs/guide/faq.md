@@ -60,7 +60,7 @@ Identifiers attached to guarantee statements. Every "always holds" claim is trac
 
 ### What platforms are supported?
 
-Tested environments are macOS arm64 and Linux x86-64. The planned official product target is Linux x86-64 only, while macOS arm64 is used for development. Windows has not been tested. [Prerequisites](getting-started.md#prerequisites)
+Tested POSIX environments are Linux x86-64 (`x86_64-unknown-linux-gnu`), Linux arm64 (`aarch64-unknown-linux-gnu`), and macOS arm64 (`aarch64-apple-darwin`, development host). Native Windows builds are unsupported and fail closed (`ADR-013`; use WSL2 or Linux Docker). [Prerequisites](getting-started.md#prerequisites) · [Container & Platform Tiers](../container.md#platform-support-tiers)
 
 ### Is `clang++` strictly required?
 
@@ -68,7 +68,7 @@ Any C++20 compiler (`clang++` or `g++`) can build the `salus` prototype itself. 
 
 ### Are there installers or packages?
 
-No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using VS Code and Antigravity](getting-started.md#using-vs-code-and-antigravity)
+Release archives (`.tar.gz` with `./install.sh`), multi-architecture container images, and `.vsix` VS Code extension packages are built for POSIX targets, or you can build directly from source with `make -C compiler/prototype`. System package manager repositories (`apt`, `brew`) do not exist yet. [Installing a Prebuilt Release](getting-started.md#installing-a-prebuilt-release) · [Using VS Code and Antigravity](getting-started.md#using-vs-code-and-antigravity)
 
 ### How do I verify my installation works?
 
@@ -90,11 +90,11 @@ So that the conversion direction is explicit in code. Automatic conversion is co
 
 ### Can the remainder operator `%` be used on floats?
 
-No. `%` applies only to two unitless `i32` operands. The sign follows the left operand (`-7 % 3` is `-1`), and dividing by 0 halts with `E_RUNTIME`, just like `/`. Using `%` on `f64` or unit quantities produces `E_TYPE` or `E_UNIT`. Floating-point remainder is not specified by the design, so the prototype rejects it. [Integers and Floats](language.md#integers-and-floats)
+No. `%` applies only to two unitless integer operands of the same type (`i32`, `i64`, `u32`, or `u64`). The sign follows the left operand (`-7 % 3` is `-1`), and dividing by 0 halts with `E_RUNTIME`, just like `/`. Using `%` on `f64`, `f32`, or unit quantities produces `E_TYPE` or `E_UNIT`. Floating-point remainder is not specified by the design, so the prototype rejects it. [Integers and Floats](language.md#integers-and-floats)
 
 ### How do I parse a string into a number?
 
-There is no built-in string-to-number parser yet. For now, accept code strings as input and map them to values with `match`. The [Tutorial](tutorial.md#step-4-reading-input-and-adding-tests) uses this approach.
+Use `strings::parse_i32` / `strings::parse_i64` from `stdlib/salus/strings.sal` (returning `i32?` / `i64?` or `Result`) or the built-in `text::parse_i32` / `text::parse_i64` functions. For fixed symbolic tokens, `match` remains idiomatic as shown in the [Tutorial](tutorial.md#step-4-reading-input-and-adding-tests).
 
 ### Passing a struct triggered `E_MOVE`.
 
@@ -106,7 +106,7 @@ Structs move ownership when passed as arguments or assigned to another binding. 
 
 ### `check` passed, but `build` or `run --engine mir` failed with `E_MIR`.
 
-The MIR lowering pass does not yet support that construct. It runs on the AST interpreter (`salus run`), but because the debugger, execution recording, and native build all use MIR, rewrite that construct into a supported form to use them.
+The MIR lowering pass does not yet support that construct. It runs on the AST interpreter (`salus run`, including `run --record` and `replay --engine ast`), while interactive debugging (`salus debug`) and native compilation (`salus build`) use MIR; rewrite that construct into a supported form to use them.
 
 ### How do I show error details to the user? When `main` returns `Err`, only one line is printed.
 
@@ -150,7 +150,7 @@ No. Recording files are encrypted, but `--embed-input` embeds the raw consumed i
 
 ### There are three execution engines — which one should I use?
 
-`salus run` (AST) is fastest for day-to-day runs. The debugger and execution recording run on the MIR interpreter. `salus build` produces a standalone executable that runs without source files. Before committing, run `salus test --engines=both` to verify all three agree. [Choosing an Execution Mode](tools.md#choosing-an-execution-mode)
+`salus run` (AST) is fastest for day-to-day runs and supports `--record` / `replay --engine ast`. The interactive debugger runs on the MIR interpreter, and non-release `salus build` executables also support `--record` (blocked in `--release` per `CL-01`). `salus build` produces a standalone executable that runs without source files. Before committing, run `salus test --engines=both` to verify all three agree. [Choosing an Execution Mode](tools.md#choosing-an-execution-mode)
 
 ### I got `E_TEST_DIFF`. Is my code wrong?
 

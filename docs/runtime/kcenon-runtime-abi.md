@@ -16,7 +16,7 @@ under `runtime/abi/`:
 
 | Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`) |
 |---|---|---|
-| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
+| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | Six static adapter archives (`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
 | **External C++ Deps** | Zero external C++ dependencies (OpenSSL `3.0+` / SQLite3 C libs only) | 9 `kcenon` repos (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`; OpenSSL `>= 3.5` for `network`) |
 | **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
@@ -58,7 +58,7 @@ All `kcenon` ecosystem repositories are declared centrally in
 
 When the prefix contains a `salus-kcenon-links.v1` manifest (emitted automatically by `tools/kcenon_deps.py --build`), `salus build` consumes those pre-resolved archive paths and linker flags directly. When building pure CMake prefixes directly from `runtime/adapters/CMakeLists.txt` without `tools/kcenon_deps.py`, `salus build` discovers each adapter and upstream `.a` archive directly under `--kcenon-prefix`.
 
-Use `tools/kcenon_deps.py` as an offline/CI pre-fetch and CMake bootstrap helper (`main` / locked SHAs by default, `--use-lock runtime/adapters/kcenon.lock.json` for reproducible CI pins, `--ref develop` or `SALUS_KCENON_REF=develop` for upstream pre-release testing):
+Use `tools/kcenon_deps.py` as an offline/CI pre-fetch and CMake bootstrap helper (`--use-lock runtime/adapters/kcenon.lock.json` is required when locking CI builds against `kcenon.lock.json`; `--ref develop` or `SALUS_KCENON_REF=develop` tests upstream pre-release branches):
 
 ```bash
 # Bootstrap/build any combination of kcenon runtime static adapters:

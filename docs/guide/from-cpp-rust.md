@@ -95,7 +95,7 @@ Habits that trip you up at first:
 | Untyped integer literals are `int` | Untyped numbers are **`f64`**. `-7 / 2` is `-3.5`. Annotate `: i32` for integers |
 | `int` widens implicitly to `long` | No implicit conversions. `let w: i64 = n;` is `E_TYPE`; write `n as i64`. For potentially lossy conversions, use `u8::try_from(n)` |
 | `if (x) stmt;` | No parentheses required around conditions, and braces are mandatory. `if` is an expression, so there is no `?:` |
-| `n++`, `a % b`, `for (;;)` | `n += 1`. `%` is `i32`-only and sign follows the left operand, as in C++. Infinite loops use `loop { … }` |
+| `n++`, `a % b`, `for (;;)` | `n += 1`. `%` supports unitless `i32`/`i64`/`u32`/`u64` and sign follows the left operand, as in C++. Infinite loops use `loop { … }` |
 | `switch` compiles with missing `case`s | `match` must be exhaustive; missing cases report `E_MATCH` with the missing values |
 | Throw exceptions and `try`/`catch` | No exceptions. Return `Result<T, E>` and handle with `?` or `match`. Bug-class errors panic |
 | Return values can be ignored | Discarding a `Result` is `E_TYPE`. To discard intentionally, write `let _ = f();` |
@@ -104,7 +104,7 @@ Habits that trip you up at first:
 | Declaring a name once per block | Same — redeclaring in the same scope is `E_NAME` |
 | Defaulted struct `==` (`= default`) | Struct equality is not implemented yet; compare fields |
 | Templates, concepts, overloading | Multi-parameter generics (`struct`/`enum`/`fn`), `concept` with associated types and cross-module `impl`, and `Quantity` bounds are supported; ad-hoc overloading is intentionally omitted |
-| Raw pointers, `reinterpret_cast`, inline assembly | No raw pointers or inline assembly; `extern "C"` FFI requires explicit `#[safety("...")] unsafe { ... }` blocks |
+| Raw pointers, `reinterpret_cast`, inline assembly | No `reinterpret_cast` or inline assembly; raw FFI pointers (`*const T`/`*mut U`) and `extern "C"` calls are permitted only inside explicit `#[safety("...")] unsafe { ... }` blocks |
 
 Integer overflow is undefined behavior in C++, whereas Salus halts at the operator. Saving the snippet below as `example.sal` and running it exits with code 1, and all three executors report the exact same location.
 
@@ -145,7 +145,7 @@ Ownership and moves, shared borrows, `Result`/`Option`/`?`, exhaustive `match`, 
 | Closures borrow from the environment | `\|x\| …` cannot capture outer variables (`E_BORROW`). Transfer ownership with `move \|x\| …` |
 | Traits and generic functions | Multi-parameter generic functions/structs/enums, `concept` with associated types (including cross-module `impl`), and `F: Fn` method callbacks are supported |
 | `#[derive(PartialEq, Clone, Debug)]` | `#[derive(Clone)]` is supported on structs (`String`, `Arc`, and derived structs have `.clone()`); struct `==` and `Debug` printing do not exist yet |
-| `loop`, `break value`, `values[i]` (`Vec`) | Same meaning. `values[i] = x` works on `var` / `&mut` `Vec<T>` (not yet on fixed-size `[T; N]`); moving non-copy elements out still requires `remove(i)` or `pop()`. `%` works on `i32`/`i64`/`u32`/`u64`, not `f64`/`f32` |
+| `loop`, `break value`, `values[i]` (`Vec`) | Same meaning. `values[i] = x` works on fixed-size `[T; N]` and `var` / `&mut` `Vec<T>`; moving non-copy elements out still requires `remove(i)` or `pop()`. `%` works on `i32`/`i64`/`u32`/`u64`, not `f64`/`f32` |
 | Wrapping overflow in release builds | Always panics across every executor |
 | Discarding `Result` is a warning | It is an error — even when bound to a name and never read |
 | Detached tasks via `tokio::spawn` | Tasks can only be spawned inside `task::scope` and cannot outlive it. Scheduling is deterministic and time uses virtual ticks |
@@ -153,7 +153,7 @@ Ownership and moves, shared borrows, `Result`/`Option`/`?`, exhaustive `match`, 
 | `unsafe`, `extern "C"` | Supported for FFI with mandatory `#[safety("...")]` justification |
 | `cargo` and crates | `salus pkg` supports lockfiles (`salus.lock`) and vendoring for local/git dependencies; no public central registry yet |
 
-The biggest practical difference is that borrow checking is at Phase 1. Problems solved with references in Rust are solved in today's Salus by moving values in and returning them, or reading needed fields into local variables first. [Borrowing](safety.md#borrowing)
+Compared with Rust's full lifetime system, Salus supports CFG NLL local `&T`/`&mut T` borrows, general and forwarded `&mut T` parameters, disjoint field borrows, `[T; N]` / `&mut Vec<T>` indexing, and non-dangling `&T` struct returns, while scalar `&mut i32` references, storing references inside structs, and task-spanning borrows remain out of scope (move values or read fields into locals before passing). [Borrowing](safety.md#borrowing)
 
 ## Features Not in Either Language
 
@@ -173,8 +173,8 @@ The biggest practical difference is that borrow checking is at Phase 1. Problems
 
 ## What Not to Expect Yet
 
-- **Minimal standard library.** Collections are limited to fixed-length arrays and `Vec`; there are no files, networking, or wall-clock time. I/O is stdin and stdout only.
-- **No interop with external code.** No C ABI, no `import cpp`, and no package manager.
+- **Minimal high-level frameworks.** `stdlib/salus/` already provides 24 prototype modules (collections, strings, filesystem `fs`, TCP/UDP `net`, TLS/HTTP, SQLite `db`, HL7/FHIR/DICOM helpers, virtual and real clocks), while general-purpose async web frameworks and certified clinical libraries are not shipped yet.
+- **Native C ABI only for external interop.** C ABI (`extern "C"` + `salus bindgen`) and package management (`salus pkg` with `salus.lock` and vendoring) exist today, whereas `import cpp` and a public central package registry do not exist yet.
 - **Unverified performance targets.** Native builds are development artifacts used to verify equivalence with the interpreters. Measurements exist only for isolated experiments such as the CPU job worker pool.
 - **No compatibility promises.** Syntax and behavior may change between revisions.
 

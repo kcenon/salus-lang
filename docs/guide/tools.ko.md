@@ -10,21 +10,35 @@
 
 | 명령 | 하는 일 |
 |---|---|
+| `salus new DIR` | 새 Salus 프로젝트 생성(`--template basic\|minimal\|service\|gateway`, `--backend standalone\|kcenon`) |
 | `salus check FILE` | 정적 검사만 수행 (통과 시 출력 없이 종료 코드 0) |
 | `salus run FILE` | 검사 후 `main` 실행 (`--engine mir`로 MIR 인터프리터 선택) |
-| `salus build -o OUT FILE` | 네이티브 실행 파일 빌드 (`--release`로 PIE·stack-protector·심볼 제거·트레이스 훅 차단 적용; `clang++` 필요) |
-| `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 로컬 벤더링 관리 (`salus pkg --help`) |
+| `salus build -o OUT FILE` | 네이티브 실행 파일 빌드 (`--release`로 `-O3`·PIE·stack-protector·심볼 제거·트레이스/기록 차단 적용; `clang++` 필요) |
+| `salus emit-llvm FILE` | 검증된 MIR을 LLVM IR로 출력 (`--no-salus-runtime`으로 무런타임 출력 가능) |
+| `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 벤더링 관리 (`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`, 예: `salus pkg verify FILE.salproj`) |
 | `salus test [FILE\|DIR]` | `#[test]` 함수 실행 |
 | `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트 간의 연결 검사 |
 | `salus verify FILE.salproj` | 검사 + 추적성 검증 + 3개 실행 엔진 테스트 일괄 실행 |
-| `salus fmt FILE` | 포매팅된 소스 코드 출력 |
-| `salus units --help` | 지원하는 단위 표시 및 입력 옵션 안내 |
+| `salus coverage-matrix FILE` | JSON/텍스트 문장·분기 추적성 커버리지 요약 출력(`--json`) |
+| `salus fmt FILE` | 포매팅된 소스 코드 출력(`--write`로 제자리 수정, `--check`로 서식 차이 검사) |
+| `salus doc FILE\|DIR` | 문서 주석 추출(`--json` \| `--markdown`) |
+| `salus lint FILE` | 추가 정적 안전·스타일 린트 검사(`--json`, `--deny-warnings`) |
+| `salus audit FILE` | `unsafe` 블록·`extern "C"`·평문 표기 감사(`--safety-class A\|B\|C`) |
+| `salus bindgen HEADER.h` | C 헤더에서 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `salus units [SUBCMD]` | 임상 단위 표시 및 입력 파싱(`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | 대화형으로 식(expression) 평가 |
 | `salus debug FILE` | MIR 소스 디버거 실행 |
 | `salus replay REC.salrec` | 기록된 실행 재현(replay) |
-| `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
-| `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
 | `salus sources DIR --keep REC.salrec` | 리플레이용 소스 저장소(source store)에서 어떤 기록에도 필요하지 않은 소스 탐색 (`--prune` 지정 시에만 삭제) |
+| `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
+| `salus lsp` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
+| `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
+| `salus sbom FILE` | CycloneDX 1.5 또는 SPDX 2.3 SBOM 생성(`--format`, `--kcenon-lock`) |
+| `salus provenance -b BIN FILE` | 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |
+| `salus verify-binary --provenance PROV BIN` | 빌드된 바이너리를 provenance 해시와 대조 검증(`fail-closed` / `degraded`) |
+| `salus evidence --binary BIN ...` | 릴리스 적격성 평가 증거 매니페스트(`salus.evidence.v1`, Class `A\|B`) 생성 |
+| `salus seal ... -o BUNDLE INPUT` | 동의된 진단 번들 암호화 봉인(AEAD) |
+| `salus unseal ... BUNDLE` | 봉인된 진단 번들 복호화 및 무결성 검증(`--meta-only`로 헤더 확인) |
 
 전체 옵션은 `salus --help`에서 확인할 수 있습니다.
 
@@ -198,11 +212,12 @@ salus project examples/traceability.salproj                             # 해석
 
 ```sh
 salus fmt app.sal                       # 서식을 맞춘 소스를 표준 출력에 쓴다
+salus fmt --write app.sal               # 파일을 제자리에서 직접 포매팅해 덮어쓴다
 salus fmt --check app.sal               # 바꿀 것이 있으면 종료 코드 1(CI용)
 salus fmt --indent-width 2 --stdin < app.sal
 ```
 
-기본 들여쓰기는 공백 4칸입니다. `--indent-width` (`1`~`16`) 또는 `--use-tabs`로 변경할 수 있습니다. `fmt`는 원본 파일을 직접 수정하지 않으므로, 덮어쓰려면 출력을 임시 파일로 리다이렉트한 뒤 원본 파일로 옮겨야 합니다.
+기본 들여쓰기는 공백 4칸입니다. `--indent-width` (`1`~`16`) 또는 `--use-tabs`로 변경할 수 있습니다. 파일을 직접 덮어쓰려면 `--write` 옵션을 전달하고, 미리 보기만 하려면 생략해 표준 출력을 확인합니다.
 
 ## 대화형 인터프리터(REPL)
 

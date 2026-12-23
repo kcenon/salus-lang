@@ -8,14 +8,14 @@ Build, execute, and verify all examples from the repository root:
 
 ```sh
 make -C compiler/prototype -j
-compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-engine parity check
+compiler/prototype/build/salus test --engines=both examples/logic.sal       # 3-engine parity check
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
 python3 -IB tests/prototype/test_examples_e2e.py                             # Build, execute & verify all 85 runnable examples
 make -C compiler/prototype test                                              # Full compiler, example & E2E verification target
 python3 -IB tools/verify.py --full                                           # Full repository verification (includes examples & examples-e2e)
 ```
 
-`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (Debug & `--release`), executes, and verifies outputs across all **85 runnable examples** (`58` `run` + `27` loopback MLLP/DICOM/hospital gateway, real `.dcm` de-identification CLI, `salus.db` StgCmt journal CLI, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
+`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (`--release` by default for `58` `run` examples, with traced cases built non-release; both Debug and `--release` for `27` `network` examples), executes, and verifies outputs across all **85 runnable examples** (`58` `run` + `27` loopback MLLP/DICOM/hospital gateway, real `.dcm` de-identification CLI, `salus.db` StgCmt journal CLI, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
 
 | Tier | Verification Command | What It Demonstrates |
 |---|---|---|

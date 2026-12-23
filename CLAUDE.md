@@ -27,7 +27,7 @@ make -C compiler/prototype all
 ./compiler/prototype/build/salus check examples/prototype.sal
 ./compiler/prototype/build/salus test --engines=both examples/logic.sal
 
-# Full local verification and guardrails
+# Default quick verification (add --full for all verification stages) and guardrails
 python3 -IB tools/verify.py
 python3 -IB tools/check_boundary.py
 python3 -IB tools/kcenon_deps.py --verify-lock

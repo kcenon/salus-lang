@@ -15,7 +15,7 @@ Salus 프로토타입을 빌드하고 첫 프로그램을 검사·실행·테스
 | Python 3.9 이상 | 저장소의 검증 스크립트(`tools/verify.py`) 실행 | 언어 사용에는 불필요 |
 | Git | `salus trace --impact` | 해당 명령만 사용 불가 |
 
-검증된 환경은 macOS arm64와 Linux x86-64입니다. 다른 환경에서의 동작은 확인하지 않았습니다.
+검증된 환경은 Linux x86-64(`x86_64-unknown-linux-gnu`), Linux arm64(`aarch64-unknown-linux-gnu`), macOS arm64(`aarch64-apple-darwin`)입니다. Windows 네이티브 빌드는 지원하지 않으며 fail-closed로 차단됩니다(`ADR-013`; WSL2 또는 Linux Docker 사용). [플랫폼 지원 등급](../container.ko.md#플랫폼-지원-등급)
 
 ## 배포본 설치하기
 

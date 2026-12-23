@@ -64,7 +64,7 @@ In the native worker pool, multiple workers execute independent computations con
 
 ### 4.4.2 Mixed Mode
 
-> **Prototype Capability Boundary (Pre-Alpha)**: Dynamic `extern "C"` dispatch from the AST/MIR interpreters (described below as a v1 mixed-mode target) is **not** enabled in the current prototype. Invoking an `extern "C"` function under `salus run` (AST or `--engine mir`) evaluates arguments and then fails closed cleanly with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)`; use `salus build` for the 9 FFI-backed `stdlib/salus/` modules (`audit`, `crypto`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`), while the 14 pure/built-in modules remain 100% 3-engine compatible.
+> **Prototype Capability Boundary (Pre-Alpha)**: Dynamic `extern "C"` dispatch from the AST/MIR interpreters (described below as a v1 mixed-mode target) is **not** enabled in the current prototype. Invoking an `extern "C"` function under `salus run` (AST or `--engine mir`) evaluates arguments and then fails closed cleanly with `[E_RUNTIME] extern "C" call ... requires native compilation (salus build)`; use `salus build` for the 8 FFI-backed `stdlib/salus/` modules (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`), while the 16 3-engine modules (10 pure + 6 built-in/`LiveIo` modules including `crypto` and `tui`) remain 100% 3-engine compatible across all 24 `stdlib/salus/` modules.
 
 - Heavy parts of the standard library—codecs, cryptography, `med.render`, and linear algebra—ship as precompiled native modules called by the interpreter over FFI.
 - As a result, volume rendering and JPEG 2000 decoding run at native speed even inside the interpreter; only **the user code currently being edited** runs slow.

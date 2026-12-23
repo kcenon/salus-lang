@@ -20,12 +20,12 @@
 |---|---|
 | 불변·가변 바인딩 | `let limit: i32 = 8;` · `var used: i32 = 0;` |
 | 상수 | `const BEDS: i32 = 8;` · `constexpr fn twice(n: i32) -> i32 { n * 2 }` |
-| 정수 | `i32`(기본), `i64`, `u8`, `u16`, `u32` · 리터럴 표기법 `1_000`, `0xFF`, `0b1010` |
+| 정수 | `i32`(기본), `i64`, `u8`, `u16`, `u32`, `u64` · 리터럴 표기법 `1_000`, `0xFF`, `0b1010` |
 | 실수 | `f64`(타입 미지정 숫자의 기본값), `f32` |
 | 기타 기본 타입 | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | 타입 변환 | 손실 없을 때 `n as i64`, 손실 가능 시 `u8::try_from(n)` (`Result`) |
 | 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
-| 나머지 연산 | `a % b` · `n %= 10` (단위 없는 `i32` 전용, 부호는 왼쪽 피연산자 기준: `-7 % 3`은 `-1`) |
+| 나머지 연산 | `a % b` · `n %= 10` (같은 타입의 단위 없는 `i32`·`i64`·`u32`·`u64`, 부호는 왼쪽 피연산자 기준: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(읽기 전용), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | 옵셔널(`T?`) | `T?` 또는 `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
@@ -77,7 +77,7 @@
 | borrow | `fn f(series: &Series)` → `f(&series)` |
 | 공유 소유권 | `Arc::new(v)` · `handle.clone()` |
 
-지원 단위: `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `%`. [안전을 위한 타입](safety.ko.md)
+지원 단위(31종 + 무차원 `1`): `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `mGy`, `Gy`, `uSv`, `mSv`, `Sv`, `Bq`, `kBq`, `MBq`, `Hz`, `kHz`, `HU`, `%`(`1`). [안전을 위한 타입](safety.ko.md)
 
 ## 동시성
 

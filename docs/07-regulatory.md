@@ -40,7 +40,7 @@ The scope verified against publicly available IEC/ISO texts and tables of conten
 module pump.control; // The class above is a design declaration applied to this module's public boundary and check rules.
 ```
 
-The table below defines **Salus's default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18].
+The table below defines **Salus's target v1 default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18]. In the current prototype compiler (`engine.cpp`), Class B and Class C enforce static plaintext/PHI risk-control checks (`[E_PHI]`), whereas Class A plaintext rules and full `std.net` profile checks (`CL-13`, `CL-49`) remain `Design only`.
 
 | Rule | A | B | C |
 |---|---|---|---|
@@ -63,7 +63,7 @@ The table below defines **Salus's default profiles**. These are not items mandat
 
 - IEC 62304 does not mandate specific coverage criteria (such as MC/DC) or coding rules. MC/DC is the aviation DO-178C Level A criterion. The table above is Salus's default profile, which organizations tailor to their own standards.
 - Traceability among requirements, tests, and risk controls is required for **all classes** (IEC 62304 5.1.1). Per-function `#[req]` in the table is a finer-grained Salus policy.
-- The plaintext networking rule is a security rule independent of safety class, so a risk control ID is required even in Class A. If PHI flows over a plaintext channel, a PHI policy must also be declared separately ([05](05-network-hl7.md) 5.1). [CL-49]
+- The plaintext networking rule is a target v1 security rule independent of safety class, requiring a risk control ID even in Class A once full `std.net` profile enforcement (`CL-49`) is active (today's prototype static checker blocks unannotated plaintext/PHI in Class B/C while Class A passes; `CL-13` and `CL-49` remain `Design only`). If PHI flows over a plaintext channel, a PHI policy must also be declared separately ([05](05-network-hl7.md) 5.1). [CL-49]
 - Banning `unsafe` outright in Class C would prevent accessing motors or sensors; therefore, `unsafe` is permitted only in approved HAL modules.
 - **Trusted base and standard library classes**
   - Compiler-intrinsic `core` (allocator, runtime, atomics, math functions) cannot be implemented without `unsafe`. `core` is therefore placed as a trusted base outside the class hierarchy, with its rationale provided in the safety manual.

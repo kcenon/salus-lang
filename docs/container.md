@@ -8,8 +8,8 @@ Salus provides multi-architecture Docker images (`linux/amd64` and `linux/arm64`
 
 | Target | Purpose | Included Components |
 | --- | --- | --- |
-| `cli` (default) | Compile, check, and run Salus programs | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
-| `dev` | Full development & verification (`tools/verify.py`) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
+| `cli` | Compile, check, and run Salus programs (build with `--target cli`) | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
+| `dev` (default) | Full development & verification (`tools/verify.py`, `/bin/bash -l` entrypoint) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
 
 ## Quick Start
 
@@ -64,4 +64,4 @@ Tagging a release (`v*`) triggers `.github/workflows/release-multiplatform.yml`,
 | --- | --- | --- |
 | Tier 1 (Official CI) | `linux/amd64`, `linux/arm64` | Native runner build, 3-engine smoke test, ASan/UBSan, SBOM + SLSA provenance |
 | Tier 2 (Developer Host) | `macos/arm64` | Native local development & `tools/verify.py` |
-| Tier 3 (Experimental) | Windows (`emit-llvm` + external `clang++`) | Portable checker, VM, and LLVM IR emission |
+| Unsupported (`ADR-013`) | Windows | Fail-closed (`ADR-013` POSIX-only v0.x/v1 policy; use WSL2 or Linux Docker) |

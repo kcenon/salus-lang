@@ -45,7 +45,7 @@ All deliverables derive their version string from root [`VERSION`](../VERSION) (
 | Interface | `v0.x` (Pre-Alpha / Alpha / Beta) | `v1.0+` (Target GA) |
 |---|---|---|
 | **Core Language & 3-Engine Semantics** | Additive stabilization expected; breaking cleanups allowed across minor `0.Y.0` bumps with release notes and claim-ledger updates | Backwards-compatible within major version `1.x` |
-| **Standard Library (`stdlib/salus/*.sal`)** | Prototype APIs (`#[safety_class(B)]` across 23/24 modules; `salus.net` at Class A) may tighten validation and error variants across minor releases | Public module signatures follow SemVer; deprecated symbols preserved across deprecation window |
+| **Standard Library (`stdlib/salus/*.sal`)** | Prototype APIs (`#![safety_class(B)]` across 23/24 modules; `salus.net` at Class A) may tighten validation and error variants across minor releases | Public module signatures follow SemVer; deprecated symbols preserved across deprecation window |
 | **Flat C ABI (`runtime/abi/salus_rt_*.h`)** | Struct layouts and ABI error codes are versioned explicitly; breaking C ABI changes bump minor version in `0.x` | Binary-compatible additive extensions only within major version |
 | **CLI Machine Schemas & `.salrec`** | `salus.provenance.v1`, `salus.evidence.v1`, `salus-g4-review-dossier-v1`, CycloneDX 1.5, SPDX 2.3, and `.salrec` `SALREC01`/`SALREC02` evolve only via new schema IDs or additive fields | Old schema readers retained across full `1.x` major line |
 | **LSP / DAP / VS Code Settings** | JSON-RPC & DAP extensions negotiate capability flags cleanly (`sources 1`, `revisions 1`) | Backwards-compatible capability negotiation |
