@@ -278,6 +278,7 @@ STAGE_INPUTS = {
         PROCESSOR,
         "VERSION",
         "Dockerfile",
+        "stdlib/",
         "editors/vscode/package.json",
         "tools/qualification_kit.py",
         "tests/prototype/test_cli_lint_and_safety_class.py",

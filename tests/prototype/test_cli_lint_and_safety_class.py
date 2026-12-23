@@ -400,6 +400,44 @@ fn main() {
             spdx_doc = json.loads(spdx.stdout)
             self.assertEqual(spdx_doc["creationInfo"]["creators"], [f"Tool: salus-{version_text}"])
 
+    def test_lint_excludes_imported_stdlib_by_default_and_supports_include_stdlib(self) -> None:
+        src = (
+            "#![safety_class(B)]\n"
+            "module clinic.dicom_client;\n"
+            "import salus.dicom;\n"
+            "#[req(\"REQ-LINT-STDLIB\")]\n"
+            "fn main() {\n"
+            "    let backend = dicom::backend_name();\n"
+            "    io::println(backend);\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "app.sal"
+            f.write_text(src, encoding="utf-8")
+
+            r_default = run_salus("lint", "--deny-warnings", "--json", str(f))
+            self.assertEqual(r_default.returncode, 0, r_default.stdout + r_default.stderr)
+            self.assertEqual(json.loads(r_default.stdout)["warnings"], [])
+
+            r_inc = run_salus("lint", "--include-stdlib", "--json", str(f))
+            self.assertEqual(r_inc.returncode, 0, r_inc.stderr)
+            inc_warnings = json.loads(r_inc.stdout)["warnings"]
+            self.assertTrue(
+                any(
+                    w["code"] == "W_MED_UNSAFE_BLOCK" and w["file"].replace("\\", "/").endswith("stdlib/salus/dicom.sal")
+                    for w in inc_warnings
+                ),
+                inc_warnings[:5],
+            )
+
+        r_direct = run_salus("lint", "--library", "--json", str(ROOT / "stdlib/salus/dicom.sal"))
+        self.assertEqual(r_direct.returncode, 0, r_direct.stderr)
+        direct_warnings = json.loads(r_direct.stdout)["warnings"]
+        self.assertTrue(
+            any(w["code"] == "W_MED_UNSAFE_BLOCK" for w in direct_warnings),
+            direct_warnings[:5],
+        )
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

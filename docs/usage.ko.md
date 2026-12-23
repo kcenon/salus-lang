@@ -2289,7 +2289,7 @@ clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
 |---|---|
 | `new` | `salus new [--template basic\|minimal\|service\|gateway] [--backend standalone\|kcenon] DIR` — 새 Salus 프로젝트 생성 |
 | `doc` | `salus doc [--json \| --markdown] FILE\|DIR` — 문서 주석을 JSON 또는 Markdown으로 추출 |
-| `lint` | `salus lint [--json] [--library] [--deny-warnings] FILE` — 추가 정적 안전·스타일 린트 검사 |
+| `lint` | `salus lint [--json] [--library] [--deny-warnings] [--include-stdlib] FILE` — 추가 정적 안전·스타일 린트 검사(`--include-stdlib`을 주지 않으면 가져온 `salus.*` 표준 라이브러리 모듈은 기본 제외되며, 표준 라이브러리 파일을 직접 지정하면 그대로 검사) |
 | `audit` | `salus audit [--json] [--library] [--backend standalone\|kcenon] [--safety-class A\|B\|C] FILE` — `unsafe` 블록·`extern "C"`·평문 표기 요약 |
 | `bindgen` | `salus bindgen [--json] HEADER.h` — C 헤더로부터 Salus `extern "C"` FFI 바인딩 선언 생성 |
 | `units` | `salus units format [--kind dose\|measurement] VALUE UNIT` / `salus units parse-entry [--allow-alias a=b,...] ENTRY` — 임상 단위 형식화 및 파싱 |

@@ -2,9 +2,52 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "salus: check active file",
-      "type": "shell",
-      "command": "salus check \"${file}\"",
+      "label": "salus: build active file (release)",
+      "type": "salus",
+      "command": "build",
+      "target": "${file}",
+      "profile": "release",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: test active file",
+      "type": "salus",
+      "command": "test",
+      "target": "${file}",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "test",
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: lint active file",
+      "type": "salus",
+      "command": "lint",
+      "target": "${file}",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$salus-compiler"
+      ]
+    },
+    {
+      "label": "salus: audit active file",
+      "type": "salus",
+      "command": "audit",
+      "target": "${file}",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -18,33 +61,6 @@
       "command": "salus run --engine mir \"${file}\"",
       "options": {
         "cwd": "${workspaceFolder}"
-      },
-      "problemMatcher": [
-        "$salus-compiler"
-      ]
-    },
-    {
-      "label": "salus: test active file",
-      "type": "shell",
-      "command": "salus test \"${file}\"",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "group": "test",
-      "problemMatcher": [
-        "$salus-compiler"
-      ]
-    },
-    {
-      "label": "salus: build active file (release)",
-      "type": "shell",
-      "command": "salus build --release \"${file}\"",
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "group": {
-        "kind": "build",
-        "isDefault": true
       },
       "problemMatcher": [
         "$salus-compiler"

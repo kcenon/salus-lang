@@ -1535,15 +1535,17 @@ int lint_command(int argc, char** argv) {
     bool as_json = false;
     bool library = false;
     bool deny_warnings = false;
+    bool include_stdlib = false;
     int index = 2;
     while (index + 1 < argc) {
         const std::string_view flag = argv[index];
         if (flag == "--json" && !as_json) { as_json = true; ++index; }
         else if (flag == "--library" && !library) { library = true; ++index; }
         else if (flag == "--deny-warnings" && !deny_warnings) { deny_warnings = true; ++index; }
+        else if (flag == "--include-stdlib" && !include_stdlib) { include_stdlib = true; ++index; }
         else break;
     }
-    if (index != argc - 1) return usage_error("expected lint [--json] [--library] [--deny-warnings] FILE");
+    if (index != argc - 1) return usage_error("expected lint [--json] [--library] [--deny-warnings] [--include-stdlib] FILE");
     const std::string target = entry_file(argv[index]);
     const auto source = salus::cli::read_file(target);
     if (!source) return usage_error("cannot read source file '" + target + "'");
@@ -1555,6 +1557,17 @@ int lint_command(int argc, char** argv) {
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
         const auto analysis = salus::detail::analyze(program, !library);
+        const std::filesystem::path base_dir =
+            named.has_parent_path() ? named.parent_path() : std::filesystem::current_path();
+        const salus::cli::ReportPathNormalizer path_norm(base_dir, argv[0]);
+        auto is_imported_stdlib = [&](const salus::Position& pos) -> bool {
+            if (include_stdlib || pos.file == 0 || pos.file >= files.size()) return false;
+            const std::string& mod = files[pos.file].module;
+            if (mod == "salus" || mod.rfind("salus.", 0) == 0) {
+                return path_norm.is_stdlib(files[pos.file].path);
+            }
+            return false;
+        };
 
         struct LintFinding {
             std::string file;
@@ -1572,6 +1585,7 @@ int lint_command(int argc, char** argv) {
 
         salus::cli_sub::AstWalkCallbacks lint_cb;
         lint_cb.on_expr = [&](const salus::Expr& e, const std::string& fn_name, bool, bool) {
+            if (is_imported_stdlib(e.pos)) return;
             if (e.is_unsafe) {
                 findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
                                     "W_MED_UNSAFE_BLOCK",
@@ -1610,6 +1624,7 @@ int lint_command(int argc, char** argv) {
         lint_cb.on_stmt = [&](const salus::Statement& st, const std::string& fn_name) {
             if (st.plaintext_allow) {
                 const auto& a = *st.plaintext_allow;
+                if (is_imported_stdlib(a.pos)) return;
                 if (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos) {
                     findings.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name,
                                         "W_MED_PLAINTEXT_NO_REASON",
