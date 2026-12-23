@@ -1131,12 +1131,12 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
     }
 }
 
-void json_pos(Position p) {
-    std::cout << "\"line\":" << p.line << ",\"column\":" << p.column;
+void json_pos(std::ostream& os, Position p) {
+    os << "\"line\":" << p.line << ",\"column\":" << p.column;
 }
-void json_issue(const Diagnostic& d) {
-    json_pos(d.pos);
-    std::cout << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
+void json_issue(std::ostream& os, const Diagnostic& d) {
+    json_pos(os, d.pos);
+    os << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
 }
 
 void write_junit(const Report& report, const Options& opts) {
@@ -1196,45 +1196,49 @@ void write_junit(const Report& report, const Options& opts) {
     out << "  </testsuite>\n</testsuites>\n";
 }
 
+void print_json(std::ostream& os, const Report& report, const Options& opts) {
+    os << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
+    bool comma = false;
+    for (const auto& t : report.cases) {
+        if (comma) os << ',';
+        comma = true;
+        os << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
+        json_pos(os, t.pos);
+        if (t.test_id) os << ",\"test_id\":" << json_quoted(*t.test_id);
+        os << ",\"status\":" << json_quoted(t.status);
+        if (!t.verifies.empty()) os << ",\"verifies\":" << editor::json_ids(t.verifies);
+        if (t.failure) {
+            os << ",\"failure\":{";
+            if (t.failure_file.empty()) {
+                json_issue(os, *t.failure);
+            } else {
+                // failure의 행·열은 사례의 file 안 위치다. 가져온 모듈에서 실패하면 행·열은 테스트 함수를
+                // 가리키고 실제 위치는 origin에 둔다. 이 필드를 모르는 클라이언트도 다른 파일의 행을 쓰지 않는다.
+                json_issue(os, {t.pos, t.failure->code, t.failure->message});
+                os << ",\"origin\":{\"file\":" << json_quoted(t.failure_file) << ',';
+                json_pos(os, t.failure->pos);
+                os << '}';
+            }
+            os << '}';
+        }
+        os << '}';
+    }
+    os << "],\"errors\":[";
+    comma = false;
+    for (const auto& [file, d] : report.errors) {
+        if (comma) os << ',';
+        comma = true;
+        os << "{\"file\":" << json_quoted(file) << ',';
+        json_issue(os, d);
+        os << '}';
+    }
+    os << "]}\n";
+}
+
 void print(const Report& report, const Options& opts) {
     write_junit(report, opts);
     if (opts.json) {
-        std::cout << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
-        bool comma = false;
-        for (const auto& t : report.cases) {
-            if (comma) std::cout << ',';
-            comma = true;
-            std::cout << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
-            json_pos(t.pos);
-            if (t.test_id) std::cout << ",\"test_id\":" << json_quoted(*t.test_id);
-            std::cout << ",\"status\":" << json_quoted(t.status);
-            if (!t.verifies.empty()) std::cout << ",\"verifies\":" << editor::json_ids(t.verifies);
-            if (t.failure) {
-                std::cout << ",\"failure\":{";
-                if (t.failure_file.empty()) {
-                    json_issue(*t.failure);
-                } else {
-                    // failure의 행·열은 사례의 file 안 위치다. 가져온 모듈에서 실패하면 행·열은 테스트 함수를
-                    // 가리키고 실제 위치는 origin에 둔다. 이 필드를 모르는 클라이언트도 다른 파일의 행을 쓰지 않는다.
-                    json_issue({t.pos, t.failure->code, t.failure->message});
-                    std::cout << ",\"origin\":{\"file\":" << json_quoted(t.failure_file) << ',';
-                    json_pos(t.failure->pos);
-                    std::cout << '}';
-                }
-                std::cout << '}';
-            }
-            std::cout << '}';
-        }
-        std::cout << "],\"errors\":[";
-        comma = false;
-        for (const auto& [file, d] : report.errors) {
-            if (comma) std::cout << ',';
-            comma = true;
-            std::cout << "{\"file\":" << json_quoted(file) << ',';
-            json_issue(d);
-            std::cout << '}';
-        }
-        std::cout << "]}\n";
+        print_json(std::cout, report, opts);
     } else {
         std::size_t passed = 0;
         for (const auto& t : report.cases) {
@@ -1310,7 +1314,7 @@ std::vector<TestTarget> discover_test_targets(const std::string& raw_target,
 }
 
 // 발견한 테스트와 실제 실행 결과를 같은 보고서에 모은다. 필터를 적용한 뒤 남은 테스트가 없는 경우도 진단 대상으로 남긴다.
-int run_tests(const Options& opts, const char* driver) {
+Report run_tests_core(const Options& opts, const char* driver, bool emit_stdout) {
     Report report;
     std::string input;
     std::set<std::string> matched;
@@ -1319,8 +1323,8 @@ int run_tests(const Options& opts, const char* driver) {
         if (!bytes) {
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_INPUT", "cannot read the test input file"});
             report.exit_code = 2;
-            print(report, opts);
-            return report.exit_code;
+            if (emit_stdout) print(report, opts);
+            return report;
         }
         input = *bytes;
     }
@@ -1353,8 +1357,12 @@ int run_tests(const Options& opts, const char* driver) {
             report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
         if (!report.errors.empty()) report.exit_code = 1;
     }
-    print(report, opts);
-    return report.exit_code;
+    if (emit_stdout) print(report, opts);
+    return report;
+}
+
+int run_tests(const Options& opts, const char* driver) {
+    return run_tests_core(opts, driver, true).exit_code;
 }
 } // namespace
 
@@ -1364,6 +1372,44 @@ int project_tests(const std::string& target, const char* driver, const std::stri
     opts.engines = "both";
     opts.root = root;
     return run_tests(opts, driver);
+}
+
+ProjectTestReport run_project_tests_report(const std::string& target, const char* driver, const std::string& root,
+                                           bool emit_stdout) {
+    Options opts;
+    opts.target = target;
+    opts.engines = "both";
+    opts.root = root;
+    const Report report = run_tests_core(opts, driver, emit_stdout);
+
+    ProjectTestReport out;
+    out.exit_code = report.exit_code;
+    out.engines = opts.engines;
+    out.cases.reserve(report.cases.size());
+    for (const auto& t : report.cases) {
+        ++out.total;
+        if (t.status == "passed") ++out.passed;
+        else ++out.failed;
+        out.cases.push_back({
+            t.name,
+            t.file,
+            t.pos.line,
+            t.status,
+            t.test_id,
+            {t.verifies.begin(), t.verifies.end()},
+            t.failure ? std::optional<std::string>(t.failure->code) : std::nullopt,
+            t.failure ? std::optional<std::string>(t.failure->message) : std::nullopt,
+        });
+    }
+    out.error_list.reserve(report.errors.size());
+    for (const auto& [file, d] : report.errors) {
+        ++out.errors;
+        out.error_list.push_back({file, d.pos.line, d.code, d.message});
+    }
+    std::ostringstream js;
+    print_json(js, report, opts);
+    out.json = std::move(js).str();
+    return out;
 }
 
 // target이 프로젝트의 entry이거나 checks(파일 또는 그 디렉터리 아래)인지 본다. 편집기의 findProject와 같은

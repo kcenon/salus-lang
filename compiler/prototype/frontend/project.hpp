@@ -20,6 +20,8 @@ struct Manifest {
     std::optional<std::string> requirements;
     std::optional<std::string> runtime_backend;
     std::optional<std::string> kcenon_adapters;
+    std::optional<std::string> report;
+    std::optional<std::string> report_format;
 };
 
 struct LockedPackage {

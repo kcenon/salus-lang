@@ -44,6 +44,7 @@ EXPECTED_STDOUT = (
     "schedule_path: 27 passed\n"
     "fingerprint: 13 passed\n"
     "project_manifest: 16 passed\n"
+    "project_manifest_report: 7 passed\n"
     "parse_for_check: 11 passed\n"
     "parse_expression: 14 passed\n"
     "format_pieces: 4 passed\n"

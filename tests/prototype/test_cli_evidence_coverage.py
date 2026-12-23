@@ -489,5 +489,283 @@ fn main() -> i32 {
                 self.assertEqual(imp["retest"][0].get("test_id"), "UT-99")
 
 
+class BuildAndVerifyReportTests(unittest.TestCase):
+    @staticmethod
+    def _write_sample_project(root: Path, *, with_report: bool = True, failing_test: bool = False) -> Path:
+        src_dir = root / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        extra_test = (
+            '\n#[test("UT-02")]\n#[verifies("REQ-01")]\nfn fail_dose() { assert(dose(1) == 999); }\n'
+            if failing_test else ""
+        )
+        (src_dir / "app.sal").write_text(
+            'module sample.app;\n\n'
+            '/// Clamp clinical dose into safe range.\n'
+            '#[req("REQ-01")]\n'
+            'export fn dose(x: i32) -> i32 {\n'
+            '    if x < 0 { 0 } else if x > 100 { 100 } else { x }\n'
+            '}\n\n'
+            '#[test("UT-01")]\n'
+            '#[verifies("REQ-01")]\n'
+            'fn check_dose() {\n'
+            '    assert(dose(-1) == 0);\n'
+            '    assert(dose(50) == 50);\n'
+            '}\n'
+            + extra_test +
+            '\nfn main() -> i32 {\n'
+            '    #[allow(plaintext, risk = "RC-01", phi = "no-phi", reason = "Isolated test")]\n'
+            '    let d: i32 = dose(42);\n'
+            '    io::println(f"{d}");\n'
+            '    0\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (root / "reqs.txt").write_text("REQ-01 # group=G-01\n", encoding="utf-8")
+        proj = root / "app.salproj"
+        lines = [
+            'entry "src/app.sal";',
+            'checks "src";',
+            'requirements "reqs.txt";',
+        ]
+        if with_report:
+            lines.extend(['report "dist/report";', 'report_format "both";'])
+        proj.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return proj
+
+    def test_build_without_report_creates_no_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=False)
+            pr = json.loads(run_salus("project", str(proj)).stdout)
+            self.assertNotIn("report", pr)
+            self.assertNotIn("reportFormat", pr)
+            out_bin = td / "dist" / "app"
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            res = run_salus("build", "--release", "-o", str(out_bin), str(proj))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(out_bin.is_file())
+            self.assertFalse((td / "dist" / "report").exists())
+            self.assertEqual(sorted(p.name for p in out_bin.parent.iterdir()), ["app"])
+
+    def test_salproj_build_auto_report_and_companions(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=True)
+            pr = json.loads(run_salus("project", str(proj)).stdout)
+            self.assertEqual(Path(pr["report"]).resolve(), (td / "dist" / "report").resolve())
+            self.assertEqual(pr["reportFormat"], "both")
+
+            out_bin = td / "dist" / "app"
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            res = run_salus("build", "--release", "-o", str(out_bin), str(proj))
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            rdir = td / "dist" / "report"
+            for name in ("build-report.json", "build-report.md", "audit.json", "sbom.cdx.json", "trace.json", "provenance.json"):
+                self.assertTrue((rdir / name).is_file(), f"missing {name}")
+
+            rep = json.loads((rdir / "build-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep["schema"], "salus.build_report.v1")
+            self.assertNotIn("source_date_epoch", rep)
+            self.assertEqual(rep["project"]["report_format"], "both")
+            self.assertEqual(rep["artifact"]["profile"], "release")
+            self.assertTrue(rep["artifact"]["recording_stripped"])
+            self.assertEqual(rep["artifact"]["binary_digest"], hashlib.sha256(out_bin.read_bytes()).hexdigest())
+            self.assertEqual(rep["artifact"]["reproducible_check"], "skipped")
+            self.assertFalse(rep["artifact"]["reproducible"])
+            self.assertEqual(rep["audit"]["plaintext_allow_count"], 1)
+            self.assertTrue(rep["traceability"]["enabled"])
+            self.assertEqual(rep["traceability"]["total_ids"], 1)
+            self.assertEqual(rep["traceability"]["implemented_count"], 1)
+            self.assertEqual(rep["traceability"]["verified_count"], 1)
+            self.assertEqual(rep["traceability"]["issue_count"], 0)
+            self.assertEqual(rep["traceability"]["groups"]["G-01"], {"total": 1, "implemented": 1, "verified": 1})
+            self.assertEqual(rep["sbom"]["format"], "cyclonedx")
+            self.assertEqual(rep["sbom"]["spec_version"], "1.5")
+            self.assertGreaterEqual(rep["sbom"]["component_count"], 4)
+            self.assertEqual(rep["api"]["exported_items_count"], 1)
+            self.assertEqual(rep["api"]["documented_items_count"], 1)
+            self.assertEqual(
+                rep["regulatory_scope"],
+                {
+                    "automated_technical_evidence_only": True,
+                    "independent_human_reviewers": 0,
+                    "clinical_regulatory_ready": False,
+                },
+            )
+            self.assertEqual(len(rep["bundle_digest"]), 64)
+            for cname in ("audit.json", "provenance.json", "sbom.cdx.json", "trace.json"):
+                cbytes = (rdir / cname).read_bytes()
+                self.assertEqual(rep["companions"][cname]["bytes"], len(cbytes))
+                self.assertEqual(rep["companions"][cname]["sha256"], hashlib.sha256(cbytes).hexdigest())
+
+            md_text = (rdir / "build-report.md").read_text(encoding="utf-8")
+            self.assertIn("# Salus Build Report", md_text)
+            self.assertIn("salus.build_report.v1", md_text)
+            self.assertIn("dose", md_text)
+            self.assertIn("clinical_regulatory_ready: false", md_text)
+
+    def test_cli_overrides_formats_and_no_report(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=True)
+            out_bin = td / "app"
+
+            r_no = run_salus("build", "--no-report", "-o", str(out_bin), str(proj))
+            self.assertEqual(r_no.returncode, 0, r_no.stderr)
+            self.assertFalse((td / "dist" / "report").exists())
+
+            r_json = run_salus("build", "--report", str(td / "only_json"), "--report-format=json", "-o", str(out_bin), str(proj))
+            self.assertEqual(r_json.returncode, 0, r_json.stderr)
+            self.assertTrue((td / "only_json" / "build-report.json").is_file())
+            self.assertFalse((td / "only_json" / "build-report.md").exists())
+            self.assertTrue((td / "only_json" / "audit.json").is_file())
+
+            r_md = run_salus("build", "--report=" + str(td / "only_md"), "--report-format", "markdown", "-o", str(out_bin), str(proj))
+            self.assertEqual(r_md.returncode, 0, r_md.stderr)
+            self.assertTrue((td / "only_md" / "build-report.md").is_file())
+            self.assertFalse((td / "only_md" / "build-report.json").exists())
+            self.assertTrue((td / "only_md" / "sbom.cdx.json").is_file())
+
+            r_conflict = run_salus("build", "--report", str(td / "x"), "--no-report", "-o", str(out_bin), str(proj))
+            self.assertEqual(r_conflict.returncode, 2)
+
+    def test_build_report_determinism_and_source_date_epoch(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=False)
+            bin_path = td / "app_det"
+            env_clean = {k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"}
+
+            r1 = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(bin_path), "--report", str(td / "r1"), str(proj)],
+                env=env_clean, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(bin_path), "--report", str(td / "r2"), str(proj)],
+                env=env_clean, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            for fname in ("build-report.json", "build-report.md", "audit.json", "sbom.cdx.json", "trace.json", "provenance.json"):
+                self.assertEqual((td / "r1" / fname).read_bytes(), (td / "r2" / fname).read_bytes(), fname)
+
+            r_sde = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(bin_path), "--report", str(td / "r_sde"), str(proj)],
+                env={**env_clean, "SOURCE_DATE_EPOCH": "1700000000"}, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(r_sde.returncode, 0, r_sde.stderr)
+            rep_sde = json.loads((td / "r_sde" / "build-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_sde.get("source_date_epoch"), 1700000000)
+            self.assertIn("1700000000", (td / "r_sde" / "build-report.md").read_text(encoding="utf-8"))
+
+    def test_build_verify_reproducible_and_verify_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=True)
+            out_bin = td / "dist" / "app_repro"
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            res = run_salus("build", "--release", "--verify-reproducible", "-o", str(out_bin), str(proj))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            rdir = td / "dist" / "report"
+            rep = json.loads((rdir / "build-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep["artifact"]["reproducible_check"], "match")
+            self.assertTrue(rep["artifact"]["reproducible"])
+            vb = run_salus("verify-binary", "--provenance", str(rdir / "provenance.json"), str(out_bin))
+            self.assertEqual(vb.returncode, 0, vb.stderr)
+
+    def test_build_strict_report_and_default_trace_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=True)
+            (td / "reqs.txt").write_text("REQ-01 # group=G-01\nREQ-MISSING # group=G-01\n", encoding="utf-8")
+            out_bin = td / "dist" / "app"
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+
+            res_warn = run_salus("build", "--release", "-o", str(out_bin), str(proj))
+            self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
+            rep = json.loads((td / "dist" / "report" / "build-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep["traceability"]["status"], 1)
+            self.assertGreaterEqual(rep["traceability"]["issue_count"], 1)
+
+            res_strict = run_salus("build", "--release", "--strict-report", "-o", str(out_bin), str(proj))
+            self.assertEqual(res_strict.returncode, 1)
+            self.assertIn("--strict-report", res_strict.stderr)
+
+    def test_build_report_overwrite_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=False)
+            out_bin = td / "app_guard"
+            existing = td / "existing_file.txt"
+            existing.write_text("keep-me", encoding="utf-8")
+
+            r_file = run_salus("build", "-o", str(out_bin), "--report", str(existing), str(proj))
+            self.assertEqual(r_file.returncode, 2)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "keep-me")
+
+            rep_dir = td / "rep_collide"
+            rep_dir.mkdir()
+            (rep_dir / "audit.json").write_text('{"salusEvidence":1,"suite":"x","results":[]}', encoding="utf-8")
+            r_alias = run_salus(
+                "build", "-o", str(out_bin), "--report", str(rep_dir),
+                "--evidence", str(rep_dir / "audit.json"), str(proj),
+            )
+            self.assertEqual(r_alias.returncode, 2)
+
+    def test_verify_report_command_and_failure_emission(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=False)
+            (td / "reqs.txt").write_text("REQ-01 # group=G-01\nREQ-EXT # kind=external group=G-02\n", encoding="utf-8")
+            ev_path = td / "e2e.json"
+            ev_path.write_text(
+                json.dumps({
+                    "salusEvidence": 1,
+                    "suite": "e2e",
+                    "results": [{"test_id": "E2E-01", "function": "smoke", "verifies": ["REQ-EXT"], "status": "passed"}],
+                }),
+                encoding="utf-8",
+            )
+            app_bin = td / "app_rel"
+            self.assertEqual(run_salus("build", "--release", "-o", str(app_bin), str(proj)).returncode, 0)
+
+            vdir = td / "vrep"
+            r_ok = run_salus(
+                "verify", "--report", str(vdir), "--binary", str(app_bin),
+                "--verify-reproducible", "--evidence", str(ev_path), str(proj),
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+            for name in ("verification-report.json", "verification-report.md", "audit.json", "provenance.json", "sbom.cdx.json", "tests.json", "trace.json"):
+                self.assertTrue((vdir / name).is_file(), f"missing {name}")
+
+            vrep = json.loads((vdir / "verification-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(vrep["schema"], "salus.verification_report.v1")
+            self.assertEqual(vrep["overall_status"], "passed")
+            self.assertEqual(vrep["entry_check"]["status"], "passed")
+            self.assertEqual(vrep["tests"]["engines"], "both")
+            self.assertEqual(vrep["tests"]["passed"], 1)
+            self.assertEqual(vrep["tests"]["failed"], 0)
+            self.assertEqual(vrep["tests"]["cases"][0]["test_id"], "UT-01")
+            self.assertEqual(vrep["traceability"]["evidence_count"], 1)
+            self.assertEqual(vrep["traceability"]["issue_count"], 0)
+            self.assertTrue(vrep["binary"]["reproducible"])
+            for cname in ("audit.json", "provenance.json", "sbom.cdx.json", "tests.json", "trace.json"):
+                cbytes = (vdir / cname).read_bytes()
+                self.assertEqual(vrep["companions"][cname]["bytes"], len(cbytes))
+                self.assertEqual(vrep["companions"][cname]["sha256"], hashlib.sha256(cbytes).hexdigest())
+
+            # Failing test still emits verification report with overall_status = failed
+            proj_fail = self._write_sample_project(td / "fail_proj", with_report=False, failing_test=True)
+            vdir_fail = td / "fail_proj" / "vrep_fail"
+            r_fail = run_salus("verify", "--report", str(vdir_fail), str(proj_fail))
+            self.assertEqual(r_fail.returncode, 1)
+            self.assertTrue((vdir_fail / "verification-report.json").is_file())
+            self.assertTrue((vdir_fail / "verification-report.md").is_file())
+            frep = json.loads((vdir_fail / "verification-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(frep["overall_status"], "failed")
+            self.assertGreaterEqual(frep["tests"]["failed"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])
