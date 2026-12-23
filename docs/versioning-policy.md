@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](versioning-policy.ko.md)
 
-- **Authoritative Version File**: [`VERSION`](../VERSION) (`0.2.0-alpha.3`)
+- **Authoritative Version File**: [`VERSION`](../VERSION) (`0.2.0-alpha.4`)
 - **Status**: Pre-Alpha Engineering Policy (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`)
 - **Tracking**: [#479](https://github.com/kcenon/salus-lang/issues/479) · [#490](https://github.com/kcenon/salus-lang/issues/490) · [Security Policy](../SECURITY.md)
 
@@ -20,13 +20,13 @@ Salus follows **Semantic Versioning 2.0 (`MAJOR.MINOR.PATCH[-PRERELEASE]`)** roo
 | **General Availability** | `1.0.0` (`v1.x`) | Production release | Supported Class A/B medical systems toolchain (conditional on `#32` sign-off and staffing beyond `bus factor = 1`) |
 
 > [!IMPORTANT]
-> An `alpha` or `beta` Git tag (`v0.2.0-alpha.3`) establishes software configuration management, SBOM/provenance traceability, and reproducible build verification only. It does **not** certify clinical compliance, IEC 62304 tool qualification, or production medical readiness (`clinical_regulatory_ready: false`).
+> An `alpha` or `beta` Git tag (`v0.2.0-alpha.4`) establishes software configuration management, SBOM/provenance traceability, and reproducible build verification only. It does **not** certify clinical compliance, IEC 62304 tool qualification, or production medical readiness (`clinical_regulatory_ready: false`).
 
 ---
 
 ## 2. Single Authoritative Version Mapping
 
-All deliverables derive their version string from root [`VERSION`](../VERSION) (`0.2.0-alpha.3`) without drifting independent constants:
+All deliverables derive their version string from root [`VERSION`](../VERSION) (`0.2.0-alpha.4`) without drifting independent constants:
 
 | Surface | Binding Mechanism | Pre-Alpha Alignment Check |
 |---|---|---|
@@ -34,9 +34,9 @@ All deliverables derive their version string from root [`VERSION`](../VERSION) (
 | **LSP Server (`salus lsp`)** | `initialize` `result.serverInfo.version` uses `salus::kSalusVersion` | Replaces legacy stale `0.4.0` string |
 | **CycloneDX / SPDX SBOM** | `salus sbom` emits `salus::kSalusVersion` for `salus`, `libsalus_rt`, and C99 shims | Replaces legacy `0.1.6` literals in `compiler/prototype/cli/cli_sbom.cpp` |
 | **Qualification Kit** | `tools/qualification_kit.py` reads `ROOT / "VERSION"` as `TOOL_VERSION` | Asserts `salus --version == f"salus {TOOL_VERSION}"` |
-| **OCI Containers (`Dockerfile`)** | `ARG SALUS_VERSION` defaults to `0.2.0-alpha.3` and `.github/workflows/docker-multiarch.yml` injects `VERSION` | Populates `org.opencontainers.image.version` |
+| **OCI Containers (`Dockerfile`)** | `ARG SALUS_VERSION` defaults to `0.2.0-alpha.4` and `.github/workflows/docker-multiarch.yml` injects `VERSION` | Populates `org.opencontainers.image.version` |
 | **VS Code Extension (`.vsix`)** | `editors/vscode/package.json` stores numeric `X.Y.Z` (`0.2.0`) matching `VERSION`'s core; `package.cjs` rejects core mismatch and passes `--pre-release` when `VERSION` carries `-alpha`/`-beta`/`-rc` | Required because VS Code Marketplace / `@vscode/vsce` rejects hyphenated SemVer suffixes in `"version"` |
-| **Git Tags & Releases** | Tag `v<VERSION>` (e.g., `v0.2.0-alpha.3`); `release-multiplatform.yml` aborts if `${GITHUB_REF_NAME#v} != VERSION` | Uploads `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json`, and GitHub OIDC/Sigstore artifact attestations |
+| **Git Tags & Releases** | Tag `v<VERSION>` (e.g., `v0.2.0-alpha.4`); `release-multiplatform.yml` aborts if `${GITHUB_REF_NAME#v} != VERSION` | Uploads `.tar.gz`, `.vsix`, `SHA256SUMS`, `.cyclonedx.sbom.json`, `.provenance.json`, and GitHub OIDC/Sigstore artifact attestations |
 
 ---
 

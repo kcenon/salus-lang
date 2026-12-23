@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 > **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
 
+## [0.2.0-alpha.4] - 2026-12-24
+
+### Traceability, Verification Reports & Release Safety
+- **CL-01 Release Guards & Test Traceability (`#560`, `#562`, `#563`, `#564`)**: Enforced `CL-01` release trace/record guards and reconciled runtime/spec contracts (`#560`), added native `#[test("ID")]`, `--evidence`, and traceable test-group reporting (`#562`), emitted automatic `.salproj` build/verification reports (`#563`), and added offline script-free HTML reports with portable repository-relative paths (`#564`).
+
+### IDE, Native LSP & Developer Workflows
+- **VS Code P0–P3 Extension & Native LSP (`#566`, `#567`, `#568`, `#570`)**: Added `.salproj` TextMate grammar, completions, links, offline HTML report viewer, `#[test("ID")]` discovery, and clinical safety snippets (`#566`); clinical safety linter (`salus lint --json` + QuickFix), Traceability Matrix & Static Safety Audit views, safety-boundary gutter decorations, CodeLens, and supply-chain/seal commands (`#567`); native `salus lsp` inlay hints, semantic tokens (`phi`/`unit`/`unsafe`), trace-ID completion, and DX commands (`new`/`pkg`/`doc`/`units`) (`#568`); and `salus.build.*` build profiles plus declarative `tasks.json` `"type": "salus"` TaskProvider (`#570`).
+
+### Tooling, Documentation Parity & CI
+- **Docs, CI Gating, Lint & Verification Parity (`#561`, `#565`, `#569`, `#571`, `#572`)**: Synchronized user guides, CLI references, claim summaries, runtime docs, 14 SVG diagrams, and doccheck parity/anchor checks (`#561`, `#569`); gated unchanged-path and redundant macOS checks on `develop` PRs (`#565`); aligned `tools/verify.py` `STAGE_INPUTS` and `StageInputsCoverReads` exceptions (`#571`); filtered imported `salus.*` stdlib noise by default in `salus lint` with `--include-stdlib` opt-in; and modernized `tools/vscode-templates/tasks.json` (`#572`).
+- **Pre-Release Bump & Qualification Evidence (`bd0cb19`)**: Bumped authoritative `VERSION` to `0.2.0-alpha.4` and refreshed single-ancestor quality/coverage and Darwin-arm64 / Linux-aarch64 4-suite target-approval evidence.
+
 ## [0.2.0-alpha.3] - 2026-12-22
 
 ### Compiler, Concurrency & Runtime Hardening

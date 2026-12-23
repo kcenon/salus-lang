@@ -4,7 +4,7 @@
 
 This inventory fulfills the pre-P3 SOUP freeze checkpoint ([G1 Decision Package §2.2](../docs/prereg/g1-decision-package.md#22-supplementary-checkpoints-for-identified-gaps), Issue `#36`) in accordance with **IEC 62304 §8.1.2** and **FDA §524B** cybersecurity lifecycle expectations documented in [docs/safety-manual.md](../docs/safety-manual.md) and [SECURITY.md](../SECURITY.md).
 
-> **Scope Distinction**: Salus is a pre-qualification prototype toolchain (`v0.2.0-alpha.3` per [`VERSION`](../VERSION)). Entries below document the external components embedded in or linked by the prototype compiler, `libsalus_rt.a` (`23` C++20 `.cpp` runtime core sources + `monocypher.c`) and the 5 auto-linked C99 runtime shims (`stdlib/salus/*_shim.c`), opt-in `kcenon` C++20/C++23 adapters (`--backend kcenon`), and verification baselines. Product manufacturers deploying clinical software built with Salus remain responsible for final SOUP qualification in their target environment.
+> **Scope Distinction**: Salus is a pre-qualification prototype toolchain (`v0.2.0-alpha.4` per [`VERSION`](../VERSION)). Entries below document the external components embedded in or linked by the prototype compiler, `libsalus_rt.a` (`23` C++20 `.cpp` runtime core sources + `monocypher.c`) and the 5 auto-linked C99 runtime shims (`stdlib/salus/*_shim.c`), opt-in `kcenon` C++20/C++23 adapters (`--backend kcenon`), and verification baselines. Product manufacturers deploying clinical software built with Salus remain responsible for final SOUP qualification in their target environment.
 
 ---
 

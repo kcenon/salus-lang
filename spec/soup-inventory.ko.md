@@ -4,7 +4,7 @@
 
 이 문서는 [G1 판정 패키지 §2.2](../docs/prereg/g1-decision-package.ko.md#22-누락-체크포인트-보완-항목)에 정의된 P3 착수 전 SOUP 목록 고정 체크포인트(이슈 `#36`)를 충족하기 위해 작성되었습니다. [docs/safety-manual.ko.md](../docs/safety-manual.ko.md) 및 [SECURITY.ko.md](../SECURITY.ko.md)에 명시된 **IEC 62304 §8.1.2** 및 **FD&C Act §524B** 수명주기 요건을 기준으로 Salus가 포함하거나 링크하는 모든 외부 구성 요소를 추적합니다.
 
-> **적용 범위 구분**: Salus는 현재 적격성 평가 전 프로토타입 툴체인(`v0.2.0-alpha.3`, [`VERSION`](../VERSION) 기준)입니다. 아래 목록은 프로토타입 컴파일러, `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c`) 및 자동 링크되는 C99 런타임 shim 5종(`stdlib/salus/*_shim.c`), 선택형 `kcenon` C++20/C++23 어댑터(`--backend kcenon`), 검증 기준 도구가 사용하는 외부 구성 요소를 정리한 것이며, 실제 의료 소프트웨어 제조사는 배포 환경에서 최종 SOUP 적격성을 독립적으로 검증해야 합니다.
+> **적용 범위 구분**: Salus는 현재 적격성 평가 전 프로토타입 툴체인(`v0.2.0-alpha.4`, [`VERSION`](../VERSION) 기준)입니다. 아래 목록은 프로토타입 컴파일러, `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c`) 및 자동 링크되는 C99 런타임 shim 5종(`stdlib/salus/*_shim.c`), 선택형 `kcenon` C++20/C++23 어댑터(`--backend kcenon`), 검증 기준 도구가 사용하는 외부 구성 요소를 정리한 것이며, 실제 의료 소프트웨어 제조사는 배포 환경에서 최종 SOUP 적격성을 독립적으로 검증해야 합니다.
 
 ---
 
