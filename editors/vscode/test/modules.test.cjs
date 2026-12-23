@@ -306,6 +306,10 @@ function fakeVscode(state = {}) {
       startDebugging: async (folder, config, options) => { log.started.push({ folder, config, options }); return true; }
     }, listeners),
     tasks: events({
+      registerTaskProvider(type, provider) {
+        (log.taskProviders ||= []).push({ type, provider });
+        return new Disposable();
+      },
       // 실행한 작업마다 시작·종료 사건을 차례로 보낸다. 종료 코드는 state.exits에서 하나씩 꺼낸다(없으면 0).
       async executeTask(task) {
         log.executed.push(task);
@@ -1001,6 +1005,11 @@ const TASK_CASES = [
     settings: { "salus.native.clangPath": "clang++-18" },
     act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)),
     tasks: [{ ...BUILD_VIEW, options: { cwd: "$WS/src", env: { SALUS_CLANGXX: "clang++-18" } } }],
+    infos: ["Built executable: $WS/src/.salus-build/app"] },
+  { id: "build-profile", pins: "salus.build.* 설정은 네이티브 빌드 인수로 전달되고 기본값에서는 빈 목록이다",
+    settings: { "salus.build.profile": "release", "salus.build.safetyClass": "C" },
+    act: ({ commands, names }) => commands.get("salus.buildFile")(SRC_URI(names)),
+    tasks: [{ ...BUILD_VIEW, args: ["build", "-o", "$WS/src/.salus-build/app", "--release", "--safety-class", "C", "$WS/src/app.sal"] }],
     infos: ["Built executable: $WS/src/.salus-build/app"] },
   { id: "build-and-run-workers", pins: "빌드가 성공하면 산출물을 워커 설정과 함께 문제 일치자 없이 실행한다",
     settings: { "salus.native.jobWorkers": 2, "salus.native.workerPriorities": [["High", "Normal"], ["Low", "Normal"]],
@@ -1965,6 +1974,7 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   assert.deepEqual(log.collections, ["salus", "salus-clinical-lint"]);
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2], ["salus", undefined]]);
   assert.deepEqual(log.debugFactories.map(f => f.type), ["salus"]);
+  assert.deepEqual((log.taskProviders || []).map(p => p.type), ["salus"]);
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
   assert.deepEqual(log.outputs, ["Salus Change Impact", "Salus Source Store Cleanup", "Salus Safety", "Salus DX"]);
   assert.deepEqual(log.treeViews, ["salus.traceabilityView", "salus.auditView"]);
@@ -2318,4 +2328,30 @@ test("launch templates set noDebug: true for AST/native modes and run Hospital G
   assert.equal(gw.runMode, "native");
   assert.equal(gw.noDebug, true);
   assert.match(gw.program, /examples\/hospital_gateway\/main\.sal$/);
+});
+
+test("activateTaskProvider discovers .salproj tasks and resolves declarative tasks.json salus tasks", async t => {
+  const dir = scratch(t);
+  const { ws, salus } = taskWorkspace(dir);
+  const projUri = Uri.file(path.join(ws, "app.salproj"));
+  const { vscode, log } = fakeVscode({
+    settings: { "salus.compilerPath": salus },
+    folders: [{ uri: Uri.file(ws), name: "ws" }],
+    files: [projUri]
+  });
+  fresh("task-provider.cjs", { vscode }).activateTaskProvider(context(dir));
+  assert.equal(log.taskProviders.length, 1);
+  const provider = log.taskProviders[0].provider;
+
+  const provided = await provider.provideTasks();
+  assert.deepEqual(provided.map(item => item.definition.command), ["build", "verify", "lint", "audit", "sbom"]);
+  assert.deepEqual(provided[0].execution.args, ["build", "--release", "--report-format", "all", path.join(ws, "app.salproj")]);
+
+  const resolved = await provider.resolveTask({
+    name: "Audit C",
+    definition: { type: "salus", command: "audit", safetyClass: "C", target: "src/app.sal" }
+  });
+  assert.equal(resolved.name, "Audit C");
+  assert.equal(resolved.execution.command, salus);
+  assert.deepEqual(resolved.execution.args, ["audit", "--safety-class", "C", path.join(ws, "src/app.sal")]);
 });

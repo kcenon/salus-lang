@@ -77,6 +77,7 @@ function activateReports(context) {
   const { resolveClang, savedSource, projectInfo } = require("./compiler.cjs");
   const { findProject } = require("./lint.cjs");
   const { createSalusTask, startTask } = require("./tasks.cjs");
+  const { buildProfileArgs } = require("./task-provider.cjs");
   const { t } = require("./i18n.cjs");
   const { resolveCompiler } = require("./compiler.cjs");
 
@@ -149,10 +150,32 @@ function activateReports(context) {
       const buildDir = path.join(projectDir, ".salus-build");
       await fs.mkdir(buildDir, { recursive: true });
       const outBin = path.join(buildDir, stem + exe);
-      args = ["build", "--release", "-o", outBin, ...(info.report ? [] : ["--report", defaultReportDir]),
-        "--report-format", "all", projectUri.fsPath];
+      const buildCfg = vscode.workspace.getConfiguration("salus.build", projectUri);
+      const configuredReportDir = buildCfg.get("reportDir", "");
+      const effectiveReportDir = configuredReportDir
+        ? (path.isAbsolute(configuredReportDir) ? configuredReportDir : path.resolve(projectDir, configuredReportDir))
+        : defaultReportDir;
+      const effectiveFormat = buildCfg.get("reportFormat", "") || "all";
+      const extraArgs = buildProfileArgs({
+        profile: "debug",
+        safetyClass: buildCfg.get("safetyClass", ""),
+        backend: buildCfg.get("backend", ""),
+        verifyReproducible: buildCfg.get("verifyReproducible", false),
+        strictReport: buildCfg.get("strictReport", false)
+      }, projectDir);
+      args = [
+        "build",
+        "--release",
+        "-o",
+        outBin,
+        ...extraArgs,
+        ...(configuredReportDir ? ["--report", effectiveReportDir] : (info.report ? [] : ["--report", defaultReportDir])),
+        "--report-format",
+        effectiveFormat,
+        projectUri.fsPath
+      ];
       label = t("Build Project");
-      targetHtml = path.join(defaultReportDir, "build-report.html");
+      targetHtml = path.join(effectiveReportDir, "build-report.html");
     } else {
       args = ["verify", ...(info.report ? [] : ["--report", defaultReportDir]),
         "--report-format", "all", projectUri.fsPath];

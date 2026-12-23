@@ -7,6 +7,7 @@ const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = requir
 const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
 const { activateImpact } = require("./impact.cjs");
+const { buildProfileArgs } = require("./task-provider.cjs");
 const { t } = require("./i18n.cjs");
 
 const { recordRun, replayRecording, replayArgs, activateSourceStore } = require("./recordings.cjs");
@@ -132,8 +133,10 @@ function activateTasks(context) {
     busy.add(key);
     const release = () => busy.delete(key);
     try {
+      const buildCfg = vscode.workspace.getConfiguration("salus.build", target.uri);
+      const profileArgs = buildProfileArgs(buildCfg, target.cwd);
       const job = await startTask(task(target, t("Build"), target.compiler,
-        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath,
+        ["build", "-o", output.file, ...profileArgs, ...scheduleArgs({schedulePath: options?.schedulePath,
           scheduleFingerprint: options?.scheduleFingerprint}), target.source], { build: true, clang }), options);
       const code = await job.done;
       if (code !== 0) {
