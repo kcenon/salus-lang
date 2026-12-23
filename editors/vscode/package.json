@@ -63,7 +63,11 @@
       { "command": "salus.generateProvenance", "category": "Salus", "title": "%salus.command.generateProvenance.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.verifyBinary", "category": "Salus", "title": "%salus.command.verifyBinary.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.sealDiagnostics", "category": "Salus", "title": "%salus.command.sealDiagnostics.title%", "enablement": "isWorkspaceTrusted" },
-      { "command": "salus.unsealDiagnostics", "category": "Salus", "title": "%salus.command.unsealDiagnostics.title%", "enablement": "isWorkspaceTrusted" }
+      { "command": "salus.unsealDiagnostics", "category": "Salus", "title": "%salus.command.unsealDiagnostics.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.newProject", "category": "Salus", "title": "%salus.command.newProject.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.pkgCommand", "category": "Salus", "title": "%salus.command.pkgCommand.title%", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+      { "command": "salus.previewDocs", "category": "Salus", "title": "%salus.command.previewDocs.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.checkUnits", "category": "Salus", "title": "%salus.command.checkUnits.title%" }
     ],
     "menus": {
       "commandPalette": [
@@ -97,7 +101,11 @@
         { "command": "salus.generateProvenance", "when": "isWorkspaceTrusted" },
         { "command": "salus.verifyBinary", "when": "isWorkspaceTrusted" },
         { "command": "salus.sealDiagnostics", "when": "isWorkspaceTrusted" },
-        { "command": "salus.unsealDiagnostics", "when": "isWorkspaceTrusted" }
+        { "command": "salus.unsealDiagnostics", "when": "isWorkspaceTrusted" },
+        { "command": "salus.newProject", "when": "isWorkspaceTrusted" },
+        { "command": "salus.pkgCommand", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "salus.previewDocs", "when": "editorLangId == salus && isWorkspaceTrusted" },
+        { "command": "salus.checkUnits" }
       ],
       "view/title": [
         { "command": "salus.refreshSafetyViews", "when": "view == salus.traceabilityView || view == salus.auditView", "group": "navigation" }
@@ -334,6 +342,11 @@
     "snippets": [
       { "language": "salus", "path": "./snippets/salus.json" },
       { "language": "salus-project", "path": "./snippets/salproj.json" }
+    ],
+    "semanticTokenModifiers": [
+      { "id": "phi", "description": "%salus.semanticTokenModifiers.phi.description%" },
+      { "id": "unit", "description": "%salus.semanticTokenModifiers.unit.description%" },
+      { "id": "unsafe", "description": "%salus.semanticTokenModifiers.unsafe.description%" }
     ]
   },
   "files": ["README.md", "LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt", "package.nls.json", "package.nls.ko.json", "l10n/", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/", "share/"],
