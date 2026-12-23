@@ -381,7 +381,7 @@ compiler/prototype/build/salus test --engines=both examples/logic.sal
 
 ## 요구사항과 테스트 연결 검사하기
 
-`#[req("REQ-BATCH-SIZE")]`는 요구사항을 구현하는 함수에 붙인다. 위험 통제를 구현하는 함수에는 `#[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")]`로 통제와 위험을 함께 기록한다. 테스트 함수에 `#[test]`와 `#[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")]`를 붙이면 두 ID를 같은 테스트에서 추적할 수 있다. 속성 순서는 자유롭다. ID는 영문자 또는 숫자로 시작하고 이후에는 영문자·숫자·점·밑줄·붙임표를 쓸 수 있다. 대소문자를 구분한다. [실행 가능한 배치 크기 예제](../examples/traceability.sal)
+`#[req("REQ-BATCH-SIZE")]`는 요구사항을 구현하는 함수에 붙인다. 위험 통제를 구현하는 함수에는 `#[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")]`로 통제와 위험을 함께 기록한다. 테스트 함수에 `#[test]`(또는 요구사항과 분리된 테스트 케이스 ID를 부여하는 `#[test("UT-01")]`)와 `#[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")]`를 붙이면 두 ID를 같은 테스트에서 추적할 수 있다. 속성 순서는 자유롭다. ID는 영문자 또는 숫자로 시작하고 이후에는 영문자·숫자·점·밑줄·붙임표를 쓸 수 있다. 대소문자를 구분한다. 중복된 `#[test("ID")]` 이름은 `E_TRACE_DUPLICATE_TEST_ID`, 요구사항·위험 통제 ID와 충돌하는 테스트 ID는 `E_TRACE_CONFLICT`를 내며, `salus test --test-id UT-01`로 특정 테스트 케이스만 골라 실행할 수 있다. [실행 가능한 배치 크기 예제](../examples/traceability.sal)
 
 ```sh
 compiler/prototype/build/salus trace examples/traceability.sal
@@ -389,9 +389,9 @@ compiler/prototype/build/salus test --list --verifies REQ-BATCH-SIZE examples/tr
 compiler/prototype/build/salus test --engines=both --verifies RC-CAPACITY --json examples/traceability.sal
 ```
 
-`trace`는 선택한 소스를 정적으로 검사하고 각 ID에 연결된 구현과 테스트를 파일·행·열로 표시한다. 예제에서 `REQ-BATCH-SIZE`의 테스트는 `accepts_endpoints` 하나다. `RC-CAPACITY`에는 `rejects_outside_range`도 연결된다. 세 번째 명령은 연결된 두 테스트를 AST·MIR·네이티브에서 실제로 실행한다. JSON의 각 테스트에 `verifies`와 `status`가 들어가고, 실패하면 진단과 위치가 함께 나온다. 검사자가 예제의 경계값과 비정상값을 확인할 때는 해당 테스트의 단언과 실행 결과를 함께 검토한다.
+`trace`는 선택한 소스를 정적으로 검사하고 각 ID에 연결된 구현과 테스트를 파일·행·열로 표시한다. 예제에서 `REQ-BATCH-SIZE`의 테스트는 `accepts_endpoints` 하나다. `RC-CAPACITY`에는 `rejects_outside_range`도 연결된다. 세 번째 명령은 연결된 두 테스트를 AST·MIR·네이티브에서 실제로 실행한다. JSON의 각 테스트에 `verifies`와 `status`(`test_id`가 있으면 함께 포함, `--junit` XML에는 `<properties>` 포함)가 들어가고, 실패하면 진단과 위치가 함께 나온다. 검사자가 예제의 경계값과 비정상값을 확인할 때는 해당 테스트의 단언과 실행 결과를 함께 검토한다.
 
-외부 요구사항 목록은 UTF-8 텍스트에 ID를 한 줄에 하나씩 적는다. 중복 행과 빈 줄을 허용한다. 목록에는 프로젝트에서 반드시 구현할 요구사항을 넣고, 소스에는 다른 요구사항이나 위험 통제도 추가할 수 있다. 다음 명령은 임시 목록의 두 번째 요구사항을 의도적으로 누락한 예다.
+외부 요구사항 목록은 UTF-8 텍스트에 ID를 한 줄에 하나씩 적는다. `#` 주석 줄·중복 행·빈 줄을 허용한다. `#` 뒤에는 선택적 메타데이터 `group=F-01,F-02`, `parent=ID`, `kind=requirement|external`을 적을 수 있으며, `kind=external`은 소스 `#[req]` 대신 외부 `--evidence` 보고서로 검증하는 비-Salus·CLI 요구사항을 뜻한다. 목록에는 프로젝트에서 반드시 구현할 요구사항을 넣고, 소스에는 다른 요구사항이나 위험 통제도 추가할 수 있다. 다음 명령은 임시 목록의 두 번째 요구사항을 의도적으로 누락한 예다.
 
 ```sh
 ids=$(mktemp)
@@ -400,7 +400,7 @@ compiler/prototype/build/salus trace --requirements "$ids" --json examples/trace
 rm "$ids"
 ```
 
-`REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류나 위험을 가리킨다. 디렉터리를 지정하면 각 `.sal` 모듈을 그 디렉터리를 모듈 뿌리로 삼아 검사한 후 그 파일의 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록 진단 1, 잘못된 옵션·파일 접근 오류 2다.
+`REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류·위험·상위 ID나 테스트 ID 충돌을 가리킨다. `--evidence FILE.json`(`salusEvidence: 1`과 `test_id`·`status`·`verifies[]`·선택적 `function`이 담긴 `results[]` 배열)을 `salus trace`나 `salus verify`에 여러 개 넘겨 외부 E2E·CI 게이트 증적을 합산할 수 있다. 미등록 ID 검증은 `E_TRACE_EVIDENCE_UNKNOWN_ID`, 잘못된 JSON은 `E_TRACE_EVIDENCE`, 실패한 외부 증적은 `E_TRACE_EVIDENCE_FAILED`를 낸다. 디렉터리를 지정하면 각 `.sal` 모듈을 그 디렉터리를 모듈 뿌리로 삼아 검사한 후 그 파일의 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록·증적 진단 1, 잘못된 옵션·파일 접근 오류 2다.
 
 ## 커밋 사이의 변경 영향 분석하기
 

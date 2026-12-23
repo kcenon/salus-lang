@@ -150,6 +150,7 @@ salus_add_compiler_layer(salus_cli_obj
   cli/cli_impact.cpp
   cli/cli_lsp.cpp
   cli/cli_pkg.cpp
+  cli/cli_report.cpp
   cli/cli_sbom.cpp
   cli/git_history.cpp
   cli/repl.cpp

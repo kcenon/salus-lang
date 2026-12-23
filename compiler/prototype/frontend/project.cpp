@@ -86,6 +86,7 @@ Manifest load(const std::string& path, std::string_view source) {
     manifest.entry = anchored(base, manifest.entry);
     manifest.checks = anchored(base, manifest.checks);
     if (manifest.requirements) manifest.requirements = anchored(base, *manifest.requirements);
+    if (manifest.report) manifest.report = anchored(base, *manifest.report);
     return manifest;
 }
 

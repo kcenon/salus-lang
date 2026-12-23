@@ -1023,6 +1023,44 @@ std::string manifest(std::string_view source) {
     });
 }
 
+constexpr ManifestRow kManifestReport[] = {
+    {"proj-report-both",
+     "entry \"app.sal\";\nreport \"dist/report\";\nreport_format \"both\";\n",
+     "entry=app.sal report=dist/report format=both",
+     "report와 report_format(\"both\")을 읽는다"},
+    {"proj-report-json",
+     "entry \"app.sal\";\nreport \"out\";\nreport_format \"json\";\n",
+     "entry=app.sal report=out format=json",
+     "report_format(\"json\")을 허용한다"},
+    {"proj-report-markdown",
+     "entry \"app.sal\";\nreport \"out\";\nreport_format \"markdown\";\n",
+     "entry=app.sal report=out format=markdown",
+     "report_format(\"markdown\")을 허용한다"},
+    {"proj-report-invalid-format",
+     "entry \"app.sal\";\nreport_format \"xml\";\n",
+     "2:15: [E_PROJECT] unknown report_format 'xml'; expected 'json', 'markdown' or 'both'",
+     "알 수 없는 report_format을 거부한다"},
+    {"proj-report-empty-dir",
+     "entry \"app.sal\";\nreport \"\";\n",
+     "2:8: [E_PROJECT] the 'report' path is empty",
+     "빈 report 경로를 거부한다"},
+    {"proj-report-duplicate",
+     "entry \"app.sal\";\nreport \"a\";\nreport \"b\";\n",
+     "3:1: [E_PROJECT] duplicate manifest key 'report'; each key may appear only once",
+     "중복 report 키를 거부한다"},
+    {"proj-report-format-duplicate",
+     "entry \"app.sal\";\nreport_format \"json\";\nreport_format \"both\";\n",
+     "3:1: [E_PROJECT] duplicate manifest key 'report_format'; each key may appear only once",
+     "중복 report_format 키를 거부한다"},
+};
+
+std::string manifest_report(std::string_view source) {
+    return attempt([&] {
+        const auto m = salus::project::parse(source);
+        return "entry=" + m.entry + " report=" + m.report.value_or("-") + " format=" + m.report_format.value_or("-");
+    });
+}
+
 // ── parse_for_check 복구 ──────────────────────────────────────────────────
 
 struct RecoveryRow {
@@ -1518,6 +1556,11 @@ void test_parsers() {
     {
         Table table("project_manifest", kProjectBasis);
         for (const ManifestRow& row : kManifests) table.check(row.id, row.pins, row.expected, manifest(row.source));
+    }
+    {
+        Table table("project_manifest_report", kProjectBasis);
+        for (const ManifestRow& row : kManifestReport)
+            table.check(row.id, row.pins, row.expected, manifest_report(row.source));
     }
     {
         Table table("parse_for_check", kRecoveryBasis);

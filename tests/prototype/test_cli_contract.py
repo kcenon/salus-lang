@@ -232,12 +232,32 @@ fn main() {
     absent();
 }
 '''
+DUP_TEST_ID = '''module dup_test_id;
+
+#[req("R1")]
+fn f() {}
+
+#[test("UT-1")]
+#[verifies("R1")]
+fn a() {}
+
+#[test("UT-1")]
+#[verifies("R1")]
+fn b() {}
+'''
+EV_BAD = "{bad json\n"
+EV_UNKNOWN = ('{"salusEvidence":1,"suite":"smoke","results":[{"test_id":"E2E-1","function":"f1",'
+              '"verifies":["REQ-UNKNOWN"],"status":"passed"}]}\n')
+EV_FAILED = ('{"salusEvidence":1,"suite":"smoke","results":[{"test_id":"E2E-2","function":"f2",'
+             '"verifies":["REQ-ONE"],"status":"failed"}]}\n')
 NO_ID = "module empty;\n\nfn main() {}\n"
 
 FIXTURES = {
     "app.sal": APP, "one_child.sal": ONE_CHILD, "race.sal": RACE, "flaky.sal": FLAKY, "ok.sal": OK, "suite.sal": SUITE,
     "links.sal": LINKS, "diff.sal": DIFF, "relink": RELINK, "fail-cc": "#!/bin/sh\nexit 1\n",
-    "calc.sal": CALC, "bad.sal": BAD, "empty.sal": NO_ID, "sub/inner.sal": OK.replace("module ok;", "module inner;"),
+    "calc.sal": CALC, "bad.sal": BAD, "dup_test_id.sal": DUP_TEST_ID, "ev-bad.json": EV_BAD,
+    "ev-unknown.json": EV_UNKNOWN, "ev-failed.json": EV_FAILED,
+    "empty.sal": NO_ID, "sub/inner.sal": OK.replace("module ok;", "module inner;"),
     "in.txt": "line\n", "ids.txt": "REQ-ONE\nREQ-MISSING\n", "bad-ids.txt": "REQ-ONE\nnot an id\n",
     "one-id.txt": "REQ-ONE\n", "more.txt": "REQ-ONE\nREQ-TWO\n",
     "app.salproj": 'entry "app.sal";\n',
@@ -786,6 +806,9 @@ TEST_CASES = (
     Cli("E_TEST_NONE-verifies", "--verifies에 맞는 테스트가 없다", f"{TEST_CPP}:306",
         ("test", "--verifies", "REQ-NONE", "ok.sal"), 1, "0 passed, 0 failed, 1 errors\n",
         "ok.sal:1:1: [E_TEST_NONE] no selected test verifies REQ-NONE\n", ("ok.sal",)),
+    Cli("E_TEST_NONE-test-id", "--test-id에 맞는 테스트가 없다", f"{TEST_CPP}:1318",
+        ("test", "--test-id", "UT-404", "ok.sal"), 1, "0 passed, 0 failed, 1 errors\n",
+        "ok.sal:1:1: [E_TEST_NONE] no selected test has test ID UT-404\n", ("ok.sal",)),
     Cli("E_TEST_NONE-empty", "#[test]가 없는 범위", "spec/diagnostics.md#프로젝트-파일과-검증-진단",
         ("test", "empty.sal"), 1, "0 passed, 0 failed, 1 errors\n",
         "empty.sal:1:1: [E_TEST_NONE] no #[test] functions found\n", ("empty.sal",)),
@@ -809,6 +832,8 @@ TEST_CASES = (
         ("test", "--filter", "", "ok.sal"), 2, "", "salus test: --filter needs an exact test name\n", ("ok.sal",)),
     Cli("test-verifies-invalid", "--verifies 값은 추적 ID 문법을 따른다", "docs/usage.md#요구사항과-테스트-연결-검사하기",
         ("test", "--verifies", "bad id", "ok.sal"), 2, "", "salus test: --verifies needs an exact trace ID\n", ("ok.sal",)),
+    Cli("test-id-invalid", "--test-id 값은 추적 ID 문법을 따른다", "docs/usage.md#요구사항과-테스트-연결-검사하기",
+        ("test", "--test-id", "bad id", "ok.sal"), 2, "", "salus test: --test-id needs an exact trace ID\n", ("ok.sal",)),
     Cli("test-project-not-manifest", "test --project에는 .salproj만 받는다", f"{TEST_CPP}:48",
         ("test", "--project", "ok.sal", "ok.sal"), 2, "", "salus test: --project expects a .salproj file\n", ("ok.sal",)),
     Cli("test-engines-unknown", "--engines=값은 넷 중 하나다", f"{TEST_CPP}:52",
@@ -928,6 +953,38 @@ TRACE_CASES = (
     Cli("trace-impact-and-requirements", "--impact와 --requirements는 하나만 고른다", f"{TRACE_CPP}:199",
         ("trace", "--impact", "HEAD", "--requirements", "ids.txt"), 2, "",
         "salus trace: select either --impact or --requirements\n", ("ids.txt",)),
+    Cli("trace-impact-and-evidence", "--impact와 --evidence는 하나만 고른다", "docs/usage.md#요구사항과-테스트-연결-검사하기",
+        ("trace", "--impact", "HEAD", "--evidence", "ev-bad.json"), 2, "",
+        "salus trace: select either --impact or --evidence\n", ("ev-bad.json",)),
+    Cli("trace-evidence-without-file", "--evidence 뒤에 파일이 없다", "docs/usage.md#요구사항과-테스트-연결-검사하기",
+        ("trace", "--evidence"), 2, "", "salus trace: invalid option or extra path; see salus --help\n"),
+    Cli("E_TRACE_IO-evidence", "읽지 못한 외부 증적은 E_TRACE_IO와 2다", "docs/usage.md#요구사항과-테스트-연결-검사하기",
+        ("trace", "--evidence", "missing.json", "ok.sal"), 2,
+        "REQ-ONE [requirement]\n  implementation ok.sal:4:4 one\n  test ok.sal:14:4 checks_one\n"
+        "1 IDs, 1 issues (static links, 0 evidence)\n",
+        "missing.json:1:1: [E_TRACE_IO] cannot read the evidence report\n", ("ok.sal",)),
+    Cli("E_TRACE_DUPLICATE_TEST_ID", "중복된 #[test(\"ID\")]는 E_TRACE_DUPLICATE_TEST_ID와 1이다",
+        "spec/diagnostics.md#프로젝트-파일과-검증-진단", ("trace", "dup_test_id.sal"), 1,
+        "R1 [requirement]\n  implementation dup_test_id.sal:4:4 f\n  test [UT-1] dup_test_id.sal:8:4 a\n"
+        "  test [UT-1] dup_test_id.sal:12:4 b\n1 IDs, 1 issues (static links)\n",
+        "dup_test_id.sal:12:4: [E_TRACE_DUPLICATE_TEST_ID] duplicate test ID: UT-1\n", ("dup_test_id.sal",)),
+    Cli("E_TRACE_EVIDENCE", "잘못된 JSON 증적은 E_TRACE_EVIDENCE와 1이다",
+        "spec/diagnostics.md#프로젝트-파일과-검증-진단", ("trace", "--evidence", "ev-bad.json", "ok.sal"), 1,
+        "REQ-ONE [requirement]\n  implementation ok.sal:4:4 one\n  test ok.sal:14:4 checks_one\n"
+        "1 IDs, 1 issues (static links, 0 evidence)\n",
+        "ev-bad.json:1:2: [E_TRACE_EVIDENCE] expected JSON string\n", ("ok.sal", "ev-bad.json")),
+    Cli("E_TRACE_EVIDENCE_UNKNOWN_ID", "미등록 ID를 검증하는 증적은 E_TRACE_EVIDENCE_UNKNOWN_ID와 1이다",
+        "spec/diagnostics.md#프로젝트-파일과-검증-진단", ("trace", "--evidence", "ev-unknown.json", "ok.sal"), 1,
+        "REQ-ONE [requirement]\n  implementation ok.sal:4:4 one\n  test ok.sal:14:4 checks_one\n"
+        "1 IDs, 1 issues (static links, 1 evidence)\n",
+        "ev-unknown.json:1:47: [E_TRACE_EVIDENCE_UNKNOWN_ID] unknown trace ID in evidence: REQ-UNKNOWN\n",
+        ("ok.sal", "ev-unknown.json")),
+    Cli("E_TRACE_EVIDENCE_FAILED", "passed가 아닌 증적은 E_TRACE_EVIDENCE_FAILED와 1이다",
+        "spec/diagnostics.md#프로젝트-파일과-검증-진단", ("trace", "--evidence", "ev-failed.json", "ok.sal"), 1,
+        "REQ-ONE [requirement]\n  implementation ok.sal:4:4 one\n  test ok.sal:14:4 checks_one\n"
+        "  evidence [E2E-2] failed smoke f2\n1 IDs, 1 issues (static links, 1 evidence)\n",
+        "ev-failed.json:1:47: [E_TRACE_EVIDENCE_FAILED] external evidence E2E-2 did not pass (status=failed)\n",
+        ("ok.sal", "ev-failed.json")),
 )
 
 # ----- salus repl ------------------------------------------------------------------------------

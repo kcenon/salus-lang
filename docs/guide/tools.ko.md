@@ -148,12 +148,15 @@ true
 |---|---|---|
 | `#[req("ID")]` | 구현 함수 | 해당 요구사항을 구현하는 함수 |
 | `#[risk_control("ID", hazard = "HZ-…")]` | 구현 함수 | 지정한 위해 요소(`hazard`)에 대한 위험 통제를 구현하는 함수 |
+| `#[test]` / `#[test("TEST-ID")]` | 테스트 함수 | 테스트 함수를 표시하고 선택적으로 고유 테스트 케이스 ID를 부여 |
 | `#[verifies("ID", …)]` | `#[test]` 함수 | 지정한 ID들을 검증하는 테스트 |
 
 ```sh
-salus trace examples/traceability.sal                                   # ID별 구현과 테스트 위치
-salus trace --requirements ids.txt examples/traceability.sal            # 목록의 ID가 모두 구현·검증되었는지
+salus trace examples/traceability.sal                                        # ID별 구현과 테스트 위치
+salus trace --requirements ids.txt examples/traceability.sal                 # 목록의 ID가 모두 구현·검증되었는지 확인
+salus trace --evidence e2e.json examples/traceability.sal                    # 외부 E2E·CI 증적(salusEvidence: 1) 합산
 salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal   # 그 ID의 테스트만 실행
+salus test --test-id UT-01 --engines=both examples/traceability.sal          # #[test("UT-01")]이 붙은 테스트만 실행
 ```
 
 ```text
@@ -167,7 +170,7 @@ REQ-BATCH-SIZE [requirement]
 2 IDs, 0 issues (static links)
 ```
 
-요구사항 목록 파일은 ID를 한 줄에 하나씩 적은 일반 텍스트 파일입니다. 목록에 있는 ID의 구현이 없으면 `E_TRACE_IMPLEMENTATION`이, 검증 테스트가 없으면 `E_TRACE_TEST`가 보고되며 종료 코드는 1입니다.
+요구사항 목록 파일은 ID를 한 줄에 하나씩 적은 UTF-8 텍스트 파일이며, `#` 주석 줄과 인라인 메타데이터(`# group=F-01,F-02`, `# parent=ID`, `# kind=external|requirement`)를 지원합니다. `kind=external`이 아닌 목록 ID의 구현이 없으면 `E_TRACE_IMPLEMENTATION`이, `#[test]`도 통과한 `--evidence` 증적도 없으면 `E_TRACE_TEST`가 보고되며 종료 코드는 1입니다. 중복된 테스트 ID는 `E_TRACE_DUPLICATE_TEST_ID`, 증적의 미등록 ID는 `E_TRACE_EVIDENCE_UNKNOWN_ID`, 잘못된 증적 JSON은 `E_TRACE_EVIDENCE`, 실패한 외부 증적은 `E_TRACE_EVIDENCE_FAILED`가 보고됩니다.
 
 `trace`가 확인하는 것은 **정적 연결이 존재한다**는 사실뿐입니다. 테스트가 해당 요구사항을 충분히 검증하는지는 사람이 판단해야 합니다.
 
@@ -187,17 +190,23 @@ salus trace --impact 970f286..b6912f6 examples/traceability.sal
 entry "app.sal";                        // 필수. 실행할 시작 소스
 checks ".";                             // 테스트와 추적에서 읽을 파일이나 폴더. 생략하면 entry
 requirements "requirements.txt";        // 구현·검증되어야 할 요구사항 ID 목록
+report "dist/report";                   // 선택. 빌드·검증 리포트 번들을 생성할 출력 디렉터리
+report_format "both";                   // 선택. "json", "markdown" 또는 "both" (기본값 "both")
 ```
 
 경로는 `.salproj` 파일이 있는 디렉터리를 기준으로 해석합니다. `entry`가 위치한 디렉터리가 모듈 루트(root)가 됩니다.
 
 ```sh
-salus run examples/traceability.salproj         # entry를 실행한다
-salus verify examples/traceability.salproj      # 검사 → 추적 → 세 실행기 테스트
-salus project examples/traceability.salproj     # 해석된 경로를 JSON으로 본다
+salus run examples/traceability.salproj                                 # entry를 실행한다
+salus build --release -o dist/app examples/traceability.salproj         # 네이티브 빌드 (report 지정 시 리포트 자동 생성)
+salus build --report dist/report examples/traceability.salproj          # build-report.{json,md} 및 동반 JSON 생성
+salus verify examples/traceability.salproj                              # 검사 → 추적 → 세 실행기 테스트
+salus verify --evidence e2e.json examples/traceability.salproj          # 외부 증적과 함께 검사 → 추적 → 테스트
+salus verify --report dist/vrep --binary dist/app examples/traceability.salproj  # verification-report.{json,md} 생성
+salus project examples/traceability.salproj                             # 해석된 경로를 JSON으로 본다
 ```
 
-`verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 AST·MIR·네이티브 실행 엔진 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
+`.salproj`에 `report`를 지정하거나 `--report DIR`을 전달하면 `salus build`가 결정적 상대 경로를 사용해 `build-report.json` / `build-report.md`와 동반 파일(`audit.json`, `sbom.cdx.json`, `provenance.json`, `trace.json`)을 함께 생성합니다(`--no-report`로 비활성화, `--verify-reproducible`로 호스트 `--release` 재현성 비교, `--strict-report`로 추적성·재현성 실패 시 빌드 실패 처리). `salus verify --report DIR`은 3-엔진 테스트 결과(`tests.json`)와 동반 산출물을 묶은 `verification-report.json` / `verification-report.md`를 생성합니다. `verify`는 CI에서 한 줄로 실행하기 좋은 명령입니다. 시작 소스를 검사하고, `requirements`가 설정되어 있으면 연결 상태를 확인한 뒤 AST·MIR·네이티브 실행 엔진 간 테스트 결과를 비교합니다. 테스트가 하나도 없으면 `E_TEST_NONE` 오류로 실패합니다.
 
 ## 코드 포매팅
 
