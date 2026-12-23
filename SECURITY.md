@@ -4,7 +4,7 @@
 
 This document defines the **target** GA support lifecycle and Coordinated Vulnerability Disclosure (CVD) policy alongside **actual current Pre-Alpha solo-maintainer capacity** for Salus (`#72`, `#480`, FD&C Act §524B).
 
-> **Pre-Alpha Solo-Maintainer Capacity Notice (`#480`, `#490`)**: On `develop` (`0.2.0-alpha.3` alpha pre-release aligned with `VERSION`, **bus factor = 1**), Salus is maintained by a single developer (`kcenon`) on a **best-effort** basis with **no binding response, triage, or support SLAs**. The multi-year support window and `48 hours` / `72 hours` / `90 days` targets below are **Target v1.x GA Policy Commitments** contingent on v1.0 GA staffing, funding, and external RA readiness.
+> **Pre-Alpha Solo-Maintainer Capacity Notice (`#480`, `#490`)**: On `develop` (`0.2.0-alpha.4` alpha pre-release aligned with `VERSION`, **bus factor = 1**), Salus is maintained by a single developer (`kcenon`) on a **best-effort** basis with **no binding response, triage, or support SLAs**. The multi-year support window and `48 hours` / `72 hours` / `90 days` targets below are **Target v1.x GA Policy Commitments** contingent on v1.0 GA staffing, funding, and external RA readiness.
 
 ## 1. Supported Versions and Target GA Support Lifecycle
 
