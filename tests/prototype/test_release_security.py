@@ -52,6 +52,20 @@ fn main() {
             self.assertEqual(r_san.returncode, 2, r_san.stderr)
             self.assertIn("--release", r_san.stderr)
 
+            r_tr_res = subprocess.run(
+                [str(SALUS), "build", "--release", "--trace-result", "-o", str(out), str(src)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_tr_res.returncode, 2, r_tr_res.stderr)
+            self.assertIn("--release", r_tr_res.stderr)
+
+            r_tr_tasks = subprocess.run(
+                [str(SALUS), "build", "--release", "--trace-tasks", "-o", str(out), str(src)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_tr_tasks.returncode, 2, r_tr_tasks.stderr)
+            self.assertIn("--release", r_tr_tasks.stderr)
+
     def test_release_binary_hardening_and_no_trace_hooks_vs_control(self):
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "demo.sal"
@@ -188,6 +202,18 @@ async fn main() -> Result<void> {
                     run = subprocess.run([str(rel_bin)], capture_output=True, text=True)
                     self.assertEqual(run.returncode, expect_exit, run.stderr)
                     self.assertEqual(run.stdout, expect_out)
+
+                    denied_salrec = root / f"{name}_denied.salrec"
+                    for flag in ("--record", "--embed-input"):
+                        argv = [str(rel_bin), flag] + ([str(denied_salrec)] if flag == "--record" else [])
+                        denied = subprocess.run(argv, capture_output=True, text=True)
+                        self.assertEqual(denied.returncode, 2, f"{name} {flag}: {denied.stdout!r} {denied.stderr!r}")
+                        self.assertEqual(denied.stdout, "", f"{name} {flag} ran program body unexpectedly")
+                        self.assertTrue(
+                            "--release" in denied.stderr or "usage:" in denied.stderr,
+                            denied.stderr,
+                        )
+                        self.assertFalse(denied_salrec.exists(), f"{name} wrote unexpected .salrec")
 
                     raw = rel_bin.read_bytes()
                     for marker in forbidden:

@@ -1110,8 +1110,9 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const std::vector<std::string>& link_flags,
                   const BuildBackendOptions& backend,
                   const std::string& cache_dir_override) {
-    if (release && (hits || sanitize_native))
-        throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
+    if (release && (hits || sanitize_native || options.result_trace != nullptr || options.task_trace != nullptr))
+        throw std::runtime_error(
+            "--release cannot be combined with --trace-mir, --trace-result, --trace-tasks, or --sanitize-native");
     validate_target_triple(target_triple);
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
