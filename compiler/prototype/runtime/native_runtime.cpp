@@ -172,7 +172,21 @@ void salus_report_error(const char* source, std::int32_t line, std::int32_t col,
     std::exit(1);
 }
 
-std::int32_t salus_native_main_release(std::int32_t (*entry)()) {
+static bool reject_release_recording_args(int argc, const char* const* argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (!argv || !argv[i]) continue;
+        const std::string_view arg(argv[i]);
+        if (arg == "--record" || arg == "--embed-input") {
+            std::cerr << "salus: executables built with --release do not support execution recording; "
+                         "rebuild without --release\n";
+            return true;
+        }
+    }
+    return false;
+}
+
+std::int32_t salus_native_main_release(int argc, const char* const* argv, std::int32_t (*entry)()) {
+    if (reject_release_recording_args(argc, argv)) return 2;
     try {
         (void)entry();
         return 0;
@@ -182,7 +196,8 @@ std::int32_t salus_native_main_release(std::int32_t (*entry)()) {
     }
 }
 
-std::int32_t salus_native_main_result_release(std::int32_t (*entry)()) {
+std::int32_t salus_native_main_result_release(int argc, const char* const* argv, std::int32_t (*entry)()) {
+    if (reject_release_recording_args(argc, argv)) return 2;
     try {
         return entry();
     } catch (const salus::native::Panic& panic) {

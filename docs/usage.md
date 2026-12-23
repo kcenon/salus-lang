@@ -2061,7 +2061,7 @@ The second and third commands record an additional single-source program into th
 
 ### Execution Recording for Built Executables
 
-Executables built with `salus build` (or by linking `emit-llvm` output directly with `libsalus_rt.a`) can record their own execution with `--record R.salrec`. They neither invoke an interpreter nor simulate execution; no compiler or source files are required, and the executable records the exact input it consumed, the task schedule and virtual clock chosen by the scheduler, and the outcome (return value or panic file/line/column) in the same format as `run --record`. Run from the repository root (using a fresh `mktemp -d` directory each time since existing recordings are never overwritten):
+Executables built with non-`--release` `salus build` (or by linking `emit-llvm` output directly with `libsalus_rt.a`) can record their own execution with `--record R.salrec` when the program does not perform `live_io` binary I/O. Binaries built with `--release` strip recording machinery (`CL-01`) and exit with code 2 if `--record` or `--embed-input` is passed. Recordable executables neither invoke an interpreter nor simulate execution; no compiler or source files are required, and the executable records the exact input it consumed, the task schedule and virtual clock chosen by the scheduler, and the outcome (return value or panic file/line/column) in the same format as `run --record`. Run from the repository root (using a fresh `mktemp -d` directory each time since existing recordings are never overwritten):
 
 ```sh
 SALUS=./compiler/prototype/build/salus

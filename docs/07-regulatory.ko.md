@@ -205,7 +205,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
   - 산출물에 타임스탬프, 빌드 경로, 난수 시드를 포함하지 않습니다.
   - 서명은 바이너리와 분리해 재현성을 깨지 않도록 합니다.
   - 현재 CI(`.github/workflows/reproducible-build.yml`)에서는 **동일** 러너 아키텍처(`ubuntu-24.04` `x86_64`) 내 독립 두 빌드의 바이트 동일성과 `salus provenance`의 `host_release_comparison`을 검증하며, 서로 다른 호스트 환경 간 교차 검증은 향후 과제입니다.
-- **서명과 출처**: 릴리스 워크플로에서 분리 서명과 GitHub OIDC 빌드 출처 증명(SLSA/in-toto 형식)을 생성하며, 네이티브 `salus provenance`는 자체 JSON 출처 스키마(`salus.provenance.v1`, `salus verify-binary`가 fail-closed 검증)를 출력합니다.
+- **서명과 출처**: 릴리스 워크플로는 `SHA256SUMS`와 함께 GitHub OIDC/Sigstore 빌드 출처·SBOM 증명(`actions/attest-build-provenance`, `actions/attest-sbom`, 스키마 `salus.toolchain_release_provenance.v1`; 별도 키 기반 분리 서명 도구는 `#530`에서 폐기)을 배포하며, 네이티브 `salus provenance`는 컴파일된 프로그램용 자체 JSON 출처 스키마(`salus.provenance.v1`, `salus verify-binary`가 fail-closed 검증)를 출력합니다.
 - **동일성 증명**: "검증한 바이너리와 배포한 바이너리가 같다"는 사실을 해시로 증명합니다. [CL-59]
 
 ## 7.6 증거 패키지

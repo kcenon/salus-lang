@@ -11,7 +11,7 @@
 | 릴리스 계열 | 보안 지원 기간 | 패치 주기 | SBOM EOL 추적 |
 | --- | --- | --- | --- |
 | `v1.x` (목표 GA) | 목표 GA 약정: GA 릴리스일로부터 최소 3년(v1.0 GA 인력 확보 조건; 정확한 EOL은 GA 승인 시 확정) | Critical/High: 비정기 긴급 패치; Medium/Low: 분기별(목표) | 모든 SOUP 구성 요소는 `sbom.cdx.json`에 `salus:support_status`와 `salus:eol_date`를 포함 |
-| Pre-Alpha / Pre-v1 (`develop`) | **보장 없음 (최선 노력 지원; bus factor = 1)** | `develop`에서 상시 최선 노력 반영 | `salus sbom` / `tools/salus_sbom_provenance.py`로 추적(`#482`) |
+| Pre-Alpha / Pre-v1 (`develop`) | **보장 없음 (최선 노력 지원; bus factor = 1)** | `develop`에서 상시 최선 노력 반영 | 네이티브 `salus sbom`(`CycloneDX` / `SPDX`)으로 추적 |
 
 ## 2. 비공개 제보 채널 및 초기 접수 확인
 
@@ -35,8 +35,8 @@
 
 ## 5. 패치 배포 및 검증 책임
 
-- **유지관리자 책임**: 재현 가능한 패치 릴리스(`provenance.json`), 갱신된 `sbom.cdx.json`, 서명된 `SHA256SUMS` 및 회귀 테스트를 제공합니다.
-- **운영자/배포자 책임**: 패치된 빌드를 서비스에 투입하기 전에 내려받은 바이너리를 `SHA256SUMS`와 대조 검증하고 `salus verify-binary` 및 배포 무결성 자가 점검(`check_deployment_integrity`)을 실행합니다.
+- **유지관리자 책임**: 재현 가능한 릴리스 아카이브(`<artifact>.provenance.json`, 스키마 `salus.toolchain_release_provenance.v1`), 갱신된 CycloneDX SBOM(`<artifact>.cyclonedx.sbom.json`), `SHA256SUMS`, GitHub OIDC/Sigstore 아티팩트 증명(`actions/attest-build-provenance`, `actions/attest-sbom`) 및 회귀 테스트를 제공합니다.
+- **운영자/배포자 책임**: 패치된 빌드를 서비스에 투입하기 전에 내려받은 툴체인 아카이브를 `SHA256SUMS` 및 GitHub OIDC 증명(`gh attestation verify`)으로 검증하고, 컴파일된 Salus 프로그램 바이너리는 네이티브 `salus provenance`(`salus.provenance.v1`)와 `salus verify-binary --provenance` 및 배포 무결성 자가 점검(`check_deployment_integrity`)으로 검증합니다.
 
 ## 6. 내부 기록 및 모의 결함 대응 훈련
 

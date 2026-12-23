@@ -203,7 +203,7 @@ The safety class is determined from the dependency graph by checking the class o
   - Timestamps, build paths, and random seeds are excluded from outputs.
   - Signatures are detached from the binary so they do not break reproducibility.
   - In CI, `.github/workflows/reproducible-build.yml` currently verifies byte-identical compiler/runtime/sample rebuilds across two independent builds on the **same** runner architecture (`ubuntu-24.04` `x86_64`), and `salus provenance` emits `host_release_comparison`; cross-host reproducibility across distinct OS/architecture environments remains future work.
-- **Signing and provenance**: Release workflows attach detached signatures and GitHub OIDC build provenance attestations (SLSA/in-toto style) as CI release steps, while native `salus provenance` emits custom JSON provenance (`salus.provenance.v1`, validated fail-closed by `salus verify-binary`).
+- **Signing and provenance**: Release workflows publish `SHA256SUMS` alongside GitHub OIDC/Sigstore build provenance and SBOM attestations (`actions/attest-build-provenance`, `actions/attest-sbom`, schema `salus.toolchain_release_provenance.v1`; standalone key-file signing was retired in `#530`), while native `salus provenance` emits compiled program JSON provenance (`salus.provenance.v1`, validated fail-closed by `salus verify-binary`).
 - **Identity proof**: Proves via hash that "the verified binary and the deployed binary are identical." [CL-59]
 
 ## 7.6 Evidence Package

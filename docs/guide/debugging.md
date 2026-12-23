@@ -95,7 +95,7 @@ By default, a recording stores only the **length and hash** of the input the pro
 
 ### Recording from Built Executables
 
-Executables created with `salus build` can record themselves without the compiler or source files:
+Executables created with non-`--release` `salus build` (for programs without `live_io` binary I/O) can record themselves without the compiler or source files; `--release` binaries intentionally strip execution recording (`[CL-01]`) and exit with code 2 if `--record` or `--embed-input` is passed:
 
 ```sh
 salus build -o shift examples/cleanup_panic.sal
