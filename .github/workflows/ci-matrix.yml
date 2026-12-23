@@ -72,7 +72,9 @@ jobs:
   compiler-matrix-macos:
     name: Compiler Matrix (macos-arm64-clang)
     needs: [changes]
-    if: needs.changes.outputs.compiler == 'true'
+    # Run redundant macOS smoke job on main PRs / manual dispatch only;
+    # develop PRs already run full macOS regression via prototype-regression.yml.
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true')
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
