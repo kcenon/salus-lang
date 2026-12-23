@@ -33,7 +33,7 @@ jobs:
             echo "compiler=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/)'; then
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/abi/|runtime/adapters/CMakeLists\.txt|runtime/adapters/.*\.(cpp|hpp|c|h)|\.github/workflows/ci-matrix\.yml)'; then
             echo "compiler=true" >> "$GITHUB_OUTPUT"
           else
             echo "compiler=false" >> "$GITHUB_OUTPUT"

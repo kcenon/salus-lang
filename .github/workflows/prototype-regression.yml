@@ -61,6 +61,32 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect native/runtime/code changes for macOS regression
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/|runtime/|stdlib/|tests/(prototype|unit|g2|perf|claims|ui|run|verify|acceptance|dicom|m1|m2|bench|fuzz)/|tools/(verify|lint|check_boundary|suite_runner|kcenon_deps|qualification_kit|coverage|quality|mutate|bench|acceptance|cvd_drill|sealed_diag_drill|drill_audit|g4_review_dossier|g3b_reconcile_walkthrough|product_fuzz_evidence|gateway_journal|quarantine_cli|m2_adt_a08_a40|validate_ref|generate_release_sbom)\.py|examples/|scripts/|\.github/workflows/prototype-regression\.yml|VERSION|Dockerfile)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   prototype-suites:
     name: Linux x86-64 Prototype & Stdlib Regression
     runs-on: ubuntu-24.04
@@ -181,6 +207,8 @@ jobs:
 
   prototype-suites-macos:
     name: macOS arm64 Prototype & Stdlib Regression
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 55
     steps:
@@ -196,7 +224,7 @@ jobs:
           echo "${openssl_root}/bin" >> "$GITHUB_PATH"
 
       - name: Build Salus compiler and runtime
-        run: make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
+        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
 
       - name: Run C++ static lint (-Werror)
         run: python3 -IB tools/lint.py
@@ -218,25 +246,6 @@ jobs:
             VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
             VerificationCLI.test_full_mode_registers_every_stage_in_order \
             VerificationCLI.test_ci_profile_runs_only_selected_stages_and_matches_workflow
-
-  prototype-cli-macos:
-    name: macOS arm64 CLI & C99 Shim ASan/UBSan
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pinned OpenSSL 3 dependency
-        run: |
-          bash scripts/ci/pin_brew.sh openssl@3
-          openssl_root="$(brew --prefix openssl@3)"
-          echo "OPENSSL_ROOT_DIR=${openssl_root}" >> "$GITHUB_ENV"
-          echo "${openssl_root}/bin" >> "$GITHUB_PATH"
-
-      - name: Build Salus compiler and sanitized runtime with Clang
-        run: CXX=clang++ make -C compiler/prototype all sanitized-runtime -j"$(sysctl -n hw.ncpu)"
 
       - name: Build and run standalone C shims under ASan/UBSan and -Werror
         run: |
