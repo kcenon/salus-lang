@@ -52,6 +52,7 @@ on:
       - ".devcontainer/**"
       - ".gitattributes"
       - ".github/workflows/**"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -252,7 +253,9 @@ jobs:
   prototype-suites-macos:
     name: macOS arm64 Prototype & Stdlib Regression
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    # Run macOS arm64 regression on main PRs and manual dispatch to avoid
+    # hosted macOS arm64 runner capacity timeouts blocking develop PRs.
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 55
     steps:
