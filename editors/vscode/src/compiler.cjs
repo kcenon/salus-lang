@@ -108,8 +108,8 @@ async function savedSource(arg, language = "salus") {
   return uri;
 }
 
-// 디스크에 저장한 .salproj의 시작 파일 URI를 컴파일러에게 묻는다. 문서를 저장하거나 열지 않는다.
-async function projectEntry(project, context) {
+// Query resolved manifest paths and metadata from the compiler for a saved .salproj file.
+async function projectInfo(project, context) {
   const compiler = await resolveCompiler({ uri: project, isUntitled: false }, context);
   let info;
   try {
@@ -121,7 +121,26 @@ async function projectEntry(project, context) {
   if (info?.salusProject !== 1 || typeof info.entry !== "string" || !path.isAbsolute(info.entry)) {
     throw new Error(t("The compiler did not return an entry file path for .salproj."));
   }
-  return { compiler, entry: project.with({ path: vscode.Uri.file(info.entry).path }) };
+  const toUri = raw => typeof raw === "string" && path.isAbsolute(raw)
+    ? project.with({ path: vscode.Uri.file(raw).path })
+    : undefined;
+  return {
+    compiler,
+    entry: toUri(info.entry),
+    checks: toUri(info.checks),
+    requirements: toUri(info.requirements),
+    runtimeBackend: typeof info.runtimeBackend === "string" ? info.runtimeBackend : undefined,
+    kcenonAdapters: typeof info.kcenonAdapters === "string" ? info.kcenonAdapters : undefined,
+    report: toUri(info.report),
+    reportFormat: typeof info.reportFormat === "string" ? info.reportFormat : undefined,
+    raw: info
+  };
+}
+
+// 디스크에 저장한 .salproj의 시작 파일 URI를 컴파일러에게 묻는다. 문서를 저장하거나 열지 않는다.
+async function projectEntry(project, context) {
+  const info = await projectInfo(project, context);
+  return { compiler: info.compiler, entry: info.entry };
 }
 
 // 실행할 때는 저장한 소스를 사용한다. 프로젝트를 선택했다면 선언을 읽어 시작 파일을 찾아야 디버거의 위치도 실제 소스를 가리킨다.
@@ -183,5 +202,5 @@ function enterableDirectory(directory) {
   }
 }
 
-module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, projectEntry, programDirectory, readableFile,
+module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, projectEntry, projectInfo, programDirectory, readableFile,
   replayDirectory, enterableDirectory };

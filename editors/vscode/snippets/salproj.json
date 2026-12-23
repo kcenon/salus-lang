@@ -1,0 +1,25 @@
+{
+  "Salus minimal project manifest": {
+    "prefix": "salproj-basic",
+    "description": "기본 진입 파일, 테스트 경로 및 요구사항 파일만 포함하는 최소 .salproj 매니페스트를 만듭니다.",
+    "body": [
+      "entry \"${1:src/app.sal}\";",
+      "checks \"${2:src}\";",
+      "requirements \"${3:requirements.txt}\";",
+      "$0"
+    ]
+  },
+  "Salus full project manifest with reports": {
+    "prefix": "salproj-full",
+    "description": "런타임 백엔드와 자동 빌드·검증 보고서 설정을 포함한 .salproj 매니페스트를 만듭니다.",
+    "body": [
+      "entry \"${1:src/app.sal}\";",
+      "checks \"${2:src}\";",
+      "requirements \"${3:requirements.txt}\";",
+      "runtime_backend \"${4|standalone,kcenon|}\";",
+      "report \"${5:dist/report}\";",
+      "report_format \"${6|all,both,html,json,markdown|}\";",
+      "$0"
+    ]
+  }
+}

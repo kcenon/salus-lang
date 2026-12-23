@@ -340,5 +340,17 @@
   "Locals": "Locals",
   "Expressions are not evaluated; enter only a local variable name in the current frame.": "Expressions are not evaluated; enter only a local variable name in the current frame.",
   "Local variable not found in current frame.": "Local variable not found in current frame.",
-  "Cannot pause while running without debugging.": "Cannot pause while running without debugging."
+  "Cannot pause while running without debugging.": "Cannot pause while running without debugging.",
+  "Open or create a .salproj file to run project commands.": "Open or create a .salproj file to run project commands.",
+  "Select Salus Project Manifest": "Select Salus Project Manifest",
+  "Build Project": "Build Project",
+  "{0} succeeded. Offline report generated.": "{0} succeeded. Offline report generated.",
+  "Open Report": "Open Report",
+  "{0} succeeded.": "{0} succeeded.",
+  "{0} failed (exit code {1}). Check the report and terminal.": "{0} failed (exit code {1}). Check the report and terminal.",
+  "{0} failed (exit code {1}). Check the task terminal.": "{0} failed (exit code {1}). Check the task terminal.",
+  "No generated Salus reports found. Run Build Project or Verify Project first.": "No generated Salus reports found. Run Build Project or Verify Project first.",
+  "Open Salus Report": "Open Salus Report",
+  "No #[test(\"ID\")] functions found in this file.": "No #[test(\"ID\")] functions found in this file.",
+  "Test ID to Run": "Test ID to Run"
 }

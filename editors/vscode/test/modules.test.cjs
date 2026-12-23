@@ -253,6 +253,7 @@ function fakeVscode(state = {}) {
       showWorkspaceFolderPick: async () => state.folders?.[0],
       createOutputChannel: name => { log.outputs.push(name); return { appendLine() {}, show() {}, dispose() {} }; },
       createTerminal: options => { log.terminals.push(options); return { show() {} }; },
+      createWebviewPanel: (viewType, title) => ({ viewType, title, webview: { html: "" }, reveal() {}, onDidDispose: () => new Disposable(), dispose() {} }),
       withProgress: (options, task) => task({}, { isCancellationRequested: false, onCancellationRequested: () => new Disposable() })
     },
     commands: {
@@ -277,7 +278,10 @@ function fakeVscode(state = {}) {
       registerCodeActionsProvider(selector, provider, metadata) {
         log.codeActions.push({ selector, provider, metadata });
         return new Disposable();
-      }
+      },
+      registerCompletionItemProvider: () => new Disposable(),
+      registerDocumentLinkProvider: () => new Disposable(),
+      registerDefinitionProvider: () => new Disposable()
     },
     debug: events({
       get activeDebugSession() { return state.session; },
@@ -1324,7 +1328,7 @@ test("activateTesting: 테스트 컨트롤러·실행 프로필·명령·감시 
   // [이름, 종류(Run=1), 기본 프로필] 순서다. AST가 기본이다.
   assert.deepEqual(controller.profiles.map(p => [p.name, p.kind, p.isDefault]), [["AST Interpreter", 1, true],
     ["Compare AST, MIR & Native", 1, false], ["MIR Interpreter", 1, false], ["Native", 1, false]]);
-  assert.deepEqual([...log.commands.keys()], ["salus.testFile", "salus.testById"]);
+  assert.deepEqual([...log.commands.keys()], ["salus.testFile", "salus.testById", "salus.testByTestId"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   assert.equal(controller.items.size, 0); // 신뢰하지 않은 창에서는 탐색하지 않는다.
 });
@@ -1933,11 +1937,12 @@ function extensionSetup(t, documents = d => [], settings = {}) {
 test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기능을 한 번씩 연다", async t => {
   const { log, clients, extension } = extensionSetup(t);
   const registered = [...log.commands.keys()].sort();
-  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.cleanSourceStore", "salus.debugFile",
-    "salus.exploreSchedules", "salus.insertModuleDeclaration", "salus.lintDocument", "salus.recordRun", "salus.reloadFunctions",
-    "salus.replayRecording", "salus.replaySavedSchedule", "salus.runFile", "salus.runFileWith", "salus.runProject",
-    "salus.saveSchedule", "salus.startRepl", "salus.testById", "salus.testFile", "salus.traceFile", "salus.traceImpact",
-    "salus.verifyProject"]);
+  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.buildProject",
+    "salus.cleanSourceStore", "salus.debugFile", "salus.exploreSchedules", "salus.insertModuleDeclaration", "salus.lintDocument",
+    "salus.openReport", "salus.recordRun", "salus.reloadFunctions", "salus.replayRecording", "salus.replaySavedSchedule",
+    "salus.runFile", "salus.runFileWith", "salus.runProject", "salus.saveSchedule", "salus.startRepl",
+    "salus.testById", "salus.testByTestId", "salus.testFile", "salus.traceFile", "salus.traceImpact",
+    "salus.verifyProject", "salus.verifyProjectWithReport"]);
   // 팔레트에 내보낸 명령과 등록한 명령이 일치한다. 내부 빠른 수정 명령 하나만 package.json에 없다.
   assert.deepEqual(manifest.contributes.commands.map(c => c.command).concat("salus.insertModuleDeclaration").sort(), registered);
   assert.deepEqual(log.collections, ["salus"]);

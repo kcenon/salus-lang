@@ -31,11 +31,16 @@ before(async () => {
 
 test("highlights project directives, source paths and Salus comments", () => {
   assert.equal(manifest.contributes.languages.find(l => l.extensions.includes(".salproj")).id, "salus-project");
-  const sample = 'checks "한 글"; /* entry */';
+  const sample = 'checks "한 글"; runtime_backend "standalone"; report_format "all"; kcenon_adapters "common"; /* entry */';
   const tokens = projectGrammar.tokenizeLine(sample).tokens;
   const at = index => tokens.find(t => t.startIndex <= index && index < t.endIndex).scopes.join(" ");
   assert.match(at(0), /keyword\.control\.directive/);
+  assert.match(at(sample.indexOf("runtime_backend")), /keyword\.control\.directive/);
+  assert.match(at(sample.indexOf("report_format")), /keyword\.control\.directive/);
+  assert.match(at(sample.indexOf("kcenon_adapters")), /keyword\.control\.directive/);
+  assert.match(at(sample.indexOf(";")), /punctuation\.terminator\.statement\.salproj/);
   assert.match(at(sample.indexOf("한")), /string\.quoted/);
+  assert.match(at(sample.indexOf("standalone")), /string\.quoted/);
   assert.match(at(sample.indexOf("entry")), /comment\.block/);
 });
 
@@ -58,11 +63,15 @@ test("registers .sal, its grammar, editor settings and snippets under one langua
   assert.ok(new RegExp(config.indentationRules.increaseIndentPattern).test("fn main() {"));
   assert.ok(!new RegExp(config.indentationRules.increaseIndentPattern).test("// {"));
   assert.ok(new RegExp(config.indentationRules.decreaseIndentPattern).test("  }"));
-  const [snippets] = manifest.contributes.snippets;
+  const [snippets, projectSnippets] = manifest.contributes.snippets;
   assert.equal(snippets.language, language.id);
   const prefixes = Object.values(require(path.join(root, snippets.path))).map(s => s.prefix);
-  assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-for", "sal-for-range", "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match",
-    "sal-match-str", "sal-test", "sal-var", "sal-while", "sal-while-let"]);
+  assert.deepEqual(prefixes.sort(), ["sal-allow-plaintext", "sal-enum", "sal-fn", "sal-for", "sal-for-range",
+    "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match", "sal-match-str", "sal-rc", "sal-req",
+    "sal-safety-class", "sal-test", "sal-test-id", "sal-unsafe", "sal-var", "sal-while", "sal-while-let"]);
+  assert.equal(projectSnippets.language, "salus-project");
+  const projPrefixes = Object.values(require(path.join(root, projectSnippets.path))).map(s => s.prefix);
+  assert.deepEqual(projPrefixes.sort(), ["salproj-basic", "salproj-full"]);
 });
 
 test("recognizes declarations, Unicode identifiers, attributes and range boundaries", () => {

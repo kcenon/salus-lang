@@ -34,12 +34,16 @@
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "%salus.command.lintDocument.title%" },
       { "command": "salus.runProject", "category": "Salus", "title": "%salus.command.runProject.title%", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.buildProject", "category": "Salus", "title": "%salus.command.buildProject.title%", "icon": "$(package)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.verifyProject", "category": "Salus", "title": "%salus.command.verifyProject.title%", "icon": "$(check-all)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.verifyProjectWithReport", "category": "Salus", "title": "%salus.command.verifyProjectWithReport.title%", "icon": "$(checklist)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.openReport", "category": "Salus", "title": "%salus.command.openReport.title%", "icon": "$(report)" },
       { "command": "salus.runFile", "category": "Salus", "title": "%salus.command.runFile.title%", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.testFile", "category": "Salus", "title": "%salus.command.testFile.title%", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.traceFile", "category": "Salus", "title": "%salus.command.traceFile.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.traceImpact", "category": "Salus", "title": "%salus.command.traceImpact.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.testById", "category": "Salus", "title": "%salus.command.testById.title%", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.testByTestId", "category": "Salus", "title": "%salus.command.testByTestId.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.runFileWith", "category": "Salus", "title": "%salus.command.runFileWith.title%", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.addLaunchConfiguration", "category": "Salus", "title": "%salus.command.addLaunchConfiguration.title%", "icon": "$(pin)", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
       { "command": "salus.startRepl", "category": "Salus", "title": "%salus.command.startRepl.title%", "enablement": "isWorkspaceTrusted" },
@@ -57,13 +61,17 @@
     "menus": {
       "commandPalette": [
         { "command": "salus.runProject", "when": "editorLangId == salus-project" },
+        { "command": "salus.buildProject", "when": "editorLangId == salus-project || editorLangId == salus" },
         { "command": "salus.verifyProject", "when": "editorLangId == salus-project" },
+        { "command": "salus.verifyProjectWithReport", "when": "editorLangId == salus-project || editorLangId == salus" },
+        { "command": "salus.openReport", "when": "editorLangId == salus-project || editorLangId == salus || resourceFilename == build-report.html || resourceFilename == verification-report.html" },
         { "command": "salus.lintDocument", "when": "editorLangId == salus" },
         { "command": "salus.runFile", "when": "editorLangId == salus" },
         { "command": "salus.testFile", "when": "editorLangId == salus" },
         { "command": "salus.traceFile", "when": "editorLangId == salus" },
         { "command": "salus.traceImpact", "when": "editorLangId == salus && isWorkspaceTrusted" },
         { "command": "salus.testById", "when": "editorLangId == salus" },
+        { "command": "salus.testByTestId", "when": "editorLangId == salus" },
         { "command": "salus.runFileWith", "when": "editorLangId == salus" },
         { "command": "salus.addLaunchConfiguration", "when": "editorLangId == salus && workspaceFolderCount > 0 && isWorkspaceTrusted" },
         { "command": "salus.debugFile", "when": "editorLangId == salus || editorLangId == salus-project" },
@@ -79,18 +87,25 @@
       ],
       "explorer/context": [
         { "command": "salus.runProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@1" },
-        { "command": "salus.verifyProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@2" },
-        { "command": "salus.debugFile", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@3" },
+        { "command": "salus.buildProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@2" },
+        { "command": "salus.verifyProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@3" },
+        { "command": "salus.verifyProjectWithReport", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@4" },
+        { "command": "salus.debugFile", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@5" },
+        { "command": "salus.openReport", "when": "resourceExtname == .salproj || resourceFilename == build-report.html || resourceFilename == verification-report.html", "group": "salus@6" },
         { "command": "salus.traceImpact", "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceLangId == salus)", "group": "navigation@8" }
       ],
       "editor/title": [
         { "command": "salus.runProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@1" },
-        { "command": "salus.verifyProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@2" },
+        { "command": "salus.buildProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@2" },
+        { "command": "salus.verifyProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@3" },
+        { "command": "salus.verifyProjectWithReport", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "1_run@1.5" },
+        { "command": "salus.openReport", "when": "resourceLangId == salus-project || resourceFilename == build-report.html || resourceFilename == verification-report.html", "group": "navigation@4" },
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.debugFile", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "salus.testFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.05" },
         { "command": "salus.testById", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.06" },
+        { "command": "salus.testByTestId", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.065" },
         { "command": "salus.traceFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.07" },
         { "command": "salus.traceImpact", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.08" },
         { "command": "salus.runFileWith", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2" },
@@ -255,7 +270,8 @@
       }
     ],
     "snippets": [
-      { "language": "salus", "path": "./snippets/salus.json" }
+      { "language": "salus", "path": "./snippets/salus.json" },
+      { "language": "salus-project", "path": "./snippets/salproj.json" }
     ]
   },
   "files": ["README.md", "LICENSE", "NOTICE", "TRADEMARKS.md", "THIRD-PARTY-NOTICES.txt", "package.nls.json", "package.nls.ko.json", "l10n/", "language-configuration.json", "images/", "syntaxes/", "snippets/", "src/", "bin/", "share/"],

@@ -89,5 +89,59 @@
       "\t${2}$0",
       "}"
     ]
+  },
+  "Salus requirement attribute": {
+    "prefix": "sal-req",
+    "description": "함수 또는 선언에 요구사항 추적 ID를 연결합니다.",
+    "body": [
+      "#[req(\"${1:REQ-001}\")]",
+      "$0"
+    ]
+  },
+  "Salus risk control attribute": {
+    "prefix": "sal-rc",
+    "description": "함수에 위험 통제 ID와 관련 위해요인 ID를 연결합니다.",
+    "body": [
+      "#[risk_control(\"${1:RC-001}\", hazard = \"${2:HZ-001}\")]",
+      "$0"
+    ]
+  },
+  "Salus traced unit test": {
+    "prefix": "sal-test-id",
+    "description": "고유 테스트 ID(UT-*)와 검증 대상 요구사항·위험 통제 ID를 함께 선언하는 단위 테스트를 만듭니다.",
+    "body": [
+      "#[test(\"${1:UT-01}\")]",
+      "#[verifies(\"${2:REQ-001}\")]",
+      "fn ${3:test_requirement}() {",
+      "\tassert(${4:true});",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Salus audited unsafe block": {
+    "prefix": "sal-unsafe",
+    "description": "안전 근거 주석과 함께 unsafe 블록을 작성합니다.",
+    "body": [
+      "unsafe {",
+      "\t// SAFETY: ${1:rationale}",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Salus allow plaintext attribute": {
+    "prefix": "sal-allow-plaintext",
+    "description": "사유(reason)를 명시해 평문 사용 허용 속성을 선언합니다.",
+    "body": [
+      "#[allow(plaintext, reason = \"${1:non-PHI clinical rationale}\")]",
+      "$0"
+    ]
+  },
+  "Salus safety class attribute": {
+    "prefix": "sal-safety-class",
+    "description": "IEC 62304 소프트웨어 안전 등급(A, B 또는 C)을 파일 수준 속성으로 선언합니다.",
+    "body": [
+      "#![safety_class(${1|C,B,A|})]",
+      "$0"
+    ]
   }
 }
