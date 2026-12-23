@@ -766,6 +766,162 @@ class BuildAndVerifyReportTests(unittest.TestCase):
             self.assertEqual(frep["overall_status"], "failed")
             self.assertGreaterEqual(frep["tests"]["failed"], 1)
 
+    def test_report_html_and_all_formats_and_determinism(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            proj = self._write_sample_project(td, with_report=False)
+            (td / "src" / "app.sal").write_text(
+                'module sample.app;\n\n'
+                '/// Validate <dose> & "bounds" \'ok\'.\n'
+                '#[req("REQ-01")]\n'
+                'export fn dose(x: i32) -> i32 {\n'
+                '    if x < 0 { 0 } else if x > 100 { 100 } else { x }\n'
+                '}\n\n'
+                '#[test("UT-01")]\n'
+                '#[verifies("REQ-01")]\n'
+                'fn check_dose() {\n'
+                '    assert(dose(-1) == 0);\n'
+                '    assert(dose(50) == 50);\n'
+                '}\n\n'
+                'fn main() -> i32 {\n'
+                '    #[allow(plaintext, risk = "RC-01", phi = "no-phi", reason = "Isolated <test> & \'check\'")]\n'
+                '    let d: i32 = dose(42);\n'
+                '    io::println(f"{d}");\n'
+                '    0\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            out_bin = td / "app_html"
+
+            r_html = run_salus("build", "--release", "-o", str(out_bin), "--report", str(td / "h_only"), "--report-format", "html", str(proj))
+            self.assertEqual(r_html.returncode, 0, r_html.stderr)
+            self.assertTrue((td / "h_only" / "build-report.html").is_file())
+            self.assertFalse((td / "h_only" / "build-report.json").exists())
+            self.assertFalse((td / "h_only" / "build-report.md").exists())
+            for cname in ("audit.json", "provenance.json", "sbom.cdx.json", "trace.json"):
+                self.assertTrue((td / "h_only" / cname).is_file(), cname)
+
+            env_clean = {k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"}
+            r_all_1 = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(out_bin), "--report", str(td / "all_1"), "--report-format=all", str(proj)],
+                env=env_clean, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(r_all_1.returncode, 0, r_all_1.stderr)
+            r_all_2 = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(out_bin), "--report", str(td / "all_2"), "--report-format", "all", str(proj)],
+                env=env_clean, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(r_all_2.returncode, 0, r_all_2.stderr)
+            for fname in ("build-report.json", "build-report.md", "build-report.html", "audit.json", "sbom.cdx.json", "trace.json", "provenance.json"):
+                b1 = (td / "all_1" / fname).read_bytes()
+                b2 = (td / "all_2" / fname).read_bytes()
+                self.assertEqual(b1, b2, fname)
+
+            bhtml = (td / "all_1" / "build-report.html").read_text(encoding="utf-8")
+            self.assertTrue(bhtml.startswith("<!DOCTYPE html>"))
+            self.assertNotIn("<script", bhtml.lower())
+            self.assertNotIn("http://", bhtml)
+            self.assertNotIn("https://", bhtml)
+            self.assertIn("&lt;dose&gt; &amp; &quot;bounds&quot; &#39;ok&#39;", bhtml)
+            self.assertIn("Isolated &lt;test&gt; &amp; &#39;check&#39;", bhtml)
+            self.assertIn("clinical_regulatory_ready: false", bhtml)
+
+            r_ver = run_salus("verify", "--report", str(td / "v_all"), "--report-format=all", "--binary", str(out_bin), str(proj))
+            self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+            for fname in ("verification-report.json", "verification-report.md", "verification-report.html", "audit.json", "provenance.json", "sbom.cdx.json", "tests.json", "trace.json"):
+                self.assertTrue((td / "v_all" / fname).is_file(), fname)
+            vhtml = (td / "v_all" / "verification-report.html").read_text(encoding="utf-8")
+            self.assertTrue(vhtml.startswith("<!DOCTYPE html>"))
+            self.assertNotIn("<script", vhtml.lower())
+            self.assertNotIn("http://", vhtml)
+            self.assertNotIn("https://", vhtml)
+            self.assertIn("UT-01", vhtml)
+            self.assertIn("PASSED", vhtml)
+            self.assertIn("clinical_regulatory_ready: false", vhtml)
+
+            collide_dir = td / "html_collide"
+            collide_dir.mkdir()
+            (collide_dir / "build-report.html").write_text('{"salusEvidence":1,"suite":"x","results":[]}', encoding="utf-8")
+            r_col = run_salus(
+                "build", "-o", str(out_bin), "--report", str(collide_dir), "--report-format", "html",
+                "--evidence", str(collide_dir / "build-report.html"), str(proj),
+            )
+            self.assertEqual(r_col.returncode, 2)
+
+    def test_report_portable_paths_and_project_stdlib_audit_split(self) -> None:
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            src_dir = td / "src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            (src_dir / "app.sal").write_text(
+                'module sample.crypto_app;\n'
+                'import salus.crypto;\n\n'
+                '/// Compute digest for trace coverage.\n'
+                '#[req("REQ-01")]\n'
+                'export fn digest_tag(s: str) -> str {\n'
+                '    crypto::sha256_hex(s)\n'
+                '}\n\n'
+                '#[test("UT-01")]\n'
+                '#[verifies("REQ-01")]\n'
+                'fn check_digest() {\n'
+                '    let h: str = digest_tag("ok");\n'
+                '    assert(text::byte_len(h) == 64);\n'
+                '}\n\n'
+                'fn main() -> i32 {\n'
+                '    let h: str = crypto::sha256_hex("ok");\n'
+                '    io::println(h);\n'
+                '    0\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (td / "reqs.txt").write_text("REQ-01 # group=G-01\n", encoding="utf-8")
+            proj = td / "app.salproj"
+            proj.write_text(
+                'entry "src/app.sal";\n'
+                'checks "src";\n'
+                'requirements "reqs.txt";\n'
+                'report "dist/report";\n'
+                'report_format "all";\n',
+                encoding="utf-8",
+            )
+            out_bin = td / "app_crypto"
+            r_build = run_salus("build", "--release", "--report", str(td / "rep"), "--report-format", "all", "-o", str(out_bin), str(proj))
+            self.assertEqual(r_build.returncode, 0, r_build.stderr)
+            r_ver = run_salus("verify", "--report", str(td / "vrep"), "--report-format", "all", "--binary", str(out_bin), str(proj))
+            self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+
+            home_dir = os.path.expanduser("~")
+            forbidden = [str(td), str(td.resolve())]
+            if home_dir and home_dir != "/":
+                forbidden.append(home_dir)
+
+            for rdir, files in (
+                (td / "rep", ("build-report.json", "build-report.md", "build-report.html", "audit.json", "provenance.json", "trace.json", "sbom.cdx.json")),
+                (td / "vrep", ("verification-report.json", "verification-report.md", "verification-report.html", "audit.json", "provenance.json", "trace.json", "tests.json", "sbom.cdx.json")),
+            ):
+                for fname in files:
+                    txt = (rdir / fname).read_text(encoding="utf-8")
+                    for bad in forbidden:
+                        self.assertNotIn(bad, txt, f"host path {bad!r} leaked in {rdir.name}/{fname}")
+
+            rep = json.loads((td / "rep" / "build-report.json").read_text(encoding="utf-8"))
+            aud = rep["audit"]
+            self.assertEqual(aud["project_unsafe_block_count"], 0)
+            self.assertGreater(aud["stdlib_unsafe_block_count"], 0)
+            self.assertEqual(aud["unsafe_block_count"], aud["stdlib_unsafe_block_count"])
+            self.assertEqual(aud["project_extern_function_count"], 0)
+            self.assertGreater(aud["stdlib_extern_function_count"], 0)
+            self.assertEqual(aud["extern_function_count"], aud["stdlib_extern_function_count"])
+
+            audit_comp = json.loads((td / "rep" / "audit.json").read_text(encoding="utf-8"))
+            unsafe_files = {u["file"] for u in audit_comp["unsafe_blocks"]}
+            self.assertIn("stdlib/salus/crypto.sal", unsafe_files)
+            for ufile in unsafe_files:
+                self.assertTrue(ufile.startswith("stdlib/"), ufile)
+
+            prov_comp = json.loads((td / "rep" / "provenance.json").read_text(encoding="utf-8"))
+            self.assertEqual(prov_comp["entry"], "src/app.sal")
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

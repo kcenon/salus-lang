@@ -303,6 +303,7 @@ STAGE_INPUTS = {
     "cli-evidence-coverage": (
         PROCESSOR,
         "runtime/adapters/kcenon.lock.json",
+        "stdlib/",
         "tests/prototype/test_cli_evidence_coverage.py",
     ),
     "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),

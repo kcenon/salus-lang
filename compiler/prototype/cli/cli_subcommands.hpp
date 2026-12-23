@@ -146,7 +146,8 @@ ProvenanceReport collect_provenance_report(const std::string& raw_arg,
                                            const char* driver,
                                            bool verify_reproducible,
                                            bool release_profile,
-                                           bool require_kcenon_lock = true);
+                                           bool require_kcenon_lock = true,
+                                           std::string_view display_entry = {});
 
 std::vector<DocItemSummary> collect_doc_summary(const std::vector<salus::modules::File>& files);
 

@@ -3917,8 +3917,11 @@ project::Manifest project::parse(std::string_view source) {
         if (slot == &runtime_backend && value.text != "standalone" && value.text != "kcenon") {
             project_error(value.pos, "unknown runtime_backend '" + value.text + "'; expected 'standalone' or 'kcenon'");
         }
-        if (slot == &report_format && value.text != "json" && value.text != "markdown" && value.text != "both") {
-            project_error(value.pos, "unknown report_format '" + value.text + "'; expected 'json', 'markdown' or 'both'");
+        if (slot == &report_format &&
+            value.text != "json" && value.text != "markdown" && value.text != "html" &&
+            value.text != "both" && value.text != "all") {
+            project_error(value.pos,
+                "unknown report_format '" + value.text + "'; expected 'json', 'markdown', 'html', 'both' or 'all'");
         }
 
         const Token end = lexer.next();

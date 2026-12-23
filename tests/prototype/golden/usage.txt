@@ -49,7 +49,7 @@ Details:
            FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer
   project  print resolved entry, checks and requirements paths as JSON
   verify   check the project entry, trace requirements, then compare AST, MIR and native tests
-           --report DIR [--report-format json|markdown|both] [--binary BIN] [--verify-reproducible] emits verification-report
+           --report DIR [--report-format json|markdown|html|both|all] [--binary BIN] [--verify-reproducible] emits verification-report
            check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks
   modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,
            the given directory for test and trace) and calls its export fn as b::name(...)
@@ -133,8 +133,8 @@ Details:
          of the files it was built from, with engine native, without the compiler or sources at run time
          --trace-mir records executed MIR coverage points and their source locations; with local modules
          each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column
-         --report DIR [--report-format json|markdown|both] [--evidence FILE]... [--verify-reproducible] [--strict-report]
-         or .salproj report "DIR"; emits build-report.{json,md} and companion artifacts; --no-report suppresses it
+         --report DIR [--report-format json|markdown|html|both|all] [--evidence FILE]... [--verify-reproducible] [--strict-report]
+         or .salproj report "DIR"; emits build-report.{json,md,html} and companion artifacts; --no-report suppresses it
   debug  verify FILE, then run it in the MIR interpreter under a source debugger
          reads debugger commands from standard input and writes the debugger to standard error
          (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output

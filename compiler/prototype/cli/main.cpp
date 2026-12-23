@@ -136,7 +136,7 @@ constexpr std::string_view usage_text =
     "           FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer\n"
     "  project  print resolved entry, checks and requirements paths as JSON\n"
     "  verify   check the project entry, trace requirements, then compare AST, MIR and native tests\n"
-    "           --report DIR [--report-format json|markdown|both] [--binary BIN] [--verify-reproducible] emits verification-report\n"
+    "           --report DIR [--report-format json|markdown|html|both|all] [--binary BIN] [--verify-reproducible] emits verification-report\n"
     "           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks\n"
     "  modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,\n"
     "           the given directory for test and trace) and calls its export fn as b::name(...)\n"
@@ -220,8 +220,8 @@ constexpr std::string_view usage_text =
     "         of the files it was built from, with engine native, without the compiler or sources at run time\n"
     "         --trace-mir records executed MIR coverage points and their source locations; with local modules\n"
     "         each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column\n"
-    "         --report DIR [--report-format json|markdown|both] [--evidence FILE]... [--verify-reproducible] [--strict-report]\n"
-    "         or .salproj report \"DIR\"; emits build-report.{json,md} and companion artifacts; --no-report suppresses it\n"
+    "         --report DIR [--report-format json|markdown|html|both|all] [--evidence FILE]... [--verify-reproducible] [--strict-report]\n"
+    "         or .salproj report \"DIR\"; emits build-report.{json,md,html} and companion artifacts; --no-report suppresses it\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
@@ -246,6 +246,10 @@ constexpr std::string_view usage_text =
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
     return exit_usage;
+}
+
+bool is_valid_report_format(std::string_view fmt) {
+    return fmt == "json" || fmt == "markdown" || fmt == "html" || fmt == "both" || fmt == "all";
 }
 
 // FILE:LINE:COLUMN: [CODE] message를 한 줄에 출력한다.
@@ -1003,11 +1007,21 @@ int project_command(const std::string& path, const char* driver, bool verify,
         }
     }
 
+    std::error_code norm_ec;
+    auto canon_manifest = std::filesystem::weakly_canonical(std::filesystem::path(path), norm_ec);
+    if (norm_ec || canon_manifest.empty()) {
+        canon_manifest = std::filesystem::absolute(std::filesystem::path(path), norm_ec);
+    }
+    const salus::cli::ReportPathNormalizer report_norm(canon_manifest.parent_path(), driver);
+    const auto format_report_path = [&](const std::string& raw) { return report_norm.normalize(raw); };
+
     const bool trace_configured = reqs.has_value() || !evidence_files.empty();
     const salus::cli::TraceReport trace_rep = salus::cli::collect_trace_report(
-        project.checks, reqs, salus::project::module_root(project), evidence_files, trace_configured, trace_configured);
+        project.checks, reqs, salus::project::module_root(project), evidence_files, trace_configured, trace_configured,
+        format_report_path);
     const salus::cli::ProjectTestReport test_rep =
-        salus::cli::run_project_tests_report(project.checks, driver, salus::project::module_root(project), true);
+        salus::cli::run_project_tests_report(project.checks, driver, salus::project::module_root(project), true,
+                                             format_report_path);
 
     salus::cli::VerifyReportRequest vreq{
         *effective_report,
@@ -1684,7 +1698,7 @@ int main(int argc, char** argv) try {
         bool verify_reproducible = false;
         constexpr std::string_view verify_usage =
             "expected verify [--requirements IDS.txt] [--evidence FILE]... [--report DIR] "
-            "[--report-format json|markdown|both] [--no-report] [--binary BIN] [--verify-reproducible] FILE.salproj";
+            "[--report-format json|markdown|html|both|all] [--no-report] [--binary BIN] [--verify-reproducible] FILE.salproj";
         for (int i = 2; i < argc; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--requirements") {
@@ -1711,15 +1725,15 @@ int main(int argc, char** argv) try {
                 has_flags = true;
                 if (report_format || i + 1 >= argc) return usage_error(verify_usage);
                 const std::string_view fmt = argv[++i];
-                if (fmt != "json" && fmt != "markdown" && fmt != "both")
-                    return usage_error("--report-format expects json, markdown or both");
+                if (!is_valid_report_format(fmt))
+                    return usage_error("--report-format expects json, markdown, html, both or all");
                 report_format = std::string(fmt);
             } else if (arg.starts_with("--report-format=")) {
                 has_flags = true;
                 const std::string_view fmt = arg.substr(16);
                 if (report_format) return usage_error(verify_usage);
-                if (fmt != "json" && fmt != "markdown" && fmt != "both")
-                    return usage_error("--report-format expects json, markdown or both");
+                if (!is_valid_report_format(fmt))
+                    return usage_error("--report-format expects json, markdown, html, both or all");
                 report_format = std::string(fmt);
             } else if (arg == "--no-report") {
                 has_flags = true;
@@ -1938,14 +1952,14 @@ int main(int argc, char** argv) try {
                 settings.report_dir = std::string(arg.substr(9));
             } else if (arg == "--report-format" && command == "build" && !settings.report_format_set && i + 1 < option_end - 1) {
                 const std::string_view fmt = argv[++i];
-                if (fmt != "json" && fmt != "markdown" && fmt != "both")
-                    return usage_error("--report-format expects json, markdown or both");
+                if (!is_valid_report_format(fmt))
+                    return usage_error("--report-format expects json, markdown, html, both or all");
                 settings.report_format = std::string(fmt);
                 settings.report_format_set = true;
             } else if (arg.starts_with("--report-format=") && command == "build" && !settings.report_format_set) {
                 const std::string_view fmt = arg.substr(16);
-                if (fmt != "json" && fmt != "markdown" && fmt != "both")
-                    return usage_error("--report-format expects json, markdown or both");
+                if (!is_valid_report_format(fmt))
+                    return usage_error("--report-format expects json, markdown, html, both or all");
                 settings.report_format = std::string(fmt);
                 settings.report_format_set = true;
             } else if (arg == "--no-report" && command == "build" && !settings.no_report) {
