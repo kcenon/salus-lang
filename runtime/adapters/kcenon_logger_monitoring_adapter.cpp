@@ -181,27 +181,44 @@ std::string redact_message(const char* in, int64_t& redactions) {
     out.reserve(n + 32);
     std::size_t i = 0;
     while (i < n) {
-        if (ci_starts_with(in + i, n - i, "phi:", 4)) {
+        if (ci_starts_with(in + i, n - i, "phi:", 4) ||
+            ci_starts_with(in + i, n - i, "patientname=", 12) ||
+            ci_starts_with(in + i, n - i, "patient_name=", 13)) {
+            const std::size_t prefix_len = ci_starts_with(in + i, n - i, "phi:", 4)
+                ? 4u
+                : (ci_starts_with(in + i, n - i, "patientname=", 12) ? 12u : 13u);
             out += "[REDACTED_PHI]";
             ++redactions;
-            i += 4;
-            while (i < n && !std::isspace(static_cast<unsigned char>(in[i])) && in[i] != ',' && in[i] != ';') {
+            i += prefix_len;
+            while (i < n) {
+                const char ch = in[i];
+                if (ch == ',' || ch == ';' || ch == '|' || ch == '\r' || ch == '\n' || ch == '"' || ch == '\'') {
+                    break;
+                }
+                if (ch == ' ' || ch == '\t') {
+                    std::size_t next = i;
+                    while (next < n && (in[next] == ' ' || in[next] == '\t')) ++next;
+                    if (next >= n || in[next] == ',' || in[next] == ';' || in[next] == '|' ||
+                        in[next] == '\r' || in[next] == '\n' || in[next] == '"' || in[next] == '\'') {
+                        break;
+                    }
+                    std::size_t k = next;
+                    while (k < n && (std::isalnum(static_cast<unsigned char>(in[k])) ||
+                                     in[k] == '_' || in[k] == '.' || in[k] == '-')) {
+                        ++k;
+                    }
+                    if ((k > next && k < n && in[k] == '=') ||
+                        ci_starts_with(in + next, n - next, "phi:", 4) ||
+                        ci_starts_with(in + next, n - next, "bearer ", 7) ||
+                        ci_starts_with(in + next, n - next, "basic ", 6) ||
+                        ci_starts_with(in + next, n - next, "pid|", 4)) {
+                        break;
+                    }
+                    i = next;
+                    continue;
+                }
                 ++i;
             }
-            continue;
-        }
-        if (ci_starts_with(in + i, n - i, "patientname=", 12)) {
-            out += "[REDACTED_PHI]";
-            ++redactions;
-            i += 12;
-            while (i < n && !std::isspace(static_cast<unsigned char>(in[i])) && in[i] != ',' && in[i] != ';') ++i;
-            continue;
-        }
-        if (ci_starts_with(in + i, n - i, "patient_name=", 13)) {
-            out += "[REDACTED_PHI]";
-            ++redactions;
-            i += 13;
-            while (i < n && !std::isspace(static_cast<unsigned char>(in[i])) && in[i] != ',' && in[i] != ';') ++i;
             continue;
         }
         if ((i == 0 || in[i - 1] == '\r' || in[i - 1] == '\n') &&
@@ -841,45 +858,66 @@ int32_t salus_rt_audit_write_checkpoint(
         salus_sha256_wipe(mac, sizeof(mac));
 
 #if defined(__unix__) || defined(__APPLE__)
-        const int fd = ::open(checkpoint_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-        if (fd < 0) return SALUS_OBS_ERR_IO;
-        (void)::fchmod(fd, 0600);
-        struct stat fd_st{};
-        if (fstat(fd, &fd_st) != 0) {
-            ::close(fd);
+        struct stat dst_st{};
+        if (::lstat(checkpoint_path, &dst_st) == 0) {
+            if (S_ISLNK(dst_st.st_mode)) return SALUS_OBS_ERR_IO;
+            if ((has_a_st && a_st.st_dev == dst_st.st_dev && a_st.st_ino == dst_st.st_ino) ||
+                dev_ino_used_by_audits_locked(st, dst_st.st_dev, dst_st.st_ino) ||
+                dev_ino_used_by_logs_locked(st, dst_st.st_dev, dst_st.st_ino)) {
+                return SALUS_OBS_ERR_CHANNEL_COLLISION;
+            }
+        } else if (errno != ENOENT) {
             return SALUS_OBS_ERR_IO;
         }
-        if ((has_a_st && a_st.st_dev == fd_st.st_dev && a_st.st_ino == fd_st.st_ino) ||
-            dev_ino_used_by_audits_locked(st, fd_st.st_dev, fd_st.st_ino) ||
-            dev_ino_used_by_logs_locked(st, fd_st.st_dev, fd_st.st_ino)) {
-            ::close(fd);
-            return SALUS_OBS_ERR_CHANNEL_COLLISION;
-        }
+        static std::atomic<std::uint64_t> ckpt_tmp_seq{0};
+        const std::uint64_t seq_id = ckpt_tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+        const std::string tmp_path = std::string(checkpoint_path) + ".tmp." +
+            std::to_string(static_cast<long>(::getpid())) + "." + std::to_string(seq_id);
+        const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) return SALUS_OBS_ERR_IO;
+        (void)::fchmod(fd, 0600);
         std::FILE* fp = ::fdopen(fd, "w");
         if (!fp) {
             ::close(fd);
+            (void)::unlink(tmp_path.c_str());
             return SALUS_OBS_ERR_IO;
         }
 #else
         std::FILE* fp = std::fopen(checkpoint_path, "w");
         if (!fp) return SALUS_OBS_ERR_IO;
 #endif
-        if (std::fprintf(fp, "%s\n%lld|%s|%s\n",
-                         kCheckpointMagic,
-                         static_cast<long long>(head_seq),
-                         head_hash.c_str(),
-                         mac_hex) < 0 ||
-            std::fflush(fp) != 0) {
-            std::fclose(fp);
+        bool write_ok = std::fprintf(fp, "%s\n%lld|%s|%s\n",
+                                     kCheckpointMagic,
+                                     static_cast<long long>(head_seq),
+                                     head_hash.c_str(),
+                                     mac_hex) >= 0 &&
+                        std::fflush(fp) == 0;
+#if defined(__unix__) || defined(__APPLE__)
+        if (write_ok && ::fsync(fileno(fp)) != 0) write_ok = false;
+#endif
+        if (std::fclose(fp) != 0) write_ok = false;
+        if (!write_ok) {
+#if defined(__unix__) || defined(__APPLE__)
+            (void)::unlink(tmp_path.c_str());
+#endif
             return SALUS_OBS_ERR_IO;
         }
 #if defined(__unix__) || defined(__APPLE__)
-        if (fsync(fileno(fp)) != 0) {
-            std::fclose(fp);
+        if (::rename(tmp_path.c_str(), checkpoint_path) != 0) {
+            (void)::unlink(tmp_path.c_str());
             return SALUS_OBS_ERR_IO;
         }
+        const std::string cp_str(checkpoint_path);
+        const std::size_t slash = cp_str.find_last_of('/');
+        const std::string dir_str = (slash == std::string::npos)
+            ? std::string(".")
+            : (slash == 0 ? std::string("/") : cp_str.substr(0, slash));
+        const int dfd = ::open(dir_str.c_str(), O_RDONLY);
+        if (dfd >= 0) {
+            (void)::fsync(dfd);
+            ::close(dfd);
+        }
 #endif
-        std::fclose(fp);
         return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_IO;

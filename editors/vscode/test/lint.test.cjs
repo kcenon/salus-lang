@@ -222,9 +222,21 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
 });
 
 test("clinical-lint.cjs filters stdlib warnings, parses JSON and builds plaintext QuickFix edits", () => {
-  const { isStdlibPath, parseClinicalLintOutput, buildPlaintextReasonEdit } = require("../src/clinical-lint.cjs");
+  const { isStdlibPath, buildClinicalLintArgs, parseClinicalLintOutput, buildPlaintextReasonEdit } = require("../src/clinical-lint.cjs");
   assert.equal(isStdlibPath("/repo/stdlib/salus/dicom.sal"), true);
   assert.equal(isStdlibPath("/repo/src/app.sal"), false);
+  assert.deepEqual(
+    buildClinicalLintArgs({ filePath: "/repo/app.sal", isProject: false, requireMain: true, includeStdlib: false }),
+    ["lint", "--json", "/repo/app.sal"]
+  );
+  assert.deepEqual(
+    buildClinicalLintArgs({ filePath: "/repo/app.sal", isProject: false, requireMain: false, includeStdlib: true }),
+    ["lint", "--json", "--library", "--include-stdlib", "/repo/app.sal"]
+  );
+  assert.deepEqual(
+    buildClinicalLintArgs({ filePath: "/repo/app.salproj", isProject: true, requireMain: false, includeStdlib: true }),
+    ["lint", "--json", "--include-stdlib", "/repo/app.salproj"]
+  );
 
   const app = "/repo/src/app.sal";
   const sample = JSON.stringify({

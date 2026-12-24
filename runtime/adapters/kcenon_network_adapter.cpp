@@ -504,6 +504,17 @@ int32_t apply_min_tls_version(SSL_CTX* ctx, int32_t tls_profile) noexcept {
     if (SSL_CTX_set_min_proto_version(ctx, min_ver) != 1) {
         return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
+    if (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN &&
+        SSL_CTX_set_cipher_list(
+            ctx,
+            "ECDHE-ECDSA-AES256-GCM-SHA384:"
+            "ECDHE-RSA-AES256-GCM-SHA384:"
+            "ECDHE-ECDSA-CHACHA20-POLY1305:"
+            "ECDHE-RSA-CHACHA20-POLY1305:"
+            "ECDHE-ECDSA-AES128-GCM-SHA256:"
+            "ECDHE-RSA-AES128-GCM-SHA256") != 1) {
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
     (void)SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE);
     return SALUS_NET_OK;
 }
@@ -610,8 +621,10 @@ int drive_ssl_read_once_deadline(
     char* buf,
     int max_len,
     std::chrono::steady_clock::time_point deadline,
-    bool& out_timed_out) noexcept {
+    bool& out_timed_out,
+    bool& out_clean_eof) noexcept {
     out_timed_out = false;
+    out_clean_eof = false;
     for (;;) {
         if (remaining_ms(deadline) <= 0) {
             out_timed_out = true;
@@ -623,6 +636,7 @@ int drive_ssl_read_once_deadline(
         if (n > 0) return n;
         const int ssl_err = SSL_get_error(ssl, n);
         if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+            out_clean_eof = true;
             return 0;
         }
         if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
@@ -857,7 +871,10 @@ int32_t salus_rt_tls_connect(
                 return SALUS_NET_ERR_TLS_VERIFY;
             }
         } else {
-            (void)SSL_CTX_set_default_verify_paths(ctx);
+            if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
+                SSL_CTX_free(ctx);
+                return SALUS_NET_ERR_TLS_VERIFY;
+            }
         }
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
         if (has_cert && has_key) {
@@ -1041,14 +1058,15 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
         }
         std::vector<uint8_t> buf(cap);
         bool timed_out = false;
+        bool clean_eof = false;
         const int n = drive_ssl_read_once_deadline(
-            slot->ssl, slot->fd, reinterpret_cast<char*>(buf.data()), max_bytes, deadline, timed_out);
+            slot->ssl, slot->fd, reinterpret_cast<char*>(buf.data()), max_bytes, deadline, timed_out, clean_eof);
         if (n > 0) {
             st.read_bytes_hex = encode_hex_str(buf.data(), static_cast<std::size_t>(n));
             st.read_bytes_handle = stream_handle;
             return static_cast<int32_t>(n);
         }
-        if (n == 0) return 0;
+        if (n == 0) return clean_eof ? 0 : SALUS_NET_ERR_IO;
         return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
     } catch (...) {
         st.clear_bytes();
@@ -1088,13 +1106,16 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
         bool invalid_utf8 = false;
         bool preserve_pending_on_empty = false;
         bool saw_eof = false;
+        bool saw_clean_eof = false;
         bool saw_timeout = false;
         bool saw_io_err = false;
 
         while (total < cap) {
             bool timed_out = false;
+            bool clean_eof = false;
             const int n = drive_ssl_read_once_deadline(
-                slot->ssl, slot->fd, buf.data() + total, static_cast<int>(cap - total), deadline, timed_out);
+                slot->ssl, slot->fd, buf.data() + total, static_cast<int>(cap - total),
+                deadline, timed_out, clean_eof);
             if (n < 0) {
                 if (timed_out) {
                     saw_timeout = true;
@@ -1106,6 +1127,7 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
             }
             if (n == 0) {
                 saw_eof = true;
+                saw_clean_eof = clean_eof;
                 break;
             }
             total += static_cast<std::size_t>(n);
@@ -1135,7 +1157,9 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
             }
             slot->utf8_carry.clear();
             if (saw_timeout) return SALUS_NET_ERR_TIMEOUT;
-            if (saw_eof) return (total > 0u) ? SALUS_NET_ERR_UTF8 : 0;
+            if (saw_eof) {
+                return !saw_clean_eof ? SALUS_NET_ERR_IO : ((total > 0u) ? SALUS_NET_ERR_UTF8 : 0);
+            }
             return saw_io_err ? SALUS_NET_ERR_IO : SALUS_NET_ERR_IO;
         }
         if (pending_len > 0 && pending_len <= 3u) {

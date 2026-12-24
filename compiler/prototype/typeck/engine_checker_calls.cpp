@@ -519,7 +519,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
     }
     if (split_generic(path, base, params, rest)) {
         if (base == "Phi" && rest == "::new" && params.size() == 1) {
-            if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+            if (params[0] == "str" || params[0] == "&str") {
                 const Type str_t = simple_type(Kind::Text);
                 check_protect_constructor(e, path, scope, &str_t);
                 info.builtin = Builtin::PhiNew;
@@ -2301,7 +2301,7 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
 
 bool Checker::is_sync_type(const Type& t, std::unordered_set<const StructInfo*>& seen) {
     if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope ||
-        t.kind == Kind::Closure || t.kind == Kind::RawPtr || is_sync_guard(t))
+        t.kind == Kind::Closure || t.kind == Kind::RawPtr || is_live_handle(t.kind) || is_sync_guard(t))
         return false;
     if (t.kind == Kind::Channel) {
         std::unordered_set<const StructInfo*> send_seen;

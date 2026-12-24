@@ -525,6 +525,66 @@ class TestPhiRevealPolicyAndAuditSink(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn("SALUS_AUDIT_LOG", res.stderr)
 
+    def test_phi_string_preserves_move_semantics_and_distinction(self) -> None:
+        salus = self._salus_bin()
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            move_src = tmp / "phi_str_move.sal"
+            move_src.write_text(
+                "module clinic.phi_str_move;\n"
+                "fn main() {\n"
+                "    let p: Phi<String> = Phi::new(String::from(\"SYN-STR\"));\n"
+                "    let a = p;\n"
+                "    let b = p;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_move = subprocess.run([str(salus), "check", str(move_src)], capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_move.returncode, 0)
+            self.assertIn("[E_MOVE]", r_move.stderr)
+
+            mismatch_src = tmp / "phi_str_mismatch.sal"
+            mismatch_src.write_text(
+                "module clinic.phi_str_mismatch;\n"
+                "fn take_str(v: Phi<str>) -> str { v.reveal(\"audit-str\") }\n"
+                "fn main() {\n"
+                "    let p: Phi<String> = Phi::new(String::from(\"SYN-STR\"));\n"
+                "    io::println(take_str(p));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_mismatch = subprocess.run(
+                [str(salus), "check", str(mismatch_src)], capture_output=True, text=True, check=False
+            )
+            self.assertNotEqual(r_mismatch.returncode, 0)
+            self.assertIn("[E_TYPE]", r_mismatch.stderr)
+
+            ok_src = tmp / "phi_str_ok.sal"
+            ok_src.write_text(
+                "module clinic.phi_str_ok;\n"
+                "fn take_str(v: Phi<str>) -> str { v.reveal(\"audit-str\") }\n"
+                "fn take_string(v: Phi<String>) -> String { v.reveal(\"audit-string\") }\n"
+                "fn main() {\n"
+                "    let a: Phi<str> = Phi::new(\"SYN-A\");\n"
+                "    let b: Phi<String> = Phi::new(String::from(\"SYN-B\"));\n"
+                "    io::println(take_str(a));\n"
+                "    io::println(take_string(b));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = tmp / "phi_str_ok"
+            bld = subprocess.run([str(salus), "build", "-o", str(exe), str(ok_src)], capture_output=True, text=True, check=False)
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            for label, cmd in (
+                ("ast", [str(salus), "run", "--engine", "ast", str(ok_src)]),
+                ("mir", [str(salus), "run", "--engine", "mir", str(ok_src)]),
+                ("native", [str(exe)]),
+            ):
+                with self.subTest(engine=label):
+                    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    self.assertEqual(res.returncode, 0, f"{label}: {res.stderr}")
+                    self.assertEqual(res.stdout, "SYN-A\nSYN-B\n", f"{label} stdout mismatch")
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

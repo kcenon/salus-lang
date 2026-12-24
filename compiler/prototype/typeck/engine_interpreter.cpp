@@ -812,9 +812,28 @@ private:
         co_return Value{};
     }
 
+    void notify_ast_panic() {
+        if (unwinding_ == 0 && ast_panic_notifier && *ast_panic_notifier) {
+            auto notifier = std::move(*ast_panic_notifier);
+            *ast_panic_notifier = {};
+            notifier();
+        }
+    }
+
+    template<class Fn>
+    auto run_checked_int(Fn&& fn) {
+        try {
+            return fn();
+        } catch (const Diagnostic& d) {
+            if (d.code == "E_RUNTIME") notify_ast_panic();
+            throw;
+        }
+    }
+
     void check_loop_bound(const Expr& e, std::int64_t& iter, std::size_t mark) {
         if (!e.loop_bound) return;
         if (iter >= *e.loop_bound) {
+            notify_ast_panic();
             drain(mark);
             throw Diagnostic{e.pos, "E_RUNTIME",
                              "bounded loop exceeded iteration limit " + std::to_string(*e.loop_bound)};
@@ -1192,9 +1211,9 @@ private:
                 }
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
-                    v.integer = eval_i32('-', 0, v.integer, e.pos);
+                    v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
                 } else if (meta.type.kind == Kind::Int64) {
-                    v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                    v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 } else if (meta.type.kind == Kind::Float32) {
                     v.number32 = -v.number32;
                 } else {
@@ -1268,11 +1287,11 @@ private:
                 co_return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 co_return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 co_return v;
             }
             if (is_unsigned_integer(source)) {
@@ -2606,49 +2625,51 @@ private:
 
     Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
         Value v;
-        if (result == Kind::Int32) {
-            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
-                                          : eval_i32(op.front(), left.integer, right.integer, pos);
+        return run_checked_int([&]() -> Value {
+            if (result == Kind::Int32) {
+                v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
+                                              : eval_i32(op.front(), left.integer, right.integer, pos);
+                return v;
+            }
+            if (result == Kind::Int64) {
+                v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
+                                          : eval_i64(op.front(), left.i64, right.i64, pos);
+                return v;
+            }
+            if (result == Kind::UInt8) {
+                v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
+                return v;
+            }
+            if (result == Kind::UInt16) {
+                v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
+                return v;
+            }
+            if (result == Kind::UInt32) {
+                v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
+                                          : eval_u32(op.front(), left.u32, right.u32, pos);
+                return v;
+            }
+            if (result == Kind::UInt64) {
+                v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
+                                          : eval_u64(op.front(), left.u64, right.u64, pos);
+                return v;
+            }
+            if (result == Kind::Float32) {
+                if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
+                v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
+                                    "the result of `" + std::string(op) + "`");
+                return v;
+            }
+            if (op == "+") v.number = left.number + right.number;
+            else if (op == "-") v.number = left.number - right.number;
+            else if (op == "*") v.number = left.number * right.number;
+            else {
+                if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
+                v.number = left.number / right.number;
+            }
+            v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
             return v;
-        }
-        if (result == Kind::Int64) {
-            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
-                                      : eval_i64(op.front(), left.i64, right.i64, pos);
-            return v;
-        }
-        if (result == Kind::UInt8) {
-            v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
-            return v;
-        }
-        if (result == Kind::UInt16) {
-            v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
-            return v;
-        }
-        if (result == Kind::UInt32) {
-            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
-                                      : eval_u32(op.front(), left.u32, right.u32, pos);
-            return v;
-        }
-        if (result == Kind::UInt64) {
-            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
-                                      : eval_u64(op.front(), left.u64, right.u64, pos);
-            return v;
-        }
-        if (result == Kind::Float32) {
-            if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
-            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
-                                "the result of `" + std::string(op) + "`");
-            return v;
-        }
-        if (op == "+") v.number = left.number + right.number;
-        else if (op == "-") v.number = left.number - right.number;
-        else if (op == "*") v.number = left.number * right.number;
-        else {
-            if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
-            v.number = left.number / right.number;
-        }
-        v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
-        return v;
+        });
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
@@ -3308,8 +3329,8 @@ private:
                 else if (meta.type.kind == Kind::UInt32) v.u32 = ~v.u32;
                 else v.u64 = ~v.u64;
             } else if (e.text == "-") {
-                if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
-                else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                if (meta.type.kind == Kind::Int32) v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
+                else if (meta.type.kind == Kind::Int64) v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
                 else v.number = -v.number;
             }
@@ -3377,11 +3398,11 @@ private:
                 return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 return v;
             }
             if (is_unsigned_integer(source)) {

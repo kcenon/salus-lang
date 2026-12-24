@@ -705,10 +705,10 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         const std::string fname = src_c.filename().string();
         std::string hint;
-        if (fname.find("db") != std::string::npos) {
+        if (fname.find("db") != std::string::npos || fname.find("sqlite") != std::string::npos) {
             hint = " (ensure SQLite3 development headers are installed: sqlite3.h)";
         } else if (fname.find("tls") != std::string::npos || fname.find("http") != std::string::npos ||
-                   fname.find("audit") != std::string::npos || fname.find("crypto") != std::string::npos) {
+                   fname.find("pacs") != std::string::npos || fname.find("crypto") != std::string::npos) {
             hint = " (ensure OpenSSL development headers are installed or set OPENSSL_ROOT_DIR)";
         }
         throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string() + hint);
@@ -1033,6 +1033,18 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
                     }
                     const std::string clean_L = "-L" + canon_dir.string();
                     if (seen_L.insert(clean_L).second) flags.push_back(clean_L);
+                } else if (entry.starts_with("-Wl,-rpath,")) {
+                    const std::string_view raw_dir = std::string_view(entry).substr(11);
+                    if (raw_dir.empty() || raw_dir.find("..") != std::string_view::npos) {
+                        throw std::runtime_error("invalid rpath directory in kcenon link manifest: " + entry);
+                    }
+                    std::error_code lec;
+                    const fs::path canon_dir = fs::canonical(fs::path(raw_dir), lec);
+                    if (lec || !fs::is_directory(canon_dir, lec) || lec) {
+                        throw std::runtime_error("missing rpath directory in kcenon link manifest: " + entry);
+                    }
+                    const std::string clean_rpath = "-Wl,-rpath," + canon_dir.string();
+                    if (seen_L.insert(clean_rpath).second) flags.push_back(clean_rpath);
                 } else if (entry.starts_with('-')) {
                     if (!is_allowed_manifest_link_flag(entry, release)) {
                         throw std::runtime_error(
@@ -1189,16 +1201,28 @@ void build_native(const Module& module, const std::string& source, const std::st
         if (adapters.empty()) adapters.emplace_back("pool");
         const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
-    } else if (!detected_domains.empty()) {
-        if (!stdlib_root) {
-            if (std::any_of(detected_domains.begin(), detected_domains.end(),
-                            [](const std::string& d) { return d != "pool"; })) {
+    }
+    if (!detected_domains.empty()) {
+        auto needs_c_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
+                                const char* kcenon_archive) {
+            return std::find(detected_domains.begin(), detected_domains.end(), domain) != detected_domains.end() &&
+                   !has_link_flag_containing(effective_link_flags, shim_name) &&
+                   !(alt_name && has_link_flag_containing(effective_link_flags, alt_name)) &&
+                   !has_link_flag_containing(effective_link_flags, kcenon_archive);
+        };
+        const bool any_missing_shim =
+            needs_c_shim("container", "framing_shim", nullptr, "libsalus_rt_kcenon_container") ||
+            needs_c_shim("observability", "observability_shim", "obs_shim", "libsalus_rt_kcenon_observability") ||
+            needs_c_shim("database", "sqlite_shim", nullptr, "libsalus_rt_kcenon_db") ||
+            needs_c_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net") ||
+            needs_c_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs");
+        if (any_missing_shim) {
+            if (!stdlib_root) {
                 throw std::runtime_error(
                     "stdlib C shims/ABI headers not found for imported `salus.*` modules; "
                     "ensure `share/salus/stdlib/salus` and `share/salus/runtime/abi` exist next to the `salus` binary, "
                     "run `install.sh`, or set `SALUS_STDLIB_DIR` / `SALUS_HOME`");
             }
-        } else {
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
         const std::string abi_digest = abi_headers_digest(*stdlib_root);
         auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,

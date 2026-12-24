@@ -89,7 +89,7 @@ function activateTesting(context) {
       if (error.code === "FileNotFound" || error.code === "ENOENT") { controller.items.delete(key); return; }
       const file = fileItem(uri);
       file.children.replace([]);
-      file.error = t("Cannot discover tests. Verify compiler path and Salus 0.17.0+ toolchain.");
+      file.error = t("Cannot discover tests. Verify salus.compilerPath and Salus toolchain.");
       return file;
     } finally {
       if (jobs.get(key) === job) jobs.delete(key);

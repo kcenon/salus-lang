@@ -2696,8 +2696,11 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             };
             if (!allow.has_risk || !trimmed_non_empty(allow.risk))
                 fail(allow.pos, "E_TYPE", "#[allow(plaintext)] requires a non-empty risk = \"...\" control ID");
-            if (!allow.has_phi || (allow.phi != "plaintext-accepted" && allow.phi != "no-phi"))
-                fail(allow.pos, "E_PHI", "#[allow(plaintext)] requires phi = \"plaintext-accepted\" or \"no-phi\"");
+            if (!allow.has_phi ||
+                (allow.phi != "plaintext-accepted" && allow.phi != "no-phi" && allow.phi != "review-export")) {
+                fail(allow.pos, "E_PHI",
+                     "#[allow(plaintext)] requires phi = \"plaintext-accepted\", \"no-phi\" or \"review-export\"");
+            }
         }
         Type value;
         switch (st.kind) {

@@ -347,8 +347,50 @@ bool is_plaintext_net_primitive(std::string_view path) {
     return path == "tcp::listen_loopback_plaintext" || path == "tcp::listen_addr" ||
            path == "tcp::connect_loopback_plaintext" || path == "tcp::try_connect_loopback_plaintext" ||
            path == "tcp::connect_addr" || path == "tcp::try_connect_addr" ||
-           path == "http::request" ||
+           path == "http::request" || path == "http::request_ex" ||
+           path == "dicom::c_echo" || path == "dicom::c_store" ||
+           path == "dicom::echo_scp_start" || path == "dicom::echo_scp_start_bind" ||
+           path == "dicom::store_scp_start" || path == "dicom::store_scp_start_bind" ||
            path == "net::listen" || path == "net::connect" || path == "net::try_connect";
+}
+
+std::optional<std::string> plaintext_net_callee_name(
+    const Expr& e, const Program& program, const detail::Analysis* analysis,
+    const std::function<const Function*(const Function*)>& origin_of) {
+    if (e.kind == Expr::Kind::Call) {
+        if (is_plaintext_net_primitive(e.text)) return e.text;
+        if (!analysis) return std::nullopt;
+        const auto it = analysis->exprs.find(&e);
+        if (it == analysis->exprs.end()) return std::nullopt;
+        const Function* callee = origin_of(it->second.callee);
+        if (!callee || callee->pos.file == e.pos.file || callee->pos.file >= program.modules.size()) {
+            return std::nullopt;
+        }
+        const std::string& mod = program.modules[callee->pos.file].name;
+        if (mod == "salus.http" && (callee->name == "request" || callee->name == "request_ex")) {
+            return "http::" + callee->name;
+        }
+        if (mod == "salus.dicom" &&
+            (callee->name == "c_echo" || callee->name == "c_store" ||
+             callee->name == "echo_scp_start" || callee->name == "echo_scp_start_bind" ||
+             callee->name == "store_scp_start" || callee->name == "store_scp_start_bind")) {
+            return "dicom::" + callee->name;
+        }
+        if (mod == "salus.net" &&
+            (callee->name == "listen" || callee->name == "connect" || callee->name == "try_connect")) {
+            return "net::" + callee->name;
+        }
+    } else if (e.kind == Expr::Kind::Method && e.text == "c_store" && analysis) {
+        const auto it = analysis->exprs.find(&e);
+        if (it == analysis->exprs.end()) return std::nullopt;
+        const Function* callee = origin_of(it->second.callee);
+        if (callee && callee->associated_type == "DicomDataset" &&
+            callee->pos.file != e.pos.file && callee->pos.file < program.modules.size() &&
+            program.modules[callee->pos.file].name == "salus.dicom") {
+            return std::string("DicomDataset::c_store");
+        }
+    }
+    return std::nullopt;
 }
 
 std::unordered_map<const Function*, const Function*> collect_method_origins(const detail::Analysis* analysis) {
@@ -373,14 +415,14 @@ std::set<std::string> collect_init_functions(const Program& program) {
 }
 
 void enforce_statement_body_safety_class(
-    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const Program& program, const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
     const std::set<std::string>& init_fns,
     const detail::Analysis* analysis,
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out);
 
 void enforce_function_safety_class(
-    const Function& fn, char cls,
+    const Program& program, const Function& fn, char cls,
     const std::set<std::string>& init_fns,
     bool in_destructor,
     const detail::Analysis* analysis,
@@ -388,6 +430,7 @@ void enforce_function_safety_class(
     std::vector<std::pair<std::string, Position>>& callees_out);
 
 void enforce_expr_and_stmt_safety_class(
+    const Program& program,
     const std::vector<Statement>* stmts, const Expr* single_expr, const Statement* single_stmt,
     char cls, bool is_test, bool cur_is_init, bool cur_is_main,
     const std::set<std::string>& init_fns,
@@ -410,24 +453,22 @@ void enforce_expr_and_stmt_safety_class(
             throw Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
         }
         if (!is_test) {
-            if (e.kind == Expr::Kind::Call) {
-                if (e.text == "panic") {
+            if (e.kind == Expr::Kind::Call && e.text == "panic") {
+                throw Diagnostic{
+                    e.pos, "E_PROFILE",
+                    "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+            }
+            if (const auto net_name = plaintext_net_callee_name(e, program, analysis, origin_of)) {
+                if (cls == 'C') {
                     throw Diagnostic{
-                        e.pos, "E_PROFILE",
-                        "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                        e.pos, "E_PHI",
+                        "plaintext network primitive `" + *net_name + "` is forbidden in IEC 62304 Class C [CL-49]"};
                 }
-                if (is_plaintext_net_primitive(e.text)) {
-                    if (cls == 'C') {
-                        throw Diagnostic{
-                            e.pos, "E_PHI",
-                            "plaintext network primitive `" + e.text + "` is forbidden in IEC 62304 Class C [CL-49]"};
-                    }
-                    if (!has_plaintext_allow) {
-                        throw Diagnostic{
-                            e.pos, "E_PHI",
-                            "plaintext network primitive `" + e.text +
-                                "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
-                    }
+                if (!has_plaintext_allow) {
+                    throw Diagnostic{
+                        e.pos, "E_PHI",
+                        "plaintext network primitive `" + *net_name +
+                            "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
                 }
             }
             if (e.kind == Expr::Kind::Method && (e.text == "unwrap" || e.text == "expect")) {
@@ -559,7 +600,8 @@ void enforce_expr_and_stmt_safety_class(
         for (const auto& v : st.values) walk_expr(v, stmt_allow, in_loop, st_init, st_main);
         if (st.function) {
             std::vector<std::pair<std::string, Position>> local_callees;
-            enforce_function_safety_class(*st.function, cls, init_fns, false, analysis, method_origins, local_callees);
+            enforce_function_safety_class(program, *st.function, cls, init_fns, false, analysis, method_origins,
+                                          local_callees);
             for (const auto& lc : local_callees) callees_out.push_back(lc);
         }
     };
@@ -575,17 +617,17 @@ void enforce_expr_and_stmt_safety_class(
 }
 
 void enforce_statement_body_safety_class(
-    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const Program& program, const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
     const std::set<std::string>& init_fns,
     const detail::Analysis* analysis,
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out) {
-    enforce_expr_and_stmt_safety_class(nullptr, nullptr, &root_stmt, cls, is_test, is_init, is_main,
+    enforce_expr_and_stmt_safety_class(program, nullptr, nullptr, &root_stmt, cls, is_test, is_init, is_main,
                                        init_fns, analysis, method_origins, callees_out);
 }
 
 void enforce_function_safety_class(
-    const Function& fn, char cls,
+    const Program& program, const Function& fn, char cls,
     const std::set<std::string>& init_fns,
     bool in_destructor,
     const detail::Analysis* analysis,
@@ -637,17 +679,17 @@ void enforce_function_safety_class(
     }
 
     for (const auto& c : fn.contracts) {
-        enforce_expr_and_stmt_safety_class(nullptr, &c.predicate, nullptr, cls, fn.is_test, false, false,
+        enforce_expr_and_stmt_safety_class(program, nullptr, &c.predicate, nullptr, cls, fn.is_test, false, false,
                                            init_fns, analysis, method_origins, callees_out);
     }
     for (const auto& def : fn.defaults) {
         if (def) {
             std::vector<std::pair<std::string, Position>> def_callees;
-            enforce_function_safety_class(*def, cls, init_fns, false, analysis, method_origins, def_callees);
+            enforce_function_safety_class(program, *def, cls, init_fns, false, analysis, method_origins, def_callees);
             for (const auto& dc : def_callees) callees_out.push_back(dc);
         }
     }
-    enforce_expr_and_stmt_safety_class(&fn.body, nullptr, nullptr, cls, fn.is_test, fn.is_init, fn_is_main,
+    enforce_expr_and_stmt_safety_class(program, &fn.body, nullptr, nullptr, cls, fn.is_test, fn.is_init, fn_is_main,
                                        init_fns, analysis, method_origins, callees_out);
 }
 
@@ -994,7 +1036,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     auto record_fn = [&](const Function& fn, bool in_destructor) {
         const char eff = safety_class_of(fn.pos);
         std::vector<std::pair<std::string, Position>> callees;
-        enforce_function_safety_class(fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
+        enforce_function_safety_class(program, fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
         if (eff == 'C' && !fn.is_test) {
             class_c_fns.emplace(fn.name, fn.pos);
             class_c_edges[fn.name] = std::move(callees);
@@ -1107,7 +1149,8 @@ void detail::enforce_repl_cell_safety_class(const Program& program, const Analys
     const auto method_origins = collect_method_origins(&analysis);
     const auto init_fns = collect_init_functions(program);
     std::vector<std::pair<std::string, Position>> callees;
-    enforce_statement_body_safety_class(cell, eff, false, false, false, init_fns, &analysis, method_origins, callees);
+    enforce_statement_body_safety_class(program, cell, eff, false, false, false, init_fns, &analysis, method_origins,
+                                        callees);
 }
 
 bool detail::analyze_document(const Program& program, Analysis& analysis) {

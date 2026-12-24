@@ -658,7 +658,19 @@ test("dx-tools.cjs builds salus new, pkg, and units CLI argument arrays", () => 
   assert.deepEqual(buildNewProjectArgs({ template: "service", backend: "kcenon", targetDir: "/tmp/svc" }), [
     "new", "--template", "service", "--backend", "kcenon", "/tmp/svc"
   ]);
-  assert.deepEqual(buildPkgArgs("add", "./vendor/mod"), ["pkg", "add", "./vendor/mod"]);
+  assert.deepEqual(buildPkgArgs("add", "/ws/salus.salproj", "vendor_mod=./vendor/mod"), [
+    "pkg", "add", "/ws/salus.salproj", "vendor_mod=./vendor/mod"
+  ]);
+  assert.deepEqual(buildPkgArgs("remove", "/ws/salus.lock", "vendor_mod"), [
+    "pkg", "remove", "/ws/salus.lock", "vendor_mod"
+  ]);
+  assert.deepEqual(buildPkgArgs("update", "/ws/salus.lock"), ["pkg", "update", "/ws/salus.lock"]);
+  assert.deepEqual(buildPkgArgs("update", "/ws/salus.lock", "vendor_mod"), ["pkg", "update", "/ws/salus.lock", "vendor_mod"]);
+  assert.deepEqual(buildPkgArgs("lock", "/ws/salus.lock", "a=./a b=./b"), [
+    "pkg", "lock", "-o", "/ws/salus.lock", "a=./a", "b=./b"
+  ]);
+  assert.deepEqual(buildPkgArgs("verify", "/ws/salus.salproj"), ["pkg", "verify", "/ws/salus.salproj"]);
+  assert.throws(() => buildPkgArgs("add", "./vendor/mod"), /Package argument is required/);
   assert.deepEqual(buildUnitsArgs({ mode: "format", kind: "dose", value: "500", unit: "mg" }), [
     "units", "format", "--kind", "dose", "500", "mg"
   ]);

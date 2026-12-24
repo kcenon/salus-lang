@@ -506,8 +506,12 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame && a.target == b.target;
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
-    case Kind::Phi:
-        return same_type(phi_inner(a), phi_inner(b));
+    case Kind::Phi: {
+        const Type ia = phi_inner(a);
+        const Type ib = phi_inner(b);
+        return same_type(ia, ib) && leaf_type(ia).quantity == leaf_type(ib).quantity &&
+            leaf_type(ia).owned_text == leaf_type(ib).owned_text;
+    }
     case Kind::Channel: {
         const Type ea = channel_element(a);
         const Type eb = channel_element(b);
@@ -648,7 +652,7 @@ std::string type_text(const Type& t) {
     case Kind::Affine:
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
-        return "Phi<" + (t.element ? type_text(*t.element) : std::string("str")) + ">";
+        return "Phi<" + (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
     case Kind::RawPtr:
         return std::string(t.mutable_ptr ? "*mut " : "*const ") +
             (t.element ? type_text(*t.element) : std::string("void"));
@@ -871,7 +875,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
             return point_type(parse_frame(params[0], pos, named));
         }
         if (base == "Phi" && params.size() == 1) {
-            if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+            if (params[0] == "str" || params[0] == "&str") {
                 return simple_type(Kind::Phi);
             }
             Type inner = parse_type(params[0], pos, named, binding, rank);

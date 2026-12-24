@@ -216,6 +216,99 @@ fn main() -> i32 {
             self.assertIn("runtime_backend: kcenon", r_k_txt.stdout)
             self.assertIn("live_io_capabilities:", r_k_txt.stdout)
 
+    def test_class_b_rejects_aliased_plaintext_net_and_allows_review_export(self) -> None:
+        reject_cases = [
+            (
+                "aliased_http_request_ex",
+                "#![safety_class(B)]\n"
+                "module clinic.b_http_ex;\n"
+                "import salus.http as h;\n"
+                "fn main() -> i32 {\n"
+                "    h::request_ex(\"GET\", \"127.0.0.1\", 80, \"/\", \"\", \"\", \"\", false, 100)\n"
+                "}\n",
+            ),
+            (
+                "dicom_c_echo",
+                "#![safety_class(B)]\n"
+                "module clinic.b_dicom_echo;\n"
+                "import salus.dicom;\n"
+                "fn main() -> i32 {\n"
+                "    dicom::c_echo(\"127.0.0.1\", 104, \"SCU\", \"SCP\", 100)\n"
+                "}\n",
+            ),
+            (
+                "dicom_c_store",
+                "#![safety_class(B)]\n"
+                "module clinic.b_dicom_store;\n"
+                "import salus.dicom;\n"
+                "fn main() -> i32 {\n"
+                "    dicom::c_store(\"127.0.0.1\", 104, \"SCU\", \"SCP\", 1, 100)\n"
+                "}\n",
+            ),
+            (
+                "dicom_dataset_c_store_method",
+                "#![safety_class(B)]\n"
+                "module clinic.b_dicom_ds;\n"
+                "import salus.dicom;\n"
+                "fn main() -> i32 {\n"
+                "    match dicom::open_new() {\n"
+                "        Ok(ds) => {\n"
+                "            let _ = ds.c_store(\"127.0.0.1\", 104, \"SCU\", \"SCP\", 100);\n"
+                "            0\n"
+                "        },\n"
+                "        Err(_) => 1,\n"
+                "    }\n"
+                "}\n",
+            ),
+            (
+                "class_c_rejects_even_with_allow",
+                "#![safety_class(C)]\n"
+                "module clinic.c_tcp_plain;\n"
+                "fn main() -> i32 {\n"
+                "    #[allow(plaintext, risk = \"RC-C\", phi = \"no-phi\", reason = \"denied in C\")]\n"
+                "    let _l: TcpListener = tcp::listen_addr(\"127.0.0.1\", 0);\n"
+                "    0\n"
+                "}\n",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name, src in reject_cases:
+                with self.subTest(reject=name):
+                    f = tmp / f"{name}.sal"
+                    f.write_text(src, encoding="utf-8")
+                    res = run_salus("check", str(f))
+                    self.assertNotEqual(res.returncode, 0, f"{name} unexpectedly passed check")
+                    self.assertIn("[E_PHI]", res.stderr, f"{name}: {res.stderr}")
+
+            ok_f = tmp / "review_export.sal"
+            ok_f.write_text(
+                "#![safety_class(B)]\n"
+                "module clinic.review_export_ok;\n"
+                "import salus.http as h;\n"
+                "#[req(\"REQ-REV-01\")]\n"
+                "fn send_review() -> i32 {\n"
+                "    #[allow(plaintext, risk = \"RC-REV\", phi = \"review-export\", reason = \"isolated clinical export\")]\n"
+                "    let rc: i32 = h::request_ex(\"GET\", \"127.0.0.1\", 80, \"/\", \"\", \"\", \"\", false, 100);\n"
+                "    rc\n"
+                "}\n"
+                "#[req(\"REQ-REV-02\")]\n"
+                "fn main() -> i32 {\n"
+                "    0\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            chk = run_salus("check", str(ok_f))
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+            lnt = run_salus("lint", "--deny-warnings", "--json", str(ok_f))
+            self.assertEqual(lnt.returncode, 0, lnt.stdout + lnt.stderr)
+            self.assertEqual(json.loads(lnt.stdout)["warnings"], [])
+            aud = run_salus("audit", "--json", str(ok_f))
+            self.assertEqual(aud.returncode, 0, aud.stderr)
+            allows = json.loads(aud.stdout)["plaintext_allows"]
+            self.assertEqual(len(allows), 1)
+            self.assertEqual(allows[0]["phi"], "review-export")
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

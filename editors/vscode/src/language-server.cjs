@@ -117,7 +117,7 @@ function compile(doc) {
       cache.delete(doc.uri);
       if (!reportedFailure) {
         reportedFailure = true;
-        connection.console.warn('Salus navigation needs a working Salus 0.11 or newer compiler.');
+        connection.console.warn('Salus navigation needs a working Salus compiler.');
       }
     }
     return null;
@@ -283,7 +283,7 @@ connection.onDocumentFormatting(safe(async ({ textDocument, options }, token) =>
   } catch {
     if (!reportedFormatFailure && !controller.signal.aborted) {
       reportedFormatFailure = true;
-      connection.console.warn('Salus formatting requires a working Salus 0.12 or newer compiler.');
+      connection.console.warn('Salus formatting requires a working Salus compiler.');
     }
     return [];
   } finally {

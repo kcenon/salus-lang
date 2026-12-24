@@ -1747,13 +1747,26 @@ private:
         return static_cast<std::int32_t>(result);
     }
 
+    [[noreturn]] void integer_diag_fail(const Diagnostic& d, const char* hit_point, const char* panic_kind,
+                                          Position pos) {
+        hit(hit_point, pos);
+        out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
+        panic(panic_kind, pos);
+        throw d;
+    }
+
     std::int64_t checked_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
         try {
             return eval_i64(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
@@ -1761,9 +1774,9 @@ private:
         try {
             return eval_u32(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
@@ -1771,9 +1784,9 @@ private:
         try {
             return eval_u64(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
@@ -1791,9 +1804,8 @@ private:
                 return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
             if (const auto* a = std::get_if<std::uint64_t>(&left))
                 return eval_u64_bit(op, *a, as<std::uint64_t>(right), pos);
-        } catch (const Diagnostic&) {
-            hit("panic.integer-overflow", pos);
-            throw;
+        } catch (const Diagnostic& d) {
+            integer_diag_fail(d, "panic.integer-overflow", "overflow", pos);
         }
         throw std::logic_error("mir::run: bitwise op requires i32, i64, u8, u16, u32, or u64 operands");
     }

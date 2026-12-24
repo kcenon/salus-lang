@@ -920,6 +920,35 @@ async fn main() {
             "deadlock",
         )
 
+    def test_live_handles_are_not_sync(self) -> None:
+        # Passing a non-Sync live handle inside RwLock/Arc requires both Send + Sync on the payload.
+        for handle_ty in ("Bytes", "StrMap", "TcpListener", "TcpStream", "Terminal"):
+            with self.subTest(rwlock_handle=handle_ty):
+                code = (
+                    f"module nh_rw_{handle_ty.lower()};\n"
+                    f"async fn w(_a: Arc<RwLock<Option<{handle_ty}>>>) {{}}\n"
+                    "async fn main() {\n"
+                    f"    let v: Option<{handle_ty}> = None;\n"
+                    "    let a = Arc::new(RwLock::new(v));\n"
+                    "    task::scope(async |s| { s.spawn(w(a.clone())); }).await;\n"
+                    "}\n"
+                )
+                self.assert_static_rejected(code, "E_TYPE", "non-Send")
+
+        # Arc<T> likewise enforces T: Send + Sync even without RwLock.
+        for handle_ty in ("Bytes", "StrMap", "TcpListener", "TcpStream", "Terminal"):
+            with self.subTest(arc_handle=handle_ty):
+                code = (
+                    f"module nh_arc_{handle_ty.lower()};\n"
+                    f"fn j(_a: Arc<Option<{handle_ty}>>) -> i32 {{ 0 }}\n"
+                    "async fn main() {\n"
+                    f"    let v: Option<{handle_ty}> = None;\n"
+                    "    let a = Arc::new(v);\n"
+                    "    task::scope(async |s| { s.spawn_parallel(j(a.clone())); }).await;\n"
+                    "}\n"
+                )
+                self.assert_static_rejected(code, "E_TYPE", "non-Send")
+
 
 if __name__ == "__main__":
     unittest.main()

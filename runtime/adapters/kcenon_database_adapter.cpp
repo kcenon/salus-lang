@@ -18,8 +18,11 @@
 
 #include <cstdint>
 #include <cstring>
+#include <iomanip>
+#include <locale>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <variant>
@@ -169,6 +172,13 @@ bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
 std::string extract_str(const kcenon::database::core::database_value& v) {
     if (const auto* sv = std::get_if<std::string>(&v)) return *sv;
     if (const auto* iv = std::get_if<int64_t>(&v)) return std::to_string(*iv);
+    if (const auto* dv = std::get_if<double>(&v)) {
+        std::ostringstream oss;
+        oss.imbue(std::locale::classic());
+        oss << std::setprecision(15) << *dv;
+        return oss.str();
+    }
+    if (const auto* bv = std::get_if<bool>(&v)) return *bv ? "1" : "0";
     return {};
 }
 
@@ -418,25 +428,17 @@ int32_t salus_rt_db_journal_append(
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
         if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
-        std::vector<kcenon::database::core::database_value> check_params;
-        check_params.emplace_back(std::string(idempotency_key));
-        auto existing = slot->backend->select_prepared(
-            "SELECT state FROM workflow_journal WHERE idempotency_key = ?;",
-            check_params);
-        if (existing.is_err()) return SALUS_DB_ERR_SQL;
-        if (!existing.value().empty()) return 0;
-
         std::vector<kcenon::database::core::database_value> ins_params;
         ins_params.emplace_back(std::string(idempotency_key));
         ins_params.emplace_back(std::string(payload));
         ins_params.emplace_back(static_cast<int64_t>(SALUS_JOURNAL_PENDING));
         ins_params.emplace_back(ts);
-        auto res = slot->backend->execute_prepared(
+        auto res = slot->backend->select_prepared(
             "INSERT OR IGNORE INTO workflow_journal (idempotency_key, payload, state, ts) "
-            "VALUES (?, ?, ?, ?);",
+            "VALUES (?, ?, ?, ?) RETURNING idempotency_key;",
             ins_params);
         if (res.is_err()) return SALUS_DB_ERR_SQL;
-        return 1;
+        return res.value().empty() ? 0 : 1;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
     }

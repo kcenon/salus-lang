@@ -687,38 +687,75 @@ int32_t salus_rt_audit_write_checkpoint(
     salus_sha256_to_hex(mac, sizeof(mac), mac_hex);
     salus_sha256_wipe(mac, sizeof(mac));
 
-    int fd = open(checkpoint_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    struct stat dst_st;
+    if (lstat(checkpoint_path, &dst_st) == 0) {
+        if (S_ISLNK(dst_st.st_mode)) {
+            pthread_mutex_unlock(&g_obs_mu);
+            return SALUS_OBS_ERR_IO;
+        }
+        if ((has_a_st && a_st.st_dev == dst_st.st_dev && a_st.st_ino == dst_st.st_ino) ||
+            dev_ino_in_audit_sinks(dst_st.st_dev, dst_st.st_ino) ||
+            dev_ino_in_log_sinks(dst_st.st_dev, dst_st.st_ino)) {
+            pthread_mutex_unlock(&g_obs_mu);
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+    } else if (errno != ENOENT) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+
+    static uint64_t g_ckpt_tmp_seq = 0;
+    g_ckpt_tmp_seq += 1;
+    char tmp_path[MAX_PATH_LEN + 64];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld.%llu",
+                      checkpoint_path, (long)getpid(), (unsigned long long)g_ckpt_tmp_seq);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
     (void)fchmod(fd, 0600);
-    struct stat fd_st;
-    if (fstat(fd, &fd_st) != 0) {
-        close(fd);
-        pthread_mutex_unlock(&g_obs_mu);
-        return SALUS_OBS_ERR_IO;
-    }
-    if ((has_a_st && a_st.st_dev == fd_st.st_dev && a_st.st_ino == fd_st.st_ino) ||
-        dev_ino_in_audit_sinks(fd_st.st_dev, fd_st.st_ino) ||
-        dev_ino_in_log_sinks(fd_st.st_dev, fd_st.st_ino)) {
-        close(fd);
-        pthread_mutex_unlock(&g_obs_mu);
-        return SALUS_OBS_ERR_CHANNEL_COLLISION;
-    }
     FILE* fp = fdopen(fd, "w");
     if (!fp) {
         close(fd);
+        (void)unlink(tmp_path);
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
     if (fprintf(fp, "%s\n%lld|%s|%s\n", CHECKPOINT_MAGIC, (long long)head_seq, head_hash, mac_hex) < 0 ||
         fflush(fp) != 0 || fsync(fileno(fp)) != 0) {
         fclose(fp);
+        (void)unlink(tmp_path);
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
-    fclose(fp);
+    if (fclose(fp) != 0 || rename(tmp_path, checkpoint_path) != 0) {
+        (void)unlink(tmp_path);
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
+    const char* slash = strrchr(checkpoint_path, '/');
+    if (slash) {
+        size_t dlen = (size_t)(slash - checkpoint_path);
+        char dir_buf[MAX_PATH_LEN + 1];
+        if (dlen == 0u) {
+            int dfd = open("/", O_RDONLY);
+            if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+        } else if (dlen < sizeof(dir_buf)) {
+            memcpy(dir_buf, checkpoint_path, dlen);
+            dir_buf[dlen] = '\0';
+            int dfd = open(dir_buf, O_RDONLY);
+            if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+        }
+    } else {
+        int dfd = open(".", O_RDONLY);
+        if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+    }
     pthread_mutex_unlock(&g_obs_mu);
     return SALUS_OBS_OK;
 }
@@ -895,27 +932,43 @@ static int scan_and_redact_text(const char* msg, char** out_alloc, int64_t* out_
     int64_t count = 0;
     size_t i = 0;
     while (i < n) {
-        if (ci_starts_with(msg + i, n - i, "phi:", 4)) {
+        if (ci_starts_with(msg + i, n - i, "phi:", 4) ||
+            ci_starts_with(msg + i, n - i, "patientname=", 12) ||
+            ci_starts_with(msg + i, n - i, "patient_name=", 13)) {
+            size_t prefix_len = ci_starts_with(msg + i, n - i, "phi:", 4)
+                ? 4u
+                : (ci_starts_with(msg + i, n - i, "patientname=", 12) ? 12u : 13u);
             if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
             count++;
-            i += 4;
-            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') {
+            i += prefix_len;
+            while (i < n) {
+                char ch = msg[i];
+                if (ch == ',' || ch == ';' || ch == '|' || ch == '\r' || ch == '\n' || ch == '"' || ch == '\'') {
+                    break;
+                }
+                if (ch == ' ' || ch == '\t') {
+                    size_t next = i;
+                    while (next < n && (msg[next] == ' ' || msg[next] == '\t')) ++next;
+                    if (next >= n || msg[next] == ',' || msg[next] == ';' || msg[next] == '|' ||
+                        msg[next] == '\r' || msg[next] == '\n' || msg[next] == '"' || msg[next] == '\'') {
+                        break;
+                    }
+                    size_t k = next;
+                    while (k < n && (isalnum((unsigned char)msg[k]) || msg[k] == '_' || msg[k] == '.' || msg[k] == '-')) {
+                        ++k;
+                    }
+                    if ((k > next && k < n && msg[k] == '=') ||
+                        ci_starts_with(msg + next, n - next, "phi:", 4) ||
+                        ci_starts_with(msg + next, n - next, "bearer ", 7) ||
+                        ci_starts_with(msg + next, n - next, "basic ", 6) ||
+                        ci_starts_with(msg + next, n - next, "pid|", 4)) {
+                        break;
+                    }
+                    i = next;
+                    continue;
+                }
                 ++i;
             }
-            continue;
-        }
-        if (ci_starts_with(msg + i, n - i, "patientname=", 12)) {
-            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
-            count++;
-            i += 12;
-            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
-            continue;
-        }
-        if (ci_starts_with(msg + i, n - i, "patient_name=", 13)) {
-            if (!obs_buf_append_cstr(dst, "[REDACTED_PHI]")) { free(sb.data); return -1; }
-            count++;
-            i += 13;
-            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') ++i;
             continue;
         }
         if ((i == 0 || msg[i - 1] == '\r' || msg[i - 1] == '\n') &&

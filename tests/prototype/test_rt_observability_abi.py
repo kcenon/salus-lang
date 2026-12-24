@@ -448,6 +448,85 @@ export fn main() -> i32 {
             cp_file.write_text(cp_orig + "extra\n", encoding="utf-8")
             self.assertEqual(verify_rc(), -4)
 
+    def test_multiword_phi_redaction_and_atomic_checkpoint_cleanup(self):
+        cc = find_cc()
+        if not cc or not BINARY.is_file():
+            self.skipTest("no C compiler or prototype binary found")
+        prog = r"""
+module obs_multiword_ckpt;
+import salus.audit;
+import salus.log as opslog;
+import salus.env;
+
+export fn main() -> i32 {
+    let audit_path: str = env::arg(0);
+    let cp_path: str = env::arg(1);
+    let log_path: str = env::arg(2);
+    let sym_cp_path: str = env::arg(3);
+    let key_hex: str = env::arg(4);
+
+    let lh: i32 = opslog::open(log_path);
+    if lh < 1 { return 11; }
+    if opslog::write(lh, opslog::level_info(), "gw", "patient_name=Kim Min Su, mrn=42") != 0 { return 12; }
+    if opslog::write(lh, opslog::level_info(), "gw", "PatientName=John Doe id=7") != 0 { return 13; }
+    if opslog::write(lh, opslog::level_info(), "gw", "PHI:Alice Mary Doe; ok") != 0 { return 14; }
+    if opslog::redaction_count(lh) != 3 { return 15; }
+
+    let ah: i32 = audit::open(audit_path);
+    if ah < 1 { return 17; }
+    if audit::append(ah, "gw", "READ", "Study/1", 1000) != 0 { return 18; }
+    if audit::close(ah) != 0 { return 19; }
+
+    if audit::write_checkpoint(audit_path, cp_path, key_hex) != 0 { return 20; }
+    if audit::write_checkpoint(audit_path, cp_path, key_hex) != 0 { return 21; }
+    if audit::verify_with_checkpoint(audit_path, cp_path, key_hex) != 0 { return 22; }
+    if audit::write_checkpoint(audit_path, sym_cp_path, key_hex) >= 0 { return 23; }
+    // Colliding against an active operational log sink must return SALUS_OBS_ERR_CHANNEL_COLLISION (-3).
+    if audit::write_checkpoint(audit_path, log_path, key_hex) != -3 { return 24; }
+    if opslog::close(lh) != 0 { return 16; }
+    io::println("MULTIWORD_CKPT_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "obs_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            src = tmpdir / "mw.sal"
+            exe = tmpdir / "mw"
+            src.write_text(prog, encoding="utf-8")
+            bld = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(exe), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            audit_file = tmpdir / "audit.log"
+            cp_file = tmpdir / "audit.cp"
+            log_file = tmpdir / "ops.jsonl"
+            sym_target = tmpdir / "sym_target.txt"
+            sym_target.write_text("KEEP", encoding="utf-8")
+            sym_cp = tmpdir / "sym.cp"
+            os.symlink(sym_target, sym_cp)
+            key_hex = "0123456789abcdef" * 4
+            res = subprocess.run(
+                [str(exe), str(audit_file), str(cp_file), str(log_file), str(sym_cp), key_hex],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, f"rc={res.returncode} err={res.stderr}")
+            self.assertIn("MULTIWORD_CKPT_OK", res.stdout)
+            log_text = log_file.read_text(encoding="utf-8")
+            for leaked in ("Kim", "Min", "Su", "John", "Doe", "Alice", "Mary"):
+                self.assertNotIn(leaked, log_text)
+            self.assertIn("[REDACTED_PHI], mrn=42", log_text)
+            self.assertIn("[REDACTED_PHI] id=7", log_text)
+            self.assertIn("[REDACTED_PHI]; ok", log_text)
+            self.assertEqual(sym_target.read_text(encoding="utf-8"), "KEEP")
+            self.assertEqual([p.name for p in tmpdir.glob("*.tmp.*")], [])
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

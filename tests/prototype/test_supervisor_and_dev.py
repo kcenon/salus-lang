@@ -220,6 +220,65 @@ fn main() {
             r = subprocess.run([str(SALUS), "test", str(src)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
+    def test_supervise_on_failure_parity_i64_u64_shift_and_bounded_loop(self):
+        cases = [
+            (
+                "i64_overflow",
+                "fn max_i64() -> i64 { let x: i64 = 9223372036854775807; x }\n"
+                "fn one_i64() -> i64 { let x: i64 = 1; x }\n"
+                "async fn child() { let _x = max_i64() + one_i64(); }\n",
+            ),
+            (
+                "i64_div_zero",
+                "fn ten_i64() -> i64 { let x: i64 = 10; x }\n"
+                "fn zero_i64() -> i64 { let x: i64 = 0; x }\n"
+                "async fn child() { let _x = ten_i64() / zero_i64(); }\n",
+            ),
+            (
+                "u64_underflow",
+                "fn zero_u64() -> u64 { let x: u64 = 0; x }\n"
+                "fn one_u64() -> u64 { let x: u64 = 1; x }\n"
+                "async fn child() { let _x = zero_u64() - one_u64(); }\n",
+            ),
+            (
+                "u64_div_zero",
+                "fn ten_u64() -> u64 { let x: u64 = 10; x }\n"
+                "fn zero_u64() -> u64 { let x: u64 = 0; x }\n"
+                "async fn child() { let _x = ten_u64() / zero_u64(); }\n",
+            ),
+            (
+                "shift_overflow",
+                "fn one_u32() -> u32 { let x: u32 = 1; x }\n"
+                "fn shift_bad() -> u32 { let x: u32 = 40; x }\n"
+                "async fn child() { let _x = one_u32() << shift_bad(); }\n",
+            ),
+            (
+                "bounded_loop",
+                "async fn child() {\n"
+                "    #[bounded(2)]\n"
+                "    while true {}\n"
+                "}\n",
+            ),
+        ]
+        for label, body in cases:
+            with self.subTest(case=label):
+                code = f"""module sup_{label};
+fn on_fail(attempt: i32) {{
+    io::println(f"notify-{{attempt}}");
+}}
+{body}
+async fn main() {{
+    let ok = task::supervise(0, 10, child(), on_fail).await;
+    io::println(f"ok={{ok}}");
+}}
+"""
+                res = run_three_engines(code, f"sup_{label}.sal")
+                self.assertEqual(res["check"].returncode, 0, f"{label} check: {res['check'].stderr}")
+                expected = "notify-1\nok=false\n"
+                for eng in ("ast", "mir", "native"):
+                    self.assertEqual(res[eng].returncode, 0, f"{label} {eng}: {res[eng].stderr}")
+                    self.assertEqual(res[eng].stdout, expected, f"{label} {eng} mismatch")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,10 +65,17 @@ test("registers .sal, its grammar, editor settings and snippets under one langua
   assert.ok(new RegExp(config.indentationRules.decreaseIndentPattern).test("  }"));
   const [snippets, projectSnippets] = manifest.contributes.snippets;
   assert.equal(snippets.language, language.id);
-  const prefixes = Object.values(require(path.join(root, snippets.path))).map(s => s.prefix);
+  const salSnippets = require(path.join(root, snippets.path));
+  const prefixes = Object.values(salSnippets).map(s => s.prefix);
   assert.deepEqual(prefixes.sort(), ["sal-allow-plaintext", "sal-enum", "sal-fn", "sal-for", "sal-for-range",
     "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match", "sal-match-str", "sal-rc", "sal-req",
     "sal-safety-class", "sal-test", "sal-test-id", "sal-unsafe", "sal-var", "sal-while", "sal-while-let"]);
+  const unsafeBody = Object.values(salSnippets).find(s => s.prefix === "sal-unsafe").body.join("\n");
+  assert.match(unsafeBody, /#\[safety\("/);
+  const allowBody = Object.values(salSnippets).find(s => s.prefix === "sal-allow-plaintext").body.join("\n");
+  assert.match(allowBody, /risk\s*=/);
+  assert.match(allowBody, /phi\s*=/);
+  assert.match(allowBody, /reason\s*=/);
   assert.equal(projectSnippets.language, "salus-project");
   const projPrefixes = Object.values(require(path.join(root, projectSnippets.path))).map(s => s.prefix);
   assert.deepEqual(projPrefixes.sort(), ["salproj-basic", "salproj-full"]);
