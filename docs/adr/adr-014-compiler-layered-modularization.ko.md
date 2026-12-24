@@ -21,8 +21,8 @@ Phase C 개선(`#525`) 이전에는 `compiler/prototype/` 아래 `third_party`�
    - `typeck/` (13개): 정적 분석기·소유권/NLL 검사기·패턴 완전성·AST 인터프리터·타입/선언/호출 검사기.
    - `mir/` (22개): MIR 정의·MIR lowering·MIR VM·중단점/디버거/핫리로드 인터페이스·결정론적 `.salrec` 기록/리플레이/스케줄 테이프.
    - `codegen/` (4개): LLVM IR 생성(`mir_llvm.cpp`, `mir_llvm_support.*`) 및 네이티브 빌드/링커 드라이버(`native_build.cpp`).
-   - `runtime/` (34개): 협력적 스케줄러 및 CPU 작업 풀·stackless 실행기·I/O 리액터·`live_io`·스칼라 I/O·침투형 참조/동기화/기록/텍스트 프리미티브·`native_rt_pool.cpp`·`native_rt_exec.cpp`.
-   - `cli/` (18개): `main.cpp`·REPL·LSP·test/trace/impact/recording/pkg/SBOM CLI 및 Git 이력 도구.
+   - `runtime/` (33개; ADR-016에서 `native_rt_exec.cpp`가 퇴역하기 전 최초 분할 당시 34개): 협력적 스케줄러 및 CPU 작업 풀·stackless 실행기·I/O 리액터·`live_io`·스칼라 I/O·침투형 참조/동기화/기록/텍스트 프리미티브·`native_rt_pool.cpp`.
+   - `cli/` (20개; `git_history.{cpp,hpp}` 추가 전 최초 분할 당시 18개): `main.cpp`·REPL·LSP·test/trace/impact/recording/pkg/SBOM CLI 및 Git 이력 도구.
    - 루트에는 `version.hpp`, `CMakeLists.txt`, `Makefile`, `third_party/`만 남깁니다.
 
 2. **빌드 시스템 및 패키징 일관성**:

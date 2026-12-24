@@ -88,7 +88,7 @@
   <circle cx="784.5" cy="169.5" r="2.6" fill="#D97706"/>
   <text x="793" y="173" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#B45309">build --release SHA</text>
   <circle cx="784.5" cy="194.5" r="2.6" fill="#D97706"/>
-  <text x="793" y="198" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#B45309">ECDSA P-256 sign</text>
+  <text x="793" y="198" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#B45309">OIDC/Sigstore attest</text>
   <rect x="24" y="244" width="446" height="144" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
   <path d="M 34 244 H 460 Q 470 244 470 254 V 272 H 24 V 254 Q 24 244 34 244 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
   <text x="38" y="262.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">Safety Class Gradation (07 §7.2)</text>

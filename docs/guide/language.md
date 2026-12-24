@@ -95,7 +95,7 @@ fn main() {
 | Type | Values | Notes |
 |---|---|---|
 | `i32` | Signed 32-bit integer | Default for integer arithmetic. Overflow and division by zero halt at runtime with `E_RUNTIME` |
-| `i64`, `u8`, `u16`, `u32` | Other integer widths | Literal ranges are checked. Lossless conversions use `as` (`count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u8`/`u16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
+| `i64`, `u8`, `u16`, `u32`, `u64` | Other integer widths | Literal ranges are checked. Lossless conversions use `as` (`count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u8`/`u16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
 | `f32`, `f64` | Single- and double-precision floats | Unconstrained numeric literals are `f64`. `let p: f32[%] = 98.0[%];` rounds directly from source text to binary32. Dynamic values of the two widths are never mixed implicitly |
 | `bool` | `true`, `false` | `&&` and `\|\|` short-circuit |
 | `str` | String value | Literals are `"..."`; interpolation is `f"..."` |

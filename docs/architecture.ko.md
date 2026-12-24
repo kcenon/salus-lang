@@ -48,12 +48,12 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 ![Salus 안전성 모델 5중 방어 계층](images/diagrams/safety-defense-layers.ko.svg)
 
 1. **차원·임상 안전 타입 (1계층 — 런타임 비용 0)**:
-   - **UCUM 물리 단위** (`f64[mg]`, `f64[mL/h]`): 차원 불일치나 암묵적 배율 환산(`mg` ↔ `g`) 시 `E_UNIT` 컴파일 오류가 발생하며 모호한 `cc` 표기를 거부합니다.
-   - **환자 좌표계** (`Point3<Lps>` vs `Point3<Ras>`): DICOM LPS와 NIfTI/3D RAS 혼용을 `E_SPACE`로 차단하며 `Affine::<Ras, Lps>` 명시 변환만 허용합니다.
+   - **UCUM 물리 단위** (`f64[mg]`, `f64[mL/h]`): 차원 불일치나 암묵적 배율 환산(`mg` ↔ `g`) 시 `E_UNIT` 컴파일 오류가 발생하며 모호한 `cc` 표기를 거부합니다 (`CL-03`, `CL-17`).
+   - **환자 좌표계** (`Point3<Lps>` vs `Point3<Ras>`): DICOM LPS와 NIfTI/3D RAS 혼용을 `E_SPACE`로 차단하며 `Affine::<Ras, Lps>` 명시 변환만 허용합니다 (`CL-11`).
    - **PHI 격리 (`Phi<T>`)**: 평문 로그/네트워크 출력(sink)을 `E_PHI`로 차단하고 순수 변환(`Phi::map`)만 허용하며, 명시적 `reveal(reason)` 호출 시 공백이 아닌 사유와 감사 로그 기록을 강제합니다(`CL-04`, `CL-10` — 프로토타입 한계는 [safety-manual.ko.md](safety-manual.ko.md) 참조; `Secret<T>` 자동 0 덮어쓰기는 `설계만(Design only)`, `CL-43`).
-   - **Nominal 범위 및 코드 체계**: `HeartRate`, `loinc!`, `snomed!`, `kcd!`가 값 범위와 코드 체계 구분을 정적으로 강제합니다.
+   - **Nominal 범위 및 코드 체계**: `HeartRate`, `loinc!`, `snomed!`, `kcd!`가 값 범위와 코드 체계 구분을 정적으로 강제합니다 (`CL-12`).
 2. **단일 소유권, NLL borrow 및 결정론적 소멸 (1–4계층)**:
-   - NLL(Non-Lexical Lifetimes) 기반 `&T`/`&mut T`와 개별 필드 borrow 분할(disjoint field borrow) 검사로 데이터 경쟁과 dangling 참조를 컴파일 타임에 제거합니다.
+   - NLL(Non-Lexical Lifetimes) 기반 `&T`/`&mut T`와 개별 필드 borrow 분할(disjoint field borrow) 검사로 데이터 경쟁과 dangling 참조를 컴파일 타임에 제거합니다 (`CL-05`, `CL-07`).
    - 정상 종료나 태스크 패닉 시 Supervisor에게 먼저 알린 뒤 역순 소멸자(`~T()`)가 실행됩니다(`CL-34`, `CL-76`; `Secret<T>` 버퍼 zeroization은 `설계만(Design only)`).
 
 ![PHI 정보 흐름 및 소유권 소멸 생명주기](images/diagrams/phi-ownership-flow.ko.svg)
@@ -66,7 +66,7 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](images/diagrams/stdlib-module-architecture.ko.svg)
 
-8개의 C ABI 헤더 아래에는 `.sal` 코드를 바꾸지 않고 선택할 수 있는 두 가지 ABI 호환 백엔드가 배치됩니다:
+9개의 C ABI 헤더 아래에는 `.sal` 코드를 바꾸지 않고 선택할 수 있는 두 가지 ABI 호환 백엔드가 배치됩니다:
 
 ![런타임 브리지 아키텍처: 독립 C99 shim vs 선택형 kcenon C++20/C++23 어댑터](images/diagrams/runtime-abi-layers.ko.svg)
 
@@ -84,7 +84,7 @@ Salus 저장소는 컴파일러·런타임 코어를 Python 의존성에서 완�
 | 디렉터리 | 계층 | 사용 언어 / 스택 | 핵심 역할 |
 |---|---|---|---|
 | `compiler/prototype/` | Layer 1 (코어) | C++20 + C99 (Monocypher/PicoSHA2) | 외부 의존성 없는 파서, 정적 검사기, AST/MIR 엔진, LLVM 생성기, LSP, DAP |
-| `runtime/` | Layer 1 (코어) | C ABI + 선택형 C++20/C++23 | 8종 `salus_rt_*.h` 계약 및 `kcenon` 생태계 어댑터 |
+| `runtime/` | Layer 1 (코어) | C ABI + 선택형 C++20/C++23 | 9종 `salus_rt_*.h` 계약 및 `kcenon` 생태계 어댑터 |
 | `stdlib/salus/` | Layer 1 (코어) | Salus + C99 shim | 24개 표준/의료 프로토타입 모듈과 독립 C99 shim 5종 구현 |
 | `tests/ui/declarative/`, `tests/run/declarative/` | Layer 2 (언어 시험) | `.sal` + 네이티브 러너 | Python 없이 `salus test`로 검증하는 선언적 진단·3-엔진 픽스처 |
 | `examples/` | 예제 및 TUI | `.sal` / `.salproj` | 단일 파일 실습, 11종 의료 도메인 프로젝트, 6종 패턴 예제, 4종 TUI·하이브리드 CLI/TUI |

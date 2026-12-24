@@ -93,7 +93,7 @@ $ salus build --release
 |---|---|---|
 | **정적 검증 계층** | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | 소유권·NLL borrow, UCUM 단위, `Point3<Lps/Ras>`, `Phi<T>`, 요구사항·`[CL-*]` 추적 검증 |
 | **3-엔진 실행 구조** | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | 빠른 편집·DAP 디버깅/리플레이·보안 강화 AOT 빌드 전반에서 동일한 정적·런타임 의미론 보장 |
-| **런타임 경계** | `stdlib/salus/` (24개 모듈), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | 예외 없는 flat C ABI(`8`종 헤더)를 통한 TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, 감사 로그 |
+| **런타임 경계** | `stdlib/salus/` (24개 모듈), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | 예외 없는 flat C ABI(`9`종 헤더)를 통한 TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, 감사 로그, 암호 연산 |
 
 ## 3. 언어 차원의 의료 안전장치 5가지
 
@@ -114,7 +114,7 @@ Salus는 **언어 설계 초안**과 **실행 가능한 3-엔진 C++20/LLVM 프�
 | **공식 트랙과 검증 게이트** | 트랙 L **P0**, **P1a**, **P1b**, **P2**를 완료해 **G0**, **G1**, **G2**를 자체 검증으로 통과(결정 #22)하고 **P3**에 진입했으나 공식 **G3–G4**와 독립 검토는 미완료(`#32`)입니다. Claim Ledger 78건 중 **증거 확보 19건**(프로토타입 범위), **시험함 6건**(범위 명시), **설계만 53건**입니다(PHI/Secret 0/8 검증, `#480`/`#489`, 단독 유지보수자 자체 검증·독립 인적 검토자 0명). |
 | **컴파일러와 3-엔진 구조** | 외부 의존성 없는 C++20 프론트엔드(`compiler/prototype`) 기반 **AST 인터프리터**, **MIR VM/디버거**, **LLVM 네이티브 AOT**(`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX 전용 v0.x/v1 타깃(`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`)에서 언박싱 LLVM 집합체·스택리스 MIR 코루틴·`-O3` 릴리스 빌드를 지원합니다(`#483`–`#490`). |
 | **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 개별 필드 borrow 분할(disjoint field borrow), 다중 파라미터 제네릭, `concept`/연관 타입, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, `Mutex<T>`/`RwLock<T>`, 우선순위 CPU 워커 풀, `task::supervise`. |
-| **표준·런타임 백엔드** | `stdlib/salus/` 24개 모듈(`23/24` Class B 표기, `salus.net` Class A; **3-엔진 16종** + AST/MIR에서 fail-closed 종료하는 **네이티브 FFI 8종**)과 8개 `extern "C"` 헤더 기반 `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 자동 링크 `*_shim.c` C99 shim 5종) 및 선택형 `kcenon` C++20/C++23 어댑터(`kcenon.lock.json` **9개 저장소** + 고정 `simdutf` `5.2.5`). |
+| **표준·런타임 백엔드** | `stdlib/salus/` 24개 모듈(`23/24` Class B 표기, `salus.net` Class A; **3-엔진 16종** + AST/MIR에서 fail-closed 종료하는 **네이티브 FFI 8종**)과 9개 `extern "C"` 헤더 기반 `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 자동 링크 `*_shim.c` C99 shim 5종) 및 선택형 `kcenon` C++20/C++23 어댑터(`kcenon.lock.json` **9개 저장소** + 고정 `simdutf` `5.2.5`). |
 | **에디터 및 자동 검증** | VS Code / Antigravity 확장(`editors/vscode/`, `VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스 — LSP·DAP·테스트 탐색기·아이콘); Linux x86-64 전체 PR CI 회귀 + `main` PR/푸시/수동 실행 기준 macOS arm64 전체 회귀, 독립 C99 shim ASan/UBSan(및 로컬 `tools/coverage.py --with-shims` 측정 모드), 문서 정합성 검사, Python 없는 코어 경계 검증(`#485`–`#526`). |
 | **성숙도 및 임상 준비도** | 보수적 개선 로드맵 `#479`(`#480`–`#490`) 및 `#516` Phase A–C(`#517`–`#526`) 반영 기준 **`v0.2.0-alpha.4` 사전 릴리스 연구 프로토타입(TRL 3–4)**입니다. **실제 운영 및 임상 환자 데이터에는 사용할 수 없습니다** — 외부 독립 검토 0건, G0 규격 미리보기 PDF 한계(`#32` 미결). [세부 품질 평가](docs/guide/status.ko.md#보수적-품질-평가) |
 
@@ -161,7 +161,7 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 | **아키텍처와 허브** | [문서 허브](docs/README.ko.md) · [시스템 아키텍처](docs/architecture.ko.md) | 저장소 탐색 지도, 4계층 스택, 3-엔진 실행 모델, 표준 라이브러리 계층, 의존성 경계 |
 | **입문 (프로토타입 동작)** | [사용자 안내서](docs/guide/README.ko.md) · [시작하기](docs/guide/getting-started.ko.md) · [현재 상태](docs/guide/status.ko.md) | 검증된 기능 중심 가이드: [언어 둘러보기](docs/guide/language.ko.md), [안전 타입](docs/guide/safety.ko.md), [동시성](docs/guide/concurrency.ko.md), [도구](docs/guide/tools.ko.md), [디버깅](docs/guide/debugging.ko.md), [실습](docs/guide/tutorial.ko.md), [빠른 참조](docs/guide/cheatsheet.ko.md), [C++·Rust 대응](docs/guide/from-cpp-rust.ko.md), [FAQ](docs/guide/faq.ko.md), [용어집](docs/guide/glossary.ko.md) |
 | **CLI · 예제 · IDE** | [CLI 사용법](docs/usage.ko.md) · [예제 모음](examples/README.ko.md) · [VS Code 확장](editors/vscode/README.ko.md) | 전체 CLI 레퍼런스, 11종 의료 프로젝트, 4종 TUI·하이브리드 CLI/TUI 앱, DICOM/FHIR 스위트, IDE VSIX 안내 |
-| **런타임과 적격성 평가 전 가이드** | [kcenon 런타임 ABI](docs/runtime/kcenon-runtime-abi.ko.md) · [TUI 아키텍처](docs/tui-architecture.ko.md) · [안전 매뉴얼](docs/safety-manual.ko.md) | flat C ABI(`8`종 헤더, 독립 C99 shim vs `kcenon` C++20/C++23), 결정론적 TUI, TCB 경계 및 적격성 검증 키트 |
+| **런타임과 적격성 평가 전 가이드** | [kcenon 런타임 ABI](docs/runtime/kcenon-runtime-abi.ko.md) · [TUI 아키텍처](docs/tui-architecture.ko.md) · [안전 매뉴얼](docs/safety-manual.ko.md) | flat C ABI(`9`종 헤더, 독립 C99 shim vs `kcenon` C++20/C++23), 결정론적 TUI, TCB 경계 및 적격성 검증 키트 |
 | **언어 설계 (v1)** | [01-concept](docs/01-concept.ko.md) · [02-syntax](docs/02-syntax.ko.md) · [03-safety](docs/03-safety.ko.md) · [04-dual-execution](docs/04-dual-execution.ko.md) | 설계 원칙, 문법, 소유권·안전 타입, MIR 이중 실행 모델, 릴리스 보안 강화(hardening) |
 | **의료와 규제** | [05-network-hl7](docs/05-network-hl7.ko.md) · [06-pacs-3d](docs/06-pacs-3d.ko.md) · [07-regulatory](docs/07-regulatory.ko.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D 렌더링, IEC 62304 등급, 추적성, SBOM/증거 |
 | **거버넌스와 명세** | [08-roadmap](docs/08-roadmap.ko.md) · [09-conservative-review](docs/09-conservative-review.ko.md) · [spec/claims.ko.md](spec/claims.ko.md) · [spec/grammar.ebnf](spec/grammar.ebnf) | 트랙 L/M, 검증 게이트 G0~G4, ADR, 이상 목록, EBNF 문법, 진단·위해 목록, [doccheck](tools/doccheck/README.ko.md) |

@@ -33,6 +33,14 @@ enum salus_journal_state {
  * NUL bytes and return "" fail-closed on missing, binary, or non-UTF-8 rows. */
 const char* salus_rt_db_backend_name(void);
 
+/* Core WAL database lifecycle & KV operations. */
+const char* salus_sqlite_version(void);
+int32_t salus_sqlite_open_wal(const char* path);
+int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
+const char* salus_sqlite_get(int32_t handle, const char* key);
+int32_t salus_sqlite_count(int32_t handle);
+int32_t salus_sqlite_close(int32_t handle);
+
 /* Explicit transaction control on an open WAL handle. */
 int32_t salus_rt_db_begin(int32_t handle);
 int32_t salus_rt_db_commit(int32_t handle);

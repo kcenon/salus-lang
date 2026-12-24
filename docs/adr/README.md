@@ -49,4 +49,11 @@ Preserves the exact numbering listed in [08 §8.15 Decision Log](../08-roadmap.m
 | 14 | Sender-observed MLLP loopback ACK 250 ms | `bce65f1` · [Instrumentation and Current Observation Limits](../prereg/m2-a01-equivalence.md#loopback-technical-rehearsal-and-adopted-criterion) |
 | 15 | G2 `f64` unit oracle (398 cases) and sub-composition | `9dd771a` · [Numeric and Static-Rejection Composition](../prereg/m1-unit-oracle.md#g2-minimum-cases-and-adoption-criteria) |
 | 16 | G0 automatic delegated judgment and P0 kickoff | `c5a1185` · [Judgment and Remaining Steps](../prereg/g0-review.md) |
+| 17 | P0 completion (design EBNF freeze and pass-1 hazard review) | [Adjudication and Repro](../prereg/p0-completion.md) |
+| 18 | P1a entry (prior model, UCUM cross-check, minimal UI baseline) | [Adjudication and Repro](../prereg/p1a-entry.md) |
 | 19 | Removed participant and representative-user observations from gate conditions and stop criteria. Rationale: as a solo project, obtaining external observations is difficult | 2026-12-06 owner decision · [Decision Log](../08-roadmap.md#815-decision-log) · [G1 Judgment](../prereg/g1-investment.md) · [G3b ⑨](../prereg/g3b-med-ops-formative.md) |
+| 20 | P1a exit approval | 2026-12-15 owner approval (`develop` @ `fbf59ad`) · [Exit Evidence and Sign-Off](../prereg/p1a-exit-evidence.md) |
+| 21 | G1 continue and #36 procedure approval | 2026-12-17 owner approval (`develop` @ `ed3b86b`) · [G1 Decision Package](../prereg/g1-decision-package.md) · [P3 Entry Freeze](../prereg/p3-entry-freeze.md) |
+| 22 | P1b/P2 exit and G2 semantic equivalence pass | 2026-12-17 owner approval (`develop` @ `8cb8c74`) · [P1b Checklist](../prereg/p1b-tooling-checklist.md) · [G2 Native Freeze](../prereg/g2-native-freeze.md) |
+| 23 | Two-tier solo-project LLM-proxy gate (`#71`, `#73`) | 2026-12-18 owner decision · [Decision Log](../08-roadmap.md#815-decision-log) · [G4 Decision Package](../prereg/g4-decision-package.md) |
+| 24 | Conservative re-evaluation baseline & remediation roadmap (`#479`, `#480`) | 2026-12-19 owner decision · [Decision Log](../08-roadmap.md#815-decision-log) · [P0–P5 Roadmap](../08-roadmap.md#83-dual-tracks-phases-and-gates) |

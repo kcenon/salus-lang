@@ -27,7 +27,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Arrays | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
 | Remainder | `a % b` · `n %= 10` (unitless `i32`, `i64`, `u32`, or `u64` of matching type; sign follows the left operand: `-7 % 3` is `-1`) |
 | Tuples | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
-| Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read-only), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
+| Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read/write via `var`/`&mut`), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | Optional values | `T?` or `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
 | Errors | `Result<T, E>` (`E` defaults to `Error`) · `Ok(v)`, `Err(e)` · `f()?` · `let _ = f();` |
 | String interpolation | `f"{name}: {count}"` |

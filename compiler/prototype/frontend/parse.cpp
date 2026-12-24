@@ -3898,8 +3898,10 @@ project::Manifest project::parse(std::string_view source) {
         }
         if (!slot) {
             project_error(key.pos, key.kind == Tok::Ident
-                ? "unknown manifest key '" + key.text + "'; expected 'entry', 'checks' or 'requirements'"
-                : "expected a manifest key ('entry', 'checks' or 'requirements'), found " + describe(key));
+                ? "unknown manifest key '" + key.text +
+                      "'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'"
+                : "expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'), found " +
+                      describe(key));
         }
         if (*slot) project_error(key.pos, "duplicate manifest key '" + key.text + "'; each key may appear only once");
 

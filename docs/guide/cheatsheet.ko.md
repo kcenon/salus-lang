@@ -27,7 +27,7 @@
 | 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
 | 나머지 연산 | `a % b` · `n %= 10` (같은 타입의 단위 없는 `i32`·`i64`·`u32`·`u64`, 부호는 왼쪽 피연산자 기준: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
-| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(읽기 전용), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
+| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(`var`/`&mut` 읽기·쓰기), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | 옵셔널(`T?`) | `T?` 또는 `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
 | 오류 처리 | `Result<T, E>` (`E` 생략 시 기본값 `Error`) · `Ok(v)`, `Err(e)` · `f()?` · `let _ = f();` |
 | 문자열 보간 | `f"{name}: {count}"` |

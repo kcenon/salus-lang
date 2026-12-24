@@ -11,13 +11,13 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](../images/diagrams/stdlib-module-architecture.ko.svg)
 
-8개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 런타임·C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를, fail-closed 검증·동시성·코덱/테스트 범위 경계는 [임상 표준 라이브러리 및 런타임 경계 명세](../../spec/clinical-stdlib-boundaries.ko.md)를 참고합니다.
+9개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 런타임·C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를, fail-closed 검증·동시성·코덱/테스트 범위 경계는 [임상 표준 라이브러리 및 런타임 경계 명세](../../spec/clinical-stdlib-boundaries.ko.md)를 참고합니다.
 
 ## 핵심 자료구조 · 문자열 · 수학 (순수 Salus — 3-엔진 검증)
 
 | 모듈 | 주요 제공 항목 | 비고 |
 |---|---|---|
-| `salus.collections` | `RingBuffer<T>`(고정 크기(bounded) FIFO; 이중 스택 큐 기반 `try_push` O(1)·`pop_front`/`push_overwrite` 분할 상환 O(1), 교체 시 즉시 소멸), `StringMap<V>`/`IntMap<V>`(개방 주소법 해시 테이블, 평균 O(1) 탐색·삽입·교체·삭제; `get()`은 Copy `V` 필요, 변경 연산은 소유 `V` 지원), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화) |
+| `salus.collections` | `RingBuffer<T>`(고정 크기(bounded) FIFO; 이중 스택 큐 기반 `try_push` O(1)·`pop_front`/`push_overwrite` 분할 상환 O(1), 교체 시 즉시 소멸), `StringMap<V>`/`IntMap<V>`(개방 주소법 해시 테이블, 평균 O(1) 탐색·삽입·교체·삭제; `get()`은 Copy `V` 필요, 변경 연산은 소유 `V` 지원), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B (스크래치 `Vec` 할당)) |
 | `salus.strings` | `is_empty`, `len`, `char_len`(UTF-8 코드포인트), `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right`(코드포인트 폭), `to_upper`/`to_lower`(UTF-8 보존), `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | 실패 가능한 탐색·파싱 시 `Option<T>`(`T?`) 반환 |
 | `salus.math` | `abs_i32`/`abs_i64`(saturating 연산), `abs_f64`(`-0.0 -> +0.0`), `min_*`/`max_*`/`clamp_*`, `gcd`(`i64::MIN` 안전), `lcm`(`i64?`), `pow_i64`(`i64?`), `sqrt_f64`(정확한 `2^(±2k)` 범위 축소), `lerp_f64`, `mean_f64`/`variance_f64`/`median_f64`(오버플로·NaN 안전) | 전체 `f64` 동적 범위 정밀도 지원(비유한·오버플로 시 `None` 반환) |
 | `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `try_unix_ms`, `format_iso8601`(검증), `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms`(고정 폭 엄격 파싱) | 달력 유효성 검증 및 DICOM DA/TM 변환 |
@@ -34,7 +34,7 @@ Salus 프로토타입은 `stdlib/salus/` 아래 24개 표준 라이브러리 모
 | `salus.hl7` | `Hl7Message`, `Hl7OrderGroup`, `Hl7Error`, `parse`(MSH-1/MSH-2 검증), `field`, `repetitions`, `component`, `subcomponent`, `message_type`, `control_id`, `version`, `charset`/`is_utf8_compatible_charset`, `order_groups`(`OBR`->`OBX`+`NTE`), `patient_id`, `escape_text`, `unescape_text`, `build_ack`, `build_ack_at`, `is_valid_ack_code` | 순수 Salus 3-엔진 검증; MSH-7..12 정렬, HD 안전·인젝션 차단 |
 | `salus.fhir` | `FhirPatient`, `FhirPatientPhi`, `FhirObservation`, `FhirError`, `FhirIgReport`, `validate_fhir_id`, `validate_fhir_date`, `validate_observation_status`, `validate_gender`, `validate_bundle_type`, `build_patient_json`, `build_observation_json`, `build_bundle_json`(엔트리 검증), `parse_resource_type`, `parse_patient`, `parse_patient_phi`/`patient_to_phi`, `parse_observation_status`, `validate_against_structure_definition`(미지원 `resourceType` fail-closed 거부), `validate_against_profile_bundle` | `salus.json` 기반 순수 Salus 3-엔진 검증 |
 | `salus.workflow` | `DeliveryState`(`Pending`, `InFlight`, `Delivered`, `Uncertain`, `Failed`, `Quarantined`), `TransitionError`, `transition`, `is_terminal`, `state_name`, `state_code`, `state_from_code`, `retry_backoff_ms`, `idempotency_key`(길이 접두, 충돌 방지) | 결정론적 게이트웨이 전송 상태 머신, 3-엔진 검증 |
-| `salus.dicom` | RAII `DicomDataset`(`~DicomDataset()`, `open_new`, `open_part10`, `set`, `get`, `get_raw`, `has_nonempty_tag`, `write`, `deidentify`, NUL 차단), 표준 태그 상수(`tag_patient_id`, `tag_modality` 등), 바인드 호스트 지정 SCP(`echo_scp_start_bind`, `store_scp_start_bind`, `store_scp_start_tls_bind`, 상한 `16`개 동시 연결), 단일 패스 C-STORE(`*_c_store`), Part 10 / PS3.15 / HL7-to-MWL C ABI 래퍼 | 네이티브 런타임 연동(`pacs_bridge_shim.c` 또는 `kcenon` 어댑터); Explicit/Implicit VR LE 범위 |
+| `salus.dicom` | RAII `DicomDataset`(`~DicomDataset()`, `open_new`, `open_part10`, `set`, `get`, `get_raw`, `has_nonempty_tag`, `write`, `deidentify`, NUL 차단), 표준 태그 상수(`tag_patient_id`, `tag_modality` 등), 바인드 호스트 지정 SCP(`echo_scp_start_bind`, `store_scp_start_bind`, `store_scp_start_tls_bind`, 상한 `16`개 동시 연결), 단일 패스 C-STORE(`c_store`, `c_store_tls`), Part 10 / PS3.15 / HL7-to-MWL C ABI 래퍼 | 네이티브 런타임 연동(`pacs_bridge_shim.c` 또는 `kcenon` 어댑터); Explicit/Implicit VR LE 범위 |
 
 ## 시스템 · 네트워크 · 저장소 · 관측성
 

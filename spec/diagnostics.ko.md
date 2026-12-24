@@ -17,7 +17,7 @@
 | `E_MIR` | 공통 타입 검사를 통과한 소스에 현재 MIR 변환기가 지원하지 않는 구문이나 타입이 있음 | `run --engine mir`, `emit-llvm`, `build`에서 위치를 보고한다. [두 엔진 실행 범위](../docs/usage.ko.md#같은-소스를-mir과-네이티브로-실행하기) |
 | `E_LIFETIME` | 참조가 소유자보다 오래 남음 | 시제품은 지역 `String` 대여의 반환 및 소유자의 블록 밖 탈출을 진단한다. |
 | `E_BORROW` | 공유 대여와 배타 대여가 충돌하거나, 1차 대여 검사에서 지원하지 않는 스코프 밖 지역값 대여를 사용함 | 시제품은 공유 대여 중인 `String`의 이동·재할당과 참조 보관 제한을 검사한다. 동기 `&mut self`와 직접 기다리는 비동기 `&self` 수신자가 인자 계산과 겹치는 경우, 비동기 함수를 기다리는 동안 공유로 빌려준 인자를 `&mut self` 메서드 호출처럼 가변으로 빌려 쓰는 경우, 공유 구조체 대여를 자식 태스크로 넘기는 `spawn`, 공유 매개변수의 인자가 아닌 자리에서 만든 공유 구조체·`&PatientId` 대여(`let r = &s;`), 공유 순회 중인 `Vec`의 변경, 빌린 `&PatientId`의 값 전달·반환·저장, 대여한 값에서 복사할 수 없는 값(구조체·문자열·열거형)을 `*`로 꺼내는 것, 캡처하지 않는 클로저와 비동기 클로저의 바깥 지역값 사용도 보고한다. `requires borrowck-2` 예제에 붙은 이 기대값은 1차 검사에 한한다. |
-| `E_PROFILE` | 선택한 안전 등급의 정적 규칙을 위반함 | 프로토타입 정적 검사(`#![safety_class(A|B|C)]`, `#[init]`, `#[bounded(N)]`, import 계층, `engine.cpp`·`mir_llvm.cpp`의 Class C `unsafe`·`async`·단독 부동소수점·평문 네트워크 금지 규칙); 제품 임상 인증은 로드맵 범위 |
+| `E_PROFILE` | 선택한 안전 등급의 정적 규칙을 위반함 | 프로토타입 정적 검사(`#![safety_class(A|B|C)]`, `#[init]`, `#[bounded(N)]`, 모듈 import 계층, 제품 코드의 `dev::`/`#[test]` 호출 금지, `typeck`·`mir_llvm.cpp`의 Class C `async`·단독 부동소수점·재귀·초기화 후 동적 할당 금지 규칙); Class C의 `unsafe` 블록은 `E_TYPE`, 금지된 평문 네트워크 프리미티브는 `E_PHI`로 진단됩니다. 제품 임상 인증은 로드맵 범위입니다. |
 
 문서 검사 전용 `E_DOC_FRAGMENT`는 `{ ... }`로 선언한 구조체의 필드를 읽거나 초기화하는 위치에서 보고한다. 필드 선언을 보완하거나 문서 블록의 `fragment` 표지에 사유와 검토자를 적는다. [문서 검사](../tools/doccheck/README.ko.md#시제품에서-타입-검사하기)
 
@@ -45,7 +45,7 @@ AST(`salus run`) 또는 MIR(`salus run --engine mir`) 인터프리터에서 `ext
 
 ## 프로젝트 파일과 검증 진단
 
-`.salproj`의 `entry`, `checks`, `requirements`에 오타가 있거나 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.
+`.salproj`의 지원 지시어(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`)에 오타가 있거나, 알 수 없는 키를 적거나, 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.
 
 `run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. 중복된 `#[test("ID")]`나 외부 증적 `test_id`는 `E_TRACE_DUPLICATE_TEST_ID`, 형식이 잘못된 `--evidence` 보고서는 `E_TRACE_EVIDENCE`, 미등록 ID를 검증하는 외부 증적은 `E_TRACE_EVIDENCE_UNKNOWN_ID`, 실패한 외부 증적 항목은 `E_TRACE_EVIDENCE_FAILED`를 낸다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. `test --project`의 선언 파일을 읽을 수 없을 때도 `E_PROJECT_IO`와 종료 코드 2다. 대상이 그 프로젝트의 `entry`나 `checks` 범위 밖이면 진단 코드 없이 사용법 오류(종료 코드 2)로 거부한다. [재현 가능한 예제](../examples/traceability.salproj)
 
@@ -73,5 +73,6 @@ AST(`salus run`) 또는 MIR(`salus run --engine mir`) 인터프리터에서 `ext
 위 문서 예제용 `E_*` 카탈로그와 `E_MAIN_ERR` 외에 프로토타입 툴체인은 다음 명령줄·린트 경고·내부 신호 코드를 정의합니다:
 
 - **CLI 테스트·추적·영향 분석 진단(`tests/prototype/test_cli_contract.py`)**: `E_TEST_INPUT`, `E_TEST_NONE`, `E_TEST_RESULT`, `E_TEST_DIFF`, `E_TEST_TOOL`, `E_TRACE_IO`, `E_TRACE_EMPTY`, `E_TRACE_INVENTORY`, `E_TRACE_CONFLICT`, `E_TRACE_PUBLIC`, `E_TRACE_IMPLEMENTATION`, `E_TRACE_TEST`, `E_TRACE_DUPLICATE_TEST_ID`, `E_TRACE_EVIDENCE`, `E_TRACE_EVIDENCE_UNKNOWN_ID`, `E_TRACE_EVIDENCE_FAILED`, `E_IMPACT_GIT`.
+- **증거 사용적합성 및 봉인 진단 CLI 오류(`compiler/prototype/cli/cli_sbom.cpp`)**: `E_EVIDENCE_USABILITY`(`salus evidence`가 검사하는 `usability_notes` 필수 항목 누락·형식 오류), `E_SEALED_TTL`(`salus seal`/`unseal`의 `1..=90`일 범위 밖 `--retention` 또는 잘못된 보관 메타데이터), `E_SEALED_EXPIRED`(보관 만료 기간이 지난 봉인 진단 번들).
 - **정적 린트 및 런타임 경고**: `W_MED_UNSAFE_BLOCK`, `W_MED_FLOAT_EQ`, `W_MED_PHI_REVEAL_TO_OUTPUT`, `W_MED_PLAINTEXT_NO_REASON`, `W_MED_MIXED_SAFETY_CLASS`(`salus lint`, `compiler/prototype/cli/main.cpp`), `W_FP_ENV`(런타임 FFI 부동소수점 환경 변경 경고, `compiler/prototype/runtime/native_runtime.cpp`).
 - **내부 디버거 신호**: `E_DEBUG`(`compiler/prototype/mir/mir_vm.cpp`의 MIR VM 조건식 평가 내부 신호로, 디버거 내부에서만 처리되며 포매팅된 사용자 진단으로 출력되지 않음).

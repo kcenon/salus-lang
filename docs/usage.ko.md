@@ -208,6 +208,10 @@ requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구�
 | `entry` | 실행할 `.sal` 파일. 필수다. |
 | `checks` | 테스트와 요구사항 추적에서 읽을 `.sal` 파일 또는 디렉터리. 생략하면 `entry`를 사용한다. 예를 들어 `checks ".";`는 프로젝트 폴더 아래의 소스를 검사한다. |
 | `requirements` | 한 줄에 한 개씩 쓴 요구사항 ID 목록. 위험 통제 ID와 연결된 위해는 소스의 `#[risk_control]`에서 읽는다. |
+| `runtime_backend` | 선택적 네이티브 런타임 백엔드(`"standalone"` 또는 `"kcenon"`). |
+| `kcenon_adapters` | `runtime_backend "kcenon";` 사용 시 링크할 선택적 `kcenon` 어댑터 목록(예: `"thread,logger,network,pacs"`). |
+| `report` | 빌드·검증 보고서 산출물(`build-report.{json,md,html}`)을 출력할 디렉터리. |
+| `report_format` | 보고서 출력 형식(`"json"`, `"markdown"`, `"html"`, `"both"`, `"all"`). |
 
 상대 경로의 기준은 `.salproj`가 있는 디렉터리다. 지시어는 순서에 관계없이 한 번씩 쓸 수 있고, 공백이나 한글이 포함된 경로는 큰따옴표 안에 쓴다. `salus project`는 해석된 경로를 JSON으로 출력한다. 다음 명령은 저장소 루트에서 실행한다.
 

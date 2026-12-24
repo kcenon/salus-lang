@@ -12,12 +12,12 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20/C++23 어댑터 (`--backend kcenon`) |
 |---|---|---|
-| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | 정적 어댑터 아카이브 6종(`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
+| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | 정적 어댑터 아카이브 6종(`libsalus_rt_kcenon_{pool,container,observability,db,net,pacs}.a`) + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
 | **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL `3.0+` / SQLite3 C 라이브러리만 사용) | `kcenon` 9개 저장소 (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`, `network`는 OpenSSL `>= 3.5` 필요) |
 | **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
 
-## 런타임 C ABI 표면 (`runtime/abi/` 헤더 8종)
+## 런타임 C ABI 표면 (`runtime/abi/` 헤더 9종)
 
 | 단계 | C ABI 헤더 | Salus 표준 라이브러리 / 역할 | 독립 기본 구현 | 선택형 `kcenon` 어댑터 |
 | --- | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 | R6 (문자셋) | `runtime/abi/salus_rt_ksx1001.h` | KS X 1001 (`ISO 2022 IR 149`) BMP 변환 도우미 | `pacs_bridge_shim.c`에서 직접 포함 | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` |
 | 공통 | `runtime/abi/salus_rt_sha256.h` | 공용 FIPS 180-4 SHA-256 및 RFC 2104 HMAC-SHA256 | 독립 C99 shim·컴파일러 코어에서 직접 포함 | `kcenon_logger_monitoring_adapter.cpp`, `kcenon_pacs_bridge_adapter.cpp` |
+| 내장 | `runtime/abi/salus_rt_crypto.h` | `stdlib/salus/crypto.sal`(BLAKE2b·SHA-256·HMAC·CSPRNG·XChaCha20-Poly1305 AEAD·`ct_eq`) | `compiler/prototype/runtime/native_text.cpp` (`libsalus_rt.a` + `monocypher.c`) | 내장 `libsalus_rt.a` C ABI 공유(별도 어댑터 불필요) |
 
 ## 브랜치 추적(`main` 기본값·SHA 고정) 및 SOUP 출처 증명(Provenance)
 

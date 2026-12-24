@@ -45,6 +45,8 @@ breakpoint on line 9
 | `reload` | Hot-swap saved function bodies during execution |
 | `q` | Quit |
 
+- Stop and step messages include the active task and frame (`(task 1, frame 1)`) for inspecting concurrent execution; there is no separate CLI `threads` command.
+
 - Strings and protected values are masked as `<masked>` in variable views so patient information is not exposed in the debugger UI.
 - Composite values such as tuples and `Option` show their type with `<opaque>` as the value (`maybe: Option<i32> = <opaque>`). Extract inner values into scalar locals to inspect them.
 - Conditional breakpoint example: `b 4 hit 1 if n == 0` stops on the first visit where the condition is true.
@@ -56,7 +58,7 @@ While paused at a breakpoint, you can edit and save a function's **body** and en
 
 ### In VS Code
 
-Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically. [Extension Guide](../../editors/vscode/README.md#inspecting-values-at-breakpoints)
+Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically when `salus.debug.reloadOnSave` is enabled (disabled by default; manual **Apply Modified Function Bodies** is also available). [Extension Guide](../../editors/vscode/README.md#inspecting-values-at-breakpoints)
 
 ## Recording and Replay
 

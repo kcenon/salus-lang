@@ -208,6 +208,10 @@ requirements "traceability.requirements.txt"; // Cross-checks list IDs against s
 | `entry` | The `.sal` file to execute. Required. |
 | `checks` | The `.sal` file or directory to inspect for tests and requirement traceability. Defaults to `entry` if omitted. For example, `checks ".";` checks sources under the project directory. |
 | `requirements` | A list of requirement IDs, one per line. Risk control IDs and linked hazards are read from `#[risk_control]` attributes in source. |
+| `runtime_backend` | Optional native runtime backend: `"standalone"` or `"kcenon"`. |
+| `kcenon_adapters` | Optional `kcenon` adapter subset (e.g., `"thread,logger,network,pacs"`) when using `runtime_backend "kcenon";`. |
+| `report` | Output directory for build/verify report artifacts (`build-report.{json,md,html}`). |
+| `report_format` | Report output format (`"json"`, `"markdown"`, `"html"`, `"both"`, or `"all"`). |
 
 Relative paths are resolved against the directory containing the `.salproj` file. Directives may appear once each in any order; paths containing spaces or non-ASCII characters are enclosed in double quotes. `salus project` outputs the resolved paths as JSON. Run the following commands from the repository root:
 

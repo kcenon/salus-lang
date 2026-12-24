@@ -1,6 +1,7 @@
 module cl35_fails_assert;
 // claim: CL-35
 // rule: 본문의 거짓 assert는 그 위치에서 패닉하고 뒤의 문장을 실행하지 않는다. assert를 무시하는(C++26의 ignore·observe처럼 평가하는) 결함을 가려낸다
+// release
 // out: before
 
 fn main() {

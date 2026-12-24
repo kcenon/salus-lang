@@ -16,12 +16,12 @@ under `runtime/abi/`:
 
 | Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`) |
 |---|---|---|
-| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | Six static adapter archives (`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
+| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | Six static adapter archives (`libsalus_rt_kcenon_{pool,container,observability,db,net,pacs}.a`) + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
 | **External C++ Deps** | Zero external C++ dependencies (OpenSSL `3.0+` / SQLite3 C libs only) | 9 `kcenon` repos (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`; OpenSSL `>= 3.5` for `network`) |
 | **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
 
-## Runtime C ABI Surface (8 Headers under `runtime/abi/`)
+## Runtime C ABI Surface (9 Headers under `runtime/abi/`)
 
 | Phase | C ABI Header | Salus Stdlib / Role | Standalone Implementation | Opt-in `kcenon` Adapter |
 | --- | --- | --- | --- | --- |
@@ -33,6 +33,7 @@ under `runtime/abi/`:
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 | R6 (Charset) | `runtime/abi/salus_rt_ksx1001.h` | KS X 1001 (`ISO 2022 IR 149`) BMP lookup helper | Included by `pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` |
 | Shared | `runtime/abi/salus_rt_sha256.h` | Shared FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 | Included by standalone C99 shims & compiler core | `kcenon_logger_monitoring_adapter.cpp`, `kcenon_pacs_bridge_adapter.cpp` |
+| Built-in | `runtime/abi/salus_rt_crypto.h` | `stdlib/salus/crypto.sal` (BLAKE2b, SHA-256, HMAC, CSPRNG, XChaCha20-Poly1305 AEAD, `ct_eq`) | `compiler/prototype/runtime/native_text.cpp` (`libsalus_rt.a` + `monocypher.c`) | Uses built-in `libsalus_rt.a` C ABI (no override needed) |
 
 ## Branch Tracking (`main` Default & Locked SHAs) & SOUP Provenance
 

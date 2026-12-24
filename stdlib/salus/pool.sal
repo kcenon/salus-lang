@@ -1,9 +1,10 @@
 /// Low-level native CPU worker pool C ABI wrapper (`salus_rt_pool_*`) over the
 /// standalone runtime pool or opt-in `kcenon::thread` backend.
 ///
-/// For structured application concurrency (`spawn`, `task_scope`, `select`,
-/// bounded channels), prefer `salus.async` and `salus.sync`; use `create_raii` /
-/// `WorkerPool` when explicitly managing prioritized native worker pools.
+/// For structured application concurrency (`task::scope`, `spawn`,
+/// `spawn_parallel`, `channel::bounded`, `select`), prefer built-in language
+/// concurrency primitives; use `create_raii` / `WorkerPool` when explicitly
+/// managing prioritized native worker pools.
 #![safety_class(B)]
 module salus.pool;
 
@@ -49,8 +50,8 @@ export fn create(workers: i32) -> i32 {
     }
 }
 
-/// Deprecated: deterministic smoke/benchmark helper; prefer `task_scope` /
-/// `spawn_parallel` for general Salus parallel computation.
+/// Deprecated: deterministic smoke/benchmark helper; prefer `task::scope` /
+/// `s.spawn_parallel` for general Salus parallel computation.
 #[req("REQ-STD-POOL")]
 export fn run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> i32 {
     #[safety("salus_rt_pool_run_i32 validates handle, priority, and bounded iteration count")]

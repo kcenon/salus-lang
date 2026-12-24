@@ -1334,13 +1334,15 @@ APP_OK = ("app.sal", 'module app;\nfn main() { io::println("ok"); }\n')
 PROJECT_CASES = (
     Case("E_PROJECT-unknown-key", "오타 키는 모든 명령에서 선언 위치를 가리킨다(종료 코드 1)",
          "spec/diagnostics.md:38, :40 (선언의 문법 오류는 1)", 'entry "app.sal";\nentyr "x.sal";\n',
-         (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks' or 'requirements'\n"),
+         (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks', 'requirements', "
+                 "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n"),
          ("project --check", "project", "check", "run", "run --engine mir", "build", "verify"),
          files=(APP_OK,), name="app.salproj"),
     Case("E_PROJECT-not-a-key", "키 자리의 문자열 리터럴",
          "compiler/prototype/parse.cpp:2748", '"app.sal";\n',
-         (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks' or 'requirements'), found a string "
-                 "literal\n"), PROJECT, name="app.salproj"),
+         (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', "
+                 "'kcenon_adapters', 'report', or 'report_format'), found a string literal\n"),
+         PROJECT, name="app.salproj"),
     Case("E_PROJECT-duplicate-key", "같은 지시어를 두 번 쓰면 두 번째를 가리킨다",
          "spec/diagnostics.md:38 (같은 지시어를 두 번 쓰면)", 'entry "app.sal";\nentry "app.sal";\n',
          (1, "", "$SRC:2:1: [E_PROJECT] duplicate manifest key 'entry'; each key may appear only once\n"), PROJECT,

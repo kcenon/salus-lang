@@ -2,6 +2,7 @@
 #include "i32.hpp"
 #include "scalar_io.hpp"
 #include "../../../runtime/abi/salus_rt_sha256.h"
+#include "../../../runtime/abi/salus_rt_crypto.h"
 #include "third_party/monocypher/monocypher.h"
 
 #include <array>

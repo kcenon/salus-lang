@@ -66,8 +66,9 @@ Creative Commons CC0 1.0 Public Domain Dedication text.
 
 Repository Licensing Notice:
 The Salus programming language toolchain (`salus`), standard library
-(`stdlib/salus/`), standalone C99 runtime archive (`libsalus_rt.a`), and opt-in
-`kcenon` C++20/C++23 runtime adapters are licensed under the Apache License,
-Version 2.0 with LLVM Exceptions (`Apache-2.0 WITH LLVM-exception`).
+(`stdlib/salus/`), standalone C++20 runtime archive (`libsalus_rt.a`), C99 runtime
+shims (`stdlib/salus/*_shim.c`), and opt-in `kcenon` C++20/C++23 runtime adapters are
+licensed under the Apache License, Version 2.0 with LLVM Exceptions
+(`Apache-2.0 WITH LLVM-exception`).
 See `LICENSE`, `NOTICE`, `TRADEMARKS.md`, and `spec/soup-inventory.md` for
 full licensing, attribution, trademark, and SOUP provenance details.
