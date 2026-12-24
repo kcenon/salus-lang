@@ -1131,24 +1131,24 @@ private:
 
     // ----- 토큰 도우미 ---------------------------------------------------
 
-    void advance(bool split_digits = false) {
+    void advance(bool split_digits = false, bool allow_unit_quote = false) {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next(nullptr, split_digits);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(nullptr, split_digits, allow_unit_quote);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
             cur_ = std::move(next);
             return;
         }
         if (!locations_) {
-            cur_ = lexer_.next(pieces_, split_digits);
+            cur_ = lexer_.next(pieces_, split_digits, allow_unit_quote);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
                     cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
-        try { cur_ = lexer_.next(nullptr, split_digits); }
+        try { cur_ = lexer_.next(nullptr, split_digits, allow_unit_quote); }
         catch (const Diagnostic& d) {
             // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
@@ -2472,9 +2472,30 @@ private:
                     syntax_error(cur_.pos, "whitespace is not allowed inside a bracketed "
                                            "unit name; write it exactly, e.g. [degF]");
                 }
-                const std::string full_name = cur_.text;
+                std::string full_name = cur_.text;
+                advance(true, true);  // 이름 (UCUM [hnsf'U] 아포스트로피 허용)
+                if (is_punct("'")) {
+                    if (cur_.spaced) {
+                        syntax_error(cur_.pos, "whitespace is not allowed inside a bracketed "
+                                               "unit name; write it exactly, e.g. [degF]");
+                    }
+                    full_name += '\'';
+                    advance(true, false);
+                    if (cur_.kind == Tok::End) {
+                        syntax_error(open, "unterminated unit; close it with ']'");
+                    }
+                    if (cur_.kind != Tok::Ident) {
+                        syntax_error(cur_.pos, "expected a UCUM unit identifier after ''' inside '[' ... ']'");
+                    }
+                    if (cur_.spaced) {
+                        syntax_error(cur_.pos, "whitespace is not allowed inside the bracketed "
+                                               "unit name '[" + full_name.substr(0, 24) + "]'; write it exactly, "
+                                               "e.g. [degF]");
+                    }
+                    full_name += cur_.text;
+                    advance(true, false);
+                }
                 const std::string name = full_name.substr(0, 24);  // 메시지용
-                advance(true);  // 이름
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }

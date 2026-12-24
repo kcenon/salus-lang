@@ -52,23 +52,23 @@ fn main() {
 }
 ```
 
-Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and alias `mcg`):
+Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and clinical aliases `mcg`, `mmHg`, `[hnsf'U]`):
 
 | Category | Units |
 |---|---|
 | Mass | `ug` (alias `mcg`), `mg`, `g`, `kg` |
 | Length / Volume | `mm`, `cm`, `m`, `mL`, `L` |
 | Time | `ns`, `ms`, `s`, `min`, `h` |
-| Pressure | `mm[Hg]` |
+| Pressure | `mm[Hg]` (alias `mmHg`) |
 | Temperature | `K`, `Cel`, `[degF]`, `[degR]` |
 | Radiation Absorbed Dose | `mGy`, `Gy` |
 | Radiation Equivalent Dose | `uSv`, `mSv`, `Sv` |
 | Radioactivity | `Bq`, `kBq`, `MBq` |
 | Frequency | `Hz`, `kHz` |
-| CT Attenuation | `HU` |
+| CT Attenuation | `HU` (alias `[hnsf'U]`) |
 | Ratio / Unitless | `%` (`1` for dimensionless scalars) |
 
-`mcg` is an alias for `ug`, so `250[mcg]` prints as `250 ug`. Writing volume as `cc` produces `E_UNIT` (`forbidden unit abbreviation 'cc' ...; use 'mL' instead`). `cc` is an ISMP error-prone abbreviation recommended against due to misreading risk. Blocking other forbidden abbreviations (`U`, `IU`, etc.) is currently design-only.
+`mcg` aliases `ug` (`250[mcg]` prints as `250 ug`), `mmHg` normalizes to `mm[Hg]`, and `[hnsf'U]` normalizes to `HU`. Writing ISMP error-prone abbreviations (`cc`/`CC` suggesting `mL`, `U`/`u`, or `IU`/`Iu`/`iu`) fails at `check` with `E_UNIT` due to clinical misreading risk.
 
 ### Integer Quantities and Duration
 
@@ -604,7 +604,7 @@ All three engines enforce a nested call depth limit of **`256`** frames includin
 
 | Mistake | Caught at | Diagnostic |
 |---|---|---|
-| Unit or dimension mismatch, implicit conversion, lossy integer conversion, forbidden abbreviation `cc` | `check` | `E_UNIT` |
+| Unit or dimension mismatch, implicit conversion, lossy integer conversion, forbidden abbreviations `cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu` | `check` | `E_UNIT` |
 | Mixing coordinate frames | `check` | `E_SPACE` |
 | Printing or logging a protected value | `check` | `E_PHI` |
 | Using a moved value | `check` | `E_MOVE` |

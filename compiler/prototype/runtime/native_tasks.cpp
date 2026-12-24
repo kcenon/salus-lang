@@ -883,11 +883,14 @@ int salus_tasks_main_located(int argc, const char* const* argv, std::int32_t (*e
                      default_path, fingerprint_text);
 }
 
+extern "C" void salus_release_harden();
+
 int salus_tasks_main_result_release(int argc, const char* const* argv, std::int32_t (*entry)(),
                                       const char* const* sources, std::int32_t count, std::int32_t line,
                                       std::int32_t col, std::int32_t order, std::int32_t trace, LegacyHit hit,
                                       LocatedHit located, void (*result)(std::int32_t), const char* default_path,
                                       const char* fingerprint_text) {
+    salus_release_harden();
     return salus::native::run_tasks_entry(argc, argv, entry, sources, count, line, col, order, trace, hit, located,
                                           result, default_path, fingerprint_text, {}, true, nullptr);
 }

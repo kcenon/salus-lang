@@ -567,6 +567,50 @@ fn main() {
             self.assertEqual(use_res.returncode, 0, use_res.stderr)
             self.assertEqual(use_res.stdout, "7\n")
 
+    def test_release_build_sync_and_async_hardening(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            sync_src = tdp / "sync_rel.sal"
+            sync_bin = tdp / "sync_rel"
+            sync_src.write_text(
+                "module rel.sync;\n"
+                "fn main() {\n"
+                "    io::println(\"SYNC_REL_OK\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bld_sync = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(sync_bin), str(sync_src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_sync.returncode, 0, bld_sync.stdout + bld_sync.stderr)
+            run_sync = subprocess.run([str(sync_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run_sync.returncode, 0, run_sync.stderr)
+            self.assertEqual(run_sync.stdout, "SYNC_REL_OK\n")
+
+            async_src = tdp / "async_rel.sal"
+            async_bin = tdp / "async_rel"
+            async_src.write_text(
+                "module rel.async_app;\n"
+                "async fn worker() -> i32 {\n"
+                "    time::sleep_until(time::now() + 1).await;\n"
+                "    21\n"
+                "}\n"
+                "async fn main() {\n"
+                "    let v = worker().await;\n"
+                "    io::println(f\"ASYNC_REL_OK:{v * 2}\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bld_async = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(async_bin), str(async_src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld_async.returncode, 0, bld_async.stdout + bld_async.stderr)
+            run_async = subprocess.run([str(async_bin)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run_async.returncode, 0, run_async.stderr)
+            self.assertEqual(run_async.stdout, "ASYNC_REL_OK:42\n")
+
 
 if __name__ == "__main__":
     unittest.main()

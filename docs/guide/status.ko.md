@@ -19,12 +19,12 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 
 | 하위 시스템 | 아키텍처 역량 요약 | 안내 문서 |
 |---|---|---|
-| **컴파일러와 3-엔진 코어** | 외부 C++ 의존성 없는 C++20 단일 프론트엔드 기반 AST·MIR VM·LLVM 네이티브 AOT 3-엔진 동작 일치(parity)(`--engines=both`), `#![safety_class(A\|B\|C)]` 정적 프로파일 규칙(`#[init]`, `#[bounded(N)]`, `#[req]`), `Send`/`Sync` 검사 | [시스템 아키텍처](../architecture.ko.md) · [언어 둘러보기](language.ko.md) |
+| **컴파일러와 3-엔진 코어** | 외부 C++ 의존성 없는 C++20 단일 프론트엔드 기반 AST·MIR VM·LLVM 네이티브 AOT 3-엔진 동작 일치(parity)(`--engines=both`), `#![safety_class(A\|B\|C)]` 정적 프로파일 규칙(`#[init]`, 박싱 배열·객체 및 힙 복제까지 차단하는 정적 Class C `no_alloc` 검사, `#[bounded(N)]`, `#[req]`), `Send`/`Sync` 검사 | [시스템 아키텍처](../architecture.ko.md) · [언어 둘러보기](language.ko.md) |
 | **제네릭·Concept·NLL borrow** | 교차 모듈 중첩 다중 파라미터 제네릭, 제네릭 소멸자 `~T()`, 구체·제네릭 `impl<T>`(교차 모듈 `impl Concept for mod::Target` 포함), 타입 바인딩 기반 `Self::Assoc`/`T::Assoc` 해석과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(`Vec`/`Arc`/`Option`/중첩/제네릭), CFG NLL borrow 검사(일반/전달 `&mut T`, 개별 필드 borrow 분할(disjoint field borrow), 고정 배열 `[T; N]` 및 `&mut Vec` 인덱스(index) 접근, 댕글링 차단 참조 반환) | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
-| **의료·combinator 타입** | `Quantity` 단위 다형성, 임상 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 로그 기반 `reveal`, `Option`/`Result`/`Vec` 함수형 combinator | [안전 타입](safety.ko.md) |
-| **표준 라이브러리 (24종)** | 3계층 `stdlib/salus/`: **3-엔진 모듈 16종**(순수 `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, `workflow` + 내장 런타임·`LiveIo` `cli`, `crypto`, `env`, `fs`, `net`, `tui`)과 **네이티브 FFI(`extern "C"`) 모듈 8종**(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`; AST/MIR에서는 `E_RUNTIME`으로 fail-closed 종료) | [표준 라이브러리](stdlib.ko.md) |
-| **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, 스택리스 MIR 코루틴 실행기, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
-| **툴체인·IDE·패키징** | `salus build --release`(`-O3`) 보안 강화(hardening), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
+| **의료·combinator 타입** | `Quantity` 단위 다형성, 임상 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), UCUM 별칭(`mcg`, `mmHg`, `[hnsf'U]`) 및 ISMP 금지 약어 차단(`cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 로그 기반 `reveal`, `Option`/`Result`/`Vec` 함수형 combinator | [안전 타입](safety.ko.md) |
+| **표준 라이브러리 (24종)** | 3계층 `stdlib/salus/`: **3-엔진 모듈 16종**(순수 `codec`, `collections`, `datetime`, `fhir`, `hl7`, `json`, `math`, `path`, `strings`, 12-상태 `GatewayState` FSM 포함 `workflow` + 내장 런타임·`LiveIo` `cli`, `crypto`, `env`, `fs`, `net`, `tui`)과 **네이티브 FFI(`extern "C"`) 모듈 8종**(`DecisionRef` 포함 `audit`, `db`, `dicom`, `framing`, RAII `HttpResponse` 포함 `http`, `log`, `pool`, `tls`; AST/MIR에서는 `E_RUNTIME`으로 fail-closed 종료) | [표준 라이브러리](stdlib.ko.md) |
+| **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, 스택리스 MIR 코루틴 실행기, 3-엔진 `task::supervise` 재시작 예산, 작업 우선순위 지원 네이티브 CPU 워커 풀(`--job-worker-order`), 스레드별 캐시 `kqueue`/`epoll` 대기 핸들, 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
+| **툴체인·IDE·패키징** | `salus build --release`(`-O3`) 프로세스 보안 강화(hardening)(`RLIMIT_CORE=0`, dump/attach 차단), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
 | **이중 런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 독립 C99 `*_shim.c` 5종) 대 선택형 `kcenon` C++20/C++23 어댑터(**9개 생태계 저장소**) — 9종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
 | **임상 프로젝트와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 11종, 아키텍처 패턴 예제(archetype) 6종, TUI·하이브리드 CLI/TUI 앱 4종(ADR-011 / `salus.tui`), 실행 가능 예제 85종(`run` 58 + `network` 27), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
 
@@ -37,7 +37,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 | **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` 비트 연산·시프트, 일반 `type` 별칭(`type Alias = TargetType;`, 모듈·지역 스코프), `if`/`return` 표현식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
 | **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 중첩 다중 파라미터 제네릭 구조체·열거형·함수, 제네릭 소멸자, 구체·제네릭·교차 파일 `impl`, 타입 기반 연관 타입과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(원시 타입·`String`·`Vec`·`Arc`·`Option`·중첩·제네릭) 및 `Vec::clone()`/`Option::clone()`, 배열(`[T; N]` 인덱스 대입 포함), 튜플, `Vec<T>`(`map`/`filter`/`retain`/`clone`), `Bytes` |
 | **패턴** | exhaustive `match`(리터럴, 범위, 문자열, 제네릭·일반 열거형, `\|`, 가드, borrow된 스칼라 역참조), `if let`, `while let`, `let ... else` |
-| **안전 타입** | UCUM 단위 수량(임상·표준 단위 31종, 지수, `mcg` 별칭(alias), `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal 범위 타입(정수·`f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 로그 기반 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
+| **안전 타입** | UCUM 단위 수량(임상·표준 단위 31종, 지수, `mcg`/`mmHg`/`[hnsf'U]` 별칭(alias), `cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu` ISMP 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal 범위 타입(정수·`f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 로그 기반 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
 | **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), CFG NLL 기반 지역 `&T`/`&mut T`, 호출 지점 aliasing 검사를 포함한 일반·전달 `&mut T` 매개변수, 개별 필드 borrow 분할(disjoint field borrow), 구별되는 FFI 원시 포인터 타입(`*const T`/`*mut U`), 댕글링 차단 `&T` 참조 반환, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()` + `.clone()`, `pre`/`post`/`assert` 계약 |
 | **동시성** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `Mutex<T>`/`RwLock<T>`, `AtomicI32`, 태스크 스코프, `Channel<T>`, 우선순위 CPU job, 가상 시계·타임아웃, `task::supervise`, `Send`/`Sync` 검사 |
 
@@ -45,7 +45,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 
 | 구성 요소 | 상태 |
 |---|---|
-| **3개 실행 엔진** | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 AOT 컴파일러(`salus build`, `--release`); `salus test --engines=both`로 3-엔진 동작 일치(parity) 대조 |
+| **3개 실행 엔진** | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 AOT 컴파일러(`salus build`, `RLIMIT_CORE=0`·dump/attach 차단을 적용하는 `--release`); `salus test --engines=both`로 3-엔진 동작 일치(parity) 대조 |
 | **테스트와 추적성** | `#[test]`, `#[test_only]`(`fn`/`struct`/`enum`/`type`/`const`/메서드; `--release` IR에서 제거), 요구사항 추적성(`salus trace`, `--impact`), 프로젝트 검증(`salus verify`), 패키지 잠금/벤더링(`salus pkg`) |
 | **디버깅과 리플레이** | 다중 파일 MIR 소스 디버거(중단점, 조건식, 감시, 라이브 리로드), 스케줄 탐색, 암호화 실행 기록/재생 |
 | **런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 독립 C99 `*_shim.c` 5종)와 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(**9개 저장소**, 9종 `runtime/abi/salus_rt_*.h`) |

@@ -146,7 +146,7 @@ public:
     }
 
     // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
-    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false) {
+    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false, bool allow_unit_quote = false) {
         Token token;
         fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
@@ -218,6 +218,11 @@ public:
         static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|?";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
+            bump();
+            return token;
+        }
+        if (allow_unit_quote && c == '\'') {
+            token.text = "'";
             bump();
             return token;
         }

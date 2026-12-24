@@ -1912,6 +1912,10 @@ bool check_display_unit(std::string_view unit) {
         report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit"});
         return false;
     }
+    if (unit.find("mmHg") != std::string_view::npos) {
+        report("<units>", {{1, 1}, "E_UNIT", "unit alias 'mmHg' requires --allow-alias mmHg=mm[Hg] in clinical entry"});
+        return false;
+    }
     try {
         (void)salus::parse_unit(unit, {1, 1});
     } catch (const salus::Diagnostic& d) {

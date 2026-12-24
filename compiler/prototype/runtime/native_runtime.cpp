@@ -12,6 +12,16 @@
 #include <string_view>
 #include <utility>
 
+#ifndef _WIN32
+#include <sys/resource.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#elif defined(__APPLE__)
+#include <sys/types.h>
+#include <sys/ptrace.h>
+#endif
+#endif
+
 namespace {
 
 struct FfiFenvSnapshot {
@@ -185,8 +195,21 @@ static bool reject_release_recording_args(int argc, const char* const* argv) {
     return false;
 }
 
+void salus_release_harden() {
+#ifndef _WIN32
+    struct rlimit rl{0, 0};
+    (void)::setrlimit(RLIMIT_CORE, &rl);
+#if defined(__linux__)
+    (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#elif defined(__APPLE__) && defined(PT_DENY_ATTACH)
+    (void)::ptrace(PT_DENY_ATTACH, 0, 0, 0);
+#endif
+#endif
+}
+
 std::int32_t salus_native_main_release(int argc, const char* const* argv, std::int32_t (*entry)()) {
     if (reject_release_recording_args(argc, argv)) return 2;
+    salus_release_harden();
     try {
         (void)entry();
         return 0;
@@ -198,6 +221,7 @@ std::int32_t salus_native_main_release(int argc, const char* const* argv, std::i
 
 std::int32_t salus_native_main_result_release(int argc, const char* const* argv, std::int32_t (*entry)()) {
     if (reject_release_recording_args(argc, argv)) return 2;
+    salus_release_harden();
     try {
         return entry();
     } catch (const salus::native::Panic& panic) {

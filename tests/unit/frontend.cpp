@@ -644,6 +644,26 @@ constexpr UnitRow kUnits[] = {
      "기호 자리의 '.'은 문자가 아니라 연산자로 알린다"},
     {"unit-power-compact-single", "m64.g", "g.m64",
      "인자 한도를 넘어 지수로 줄여 쓸 때 1제곱 기호에는 지수를 붙이지 않는다"},
+    {"unit-mmhg", "mmHg", "mm[Hg]", "임상 약칭 mmHg는 정규 UCUM mm[Hg]로 정규화한다"},
+    {"unit-mmhg-power", "mmHg2", "mm[Hg].mm[Hg]", "임상 약칭 mmHg 뒤의 지수 접미를 분리한다"},
+    {"unit-mmhg-cancel", "mmHg/mm[Hg]", "1", "mmHg와 mm[Hg]는 같은 단위로 상쇄된다"},
+    {"unit-hnsfu", "[hnsf'U]", "HU", "UCUM CT 감쇠 계수 [hnsf'U]를 HU로 정규화한다"},
+    {"unit-hnsfu-cancel", "[hnsf'U]/HU", "1", "[hnsf'U]와 HU는 같은 단위로 상쇄된다"},
+    {"unit-forbidden-CC", "CC",
+     "3:7: [E_UNIT] forbidden unit abbreviation 'CC' at character 1 of unit 'CC'; use 'mL' instead",
+     "대문자 약칭 CC도 거부하고 mL를 안내한다"},
+    {"unit-forbidden-U", "U",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'U' at character 1 of unit 'U'; write an explicit UCUM unit instead (UCUM 'U' is enzyme katal umol/min, not insulin units)",
+     "ISMP 금지 약칭 U를 거부한다"},
+    {"unit-forbidden-u", "u",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'u' at character 1 of unit 'u'; write an explicit UCUM unit instead (UCUM 'U' is enzyme katal umol/min, not insulin units)",
+     "ISMP 금지 약칭 u를 거부한다"},
+    {"unit-forbidden-IU", "IU",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'IU' at character 1 of unit 'IU'; write an explicit UCUM unit instead",
+     "ISMP 금지 약칭 IU를 거부한다"},
+    {"unit-forbidden-Iu", "Iu",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'Iu' at character 1 of unit 'Iu'; write an explicit UCUM unit instead",
+     "ISMP 금지 약칭 Iu를 거부한다"},
 };
 
 std::string unit_or_error(std::string_view text) {
@@ -2899,6 +2919,54 @@ void test_test_only_and_type_aliases() {
                 "true", yes(rel_stripped));
 }
 
+void test_stage4_features() {
+    Table table("stage4_ucum_and_release_hardening",
+                "compiler/prototype/frontend/{parse,units}.cpp, codegen/mir_llvm.cpp");
+
+    table.check("check/clinical-unit-aliases",
+                "salus::check accepts f64[mmHg] and f64[[hnsf'U]] and unifies them with mm[Hg] and HU",
+                "ok",
+                attempt([] {
+                    salus::check(salus::parse("module u_clin;\n"
+                                              "fn bp(x: f64[mmHg]) -> f64[mm[Hg]] { x }\n"
+                                              "fn hu(y: f64[[hnsf'U]]) -> f64[HU] { y }\n"
+                                              "fn main() {}\n"));
+                    return std::string("ok");
+                }));
+
+    const std::string outside_quote_err =
+        attempt([] {
+            salus::check(salus::parse("module u_quote;\nfn main() { let _ = a.'b'; }\n"));
+            return std::string("ok");
+        });
+    table.check("parse/unit-quote-scoped-to-brackets",
+                "single quote outside unit brackets triggers E_SYNTAX",
+                "true", yes(outside_quote_err.find("[E_SYNTAX]") != std::string::npos));
+
+    const auto sync_mir = salus::mir::lower(salus::parse("module u_sync;\nfn main() { io::println(1); }\n"));
+    std::ostringstream sync_dev, sync_rel;
+    salus::mir::emit_llvm(sync_mir, "sync.sal", sync_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(sync_mir, "sync.sal", sync_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool sync_ok =
+        sync_dev.str().find("salus_native_main_release") == std::string::npos &&
+        sync_dev.str().find("salus_release_harden") == std::string::npos &&
+        sync_rel.str().find("@salus_native_main_release(") != std::string::npos;
+    table.check("codegen/sync-release-hardening-entry",
+                "release emit_llvm routes sync main through @salus_native_main_release",
+                "true", yes(sync_ok));
+
+    const auto async_mir = salus::mir::lower(salus::parse("module u_async;\nasync fn main() { io::println(1); }\n"));
+    std::ostringstream async_dev, async_rel;
+    salus::mir::emit_llvm(async_mir, "async.sal", async_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(async_mir, "async.sal", async_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool async_ok =
+        async_dev.str().find("@salus_release_harden") == std::string::npos &&
+        async_rel.str().find("@salus_release_harden()") != std::string::npos;
+    table.check("codegen/async-release-hardening-call",
+                "release emit_llvm emits @salus_release_harden() in async @main and omits it in dev IR",
+                "true", yes(async_ok));
+}
+
 } // namespace
 
 int main() {
@@ -2931,6 +2999,7 @@ int main() {
     test_derive_clone();
     test_intrusive_arc_and_iterative_array_release();
     test_test_only_and_type_aliases();
+    test_stage4_features();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

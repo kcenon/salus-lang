@@ -527,6 +527,184 @@ export fn main() -> i32 {
             self.assertEqual(sym_target.read_text(encoding="utf-8"), "KEEP")
             self.assertEqual([p.name for p in tmpdir.glob("*.tmp.*")], [])
 
+    def test_decision_ref_and_workflow_audit_gate(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            # Compile-time negative checks: private literal construction, double use (E_MOVE), wrong token type (E_TYPE)
+            neg_cases = [
+                (
+                    "direct_construct.sal",
+                    "module neg_construct;\nimport salus.audit;\n"
+                    "fn main() {\n"
+                    "    let _d = audit::DecisionRef {\n"
+                    "        decision_id: \"D1\", job_id: \"J1\", job_version: 0,\n"
+                    "        target_patient: \"P1\", order_version: 1, audit_ts_ms: 1,\n"
+                    "    };\n"
+                    "}\n",
+                    "[E_",
+                ),
+                (
+                    "double_consume.sal",
+                    "module neg_move;\nimport salus.audit;\nimport salus.workflow;\n"
+                    "fn f(d: audit::DecisionRef) {\n"
+                    "    let j1 = workflow::GatewayJob {\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingReceipt,\n"
+                    "        redecide_flagged: false, has_initiation_marker: false,\n"
+                    "    };\n"
+                    "    let j2 = workflow::GatewayJob {\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingReceipt,\n"
+                    "        redecide_flagged: false, has_initiation_marker: false,\n"
+                    "    };\n"
+                    "    let _r1 = audit::apply_decision(j1, d, workflow::GatewayState::Linked);\n"
+                    "    let _r2 = audit::apply_decision(j2, d, workflow::GatewayState::Linked);\n"
+                    "}\nfn main() {}\n",
+                    "[E_MOVE]",
+                ),
+                (
+                    "wrong_token.sal",
+                    "module neg_type;\nimport salus.audit;\nimport salus.workflow;\n"
+                    "fn f(p: audit::PendingDecisionRef) {\n"
+                    "    let j = workflow::GatewayJob {\n"
+                    "        job_id: \"J1\", study_uid: \"1.2\", patient_id: \"P0\",\n"
+                    "        order_version: 1, job_version: 0, state: workflow::GatewayState::PendingAudit,\n"
+                    "        redecide_flagged: false, has_initiation_marker: false,\n"
+                    "    };\n"
+                    "    let _r = audit::apply_decision(j, p, workflow::GatewayState::Linked);\n"
+                    "}\nfn main() {}\n",
+                    "[E_TYPE]",
+                ),
+            ]
+            for fname, code, needle in neg_cases:
+                p = tmpdir / fname
+                p.write_text(code, encoding="utf-8")
+                res = subprocess.run([str(BINARY), "check", str(p)], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(res.returncode, 0, fname)
+                self.assertIn(needle, res.stderr, f"{fname}: {res.stderr}")
+
+            prog = """
+module decision_ref_e2e;
+import salus.audit;
+import salus.workflow;
+import salus.env;
+
+export fn main() -> i32 {
+    let audit_path: str = env::arg(0);
+    match audit::open_raii(audit_path) {
+        Err(_) => return 9,
+        Ok(opened) => {
+            var log = opened;
+            let job0 = workflow::GatewayJob {
+                job_id: "J-1", study_uid: "1.2.3", patient_id: "PAT-0",
+                order_version: 1, job_version: 0,
+                state: workflow::GatewayState::PendingReceipt,
+                redecide_flagged: false, has_initiation_marker: false,
+            };
+            match audit::decide(&mut log, "clinician1", "DEC-1", "J-1", 0, "PAT-9", 1, 2000) {
+                Err(_) => return 10,
+                Ok(dref) => {
+                    if dref.decision_id() != "DEC-1" || dref.job_version() != 0 { return 10; }
+                    match audit::apply_decision(job0, dref, workflow::GatewayState::Linked) {
+                        Err(_) => return 11,
+                        Ok(job1) => {
+                            if job1.job_version != 1 || job1.patient_id != "PAT-9" {
+                                return 11;
+                            }
+                            if workflow::gateway_state_code(job1.state) != 3 { return 11; }
+                            // Stale job_version mismatch must reject apply_decision.
+                            let job_stale = workflow::GatewayJob {
+                                job_id: "J-1", study_uid: "1.2.3", patient_id: "PAT-9",
+                                order_version: 1, job_version: 1,
+                                state: workflow::GatewayState::Linked,
+                                redecide_flagged: false, has_initiation_marker: false,
+                            };
+                            match audit::decide(&mut log, "clinician1", "DEC-2", "J-1", 0, "PAT-9", 1, 2001) {
+                                Err(_) => return 12,
+                                Ok(d_stale) => {
+                                    match audit::apply_decision(job_stale, d_stale, workflow::GatewayState::Withdrawn) {
+                                        Ok(_) => return 12,
+                                        Err(_) => {},
+                                    }
+                                },
+                            }
+                        },
+                    }
+                },
+            }
+            // Blank actor validation blocks issuing DecisionRef (no audit written).
+            match audit::decide(&mut log, " ", "DEC-3", "J-1", 0, "PAT-9", 1, 2002) {
+                Ok(_) => return 13,
+                Err(e) => { if e.code != -1 { return 14; } },
+            }
+        },
+    }
+    if audit::verify_chain(audit_path) != 0 { return 15; }
+
+    // Emergency path via PendingDecisionRef: permitted for Quarantined, blocked for Linked.
+    let q_job = workflow::GatewayJob {
+        job_id: "J-2", study_uid: "1.2.4", patient_id: "PAT-0",
+        order_version: 1, job_version: 0,
+        state: workflow::GatewayState::Quarantined,
+        redecide_flagged: false, has_initiation_marker: false,
+    };
+    match audit::decide_emergency("oncall", "EM-1", "J-2", 0, "PAT-EM", 1, "audit outage", 3000) {
+        Err(_) => return 16,
+        Ok(pref_ok) => {
+            if pref_ok.reason() != "audit outage" { return 16; }
+            match audit::apply_emergency_decision(q_job, pref_ok, workflow::GatewayState::Linked) {
+                Err(_) => return 17,
+                Ok(q_next) => {
+                    if q_next.patient_id != "PAT-EM" || q_next.job_version != 1 { return 17; }
+                    if workflow::gateway_state_code(q_next.state) != 3 { return 17; }
+                    let linked_job = workflow::GatewayJob {
+                        job_id: "J-2", study_uid: "1.2.4", patient_id: "PAT-EM",
+                        order_version: 1, job_version: 1,
+                        state: workflow::GatewayState::Linked,
+                        redecide_flagged: false, has_initiation_marker: false,
+                    };
+                    match audit::decide_emergency("oncall", "EM-2", "J-2", 1, "PAT-EM", 1, "audit outage", 3001) {
+                        Err(_) => return 18,
+                        Ok(pref_bad) => {
+                            match audit::apply_emergency_decision(linked_job, pref_bad, workflow::GatewayState::PendingRegistration) {
+                                Ok(_) => return 18,
+                                Err(_) => {},
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+    io::println("DECISION_REF_OK");
+    return 0;
+}
+"""
+            shim_obj = tmpdir / "obs_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            src = tmpdir / "decision_ref.sal"
+            exe = tmpdir / "decision_ref"
+            src.write_text(prog, encoding="utf-8")
+            bld = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(exe), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
+            audit_file = tmpdir / "decision_audit.log"
+            run = subprocess.run([str(exe), str(audit_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"rc={run.returncode} out={run.stdout} err={run.stderr}")
+            self.assertIn("DECISION_REF_OK", run.stdout)
+            audit_text = audit_file.read_text(encoding="utf-8")
+            self.assertIn("decision:DEC-1/job:J-1@v0/order@v1", audit_text)
+            self.assertNotIn("PAT-9", audit_text)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

@@ -121,3 +121,263 @@ export fn idempotency_key(source: str, msg_control_id: str, event_type: str) -> 
     let clen = text::byte_len(msg_control_id);
     f"{slen}:{source}|{elen}:{event_type}|{clen}:{msg_control_id}"
 }
+
+/// 12-state imaging gateway job FSM aligned with `spec/gateway-transitions.md` §2.
+export enum GatewayState {
+    PendingReceipt,
+    Quarantined,
+    PendingAudit,
+    Linked,
+    Archiving,
+    PendingRegistration,
+    Sending,
+    Registered,
+    NeedsCorrection,
+    Withdrawn,
+    DeadLetterQueue,
+    Unarchivable,
+}
+
+/// Events E1..E10 driving `GatewayState` transitions in `spec/gateway-transitions.md`.
+export enum GatewayEvent {
+    WorkerProcess,
+    ResultSuccess,
+    ResultFailure,
+    ResultUncertain,
+    VersionBump,
+    WorkerStartup,
+    AuditRecovery,
+    HumanDecision,
+    RetryLimitExceeded,
+    CorrectionClosed,
+}
+
+export struct GatewayJob {
+    export job_id: str;
+    export study_uid: str;
+    export patient_id: str;
+    export order_version: i32;
+    export job_version: i32;
+    export state: GatewayState;
+    export redecide_flagged: bool;
+    export has_initiation_marker: bool;
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_state_code(s: GatewayState) -> i32 {
+    match s {
+        GatewayState::PendingReceipt => 0,
+        GatewayState::Quarantined => 1,
+        GatewayState::PendingAudit => 2,
+        GatewayState::Linked => 3,
+        GatewayState::Archiving => 4,
+        GatewayState::PendingRegistration => 5,
+        GatewayState::Sending => 6,
+        GatewayState::Registered => 7,
+        GatewayState::NeedsCorrection => 8,
+        GatewayState::Withdrawn => 9,
+        GatewayState::DeadLetterQueue => 10,
+        GatewayState::Unarchivable => 11,
+    }
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_state_name_by_code(code: i32) -> str {
+    if code == 0 { return "PendingReceipt"; }
+    if code == 1 { return "Quarantined"; }
+    if code == 2 { return "PendingAudit"; }
+    if code == 3 { return "Linked"; }
+    if code == 4 { return "Archiving"; }
+    if code == 5 { return "PendingRegistration"; }
+    if code == 6 { return "Sending"; }
+    if code == 7 { return "Registered"; }
+    if code == 8 { return "NeedsCorrection"; }
+    if code == 9 { return "Withdrawn"; }
+    if code == 10 { return "DeadLetterQueue"; }
+    if code == 11 { return "Unarchivable"; }
+    return "Unknown";
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_state_name(s: GatewayState) -> str {
+    gateway_state_name_by_code(gateway_state_code(s))
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_state_from_code(code: i32) -> GatewayState? {
+    if code == 0 { return Some(GatewayState::PendingReceipt); }
+    if code == 1 { return Some(GatewayState::Quarantined); }
+    if code == 2 { return Some(GatewayState::PendingAudit); }
+    if code == 3 { return Some(GatewayState::Linked); }
+    if code == 4 { return Some(GatewayState::Archiving); }
+    if code == 5 { return Some(GatewayState::PendingRegistration); }
+    if code == 6 { return Some(GatewayState::Sending); }
+    if code == 7 { return Some(GatewayState::Registered); }
+    if code == 8 { return Some(GatewayState::NeedsCorrection); }
+    if code == 9 { return Some(GatewayState::Withdrawn); }
+    if code == 10 { return Some(GatewayState::DeadLetterQueue); }
+    if code == 11 { return Some(GatewayState::Unarchivable); }
+    return None;
+}
+
+#[req("REQ-STD-WORKFLOW")]
+export fn is_gateway_terminal(s: GatewayState) -> bool {
+    let c = gateway_state_code(s);
+    c == 9 || c == 11
+}
+
+fn gateway_event_code(ev: GatewayEvent) -> i32 {
+    match ev {
+        GatewayEvent::WorkerProcess => 1,
+        GatewayEvent::ResultSuccess => 2,
+        GatewayEvent::ResultFailure => 3,
+        GatewayEvent::ResultUncertain => 4,
+        GatewayEvent::VersionBump => 5,
+        GatewayEvent::WorkerStartup => 6,
+        GatewayEvent::AuditRecovery => 7,
+        GatewayEvent::HumanDecision => 8,
+        GatewayEvent::RetryLimitExceeded => 9,
+        GatewayEvent::CorrectionClosed => 10,
+    }
+}
+
+fn gateway_can_transition_codes(f: i32, e: i32, t: i32) -> bool {
+    if f == 0 {
+        if e == 1 { return t == 3 || t == 2 || t == 1 || t == 8; }
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 5 || e == 6 || e == 10 { return t == 0; }
+        return false;
+    }
+    if f == 1 {
+        if e == 5 || e == 10 { return t == 0; }
+        if e == 8 { return t == 3 || t == 8 || t == 9 || t == 11; }
+        if e == 6 { return t == 1; }
+        return false;
+    }
+    if f == 2 {
+        if e == 7 { return t == 0; }
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 5 || e == 6 || e == 10 { return t == 2; }
+        return false;
+    }
+    if f == 3 {
+        if e == 1 { return t == 4 || t == 0 || t == 1 || t == 8 || t == 11; }
+        if e == 5 { return t == 0; }
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 6 || e == 10 { return t == 3; }
+        return false;
+    }
+    if f == 4 {
+        if e == 2 { return t == 5 || t == 0; }
+        if e == 3 { return t == 3 || t == 8 || t == 0; }
+        if e == 4 || e == 6 { return t == 3 || t == 0; }
+        if e == 5 { return t == 4; }
+        if e == 9 { return t == 10 || t == 0; }
+        return false;
+    }
+    if f == 5 {
+        if e == 1 { return t == 6 || t == 0 || t == 8; }
+        if e == 5 { return t == 0; }
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 6 || e == 10 { return t == 5; }
+        return false;
+    }
+    if f == 6 {
+        if e == 2 { return t == 7 || t == 9 || t == 0; }
+        if e == 3 { return t == 5 || t == 10 || t == 0; }
+        if e == 4 || e == 6 { return t == 5 || t == 0; }
+        if e == 5 { return t == 6; }
+        if e == 9 { return t == 10 || t == 0; }
+        return false;
+    }
+    if f == 7 {
+        if e == 5 { return t == 0; }
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 6 || e == 10 { return t == 7; }
+        return false;
+    }
+    if f == 8 {
+        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 5 || e == 6 { return t == 8; }
+        return false;
+    }
+    if f == 9 {
+        if e == 5 || e == 6 || e == 10 { return t == 9; }
+        return false;
+    }
+    if f == 10 {
+        if e == 8 { return t == 3 || t == 5 || t == 0 || t == 9 || t == 11; }
+        if e == 5 || e == 6 || e == 10 { return t == 10; }
+        return false;
+    }
+    if f == 11 {
+        if e == 5 || e == 6 || e == 10 { return t == 11; }
+        return false;
+    }
+    return false;
+}
+
+/// Validates a state transition against the `spec/gateway-transitions.md` §2 event matrix.
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_can_transition(from: GatewayState, ev: GatewayEvent, to: GatewayState) -> bool {
+    gateway_can_transition_codes(
+        gateway_state_code(from),
+        gateway_event_code(ev),
+        gateway_state_code(to)
+    )
+}
+
+/// Code-based overload of `gateway_can_transition` so callers do not re-move `GatewayState` enums.
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_can_transition_by_code(from_code: i32, ev: GatewayEvent, to_code: i32) -> bool {
+    gateway_can_transition_codes(from_code, gateway_event_code(ev), to_code)
+}
+
+/// Applies an event transition to a `GatewayJob`, enforcing `redecide_flagged` routing (notes 7 and 14)
+/// and updating `has_initiation_marker` and `job_version`.
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_step(job: GatewayJob, ev: GatewayEvent, next_state: GatewayState) -> Result<GatewayJob, TransitionError> {
+    let fc = gateway_state_code(job.state);
+    let tc = gateway_state_code(next_state);
+    let ec = gateway_event_code(ev);
+    if !gateway_can_transition_codes(fc, ec, tc) {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "disallowed gateway state transition",
+        });
+    }
+    if job.redecide_flagged && (ec == 2 || ec == 3 || ec == 4 || ec == 6 || ec == 9) && tc != 0 {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "redecide flag requires routing to PendingReceipt",
+        });
+    }
+    let next_redecide: bool = if (fc == 4 || fc == 6) && ec == 5 {
+        true
+    } else if tc == 0 {
+        false
+    } else {
+        job.redecide_flagged
+    };
+    let next_marker: bool = job.has_initiation_marker || tc == 4 || tc == 6;
+    let next_ver: i32 = if tc != fc { job.job_version + 1 } else { job.job_version };
+    match gateway_state_from_code(tc) {
+        Some(ns) => return Ok(GatewayJob {
+            job_id: job.job_id,
+            study_uid: job.study_uid,
+            patient_id: job.patient_id,
+            order_version: job.order_version,
+            job_version: next_ver,
+            state: ns,
+            redecide_flagged: next_redecide,
+            has_initiation_marker: next_marker,
+        }),
+        None => return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "unknown target gateway state",
+        }),
+    }
+}

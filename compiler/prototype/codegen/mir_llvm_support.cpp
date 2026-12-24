@@ -269,6 +269,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {tasks_main_result_release, "declare i32 @salus_tasks_main_result_release(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr)"},
         {native_main_release, "declare i32 @salus_native_main_release(i32, ptr, ptr)"},
         {native_main_result_release, "declare i32 @salus_native_main_result_release(i32, ptr, ptr)"},
+        {release_harden, "declare void @salus_release_harden()"},
         {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
         {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
         {scope_expired, "declare i32 @salus_scope_expired(i32)"},

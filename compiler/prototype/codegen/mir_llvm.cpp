@@ -5212,6 +5212,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             << "refused:\n  ret i32 2\nrun:\n";
     }
     runtime.coro_core = true;
+    if (ctx.release) {
+        runtime.release_harden = true;
+        out << "  call void @salus_release_harden()\n";
+    }
     out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
         << ", ptr @salus.entry.coro_result)\n";
     out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "

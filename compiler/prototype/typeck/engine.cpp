@@ -252,6 +252,29 @@ bool contains_bare_float(const detail::Type& t) {
     return contains_bare_float(t, seen);
 }
 
+bool contains_heap_clone_type(const detail::Type& t, std::unordered_set<const detail::StructInfo*>& seen) {
+    if (t.owned_text || is_live_handle(t.kind) || t.kind == Kind::Channel) return true;
+    if (t.element && contains_heap_clone_type(*t.element, seen)) return true;
+    if (t.kind != Kind::Struct || !t.structure) return false;
+    if (!seen.insert(t.structure).second) return false;
+    const auto* s = t.structure;
+    if (s->vector_element || s->arc || s->sync_kind != StructInfo::SyncKind::None) return true;
+    for (const auto& f : s->fields) {
+        if (contains_heap_clone_type(f, seen)) return true;
+    }
+    for (const auto& v : s->variants) {
+        for (const auto& f : v.fields) {
+            if (contains_heap_clone_type(f, seen)) return true;
+        }
+    }
+    return false;
+}
+
+bool contains_heap_clone_type(const detail::Type& t) {
+    std::unordered_set<const detail::StructInfo*> seen;
+    return contains_heap_clone_type(t, seen);
+}
+
 bool is_dynamic_alloc_call(std::string_view path) {
     return path == "String::from" ||
            path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
@@ -261,9 +284,10 @@ bool is_dynamic_alloc_call(std::string_view path) {
            path == "json::get_num_str" || path == "io::read_line" ||
            (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
            (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
+           (path.starts_with("Arc::<") && path.ends_with(">::clone")) ||
            (path.starts_with("Mutex::<") && path.ends_with(">::new")) ||
            (path.starts_with("RwLock::<") && path.ends_with(">::new")) ||
-           path == "Vec::new" || path == "Arc::new" ||
+           path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
 
@@ -289,14 +313,16 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
                 break;
             }
             if (info.method == Method::VecPush || info.method == Method::VecMap ||
-                info.method == Method::VecFilter || info.method == Method::VecClone)
+                info.method == Method::VecFilter || info.method == Method::VecClone ||
+                info.method == Method::ArcClone)
+                return true;
+            if (info.method == Method::OptionClone && contains_heap_clone_type(info.type))
                 return true;
             if (info.method == Method::Into && info.type.owned_text) return true;
-            if (info.method == Method::Clone && !e.args.empty()) {
+            if ((info.method == Method::Clone || (e.kind == Expr::Kind::Method && e.text == "clone")) &&
+                !e.args.empty()) {
                 if (const auto rit = analysis->exprs.find(&e.args.front()); rit != analysis->exprs.end()) {
-                    const auto& rt = rit->second.type;
-                    if (rt.owned_text || (rt.kind == Kind::Struct && rt.structure && rt.structure->vector_element))
-                        return true;
+                    if (contains_heap_clone_type(rit->second.type)) return true;
                 }
             }
         }
@@ -348,6 +374,7 @@ bool is_plaintext_net_primitive(std::string_view path) {
            path == "tcp::connect_loopback_plaintext" || path == "tcp::try_connect_loopback_plaintext" ||
            path == "tcp::connect_addr" || path == "tcp::try_connect_addr" ||
            path == "http::request" || path == "http::request_ex" ||
+           path == "http::request_raii" || path == "http::request_ex_raii" ||
            path == "dicom::c_echo" || path == "dicom::c_store" ||
            path == "dicom::echo_scp_start" || path == "dicom::echo_scp_start_bind" ||
            path == "dicom::store_scp_start" || path == "dicom::store_scp_start_bind" ||
@@ -367,7 +394,8 @@ std::optional<std::string> plaintext_net_callee_name(
             return std::nullopt;
         }
         const std::string& mod = program.modules[callee->pos.file].name;
-        if (mod == "salus.http" && (callee->name == "request" || callee->name == "request_ex")) {
+        if (mod == "salus.http" && (callee->name == "request" || callee->name == "request_ex" ||
+                                    callee->name == "request_raii" || callee->name == "request_ex_raii")) {
             return "http::" + callee->name;
         }
         if (mod == "salus.dicom" &&
@@ -412,6 +440,281 @@ std::set<std::string> collect_init_functions(const Program& program) {
         }
     }
     return init_fns;
+}
+
+class StaticClassCBoxClassifier {
+public:
+    explicit StaticClassCBoxClassifier(const detail::Analysis& analysis) {
+        auto mark_repr_c = [&](auto& self, const detail::Type& t) -> void {
+            if (t.kind == Kind::Array && t.element) {
+                repr_c_array_ids_.insert(detail::type_identity(t));
+                self(self, *t.element);
+            } else if (t.kind == Kind::Struct && t.structure && t.structure->repr_c) {
+                for (const auto& f : t.structure->fields) self(self, f);
+            }
+        };
+        for (const auto& [_, info] : analysis.structures) {
+            if (info.repr_c) {
+                for (const auto& f : info.fields) mark_repr_c(mark_repr_c, f);
+            }
+        }
+        for (const auto& [_, instances] : analysis.structure_instances) {
+            for (const auto& [__, info] : instances) {
+                if (info.repr_c) {
+                    for (const auto& f : info.fields) mark_repr_c(mark_repr_c, f);
+                }
+            }
+        }
+    }
+
+    bool is_boxed(const detail::Type& t, bool in_repr_c = false) {
+        return classify(t, in_repr_c).boxed;
+    }
+
+private:
+    struct Layout {
+        bool boxed = false;
+        std::size_t size = 0;
+        std::size_t align = 1;
+    };
+
+    static std::size_t align_up(std::size_t offset, std::size_t alignment) {
+        return (offset + alignment - 1) & ~(alignment - 1);
+    }
+
+    Layout classify_leaf_kind(Kind k, const detail::Type& raw) {
+        switch (k) {
+        case Kind::UInt8:
+        case Kind::Bool:
+            return {false, 1, 1};
+        case Kind::UInt16:
+            return {false, 2, 2};
+        case Kind::Int32:
+        case Kind::UInt32:
+        case Kind::Float32:
+        case Kind::JobPriority:
+        case Kind::RoundingMode:
+        case Kind::Channel:
+        case Kind::TaskScope:
+        case Kind::Atomic:
+            return {false, 4, 4};
+        case Kind::Int64:
+        case Kind::UInt64:
+        case Kind::Number:
+        case Kind::CellRef:
+        case Kind::RawPtr:
+            return {false, 8, 8};
+        case Kind::Text:
+        case Kind::LoincCode:
+        case Kind::SnomedCode:
+        case Kind::Kcd8Code:
+        case Kind::Kcd9Code:
+        case Kind::PatientId:
+            if (raw.owned_text) return {true, 0, 1};
+            return {false, 8, 8};
+        case Kind::Phi:
+            if (raw.element) return classify(*raw.element, false);
+            return {false, 8, 8};
+        case Kind::Cell:
+            if (raw.element) return classify(*raw.element, false);
+            return {false, 4, 4};
+        case Kind::RangeValue:
+            if (raw.structure && raw.structure->bounded_range) {
+                return classify_leaf_kind(detail::scalar_storage_kind(raw), raw);
+            }
+            return {true, 0, 1};
+        case Kind::Point:
+        case Kind::Range:
+            return {false, 24, 8};
+        case Kind::Affine:
+            return {false, 1, 1};
+        default:
+            return {true, 0, 1};
+        }
+    }
+
+    Layout classify_struct(const detail::StructInfo* s) {
+        if (!s) return {true, 0, 1};
+        if (const auto it = cache_.find(s); it != cache_.end()) return it->second;
+        if (!visiting_.insert(s).second) return {true, 0, 1};
+        Layout res{true, 0, 1};
+        if (!(s->vector_element || s->arc ||
+              s->sync_kind != StructInfo::SyncKind::None ||
+              s->effective_destructor() != nullptr || s->owned_future != nullptr)) {
+            if (s->variants.empty()) {
+                if (s->fields.empty()) {
+                    res = {false, 1, 1};
+                } else {
+                    std::size_t off = 0;
+                    std::size_t max_a = 1;
+                    bool ok = true;
+                    for (const auto& f : s->fields) {
+                        const Layout fl = classify(f, s->repr_c);
+                        if (fl.boxed) {
+                            ok = false;
+                            break;
+                        }
+                        off = align_up(off, fl.align) + fl.size;
+                        max_a = std::max(max_a, fl.align);
+                    }
+                    const std::size_t total_sz = align_up(off, max_a);
+                    const std::size_t cap = s->repr_c ? 65536u : 1024u;
+                    if (ok && total_sz <= cap) res = {false, total_sz, max_a};
+                }
+            } else {
+                std::size_t max_vsz = 4;
+                std::size_t max_val = 4;
+                bool ok = true;
+                for (const auto& v : s->variants) {
+                    std::size_t off = 4; // discriminant _tag : i32
+                    std::size_t val = 4;
+                    for (const auto& f : v.fields) {
+                        if (f.kind == Kind::Void || f.kind == Kind::Never) continue;
+                        const Layout fl = classify(f, false);
+                        if (fl.boxed) {
+                            ok = false;
+                            break;
+                        }
+                        off = align_up(off, fl.align) + fl.size;
+                        val = std::max(val, fl.align);
+                    }
+                    if (!ok) break;
+                    max_vsz = std::max(max_vsz, align_up(off, val));
+                    max_val = std::max(max_val, val);
+                }
+                const std::size_t total_sz = align_up(max_vsz, max_val);
+                if (ok && total_sz <= 1024u) res = {false, total_sz, max_val};
+            }
+        }
+        visiting_.erase(s);
+        cache_.emplace(s, res);
+        return res;
+    }
+
+    Layout classify(const detail::Type& t, bool in_repr_c) {
+        if (t.kind == Kind::Array) {
+            if (t.length <= 0 || !t.element) return {true, 0, 1};
+            const bool arr_repr_c = in_repr_c || repr_c_array_ids_.contains(detail::type_identity(t));
+            const Layout elem = classify(*t.element, false);
+            if (elem.boxed) return {true, 0, 1};
+            const std::size_t stride = align_up(elem.size, elem.align);
+            const std::size_t total_sz = stride * static_cast<std::size_t>(t.length);
+            const std::size_t cap = arr_repr_c ? 4096u : 256u;
+            if (total_sz > cap) return {true, 0, 1};
+            return {false, total_sz, elem.align};
+        }
+        if (t.kind == Kind::Struct || t.kind == Kind::Closure) {
+            return classify_struct(t.structure);
+        }
+        return classify_leaf_kind(t.kind, t);
+    }
+
+    std::unordered_set<std::string> repr_c_array_ids_;
+    std::unordered_map<const detail::StructInfo*, Layout> cache_;
+    std::unordered_set<const detail::StructInfo*> visiting_;
+};
+
+void enforce_class_c_static_boxing(const Program& program, const detail::Analysis& analysis,
+                                   std::optional<char> cli_cls) {
+    auto safety_class_of = [&](const Position& pos) -> char {
+        const std::optional<char> mod_cls =
+            pos.file < program.modules.size() ? program.modules[pos.file].safety_class : program.safety_class;
+        return stricter_safety_class(mod_cls, cli_cls);
+    };
+
+    StaticClassCBoxClassifier classifier(analysis);
+    std::function<void(const Expr&, bool)> check_expr;
+    std::function<void(const Statement&, bool)> check_stmt;
+    std::function<void(const std::vector<Statement>&, bool)> check_stmts;
+
+    check_expr = [&](const Expr& e, bool in_init) {
+        const bool is_closure = e.kind == Expr::Kind::Closure ||
+                                e.kind == Expr::Kind::MoveClosure ||
+                                e.kind == Expr::Kind::AsyncMove;
+        if (!in_init) {
+            if (e.kind == Expr::Kind::Array || e.kind == Expr::Kind::Repeat) {
+                if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                    if (classifier.is_boxed(it->second.type)) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "implicit dynamic allocation (boxed array) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                    }
+                }
+            } else if (e.kind == Expr::Kind::Construct || e.kind == Expr::Kind::Tuple) {
+                if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                    if (classifier.is_boxed(it->second.type)) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                    }
+                }
+            } else if ((e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Name) &&
+                       e.kind != Expr::Kind::Closure) {
+                if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                    if (it->second.variant && classifier.is_boxed(it->second.type)) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                    }
+                }
+            } else if (is_closure) {
+                if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                    if (classifier.is_boxed(it->second.type)) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                    }
+                }
+            } else if (e.kind == Expr::Kind::Assign && !e.args.empty() &&
+                       e.args.front().kind == Expr::Kind::Index && !e.args.front().args.empty()) {
+                const Expr& arr_expr = e.args.front().args.front();
+                if (const auto it = analysis.exprs.find(&arr_expr); it != analysis.exprs.end()) {
+                    const detail::Type& arr_ty = it->second.type;
+                    if (arr_ty.kind == Kind::Array && !is_owned(arr_ty) && classifier.is_boxed(arr_ty)) {
+                        throw Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "implicit dynamic allocation (array copy-on-write allocation) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                    }
+                }
+            }
+        }
+        for (const Expr& arg : e.args) check_expr(arg, is_closure ? false : in_init);
+        check_stmts(e.body, is_closure ? false : in_init);
+    };
+
+    check_stmt = [&](const Statement& st, bool in_init) {
+        for (const Expr& v : st.values) check_expr(v, in_init);
+        if (st.function) {
+            const Function& lf = *st.function;
+            if (!lf.is_test && !lf.is_test_only && safety_class_of(lf.pos) == 'C') {
+                check_stmts(lf.body, lf.is_init);
+            }
+        }
+    };
+
+    check_stmts = [&](const std::vector<Statement>& list, bool in_init) {
+        for (const Statement& st : list) check_stmt(st, in_init);
+    };
+
+    auto walk_fn = [&](const Function& fn) {
+        if (fn.is_test || fn.is_test_only || safety_class_of(fn.pos) != 'C') return;
+        if (!fn.is_init) {
+            for (const auto& c : fn.contracts) check_expr(c.predicate, false);
+            for (const auto& def : fn.defaults) {
+                if (def && !def->is_init) check_stmts(def->body, false);
+            }
+        }
+        check_stmts(fn.body, fn.is_init);
+    };
+
+    for (const Function& fn : program.functions) walk_fn(fn);
+    for (const auto& inst : analysis.method_instances) {
+        if (!inst || !inst->origin || inst->origin->is_test || inst->origin->is_test_only) continue;
+        walk_fn(inst->body);
+    }
+    for (const Structure& st : program.structures) {
+        if (st.destructor && !st.is_test_only) walk_fn(*st.destructor);
+    }
 }
 
 void enforce_statement_body_safety_class(
@@ -1100,6 +1403,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
                 if (state[root] == 0) dfs(root);
             }
         }
+        if (analysis) enforce_class_c_static_boxing(program, *analysis, cli_cls);
         return;
     }
 
@@ -1143,6 +1447,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
             if (state[name] == 0) dfs(name);
         }
     }
+    if (analysis) enforce_class_c_static_boxing(program, *analysis, cli_cls);
 }
 
 void detail::enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell) {

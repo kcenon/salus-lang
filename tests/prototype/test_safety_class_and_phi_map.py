@@ -1056,6 +1056,76 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             self.assertNotIn("warn-stack-size", ir_a.stdout)
             self.assertIn("call void @llvm.assume(i1", ir_a.stdout)
 
+    def test_safety_class_c_static_no_alloc_and_heap_clone_promotion(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            negative_cases = [
+                (
+                    "boxed_array.sal",
+                    "#![safety_class(C)]\nmodule c.boxed_arr;\n"
+                    "fn main() { let a = [7; 128]; io::println(a[0]); }\n",
+                    "boxed array",
+                ),
+                (
+                    "boxed_struct.sal",
+                    "#![safety_class(C)]\nmodule c.boxed_obj;\n"
+                    "struct Big { a: [i64; 140]; }\n"
+                    "fn main() { let b = Big { a: [1; 140] }; io::println(b.a[0]); }\n",
+                    "boxed object",
+                ),
+                (
+                    "arc_clone.sal",
+                    "#![safety_class(C)]\nmodule c.arc_clone;\n"
+                    "fn bump(x: Arc<i32>) { let _y = x.clone(); }\n"
+                    "fn main() {}\n",
+                    "clone",
+                ),
+                (
+                    "derive_clone_heap.sal",
+                    "#![safety_class(C)]\nmodule c.derive_clone;\n"
+                    "#[derive(Clone)]\n"
+                    "struct WrapVec { v: Vec<i32>; }\n"
+                    "fn dup(w: WrapVec) { let _c = w.clone(); }\n"
+                    "fn main() {}\n",
+                    "clone",
+                ),
+                (
+                    "option_vec_clone.sal",
+                    "#![safety_class(C)]\nmodule c.opt_vec_clone;\n"
+                    "fn dup(x: Option<Vec<i32>>) { let _y = x.clone(); }\n"
+                    "fn main() {}\n",
+                    "clone",
+                ),
+            ]
+            for fname, code, needle in negative_cases:
+                src = self.write_case(tmp, fname, code)
+                for mode in (
+                    ("check", str(src)),
+                    ("run", "--engine", "ast", str(src)),
+                    ("run", "--engine", "mir", str(src)),
+                    ("emit-llvm", str(src)),
+                ):
+                    with self.subTest(case=fname, mode=mode[0] if mode[0] != "run" else mode[2]):
+                        res = self.run_salus(*mode)
+                        self.assertNotEqual(res.returncode, 0, f"{fname} {mode} unexpectedly passed")
+                        self.assertIn("[E_PROFILE]", res.stderr, f"{fname} {mode}: {res.stderr}")
+                        self.assertIn(needle, res.stderr, f"{fname} {mode}: {res.stderr}")
+
+            # Small stack array and trivial scalar Option<i32>.clone() must remain allowed in Class C.
+            ok_src = self.write_case(
+                tmp,
+                "class_c_stack_ok.sal",
+                "#![safety_class(C)]\nmodule c.stack_ok;\n"
+                "fn main() {\n"
+                "    let a = [7; 4];\n"
+                "    let opt: Option<i32> = Some(9);\n"
+                "    let cloned = opt.clone();\n"
+                "    io::println(a[0]);\n"
+                "    io::println(cloned.unwrap_or(0));\n"
+                "}\n",
+            )
+            self.assert_three_engines(ok_src, "7\n9\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,31 +42,69 @@ std::int32_t wait_fd_poll(int fd, IoInterest interest, IoReactor::TimePoint dead
     }
 }
 
+#if defined(SALUS_REACTOR_KQUEUE) || defined(SALUS_REACTOR_EPOLL)
+struct ThreadWaitBackend {
+    int fd = -1;
+    pid_t pid = 0;
+
+    ~ThreadWaitBackend() { reset(); }
+
+    void reset() noexcept {
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+        pid = 0;
+    }
+
+    int acquire() noexcept {
+        const pid_t cur = ::getpid();
+        if (fd >= 0 && pid == cur) return fd;
+        reset();
+#if defined(SALUS_REACTOR_KQUEUE)
+        const int next = ::kqueue();
+        if (next >= 0) (void)::fcntl(next, F_SETFD, FD_CLOEXEC);
+#elif defined(SALUS_REACTOR_EPOLL)
+        const int next = ::epoll_create1(EPOLL_CLOEXEC);
+#endif
+        if (next >= 0) {
+            fd = next;
+            pid = cur;
+        }
+        return fd;
+    }
+};
+
+thread_local ThreadWaitBackend tls_wait_backend{};
+#endif
+
 #if defined(SALUS_REACTOR_KQUEUE)
 std::int16_t kqueue_filter(IoInterest interest) noexcept {
     return interest == IoInterest::Write ? EVFILT_WRITE : EVFILT_READ;
 }
 
 std::int32_t wait_fd_kqueue(int fd, IoInterest interest, IoReactor::TimePoint deadline) noexcept {
-    const int kq = ::kqueue();
+    const int kq = tls_wait_backend.acquire();
     if (kq < 0) {
         if (errno == EMFILE || errno == ENFILE) return wait_fd_poll(fd, interest, deadline);
         return kIoError;
     }
-    (void)::fcntl(kq, F_SETFD, FD_CLOEXEC);
-    struct KqGuard {
-        int fd;
-        ~KqGuard() {
-            if (fd >= 0) ::close(fd);
-        }
-    } guard{kq};
 
     struct kevent change{};
     EV_SET(&change, static_cast<uintptr_t>(fd), kqueue_filter(interest), EV_ADD | EV_ONESHOT, 0, 0, nullptr);
     bool registered = false;
+    auto cleanup_kqueue = [&]() noexcept {
+        if (!registered) return;
+        struct kevent del{};
+        EV_SET(&del, static_cast<uintptr_t>(fd), kqueue_filter(interest), EV_DELETE, 0, 0, nullptr);
+        (void)::kevent(kq, &del, 1, nullptr, 0, nullptr);
+    };
     for (;;) {
         const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - IoReactor::Clock::now()).count();
-        if (left <= 0) return kIoTimeout;
+        if (left <= 0) {
+            cleanup_kqueue();
+            return kIoTimeout;
+        }
         struct timespec ts{};
         ts.tv_sec = static_cast<time_t>(left / 1000);
         ts.tv_nsec = static_cast<long>((left % 1000) * 1000000LL);
@@ -83,8 +121,14 @@ std::int32_t wait_fd_kqueue(int fd, IoInterest interest, IoReactor::TimePoint de
             }
             return kIoReady;
         }
-        if (ready == 0) return kIoTimeout;
-        if (errno != EINTR) return kIoError;
+        if (ready == 0) {
+            cleanup_kqueue();
+            return kIoTimeout;
+        }
+        if (errno != EINTR) {
+            cleanup_kqueue();
+            return kIoError;
+        }
         registered = false;
     }
 }
@@ -94,25 +138,25 @@ std::uint32_t epoll_mask(IoInterest interest) noexcept {
 }
 
 std::int32_t wait_fd_epoll(int fd, IoInterest interest, IoReactor::TimePoint deadline) noexcept {
-    const int ep = ::epoll_create1(EPOLL_CLOEXEC);
+    const int ep = tls_wait_backend.acquire();
     if (ep < 0) {
         if (errno == EMFILE || errno == ENFILE || errno == ENOSYS) return wait_fd_poll(fd, interest, deadline);
         return kIoError;
     }
-    struct EpGuard {
-        int fd;
-        ~EpGuard() {
-            if (fd >= 0) ::close(fd);
-        }
-    } guard{ep};
 
     epoll_event ev{};
     ev.events = epoll_mask(interest);
     ev.data.fd = fd;
     if (::epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) < 0) {
-        if (errno == EPERM) return wait_fd_poll(fd, interest, deadline);
+        if (errno == EPERM || errno == EEXIST) return wait_fd_poll(fd, interest, deadline);
         return kIoError;
     }
+    struct EpDelGuard {
+        int ep;
+        int fd;
+        ~EpDelGuard() { (void)::epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr); }
+    } del_guard{ep, fd};
+
     for (;;) {
         const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - IoReactor::Clock::now()).count();
         if (left <= 0) return kIoTimeout;

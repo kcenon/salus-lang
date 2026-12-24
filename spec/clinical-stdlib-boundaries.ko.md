@@ -29,6 +29,7 @@
 | **`salus.tls` 바이너리 및 검사 I/O** | `write_bytes` / `write_bytes_hex`는 NUL을 포함한 임의 바이트(`0..255`)를 전송합니다. 스레드별 16진수 버퍼로 원시 바이트를 보존하여 `read_bytes`는 `Result<Vec<i32>?, TlsError>`를, `read_bytes_hex`는 `Result<str?, TlsError>`를 반환합니다. `read_str_checked` / `TlsStream::read_checked`는 `Ok(Some(text))`, 정상 EOF(`Ok(None)`), 타임아웃(`-2`), 잘못된 UTF-8 / EOF 절단(`SALUS_NET_ERR_UTF8 = -11`), TLS/IO 오류(`-6`)를 구분합니다. | 기존 `read_str`은 타임아웃·EOF·오류를 모두 `""`로 돌려주며 하위 호환 용도로만 유지됩니다. |
 | **`salus.http` keep-alive 조기 완료** | 클라이언트 요청 루프(`http_request_impl`, `https_request_impl`)는 `http_response_framing_complete`로 프레이밍을 점진 검사해 헤더와 선언된 `Content-Length`, chunked 종료자(`0\r\n...\r\n`), 또는 본문 없는 상태(`HEAD`/`204`/`304`)가 완료되면 HTTP/1.1 keep-alive 소켓의 서버측 EOF를 기다리지 않고 즉시 반환합니다. | 지속 연결 clinical FHIR/REST 서버에서 인위적인 타임아웃 지연을 막으면서 RFC 9112 smuggling 및 잘못된 chunk 차단을 유지합니다. |
 | **`https_request_profile`** | 명시적 `tls_profile` 인자로 `0`(TLS 1.3 최소, 기본) 또는 `1`(레거시 임상 서버용 TLS 1.2 최소)을 선택하며 NUL 및 헤더 제어문자·공백 검사를 적용합니다. | `https_request` / `https_request_ex`의 TLS 1.3 기본값을 약화시키지 않고 엔드포인트별로만 TLS 1.2를 허용합니다. |
+| **`salus.http` RAII 래퍼** | 이동 전용 `HttpResponse`(`~HttpResponse()` 소멸자가 스코프 종료·패닉 정리 시 0보다 큰 핸들을 자동 닫기, `request_raii`·`https_request_raii`·`request_ex_raii`·`https_request_ex_raii`·`https_request_profile_raii`의 `Result<HttpResponse, HttpError>` 반환). 평문 `request_raii` / `request_ex_raii`는 Class B `[E_PHI]` 차단을 동일하게 적용합니다. | 조기 오류 반환 시 응답 버퍼 누수를 방지하면서 하위 호환 원시 핸들 API를 함께 유지합니다. |
 
 ## 4. 임상 파싱 · 암호화 · TUI 텍스트 경계
 
@@ -43,6 +44,9 @@
   - `Hl7ErrDetail`, `is_valid_err_severity`(`E`·`W`·`I`·`F`), `build_ack_with_err`·`build_ack_with_err_at`는 구조화된 `ERR` 세그먼트(`ERR-2` 위치, `ERR-3` 코드, `ERR-4` 심각도, `ERR-8` 이스케이프된 진단 메시지)를 생성하고 잘못된 심각도 및 구분자·제어문자 인젝션을 차단합니다.
 - **`salus.tui`**:
   - `buffer_draw_text`는 `is_attachable_combining_cp`를 통해 비제어 결합 부호, NFD 한글 자모 중·종성(`U+1160..U+11FF`), 이형 선택자를 직전 셀(`x_limit` 마지막 열 직후 포함, 셀당 `<= 32`바이트 상한)에 결합하고, C0/C1 제어 문자와 ZWSP/ZWJ/LRM/RLM(`U+200B..U+200F`), 양방향 제어(`U+202A..U+202E`, `U+2060..U+206F`), BOM(`U+FEFF`)은 제거합니다.
+- **`salus.workflow` 및 `salus.audit`**:
+  - `salus.workflow`는 순수 3-엔진(`#![safety_class(B)]`)으로 유지되며 [`spec/gateway-transitions.md`](gateway-transitions.md) §2에 따라 `GatewayState`(12-상태), `GatewayEvent`(10-이벤트), `VersionBump`(`Archiving`/`Sending`) 시 `redecide_flagged`를 `PendingReceipt`로 강제 라우팅하는 `gateway_step`을 제공합니다.
+  - `salus.audit`는 비공개 필드의 선형 비복사 `DecisionRef`와 `PendingDecisionRef`를 제공하며, PHI 없는 감사 로그를 먼저 기록하는 `decide` 및 `decide_emergency`만 이를 발급해 `apply_decision` / `apply_emergency_decision`에서 단 한 번 소비하도록 강제합니다(`CL-28` 시제품 경계).
 
 ## 5. 검증 및 커버리지 경계
 
