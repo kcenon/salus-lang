@@ -679,6 +679,8 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 - 점 경로의 끝이 모듈을 가리키면 모듈 한정자를 만들고, 모듈이 아니면 바로 앞 모듈에서 공개된 항목을 선택합니다. 두 해석이 모두 가능해 모호한 경우 `E_NAME` 오류가 발생하며, `.{이름}` 문법으로 항목을 명확히 지정할 수 있습니다.
 - 다른 모듈에서 `export`하지 않은 이름이나 비공개 필드에 접근하면 `E_MODULE_PRIVATE` 오류로 차단됩니다.
 - 이름이 같은 구조체라도 정의된 모듈이 다르면 서로 다른 타입입니다.
+- **일반 `type` 별칭(alias)**: 모듈 또는 블록 내부에 `type Alias = TargetType;`을 선언해 클로저를 제외한 모든 타입의 투명 별칭을 정의할 수 있습니다. 전방 참조를 허용하고 순환 별칭은 `E_TYPE`으로 차단하며, `export type`은 비공개 대상 타입 노출 시 `E_MODULE_PRIVATE`을 보고합니다. 구조체 리터럴·열거형 변형·연관 함수·범위 생성자·좌표계 마커·`impl`에서도 원래 타입으로 투명하게 풀립니다.
+- **테스트 전용 항목(`#[test_only]`)**: `fn`·`struct`·`enum`·`type`·`const`·구조체 메서드에 `#[test_only]`를 붙이면 `#[test]`·다른 `#[test_only]`·`dev.*` 모듈·REPL에서는 사용할 수 있지만 제품 코드에서 참조하면 `E_PROFILE`로 차단되고 `--release` LLVM IR에서 제거됩니다(`salus trace`와 Class B/C `#[req]` 검사에서도 면제됩니다).
 - import한 모듈 내부에서 발생한 오류는 해당 모듈 파일의 행·열 위치로 보고됩니다.
 
 더 큰 예제는 [`examples/modules/`](../../examples/modules/)에, 전체 규칙은 [사용법의 모듈 절](../usage.ko.md#여러-파일을-모듈로-나누어-호출하기)에 있습니다.

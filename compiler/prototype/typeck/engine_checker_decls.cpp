@@ -317,6 +317,8 @@ const Constant* Checker::named_constant(const Expr& e) const {
     if (!constant.exported && constant.pos.file != e.pos.file)
         fail(e.pos, "E_MODULE_PRIVATE", "`" + constant.name + "` is private to module `" +
              program_.modules.at(constant.pos.file).name + "`; declare it `export const` to use it from another module");
+    if (constant.is_test_only && !in_test_context(e.pos.file))
+        fail(e.pos, "E_PROFILE", "cannot use #[test_only] constant `" + constant.name + "` in product code [CL-20]");
     return &constant;
 }
 
@@ -324,6 +326,7 @@ ExprInfo Checker::evaluate_constant(const Constant& constant, Position use) {
     if (const auto it = constant_values_.find(&constant); it != constant_values_.end()) return it->second;
     if (!pending_constants_.insert(&constant).second)
         fail(use, "E_TYPE", "cyclic initializer for constant `" + constant.name + "`");
+    const TestOnlyDeclScope test_scope(*this, constant.is_test_only);
     const Type type = resolve_type(constant.type);
     ExprInfo value;
     if (!constant.initializer) {
@@ -977,6 +980,7 @@ const StructInfo& Checker::structure_instance(const StructInfo& origin, std::vec
     for (std::size_t i = 1; i < arguments.size(); ++i) info.extra_type_arguments.push_back(arguments[i]);
     active_structure_instances_.insert(&decl);
     try {
+        const TestOnlyDeclScope test_scope(*this, decl.is_test_only);
         const MethodTypeBinding binding = make_type_binding(params, arguments);
         const StructureFieldContext fields(*this, binding);
         collect_fields(info, decl.fields, decl.name);
@@ -1040,19 +1044,26 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         for (const auto raw_arg : raw_args) {
             resolved_args.push_back(scoped_type(raw_arg, pos));
         }
-        return &structure_instance(*origin, std::move(resolved_args), pos);
+        return check_test_only_type(&structure_instance(*origin, std::move(resolved_args), pos), pos);
     }
+    const auto resolve_if_alias = [&](const StructInfo* info) -> const StructInfo* {
+        check_test_only_type(info, pos);
+        if (info && info->decl && info->decl->type_alias) {
+            (void)resolve_type_alias(const_cast<StructInfo&>(*info), pos);
+        }
+        return info;
+    };
     const auto sep = path.find("::");
     if (sep == std::string::npos) {
         if (local_types_)
-            if (const auto* local = local_types_->find(path)) return *local;
+            if (const auto* local = local_types_->find(path)) return resolve_if_alias(*local);
         const auto it = analysis_.structures.find(scoped_name(pos.file, path));
-        if (it != analysis_.structures.end()) return &it->second;
+        if (it != analysis_.structures.end()) return resolve_if_alias(&it->second);
         if (concept_probe_ && path.starts_with("__salus_c")) {
             const auto wit = analysis_.structures.find(scoped_name(concept_probe_file_, path));
-            if (wit != analysis_.structures.end()) return &wit->second;
+            if (wit != analysis_.structures.end()) return resolve_if_alias(&wit->second);
         }
-        if (const auto* selected = selected_type(path, pos)) return selected;
+        if (const auto* selected = selected_type(path, pos)) return resolve_if_alias(selected);
         if (path == "Error") return checked_error_type().structure;
         if (path == "ParseError") return parse_error_type().structure;
         if (path == "LockError") return lock_error_type().structure;
@@ -1070,7 +1081,7 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
     }
     const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2);
     if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
-    if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return info;
+    if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return resolve_if_alias(info);
     if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
     fail(pos, "E_NAME",
          "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
@@ -1137,11 +1148,130 @@ void Checker::require_visible(const Type& type, Position at, const std::string& 
     if (!structure) return;
     const Structure& decl = *structure->decl;
     if (decl.exported || decl.pos.file == at.file) return;
-    const std::string category = decl.range_type ? "type" : decl.variants ? "enum" : "struct";
+    const std::string category = (decl.range_type || decl.type_alias) ? "type" : decl.variants ? "enum" : "struct";
     fail(at, "E_MODULE_PRIVATE",
          what + " exposes `" + type_text(type) + "`, whose " + category +
              " is private to its module; the module must declare `export " + category + " " +
              decl.name + "` or keep such values inside the module");
+}
+
+void Checker::require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const {
+    const Type& leaf = leaf_type(type);
+    if (leaf.kind == Kind::RawPtr && leaf.element) {
+        require_exported_alias_target_visible(*leaf.element, at, alias_name);
+        return;
+    }
+    if ((leaf.kind == Kind::Cell || leaf.kind == Kind::Channel || leaf.kind == Kind::Phi) && leaf.element) {
+        require_exported_alias_target_visible(*leaf.element, at, alias_name);
+        return;
+    }
+    auto check_marker = [&](const std::shared_ptr<const CoordinateMarker>& marker_opt) {
+        if (!marker_opt) return;
+        const CoordinateMarker& marker = *marker_opt;
+        if (marker.local)
+            fail(at, "E_MODULE_PRIVATE",
+                 "exported type alias `" + alias_name + "` cannot refer to local coordinate marker `" + marker.name + "`");
+        const auto it = analysis_.structures.find(scoped_name(marker.file, marker.name));
+        if (it != analysis_.structures.end() && it->second.decl && !it->second.decl->exported) {
+            fail(at, "E_MODULE_PRIVATE",
+                 "exported type alias `" + alias_name + "` cannot refer to private type `" +
+                     it->second.decl->name + "` of the same module; declare it `export`");
+        }
+    };
+    if (leaf.kind == Kind::Point || leaf.kind == Kind::Affine) check_marker(leaf.frame.marker);
+    if (leaf.kind == Kind::Affine) check_marker(leaf.target.marker);
+    if (is_checked_result(leaf)) {
+        require_exported_alias_target_visible(result_success_type(*leaf.structure), at, alias_name);
+        require_exported_alias_target_visible(result_error_type(*leaf.structure), at, alias_name);
+        return;
+    }
+    if (is_option(leaf)) {
+        require_exported_alias_target_visible(option_payload(*leaf.structure), at, alias_name);
+        return;
+    }
+    const auto* structure = (leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue) ? leaf.structure : nullptr;
+    if (!structure) return;
+    if (structure->tuple) {
+        for (const Type& field : structure->fields)
+            require_exported_alias_target_visible(field, at, alias_name);
+        return;
+    }
+    if (structure->vector_element) {
+        require_exported_alias_target_visible(*structure->vector_element, at, alias_name);
+        return;
+    }
+    if (structure->arc) {
+        require_exported_alias_target_visible(structure->fields.front(), at, alias_name);
+        return;
+    }
+    if (structure->sync_kind != StructInfo::SyncKind::None) {
+        if (structure->sync_payload)
+            require_exported_alias_target_visible(*structure->sync_payload, at, alias_name);
+        return;
+    }
+    if (structure == checked_error_type().structure ||
+        structure == parse_error_type().structure ||
+        structure == lock_error_type().structure) {
+        return;
+    }
+    if (structure->type_argument) {
+        for (const auto& arg : structure->all_type_arguments())
+            require_exported_alias_target_visible(arg, at, alias_name);
+    }
+    if (!structure->decl || structure->decl->exported) return;
+    const std::string category = structure->decl->range_type ? "type" : structure->decl->variants ? "enum" : "struct";
+    fail(at, "E_MODULE_PRIVATE",
+         "exported type alias `" + alias_name + "` cannot refer to private " + category + " `" +
+             structure->decl->name + "` of the same module; declare it `export " + category + " " +
+             structure->decl->name + "`");
+}
+
+const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) const {
+    if (info.alias_state == StructInfo::AliasState::Resolved) return *info.aliased_type;
+    if (info.alias_state == StructInfo::AliasState::Resolving)
+        fail(use_pos, "E_TYPE", "cyclic type alias `" + info.decl->name + "`");
+    info.alias_state = StructInfo::AliasState::Resolving;
+    struct AliasAttempt {
+        StructInfo& info;
+        ~AliasAttempt() {
+            if (info.alias_state != StructInfo::AliasState::Resolved)
+                info.alias_state = StructInfo::AliasState::None;
+        }
+    } attempt{info};
+    const TestOnlyDeclScope test_scope(*this, info.decl->is_test_only);
+    struct ModuleAliasScope {
+        const Checker& checker;
+        const LocalTypes* previous_locals;
+        const MethodTypeBinding* previous_binding;
+        ModuleAliasScope(const Checker& c)
+            : checker(c),
+              previous_locals(std::exchange(c.local_types_, nullptr)),
+              previous_binding(std::exchange(c.type_binding_, nullptr)) {}
+        ~ModuleAliasScope() {
+            checker.type_binding_ = previous_binding;
+            checker.local_types_ = previous_locals;
+        }
+    } mod_scope(*this);
+    Type resolved = scoped_type(info.decl->type_alias->name, info.decl->type_alias->pos);
+    if (leaf_type(resolved).kind == Kind::Closure)
+        fail(info.decl->type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+    if (info.decl->exported)
+        require_exported_alias_target_visible(resolved, info.decl->type_alias->pos, info.decl->name);
+    info.aliased_type = std::move(resolved);
+    info.alias_state = StructInfo::AliasState::Resolved;
+    info.state = StructInfo::State::Ready;
+    info.depth = 1;
+    return *info.aliased_type;
+}
+
+const StructInfo* Checker::unwrap_alias_struct(const StructInfo* info, Position pos) const {
+    while (info && info->decl && info->decl->type_alias) {
+        const Type& target = resolve_type_alias(const_cast<StructInfo&>(*info), pos);
+        if ((target.kind != Kind::Struct && target.kind != Kind::RangeValue) || !target.structure)
+            return nullptr;
+        info = target.structure;
+    }
+    return info;
 }
 
 void Checker::resolve_layout(StructInfo& info, int nesting) const {
@@ -1316,6 +1446,11 @@ void Checker::collect_structures() {
             }
             continue;
         }
+        const TestOnlyDeclScope test_scope(*this, decl.is_test_only);
+        if (decl.type_alias) {
+            (void)resolve_type_alias(info, decl.pos);
+            continue;
+        }
         if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
         collect_fields(info, decl.fields, decl.name);
         if (!decl.variants) continue;
@@ -1334,7 +1469,8 @@ void Checker::collect_structures() {
     structures_collected_ = true;
     for (auto& entry : analysis_.structures) {
         auto& info = entry.second;
-        if (info.decl->type_parameter) continue;
+        if (info.decl->type_parameter || info.decl->type_alias) continue;
+        const TestOnlyDeclScope test_scope(*this, info.decl->is_test_only);
         resolve_layout(info, 0);
         if (info.repr_c) {
             if (info.decl->marker)
@@ -1446,13 +1582,20 @@ void Checker::collect_structures() {
 }
 
 void Checker::declare_local_structure(const Statement& statement, LocalTypes& scope) {
-    const bool is_marker = !statement.omitted_structure_body && !statement.range_type;
+    const bool is_marker = !statement.omitted_structure_body && !statement.range_type && !statement.type_alias;
     if (statement.omitted_structure_body && !doc_omissions_)
         fail(*statement.omitted_structure_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
     require_user_structure_name(statement.name, statement.pos);
     if (scope.locals.contains(statement.name))
-        fail(statement.pos, "E_NAME", std::string(is_marker ? "marker" : "struct") +
+        fail(statement.pos, "E_NAME", std::string(statement.type_alias ? "type" : is_marker ? "marker" : "struct") +
              " `" + statement.name + "` is declared twice in this block");
+    std::optional<Type> aliased;
+    if (statement.type_alias) {
+        Type resolved = resolve_type(*statement.type_alias);
+        if (leaf_type(resolved).kind == Kind::Closure)
+            fail(statement.type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+        aliased = std::move(resolved);
+    }
     const auto range = statement.range_type ?
         std::optional{resolve_bounded_range(*statement.range_type)} : std::nullopt;
     const auto [definition, added] = local_declarations_.try_emplace(&statement, nullptr);
@@ -1466,7 +1609,12 @@ void Checker::declare_local_structure(const Statement& statement, LocalTypes& sc
     marker.declaration.marker = is_marker;
     marker.declaration.omitted_body = statement.omitted_structure_body;
     marker.declaration.range_type = statement.range_type;
+    marker.declaration.type_alias = statement.type_alias;
     marker.info.bounded_range = range;
+    if (aliased) {
+        marker.info.alias_state = StructInfo::AliasState::Resolved;
+        marker.info.aliased_type = std::move(aliased);
+    }
     const std::string& module = statement.pos.file == 0 ? program_.module_name :
                                 program_.modules.at(statement.pos.file).name;
     marker.info.decl = &marker.declaration;
@@ -1610,15 +1758,19 @@ void Checker::collect_signatures() {
         }
         if (!base_target)
             fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
+        check_test_only_type(base_target, impl_decl.target_pos);
+        base_target = unwrap_alias_struct(base_target, impl_decl.target_pos);
+        if (!base_target)
+            fail(impl_decl.target_pos, "E_TYPE", "type `" + impl_decl.target_type + "` in impl is not a struct or enum");
         if (base_target->decl->pos.file != impl_decl.pos.file && !base_target->decl->exported) {
             fail(impl_decl.target_pos, "E_MODULE_PRIVATE",
-                 "struct `" + impl_decl.target_type + "` is private to its module; declare it `export struct`");
+                 "struct `" + base_target->decl->name + "` is private to its module; declare it `export struct`");
         }
-        if (!base_target->decl->type_parameter && !impl_decl.target_type_args.empty()) {
+        if ((!base_target->decl->type_parameter || base_target->type_argument) && !impl_decl.target_type_args.empty()) {
             fail(impl_decl.target_pos, "E_TYPE",
                  "type `" + impl_decl.target_type + "` does not take type arguments");
         }
-        if (base_target->decl->type_parameter && impl_decl.target_type_args.empty()) {
+        if (base_target->decl->type_parameter && !base_target->type_argument && impl_decl.target_type_args.empty()) {
             fail(impl_decl.target_pos, "E_TYPE",
                  "generic type `" + impl_decl.target_type + "` requires type arguments in impl");
         }
@@ -2218,6 +2370,7 @@ void Checker::collect_signatures() {
 }
 
 void Checker::collect_signature(const Function& fn) {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     if (fn.type_parameter && fn.is_constexpr)
         fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
     if (fn.type_parameter && fn.is_test)
@@ -2327,6 +2480,7 @@ void Checker::declare_local_function(const Function& fn, LocalFunctions& names) 
     if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
     if (!names.locals.emplace(fn.name, &fn).second)
         fail(fn.pos, "E_NAME", "function `" + fn.name + "` is declared twice in this block");
+    if (in_test_only_function()) test_only_locals_.insert(&fn);
     if (analysis_.signatures.contains(&fn)) return;
     collect_signature(fn);
     analysis_.local_functions.push_back(&fn);
@@ -2357,6 +2511,9 @@ void Checker::check_main() {
              "the program has no entry point; add `fn main() { ... }`");
     }
     const Function& fn = *it->second;
+    if (fn.is_test_only) {
+        fail(fn.pos, "E_PROFILE", "`main` cannot be marked #[test_only]");
+    }
     if (fn.type_parameter) {
         fail(fn.pos, "E_TYPE",
              "`main` cannot declare type parameters; declare it as `fn main()`");
@@ -2384,6 +2541,8 @@ void Checker::check_default(const Function& value, const Function& owner, std::s
         fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
     analysis_.signatures.emplace(&value, Signature{{}, expected});
     checking_defaults_.insert(&value);
+    const TestOnlyDeclScope test_scope(
+        *this, owner.is_test || owner.is_test_only || test_only_locals_.contains(&owner));
     const FunctionBodyContext boundary(*this, value, false, owner.local);
     const Expr& expression = value.default_expression();
     const Type actual = check_expected(expression, Scope{}, expected);
@@ -2417,6 +2576,7 @@ void Checker::check_function_body(const Function& fn) {
 }
 
 void Checker::check_body(const Function& fn) try {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
     const Signature& sig = analysis_.signatures.at(&fn);
     uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
@@ -2562,6 +2722,7 @@ void Checker::finish_result(const Type& success, Position pos) {
 }
 
 void Checker::infer_result(const Function& fn, Position at) try {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     auto [phase, added] = inference_.try_emplace(&fn, Inference::Checking);
     if (!added) {
         if (phase->second == Inference::Failed) fail(at, "E_TYPE", "cannot use the invalid inferred result of `" + fn.name + "`");
@@ -3852,6 +4013,7 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     fn.name = "<async-move@" + position_text(e.pos) + ">";
     fn.result = {e.pos, "void"};
     fn.is_async = fn.local = fn.owned_future_body = true;
+    fn.is_test_only = in_test_only_function();
     fn.body = e.body;
     Signature signature;
     signature.result = simple_type(Kind::Never); // 아직 반환형을 결정하지 않았다.
@@ -3923,6 +4085,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     closure.environment.info.state = StructInfo::State::Ready;
     fn.local = !moving;
     fn.is_async = e.closure_async;
+    fn.is_test_only = in_test_only_function();
     fn.annotated_move_closure = moving && !e.closure_result.name.empty();
     fn.body = e.body;
     Signature signature;

@@ -137,6 +137,8 @@ struct StructInfo : FieldLayout {
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
     std::vector<Type> extra_type_arguments{};
     const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
+    enum class AliasState : std::uint8_t { None, Resolving, Resolved } alias_state = AliasState::None;
+    std::optional<Type> aliased_type{};
 
     const Function* effective_destructor() const {
         if (specialized_destructor) return specialized_destructor;

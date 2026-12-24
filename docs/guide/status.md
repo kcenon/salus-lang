@@ -34,7 +34,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 
 | Area | Implemented Scope |
 |---|---|
-| **Basics** | Modules, functions, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` bitwise & shift ops, `if`/`return` expressions, `while`/`for`/`loop`, `const` and `constexpr fn`, checked integer overflow and finiteness checks on unit quantities |
+| **Basics** | Modules, functions, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` bitwise & shift ops, general `type` aliases (`type Alias = TargetType;` in module & local scope), `if`/`return` expressions, `while`/`for`/`loop`, `const` and `constexpr fn`, checked integer overflow and finiteness checks on unit quantities |
 | **Data & Generics** | Structs (`&self`, `&mut self`, `self`, `~T()` destructors), nested multi-parameter generic structs/enums/functions, generic destructors, concrete/generic/cross-file `impl`, `concept` with typed associated types & cycle guard, `#[derive(Clone)]` (primitives, `String`, `Vec`, `Arc`, `Option`, nested & generic structs) + `Vec::clone()`/`Option::clone()`, arrays (`[T; N]` indexed assignment), tuples, `Vec<T>` (`map`/`filter`/`retain`/`clone`), `Bytes` |
 | **Patterns** | Exhaustive `match` (literals, ranges, strings, generic & non-generic enums, `\|`, guards, borrowed scalar deref), `if let`, `while let`, `let ... else` |
 | **Safety Types** | UCUM unit quantities (31 curated atoms, exponents, `mcg` alias, `cc` ban, `Quantity` polymorphism, semantic units `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal range types (integer & `f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>` (pure `Phi::map` + audited `reveal`), `#![safety_class(A\|B\|C)]` static profiles |
@@ -46,7 +46,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 | Component | Status |
 |---|---|
 | **Three Execution Engines** | AST interpreter, MIR interpreter, LLVM native AOT compiler (`salus build`, `--release`); differential parity via `salus test --engines=both` |
-| **Testing & Traceability** | `#[test]`, requirements traceability (`salus trace`, `--impact`), project verification (`salus verify`), package lock/vendor (`salus pkg`) |
+| **Testing & Traceability** | `#[test]`, `#[test_only]` (`fn`/`struct`/`enum`/`type`/`const`/methods; stripped under `--release`), requirements traceability (`salus trace`, `--impact`), project verification (`salus verify`), package lock/vendor (`salus pkg`) |
 | **Debugging & Replay** | Multi-file MIR source debugger (breakpoints, conditions, watch, live reload), schedule exploration, encrypted execution record/replay |
 | **Runtime Backends** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` files + `monocypher.c` + 5 standalone `*_shim.c` C99 shims) and opt-in `kcenon` C++20/C++23 static-link adapters (**9 repos**) behind 9 headers in `runtime/abi/salus_rt_*.h` |
 | **VS Code Extension** | Diagnostics, run/build, Test Explorer, DAP debugging, go-to-definition, formatting, schedule exploration, recording replay (`0.2.0` pre-release aligned with `VERSION` `0.2.0-alpha.4`; `darwin-arm64` & `linux-x64` VSIX verified) |
@@ -54,7 +54,7 @@ Key architectural capabilities added beyond the initial P1a baseline:
 ## What Is Still Missing
 
 - **Language**:
-  - **Planned before v1 (explicit priority)**: **P1** `&[T]` slices (zero-copy byte/protocol views) and explicit FFI-width `usize`; **P2** narrow integer/text primitives (`i8`, `i16`, `char`) and general `type` aliases.
+  - **Planned before v1 (explicit priority)**: **P1** `&[T]` slices (zero-copy byte/protocol views) and explicit FFI-width `usize`; **P2** narrow integer/text primitives (`i8`, `i16`, `char`).
   - **Post-v1 / deferred**: `i128`, `u128`, `isize`, storing references inside structs, async `&mut self` / storable borrowed futures, and general compile-time macros.
 - **Medical Product Libraries**: Production-certified `med.hl7`, `med.fhir`, `med.pacs`, and `med.workflow` APIs. Current standalone shims and `kcenon` adapters are prototype runtime layers for synthetic data and integration testing only.
 - **Regulatory Tooling**: Formal P5 regulatory validation of `audit`/`evidence` packages, compiler tool qualification, and external penetration/regulatory review (prototype `salus new`, `lsp`, `bindgen`, `lint`, `doc`, `sbom`, `provenance`, `verify-binary`, `seal`/`unseal`, `coverage-matrix`, `audit`/`evidence`, and GitHub OIDC/Sigstore release attestation already exist).

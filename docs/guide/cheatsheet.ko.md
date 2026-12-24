@@ -61,6 +61,7 @@
 | 소멸자 | `~Guard() { … }` |
 | 타입 매개변수 | `struct Tagged<T> { value: T; }` → `Tagged::<i32> { value: 7 }` |
 | 열거형 | `enum Job { Idle, Queued(i32), Held { count: i32, retry: bool } }` → `Job::Queued(3)` |
+| 타입 별칭 | `type DoseMg = f64[mg];` · 모듈·지역 스코프의 일반 타입 별칭(전방 참조 허용, 순환 거부) |
 
 ## 안전 타입
 
@@ -108,6 +109,7 @@
 | 어트리뷰트 | 적용 대상 |
 |---|---|
 | `#[test]` | 인자 없는 테스트 함수 |
+| `#[test_only]` | 테스트·개발 전용 `fn`·`struct`·`enum`·`type`·`const`·메서드 (제품 코드 금지, `--release` IR에서 제거) |
 | `#[req("ID")]` | 요구사항을 구현하는 함수 |
 | `#[risk_control("ID", hazard = "HZ-…")]` | 위험 통제를 구현하는 함수 |
 | `#[verifies("ID", …)]` | 해당 ID를 검증하는 테스트 함수 |

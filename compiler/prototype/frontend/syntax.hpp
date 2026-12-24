@@ -204,6 +204,7 @@ struct Statement {
     std::optional<Position> omitted_structure_body{};
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
+    std::optional<TypeRef> type_alias{};
     Position name_pos{};
     std::optional<PlaintextAllow> plaintext_allow{};
 };
@@ -226,6 +227,7 @@ struct Function {
     bool is_async = false;           // 'async fn'으로 선언되었다.
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
+    bool is_test_only = false;       // 제품 코드와 릴리스 바이너리에서 제외되는 #[test_only] 항목이다.
     bool is_init = false;            // #[init] 초기화 단계 함수 (Class C 동적 할당 허용)
     TraceLinks trace;
     // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
@@ -287,9 +289,11 @@ struct Structure {
     std::optional<FieldName> type_parameter{};
     std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
+    std::optional<TypeRef> type_alias{};
     std::vector<FieldName> derives{};
     bool repr_c = false;
     std::optional<Position> repr_pos{};
+    bool is_test_only = false;
 
     std::vector<FieldName> all_type_parameters() const {
         std::vector<FieldName> out;
@@ -398,6 +402,7 @@ struct Constant {
     TypeRef type;
     std::optional<Expr> initializer; // 명시 등록된 문서 모듈의 불투명 선언만 비어 있다.
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct ConceptMethod {
@@ -414,6 +419,7 @@ struct ConceptDecl {
     std::vector<FieldName> associated_types;
     std::vector<ConceptMethod> methods;
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct ImplDecl {
@@ -436,6 +442,7 @@ struct ExternFunction {
     std::vector<Parameter> params;
     TypeRef result;
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct Program {

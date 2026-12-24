@@ -107,6 +107,7 @@ public:
                 parameter += ">";
             }
             const auto description = s.range_type ? "type " + s.name + " = " + s.range_type->base.name :
+                s.type_alias ? "type " + s.name + " = " + s.type_alias->name :
                 (s.variants ? "enum " : "struct ") + s.name + parameter;
             const int id = add(s.name, description,
                                s.variants ? Enum : Struct, s.pos);
@@ -352,6 +353,7 @@ private:
                 const auto end = syntax_.local_type_ends.find(st.pos);
                 if (end != syntax_.local_type_ends.end()) {
                     const auto description = st.range_type ? "type " + st.name + " = " + st.range_type->base.name :
+                        st.type_alias ? "type " + st.name + " = " + st.type_alias->name :
                         "struct " + st.name;
                     const int id = add(st.name, description, Struct, st.pos, parent);
                     marker_symbols_[st.name].emplace_back(Span{symbols[id].range.end, end->second}, id);

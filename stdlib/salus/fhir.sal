@@ -1714,3 +1714,44 @@ export fn validate_against_profile_bundle(resource_json: str, bundle_json: str, 
     }
     return make_profile_invalid(profile_url, "ERR_IG_PROFILE_NOT_FOUND", profile_url);
 }
+
+/// Linear verification gate that keeps unverified external FHIR payloads opaque until explicitly checked.
+export struct Unverified<T> {
+    inner: T;
+
+    #[req("REQ-MED-FHIR")]
+    export fn verify(self, checked: bool, reason: str) -> Result<T, FhirError> {
+        if !checked {
+            return Err(FhirError { code: "E_FHIR_UNVERIFIED", detail: reason });
+        }
+        return Ok(self.inner);
+    }
+}
+
+/// Wraps an unverified payload before validation/verification (fail-closed boundary).
+#[req("REQ-MED-FHIR")]
+export fn unverified<T>(value: T) -> Unverified<T> {
+    return Unverified::<T> { inner: value };
+}
+
+/// Three-outcome HTTP write classification preserving uncertainty instead of folding timeouts into failure (CL-53).
+export enum WriteOutcome {
+    Committed(str),
+    Rejected(str),
+    Uncertain(str),
+}
+
+/// Classifies an HTTP write attempt into `Committed` (2xx), `Rejected` (4xx), or `Uncertain` (5xx/timeout/no response).
+#[req("REQ-MED-FHIR")]
+export fn classify_http_write(status: i32, has_response: bool, detail: str) -> WriteOutcome {
+    if !has_response {
+        return WriteOutcome::Uncertain(detail);
+    }
+    if status >= 200 && status <= 299 {
+        return WriteOutcome::Committed(detail);
+    }
+    if status >= 400 && status <= 499 {
+        return WriteOutcome::Rejected(detail);
+    }
+    return WriteOutcome::Uncertain(detail);
+}

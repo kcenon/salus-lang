@@ -679,6 +679,8 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 - If the end of a dotted path resolves to a module, it creates a module qualifier; otherwise it selects an exported item from the preceding module. If both are possible, `E_NAME` is reported. Use `.{name}` to select an item explicitly.
 - Accessing unexported items or private fields from another module is rejected with `E_MODULE_PRIVATE`.
 - Structs with the same name defined in different modules are distinct types.
+- **General `type` aliases**: `type Alias = TargetType;` (module-level or block-local) creates a transparent alias to any non-closure type, supporting forward references and cycle detection (`E_TYPE`); `export type` aliases require every referenced target type to be `export` (`E_MODULE_PRIVATE`), and aliases unwrap transparently for struct literals, enum variants, associated calls, range constructors, coordinate markers, and `impl`.
+- **Test-only items (`#[test_only]`)**: Mark test/dev helper `fn`, `struct`, `enum`, `type`, `const`, or struct methods with `#[test_only]` to allow calls inside `#[test]`, other `#[test_only]`, `dev.*` modules, and the REPL while rejecting product-code references with `E_PROFILE` and excluding test-only items from `salus build --release` binaries (also exempted from `#[req]` in `salus trace` and Class B/C profile checks).
 - Errors inside an imported module are reported with that module file's line and column.
 
 A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#splitting-code-across-multiple-files-into-modules).

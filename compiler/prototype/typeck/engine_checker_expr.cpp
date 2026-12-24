@@ -986,16 +986,25 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
         const std::string type_part = path.substr(0, last);
         if (type_part.find('<') != std::string::npos && type_part.ends_with('>')) {
             const StructInfo* info = nominal(type_part, pos, TypeLookup::Ordinary);
-            return info && info->decl->variants ? info : nullptr;
+            return info && info->decl->variants ? check_test_only_type(info, pos) : nullptr;
         }
     }
     if (sep == last) {
         const std::string name = path.substr(0, sep);
-        if (local_types_ && local_types_->find(name)) return nullptr;
-        const auto it = analysis_.structures.find(scoped_name(pos.file, name));
-        if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
-        if (const auto* selected = selected_type(name, pos))
-            return selected->decl->variants ? selected : nullptr;
+        const StructInfo* orig = nullptr;
+        if (local_types_) {
+            if (const auto* local = local_types_->find(name)) orig = *local;
+        }
+        if (!orig && !(local_types_ && local_types_->find(name))) {
+            const auto it = analysis_.structures.find(scoped_name(pos.file, name));
+            if (it != analysis_.structures.end()) orig = &it->second;
+            else orig = selected_type(name, pos);
+        }
+        if (orig) {
+            check_test_only_type(orig, pos);
+            const StructInfo* unwrapped = unwrap_alias_struct(orig, pos);
+            return unwrapped && unwrapped->decl->variants ? unwrapped : nullptr;
+        }
         if (name == "Error" && !imported_module(name, path, pos)) return checked_error_type().structure;
         if (name == "ParseError" && !imported_module(name, path, pos)) return parse_error_type().structure;
         if (name == "LockError" && !imported_module(name, path, pos)) return lock_error_type().structure;
@@ -1005,8 +1014,12 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
     const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2, last - sep - 2);
     // `Point3::<Lps>::new` 같은 내장 경로는 식별자 셋으로 이루어지지 않는다.
     if (!is_identifier(qualifier) || !is_identifier(name) || !is_identifier(path.substr(last + 2))) return nullptr;
-    const StructInfo* owner = foreign_type(qualifier, name, path, pos);
-    if (owner && !owner->decl->variants) {
+    const StructInfo* orig = foreign_type(qualifier, name, path, pos);
+    if (!orig) return nullptr;
+    check_test_only_type(orig, pos);
+    const StructInfo* owner = unwrap_alias_struct(orig, pos);
+    if (!owner) return nullptr;
+    if (!owner->decl->variants) {
         fail(pos, "E_TYPE",
              "`" + qualifier + "::" + name + "` is a struct; only an enum variant is written `module::Type::Variant`");
     }
@@ -1021,14 +1034,22 @@ const Function* Checker::associated_callee(const std::string& path, Position pos
     const StructInfo* owner = nullptr;
     if (first == last) {
         const std::string name = path.substr(0, first);
-        if (!is_identifier(name) || (local_types_ && local_types_->find(name))) return nullptr;
-        const auto local = analysis_.structures.find(scoped_name(pos.file, name));
-        owner = local == analysis_.structures.end() ? selected_type(name, pos) : &local->second;
+        if (!is_identifier(name)) return nullptr;
+        if (local_types_) {
+            if (const auto* local = local_types_->find(name)) owner = *local;
+        }
+        if (!owner && !(local_types_ && local_types_->find(name))) {
+            const auto local = analysis_.structures.find(scoped_name(pos.file, name));
+            owner = local == analysis_.structures.end() ? selected_type(name, pos) : &local->second;
+        }
     } else {
         const std::string qualifier = path.substr(0, first), name = path.substr(first + 2, last - first - 2);
         if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
         owner = foreign_type(qualifier, name, path, pos);
     }
+    if (!owner) return nullptr;
+    check_test_only_type(owner, pos);
+    owner = unwrap_alias_struct(owner, pos);
     if (!owner || owner->decl->variants) return nullptr;
     const auto& decl = *owner->decl;
     const auto found = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + member));
@@ -1183,6 +1204,8 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
     }
     const StructInfo* found = nominal(e.text, e.pos);
     if (!found) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
+    found = unwrap_alias_struct(found, e.pos);
+    if (!found) fail(e.pos, "E_TYPE", "type `" + e.text + "` is not a struct");
     const StructInfo& structure = *found;
     if (structure.decl->type_parameter && !structure.type_argument)
         fail(e.pos, "E_TYPE", "generic struct `" + e.text + "` requires one type argument");

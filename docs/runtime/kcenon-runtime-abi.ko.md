@@ -24,7 +24,7 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 | R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
-| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
+| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` (`salus_rt_db_open_wal_exclusive` · `SALUS_DB_ERR_LOCKED = -9` 포함) | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL + POSIX `fcntl` 잠금) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 | R6 (문자셋) | `runtime/abi/salus_rt_ksx1001.h` | KS X 1001 (`ISO 2022 IR 149`) BMP 변환 도우미 | `pacs_bridge_shim.c`에서 직접 포함 | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` |

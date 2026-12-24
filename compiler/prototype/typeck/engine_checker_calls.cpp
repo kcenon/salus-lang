@@ -276,11 +276,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         require_arity(e, path, 1, e.args.size());
         if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `" + path + "` [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + path + "`");
-        const std::string& current_mod =
-            (current_function_ && current_function_->pos.file != 0 && current_function_->pos.file < program_.modules.size())
-                ? program_.modules[current_function_->pos.file].name
-                : program_.module_name;
-        const bool allowed = (current_function_ && current_function_->is_test) || is_dev_module_name(current_mod);
+        const bool allowed = in_test_context(e.pos.file);
         if (!allowed) {
             fail(e.pos, "E_PROFILE",
                  "`" + path + "` is only allowed in `#[test]` functions or dev/test modules; remove development hooks from product modules");
@@ -691,6 +687,7 @@ const StructInfo* Checker::bounded_range_owner(const std::string& path, Position
         if (!is_identifier(qualifier) || !is_identifier(type)) return nullptr;
         owner = foreign_type(qualifier, type, path, at);
     }
+    owner = unwrap_alias_struct(check_test_only_type(owner, at), at);
     return owner && owner->bounded_range ? owner : nullptr;
 }
 
@@ -847,6 +844,8 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
                          const ClosureInfo* closure, const Type* checked_receiver) {
     if (!in_cell_ && fn.is_test && (!current_function_ || !current_function_->is_test))
         fail(e.pos, "E_PROFILE", "cannot call #[test] function `" + fn.name + "` from non-test code");
+    if (fn.is_test_only && !in_test_context(e.pos.file))
+        fail(e.pos, "E_PROFILE", "cannot call #[test_only] function `" + fn.name + "` from product code [CL-20]");
     const bool constant_call = checking_constant_value_ || (current_function_ && current_function_->is_constexpr);
     if (constant_call && !fn.is_constexpr)
         fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");

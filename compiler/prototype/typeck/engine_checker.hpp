@@ -210,6 +210,38 @@ private:
 
     // -- 선언 -------------------------------------------------------
 
+    bool in_test_only_function() const {
+        return checking_test_only_decl_ ||
+            (current_function_ &&
+             (current_function_->is_test || current_function_->is_test_only ||
+              test_only_locals_.contains(current_function_)));
+    }
+
+    bool in_test_context(std::uint32_t file) const {
+        if (in_cell_ || in_test_only_function()) return true;
+        const std::uint32_t active_file = current_function_ ? current_function_->pos.file : file;
+        const std::string& mod_name =
+            (active_file != 0 && active_file < program_.modules.size())
+                ? program_.modules[active_file].name
+                : program_.module_name;
+        return is_dev_module_name(mod_name);
+    }
+
+    struct TestOnlyDeclScope {
+        const Checker& checker;
+        bool previous;
+        TestOnlyDeclScope(const Checker& c, bool on)
+            : checker(c), previous(std::exchange(c.checking_test_only_decl_, on)) {}
+        ~TestOnlyDeclScope() { checker.checking_test_only_decl_ = previous; }
+    };
+
+    const StructInfo* check_test_only_type(const StructInfo* info, Position pos) const {
+        if (info && info->decl && info->decl->is_test_only && !in_test_context(pos.file)) {
+            fail(pos, "E_PROFILE", "cannot use #[test_only] type `" + info->decl->name + "` in product code [CL-20]");
+        }
+        return info;
+    }
+
     const MethodTypeBinding* body_type_binding(const Function& fn, bool nested) const {
         const auto found = analysis_.method_bindings.find(&fn);
         if (found != analysis_.method_bindings.end()) return found->second;
@@ -517,6 +549,9 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
+    const Type& resolve_type_alias(StructInfo& info, Position use_pos) const;
+    const StructInfo* unwrap_alias_struct(const StructInfo* info, Position pos) const;
+    void require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const;
 
     // 직접 가져온 모듈이 name이라는 공개 구조체·열거형을 내보내면 한정한 표기를 알려 준다. 비공개 타입과
     // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
@@ -1915,6 +1950,8 @@ private:
     bool doc_omissions_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;
+    mutable bool checking_test_only_decl_ = false;
+    FunctionSet test_only_locals_;
     Unit mm_;
 };
 

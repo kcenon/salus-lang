@@ -61,6 +61,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Destructor | `~Guard() { … }` |
 | Type parameter | `struct Tagged<T> { value: T; }` → `Tagged::<i32> { value: 7 }` |
 | Enum | `enum Job { Idle, Queued(i32), Held { count: i32, retry: bool } }` → `Job::Queued(3)` |
+| Type alias | `type DoseMg = f64[mg];` · module or local alias to any non-closure type (supports forward refs; checks cycles) |
 
 ## Safety Types
 
@@ -108,6 +109,7 @@ Supported units (31 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`
 | Attribute | Target |
 |---|---|
 | `#[test]` | Zero-argument test function |
+| `#[test_only]` | Test/dev-only `fn`, `struct`, `enum`, `type`, `const`, or method (blocked in product code; stripped in `--release`) |
 | `#[req("ID")]` | Function implementing a requirement |
 | `#[risk_control("ID", hazard = "HZ-…")]` | Function implementing a risk control |
 | `#[verifies("ID", …)]` | Test verifying those IDs |

@@ -15,6 +15,7 @@
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
+#include "navigation.hpp"
 #include "native_cell.hpp"
 #include "native_object.hpp"
 #include "pattern_coverage.hpp"
@@ -2794,6 +2795,110 @@ void test_intrusive_arc_and_iterative_array_release() {
     table.check("array/iterative-release-100k", "iterative salus_array_release frees 100k nested nodes on worker stack", "true", yes(array_ok));
 }
 
+void test_test_only_and_type_aliases() {
+    Table table("test_only_and_type_aliases",
+                "compiler/prototype/frontend/{parse,navigation}.cpp, reload_interface.cpp");
+
+    const auto parsed_to = salus::parse(
+        "module u_test_only;\n"
+        "#[test_only] const LIMIT: i32 = 5;\n"
+        "#[test_only] type CountAlias = i32;\n"
+        "#[test_only] enum Flag { On, Off }\n"
+        "#[test_only] struct Mock { val: i32; fn read(&self) -> i32 { self.val } }\n"
+        "struct Live { v: i32; #[test_only] fn dbg(&self) -> i32 { self.v } }\n"
+        "#[test_only] fn helper() -> i32 { 1 }\n"
+        "fn main() {}\n");
+    const bool parse_ok =
+        parsed_to.constants.size() == 1 && parsed_to.constants[0].is_test_only &&
+        parsed_to.structures.size() == 4 &&
+        parsed_to.structures[0].is_test_only && parsed_to.structures[0].type_alias &&
+        parsed_to.structures[1].is_test_only &&
+        parsed_to.structures[2].is_test_only &&
+        !parsed_to.structures[3].is_test_only &&
+        parsed_to.functions.size() == 4 &&
+        parsed_to.functions[0].is_test_only &&
+        parsed_to.functions[1].is_test_only &&
+        parsed_to.functions[2].is_test_only &&
+        !parsed_to.functions[3].is_test_only;
+    table.check("parse/test-only-targets",
+                "#[test_only] marks const, type alias, enum, struct (+methods), and fn selectively",
+                "true", yes(parse_ok));
+
+    const auto parsed_alias = salus::parse(
+        "module u_alias;\n"
+        "type ModAlias = Vec<i32>;\n"
+        "fn main() {\n"
+        "    type LocalAlias = i32;\n"
+        "}\n");
+    const bool alias_ok =
+        parsed_alias.structures.size() == 1 &&
+        parsed_alias.structures[0].type_alias &&
+        parsed_alias.structures[0].type_alias->name == "Vec<i32>" &&
+        parsed_alias.functions.size() == 1 &&
+        parsed_alias.functions[0].body.size() == 1 &&
+        parsed_alias.functions[0].body[0].type_alias &&
+        parsed_alias.functions[0].body[0].type_alias->name == "i32";
+    table.check("parse/general-type-alias",
+                "module and local general type aliases populate type_alias on Structure and Statement",
+                "true", yes(alias_ok));
+
+    table.check("reload/test-only-flip",
+                "toggling #[test_only] on a function invalidates hot-reload compatibility",
+                "incompatible",
+                reload("module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
+                       "module m;\n#[test_only] fn helper() -> i32 { 1 }\nfn main() {}\n"));
+
+    table.check("reload/type-alias-target",
+                "changing a type alias target invalidates hot-reload compatibility",
+                "incompatible",
+                reload("module m;\ntype N = i32;\nfn main() {}\n",
+                       "module m;\ntype N = i64;\nfn main() {}\n"));
+
+    std::ostringstream nav_top;
+    salus::navigation::inspect("module nav_a;\ntype PairAlias = Vec<i32>;\nfn main() {}\n", nav_top);
+    table.check("nav/top-type-alias",
+                "navigation::inspect renders top-level general type alias description",
+                "true", yes(nav_top.str().find("type PairAlias = Vec<i32>") != std::string::npos));
+
+    std::ostringstream nav_local;
+    salus::navigation::inspect("module nav_b;\nfn main() { type LocalAlias = i32; }\n", nav_local);
+    table.check("nav/local-type-alias",
+                "navigation::inspect renders local general type alias description",
+                "true", yes(nav_local.str().find("type LocalAlias = i32") != std::string::npos));
+
+    const auto rel_mir = salus::mir::lower(salus::parse(
+        "module dev.rel_ir;\n"
+        "#[test_only] struct MockBuf { x: i32; ~MockBuf() { trace::audit(\"REL_DROP_STRIP\"); } }\n"
+        "struct LiveGuard { y: i32; ~LiveGuard() { trace::audit(\"REL_LIVE_KEEP\"); } }\n"
+        "#[test_only] fn mock_fn() -> i32 { let _m = MockBuf { x: 1 }; trace::audit(\"REL_FN_STRIP\"); 1 }\n"
+        "#[test] fn t_fn() { let _ = mock_fn(); }\n"
+        "fn main() {\n"
+        "    var v: Vec<LiveGuard> = Vec::<LiveGuard>::new();\n"
+        "    v.push(LiveGuard { y: 2 });\n"
+        "    let f = |n: i32| -> i32 { trace::audit(\"DEV_CLOSURE_KEEP\"); n + 1 };\n"
+        "    io::println(f(3));\n"
+        "}\n"));
+    std::ostringstream ir_nonrel, ir_rel;
+    salus::mir::emit_llvm(rel_mir, "rel.sal", ir_nonrel, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(rel_mir, "rel.sal", ir_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool nonrel_has =
+        ir_nonrel.str().find("REL_DROP_STRIP") != std::string::npos &&
+        ir_nonrel.str().find("REL_FN_STRIP") != std::string::npos &&
+        ir_nonrel.str().find("DEV_CLOSURE_KEEP") != std::string::npos &&
+        ir_nonrel.str().find("REL_LIVE_KEEP") != std::string::npos;
+    table.check("codegen/non-release-keeps-test-only-ir",
+                "non-release emit_llvm retains test_only and test IR alongside product and dev-closure IR",
+                "true", yes(nonrel_has));
+    const bool rel_stripped =
+        ir_rel.str().find("REL_DROP_STRIP") == std::string::npos &&
+        ir_rel.str().find("REL_FN_STRIP") == std::string::npos &&
+        ir_rel.str().find("DEV_CLOSURE_KEEP") != std::string::npos &&
+        ir_rel.str().find("REL_LIVE_KEEP") != std::string::npos;
+    table.check("codegen/release-strips-test-only-ir",
+                "release emit_llvm strips #[test]/#[test_only] IR & destructors while keeping Vec<T> dtor and dev non-test closure",
+                "true", yes(rel_stripped));
+}
+
 } // namespace
 
 int main() {
@@ -2825,6 +2930,7 @@ int main() {
     test_decimal_f32();
     test_derive_clone();
     test_intrusive_arc_and_iterative_array_release();
+    test_test_only_and_type_aliases();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

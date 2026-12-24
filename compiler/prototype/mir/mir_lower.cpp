@@ -3122,7 +3122,9 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         const std::optional<char> mod_cls =
             f.pos.file < program.modules.size() ? program.modules[f.pos.file].safety_class : program.safety_class;
-        fn.class_c_no_alloc = (stricter_safety_class(mod_cls, safety_class) == 'C' && !f.is_init && !f.is_test);
+        fn.is_test_only = f.is_test || f.is_test_only;
+        fn.class_c_no_alloc = (stricter_safety_class(mod_cls, safety_class) == 'C' && !f.is_init && !f.is_test &&
+                               !f.is_test_only);
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
         fn.result_borrowed = sig.result.shared_structure;

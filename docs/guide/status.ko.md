@@ -34,7 +34,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 
 | 영역 | 구현 범위 |
 |---|---|
-| **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` 비트 연산·시프트, `if`/`return` 표현식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
+| **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`f32`/`f64`/`bool`/`str`/`String`, `u8`/`u16`/`u32`/`u64` 비트 연산·시프트, 일반 `type` 별칭(`type Alias = TargetType;`, 모듈·지역 스코프), `if`/`return` 표현식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
 | **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 중첩 다중 파라미터 제네릭 구조체·열거형·함수, 제네릭 소멸자, 구체·제네릭·교차 파일 `impl`, 타입 기반 연관 타입과 순환 검사를 갖춘 `concept`, `#[derive(Clone)]`(원시 타입·`String`·`Vec`·`Arc`·`Option`·중첩·제네릭) 및 `Vec::clone()`/`Option::clone()`, 배열(`[T; N]` 인덱스 대입 포함), 튜플, `Vec<T>`(`map`/`filter`/`retain`/`clone`), `Bytes` |
 | **패턴** | exhaustive `match`(리터럴, 범위, 문자열, 제네릭·일반 열거형, `\|`, 가드, borrow된 스칼라 역참조), `if let`, `while let`, `let ... else` |
 | **안전 타입** | UCUM 단위 수량(임상·표준 단위 31종, 지수, `mcg` 별칭(alias), `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal 범위 타입(정수·`f32`) + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 로그 기반 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
@@ -46,7 +46,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 | 구성 요소 | 상태 |
 |---|---|
 | **3개 실행 엔진** | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 AOT 컴파일러(`salus build`, `--release`); `salus test --engines=both`로 3-엔진 동작 일치(parity) 대조 |
-| **테스트와 추적성** | `#[test]`, 요구사항 추적성(`salus trace`, `--impact`), 프로젝트 검증(`salus verify`), 패키지 잠금/벤더링(`salus pkg`) |
+| **테스트와 추적성** | `#[test]`, `#[test_only]`(`fn`/`struct`/`enum`/`type`/`const`/메서드; `--release` IR에서 제거), 요구사항 추적성(`salus trace`, `--impact`), 프로젝트 검증(`salus verify`), 패키지 잠금/벤더링(`salus pkg`) |
 | **디버깅과 리플레이** | 다중 파일 MIR 소스 디버거(중단점, 조건식, 감시, 라이브 리로드), 스케줄 탐색, 암호화 실행 기록/재생 |
 | **런타임 백엔드** | `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 독립 C99 `*_shim.c` 5종)와 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(**9개 저장소**, 9종 `runtime/abi/salus_rt_*.h`) |
 | **VS Code 확장** | 진단, 실행/빌드, 테스트 탐색기, DAP 디버깅, 정의로 이동, 코드 포매팅, 스케줄 탐색, 실행 기록 재생(`VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스 — `darwin-arm64`·`linux-x64` VSIX 검증 완료) |
@@ -54,7 +54,7 @@ Salus는 현재 **언어 설계 초안이자 실행 가능한 3-엔진 프로토
 ## 아직 없는 것
 
 - **언어**:
-  - **v1 이전 계획(명시적 우선순위)**: **P1** `&[T]` 슬라이스(slice)(무복사 바이트·프로토콜 뷰) 및 FFI 너비 `usize`; **P2** 좁은 정수·문자 원시 타입(`i8`, `i16`, `char`) 및 일반 `type` 별칭(alias).
+  - **v1 이전 계획(명시적 우선순위)**: **P1** `&[T]` 슬라이스(slice)(무복사 바이트·프로토콜 뷰) 및 FFI 너비 `usize`; **P2** 좁은 정수·문자 원시 타입(`i8`, `i16`, `char`).
   - **v1 이후/보류**: `i128`, `u128`, `isize`, 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 borrowed Future, 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 shim과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 프로토타입 런타임 계층입니다.
 - **규제 도구**: 공식 P5 규제 등급 `audit`/`evidence` 패키지 밸리데이션, 컴파일러 툴 적격성 평가, 외부 침투 테스트 및 규제 전문가 검토(프로토타입 `salus new`, `lsp`, `bindgen`, `lint`, `doc`, `sbom`, `provenance`, `verify-binary`, `seal`/`unseal`, `coverage-matrix`, `audit`/`evidence`, GitHub OIDC/Sigstore 릴리스 아티팩트 증명은 구현되어 있습니다).

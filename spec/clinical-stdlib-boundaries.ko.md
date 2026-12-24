@@ -19,6 +19,7 @@
 - **스레드별 fetch·snapshot 격리**: `salus_rt_db_kv_fetch`와 `salus_rt_db_journal_snapshot_pending`은 조회 값과 스냅샷 행을 핸들 키와 함께 호출 스레드 전용 상태(`SalusDbTlsState` / `thread_local DbTlsState`)에 저장해, 동일 핸들을 공유하는 스레드들이 서로의 읽기 버퍼를 덮어쓰지 않도록 격리합니다. `salus_sqlite_close` 호출 시 호출 스레드의 해당 핸들 캐시도 즉시 정리합니다.
 - **슬롯 단위 I/O 락 및 close 장벽**: DB 핸들 슬롯은 슬롯별 락으로 I/O를 동기화하고 진행 중 연산 수를 추적해 `close`가 진행 중 호출이 끝날 때까지 대기하도록 하여 공유 핸들에서의 use-after-close를 방지합니다.
 - **빈 문자열 존재 표현 (`DbHandle::get`)**: `DbHandle::get(&self, key)`는 `get_checked`로 위임하여 키가 존재하되 값이 빈 문자열인 경우 `Some("")`를 반환하지만, 키 부재(`Ok(None)`)와 조회·입력 오류(`Err(DbError)`)는 모두 `None`으로 반환합니다. 키 부재와 DB·입력 오류를 구분해야 하는 호출자는 `get_checked`를 사용해야 합니다.
+- **단일 프로세스 배타 WAL 잠금 (`open_wal_exclusive` / `open_wal_exclusive_raii`)**: `salus_rt_db_open_wal_exclusive`는 `:memory:`·빈 경로·NUL 경로를 거부(`SALUS_DB_ERR_INVALID = -1` 또는 `-7`)하고, `<path>.lock`에 논블로킹 POSIX `fcntl(F_SETLK, F_WRLCK)` 쓰기 잠금을 획득하며, `open` 이전 `stat`으로 동일 프로세스 활성 슬롯의 device/inode를 먼저 검사해 기존 핸들의 `fcntl` 잠금을 풀지 않으면서 `SALUS_DB_ERR_LOCKED`(`-9`)를 반환합니다.
 
 ## 3. TLS · HTTP 및 Safety Class A TCP (`salus.tls`, `salus.http`, `salus.net`)
 
@@ -34,9 +35,12 @@
 - **`salus.fhir`**:
   - `validate_base_r4_resource`는 명시적으로 지원하는 기본 리소스(`Patient`, `Observation`, `ImagingStudy`) 외의 타입에 대해 `"ERR_BASE_UNSUPPORTED_RESOURCE_TYPE"`를 반환해 fail-closed로 동작합니다.
   - `FhirPatientPhi`, `patient_to_phi`, `parse_patient_phi`는 환자 식별자와 인적 정보(`id`, `family`, `given`, `birth_date`)를 `Phi<str>` / `Phi<str>?`로 감싸며 `modifierExtension`을 거부합니다.
+  - `Unverified<T>`(`unverified<T>(value)`)는 `.verify(checked, reason)`을 명시적으로 통과할 때까지 외부 페이로드(`inner: T`)를 비공개로 격리하며(거짓 시 `E_FHIR_UNVERIFIED`), `WriteOutcome`(`Committed`·`Rejected`·`Uncertain`)과 `classify_http_write`는 5xx·타임아웃·무응답을 불확정 상태로 보존합니다(`CL-53`).
 - **`salus.hl7`**:
+  - `parse`는 출력 가능 공백 제외 ASCII MSH-1 바이트(`33..=126`), MSH-1과 구분되는 상호 상이한 MSH-2 4바이트, 닫힘 구분자(`b8 == b3`)를 검증하며, `build_ack_at`·`build_ack`는 기본 및 비기본(non-default) MSH-1/MSH-2 구분자가 라우팅·제어 필드에 혼입되면 fail-closed 거부합니다.
   - `Hl7Message::charset()`은 `MSH-18`의 첫 번째 반복 값을 공백 제거 후 추출하며, `is_utf8_compatible_charset()`은 비어 있거나 없는 `MSH-18`, `ASCII`, `UNICODE UTF-8`, `UTF-8`, `UNICODE`(대소문자 무관)를 허용하고 `8859/1`, `KS X 1001` 등 비-UTF-8 문자셋에 대해서는 `false`를 반환합니다.
   - `Hl7Message::order_groups()`는 반복 `OBR` 세그먼트를 후속 `OBX` 관찰 항목 및 뒤따르는 `NTE` 주석과 묶어 `Hl7OrderGroup` 목록으로 반환하며(`OBR`/`ORC`/`PID` 전환 시 그룹 분리), `OBR` 이전의 `OBX`는 기존 `observations()`로 계속 조회할 수 있습니다.
+  - `Hl7ErrDetail`, `is_valid_err_severity`(`E`·`W`·`I`·`F`), `build_ack_with_err`·`build_ack_with_err_at`는 구조화된 `ERR` 세그먼트(`ERR-2` 위치, `ERR-3` 코드, `ERR-4` 심각도, `ERR-8` 이스케이프된 진단 메시지)를 생성하고 잘못된 심각도 및 구분자·제어문자 인젝션을 차단합니다.
 - **`salus.tui`**:
   - `buffer_draw_text`는 `is_attachable_combining_cp`를 통해 비제어 결합 부호, NFD 한글 자모 중·종성(`U+1160..U+11FF`), 이형 선택자를 직전 셀(`x_limit` 마지막 열 직후 포함, 셀당 `<= 32`바이트 상한)에 결합하고, C0/C1 제어 문자와 ZWSP/ZWJ/LRM/RLM(`U+200B..U+200F`), 양방향 제어(`U+202A..U+202E`, `U+2060..U+206F`), BOM(`U+FEFF`)은 제거합니다.
 

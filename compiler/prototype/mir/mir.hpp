@@ -247,6 +247,7 @@ struct Function {
     bool result_borrowed = false;
     bool is_async = false;
     bool class_c_no_alloc = false;
+    bool is_test_only = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적

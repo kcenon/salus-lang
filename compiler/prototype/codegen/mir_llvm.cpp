@@ -5233,6 +5233,75 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         invalid("entry function must not take parameters");
     }
 
+    std::vector<bool> emit_fn(module.functions.size(), true);
+    if (release) {
+        emit_fn.assign(module.functions.size(), false);
+        std::vector<bool> is_dtor_fn(module.functions.size(), false);
+        for (const StructShape& shape : module.structures) {
+            if (shape.destructor != none && shape.destructor < module.functions.size()) {
+                is_dtor_fn[shape.destructor] = true;
+            }
+        }
+        std::vector<Index> work;
+        auto mark_fn = [&](Index idx) {
+            if (idx < module.functions.size() && !module.functions[idx].is_test_only && !emit_fn[idx]) {
+                emit_fn[idx] = true;
+                work.push_back(idx);
+            }
+        };
+        std::vector<bool> visited_shape(module.structures.size(), false);
+        std::vector<bool> visited_array(module.arrays.size(), false);
+        auto mark_shape = [&](auto& self_shape, auto& self_array, Index sid) -> void {
+            if (sid >= module.structures.size() || visited_shape[sid]) return;
+            visited_shape[sid] = true;
+            const StructShape& sh = module.structures[sid];
+            if (sh.destructor != none) mark_fn(sh.destructor);
+            auto walk_ty = [&](const Type& ty) {
+                if (ty.kind == Type::Struct && ty.shape != none) self_shape(self_shape, self_array, ty.shape);
+                else if (ty.kind == Type::Array && ty.shape != none) self_array(self_array, self_shape, ty.shape);
+            };
+            for (const Type& fty : sh.fields) walk_ty(fty);
+            if (sh.vector_element) walk_ty(*sh.vector_element);
+            if (sh.sync_payload) walk_ty(*sh.sync_payload);
+            for (const auto& v : sh.variants) {
+                for (const Type& vty : v) walk_ty(vty);
+            }
+        };
+        auto mark_array = [&](auto& self_array, auto& self_shape, Index aid) -> void {
+            if (aid >= module.arrays.size() || visited_array[aid]) return;
+            visited_array[aid] = true;
+            const Type& elem = module.arrays[aid].element;
+            if (elem.kind == Type::Struct && elem.shape != none) self_shape(self_shape, self_array, elem.shape);
+            else if (elem.kind == Type::Array && elem.shape != none) self_array(self_array, self_shape, elem.shape);
+        };
+        auto walk_type = [&](const Type& ty) {
+            if (ty.kind == Type::Struct && ty.shape != none) mark_shape(mark_shape, mark_array, ty.shape);
+            else if (ty.kind == Type::Array && ty.shape != none) mark_array(mark_array, mark_shape, ty.shape);
+        };
+        mark_fn(module.entry);
+        for (Index i = 0; i < module.functions.size(); ++i) {
+            const Function& fn = module.functions[i];
+            if (!fn.is_test_only && !fn.block_local && !fn.method_specialization && !is_dtor_fn[i]) {
+                mark_fn(i);
+            }
+        }
+        for (std::size_t q = 0; q < work.size(); ++q) {
+            const Function& fn = module.functions[work[q]];
+            walk_type(fn.result);
+            for (const Type& sty : fn.slots) walk_type(sty);
+            for (const Instruction& ins : fn.code) {
+                if (ins.op == Op::Call || ins.op == Op::Spawn || ins.op == Op::SpawnJob ||
+                    ins.op == Op::Supervise) {
+                    mark_fn(ins.target);
+                    if (ins.op == Op::Supervise) mark_fn(ins.secondary_target);
+                }
+                if (ins.op == Op::MakeStruct && ins.target != none) {
+                    mark_shape(mark_shape, mark_array, ins.target);
+                }
+            }
+        }
+    }
+
     ConstantPool pool;
     RuntimeUse runtime;
     runtime.located = !module.sources.empty();
@@ -5241,7 +5310,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     std::set<Index> spawn_targets;
     std::set<Index> notify_targets;
     std::vector<Index> job_targets;
-    for (const Function& function : module.functions) {
+    for (Index index = 0; index < module.functions.size(); ++index) {
+        if (!emit_fn[index]) continue;
+        const Function& function = module.functions[index];
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) spawn_targets.insert(ins.target);
@@ -5274,6 +5345,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     std::ostringstream frame_types;
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
+        if (!emit_fn[index]) continue;
         if (!module.tasks || needs_sync[index]) {
             FunctionEmitter(context, index, body).emit();
         }
@@ -5283,7 +5355,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     bool has_destructor = false;
     for (const StructShape& shape : module.structures) {
-        if (shape.destructor == none) continue;
+        if (shape.destructor == none || !emit_fn[shape.destructor]) continue;
         emit_destructor_callback(context, shape.destructor, body);
         has_destructor = true;
     }

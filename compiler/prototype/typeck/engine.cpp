@@ -637,7 +637,8 @@ void enforce_function_safety_class(
     const bool fn_is_main = analysis ? (&fn == analysis->main) : (fn.name == "main");
 
     // Class B/C: exported non-test functions must carry #[req("...")] traceability.
-    if (!in_destructor && !fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
+    if (!in_destructor && !fn.is_test && !fn.is_test_only && fn.exported && fn.name != "main" &&
+        fn.trace.requirements.empty()) {
         throw Diagnostic{
             fn.pos, "E_PROFILE",
             "IEC 62304 Class " + std::string(1, cls) + " requires #[req(\"...\")] on exported function `" +
@@ -645,7 +646,7 @@ void enforce_function_safety_class(
     }
 
     // Class C: async functions and bare f64/f32 public boundaries are forbidden.
-    if (cls == 'C' && !fn.is_test && !in_destructor) {
+    if (cls == 'C' && !fn.is_test && !fn.is_test_only && !in_destructor) {
         if (fn.is_async) {
             throw Diagnostic{fn.pos, "E_PROFILE", "async fn is forbidden in IEC 62304 Class C [CL-13]"};
         }
@@ -679,7 +680,8 @@ void enforce_function_safety_class(
     }
 
     for (const auto& c : fn.contracts) {
-        enforce_expr_and_stmt_safety_class(program, nullptr, &c.predicate, nullptr, cls, fn.is_test, false, false,
+        enforce_expr_and_stmt_safety_class(program, nullptr, &c.predicate, nullptr, cls,
+                                           fn.is_test || fn.is_test_only, false, false,
                                            init_fns, analysis, method_origins, callees_out);
     }
     for (const auto& def : fn.defaults) {
@@ -689,7 +691,8 @@ void enforce_function_safety_class(
             for (const auto& dc : def_callees) callees_out.push_back(dc);
         }
     }
-    enforce_expr_and_stmt_safety_class(program, &fn.body, nullptr, nullptr, cls, fn.is_test, fn.is_init, fn_is_main,
+    enforce_expr_and_stmt_safety_class(program, &fn.body, nullptr, nullptr, cls,
+                                       fn.is_test || fn.is_test_only, fn.is_init, fn_is_main,
                                        init_fns, analysis, method_origins, callees_out);
 }
 
@@ -987,7 +990,8 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     const auto init_fns = collect_init_functions(program);
     if (analysis) {
         for (const auto& [_, info] : analysis->structures) {
-            if (!info.decl || !info.decl->exported || safety_class_of(info.decl->pos) != 'C') continue;
+            if (!info.decl || info.decl->is_test_only || !info.decl->exported ||
+                safety_class_of(info.decl->pos) != 'C') continue;
             for (const auto& f : info.fields) {
                 if (contains_bare_float(f)) {
                     throw Diagnostic{
@@ -1007,7 +1011,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
         }
     }
     for (const auto& st : program.structures) {
-        if (safety_class_of(st.pos) == 'C' && st.exported) {
+        if (safety_class_of(st.pos) == 'C' && st.exported && !st.is_test_only) {
             for (const auto& fld : st.fields) {
                 if (is_bare_float_type(fld.type.name)) {
                     throw Diagnostic{
@@ -1037,7 +1041,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
         const char eff = safety_class_of(fn.pos);
         std::vector<std::pair<std::string, Position>> callees;
         enforce_function_safety_class(program, fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
-        if (eff == 'C' && !fn.is_test) {
+        if (eff == 'C' && !fn.is_test && !fn.is_test_only) {
             class_c_fns.emplace(fn.name, fn.pos);
             class_c_edges[fn.name] = std::move(callees);
         }
@@ -1051,7 +1055,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
         std::vector<const Function*> class_c_roots;
         auto add_if_class_c = [&](const Function* raw) {
             const Function* f = origin_of(raw);
-            if (!f || f->is_test) return;
+            if (!f || f->is_test || f->is_test_only) return;
             if (safety_class_of(f->pos) == 'C') class_c_roots.push_back(f);
         };
         for (const auto& fn : program.functions) add_if_class_c(&fn);
@@ -1068,10 +1072,10 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
             std::unordered_map<const Function*, std::vector<const Function*>> callees_map;
             for (const auto& [raw_callee, raw_callers] : *callers) {
                 const Function* callee = origin_of(raw_callee);
-                if (!callee || callee->is_test) continue;
+                if (!callee || callee->is_test || callee->is_test_only) continue;
                 for (const auto* raw_caller : raw_callers) {
                     const Function* caller = origin_of(raw_caller);
-                    if (!caller || caller->is_test) continue;
+                    if (!caller || caller->is_test || caller->is_test_only) continue;
                     callees_map[caller].push_back(callee);
                 }
             }

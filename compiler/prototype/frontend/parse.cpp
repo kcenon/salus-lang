@@ -420,13 +420,17 @@ private:
                 fn.trace.test_id = attribute_id();
                 expect_punct(")", "after test ID");
             }
+        } else if (is_word("test_only")) {
+            if (fn.is_test_only) syntax_error(pos, "duplicate #[test_only]");
+            fn.is_test_only = true;
+            advance();
         } else if (is_word("init")) {
             if (fn.is_init) syntax_error(pos, "duplicate #[init]");
             fn.is_init = true;
             advance();
         } else {
             if (!is_word("req") && !is_word("risk_control") && !is_word("verifies"))
-                unexpected("a function attribute: test, init, req, risk_control or verifies");
+                unexpected("a function attribute: test, test_only, init, req, risk_control or verifies");
             const std::string kind = cur_.text;
             advance();
             expect_punct("(", "after the trace attribute");
@@ -463,13 +467,12 @@ private:
         const Position start = cur_.pos;
         Function function;
         StructAttributes attrs;
-        bool has_fn_attr = false;
         while (is_punct("#[")) {
-            const std::size_t before_derives = attrs.derives.size();
-            const bool before_repr = attrs.repr_c;
             function_attribute(function, attrs);
-            if (attrs.derives.size() == before_derives && attrs.repr_c == before_repr) has_fn_attr = true;
         }
+        const bool has_fn_attr = function.is_test || function.is_init ||
+            !function.trace.requirements.empty() || !function.trace.controls.empty() ||
+            !function.trace.verifies.empty();
         auto reject_struct_only_attrs = [&] {
             if (!attrs.derives.empty())
                 syntax_error(attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
@@ -480,6 +483,10 @@ private:
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
             syntax_error(start, "put #[req] and #[risk_control] on an implementation function");
+        if (function.is_test_only &&
+            (function.is_test || !function.trace.requirements.empty() || !function.trace.controls.empty() ||
+             !function.trace.verifies.empty()))
+            syntax_error(start, "#[test_only] cannot be combined with #[test], #[req], #[risk_control] or #[verifies]");
         const bool exported = is_word("export");
         if (exported) advance();
         const bool async = is_word("async");
@@ -504,6 +511,7 @@ private:
             reject_struct_only_attrs();
             Structure range = parse_range_type(start);
             range.exported = exported;
+            range.is_test_only = function.is_test_only;
             program.structures.push_back(std::move(range));
         } else if (is_word("struct")) {
             std::vector<Function> associated;
@@ -512,30 +520,40 @@ private:
             structure.derives = std::move(attrs.derives);
             structure.repr_c = attrs.repr_c;
             structure.repr_pos = attrs.repr_pos;
+            structure.is_test_only = function.is_test_only;
+            if (structure.destructor) structure.destructor->is_test_only = function.is_test_only;
             expand_struct_derives(structure, associated);
+            if (structure.is_test_only) {
+                for (Function& method : associated) method.is_test_only = true;
+            }
             program.structures.push_back(std::move(structure));
             std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
             reject_struct_only_attrs();
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
+            program.structures.back().is_test_only = function.is_test_only;
         } else if (is_word("const")) {
             reject_struct_only_attrs();
-            program.constants.push_back(parse_module_constant(start, exported));
+            program.constants.push_back(parse_module_constant(start, exported, function.is_test_only));
         } else if (is_word("concept")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on concept declarations");
             program.concepts.push_back(parse_concept(start, exported));
         } else if (is_word("impl")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on impl blocks");
             if (exported) syntax_error(start, "an impl block cannot be marked `export`");
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
         } else if (is_word("extern")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on extern blocks");
             parse_extern_block(program, exported);
         } else {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on this declaration");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
     }
@@ -837,7 +855,7 @@ private:
         return decl;
     }
 
-    Constant parse_module_constant(Position start, bool exported) {
+    Constant parse_module_constant(Position start, bool exported, bool is_test_only = false) {
         advance();
         const Position at = cur_.pos;
         auto name = expect_name("the constant name");
@@ -854,7 +872,7 @@ private:
         }
         expect_punct(";", "after the constant declaration");
         extent(at, start, last_end_);
-        return {std::move(name), at, std::move(type), std::move(initializer), exported};
+        return {std::move(name), at, std::move(type), std::move(initializer), exported, is_test_only};
     }
 
     void skip_document_token() {
@@ -1266,15 +1284,21 @@ private:
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
         TypeRef base = parse_type();
-        if (!is_word("in")) unexpected("'in' after the range base type");
-        advance();
-        Expr interval = parse_expression();
-        if (interval.kind != Expr::Kind::Range)
-            syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
-        declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
-        const Position end = after_punctuation();
-        expect_punct(";", "after a range type declaration");
-        extent(declaration.pos, start, end);
+        if (is_word("in")) {
+            advance();
+            Expr interval = parse_expression();
+            if (interval.kind != Expr::Kind::Range)
+                syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
+            declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
+            const Position end = after_punctuation();
+            expect_punct(";", "after a range type declaration");
+            extent(declaration.pos, start, end);
+        } else {
+            declaration.type_alias = std::move(base);
+            const Position end = after_punctuation();
+            expect_punct(";", "after a type alias declaration");
+            extent(declaration.pos, start, end);
+        }
         return declaration;
     }
 
@@ -1350,6 +1374,10 @@ private:
                 }
                 if (!attr_target.trace.verifies.empty()) {
                     syntax_error(attr_pos, "#[verifies] requires #[test] and is not allowed on struct methods");
+                }
+                if (attr_target.is_test_only &&
+                    (!attr_target.trace.requirements.empty() || !attr_target.trace.controls.empty())) {
+                    syntax_error(attr_pos, "#[test_only] cannot be combined with #[req] or #[risk_control]");
                 }
                 has_member_attr = true;
             }
@@ -1966,6 +1994,7 @@ private:
             stmt.name = std::move(structure.name);
             stmt.omitted_structure_body = structure.omitted_body;
             stmt.range_type = std::move(structure.range_type);
+            stmt.type_alias = std::move(structure.type_alias);
             body.push_back(std::move(stmt));
             return false;
         }

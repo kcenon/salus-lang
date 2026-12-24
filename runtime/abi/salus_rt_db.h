@@ -15,7 +15,8 @@ enum salus_db_status {
     SALUS_DB_ERR_OPEN = -3,
     SALUS_DB_ERR_SQL = -4,
     SALUS_DB_ERR_NOT_FOUND = -5,
-    SALUS_DB_ERR_NUL = -7
+    SALUS_DB_ERR_NUL = -7,
+    SALUS_DB_ERR_LOCKED = -9
 };
 
 /* Cross-backend contract limit enforced identically by standalone C99 and kcenon::database. */
@@ -36,6 +37,7 @@ const char* salus_rt_db_backend_name(void);
 /* Core WAL database lifecycle & KV operations. */
 const char* salus_sqlite_version(void);
 int32_t salus_sqlite_open_wal(const char* path);
+int32_t salus_rt_db_open_wal_exclusive(const char* path);
 int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
 const char* salus_sqlite_get(int32_t handle, const char* key);
 int32_t salus_sqlite_count(int32_t handle);

@@ -251,6 +251,7 @@ bool split_generic(const std::string& spelling, std::string& base,
 // ---------------------------------------------------------------------------
 
 Type struct_type(const StructInfo& structure) {
+    if (structure.aliased_type) return *structure.aliased_type;
     Type t;
     t.kind = structure.decl->range_type ? Kind::RangeValue : Kind::Struct;
     t.structure = &structure;
@@ -699,6 +700,14 @@ std::string payload_spelling(const Type& type) {
 // nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
     if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
+        if (declaration->aliased_type) {
+            const Type& target = *declaration->aliased_type;
+            if (target.kind != Kind::Struct || !target.structure) {
+                fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
+                     declaration->decl->name + ";`");
+            }
+            declaration = target.structure;
+        }
         if (declaration->standard_frame) return *declaration->standard_frame;
         if (!declaration->coordinate_marker)
             fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +

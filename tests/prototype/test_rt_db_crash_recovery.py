@@ -524,6 +524,111 @@ fn main() -> i32 {
             self.assertEqual(s_run.returncode, 0, f"DbHandle::get empty check failed rc={s_run.returncode} stderr={s_run.stderr}")
             self.assertIn("DB_EMPTY_GET_OK", s_run.stdout)
 
+    def test_exclusive_wal_lock_intra_and_cross_process(self) -> None:
+        cc = shutil.which("cc") or shutil.which("clang")
+        if not cc:
+            self.skipTest("no C compiler found")
+        if not BINARY.exists():
+            self.skipTest(f"salus binary not built at {BINARY}")
+        sal_src = """module db_exclusive_lock_test;
+import salus.db;
+import salus.env;
+export fn main() -> i32 {
+    let mode = env::arg(0);
+    let path = env::arg(1);
+    if mode == "probe" {
+        let rc = db::open_wal_exclusive(path);
+        if rc == db::err_locked() {
+            io::println("LOCKED");
+            return 0;
+        }
+        if rc > 0 {
+            let _ = db::close(rc);
+            io::println("ACQUIRED");
+            return 0;
+        }
+        io::println(f"ERR:{rc}");
+        return 2;
+    }
+    if db::err_locked() != -9 { return 11; }
+    if db::open_wal_exclusive(":memory:") != -1 { return 12; }
+    let h1 = db::open_wal_exclusive(path);
+    if h1 <= 0 { return 13; }
+    // Intra-process duplicate open must return err_locked (-9) without dropping h1's fcntl lock.
+    if db::open_wal_exclusive(path) != db::err_locked() {
+        let _ = db::close(h1);
+        return 14;
+    }
+    io::println("HELD_READY");
+    // Wait for parent Python runner to spawn a cross-process probe and send newline on stdin.
+    let _ = io::read_line();
+    if db::close(h1) != 0 { return 15; }
+    // RAII variant holds and releases lock on scope exit.
+    {
+        match db::open_wal_exclusive_raii(path) {
+            Ok(_dbh) => {
+                if db::open_wal_exclusive(path) != db::err_locked() { return 16; }
+            },
+            Err(_) => { return 17; },
+        }
+    }
+    let h2 = db::open_wal_exclusive(path);
+    if h2 <= 0 { return 18; }
+    let _ = db::close(h2);
+    io::println("LOCK_CYCLE_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "sqlite_shim.o"
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+            sal_file = tmpdir / "db_excl.sal"
+            sal_bin = tmpdir / "db_excl"
+            sal_file.write_text(sal_src, encoding="utf-8")
+            bld = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "--link-lib", "sqlite3",
+                 "-o", str(sal_bin), str(sal_file)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stdout}\n{bld.stderr}")
+            db_path = tmpdir / "excl.db"
+            holder = subprocess.Popen(
+                [str(sal_bin), "hold", str(db_path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                assert holder.stdout is not None and holder.stdin is not None
+                line = holder.stdout.readline().strip()
+                self.assertEqual(line, "HELD_READY")
+                # Cross-process probe must see LOCKED while holder still owns h1 (even after holder tried intra-process open).
+                probe_locked = subprocess.run(
+                    [str(sal_bin), "probe", str(db_path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(probe_locked.returncode, 0, probe_locked.stderr)
+                self.assertEqual(probe_locked.stdout.strip(), "LOCKED")
+                holder.stdin.write("go\n")
+                holder.stdin.flush()
+                out, err = holder.communicate(timeout=15)
+                self.assertEqual(holder.returncode, 0, f"holder rc={holder.returncode} out={out} err={err}")
+                self.assertIn("LOCK_CYCLE_OK", out)
+            finally:
+                if holder.poll() is None:
+                    holder.kill()
+                    holder.wait()
+            # After holder exited and RAII dropped, child process acquires lock cleanly.
+            probe_free = subprocess.run(
+                [str(sal_bin), "probe", str(db_path)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(probe_free.returncode, 0, probe_free.stderr)
+            self.assertEqual(probe_free.stdout.strip(), "ACQUIRED")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
