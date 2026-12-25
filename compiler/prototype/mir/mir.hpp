@@ -575,6 +575,11 @@ struct BuildBackendOptions {
     std::string kcenon_prefix;
 };
 
+std::vector<std::string> resolve_kcenon_adapters_for_sources(const std::vector<std::string>& sources,
+                                                             bool has_tasks,
+                                                             const BuildBackendOptions& backend);
+std::vector<std::string> resolve_native_kcenon_adapters(const Module& module, const BuildBackendOptions& backend);
+
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording = nullptr, bool release = false,

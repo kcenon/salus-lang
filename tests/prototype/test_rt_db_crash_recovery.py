@@ -629,6 +629,104 @@ export fn main() -> i32 {
             self.assertEqual(probe_free.returncode, 0, probe_free.stderr)
             self.assertEqual(probe_free.stdout.strip(), "ACQUIRED")
 
+    def test_db_handle_raii_transactions_and_count(self) -> None:
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        if not BINARY.exists():
+            self.skipTest(f"salus binary not built at {BINARY}")
+        sal_src = """module db_handle_tx_test;
+import salus.db;
+import salus.env;
+
+fn leave_uncommitted(path: str) -> i32 {
+    var d2 = match db::open_wal_raii(path) {
+        Ok(h) => h,
+        Err(_) => return 30,
+    };
+    if d2.begin().is_err() { return 31; }
+    if d2.put("k_uncommitted", "bad", 300).is_err() { return 32; }
+    return 0;
+}
+
+export fn main() -> i32 {
+    let path = env::arg(0);
+    {
+        var dbh = match db::open_wal_raii(path) {
+            Ok(h) => h,
+            Err(_) => return 10,
+        };
+        if !dbh.commit().is_err() { return 101; }
+        if !dbh.rollback().is_err() { return 102; }
+        if dbh.begin().is_err() { return 11; }
+        if !dbh.begin().is_err() { return 103; }
+        if dbh.put("k1", "v1", 100).is_err() { return 12; }
+        if dbh.commit().is_err() { return 13; }
+        match dbh.count() {
+            Ok(c) => { if c != 1 { return 14; } },
+            Err(_) => return 15,
+        }
+        if dbh.begin().is_err() { return 16; }
+        if dbh.put("k2", "v2", 200).is_err() { return 17; }
+        if dbh.rollback().is_err() { return 18; }
+        match dbh.count() {
+            Ok(c) => { if c != 1 { return 19; } },
+            Err(_) => return 20,
+        }
+        match dbh.get_checked("k2") {
+            Ok(None) => {},
+            _ => return 21,
+        }
+    }
+    if leave_uncommitted(path) != 0 { return 22; }
+    var reopened = match db::open_wal_raii(path) {
+        Ok(h) => h,
+        Err(_) => return 23,
+    };
+    match reopened.count() {
+        Ok(c) => { if c != 1 { return 24; } },
+        Err(_) => return 25,
+    }
+    match reopened.get_checked("k1") {
+        Ok(Some(v)) => { if v != "v1" { return 26; } },
+        _ => return 27,
+    }
+    match reopened.get_checked("k_uncommitted") {
+        Ok(None) => {},
+        _ => return 28,
+    }
+    if reopened.begin().is_err() { return 29; }
+    if reopened.put("k_after", "v_after", 300).is_err() { return 30; }
+    if reopened.rollback().is_err() { return 31; }
+    match reopened.count() {
+        Ok(c) => { if c != 1 { return 32; } },
+        Err(_) => return 33,
+    }
+    io::println("DB_RAII_TX_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "sqlite_shim.o"
+            comp_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp_shim.returncode, 0, comp_shim.stderr)
+            sal_file = tmpdir / "db_tx.sal"
+            sal_bin = tmpdir / "db_tx"
+            sal_file.write_text(sal_src, encoding="utf-8")
+            bld = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "--link-lib", "sqlite3",
+                 "-o", str(sal_bin), str(sal_file)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stdout}\n{bld.stderr}")
+            run_tx = subprocess.run([str(sal_bin), str(tmpdir / "tx.db")], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run_tx.returncode, 0, f"rc={run_tx.returncode} stderr={run_tx.stderr}")
+            self.assertIn("DB_RAII_TX_OK", run_tx.stdout)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

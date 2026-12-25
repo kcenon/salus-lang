@@ -62,7 +62,7 @@ Salus는 임상 도메인 불변식을 타입 시스템에 직접 내장하고, 
 
 ## 4. 표준 라이브러리 계층과 flat C ABI 브리지
 
-`stdlib/salus/`의 24개 표준 모듈은 3계층으로 분리되어, **16개 3-엔진 모듈**(순수 Salus 10종 + 내장 런타임·`LiveIo` 6종: `cli`, `crypto`, `env`, `fs`, `net`, `tui`)은 AST·MIR·네이티브 전반에서 동일하게 동작하며 **8개 네이티브 FFI 모듈**(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 예외를 전파하지 않는 `extern "C"` 경계(`runtime/abi/salus_rt_*.h`)로 `salus build` 시 링크되고 AST/MIR 인터프리터 호출 시 `E_RUNTIME`으로 fail-closed 차단됩니다([표준 라이브러리 호환성 매트릭스](guide/stdlib.ko.md#실행-엔진-호환성-매트릭스-3-엔진-16종-vs-네이티브-ffi-8종)):
+`stdlib/salus/`의 24개 표준 모듈은 3계층으로 분리되어, **16개 3-엔진 모듈**(순수 Salus 9종 + 내장 런타임·`LiveIo` 7종: `cli`, `crypto`, `env`, `fs`, `json`, `net`, `tui`)은 AST·MIR·네이티브 전반에서 동일하게 동작하며 **8개 네이티브 FFI 모듈**(`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`)은 예외를 전파하지 않는 `extern "C"` 경계(`runtime/abi/salus_rt_*.h`)로 `salus build` 시 링크되고 AST/MIR 인터프리터 호출 시 `E_RUNTIME`으로 fail-closed 차단됩니다([표준 라이브러리 호환성 매트릭스](guide/stdlib.ko.md#실행-엔진-호환성-매트릭스-3-엔진-16종-vs-네이티브-ffi-8종)):
 
 ![Salus 표준 라이브러리 3계층 아키텍처 (24개 모듈)](images/diagrams/stdlib-module-architecture.ko.svg)
 

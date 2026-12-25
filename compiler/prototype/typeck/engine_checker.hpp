@@ -51,6 +51,8 @@ public:
         collect_structures();
         collect_signatures();
         collect_constants();
+        declarations_collected_ = true;
+        finalize_deferred_destructors();
         for (const Function& fn : program_.functions)
             if (!fn.type_parameter) check_parameter_defaults(fn);
     }
@@ -86,7 +88,12 @@ public:
 
     MoveQueries move_queries() const;
 
+    const Callers& callers() const { return callers_; }
+
     MoveFacts move_facts(const Expr& expr) const;
+
+    void forget_statement(const Statement& st);
+    void forget_function(const Function& fn);
 
 private:
     using Scope = Bindings<BindingType>;
@@ -596,6 +603,7 @@ private:
     }
 
     void resolve_layout(StructInfo& info, int nesting) const;
+    void finalize_deferred_destructors();
 
     void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) const {
         for (const Parameter& field : fields) {
@@ -1859,9 +1867,13 @@ private:
 
     Type check_cast(const Expr& e, const Scope& scope);
 
+    void forget_expr(const Expr& e);
+
     const Program& program_;
     mutable const MethodTypeBinding* type_binding_ = nullptr;
     bool structures_collected_ = false;
+    bool declarations_collected_ = false;
+    mutable std::vector<StructInfo*> deferred_destructor_layouts_{};
     mutable std::unordered_set<const Structure*> active_structure_instances_;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
@@ -1945,5 +1957,47 @@ private:
     FunctionSet test_only_locals_;
     Unit mm_;
 };
+
+inline void Checker::forget_expr(const Expr& e) {
+    for (const Expr& arg : e.args) forget_expr(arg);
+    for (const Statement& st : e.body) forget_statement(st);
+}
+
+inline void Checker::forget_statement(const Statement& st) {
+    binding_uses_.erase(&st);
+    checked_vars_.erase(&st);
+    local_declarations_.erase(&st);
+    for (const Expr& v : st.values) forget_expr(v);
+    if (st.function) forget_function(*st.function);
+}
+
+inline void Checker::forget_function(const Function& fn) {
+    text_bodies_.erase(&fn);
+    inference_.erase(&fn);
+    constexpr_depth_.erase(&fn);
+    callers_.erase(&fn);
+    for (auto& [_, list] : callers_) std::erase(list, &fn);
+    writes_output_.erase(&fn);
+    live_io_effects_.erase(&fn);
+    ffi_effects_.erase(&fn);
+    phi_reveal_effects_.erase(&fn);
+    phi_map_effects_.erase(&fn);
+    assertion_effects_.erase(&fn);
+    debug_hook_effects_.erase(&fn);
+    unsafe_block_effects_.erase(&fn);
+    reads_input_.erase(&fn);
+    task_effects_.erase(&fn);
+    cell_writes_.erase(&fn);
+    checking_defaults_.erase(&fn);
+    test_only_locals_.erase(&fn);
+    if (diagnostic_origin_ == &fn) diagnostic_origin_ = nullptr;
+    std::erase_if(restricted_calls_, [&](const RestrictedCall& rc) { return rc.callee == &fn; });
+    std::erase_if(supervised_children_, [&](const SupervisedChild& sc) { return sc.callee == &fn; });
+    for (const auto& c : fn.contracts) forget_expr(c.predicate);
+    for (const auto& def : fn.defaults) {
+        if (def) forget_function(*def);
+    }
+    for (const Statement& st : fn.body) forget_statement(st);
+}
 
 } // namespace salus::engine_detail

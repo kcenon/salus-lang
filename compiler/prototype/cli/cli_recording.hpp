@@ -60,7 +60,8 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep = {},
                   const replay::SourceReader* sources_from = nullptr,
-                  ResumedRecordNotice* notice = nullptr, bool authenticate = false);
+                  ResumedRecordNotice* notice = nullptr, bool authenticate = false,
+                  std::optional<char> safety_class = std::nullopt);
 
 // replay --sources-from에서 판 revision의 file번 파일 원문이다. 일반 경로 path가 읽을 수 있는 정규 파일이고(FIFO 등 특수
 // 파일은 기다리지 않고 건너뛴다, replay::regular_file) 그 바이트가 digest와 같으면 그것을,

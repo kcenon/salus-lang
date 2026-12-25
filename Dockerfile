@@ -2,9 +2,10 @@
 # Multi-architecture Salus compiler & interpreter container (linux/amd64, linux/arm64).
 #
 # Targets:
-#   cli (default) — lightweight image with `salus`, `libsalus_rt.a`, and `clang++`/`lld`
-#                   for `salus check`, `salus run`, `salus build`, and `salus repl`.
-#   dev           — full development & verification image adding `libsalus_rt_sanitized.a`,
+#   cli           — lightweight image with `salus`, `libsalus_rt.a`, and `clang++`/`lld`
+#                   (`libsqlite3-dev`, `libssl-dev`) for `salus check`, `salus run`,
+#                   `salus build`, and `salus repl`.
+#   dev (default) — full development & verification image adding `libsalus_rt_sanitized.a`,
 #                   Python 3, Make, Git, and sanitizer runtimes for `tools/verify.py`.
 
 ARG BASE_IMAGE=debian:trixie-slim

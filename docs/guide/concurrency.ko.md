@@ -10,7 +10,9 @@ Salus의 동시성은 **스코프에 묶인 태스크(scoped task)**를 기본 �
 |---|---|
 | 대기가 필요한 비동기 작업(채널, 타이머)의 동시 실행 | `s.spawn(비동기 함수 호출)` |
 | 독립적인 연산을 여러 CPU 코어에서 병렬 실행 | `s.spawn_parallel(함수 호출, 우선순위)` |
-| 태스크 간 값 교환 | `Channel<i32>` |
+| 태스크 간 값 교환 | `Channel<T>` (`Channel<i32>`, `Channel<str>` 등) |
+| 패닉 포이즈닝(poisoning)을 포함한 공유 가변 상태 잠금 | `Mutex<T>` / `RwLock<T>` (`LockError`) |
+| 재시작 예산 기반 자식 태스크 감독 | `task::supervise` |
 | 제한 시간 초과 시 작업 취소 | `task::timeout_at(틱, …)` |
 | 여러 태스크가 함께 읽고 쓰는 정수 공유 | `AtomicI32` |
 | 순차적으로 도착하는 항목을 하나씩 처리 | `for await 항목 in 생산자` |
@@ -285,6 +287,8 @@ salus debug --schedule-path "$path" examples/lost_update.sal                # �
 - 결정론적 시뮬레이션 시간은 가상 시계 틱(tick) 기반입니다. `LiveIo` / 스케줄러를 통한 프로토타입 비동기 소켓 폴링(`salus.net`)은 구현되어 있으나, 고수준 비동기 파일 스트림과 P3 임상 네트워크 스택은 아직 구현되지 않았습니다.
 - 태스크에 참조(`&`)를 전달할 수 없습니다. 값이나 채널·`AtomicI32` 같은 공유 핸들을 전달해야 합니다.
 - 대기 중인 CPU job은 스코프당 미회수 작업 및 풀 큐 항목 기준 **`256`건**(`kJobLimit`)으로 제한됩니다.
+- 상호 배제와 읽기/쓰기 잠금은 `Mutex<T>`·`RwLock<T>`를 사용합니다(일반적으로 `Arc<Mutex<T>>` / `Arc<RwLock<T>>`로 공유). 잠금 획득은 `Result<Guard, LockError>`를 반환하며 세 엔진 모두에서 `Mutex<T>`는 보유 중 패닉 시, `RwLock<T>`는 쓰기 가드(`WriteGuard`) 보유 중 패닉 unwinding으로 종료할 때 포이즈닝(poisoning) 상태로 전환됩니다(`CL-44`; 읽기 가드 패닉에서는 포이즈닝되지 않습니다).
+- `task::supervise`는 AST·MIR·네이티브 세 엔진에서 재시작 예산을 두고 자식 태스크를 감독하며, 비-`Send` 및 비-`Arc` 이동 전용 인자는 컴파일 타임에 거부합니다(`E_MOVE` / `E_TYPE`).
 - 스케줄 탐색은 협력 태스크(cooperative task)의 선택 지점을 다루며, 네이티브 워커 스레드의 실제 타이밍 인터리빙을 모두 탐색하지는 않습니다. CPU job은 외부 효과를 금지하고 결과를 제출 순서대로 반환하는 규칙을 통해 실행 결과가 워커 수에 따라 달라지지 않도록 보장합니다.
 
 자세한 실행 예제와 추적 출력은 [사용법](../usage.ko.md#채널의-수신-순서-확인하기)의 채널·CPU job·가상 시계·원자 연산 절에서 확인할 수 있습니다.

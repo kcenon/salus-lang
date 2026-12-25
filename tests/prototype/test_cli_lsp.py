@@ -2111,6 +2111,86 @@ class NativeLspTests(unittest.TestCase):
             self.assertNotIn("join_next", lbls, lbls)
         self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(lfn4_labels), lfn4_labels)
 
+    def test_lsp_semantic_tokens_unit_modifier_precision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "unit_defs.sal").write_text(
+                "module unit_defs;\n"
+                "export const MAX_DOSE: f64[mg] = 10.0[mg];\n"
+                "export struct Reading { export val: f64[mm[Hg]]; }\n",
+                encoding="utf-8",
+            )
+            app = root / "unit_mod.sal"
+            lines = [
+                "module unit_mod;",
+                "import unit_defs;",
+                "fn ret_unit() -> f64[mg] { 1.0[mg] }",
+                "fn take_only(x: f64[mg]) -> i32 { 1 }",
+                "fn check_tokens() {",
+                "    let m: f64[mg] = 5.0[mg];",
+                "    let v: f32[mL] = 2.0[mL];",
+                "    let dt: i32[ms] = 10[ms];",
+                "    let ns: i64[ns] = 20[ns];",
+                "    let bp: f64[mm[Hg]] = 120.0[mm[Hg]];",
+                "    let imp_const = unit_defs::MAX_DOSE;",
+                "    let rec = unit_defs::Reading { val: 120.0[mm[Hg]] };",
+                "    let rv = rec.val;",
+                "    let nums: [i32; 2] = [1, 2];",
+                "    let idx_val: i32 = nums[0];",
+                "    let arr_vec = Vec::<[i32; 4]>::new();",
+                "    let _n: i32 = arr_vec.len() + take_only(ret_unit()) + idx_val;",
+                "}",
+            ]
+            src = "\n".join(lines) + "\n"
+            app.write_text(src, encoding="utf-8")
+            uri = app.as_uri()
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": uri}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit"},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=b"".join(_frame(m) for m in reqs), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+            data = by_id[2]["result"]["data"]
+            decoded = []
+            cur_line, cur_start = 0, 0
+            for idx in range(0, len(data), 5):
+                dl, ds, ln, tt, mods = data[idx:idx + 5]
+                cur_line += dl
+                cur_start = (cur_start + ds) if dl == 0 else ds
+                decoded.append((cur_line, cur_start, ln, tt, mods))
+
+            def has_unit(line_idx: int, token_text: str, tok_type: int | None = None) -> bool:
+                col = lines[line_idx].index(token_text)
+                return any(
+                    ln == line_idx and st == col and ln_len == len(token_text)
+                    and (tok_type is None or tt == tok_type) and (mods & (1 << 4))
+                    for ln, st, ln_len, tt, mods in decoded
+                )
+
+            def has_any_unit_on_line(line_idx: int) -> bool:
+                return any(ln == line_idx and (mods & (1 << 4)) for ln, _, _, _, mods in decoded)
+
+            self.assertTrue(has_unit(2, "ret_unit"), decoded)
+            self.assertFalse(has_unit(3, "take_only"), decoded)
+            self.assertTrue(has_unit(3, "x"), decoded)
+            self.assertTrue(has_unit(5, "m"), decoded)
+            self.assertTrue(has_unit(6, "v"), decoded)
+            self.assertTrue(has_unit(7, "dt"), decoded)
+            self.assertTrue(has_unit(8, "ns"), decoded)
+            self.assertTrue(has_unit(9, "bp"), decoded)
+            self.assertTrue(has_unit(10, "MAX_DOSE", tok_type=5), decoded)
+            self.assertTrue(has_unit(11, "val", tok_type=4), decoded)
+            self.assertTrue(has_unit(12, "val", tok_type=4), decoded)
+            self.assertFalse(has_any_unit_on_line(13), decoded)
+            self.assertFalse(has_any_unit_on_line(14), decoded)
+            self.assertFalse(has_any_unit_on_line(15), decoded)
+            self.assertFalse(has_unit(16, "take_only"), decoded)
+            self.assertTrue(has_unit(16, "ret_unit"), decoded)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

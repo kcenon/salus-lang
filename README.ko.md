@@ -99,7 +99,7 @@ $ salus build --release
 
 | 안전장치 | 컴파일 타임 규칙 및 진단 | 프로토타입 및 v1 지원 범위 |
 |---|---|---|
-| **1. UCUM 단위 타입** | `5.0[mg]`, `f64[mL/h]`; 차원 불일치 연산·대입 시 컴파일 오류 [CL-03], 컴파일 이후 단위 메타데이터 소거 [CL-17] | 임상·표준 단위 31종, `mcg`/`cc` 가드, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU` |
+| **1. UCUM 단위 타입** | `5.0[mg]`, `f64[mL/h]`; 차원 불일치 연산·대입 시 컴파일 오류 [CL-03], 컴파일 이후 단위 메타데이터 소거 [CL-17] | 임상·표준 단위 31종, 닫힌 별칭(`mcg`/`mmHg`/`[hnsf'U]`), ISMP 금지 약어 가드(`cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu`), 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU` |
 | **2. PHI 보호 타입** | `Phi<T>`를 평문 출력·로그·송신 시 컴파일 오류 [CL-04]; `reveal` 호출 시 감사 로그 자동 기록 [CL-10] | 실수에 의한 평문 노출 차단(악의적 유출 제외), 순수 `Phi::map` 래퍼 보존 |
 | **3. 환자 좌표계 타입** | `Point3<Lps>`와 `Point3<Ras>` 혼용 시 컴파일 오류 [CL-11]로 해부학적 좌우 반전 사고 방지 | 좌표계 경계에서 명시적 `Affine::<Ras, Lps>` 변환 강제 |
 | **4. 범위·코드 체계** | 장치 허용 범위(`type HeartRate = u16 in 0..=350;`)와 구분된 `Code<Loinc>`/`Code<Snomed>` 타입 [CL-12] | 정수·`f32` 범위 역직렬화 및 `loinc!`·`snomed!`·`kcd!` 리터럴 |
@@ -111,11 +111,11 @@ Salus는 **언어 설계 초안**과 **실행 가능한 3-엔진 C++20/LLVM 프�
 
 | 아키텍처 영역 | 현재 상태 |
 |---|---|
-| **공식 트랙과 검증 게이트** | 트랙 L **P0**, **P1a**, **P1b**, **P2**를 완료해 **G0**, **G1**, **G2**를 자체 검증으로 통과(결정 #22)하고 **P3**에 진입했으나 공식 **G3–G4**와 독립 검토는 미완료(`#32`)입니다. Claim Ledger 78건 중 **증거 확보 19건**(프로토타입 범위), **시험함 6건**(범위 명시), **설계만 53건**입니다(PHI/Secret 0/8 검증, `#480`/`#489`, 단독 유지보수자 자체 검증·독립 인적 검토자 0명). |
+| **공식 트랙과 검증 게이트** | 트랙 L **P0**, **P1a**, **P1b**, **P2**를 완료해 **G0**, **G1**, **G2**를 자체 검증으로 통과(결정 #22)하고 **P3**에 진입했으나 공식 **G3–G4**와 독립 검토는 미완료(`#32`)입니다. Claim Ledger 78건 중 **증거 확보 19건**(프로토타입 범위), **시험함 6건**(범위 명시), **설계만 53건**입니다(Claim Ledger 기준 PHI/Secret 승격 0/8 — 컴파일러 `Phi<T>` 검사는 `tests/prototype/`에 존재하며 임상 `med.phi`·`Secret<T>` 항목은 `설계만` 유지; `#480`/`#489`, 단독 유지보수자 자체 검증·독립 인적 검토자 0명). |
 | **컴파일러와 3-엔진 구조** | 외부 의존성 없는 C++20 프론트엔드(`compiler/prototype`) 기반 **AST 인터프리터**, **MIR VM/디버거**, **LLVM 네이티브 AOT**(`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`); POSIX 전용 v0.x/v1 타깃(`ADR-013`: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`)에서 언박싱 LLVM 집합체·스택리스 MIR 코루틴·`-O3` 릴리스 빌드를 지원합니다(`#483`–`#490`). |
-| **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 개별 필드 borrow 분할(disjoint field borrow), 다중 파라미터 제네릭, `concept`/연관 타입, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, `Mutex<T>`/`RwLock<T>`, 우선순위 CPU 워커 풀, `task::supervise`. |
+| **언어 및 안전성 코어** | 모듈, 소유권·이동·해제, NLL borrow 및 개별 필드 borrow 분할(disjoint field borrow), 다중 파라미터 제네릭, `concept`/연관 타입, 일반 `type` 별칭, `#[test_only]`, `#[repr(C)]`, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM 단위, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, 구조적 비동기 태스크, `Mutex<T>`/`RwLock<T>`, 우선순위 CPU 워커 풀, `task::supervise`. |
 | **표준·런타임 백엔드** | `stdlib/salus/` 24개 모듈(`23/24` Class B 표기, `salus.net` Class A; **3-엔진 16종** + AST/MIR에서 fail-closed 종료하는 **네이티브 FFI 8종**)과 9개 `extern "C"` 헤더 기반 `libsalus_rt.a`(C++20 런타임 코어 `.cpp` 23개 + `monocypher.c` + 자동 링크 `*_shim.c` C99 shim 5종) 및 선택형 `kcenon` C++20/C++23 어댑터(`kcenon.lock.json` **9개 저장소** + 고정 `simdutf` `5.2.5`). |
-| **에디터 및 자동 검증** | VS Code / Antigravity 확장(`editors/vscode/`, `VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스 — LSP·DAP·테스트 탐색기·아이콘); Linux x86-64 전체 PR CI 회귀 + `main` PR/푸시/수동 실행 기준 macOS arm64 전체 회귀, 독립 C99 shim ASan/UBSan(및 로컬 `tools/coverage.py --with-shims` 측정 모드), 문서 정합성 검사, Python 없는 코어 경계 검증(`#485`–`#526`). |
+| **에디터 및 자동 검증** | VS Code / Antigravity 확장(`editors/vscode/`, `VERSION` `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스 — LSP·DAP·테스트 탐색기·아이콘); Linux x86-64 전체 PR CI 회귀 + `main` PR 및 수동 `workflow_dispatch` 기준 macOS arm64 전체 회귀, 독립 C99 shim ASan/UBSan(및 로컬 `tools/coverage.py --with-shims` 측정 모드), 문서 정합성 검사, Python 없는 코어 경계 검증(`#485`–`#526`). |
 | **성숙도 및 임상 준비도** | 보수적 개선 로드맵 `#479`(`#480`–`#490`) 및 `#516` Phase A–C(`#517`–`#526`) 반영 기준 **`v0.2.0-alpha.4` 사전 릴리스 연구 프로토타입(TRL 3–4)**입니다. **실제 운영 및 임상 환자 데이터에는 사용할 수 없습니다** — 외부 독립 검토 0건, G0 규격 미리보기 PDF 한계(`#32` 미결). [세부 품질 평가](docs/guide/status.ko.md#보수적-품질-평가) |
 
 ## 5. 툴체인

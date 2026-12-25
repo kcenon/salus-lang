@@ -33,3 +33,8 @@ Conservative repository review (`#525`) identified three architectural and lifec
 
 - Standalone runtime sources depend only on `runtime/abi/` headers and standard C++20.
 - Programs leaving worker pools, async executors, or DICOM SCP servers active until exit now drain and join threads deterministically instead of leaking live threads or resources under sanitizers.
+
+## Subsequent Updates
+
+- `native_rt_exec.cpp` and `salus_rt_exec.h` were subsequently retired in [ADR-016](adr-016-async-executor-and-coro-runtime.md) when user coroutines unified onto `CoroTasks`.
+- Deterministic process-exit registry teardown and `atexit` draining were extended across all six `kcenon` adapter registries and standalone C99 shims.

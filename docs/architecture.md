@@ -62,7 +62,7 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 
 ## 4. Standard Library & Flat C ABI Runtime Bridge
 
-The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **16 3-engine modules** (10 pure-Salus computation/protocol modules + 6 built-in runtime / `LiveIo` modules: `cli`, `crypto`, `env`, `fs`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **8 native-FFI modules** (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-16-3-engine-vs-8-native-ffi-modules)):
+The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **16 3-engine modules** (`9` pure-Salus computation/protocol modules + `7` built-in runtime / `LiveIo` modules: `cli`, `crypto`, `env`, `fs`, `json`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **8 native-FFI modules** (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-16-3-engine-vs-8-native-ffi-modules)):
 
 ![Standard Library Architecture (24 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 

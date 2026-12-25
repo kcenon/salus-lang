@@ -33,3 +33,8 @@
 
 - 독립 런타임 소스는 `runtime/abi/` 헤더와 표준 C++20에만 의존합니다.
 - 워커 풀, 비동기 실행기, 또는 DIMSE SCP 서버를 명시적으로 닫지 않고 종료하더라도 스레드와 핸들이 새니타이저 환경에서 누수 없이 정리됩니다.
+
+## 후속 갱신
+
+- 이후 사용자 코루틴이 `CoroTasks`로 통합되면서 `native_rt_exec.cpp`와 `salus_rt_exec.h`는 [ADR-016](adr-016-async-executor-and-coro-runtime.ko.md)에서 정리되었습니다.
+- 프로세스 종료 시 결정론적 레지스트리 해제와 `atexit` 드레인 정리는 6개 `kcenon` 어댑터 레지스트리와 독립 C99 shim 전반으로 확장되었습니다.

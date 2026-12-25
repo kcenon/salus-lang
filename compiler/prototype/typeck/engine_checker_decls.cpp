@@ -1227,7 +1227,19 @@ void Checker::require_exported_alias_target_visible(const Type& type, Position a
 }
 
 const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) const {
-    if (info.alias_state == StructInfo::AliasState::Resolved) return *info.aliased_type;
+    auto ensure_target_layout = [&](const Type& target) {
+        if (!structures_collected_ || !active_structure_instances_.empty()) return;
+        const Type& leaf = leaf_type(target);
+        if (leaf.kind == Kind::Struct && leaf.structure &&
+            leaf.structure->state == StructInfo::State::New &&
+            (!leaf.structure->decl || !leaf.structure->decl->type_parameter || leaf.structure->type_argument)) {
+            resolve_layout(const_cast<StructInfo&>(*leaf.structure), 0);
+        }
+    };
+    if (info.alias_state == StructInfo::AliasState::Resolved) {
+        ensure_target_layout(*info.aliased_type);
+        return *info.aliased_type;
+    }
     if (info.alias_state == StructInfo::AliasState::Resolving)
         fail(use_pos, "E_TYPE", "cyclic type alias `" + info.decl->name + "`");
     info.alias_state = StructInfo::AliasState::Resolving;
@@ -1261,6 +1273,7 @@ const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) cons
     info.alias_state = StructInfo::AliasState::Resolved;
     info.state = StructInfo::State::Ready;
     info.depth = 1;
+    ensure_target_layout(*info.aliased_type);
     return *info.aliased_type;
 }
 
@@ -1349,10 +1362,115 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         for (const Type& field : variant.fields) include(field);
     info.state = StructInfo::State::Ready;
     if (info.decl->destructor && info.type_argument && !info.specialized_destructor) {
-        info.specialized_destructor =
-            &const_cast<Checker*>(this)->specialize_method(*info.decl->destructor, info.all_type_arguments(),
-                                                           info.decl->destructor->pos);
-        info.destructors.insert(info.destructors.begin(), info.specialized_destructor);
+        if (!declarations_collected_) {
+            deferred_destructor_layouts_.push_back(&info);
+        } else {
+            try {
+                info.specialized_destructor =
+                    &const_cast<Checker*>(this)->specialize_method(*info.decl->destructor, info.all_type_arguments(),
+                                                                   info.decl->destructor->pos);
+                info.destructors.insert(info.destructors.begin(), info.specialized_destructor);
+            } catch (...) {
+                info.state = StructInfo::State::New;
+                throw;
+            }
+        }
+    }
+}
+
+void Checker::finalize_deferred_destructors() {
+    if (deferred_destructor_layouts_.empty()) return;
+    struct ClearDeferred {
+        std::vector<StructInfo*>& list;
+        ~ClearDeferred() { list.clear(); }
+    } clear_deferred{deferred_destructor_layouts_};
+    for (std::size_t i = 0; i < deferred_destructor_layouts_.size(); ++i) {
+        StructInfo* info = deferred_destructor_layouts_[i];
+        if (!info || !info->decl || !info->decl->destructor || !info->type_argument || info->specialized_destructor) {
+            continue;
+        }
+        try {
+            info->specialized_destructor =
+                &specialize_method(*info->decl->destructor, info->all_type_arguments(), info->decl->destructor->pos);
+            info->destructors.insert(info->destructors.begin(), info->specialized_destructor);
+        } catch (...) {
+            info->state = StructInfo::State::New;
+            info->depth = 0;
+            info->destructors.clear();
+            info->protected_fields = false;
+            throw;
+        }
+    }
+    std::unordered_set<const StructInfo*> mutable_layouts;
+    auto collect_table = [&](auto& table) {
+        for (auto& entry : table) mutable_layouts.insert(&entry.second.info);
+    };
+    for (auto& [_, info] : analysis_.structures) mutable_layouts.insert(&info);
+    for (auto& [_, instances] : analysis_.structure_instances) {
+        for (auto& [__, info] : instances) mutable_layouts.insert(&info);
+    }
+    collect_table(analysis_.explicit_results);
+    collect_table(analysis_.options);
+    collect_table(analysis_.arcs);
+    collect_table(analysis_.mutexes);
+    collect_table(analysis_.mutex_guards);
+    collect_table(analysis_.rwlocks);
+    collect_table(analysis_.rwlock_read_guards);
+    collect_table(analysis_.rwlock_write_guards);
+    collect_table(analysis_.tuples);
+    collect_table(analysis_.vectors);
+    for (auto& [_, entry] : analysis_.inferred_results) mutable_layouts.insert(&entry.info);
+    for (auto& local : analysis_.local_structures) {
+        if (local) mutable_layouts.insert(&local->info);
+    }
+    std::unordered_set<const StructInfo*> refreshed;
+    auto refresh = [&](auto& self, StructInfo& info) -> void {
+        if (info.state != StructInfo::State::Ready || !mutable_layouts.contains(&info) || !refreshed.insert(&info).second) {
+            return;
+        }
+        info.destructors.clear();
+        std::unordered_set<const Function*> seen;
+        const Function* own_dtor = info.type_argument ? info.specialized_destructor
+                                                      : (info.decl && info.decl->destructor ? &*info.decl->destructor : nullptr);
+        if (own_dtor && seen.insert(own_dtor).second) info.destructors.push_back(own_dtor);
+        auto include_field = [&](const Type& field) {
+            const Type& leaf = leaf_type(field);
+            if (leaf.kind == Kind::Struct && leaf.structure && mutable_layouts.contains(leaf.structure)) {
+                self(self, const_cast<StructInfo&>(*leaf.structure));
+            }
+            if (const auto* targets = destructors_of(field)) {
+                for (const Function* dtor : *targets) {
+                    if (seen.insert(dtor).second) info.destructors.push_back(dtor);
+                }
+            }
+        };
+        for (const Type& field : info.fields) include_field(field);
+        if (info.vector_element) include_field(*info.vector_element);
+        if (info.sync_payload) include_field(*info.sync_payload);
+        for (const VariantInfo& variant : info.variants) {
+            for (const Type& field : variant.fields) include_field(field);
+        }
+    };
+    auto refresh_table = [&](auto& table) {
+        for (auto& entry : table) refresh(refresh, entry.second.info);
+    };
+    for (auto& [_, info] : analysis_.structures) refresh(refresh, info);
+    for (auto& [_, instances] : analysis_.structure_instances) {
+        for (auto& [__, info] : instances) refresh(refresh, info);
+    }
+    refresh_table(analysis_.explicit_results);
+    refresh_table(analysis_.options);
+    refresh_table(analysis_.arcs);
+    refresh_table(analysis_.mutexes);
+    refresh_table(analysis_.mutex_guards);
+    refresh_table(analysis_.rwlocks);
+    refresh_table(analysis_.rwlock_read_guards);
+    refresh_table(analysis_.rwlock_write_guards);
+    refresh_table(analysis_.tuples);
+    refresh_table(analysis_.vectors);
+    for (auto& [_, entry] : analysis_.inferred_results) refresh(refresh, entry.info);
+    for (auto& local : analysis_.local_structures) {
+        if (local) refresh(refresh, local->info);
     }
 }
 

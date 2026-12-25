@@ -36,12 +36,12 @@
 
 | 통제 | 근거와 후속 대조 |
 |---|---|
-| 20 | HL7은 같은 편차를 프로파일 허용/미허용으로 나눠 경고/거부를 비교한다. DICOM은 지원 파일의 VR 불일치가 기록에 남는지, 파싱할 수 없는 데이터세트는 거부되는지, 보존된 파일도 엄격한 사용 조건을 통과해야 하는지 대조한다. 전송·UID·저장 실패의 거부 조건은 별개다. [HL7 적합성](../docs/05-network-hl7.md#52-hl7-v2) · [DICOM 보관과 사용](../docs/06-pacs-3d.ko.md#미니-pacsscp) |
+| 20 | HL7은 같은 편차를 프로파일 허용/미허용으로 나눠 경고/거부를 비교한다. DICOM은 지원 파일의 VR 불일치가 기록에 남는지, 파싱할 수 없는 데이터세트는 거부되는지, 보존된 파일도 엄격한 사용 조건을 통과해야 하는지 대조한다. 전송·UID·저장 실패의 거부 조건은 별개다. [HL7 적합성](../docs/05-network-hl7.ko.md#52-hl7-v2) · [DICOM 보관과 사용](../docs/06-pacs-3d.ko.md#미니-pacsscp) |
 | 21 | 기존 C-STORE 회귀를 다시 실행했다. AST·MIR·네이티브에서 두 전송 구문을 사용해 같은 UID·내용을 성공으로, 픽셀만 바꾼 같은 UID를 상태 `0xC211`로 처리하고 기존 파일 바이트가 보존되는지 검사한다. 이 시험은 로컬 시제품 보관에 한한다. G3b에서는 별도 수신 격리, 본 보관소의 덮어쓰기 금지, 원본 계보와 FHIR 조치를 대조한다. [C-STORE 재전송 시험](../tests/dicom/test_store.py) · [전이표 R-20·R-23·R-26·R-29](gateway-transitions.ko.md#5-고정한-반례와-기대-결과) |
-| 22 | 전이 모델에 기록된 여러 가능한 상태, 같은 검사에서 새 작업이 기다리는 규칙 및 외부 객체 충돌을 검토했다. G3b에서는 이전 요청이 늦게 도착해도 기존 가능성이 기록에 남는지, 열린 과업에서 다른 결정이 착수하지 않는지, 과업에 묶인 오더가 만료되지 않고 검사 반영 기록이 삭제되지 않는지 대조한다. 과업이 닫힌 뒤에는 제품 보존 조건에 따라 삭제 가능 여부를 확인한다. 모델은 실제 DB의 격리와 경과 시간에 따른 보존 규칙을 입증하지 않는다. [워크플로 설계](../docs/05-network-hl7.ko.md#58-영상-게이트웨이의-작업-저널과-오더-변경v1) · [전이표 R-01·P-2·P-4](gateway-transitions.md) |
+| 22 | 전이 모델에 기록된 여러 가능한 상태, 같은 검사에서 새 작업이 기다리는 규칙 및 외부 객체 충돌을 검토했다. G3b에서는 이전 요청이 늦게 도착해도 기존 가능성이 기록에 남는지, 열린 과업에서 다른 결정이 착수하지 않는지, 과업에 묶인 오더가 만료되지 않고 검사 반영 기록이 삭제되지 않는지 대조한다. 과업이 닫힌 뒤에는 제품 보존 조건에 따라 삭제 가능 여부를 확인한다. 모델은 실제 DB의 격리와 경과 시간에 따른 보존 규칙을 입증하지 않는다. [워크플로 설계](../docs/05-network-hl7.ko.md#58-영상-게이트웨이의-작업-저널과-오더-변경v1) · [전이표 R-01·P-2·P-4](gateway-transitions.ko.md) |
 | 23 | R-19는 수신 헤더와 배정 대상이 다른 시험과 변환 정책 미정 경로의 기대값을 준다. R-20의 모델은 다른 내용과 늦은 요청의 충돌을 추상 비교한다. G3b ③·⑤에서는 실제 보관본의 환자·오더 속성, 원래 속성, 강제 후 해시, 검토용 내보내기와 기존 보관본을 다시 쓰지 않는 동작을 확인한다. 변환 필드와 PACS 상호운용은 P3b 원문·기관 설정 확인 뒤에 검증한다. [전이표 R-19·R-20](gateway-transitions.ko.md#5-고정한-반례와-기대-결과) · [원문 확인 시점](../docs/08-roadmap.ko.md#원문-확인) |
 
-같은 기준판의 시제품으로 `kcenon/dcmtk-docker`의 고정 리비전 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`를 사용해 공유 루프백 통신도 재실행했다. macOS arm64의 Colima VZ에서 두 Linux arm64 이미지를 사용했다. DCMTK 3.6.9와 AST·MIR·네이티브의 양방향 C-ECHO 6건, 두 VR 전송 구문의 양방향 C-STORE 12건이 모두 통과했다. DCMTK로 합성 보관본의 UID·전송 구문·위치·방향·치수·픽셀을 대조했다. 이 시험은 21의 재전송 충돌이나 23의 환자·오더 속성 강제를 실행하지 않는다. [고정 피어와 CI의 빌드 절차](../.github/workflows/prototype-units.yml) · [양방향 루프백 시험](../tests/dicom/test_dcmtk.sh) · [DICOM 시제품 범위](../docs/prereg/dicom-network.md)
+같은 기준판의 시제품으로 `kcenon/dcmtk-docker`의 고정 리비전 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`를 사용해 공유 루프백 통신도 재실행했다. macOS arm64의 Colima VZ에서 두 Linux arm64 이미지를 사용했다. DCMTK 3.6.9와 AST·MIR·네이티브의 양방향 C-ECHO 6건, 두 VR 전송 구문의 양방향 C-STORE 12건이 모두 통과했다. DCMTK로 합성 보관본의 UID·전송 구문·위치·방향·치수·픽셀을 대조했다. 이 시험은 21의 재전송 충돌이나 23의 환자·오더 속성 강제를 실행하지 않는다. [고정 피어와 CI의 빌드 절차](../.github/workflows/prototype-units.yml) · [양방향 루프백 시험](../tests/dicom/test_dcmtk.sh) · [DICOM 시제품 범위](../docs/prereg/dicom-network.ko.md)
 
 ## 검증 ID 읽기
 
@@ -49,7 +49,7 @@
 
 2026-11-24 범위 대조 뒤 `python3 -IB tools/verify.py --json`에서 기본 사례 42/42, 위해 예제 구문 6/6을 재현했다. 통제 23개 중 HZ-P0-01~07은 연결된 사례가 통과했고, HZ-P0-08~23은 `design_only`다. 전이 모델 재생 시험 3/3과 C-STORE의 `StoreInterop.test_pynetdicom_as_scu_and_retries`도 재실행했다. 두 시험을 새 통제 전체의 구현 통과로 집계하지 않았다.
 
-`case:` 뒤의 이름은 기본 검증 스크립트가 실제로 실행하는 사례다. `CL-`로 시작하는 ID는 설계의 적용 조건과 한계가 있는 주장 대장을 가리킨다. `tests/run` 파일은 실행할 동작, `tests/ui` 파일은 컴파일러가 거부할 소스를 담는다. 연결된 실행 사례가 없는 행은 보고서에 `design_only`로 남는다. [주장 대장](claims.md) · [숫자·단위 설계](../docs/03-safety.md) · [옵셔널 체인과 정수 환산 규칙](../docs/02-syntax.md)
+`case:` 뒤의 이름은 기본 검증 스크립트가 실제로 실행하는 사례다. `CL-`로 시작하는 ID는 설계의 적용 조건과 한계가 있는 주장 대장을 가리킨다. `tests/run` 파일은 실행할 동작, `tests/ui` 파일은 컴파일러가 거부할 소스를 담는다. 연결된 실행 사례가 없는 행은 보고서에 `design_only`로 남는다. [주장 대장](claims.ko.md) · [숫자·단위 설계](../docs/03-safety.ko.md) · [옵셔널 체인과 정수 환산 규칙](../docs/02-syntax.ko.md)
 
 HZ-P0-10은 금지 약어에 대한 교정과 허용 별칭의 성공을 함께 요구한다. 0.27.0 시제품은 `cc`를 알 수 없는 단위로 처리하고 `mcg`도 거부해 당시 이 통제는 설계 연결 상태였다. 현재 `python3 -IB tools/verify.py --hazard HZ-P0-10`은 `mcg` 값의 정규 단위 대조와 **5:18** `cc`의 `E_UNIT` 및 `mL` 안내를 원래 두 시험에서 확인한다. 이 통제를 등록했을 때 기본 검수 45/45와 위해 소스 문법 6/6을 통과했다. 당시 통제 23건 중 9건이 실행 검수를 통과했고 14건은 `design_only`였다. [허용 별칭 시험](../tests/run/p0-unit-alias.sal) · [금지 약어 시험](../tests/ui/p0-forbidden-unit.sal)
 
@@ -67,7 +67,7 @@ HZ-P0-13은 `None`에서 첨자 인자의 단언이 실행되지 않고, `Some`�
 
 HZ-P0-17·HZ-P0-19와 HZ-P0-20의 HL7 인터페이스 프로파일 항목은 순수 Salus 픽스처(`stdlib/salus/hl7.sal`, `stdlib/salus/workflow.sal`)에 연결해 `python3 -IB tools/verify.py --hazard <ID>`로 AST·MIR·네이티브 세 실행기를 대조한다. HZ-P0-17은 `MSH-10`·`PID-3` 누락과 `ORM^O01`의 `ORC-2` 누락에 대한 `AE` 응답을, HZ-P0-19는 착수 시 의존 판 검사·`Delivered`/`Failed`/`Uncertain` 전이 분리·상충 보류 및 동일 환자/A40 자동 정정 제한을, HZ-P0-20은 설정된 HL7 편차 경고 대 엄격 거부 및 디코딩 오류의 조용한 대체 차단을 확인한다(DICOM Part 10 바이너리 파싱은 `tests/dicom/`에서 별도로 검증한다). 이 등록으로 기본 검수는 58/58, 위해 소스 문법은 17/17이며, 통제 23건 중 16건이 실행 검수를 통과하고 7건은 `design_only`다. [HL7 필수 필드 ACK](../tests/run/p0-hl7-required-fields-ack.sal) · [오더 판·외부 효과](../tests/run/p0-order-version-effects.sal) · [HL7 관대한 프로파일](../tests/run/p0-hl7-lenient-profile.sal)
 
-`kcenon`이 프로젝트에서 누락된 오용, 위해에 이르는 경로와 통제의 충분성을 재현 자료 및 별도 사전 검토와 대조한다. 단위 표시·입력과 운영자 경계의 제품별 사용적합성은 실제 사용 맥락에서 평가한다. Sol의 별도 기술 사전 검토는 이 범위와 근거의 대조에 한한다. `kcenon`의 위임에 따라 프로젝트 위해 1차를 자동 검토하고 문법을 동결했다. [P0 완료 기록](../docs/prereg/p0-completion.md) API가 구체화되는 P1a·P3·P3b에서 표를 다시 검토하고 제품 시나리오는 트랙 M3에서 다룬다. [단계와 관문](../docs/08-roadmap.ko.md#83-두-트랙-단계-관문)
+`kcenon`이 프로젝트에서 누락된 오용, 위해에 이르는 경로와 통제의 충분성을 재현 자료 및 별도 사전 검토와 대조한다. 단위 표시·입력과 운영자 경계의 제품별 사용적합성은 실제 사용 맥락에서 평가한다. Sol의 별도 기술 사전 검토는 이 범위와 근거의 대조에 한한다. `kcenon`의 위임에 따라 프로젝트 위해 1차를 자동 검토하고 문법을 동결했다. [P0 완료 기록](../docs/prereg/p0-completion.ko.md) API가 구체화되는 P1a·P3·P3b에서 표를 다시 검토하고 제품 시나리오는 트랙 M3에서 다룬다. [단계와 관문](../docs/08-roadmap.ko.md#83-두-트랙-단계-관문)
 
 저장소의 통제 하나를 검토하려면 `python3 -IB tools/verify.py --hazard HZ-P0-06 --json`으로 회귀 사례와 관련 파일을 확인한다. 개별 프로젝트에서는 `.salproj`의 `requirements`에 요구사항 목록 파일의 경로를 적는다. 소스의 `#[req]`는 요구사항 ID를 구현에, `#[risk_control]`은 위험 통제를 위해 ID에 연결한다. `salus verify`는 목록을 지정한 프로젝트에서 이 연결과 검증 함수를 확인한 뒤 테스트를 실행한다. [통제별 보고서 읽기](../docs/usage.ko.md#위해-통제-하나를-검증하기) · [배치 크기 예제](../examples/traceability.sal)
 

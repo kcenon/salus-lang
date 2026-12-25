@@ -362,6 +362,42 @@ export struct DbHandle {
     }
 
     #[req("REQ-STD-DB")]
+    export fn count(&self) -> Result<i32, DbError> {
+        let rc = count(self.handle);
+        if rc < 0 {
+            return Err(DbError { code: rc, op: "count" });
+        }
+        return Ok(rc);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn begin(&mut self) -> Result<i32, DbError> {
+        let rc = begin(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "begin" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn commit(&mut self) -> Result<i32, DbError> {
+        let rc = commit(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "commit" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn rollback(&mut self) -> Result<i32, DbError> {
+        let rc = rollback(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "rollback" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
     export fn journal_mark_done(&mut self, key: str) -> Result<i32, DbError> {
         let rc = journal_mark_done(self.handle, key);
         if rc != 0 {

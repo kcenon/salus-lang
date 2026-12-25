@@ -14,12 +14,12 @@ A single `salus` command handles checking, running, testing, traceability, forma
 | `salus check FILE` | Runs static checks only. Exits 0 with no output on success |
 | `salus run FILE` | Checks and runs `main`. Use `--engine mir` to select the MIR interpreter |
 | `salus build -o OUT FILE` | Builds a native executable (`--release` enables `-O3`, PIE, stack-protector, symbol stripping, and blocks trace/record hooks; requires `clang++`) |
-| `salus emit-llvm FILE` | Emits LLVM IR lowered from checked MIR (`--no-salus-runtime` for runtime-free code) |
+| `salus emit-llvm FILE` | Emits LLVM IR lowered from checked MIR (`--release` strips debug/trace/record hooks per `CL-01`; `--no-salus-runtime` for runtime-free code) |
 | `salus pkg SUBCMD` | Manages package dependencies, `salus.lock`, and vendoring (`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`, e.g., `salus pkg verify FILE.salproj`) |
 | `salus test [FILE\|DIR]` | Runs `#[test]` functions |
 | `salus trace [FILE\|DIR]` | Checks links between requirement IDs, implementations, and tests |
 | `salus verify FILE.salproj` | Runs check + trace + three-engine tests in one step |
-| `salus coverage-matrix FILE` | Emits JSON/text statement & branch traceability coverage summary (`--json`) |
+| `salus coverage-matrix FILE` | Emits `salus.coverage_matrix.v1` JSON with per-function MIR decision points (`Op::Branch`), verified requirement/risk-control links, and `mir_digest` (`--library` omits `mir_digest`; `--json` accepted explicitly; no text/line coverage mode) |
 | `salus fmt FILE` | Prints formatted source code (`--write` edits in place; `--check` exits 1 if unformatted) |
 | `salus doc FILE\|DIR` | Extracts documentation comments (`--json` \| `--markdown`) |
 | `salus lint FILE` | Runs extra static safety/style lints (`--json`, `--deny-warnings`) |
@@ -33,7 +33,7 @@ A single `salus` command handles checking, running, testing, traceability, forma
 | `salus inspect FILE` | Emits symbol, type, and reference information as JSON for editors |
 | `salus lsp [--stdio]` | Starts the Language Server Protocol (LSP) stdio server for editors |
 | `salus project FILE.salproj` | Emits resolved entry source, check scope, and requirements paths as JSON |
-| `salus sbom FILE` | Generates CycloneDX 1.5 or SPDX 2.3 SBOM (`--format`, `--kcenon-lock`) |
+| `salus sbom FILE` | Generates CycloneDX 1.5 or SPDX 2.3 SBOM (`--format`, `--backend`, `--kcenon-adapters`, `--kcenon-lock`) |
 | `salus provenance -b BIN FILE` | Generates `salus.provenance.v1` JSON binding source, MIR, and binary digests |
 | `salus verify-binary --provenance PROV BIN` | Verifies a built binary against its provenance digest (`fail-closed` / `degraded`) |
 | `salus evidence --binary BIN ...` | Generates release qualification evidence manifest (`salus.evidence.v1`, Class `A\|B`) |

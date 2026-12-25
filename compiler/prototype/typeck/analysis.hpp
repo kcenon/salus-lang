@@ -475,10 +475,13 @@ Analysis analyze_repl_cell(const Program& program, const Effects& effects, const
                            CellBindings& staged, FunctionSet* required_pure = nullptr,
                            const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
-                         std::vector<Diagnostic>& diagnostics, bool doc_omissions = false);
+                         std::vector<Diagnostic>& diagnostics, bool doc_omissions = false,
+                         std::optional<char> safety_class = std::nullopt);
 void enforce_safety_class(const Program& program, const Analysis* analysis,
                           const Callers* callers, std::optional<char> cli_cls);
-void enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell);
+void enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell,
+                                    const Callers* callers = nullptr, const Callers* extra_callees = nullptr,
+                                    std::size_t prev_closures = 0, std::size_t prev_instances = 0);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
 EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,

@@ -480,7 +480,11 @@ private:
                     imported_struct ? foreign_definition(path, decl.pos, decl.name) : std::nullopt);
                 if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
                     const auto& f = e.fields[i];
-                    use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
+                    const std::size_t field_idx = info->field_indices.at(i);
+                    const std::string field_detail = field_idx < type->structure->fields.size()
+                        ? f.name + ": " + detail::type_spelling(type->structure->fields[field_idx])
+                        : std::string{};
+                    use(f.pos, f.name, -1, field_detail, foreign_field(decl, field_idx));
                 }
             } else {
                 const bool specialized = type && type->kind == detail::Kind::Struct && type->structure->type_argument;

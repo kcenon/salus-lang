@@ -17,6 +17,14 @@ void build_native(const Module&, const std::string&, const std::string&, const s
                   const std::vector<std::string>&, const BuildBackendOptions&, const std::string&) {
     throw std::runtime_error("native build targets POSIX hosts only (see ADR-013; use WSL2 or Linux Docker)");
 }
+std::vector<std::string> resolve_kcenon_adapters_for_sources(const std::vector<std::string>&,
+                                                             bool,
+                                                             const BuildBackendOptions&) {
+    return {};
+}
+std::vector<std::string> resolve_native_kcenon_adapters(const Module&, const BuildBackendOptions&) {
+    return {};
+}
 bool matches_host_release(const Module&, const std::string&, const std::string&, std::string_view,
                           const BuildBackendOptions&) {
     throw std::runtime_error("release comparison targets POSIX hosts only (see ADR-013)");
@@ -627,7 +635,7 @@ bool has_link_flag_containing(const std::vector<std::string>& flags, std::string
     return false;
 }
 
-std::vector<std::string> detect_stdlib_domains(const Module& module) {
+std::vector<std::string> detect_stdlib_domains_from_sources(const std::vector<std::string>& sources) {
     std::vector<std::string> domains;
     auto add = [&](const char* name) {
         if (std::find(domains.begin(), domains.end(), name) == domains.end()) domains.emplace_back(name);
@@ -637,7 +645,7 @@ std::vector<std::string> detect_stdlib_domains(const Module& module) {
         const std::string rel = std::string("salus/") + file;
         return norm.ends_with(suffix) || norm == rel;
     };
-    for (const auto& src : module.sources) {
+    for (const auto& src : sources) {
         std::string norm = src;
         std::replace(norm.begin(), norm.end(), '\\', '/');
         if (match_salus_file(norm, "pool.sal")) add("pool");
@@ -648,6 +656,10 @@ std::vector<std::string> detect_stdlib_domains(const Module& module) {
         else if (match_salus_file(norm, "dicom.sal")) add("pacs");
     }
     return domains;
+}
+
+std::vector<std::string> detect_stdlib_domains(const Module& module) {
+    return detect_stdlib_domains_from_sources(module.sources);
 }
 
 std::string openssl_lib_dir(const std::string& prefix) {
@@ -819,6 +831,10 @@ std::vector<std::string> expand_kcenon_adapters(const std::vector<std::string>& 
             if (comma == std::string::npos) break;
             pos = comma + 1;
         }
+    }
+    if (!raw.empty() && expanded.empty()) {
+        throw std::runtime_error(
+            "empty kcenon adapter specification (expected adapter names or all)");
     }
     if (expanded.empty()) expanded.emplace_back("pool");
     return expanded;
@@ -1115,6 +1131,23 @@ std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
 }
 } // namespace
 
+std::vector<std::string> resolve_kcenon_adapters_for_sources(const std::vector<std::string>& sources,
+                                                             bool has_tasks,
+                                                             const BuildBackendOptions& backend) {
+    if (backend.backend != "kcenon") return {};
+    if (!backend.kcenon_adapters.empty()) return expand_kcenon_adapters(backend.kcenon_adapters);
+    auto adapters = detect_stdlib_domains_from_sources(sources);
+    if (has_tasks && std::find(adapters.begin(), adapters.end(), "pool") == adapters.end()) {
+        adapters.emplace_back("pool");
+    }
+    if (adapters.empty()) adapters.emplace_back("pool");
+    return adapters;
+}
+
+std::vector<std::string> resolve_native_kcenon_adapters(const Module& module, const BuildBackendOptions& backend) {
+    return resolve_kcenon_adapters_for_sources(module.sources, module.tasks, backend);
+}
+
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording, bool release,
@@ -1193,12 +1226,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     const auto detected_domains = detect_stdlib_domains(module);
     if (backend.backend == "kcenon") {
         const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
-        std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
-        if (backend.kcenon_adapters.empty() && module.tasks &&
-            std::find(adapters.begin(), adapters.end(), "pool") == adapters.end()) {
-            adapters.emplace_back("pool");
-        }
-        if (adapters.empty()) adapters.emplace_back("pool");
+        const auto adapters = resolve_native_kcenon_adapters(module, backend);
         const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple, release);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
     }

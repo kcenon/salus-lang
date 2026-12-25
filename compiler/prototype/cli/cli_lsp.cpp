@@ -3327,15 +3327,48 @@ std::string build_semantic_tokens(LspSession& session, const std::string& uri, c
         return false;
     };
 
-    auto apply_domain_mods = [](std::string_view type_hint, unsigned& mods) {
+    auto apply_domain_mods = [](std::string_view type_hint, unsigned& mods, bool is_fn) {
         if (type_hint.find("Phi<") != std::string_view::npos || type_hint.find("PatientId") != std::string_view::npos) {
             mods |= (1u << 3); // phi
         }
-        const auto lb = type_hint.find('[');
-        const auto rb = lb != std::string_view::npos ? type_hint.find(']', lb + 1) : std::string_view::npos;
-        if (lb != std::string_view::npos && lb > 0 && rb != std::string_view::npos &&
-            type_hint.substr(lb + 1, rb - lb - 1).find(';') == std::string_view::npos) {
-            mods |= (1u << 4); // unit
+        auto is_ident_char = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        };
+        std::string_view unit_view = type_hint;
+        if (is_fn) {
+            const auto arrow = type_hint.rfind(" -> ");
+            unit_view = (arrow != std::string_view::npos) ? type_hint.substr(arrow + 4) : std::string_view{};
+        } else {
+            const auto colon = type_hint.find(": ");
+            if (colon != std::string_view::npos) unit_view = type_hint.substr(colon + 2);
+        }
+        for (const std::string_view prefix : {"f64[", "f32[", "i32[", "i64["}) {
+            std::size_t pos = 0;
+            while ((pos = unit_view.find(prefix, pos)) != std::string_view::npos) {
+                if (pos == 0 || !is_ident_char(unit_view[pos - 1])) {
+                    std::size_t cur = pos + prefix.size();
+                    int depth = 1;
+                    bool has_semi = false;
+                    while (cur < unit_view.size() && depth > 0) {
+                        const char c = unit_view[cur];
+                        if (c == '[') ++depth;
+                        else if (c == ']') --depth;
+                        else if (c == ';') {
+                            has_semi = true;
+                            break;
+                        }
+                        ++cur;
+                    }
+                    const std::size_t inner_len =
+                        cur > pos + prefix.size() ? cur - (pos + prefix.size()) - 1 : 0;
+                    if (depth == 0 && !has_semi && inner_len > 0) {
+                        mods |= (1u << 4); // unit
+                        break;
+                    }
+                }
+                pos += prefix.size();
+            }
+            if (mods & (1u << 4)) break;
         }
     };
 
@@ -3386,11 +3419,24 @@ std::string build_semantic_tokens(LspSession& session, const std::string& uri, c
             default: continue;
             }
             if (occ.get("declaration") && occ.get("declaration")->as_bool(false)) mods |= (1u << 0);
-            apply_domain_mods(sym_detail, mods);
-            apply_domain_mods(occ_detail, mods);
+            const bool is_fn = (type == 0);
+            apply_domain_mods(sym_detail, mods, is_fn);
+            apply_domain_mods(occ_detail, mods, is_fn);
         } else if (occ.get("definition") || occ_detail.find(" -> ") != std::string::npos) {
-            type = 0; // external function / method call
-            apply_domain_mods(occ_detail, mods);
+            const bool is_ext_fn = occ_detail.find(" -> ") != std::string::npos ||
+                                   occ_detail.starts_with("fn ") ||
+                                   occ_detail.starts_with("async fn ");
+            if (is_ext_fn) {
+                type = 0; // external function / method call
+            } else if (occ_detail.starts_with("const ")) {
+                type = 5; // imported constant (variable + readonly)
+                mods |= (1u << 1);
+            } else if (occ_detail.find(": ") != std::string::npos) {
+                type = 4; // imported field / property
+            } else {
+                type = 1; // imported type
+            }
+            apply_domain_mods(occ_detail, mods, is_ext_fn);
         } else {
             continue;
         }

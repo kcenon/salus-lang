@@ -96,7 +96,7 @@ python3 -IB tools/verify.py --full                  # pull request 직전에 한
 - JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검증 사례)가 있습니다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없습니다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라집니다. 단계별 실측은 [컴파일러 품질 지표](prereg/toolchain-quality.ko.md#단계별-소요-시간과-단계-선택)에 있습니다.
 - pull request를 올리기 직전의 마지막 확인은 `--full`입니다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않습니다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 실행하고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 실행합니다.
 
-`lint` 단계는 `python3 -B tools/lint.py`를 실행합니다. `compiler/prototype/**/*.cpp`를 재귀적으로(`rglob("*.cpp")`) 파일마다 `clang++ -fsyntax-only`로 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올립니다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했습니다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 셉니다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2입니다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 셉니다. 경고 목록은 Apple clang 21에서 정했습니다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적습니다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남깁니다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝납니다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했습니다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했습니다(실행해 보지 못한 검사 구성은 넣지 않습니다).
+`lint` 단계는 `python3 -B tools/lint.py`를 실행합니다. `compiler/prototype/**/*.cpp`를 재귀적으로(`rglob("*.cpp")`) 파일마다 `clang++ -fsyntax-only`로 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올립니다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했습니다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 셉니다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2입니다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 셉니다. 경고 목록은 Apple clang 21에서 정했습니다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적습니다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남깁니다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝납니다. `tools/lint.py`는 `prototype-units`의 `tests/verify/test_verify.py`와 함께 Linux CI(`prototype-lint.yml`·`prototype-regression.yml`)에서도 실행됩니다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했습니다(실행해 보지 못한 검사 구성은 넣지 않습니다).
 
 ## 위해 통제 하나를 검증하기
 
@@ -209,7 +209,7 @@ requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구�
 | `checks` | 테스트와 요구사항 추적에서 읽을 `.sal` 파일 또는 디렉터리. 생략하면 `entry`를 사용한다. 예를 들어 `checks ".";`는 프로젝트 폴더 아래의 소스를 검사한다. |
 | `requirements` | 한 줄에 한 개씩 쓴 요구사항 ID 목록. 위험 통제 ID와 연결된 위해는 소스의 `#[risk_control]`에서 읽는다. |
 | `runtime_backend` | 선택적 네이티브 런타임 백엔드(`"standalone"` 또는 `"kcenon"`). |
-| `kcenon_adapters` | `runtime_backend "kcenon";` 사용 시 링크할 선택적 `kcenon` 어댑터 목록(예: `"thread,logger,network,pacs"`). |
+| `kcenon_adapters` | `runtime_backend "kcenon";` 사용 시 링크할 선택적 `kcenon` 어댑터 목록(예: `"pool,observability,network,pacs"`). |
 | `report` | 빌드·검증 보고서 산출물(`build-report.{json,md,html}`)을 출력할 디렉터리. |
 | `report_format` | 보고서 출력 형식(`"json"`, `"markdown"`, `"html"`, `"both"`, `"all"`). |
 
@@ -789,7 +789,7 @@ workdir=$(mktemp -d)
 
 `run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.ko.md)
 
-실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다. 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다(`emit-llvm --release`는 `CL-01`에 따라 디버그·트레이스·기록 훅을 제거하며 `--sanitize-native`·`--trace-mir`·`--trace-tasks`·`--trace-result`와 함께 쓸 수 없다). 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
 
 ```sh
 "$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal
@@ -1031,7 +1031,7 @@ compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
 
 `match job`은 열거형 값의 소유권을 가져온다. 가드는 바인딩한 전체 값이나 필드를 빌려 읽는다. 가드가 거짓이면 다음 분기가 원래 값을 검사하고, 선택된 분기의 본문에서 소유한 값을 이동할 수 있다. 바인딩한 이름은 그 분기의 가드와 본문에서만 보인다. 가드 없는 분기들이 모든 변형과 페이로드 조합을 처리해야 한다. 예를 들어 `Envelope::Pair(Flag::On, Flag::On)`과 `Envelope::Pair(Flag::Off, Flag::Off)`만 쓰면 두 필드의 값이 서로 다른 경우가 남는다. 복잡한 조합에서 검사 한도에 이르면 `cannot prove match covers …`를 표시한다. 가드 없는 `_`나 전체 값 바인딩을 추가해 남은 값을 처리한다.
 
-튜플과 이름 있는 필드에 중첩 변형 패턴을 쓸 수 있다. `Envelope::Data { item: Reply::Queued(count), .. }`는 안쪽 변형도 일치할 때 `count`를 바인딩한다. `match`, `if let`, `let`, `while let`, `for`에서 같은 문법을 쓴다. 안쪽 패턴은 한정한 열거형 변형, 바인딩, `_`, `true`·`false`, 부호 있는 `i32` 리터럴과 `..`·`..=` 범위, 문자열 리터럴 및 `task::Priority` 상수를 받는다. 예를 들어 `Envelope::Data { item: Reply::Queued(1..=3), .. }`는 대기열 값이 1부터 3일 때만 일치한다. 문자열은 이스케이프를 해석한 바이트로 비교하므로 한정된 리터럴 목록으로는 모든 문자열을 처리할 수 없다. 한 경로에서 변형 패턴을 최대 200층까지 쓴다. `|`는 패턴 전체를 잇는다. 제네릭 열거형은 후속 범위다.
+튜플과 이름 있는 필드에 중첩 변형 패턴을 쓸 수 있다. `Envelope::Data { item: Reply::Queued(count), .. }`는 안쪽 변형도 일치할 때 `count`를 바인딩한다. `match`, `if let`, `let`, `while let`, `for`에서 같은 문법을 쓴다. 안쪽 패턴은 한정한 열거형 변형, 바인딩, `_`, `true`·`false`, 부호 있는 `i32` 리터럴과 `..`·`..=` 범위, 문자열 리터럴 및 `task::Priority` 상수를 받는다. 예를 들어 `Envelope::Data { item: Reply::Queued(1..=3), .. }`는 대기열 값이 1부터 3일 때만 일치한다. 문자열은 이스케이프를 해석한 바이트로 비교하므로 한정된 리터럴 목록으로는 모든 문자열을 처리할 수 없다. 한 경로에서 변형 패턴을 최대 200층까지 쓴다. `|`는 패턴 전체를 잇는다. 제네릭 사용자 정의 열거형(`enum Either<L, R>` 등)도 지원한다([지원 범위](guide/language.ko.md#열거형과-match)).
 
 ```sh
 compiler/prototype/build/salus run examples/enum.sal
@@ -2297,8 +2297,8 @@ clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
 | `audit` | `salus audit [--json] [--library] [--backend standalone\|kcenon] [--safety-class A\|B\|C] FILE` — `unsafe` 블록·`extern "C"`·평문 표기 요약 |
 | `bindgen` | `salus bindgen [--json] HEADER.h` — C 헤더로부터 Salus `extern "C"` FFI 바인딩 선언 생성 |
 | `units` | `salus units format [--kind dose\|measurement] VALUE UNIT` / `salus units parse-entry [--allow-alias a=b,...] ENTRY` — 임상 단위 형식화 및 파싱 |
-| `coverage-matrix` | `salus coverage-matrix [--json] [--library] FILE` — 함수별 문장·분기 추적성 커버리지 요약 |
-| `sbom` | `salus sbom [--json] [--format cyclonedx\|spdx] [--backend standalone\|kcenon] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — CycloneDX 1.5 / SPDX 2.3 SBOM 생성 |
+| `coverage-matrix` | `salus coverage-matrix [--json] [--library] FILE` — 함수별 MIR 판단 지점(`Op::Branch`) 수, 요구사항·위험 통제 검증 연결, `mir_digest`(`--library` 사용 시 생략)를 담은 `salus.coverage_matrix.v1` JSON 출력(`--json` 명시 허용; 텍스트·라인 커버리지 모드 없음) |
+| `sbom` | `salus sbom [--json] [--format cyclonedx\|spdx] [--backend standalone\|kcenon] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — CycloneDX 1.5 / SPDX 2.3 SBOM 생성(`--kcenon-adapters`: `all\|pool\|container\|observability\|database\|network\|pacs`) |
 | `provenance` | `salus provenance -b BINARY [--json] [--backend standalone\|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |
 | `verify-binary` | `salus verify-binary --provenance PROV.json [--policy fail-closed\|degraded] BINARY` — 빌드된 바이너리를 `salus.provenance.v1` 해시와 대조 검증 |
 | `evidence` | `salus evidence --binary BIN --safety-class A\|B [--backend standalone\|kcenon] [--kcenon-prefix DIR] [--kcenon-adapters LIST] [--kcenon-lock FILE] [--usability-handoff FILE] -o OUT_DIR FILE.salproj\|FILE.sal` — `salus.evidence.v1` 릴리스 검증 번들 생성 |

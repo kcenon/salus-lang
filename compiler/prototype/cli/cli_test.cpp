@@ -1097,9 +1097,12 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
     salus::cli_sub::enforce_safety_class(program, &analysis, &callers, std::nullopt);
     std::optional<mir::Module> module;
     bool has_file0_test = false;
+    std::size_t mir_index = 0;
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         const auto& fn = program.functions[i];
         if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
+        if (fn.type_parameter) continue;
+        const std::size_t current_mir_index = mir_index++;
         if (!fn.is_test) continue;
         has_file0_test = true;
         if (file_opts.verifies && !fn.trace.verifies.contains(*file_opts.verifies)) continue;
@@ -1114,7 +1117,7 @@ void run_file(const TestTarget& target, const Options& opts, const std::string& 
                     module = mir::lower(program, analysis);
                     if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
                 }
-                module->entry = i; // 최상위 함수는 MIR에서 소스 순서를 유지한다.
+                module->entry = current_mir_index; // 최상위 비중립 함수의 MIR 인덱스를 유지한다.
             }
             const auto t0 = std::chrono::steady_clock::now();
             exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files);

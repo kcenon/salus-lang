@@ -1126,6 +1126,531 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
             )
             self.assert_three_engines(ok_src, "7\n9\n")
 
+    def test_pre_typecheck_profile_bans_repl_boxing_and_emit_llvm_release(self):
+        def run_repl(args, input_text):
+            return subprocess.run(
+                [str(SALUS), "repl", *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Class B and Class C report E_PROFILE (not E_NAME) on Option.unwrap/expect and panic().
+            for cls in ("B", "C"):
+                for tag, body_line in (
+                    ("unwrap", "    let _ = Option::Some(1).unwrap();\n"),
+                    ("expect", "    let _ = Option::Some(1).expect(\"msg\");\n"),
+                    ("panic", "    panic(\"boom\");\n"),
+                ):
+                    src = self.write_case(
+                        tmp,
+                        f"pre_{cls}_{tag}.sal",
+                        f"#![safety_class({cls})]\n"
+                        f"module pre_{cls.lower()}_{tag};\n"
+                        "fn main() {\n"
+                        f"{body_line}"
+                        "}\n",
+                    )
+                    for cmd in (("check", str(src)), ("check", "--max-errors", "5", str(src))):
+                        res = self.run_salus(*cmd)
+                        self.assertNotEqual(res.returncode, 0, f"{cls} {tag}")
+                        self.assertIn("[E_PROFILE]", res.stderr, f"{cls} {tag}: {res.stderr}")
+                        self.assertNotIn("[E_NAME]", res.stderr, f"{cls} {tag}: {res.stderr}")
+
+            # #[test] and #[test_only] functions remain exempt from pre-typecheck Class B/C panic bans,
+            # while product code calling a custom .unwrap() is still rejected with E_PROFILE.
+            test_ok = self.write_case(
+                tmp,
+                "pre_test_exempt.sal",
+                "#![safety_class(B)]\n"
+                "module pre_test_exempt;\n"
+                "struct BoxVal { x: i32; fn unwrap(&self) -> i32 { self.x } }\n"
+                "#[test_only]\n"
+                "fn helper_ok() -> i32 {\n"
+                "    let v = BoxVal { x: 7 };\n"
+                "    v.unwrap()\n"
+                "}\n"
+                "#[test]\n"
+                "fn test_ok() {\n"
+                "    let v = BoxVal { x: 7 };\n"
+                "    assert(helper_ok() == 7 && v.unwrap() == 7);\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(1);\n"
+                "}\n",
+            )
+            self.assert_three_engines(test_ok, "1\n")
+
+            prod_bad = self.write_case(
+                tmp,
+                "pre_prod_unwrap.sal",
+                "#![safety_class(B)]\n"
+                "module pre_prod_unwrap;\n"
+                "struct BoxVal { x: i32; fn unwrap(&self) -> i32 { self.x } }\n"
+                "fn main() {\n"
+                "    let v = BoxVal { x: 7 };\n"
+                "    io::println(v.unwrap());\n"
+                "}\n",
+            )
+            res_prod = self.run_salus("check", str(prod_bad))
+            self.assertNotEqual(res_prod.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_prod.stderr)
+
+            # check --safety-class B --max-errors 5 on a file without #![safety_class] reports E_PROFILE.
+            cli_b = self.write_case(
+                tmp,
+                "cli_b_max_err.sal",
+                "module cli.b_max_err;\n"
+                "fn main() {\n"
+                "    let _ = Option::Some(1).unwrap();\n"
+                "}\n",
+            )
+            res_max = self.run_salus("check", "--safety-class", "B", "--max-errors", "5", str(cli_b))
+            self.assertNotEqual(res_max.returncode, 0)
+            self.assertIn("[E_PROFILE]", res_max.stderr)
+            self.assertNotIn("[E_NAME]", res_max.stderr)
+
+            # AST and Native REPL module loading enforce pre-typecheck bans identically.
+            repl_bad_mod = self.write_case(
+                tmp,
+                "repl_load_bad.sal",
+                "#![safety_class(B)]\n"
+                "module repl.load_bad;\n"
+                "export fn bad() -> i32 { Option::Some(1).unwrap() }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                r_load = run_repl([*engine_args, str(repl_bad_mod)], ":quit\n")
+                self.assertNotEqual(r_load.returncode, 0, f"{engine_args}: {r_load.stderr}")
+                self.assertIn("[E_PROFILE]", r_load.stderr, r_load.stderr)
+
+            # run --record with --safety-class enforces profile bans before recording/execution.
+            rec_b = self.write_case(
+                tmp,
+                "rec_cli_c.sal",
+                "module rec.cli_c;\n"
+                "fn main() {\n"
+                "    let _ = Option::Some(1).unwrap();\n"
+                "}\n",
+            )
+            for rec_engine in ("ast", "mir"):
+                rec_out = tmp / f"out_{rec_engine}.salrec"
+                r_rec = self.run_salus(
+                    "run", "--engine", rec_engine, "--safety-class", "C", "--record", str(rec_out), str(rec_b)
+                )
+                self.assertNotEqual(r_rec.returncode, 0, f"{rec_engine}: {r_rec.stderr}")
+                self.assertIn("[E_PROFILE]", r_rec.stderr, r_rec.stderr)
+                self.assertFalse(rec_out.exists(), f"{rec_out} must not be written")
+
+            # Class C closure static boxing is rejected across check, AST, MIR, build, emit-llvm, and REPL.
+            closure_c = self.write_case(
+                tmp,
+                "class_c_closure_box.sal",
+                "#![safety_class(C)]\n"
+                "module c.closure_box;\n"
+                "fn main() {\n"
+                "    let f = |x: i32| -> i32 {\n"
+                "        let a: [i32; 128] = [x; 128];\n"
+                "        a[0]\n"
+                "    };\n"
+                "    io::println(f(7));\n"
+                "}\n",
+            )
+            for mode in (
+                ("check", str(closure_c)),
+                ("run", "--engine", "ast", str(closure_c)),
+                ("run", "--engine", "mir", str(closure_c)),
+                ("emit-llvm", str(closure_c)),
+                ("build", "-o", str(tmp / "closure_c_bin"), str(closure_c)),
+            ):
+                res_cl = self.run_salus(*mode)
+                self.assertNotEqual(res_cl.returncode, 0, f"{mode} unexpectedly passed")
+                self.assertIn("[E_PROFILE]", res_cl.stderr, f"{mode}: {res_cl.stderr}")
+
+            # Type-dependent heap allocation inside checked closure bodies (e.g. Vec.clone()) is rejected in Class C.
+            closure_clone_c = self.write_case(
+                tmp,
+                "class_c_closure_clone.sal",
+                "#![safety_class(C)]\n"
+                "module c.closure_clone;\n"
+                "#[init]\n"
+                "fn mk() -> Vec<i32> { Vec::<i32>::new() }\n"
+                "fn main() {\n"
+                "    let f = |xs: Vec<i32>| -> i32 {\n"
+                "        let c = xs.clone();\n"
+                "        c.len()\n"
+                "    };\n"
+                "    io::println(f(mk()));\n"
+                "}\n",
+            )
+            for mode in (
+                ("check", str(closure_clone_c)),
+                ("run", "--engine", "ast", str(closure_clone_c)),
+                ("run", "--engine", "mir", str(closure_clone_c)),
+                ("emit-llvm", str(closure_clone_c)),
+                ("build", "-o", str(tmp / "closure_clone_bin"), str(closure_clone_c)),
+            ):
+                res_clc = self.run_salus(*mode)
+                self.assertNotEqual(res_clc.returncode, 0, f"{mode} unexpectedly passed")
+                self.assertIn("[E_PROFILE]", res_clc.stderr, f"{mode}: {res_clc.stderr}")
+
+            # Immediately invoked closure calling Vec.clone() and #[init] generic with boxed parameter default.
+            for fname, code in (
+                (
+                    "class_c_iife_clone.sal",
+                    "#![safety_class(C)]\n"
+                    "module c.iife_clone;\n"
+                    "#[init]\n"
+                    "fn mk() -> Vec<i32> { Vec::<i32>::new() }\n"
+                    "fn main() {\n"
+                    "    let n = (|xs: Vec<i32>| -> i32 {\n"
+                    "        let c = xs.clone();\n"
+                    "        c.len()\n"
+                    "    })(mk());\n"
+                    "    io::println(n);\n"
+                    "}\n",
+                ),
+                (
+                    "class_c_init_gen_default.sal",
+                    "#![safety_class(C)]\n"
+                    "module c.init_gen_default;\n"
+                    "#[init]\n"
+                    "fn init_bad<T>(x: T, pad: [i32; 128] = [0; 128]) -> T {\n"
+                    "    let _p = pad;\n"
+                    "    x\n"
+                    "}\n"
+                    "fn main() {\n"
+                    "    io::println(init_bad::<i32>(1));\n"
+                    "}\n",
+                ),
+            ):
+                bad_src = self.write_case(tmp, fname, code)
+                for mode in (
+                    ("check", str(bad_src)),
+                    ("run", "--engine", "ast", str(bad_src)),
+                    ("run", "--engine", "mir", str(bad_src)),
+                    ("emit-llvm", str(bad_src)),
+                    ("build", "-o", str(tmp / f"{fname}_bin"), str(bad_src)),
+                ):
+                    res_bad = self.run_salus(*mode)
+                    self.assertNotEqual(res_bad.returncode, 0, f"{fname} {mode} unexpectedly passed")
+                    self.assertIn("[E_PROFILE]", res_bad.stderr, f"{fname} {mode}: {res_bad.stderr}")
+
+            # Module-level constant initializers trigger pre-typecheck E_PROFILE (not E_TYPE).
+            for cls in ("B", "C"):
+                const_bad = self.write_case(
+                    tmp,
+                    f"pre_{cls}_const_unwrap.sal",
+                    f"#![safety_class({cls})]\n"
+                    f"module pre_{cls.lower()}_const;\n"
+                    "const BAD: i32 = Option::Some(1).unwrap();\n"
+                    "fn main() { io::println(BAD); }\n",
+                )
+                res_const = self.run_salus("check", str(const_bad))
+                self.assertNotEqual(res_const.returncode, 0, cls)
+                self.assertIn("[E_PROFILE]", res_const.stderr, res_const.stderr)
+                self.assertNotIn("[E_TYPE]", res_const.stderr, res_const.stderr)
+
+            # REPL pre-typecheck E_PROFILE, Class C closure boxing, and Class C generic specialization boxing.
+            repl_c = self.write_case(
+                tmp,
+                "repl_class_c_box.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_box;\n"
+                "struct BigC { a: [i64; 140]; }\n"
+                "#[req(\"REQ-C-GEN\")]\n"
+                "export fn make_box<T>(x: T) -> [T; 128] { [x; 128] }\n"
+                "#[req(\"REQ-C-DEF\")]\n"
+                "export fn with_big_default<T>(x: T, pad: [i32; 128] = [0; 128]) -> T { x }\n"
+                "#[req(\"REQ-C-STR\")]\n"
+                "export fn label<T>(x: T) -> str { let _a = [x; 128]; \"ok\" }\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                r_pre = run_repl([*engine_args, str(repl_c)], "Option::Some(1).unwrap()\ninc(2)\n:quit\n")
+                self.assertEqual(r_pre.returncode, 0, r_pre.stderr)
+                self.assertIn("[E_PROFILE]", r_pre.stderr, r_pre.stderr)
+                self.assertNotIn("[E_NAME]", r_pre.stderr, r_pre.stderr)
+                self.assertIn("3", r_pre.stdout, r_pre.stdout)
+
+                r_box = run_repl(
+                    [*engine_args, str(repl_c)],
+                    "let small: [i32; 4] = [7; 4]\n"
+                    "let arr = [7; 128]\n"
+                    "let big = BigC { a: [1; 140] }\n"
+                    "let gen = make_box::<i32>(7)\n"
+                    "let gen2 = make_box::<i32>(7)\n"
+                    "let gd = with_big_default::<i32>(7)\n"
+                    "inc(small[0])\n:quit\n",
+                )
+                self.assertEqual(r_box.returncode, 0, r_box.stderr)
+                self.assertEqual(r_box.stderr.count("[E_PROFILE]"), 5, r_box.stderr)
+                self.assertIn("8", r_box.stdout, r_box.stdout)
+
+                # Repeated generic returning `str` with static-boxing violation must fail every time (no text_bodies_ leak).
+                r_str = run_repl(
+                    [*engine_args, str(repl_c)],
+                    (":type label::<i32>(7)\n" * 5) + ":quit\n",
+                )
+                self.assertEqual(r_str.returncode, 0, r_str.stderr)
+                self.assertEqual(r_str.stderr.count("[E_PROFILE]"), 5, r_str.stderr)
+
+            # Repeated generic struct destructor instantiation in AST REPL must also reject every submission cleanly.
+            repl_dtor_c = self.write_case(
+                tmp,
+                "repl_class_c_dtor.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_dtor;\n"
+                "struct Guard<T> {\n"
+                "    value: T;\n"
+                "    ~Guard() { let _a = [0; 128]; }\n"
+                "}\n"
+                "#[req(\"REQ-C-ANS\")]\n"
+                "export fn answer<T>(x: i32) -> i32 { x }\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            r_dtor = run_repl(
+                [str(repl_dtor_c)],
+                ":type answer::<Guard<i32>>(7)\n"
+                ":type answer::<Guard<i32>>(7)\n"
+                "answer::<Guard<i32>>(7)\n"
+                "inc(2)\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_dtor.returncode, 0, r_dtor.stderr)
+            self.assertEqual(r_dtor.stderr.count("[E_PROFILE]"), 3, r_dtor.stderr)
+            self.assertIn("3", r_dtor.stdout, r_dtor.stdout)
+
+            # M1a: Failed generic destructor calling #[test_only] helper must not stay Ready without destructor.
+            repl_dtor_testonly = self.write_case(
+                tmp,
+                "repl_class_c_dtor_testonly.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_dtor_testonly;\n"
+                "#[test_only] fn helper() -> i32 { 1 }\n"
+                "struct Guard<T> {\n"
+                "    value: T;\n"
+                "    ~Guard() { let _a = helper(); }\n"
+                "}\n"
+                "#[req(\"REQ-C-ANS\")]\n"
+                "export fn answer<T>(x: i32) -> i32 { x }\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            r_dtor_to = run_repl(
+                [str(repl_dtor_testonly)],
+                "answer::<Guard<i32>>(7)\n"
+                "answer::<Guard<i32>>(7)\n"
+                "answer::<Guard<i32>>(7)\n"
+                "inc(2)\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_dtor_to.returncode, 0, r_dtor_to.stderr)
+            self.assertEqual(r_dtor_to.stderr.count("[E_PROFILE]"), 3, r_dtor_to.stderr)
+            self.assertIn("3", r_dtor_to.stdout, r_dtor_to.stdout)
+
+            # M1b: Generic returning inferred Result<_> wrapped in Option must roll back cleanly on reject.
+            repl_res_c = self.write_case(
+                tmp,
+                "repl_class_c_res_wrap.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_res_wrap;\n"
+                "#[req(\"REQ-C-RES\")]\n"
+                "export fn result_of<T>(x: T) -> Result<_> {\n"
+                "    let _a = [0; 128];\n"
+                "    if x == x { Ok(x) } else { Err(Error::OutOfRange(0, 0, 0)) }\n"
+                "}\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            r_res_wrap = run_repl(
+                [str(repl_res_c)],
+                "Option::Some(result_of::<i32>(7))\n"
+                "Option::Some(result_of::<i32>(7))\n"
+                "inc(2)\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_res_wrap.returncode, 0, r_res_wrap.stderr)
+            self.assertEqual(r_res_wrap.stderr.count("[E_PROFILE]"), 2, r_res_wrap.stderr)
+            self.assertIn("3", r_res_wrap.stdout, r_res_wrap.stdout)
+
+            # M1b: Pre-existing aliased generic struct with boxed destructor must still fail every retry,
+            # and unrelated cell failures must not dangle the alias's cached StructInfo pointer.
+            repl_alias_box = self.write_case(
+                tmp,
+                "repl_class_c_alias_box.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_alias_box;\n"
+                "struct Guard<T> {\n"
+                "    value: T;\n"
+                "    ~Guard() { let _a = [0; 128]; }\n"
+                "}\n"
+                "type Alias = Guard<i32>;\n"
+                "#[req(\"REQ-C-ANS\")]\n"
+                "export fn answer<T>(x: i32) -> i32 { x }\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            r_alias_box = run_repl(
+                [str(repl_alias_box)],
+                "answer::<Guard<i32>>(7)\n"
+                "answer::<Guard<i32>>(7)\n"
+                "answer::<Guard<i32>>(7)\n"
+                "answer::<Alias>(7)\n"
+                "answer::<Alias>(7)\n"
+                "inc(2)\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_alias_box.returncode, 0, r_alias_box.stderr)
+            self.assertEqual(r_alias_box.stderr.count("[E_PROFILE]"), 5, r_alias_box.stderr)
+            self.assertIn("3", r_alias_box.stdout, r_alias_box.stdout)
+
+            repl_alias_ok = self.write_case(
+                tmp,
+                "repl_class_c_alias_ok.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_alias_ok;\n"
+                "struct Pair<T> { value: T; }\n"
+                "type Alias = Pair<i32>;\n",
+            )
+            r_alias_ok = run_repl(
+                [str(repl_alias_ok)],
+                "Option::Some(1).unwrap()\n"
+                "let g = Alias { value: 7 }\n"
+                "g.value\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_alias_ok.returncode, 0, r_alias_ok.stderr)
+            self.assertEqual(r_alias_ok.stderr.count("[E_PROFILE]"), 1, r_alias_ok.stderr)
+            self.assertIn("7", r_alias_ok.stdout, r_alias_ok.stdout)
+
+            repl_alias_b_dtor = self.write_case(
+                tmp,
+                "repl_class_b_alias_dtor.sal",
+                "#![safety_class(B)]\n"
+                "module repl.class_b_alias_dtor;\n"
+                "struct Guard<T> { value: T; ~Guard() {} }\n"
+                "type Alias = Guard<i32>;\n",
+            )
+            r_alias_b_dtor = run_repl(
+                [str(repl_alias_b_dtor)],
+                "Option::Some(1).unwrap()\n"
+                "let g = Alias { value: 7 }\n"
+                "g.value\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_alias_b_dtor.returncode, 0, r_alias_b_dtor.stderr)
+            self.assertEqual(r_alias_b_dtor.stderr.count("[E_PROFILE]"), 1, r_alias_b_dtor.stderr)
+            self.assertIn("7", r_alias_b_dtor.stdout, r_alias_b_dtor.stdout)
+
+            # R7 MAJOR 1: Generic destructors referencing module constants work via alias, direct param, or wrapper field.
+            dtor_const_alias = self.write_case(
+                tmp,
+                "dtor_const_alias.sal",
+                "module probe;\n"
+                "const N: i32 = 42;\n"
+                "struct Guard<T> { value: T; ~Guard() { io::println(N); } }\n"
+                "type Alias = Guard<i32>;\n"
+                "fn take(g: Alias) {}\n"
+                "fn main() { take(Guard::<i32> { value: 7 }); }\n",
+            )
+            self.assert_three_engines(dtor_const_alias, "42\n")
+
+            dtor_const_holder = self.write_case(
+                tmp,
+                "dtor_const_holder.sal",
+                "module probe_holder;\n"
+                "const N: i32 = 42;\n"
+                "struct Guard<T> { value: T; ~Guard() { io::println(N); } }\n"
+                "struct Holder { g: Guard<i32>; }\n"
+                "fn take(g: Guard<i32>) {}\n"
+                "fn main() {\n"
+                "    take(Guard::<i32> { value: 7 });\n"
+                "    let h = Holder { g: Guard::<i32> { value: 9 } };\n"
+                "}\n",
+            )
+            self.assert_three_engines(dtor_const_holder, "42\n42\n")
+
+            # R7 MAJOR 2: Class C REPL must reject recursive generic specializations and roll back cleanly.
+            repl_rec_c = self.write_case(
+                tmp,
+                "repl_class_c_rec.sal",
+                "#![safety_class(C)]\n"
+                "module repl.class_c_rec;\n"
+                "fn rec<T>(n: i32) -> i32 { if n == 0 { 0 } else { rec::<T>(n - 1) } }\n"
+                "fn even<T>(n: i32) -> bool { if n == 0 { true } else { odd::<T>(n - 1) } }\n"
+                "fn odd<T>(n: i32) -> bool { if n == 0 { false } else { even::<T>(n - 1) } }\n"
+                "#[req(\"REQ-C-OK\")]\n"
+                "export fn inc(x: i32) -> i32 { x + 1 }\n",
+            )
+            for engine_args in ([], ["--engine", "native"]):
+                r_rec = run_repl(
+                    [*engine_args, str(repl_rec_c)],
+                    "rec::<i32>(2)\n"
+                    "rec::<i32>(2)\n"
+                    "inc(2)\n"
+                    ":quit\n",
+                )
+                self.assertEqual(r_rec.returncode, 0, f"{engine_args}: {r_rec.stderr}")
+                self.assertEqual(r_rec.stderr.count("[E_PROFILE]"), 2, f"{engine_args}: {r_rec.stderr}")
+                self.assertIn("3", r_rec.stdout, f"{engine_args}: {r_rec.stdout}")
+
+            r_mutual = run_repl(
+                [str(repl_rec_c)],
+                "even::<i32>(2)\n"
+                "even::<i32>(2)\n"
+                "inc(2)\n"
+                ":quit\n",
+            )
+            self.assertEqual(r_mutual.returncode, 0, r_mutual.stderr)
+            self.assertEqual(r_mutual.stderr.count("[E_PROFILE]"), 2, r_mutual.stderr)
+            self.assertIn("3", r_mutual.stdout, r_mutual.stdout)
+
+            # salus emit-llvm --release strips #[test_only] functions and recording instrumentation.
+            rel_src = self.write_case(
+                tmp,
+                "emit_release.sal",
+                "module emit.release;\n"
+                "#[test_only]\n"
+                "fn only_for_tests_marker_fn() -> i32 { 99 }\n"
+                "#[test]\n"
+                "fn test_marker() { assert(only_for_tests_marker_fn() == 99); }\n"
+                "fn main() { io::println(42); }\n",
+            )
+            res_dbg = self.run_salus("emit-llvm", str(rel_src))
+            self.assertEqual(res_dbg.returncode, 0, res_dbg.stderr)
+            self.assertIn("only_for_tests_marker_fn", res_dbg.stdout)
+
+            res_rel = self.run_salus("emit-llvm", "--release", str(rel_src))
+            self.assertEqual(res_rel.returncode, 0, res_rel.stderr)
+            self.assertNotIn("only_for_tests_marker_fn", res_rel.stdout)
+            self.assertNotIn("salus_hit", res_rel.stdout)
+            self.assertNotIn("SALNAT01", res_rel.stdout)
+
+            for bad_flag in ("--sanitize-native", "--trace-mir", "--trace-tasks", "--trace-result"):
+                res_bad = self.run_salus("emit-llvm", "--release", bad_flag, str(rel_src))
+                self.assertEqual(res_bad.returncode, 2, f"{bad_flag}: {res_bad.stderr}")
+
+            # emit-llvm --release --no-salus-runtime allows runtime-free code and rejects runtime calls.
+            rt_free = self.write_case(
+                tmp,
+                "emit_release_rtfree.sal",
+                "module emit.rtfree;\n"
+                "#[test_only]\n"
+                "fn test_only_helper() -> i32 { 1 }\n"
+                "fn main() -> i32 { 7 }\n",
+            )
+            ok_rtfree = self.run_salus("emit-llvm", "--release", "--no-salus-runtime", str(rt_free))
+            self.assertEqual(ok_rtfree.returncode, 0, ok_rtfree.stderr)
+            self.assertNotIn("test_only_helper", ok_rtfree.stdout)
+            bad_rtfree = self.run_salus("emit-llvm", "--release", "--no-salus-runtime", str(rel_src))
+            self.assertEqual(bad_rtfree.returncode, 2, bad_rtfree.stderr)
+            self.assertIn("--no-salus-runtime", bad_rtfree.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

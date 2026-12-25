@@ -10,7 +10,9 @@ Concurrency in Salus is built around **scoped tasks**. A task cannot outlive the
 |---|---|
 | Run waiting work (channels, timers) concurrently | `s.spawn(async_fn_call)` |
 | Run independent computations across multiple CPUs | `s.spawn_parallel(fn_call, priority)` |
-| Exchange values between tasks | `Channel<i32>` |
+| Exchange values between tasks | `Channel<T>` (e.g., `Channel<i32>`, `Channel<str>`) |
+| Protect shared mutable state with poisoning | `Mutex<T>` / `RwLock<T>` (`LockError`) |
+| Supervise child tasks with restart budgets | `task::supervise` |
 | Cancel work if a deadline passes | `task::timeout_at(tick, …)` |
 | Share an integer across tasks | `AtomicI32` |
 | Process arriving items one by one | `for await item in producer` |
@@ -285,6 +287,8 @@ Several predefined schedules can be selected by name: `--schedule receiver-first
 - Deterministic simulation time uses virtual ticks; prototype async socket polling via `LiveIo` / scheduler (`salus.net` / `tls` / `http`) exists alongside virtual timers, whereas high-level async runtime abstractions (async file streams and P3 clinical network stacks) remain pending.
 - References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
 - Pending CPU jobs are bounded at **`256`** (`kJobLimit`) uncollected jobs per scope and queued pool entries.
+- Mutual exclusion and read-write locking use `Mutex<T>` and `RwLock<T>` (typically shared across tasks via `Arc<Mutex<T>>` / `Arc<RwLock<T>>`); locking returns `Result<Guard, LockError>`, poisoning `Mutex<T>` on any holder panic and `RwLock<T>` when a write-guard holder unwinds with a panic across all three engines (`CL-44`; a read-guard panic leaves `RwLock<T>` unpoisoned).
+- `task::supervise` monitors spawned child tasks with explicit restart budgets across AST, MIR, and native engines, while rejecting non-`Send` / non-`Arc` move-only arguments at compile time (`E_MOVE` / `E_TYPE`).
 - Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.
 
 For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#verifying-channel-receive-order).
