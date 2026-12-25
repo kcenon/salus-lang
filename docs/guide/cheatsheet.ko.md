@@ -27,7 +27,7 @@
 | 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
 | 나머지 연산 | `a % b` · `n %= 10` (같은 타입의 단위 없는 `i32`·`i64`·`u32`·`u64`, 부호는 왼쪽 피연산자 기준: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
-| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(읽기 전용), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
+| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(`var`/`&mut` 읽기·쓰기), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | 옵셔널(`T?`) | `T?` 또는 `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
 | 오류 처리 | `Result<T, E>` (`E` 생략 시 기본값 `Error`) · `Ok(v)`, `Err(e)` · `f()?` · `let _ = f();` |
 | 문자열 보간 | `f"{name}: {count}"` |
@@ -61,6 +61,7 @@
 | 소멸자 | `~Guard() { … }` |
 | 타입 매개변수 | `struct Tagged<T> { value: T; }` → `Tagged::<i32> { value: 7 }` |
 | 열거형 | `enum Job { Idle, Queued(i32), Held { count: i32, retry: bool } }` → `Job::Queued(3)` |
+| 타입 별칭 | `type DoseMg = f64[mg];` · 모듈·지역 스코프의 일반 타입 별칭(전방 참조 허용, 순환 거부) |
 
 ## 안전 타입
 
@@ -108,6 +109,7 @@
 | 어트리뷰트 | 적용 대상 |
 |---|---|
 | `#[test]` | 인자 없는 테스트 함수 |
+| `#[test_only]` | 테스트·개발 전용 `fn`·`struct`·`enum`·`type`·`const`·메서드 (제품 코드 금지, `--release` IR에서 제거) |
 | `#[req("ID")]` | 요구사항을 구현하는 함수 |
 | `#[risk_control("ID", hazard = "HZ-…")]` | 위험 통제를 구현하는 함수 |
 | `#[verifies("ID", …)]` | 해당 ID를 검증하는 테스트 함수 |

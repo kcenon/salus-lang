@@ -683,6 +683,17 @@ static int32_t apply_tls_profile(SSL_CTX* ctx, int32_t tls_profile) {
     }
     int min_ver = (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN) ? TLS1_2_VERSION : TLS1_3_VERSION;
     if (!SSL_CTX_set_min_proto_version(ctx, min_ver)) return SALUS_NET_ERR_TLS_HANDSHAKE;
+    if (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN &&
+        SSL_CTX_set_cipher_list(
+            ctx,
+            "ECDHE-ECDSA-AES256-GCM-SHA384:"
+            "ECDHE-RSA-AES256-GCM-SHA384:"
+            "ECDHE-ECDSA-CHACHA20-POLY1305:"
+            "ECDHE-RSA-CHACHA20-POLY1305:"
+            "ECDHE-ECDSA-AES128-GCM-SHA256:"
+            "ECDHE-RSA-AES128-GCM-SHA256") != 1) {
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
     (void)SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE);
     return SALUS_NET_OK;
 }
@@ -1198,7 +1209,6 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
     int clean_eof = 0;
     int n = drive_ssl_read_once_deadline(
         ssl, fd, (char*)buf, max_bytes, deadline, &timed_out, &clean_eof);
-    (void)clean_eof;
 
     pthread_mutex_unlock(&g_tls_io_mu[idx]);
     release_tls_op_and_maybe_free(stream_handle);
@@ -1213,7 +1223,7 @@ int32_t salus_rt_tls_read_bytes_fetch(int32_t stream_handle, int32_t max_bytes, 
         return (int32_t)n;
     }
     free(buf);
-    if (n == 0) return 0;
+    if (n == 0) return clean_eof ? 0 : SALUS_NET_ERR_IO;
     return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
 }
 
@@ -1291,6 +1301,7 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
     int invalid_utf8 = 0;
     int preserve_pending_on_empty = 0;
     int saw_eof = 0;
+    int saw_clean_eof = 0;
     int saw_timeout = 0;
     int saw_io_err = 0;
 
@@ -1299,7 +1310,6 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
         int clean_eof = 0;
         int n = drive_ssl_read_once_deadline(
             ssl, fd, buf + total, (int)((size_t)max_bytes - total), deadline, &timed_out, &clean_eof);
-        (void)clean_eof;
         if (n < 0) {
             if (timed_out) {
                 saw_timeout = 1;
@@ -1311,6 +1321,7 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
         }
         if (n == 0) {
             saw_eof = 1;
+            saw_clean_eof = clean_eof;
             break;
         }
         total += (size_t)n;
@@ -1349,7 +1360,7 @@ int32_t salus_rt_tls_read_str_fetch(int32_t stream_handle, int32_t max_bytes, in
     } else if (saw_timeout) {
         status = SALUS_NET_ERR_TIMEOUT;
     } else if (saw_eof) {
-        status = (total > 0u) ? SALUS_NET_ERR_UTF8 : 0;
+        status = !saw_clean_eof ? SALUS_NET_ERR_IO : ((total > 0u) ? SALUS_NET_ERR_UTF8 : 0);
     } else if (saw_io_err) {
         status = SALUS_NET_ERR_IO;
     }

@@ -53,37 +53,19 @@ void append_utf8(std::string& out, std::uint32_t cp) {
 // 현재 지원하는 키워드와 향후 문법을 위해 예약한 키워드를 함께 검사한다.
 // 어느 쪽이든 프로그램의 식별자로 쓸 수 없다.
 bool is_reserved(std::string_view word) {
-    static constexpr std::string_view kReserved[] = {
-        "module", "import", "fn",     "export", "let",    "var", "return", "as",
-        "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
-        "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
-        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
-        "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
-        "ref",    "dyn",    "crate",  "super",  "extern",
-    };
-    for (std::string_view r : kReserved) {
-        if (r == word) return true;
-    }
-    return false;
+    return salus::is_reserved_keyword(word);
 }
 
 // 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
 bool is_unsupported_primitive(std::string_view word) {
-    static constexpr std::string_view kNames[] = {
-        "i8", "i16", "i128", "isize",
-        "u128", "usize", "char",
-    };
-    for (std::string_view n : kNames) {
-        if (n == word) return true;
-    }
-    return false;
+    return salus::is_unsupported_primitive_name(word);
 }
 
 // ---------------------------------------------------------------------------
 // 렉서
 // ---------------------------------------------------------------------------
 
-enum class Tok { Ident, Number, String, FormatStart, Punct, End };
+enum class Tok { Ident, Number, String, Char, FormatStart, Punct, End };
 
 struct Token {
     Tok kind = Tok::End;
@@ -119,7 +101,7 @@ public:
     Position position() const { return pos_; }
 
     // 가장 최근의 어휘 진단 이후 검사 모드가 어떻게 계속할 수 있는지 나타낸다.
-    enum class Fault { None, Byte, Number, String, Fatal };
+    enum class Fault { None, Byte, Number, String, Char, Fatal };
     Fault fault() const { return fault_; }
 
     // 문제가 된 어휘소의 나머지를 건너뛰어 그 뒤의 렉싱이 엄격한 렉싱이 그 위치에서 만들어 낼
@@ -140,13 +122,23 @@ public:
                     if (c == '\\' && !at_end()) bump();
                 }
                 return false;
+            case Fault::Char:
+                // Character literals are single-line: stop at a newline or CR and resume on the next line
+                // (return false only at EOF), whereas double-quoted strings may span lines until EOF.
+                while (!at_end() && peek() != '\n' && peek() != '\r') {
+                    const char c = peek();
+                    bump();
+                    if (c == '\'') return true;
+                    if (c == '\\' && !at_end() && peek() != '\n' && peek() != '\r') bump();
+                }
+                return !at_end();
             default:
                 return false;
         }
     }
 
     // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
-    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false) {
+    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false, bool allow_unit_quote = false) {
         Token token;
         fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
@@ -187,6 +179,19 @@ public:
             token.kind = Tok::String;
             fault_ = Fault::String;
             token.text = lex_string(token.pos);
+            fault_ = Fault::None;
+            return token;
+        }
+        if (allow_unit_quote && c == '\'') {
+            token.kind = Tok::Punct;
+            token.text = "'";
+            bump();
+            return token;
+        }
+        if (!allow_unit_quote && c == '\'') {
+            token.kind = Tok::Char;
+            fault_ = Fault::Char;
+            token.text = lex_char(token.pos);
             fault_ = Fault::None;
             return token;
         }
@@ -415,6 +420,59 @@ private:
         return std::string(src_.substr(start, index_ - start));
     }
 
+    std::string lex_char(Position literal_pos) {
+        bump();  // 여는 작은따옴표
+        if (at_end() || peek() == '\n' || peek() == '\r') {
+            syntax_error(literal_pos, "unterminated character literal; add a closing '''");
+        }
+        if (peek() == '\'') {
+            // Leave the closing quote for Fault::Char recovery so subsequent tokens on the line are preserved.
+            syntax_error(literal_pos, "empty character literal; write a single Unicode scalar value such as 'a'");
+        }
+        std::string out;
+        if (peek() == '\\') {
+            decode_escape(out, literal_pos, '\'', "character");
+        } else {
+            const unsigned char lead = static_cast<unsigned char>(peek());
+            if (lead < 0x20 || lead == 0x7F) {
+                syntax_error(pos_, "unexpected control character in character literal; use an escape sequence");
+            }
+            if (lead < 0x80) {
+                out += static_cast<char>(lead);
+                bump();
+            } else {
+                std::size_t expected_len = 0;
+                std::uint32_t cp = 0;
+                std::uint32_t min_cp = 0;
+                if ((lead & 0xE0) == 0xC0) { expected_len = 2; cp = lead & 0x1F; min_cp = 0x80; }
+                else if ((lead & 0xF0) == 0xE0) { expected_len = 3; cp = lead & 0x0F; min_cp = 0x800; }
+                else if ((lead & 0xF8) == 0xF0) { expected_len = 4; cp = lead & 0x07; min_cp = 0x10000; }
+                else syntax_error(pos_, "invalid UTF-8 sequence in character literal");
+                out += static_cast<char>(lead);
+                bump();
+                for (std::size_t i = 1; i < expected_len; ++i) {
+                    if (at_end()) syntax_error(literal_pos, "invalid UTF-8 sequence in character literal");
+                    const unsigned char cont = static_cast<unsigned char>(peek());
+                    if ((cont & 0xC0) != 0x80) syntax_error(pos_, "invalid UTF-8 sequence in character literal");
+                    cp = (cp << 6) | (cont & 0x3F);
+                    out += static_cast<char>(cont);
+                    bump();
+                }
+                if (cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                    syntax_error(literal_pos, "invalid Unicode scalar value in character literal");
+                }
+            }
+        }
+        if (at_end() || peek() == '\n' || peek() == '\r') {
+            syntax_error(literal_pos, "unterminated character literal; add a closing '''");
+        }
+        if (peek() != '\'') {
+            syntax_error(literal_pos, "character literal must contain a single Unicode scalar value");
+        }
+        bump();  // 닫는 작은따옴표
+        return out;
+    }
+
     std::string lex_string(Position literal_pos) {
         std::string out;
         bump();  // 여는 따옴표
@@ -437,11 +495,13 @@ private:
     }
 
     // 백슬래시에서 시작하는 이스케이프 시퀀스 하나를 디코딩한다.
-    void decode_escape(std::string& out, Position literal_pos) {
+    void decode_escape(std::string& out, Position literal_pos, char quote = '"',
+                       std::string_view kind_name = "string") {
         const Position escape_pos = pos_;
         bump();  // 백슬래시
         if (at_end()) {
-            syntax_error(literal_pos, "unterminated string literal; add a closing '\"'");
+            syntax_error(literal_pos, std::string("unterminated ") + std::string(kind_name) +
+                                      " literal; add a closing '" + std::string(1, quote) + "'");
         }
         const char c = peek();
         switch (c) {
@@ -503,6 +563,7 @@ std::string describe(const Token& token) {
                                            : "identifier '" + token.text + "'";
         case Tok::Number: return "a numeric literal";
         case Tok::String: return "a string literal";
+        case Tok::Char: return "a character literal";
         case Tok::FormatStart: return "a format string";
         case Tok::Punct: return "'" + token.text + "'";
     }

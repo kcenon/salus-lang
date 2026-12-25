@@ -2,17 +2,12 @@
 
 #include "syntax.hpp"
 
-#include <array>
-#include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <future>
-#include <list>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 namespace salus::coop {
@@ -46,10 +41,14 @@ public:
         std::int64_t (*claims)(std::int32_t handle) = nullptr;
         std::int32_t (*queued_count)(std::int32_t handle) = nullptr;
         std::int32_t (*destroy)(std::int32_t handle) = nullptr;
+        std::int32_t (*wait)(std::int32_t handle, std::int64_t job_id, std::int32_t* out_result) = nullptr;
     };
 
     static void set_external_backend(const ExternalPoolOps* ops) noexcept;
     static std::int32_t external_trampoline(void* ctx, std::uint32_t worker, std::uint64_t order) noexcept;
+    static bool is_current_thread_worker() noexcept;
+    static void yield_current_worker_for_awaited(unsigned worker);
+    bool is_current_thread_own_worker() const noexcept;
 
     explicit CpuJobPool(unsigned workers, const WorkerPriorities& preferences = {}, bool enable_aging = false);
     ~CpuJobPool();
@@ -65,60 +64,17 @@ public:
     // 재시작 가능하고 부작용 없는 커널만 안전 지점에서 이를 호출할 수 있다.
     void yield_for_awaited(unsigned worker);
     void cancel_pending() noexcept; // 종료 상태다. 가져가지 않은 콜백을 소멸시킨 뒤 소멸자에서 join한다.
+    bool try_shut_down() noexcept;
     unsigned peak_active() const noexcept;
     std::uint64_t claims() const noexcept;
     std::size_t queued_count() noexcept;
+    std::size_t external_retired_count() noexcept;
 
 private:
-    struct Handoff {
-        std::uint64_t id = 0;
-        std::uint64_t external_job_id = 0;
-        JobPriority priority = JobPriority::Normal;
-        Claim first{};
-        std::uint64_t enqueue_seq = 0;
-        std::uint64_t enqueued_at_dispatch = 0;
-        bool cancelled = false;
-        std::promise<int> result;
-        std::function<int(Claim)> body; // 취소된 promise가 준비 상태가 되기 전에 캡처를 소멸시킨다.
-    };
-    struct ExternalSubmit;
-    using Lane = std::list<Handoff>;
-    struct Next {
-        Lane* lane = nullptr;
-        Lane::iterator job{};
-    };
-
-    void work(unsigned worker) noexcept;
-    void work_ordered(unsigned worker) noexcept;
-    Next next_job(unsigned worker) noexcept;
-    std::uint64_t queued_workers(std::uint64_t id) const noexcept;
-    std::uint64_t ext_queued_workers(std::uint64_t id) const noexcept;
-    void activate(unsigned worker) noexcept;
-    bool execute(Handoff& job, Claim claim) noexcept;
-    void flush_external_deferred() noexcept;
-    void shut_down() noexcept;
-
-    const WorkerPriorities priorities_;
-    const bool enable_aging_ = false;
-    const ExternalPoolOps* ext_ops_ = nullptr;
-    std::int32_t ext_handle_ = -1;
-    std::array<std::uint64_t, job_priority_names.size()> eligible_{}; // 워커당 1비트이며, 시작 후에는 불변이다.
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::vector<std::unique_ptr<Handoff>> slots_; // 기본 고정 링이다.
-    std::size_t head_ = 0, queued_ = 0;
-    std::array<Lane, job_priority_names.size()> lanes_;
-    std::array<Handoff*, max_workers> running_{};
-    std::vector<std::shared_ptr<ExternalSubmit>> ext_inflight_;
-    std::vector<std::shared_ptr<ExternalSubmit>> ext_deferred_;
-    std::vector<std::shared_ptr<ExternalSubmit>> ext_retired_;
-    std::uint64_t awaited_ = 0, busy_workers_ = 0;
-    std::uint64_t enqueue_seq_ = 0, dispatches_ = 0;
-    std::atomic<std::uint64_t> awaited_workers_{0}; // 안전 지점 힌트이며, mutex_ 아래에서 다시 확인한다.
-    bool closed_ = false;
-    std::atomic<unsigned> peak_{0};
-    std::atomic<std::uint64_t> claims_{0};
-    std::vector<std::thread> threads_;
+    struct Impl;
+    std::shared_ptr<Impl> load_impl() const noexcept;
+    mutable std::mutex impl_mu_;
+    std::shared_ptr<Impl> impl_;
 };
 
 } // namespace salus::coop

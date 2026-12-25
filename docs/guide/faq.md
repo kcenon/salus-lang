@@ -122,7 +122,7 @@ Return `Result` for failures the caller can handle (invalid input, out-of-range 
 
 No certified product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` examples in the README and design docs are design illustrations. For prototyping and synthetic-data testing, the repository provides:
 
-- Standalone C99 runtime shims (`stdlib/salus/*_shim.c`) and optional `kcenon` C++20/C++23 static-link adapters (`runtime/adapters/kcenon_*.cpp`) behind 8 `extern "C"` headers in `runtime/abi/salus_rt_*.h` covering TLS/HTTPS, SQLite WAL, DICOM Part 10 / PS3.15 de-identification, HL7 v2 / MLLP, framing, and audit/log observability. [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)
+- Standalone C99 runtime shims (`stdlib/salus/*_shim.c`) and optional `kcenon` C++20/C++23 static-link adapters (`runtime/adapters/kcenon_*.cpp`) behind 9 `extern "C"` headers in `runtime/abi/salus_rt_*.h` covering TLS/HTTPS, SQLite WAL, DICOM Part 10 / PS3.15 de-identification, HL7 v2 / MLLP, framing, audit/log observability, and built-in crypto primitives. [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)
 - An HL7 ADT A01 rehearsal emitting ACK, FHIR Patient, and audit records. [M2 A01](../prereg/m2-a01-equivalence.md)
 - DICOM loopback exercises (C-ECHO, uncompressed CT C-STORE, Study Root C-FIND/C-MOVE/C-GET) and 7 DICOM/FHIR/3D acceptance projects. [Examples Index](../../examples/README.md) · [`examples/dicom/`](../../examples/dicom/README.md)
 

@@ -112,9 +112,9 @@ constexpr std::string_view usage_text =
     "  salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]\n"
     "  salus project FILE.salproj | --check (FILE.salproj | --stdin NAME)\n"
     "  salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])\n"
-    "  salus emit-llvm [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
-    "  salus audit [options] FILE|DIR\n"
-    "  salus lint [options] FILE|DIR\n"
+    "  salus emit-llvm [--release] [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
+    "  salus audit [options] FILE|FILE.salproj\n"
+    "  salus lint [options] FILE|FILE.salproj\n"
     "  salus bindgen [options] HEADER.h\n"
     "  salus sbom [options] FILE.salproj\n"
     "  salus provenance [options] FILE\n"
@@ -476,6 +476,7 @@ struct Command {
     std::vector<std::string> program_args;
     salus::mir::BuildBackendOptions backend;
     bool backend_cli_set = false;
+    bool kcenon_adapter_cli_set = false;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -674,7 +675,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
                                      command.editor, command.hits ? &std::cerr : nullptr, options, keep, sources_from,
-                                     command.resumed_notice, command.authenticate_sources);
+                                     command.resumed_notice, command.authenticate_sources, command.safety_class);
         }
         if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
@@ -747,7 +748,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
                                                               command.safety_class);
                 } else {
                     salus::detail::collect_diagnostics(program, require_main, command.max_errors,
-                                                       diagnostics, command.doc_omissions);
+                                                       diagnostics, command.doc_omissions, command.safety_class);
                     if (diagnostics.empty() && !command.doc_omissions) {
                         checked_analysis = salus::detail::analyze(program, require_main, nullptr, nullptr, nullptr,
                                                                   command.safety_class);
@@ -790,12 +791,18 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::EmitLlvm: {
+            if (command.release_build &&
+                (command.hits || command.sanitize_native || options.result_trace != nullptr || options.task_trace != nullptr)) {
+                std::cerr << "salus: --release cannot be combined with --trace-mir, --trace-result, --trace-tasks, or --sanitize-native\n";
+                return exit_usage;
+            }
             (void)salus::detail::analyze(program, true, nullptr, nullptr, nullptr, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
-                salus::mir::emit_llvm(module, path, std::cout, command.hits, options, command.sanitize_native,
-                                      &recordable, command.target_triple);
+                salus::mir::emit_llvm(module, path, std::cout, command.release_build ? false : command.hits, options,
+                                      command.sanitize_native, &recordable,
+                                      command.target_triple, command.release_build);
             } catch (const salus::mir::NoSalusRuntime& refused) {
                 std::cerr << "salus: " << refused.what() << '\n';
                 return exit_usage;
@@ -999,9 +1006,15 @@ int project_command(const std::string& path, const char* driver, bool verify,
     }
 
     std::optional<salus::mir::Module> entry_mir;
-    if (binary_path) {
+    if (binary_path || project.runtime_backend == "kcenon") {
         try {
-            entry_mir = salus::cli::lower_linked(entry_program, entry_files, false);
+            auto mod = salus::mir::lower(entry_program, entry_analysis, false, false, std::nullopt);
+            if (entry_files.size() > 1) {
+                for (const auto& file : entry_files) mod.sources.push_back(file.path);
+            }
+            entry_mir = std::move(mod);
+        } catch (const salus::Diagnostic&) {
+            entry_mir.reset();
         } catch (const std::exception&) {
             entry_mir.reset();
         }
@@ -1791,7 +1804,12 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "pkg") return salus::cli_sub::pkg_command(argc, argv);
-    if (argc == 2 && std::string_view(argv[1]) == "lsp") return salus::cli::run_lsp(std::cin, std::cout);
+    if (argc >= 2 && std::string_view(argv[1]) == "lsp") {
+        if (argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--stdio")) {
+            return salus::cli::run_lsp(std::cin, std::cout);
+        }
+        return usage_error("usage: salus lsp [--stdio]");
+    }
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return salus::cli_sub::bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return salus::cli_sub::sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return salus::cli_sub::provenance_command(argc, argv);
@@ -1959,7 +1977,7 @@ int main(int argc, char** argv) try {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
-            } else if (arg == "--release" && command == "build" && !settings.release_build) {
+            } else if (arg == "--release" && native && !settings.release_build) {
                 settings.release_build = true;
             } else if (arg == "--report" && command == "build" && !settings.report_dir && i + 1 < option_end - 1 && argv[i + 1][0]) {
                 settings.report_dir = argv[++i];
@@ -2009,12 +2027,16 @@ int main(int argc, char** argv) try {
                 settings.backend_cli_set = true;
             } else if (arg == "--kcenon-adapter" && command == "build" && i + 1 < option_end - 1) {
                 const std::string_view adapter = argv[++i];
-                if (adapter.empty()) return usage_error("--kcenon-adapter expects an adapter name");
+                if (adapter.find_first_not_of(", \t\r\n") == std::string_view::npos)
+                    return usage_error("--kcenon-adapter expects at least one adapter name");
                 settings.backend.kcenon_adapters.emplace_back(adapter);
+                settings.kcenon_adapter_cli_set = true;
             } else if (arg.starts_with("--kcenon-adapter=") && command == "build") {
                 const std::string_view adapter = arg.substr(17);
-                if (adapter.empty()) return usage_error("--kcenon-adapter expects an adapter name");
+                if (adapter.find_first_not_of(", \t\r\n") == std::string_view::npos)
+                    return usage_error("--kcenon-adapter expects at least one adapter name");
                 settings.backend.kcenon_adapters.emplace_back(adapter);
+                settings.kcenon_adapter_cli_set = true;
             } else if (arg == "--kcenon-prefix" && command == "build" && settings.backend.kcenon_prefix.empty() && i + 1 < option_end - 1) {
                 const std::string_view dir = argv[++i];
                 if (dir.empty()) return usage_error("--kcenon-prefix expects a directory path");
@@ -2135,6 +2157,8 @@ int main(int argc, char** argv) try {
         }
     }
     if (command == "build") {
+        if (settings.kcenon_adapter_cli_set && settings.backend.backend != "kcenon")
+            return usage_error("--kcenon-adapter cannot be combined with standalone backend (pass --backend kcenon or set runtime_backend \"kcenon\" in .salproj)");
         if (settings.verify_reproducible && (settings.no_report || !settings.report_dir))
             return usage_error("--verify-reproducible requires --report DIR or a .salproj with report");
         if (settings.strict_report && (settings.no_report || !settings.report_dir))

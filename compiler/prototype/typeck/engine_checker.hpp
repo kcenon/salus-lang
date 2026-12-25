@@ -51,6 +51,8 @@ public:
         collect_structures();
         collect_signatures();
         collect_constants();
+        declarations_collected_ = true;
+        finalize_deferred_destructors();
         for (const Function& fn : program_.functions)
             if (!fn.type_parameter) check_parameter_defaults(fn);
     }
@@ -86,7 +88,12 @@ public:
 
     MoveQueries move_queries() const;
 
+    const Callers& callers() const { return callers_; }
+
     MoveFacts move_facts(const Expr& expr) const;
+
+    void forget_statement(const Statement& st);
+    void forget_function(const Function& fn);
 
 private:
     using Scope = Bindings<BindingType>;
@@ -138,9 +145,12 @@ private:
         bool any = false;                 // 이 반복문을 끝내는 break가 있다.
         bool takes_value = false;         // `loop`이다.
         bool want_i32 = false;            // 값 문맥이 정수다.
+        bool expect_is_cast_hint = false; // 캐스트 목표가 전달한 암시적 기대 타입이다.
+        bool defer_only = false;          // 복합 break 예비 검사 중이다.
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
+        std::vector<const Expr*> pending_literals{}; // 구체 break 타입 결정 뒤 검사할 순수 리터럴 값이다.
         std::optional<Position> bare{};   // 처음 만난 값 없는 break의 위치다.
         std::optional<Position> valued{}; // 처음 만난 값 있는 break의 위치다.
     };
@@ -158,6 +168,7 @@ private:
         const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
         LoopBreaks* loop;
+        const Type* cast_expect;
         int depth;
         bool contract;
         bool phi_map;
@@ -171,7 +182,8 @@ private:
               local_types(c.local_types_), local_functions(c.local_functions_),
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
-              loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
+              loop(std::exchange(c.loop_break_, nullptr)), cast_expect(std::exchange(c.cast_expect_, nullptr)),
+              depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
               owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
@@ -190,6 +202,7 @@ private:
             checker.type_binding_ = type_binding;
             checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
+            checker.cast_expect_ = cast_expect;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
             checker.in_phi_map_ = phi_map;
@@ -209,6 +222,38 @@ private:
     };
 
     // -- 선언 -------------------------------------------------------
+
+    bool in_test_only_function() const {
+        return checking_test_only_decl_ ||
+            (current_function_ &&
+             (current_function_->is_test || current_function_->is_test_only ||
+              test_only_locals_.contains(current_function_)));
+    }
+
+    bool in_test_context(std::uint32_t file) const {
+        if (in_cell_ || in_test_only_function()) return true;
+        const std::uint32_t active_file = current_function_ ? current_function_->pos.file : file;
+        const std::string& mod_name =
+            (active_file != 0 && active_file < program_.modules.size())
+                ? program_.modules[active_file].name
+                : program_.module_name;
+        return is_dev_module_name(mod_name);
+    }
+
+    struct TestOnlyDeclScope {
+        const Checker& checker;
+        bool previous;
+        TestOnlyDeclScope(const Checker& c, bool on)
+            : checker(c), previous(std::exchange(c.checking_test_only_decl_, on)) {}
+        ~TestOnlyDeclScope() { checker.checking_test_only_decl_ = previous; }
+    };
+
+    const StructInfo* check_test_only_type(const StructInfo* info, Position pos) const {
+        if (info && info->decl && info->decl->is_test_only && !in_test_context(pos.file)) {
+            fail(pos, "E_PROFILE", "cannot use #[test_only] type `" + info->decl->name + "` in product code [CL-20]");
+        }
+        return info;
+    }
 
     const MethodTypeBinding* body_type_binding(const Function& fn, bool nested) const {
         const auto found = analysis_.method_bindings.find(&fn);
@@ -341,18 +386,53 @@ private:
         return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
     }
 
+    bool is_constexpr_cast_target(const Type& target, const Expr& operand) const {
+        if (target.shared_structure || target.exclusive_structure || target.kind == Kind::Phi) return false;
+        switch (target.kind) {
+        case Kind::Int8:
+        case Kind::Int16:
+        case Kind::UInt8:
+        case Kind::UInt16:
+        case Kind::UInt32:
+        case Kind::UInt64:
+        case Kind::USize:
+        case Kind::Char:
+            return !target.quantity;
+        case Kind::Int32:
+        case Kind::Int64:
+        case Kind::Float32:
+            return true;
+        case Kind::Number:
+            return !target.quantity || explicit_f64_nonfinite(operand).has_value();
+        default:
+            return false;
+        }
+    }
+
+    bool is_bound_type_parameter(std::string_view name) const {
+        const auto* binding = type_binding_;
+        if (!binding) return false;
+        if (local_types_ && local_types_->find(binding->parameter)) return false;
+        return binding->find(compact(name)) != nullptr;
+    }
+
     bool constexpr_cast(const Expr& e) const {
-        return e.kind == Expr::Kind::Cast &&
-            (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration" ||
-             e.text == "f32" || e.text.starts_with("f32[") || e.text == "f64" ||
-             (e.text.starts_with("f64[") && explicit_f64_nonfinite(e.args.front())));
+        if (e.kind != Expr::Kind::Cast || e.args.size() != 1) return false;
+        if (is_bound_type_parameter(e.text)) return false;
+        try {
+            return is_constexpr_cast_target(scoped_type(e.text, e.pos), e.args.front());
+        } catch (const Diagnostic&) {
+            return false;
+        }
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const;
 
     static bool constexpr_scalar(const Type& type) {
-        return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
-               type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
+        return type.kind == Kind::Int8 || type.kind == Kind::Int16 ||
+               type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
+               type.kind == Kind::Bool || type.kind == Kind::Char ||
+               type.kind == Kind::Number || type.kind == Kind::Float32 ||
                type.kind == Kind::RangeValue || is_terminology_code(type.kind) ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
@@ -428,8 +508,11 @@ private:
     }
 
     static bool constant_compare(std::string_view op, const ExprInfo& left, const ExprInfo& right) {
+        if (left.i8_literal) return compare_numbers(op, *left.i8_literal, *right.i8_literal);
+        if (left.i16_literal) return compare_numbers(op, *left.i16_literal, *right.i16_literal);
         if (left.i32_literal) return compare_numbers(op, *left.i32_literal, *right.i32_literal);
         if (left.i64_literal) return compare_numbers(op, *left.i64_literal, *right.i64_literal);
+        if (left.char_literal) return compare_numbers(op, *left.char_literal, *right.char_literal);
         if (left.f32_literal) return compare_numbers(op, *left.f32_literal, *right.f32_literal);
         if (left.unsigned_literal) return compare_numbers(op, *left.unsigned_literal, *right.unsigned_literal);
         if (const auto* number = std::get_if<float>(&left.constant_scalar))
@@ -517,6 +600,9 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
+    const Type& resolve_type_alias(StructInfo& info, Position use_pos) const;
+    const StructInfo* unwrap_alias_struct(const StructInfo* info, Position pos) const;
+    void require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const;
 
     // 직접 가져온 모듈이 name이라는 공개 구조체·열거형을 내보내면 한정한 표기를 알려 준다. 비공개 타입과
     // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
@@ -561,6 +647,7 @@ private:
     }
 
     void resolve_layout(StructInfo& info, int nesting) const;
+    void finalize_deferred_destructors();
 
     void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) const {
         for (const Parameter& field : fields) {
@@ -572,14 +659,48 @@ private:
         }
     }
 
+    template<class Pred>
+    static bool type_contains_matching(const Type& t, const Pred& pred, std::unordered_set<const StructInfo*>& seen) {
+        if (pred(t)) return true;
+        if (t.element && type_contains_matching(*t.element, pred, seen)) return true;
+        if (!t.structure || !seen.insert(t.structure).second) return false;
+        if (t.structure->vector_element && type_contains_matching(*t.structure->vector_element, pred, seen))
+            return true;
+        if (t.structure->sync_payload && type_contains_matching(*t.structure->sync_payload, pred, seen))
+            return true;
+        if (t.structure->aliased_type && type_contains_matching(*t.structure->aliased_type, pred, seen))
+            return true;
+        if (t.structure->bounded_range && type_contains_matching(t.structure->bounded_range->base, pred, seen))
+            return true;
+        for (const Type& f : t.structure->fields)
+            if (type_contains_matching(f, pred, seen)) return true;
+        for (const Type& a : t.structure->all_type_arguments())
+            if (type_contains_matching(a, pred, seen)) return true;
+        for (const VariantInfo& v : t.structure->variants)
+            for (const Type& f : v.fields)
+                if (type_contains_matching(f, pred, seen)) return true;
+        return false;
+    }
+
+    static bool is_reserved_primitive_or_builtin(std::string_view name) {
+        return is_reserved_builtin_type_name(name);
+    }
+
     static void require_user_structure_name(const std::string& name, Position pos) {
-        static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode",
-            "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"
-        };
-        if (builtin_names.contains(name))
+        if (is_reserved_primitive_or_builtin(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
+    }
+
+    static void check_reserved_type_parameter_name(const FieldName& tp, std::string_view kind_label) {
+        if (is_reserved_type_parameter_name(tp.name)) {
+            const char first = kind_label.empty()
+                ? 't' : static_cast<char>(std::tolower(static_cast<unsigned char>(kind_label.front())));
+            const std::string_view article =
+                (first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u') ? "an " : "a ";
+            fail(tp.pos, "E_NAME",
+                 "choose " + std::string(article) + std::string(kind_label) +
+                     " type parameter distinct from built-in types");
+        }
     }
 
     template<class Scalar>
@@ -752,7 +873,9 @@ private:
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
-                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr);
+                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
+                          bool defer_tail_literal = false, bool* statements_exited = nullptr,
+                          const Expr* prelim_block_owner = nullptr);
 
     static bool is_owned_future(const Type& type) {
         return type.kind == Kind::Struct && type.structure->owned_future;
@@ -1255,6 +1378,16 @@ private:
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr);
 
+    Type retype_literal_expr(const Expr& e, bool want_i32, const Type* expect);
+
+    Type prelim_check_literal_tree(const Expr& e, const Scope& scope);
+
+    bool is_checked_diverging(const Expr& e) const;
+
+    bool is_retypable_integer_literal_tree(const Expr& e) const;
+
+    bool is_retypable_float_literal_tree(const Expr& e) const;
+
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
         return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }
@@ -1268,10 +1401,12 @@ private:
 
     std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected);
 
-    std::uint64_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false,
+    std::uint64_t check_const_unsigned(const Expr& e, const Type& expected,
                                        const Scope* locals = nullptr);
 
     std::optional<Type> check_i64_literal(const Expr& e, const Type& expected, bool contextual_duration = true);
+
+    std::optional<Type> check_narrow_signed_literal(const Expr& e, const Type& expected);
 
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
 
@@ -1340,8 +1475,13 @@ private:
             if (kind == Kind::Bool) return {0, 1};
             if (kind == Kind::JobPriority) return {0, static_cast<std::int32_t>(JobPriority::High)};
             if (kind == Kind::RoundingMode) return {0, static_cast<std::int32_t>(RoundingMode::HalfEven)};
+            if (kind == Kind::Int8) return {std::numeric_limits<std::int8_t>::min(),
+                                           std::numeric_limits<std::int8_t>::max()};
+            if (kind == Kind::Int16) return {std::numeric_limits<std::int16_t>::min(),
+                                            std::numeric_limits<std::int16_t>::max()};
             if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
                                             std::numeric_limits<std::int32_t>::max()};
+            if (kind == Kind::Char) return {0, 0x10FFFF};
             return {0, 0};
         }
 
@@ -1349,6 +1489,7 @@ private:
             : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
             else std::tie(low, high) = scalar_bounds(type.kind);
+            if (type.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
         }
 
         Row row(const Pattern* p, const VariantInfo& v) const {
@@ -1421,12 +1562,17 @@ private:
             std::vector<std::int32_t> boundaries{lo};
             for (const Row& r : prior) if (const Pattern* p = r[col]) {
                 if (lo < p->lo && p->lo <= hi) boundaries.push_back(p->lo);
-                if (lo <= p->hi && p->hi < hi) boundaries.push_back(p->hi + 1);
+                if (lo <= p->hi && p->hi < hi) {
+                    std::int32_t next = p->hi + 1;
+                    if (subject.kind == Kind::Char && next >= 0xD800 && next <= 0xDFFF) next = 0xE000;
+                    if (next <= hi) boundaries.push_back(next);
+                }
             }
             // 두 경계 사이에서는 각 구간의 포함 여부가 바뀌지 않는다.
             std::ranges::sort(boundaries);
             boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
             for (const auto value : boundaries) {
+                if (subject.kind == Kind::Char && value >= 0xD800 && value <= 0xDFFF) continue;
                 const auto result = specialize([&](const Pattern& p) { return p.lo <= value && value <= p.hi; });
                 if (result != Coverage::Covered) return result;
             }
@@ -1494,6 +1640,20 @@ private:
                 return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
             }
             if (type.kind == Kind::Bool) return value ? "true" : "false";
+            if (type.kind == Kind::Char) {
+                const auto cp = static_cast<std::uint32_t>(value);
+                if (cp >= 0x20 && cp <= 0x7E) {
+                    if (cp == '\'' || cp == '\\') return std::string("'\\") + static_cast<char>(cp) + "'";
+                    return std::string("'") + static_cast<char>(cp) + "'";
+                }
+                static constexpr char kHex[] = "0123456789ABCDEF";
+                std::string hex;
+                for (int shift = 20; shift >= 0; shift -= 4) {
+                    const auto nib = (cp >> shift) & 0xFu;
+                    if (nib != 0 || !hex.empty() || shift == 0) hex.push_back(kHex[nib]);
+                }
+                return "'\\u{" + hex + "}'";
+            }
             if (type.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
             if (type.kind == Kind::RoundingMode)
@@ -1517,6 +1677,7 @@ private:
     void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::Char) type = simple_type(Kind::Char);
             if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
             if (p.kind == Pattern::Kind::RoundingMode) type = simple_type(Kind::RoundingMode);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
@@ -1533,6 +1694,8 @@ private:
     // 값 있는 break는 가장 가까운 반복문이 `loop`일 때만 쓴다. 한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다.
     void check_break(const Expr& e, const Scope& scope, LoopBreaks& target);
 
+    void recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBreaks& breaks);
+
     // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
     Type check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
 
@@ -1544,7 +1707,8 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope);
 
-    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect,
+                     bool defer_arms = false);
 
     Type check_number(const Expr& e, bool want_i32, bool want_f32);
 
@@ -1772,19 +1936,10 @@ private:
     // CL-07: 네이티브 워커 스레드 경계에서의 Sync/Send 정적 판정이다.
     // Sync: 여러 스레드에서 공유 참조(&T)로 안전하게 읽을 수 있는 타입. Cell<i32>와 이를 포함한 복합 타입은 !Sync다.
     // Send: 소유권을 다른 스레드로 옮길 수 있는 타입. 참조/스코프/클로저와 !Sync를 감싼 Arc<T>는 !Send다.
-    static bool is_sync_type(const Type& t, std::unordered_set<const StructInfo*>& seen);
-
-    static bool is_send_type(const Type& t, std::unordered_set<const StructInfo*>& seen);
-
-    static bool is_sync_type(const Type& t) {
-        std::unordered_set<const StructInfo*> seen;
-        return is_sync_type(t, seen);
-    }
-
-    static bool is_send_type(const Type& t) {
-        std::unordered_set<const StructInfo*> seen;
-        return is_send_type(t, seen);
-    }
+    struct SendSyncMemo;
+    static bool eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo);
+    static bool is_sync_type(const Type& t);
+    static bool is_send_type(const Type& t);
 
     // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라
     // (bool, i32, i64, f32, f64와 단위 수량)만 받는다. 범위 타입과 그 밖의 값은 아직 받지 않는다.
@@ -1833,9 +1988,13 @@ private:
 
     Type check_cast(const Expr& e, const Scope& scope);
 
+    void forget_expr(const Expr& e);
+
     const Program& program_;
     mutable const MethodTypeBinding* type_binding_ = nullptr;
     bool structures_collected_ = false;
+    bool declarations_collected_ = false;
+    mutable std::vector<StructInfo*> deferred_destructor_layouts_{};
     mutable std::unordered_set<const Structure*> active_structure_instances_;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
@@ -1851,6 +2010,7 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     bool in_phi_map_ = false;
+    bool retyping_literal_tree_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
@@ -1915,7 +2075,64 @@ private:
     bool doc_omissions_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;
+    mutable bool checking_test_only_decl_ = false;
+    FunctionSet test_only_locals_;
+    struct PrelimEnv {
+        const Scope* scope = nullptr;
+        const LocalTypes* local_types = nullptr;
+        const LocalFunctions* local_functions = nullptr;
+    };
+    std::vector<std::unique_ptr<Scope>> prelim_scope_arena_;
+    std::vector<std::unique_ptr<LocalTypes>> prelim_type_arena_;
+    std::vector<std::unique_ptr<LocalFunctions>> prelim_fn_arena_;
+    std::unordered_map<const Expr*, PrelimEnv> prelim_envs_;
+    PrelimEnv snapshot_prelim_env(const Scope& scope);
+
+    const Type* cast_expect_ = nullptr;
     Unit mm_;
 };
+
+inline void Checker::forget_expr(const Expr& e) {
+    prelim_envs_.erase(&e);
+    for (const Expr& arg : e.args) forget_expr(arg);
+    for (const Statement& st : e.body) forget_statement(st);
+}
+
+inline void Checker::forget_statement(const Statement& st) {
+    binding_uses_.erase(&st);
+    checked_vars_.erase(&st);
+    local_declarations_.erase(&st);
+    for (const Expr& v : st.values) forget_expr(v);
+    if (st.function) forget_function(*st.function);
+}
+
+inline void Checker::forget_function(const Function& fn) {
+    text_bodies_.erase(&fn);
+    inference_.erase(&fn);
+    constexpr_depth_.erase(&fn);
+    callers_.erase(&fn);
+    for (auto& [_, list] : callers_) std::erase(list, &fn);
+    writes_output_.erase(&fn);
+    live_io_effects_.erase(&fn);
+    ffi_effects_.erase(&fn);
+    phi_reveal_effects_.erase(&fn);
+    phi_map_effects_.erase(&fn);
+    assertion_effects_.erase(&fn);
+    debug_hook_effects_.erase(&fn);
+    unsafe_block_effects_.erase(&fn);
+    reads_input_.erase(&fn);
+    task_effects_.erase(&fn);
+    cell_writes_.erase(&fn);
+    checking_defaults_.erase(&fn);
+    test_only_locals_.erase(&fn);
+    if (diagnostic_origin_ == &fn) diagnostic_origin_ = nullptr;
+    std::erase_if(restricted_calls_, [&](const RestrictedCall& rc) { return rc.callee == &fn; });
+    std::erase_if(supervised_children_, [&](const SupervisedChild& sc) { return sc.callee == &fn; });
+    for (const auto& c : fn.contracts) forget_expr(c.predicate);
+    for (const auto& def : fn.defaults) {
+        if (def) forget_function(*def);
+    }
+    for (const Statement& st : fn.body) forget_statement(st);
+}
 
 } // namespace salus::engine_detail

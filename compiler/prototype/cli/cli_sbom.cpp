@@ -223,6 +223,39 @@ std::vector<std::string> split_csv_tokens(std::string_view text) {
     return out;
 }
 
+std::vector<std::string> expand_sbom_kcenon_adapters(const std::vector<std::string>& raw) {
+    static constexpr std::array<const char*, 6> kAllAdapters = {
+        "pool", "container", "observability", "database", "network", "pacs",
+    };
+    auto is_known = [](std::string_view token) {
+        return token == "pool" || token == "container" || token == "observability" ||
+               token == "database" || token == "network" || token == "pacs";
+    };
+    std::vector<std::string> expanded;
+    std::set<std::string> seen;
+    for (const auto& item : raw) {
+        for (const auto& token : split_csv_tokens(item)) {
+            if (token == "all") {
+                for (const char* name : kAllAdapters) {
+                    if (seen.insert(name).second) expanded.emplace_back(name);
+                }
+            } else {
+                if (!is_known(token)) {
+                    throw std::runtime_error(
+                        "unknown kcenon adapter '" + token +
+                        "' (available: all, pool, container, observability, database, network, pacs)");
+                }
+                if (seen.insert(token).second) expanded.push_back(token);
+            }
+        }
+    }
+    if (!raw.empty() && expanded.empty()) {
+        throw std::runtime_error(
+            "empty kcenon adapter specification (expected adapter names or all)");
+    }
+    return expanded;
+}
+
 salus::mir::BuildBackendOptions resolve_backend_options(const std::string& raw_arg,
                                                         const std::string& cli_backend,
                                                         const std::string& cli_kcenon_prefix,
@@ -527,7 +560,8 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
                                const std::string& kcenon_lock_arg,
                                const char* driver,
                                const std::string& format,
-                               bool require_kcenon_lock) {
+                               bool require_kcenon_lock,
+                               const std::vector<std::string>& kcenon_adapters) {
     (void)program;
     std::vector<salus::project::LockedPackage> locked;
     const auto lock_path = std::filesystem::path(raw_arg).parent_path() / "salus.lock";
@@ -536,7 +570,23 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
         locked = salus::project::verify_lockfile(lock_path.string());
     }
 
-    const bool force_kcenon = (cli_backend == "kcenon");
+    std::vector<std::string> effective_raw_adapters = kcenon_adapters;
+    bool manifest_forces_kcenon = false;
+    if (cli_backend != "standalone" && salus::project::is_manifest(raw_arg)) {
+        const auto manifest = salus::project::load(raw_arg);
+        manifest_forces_kcenon = manifest.runtime_backend && *manifest.runtime_backend == "kcenon";
+        const bool manifest_uses_kcenon =
+            cli_backend == "kcenon" || !kcenon_lock_arg.empty() || manifest_forces_kcenon;
+        if (effective_raw_adapters.empty() && manifest_uses_kcenon && manifest.kcenon_adapters) {
+            effective_raw_adapters.push_back(*manifest.kcenon_adapters);
+        }
+    }
+    const std::vector<std::string> active_adapters = expand_sbom_kcenon_adapters(effective_raw_adapters);
+    const bool filter_kcenon_adapters = !active_adapters.empty();
+    std::set<std::string> selected_adapter_set(active_adapters.begin(), active_adapters.end());
+
+    const bool force_kcenon =
+        (cli_backend == "kcenon") || manifest_forces_kcenon || (cli_backend.empty() && filter_kcenon_adapters);
     std::vector<salus::project::LockedKcenonRepo> kcenon_soup;
     std::vector<salus::project::LockedTransitiveSoup> kcenon_transitive;
     if (cli_backend != "standalone") {
@@ -546,6 +596,70 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
         } else if (force_kcenon && require_kcenon_lock) {
             throw std::runtime_error("kcenon runtime backend requires a valid kcenon.lock.json (pass --kcenon-lock FILE)");
         }
+    }
+
+    const bool kcenon_active = !kcenon_soup.empty() || force_kcenon;
+    std::set<std::string> effective_adapter_set;
+    if (filter_kcenon_adapters) {
+        effective_adapter_set = selected_adapter_set;
+    } else if (kcenon_active) {
+        for (const char* name : {"pool", "container", "observability", "database", "network", "pacs"}) {
+            effective_adapter_set.insert(name);
+        }
+    }
+
+    std::set<std::string> selected_kcenon_repos;
+    bool selected_simdutf = false;
+    if (kcenon_active && !kcenon_soup.empty()) {
+        selected_kcenon_repos.insert("common_system");
+        if (effective_adapter_set.contains("pool")) {
+            selected_kcenon_repos.insert("thread_system");
+            selected_simdutf = true;
+        }
+        if (effective_adapter_set.contains("container")) {
+            selected_kcenon_repos.insert("container_system");
+        }
+        if (effective_adapter_set.contains("observability")) {
+            selected_kcenon_repos.insert("logger_system");
+            selected_kcenon_repos.insert("monitoring_system");
+            selected_kcenon_repos.insert("thread_system");
+            selected_simdutf = true;
+        }
+        if (effective_adapter_set.contains("database")) {
+            selected_kcenon_repos.insert("database_system");
+        }
+        if (effective_adapter_set.contains("network")) {
+            selected_kcenon_repos.insert("network_system");
+        }
+        if (effective_adapter_set.contains("pacs")) {
+            selected_kcenon_repos.insert("pacs_system");
+            selected_kcenon_repos.insert("pacs_bridge");
+            selected_kcenon_repos.insert("container_system");
+            selected_kcenon_repos.insert("thread_system");
+            selected_kcenon_repos.insert("network_system");
+            selected_simdutf = true;
+        }
+        std::set<std::string> available_kcenon_repos;
+        for (const auto& k : kcenon_soup) available_kcenon_repos.insert(k.name);
+        for (const auto& req_repo : selected_kcenon_repos) {
+            if (!available_kcenon_repos.contains(req_repo)) {
+                throw std::runtime_error(
+                    "kcenon lockfile is missing required repository '" + req_repo + "' for selected adapters");
+            }
+        }
+        std::vector<salus::project::LockedKcenonRepo> filtered_soup;
+        for (const auto& k : kcenon_soup) {
+            if (selected_kcenon_repos.contains(k.name)) filtered_soup.push_back(k);
+        }
+        kcenon_soup = std::move(filtered_soup);
+
+        std::set<std::string> selected_transitive_names;
+        if (selected_simdutf) selected_transitive_names.insert("simdutf");
+        std::vector<salus::project::LockedTransitiveSoup> filtered_trans;
+        for (const auto& t : kcenon_transitive) {
+            if (selected_transitive_names.contains(t.name)) filtered_trans.push_back(t);
+        }
+        kcenon_transitive = std::move(filtered_trans);
     }
 
     const auto compiler_bin = locate_compiler_binary(driver);
@@ -733,8 +847,7 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
         "host-dynamic-library",
     });
 
-    const bool kcenon_active = !kcenon_soup.empty() || force_kcenon;
-    if (!kcenon_active) {
+    {
         auto maybe_add_shim = [&](bool active, std::string_view shim_file, std::string_view purl_name) {
             if (!active) return;
             const std::string comp_name = "stdlib/salus/" + std::string(shim_file);
@@ -757,14 +870,19 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
                 shim_sha ? "" : "unavailable-relocated",
             });
         };
-        maybe_add_shim(uses_framing, "framing_shim.c", "salus-framing-shim");
-        maybe_add_shim(uses_observability, "observability_shim.c", "salus-observability-shim");
-        maybe_add_shim(uses_sqlite, "sqlite_shim.c", "salus-sqlite-shim");
-        maybe_add_shim(uses_openssl, "tls_http_shim.c", "salus-tls-http-shim");
-        maybe_add_shim(uses_icu, "pacs_bridge_shim.c", "salus-pacs-bridge-shim");
+        maybe_add_shim(uses_framing && !(kcenon_active && effective_adapter_set.contains("container")),
+                       "framing_shim.c", "salus-framing-shim");
+        maybe_add_shim(uses_observability && !(kcenon_active && effective_adapter_set.contains("observability")),
+                       "observability_shim.c", "salus-observability-shim");
+        maybe_add_shim(uses_sqlite && !(kcenon_active && effective_adapter_set.contains("database")),
+                       "sqlite_shim.c", "salus-sqlite-shim");
+        maybe_add_shim(uses_openssl && !(kcenon_active && effective_adapter_set.contains("network")),
+                       "tls_http_shim.c", "salus-tls-http-shim");
+        maybe_add_shim(uses_icu && !(kcenon_active && effective_adapter_set.contains("pacs")),
+                       "pacs_bridge_shim.c", "salus-pacs-bridge-shim");
     }
 
-    if (uses_sqlite || !kcenon_soup.empty()) {
+    if (uses_sqlite || (kcenon_active && effective_adapter_set.contains("database"))) {
         components.push_back({
             unique_name("sqlite3", ""),
             "library",
@@ -781,7 +899,10 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
             "host-dynamic-library",
         });
     }
-    if (uses_openssl || uses_icu || !kcenon_soup.empty()) {
+    if (uses_openssl || uses_icu ||
+        (kcenon_active && (effective_adapter_set.contains("observability") ||
+                           effective_adapter_set.contains("network") ||
+                           effective_adapter_set.contains("pacs")))) {
         components.push_back({
             unique_name("openssl", ""),
             "library",
@@ -798,7 +919,7 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
             "host-dynamic-library",
         });
     }
-    if (uses_icu && !kcenon_soup.empty()) {
+    if (kcenon_active && effective_adapter_set.contains("pacs")) {
         components.push_back({
             unique_name("icu4c", ""),
             "library",
@@ -922,7 +1043,16 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
                             (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
             ns_slug.push_back(ok ? static_cast<char>(ch) : '-');
         }
-        const std::string doc_digest = salus::replay::source_digest(salus::modules::digest(files));
+        const std::string effective_backend = kcenon_active ? "kcenon" : "standalone";
+        std::string ns_material = salus::modules::digest(files) + "|" + effective_backend;
+        for (const auto& a : effective_adapter_set) {
+            ns_material += "|" + a;
+        }
+        for (const auto& c : components) {
+            const std::string lic = c.license.empty() ? "NOASSERTION" : c.license;
+            ns_material += "|" + c.name + ":" + c.version + ":" + lic + ":" + c.sha256 + ":" + c.sha1;
+        }
+        const std::string doc_digest = salus::replay::source_digest(ns_material);
         const std::string doc_ns = "https://salus-lang.org/spdx/" + ns_slug + "-" + doc_digest.substr(0, 16);
         out.serial_number = doc_ns;
         std::vector<std::string> spdx_ids;
@@ -1086,6 +1216,8 @@ int sbom_command(int argc, char** argv) {
     std::string kcenon_lock_arg;
     std::string format = "cyclonedx";
     std::string cli_backend;
+    std::string cli_kcenon_adapters;
+    bool has_kcenon_adapters_flag = false;
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
@@ -1102,13 +1234,21 @@ int sbom_command(int argc, char** argv) {
         } else if (flag.starts_with("--backend=") && cli_backend.empty()) {
             cli_backend = std::string(flag.substr(10));
             ++i;
+        } else if (flag == "--kcenon-adapters" && !has_kcenon_adapters_flag && i + 2 < argc) {
+            cli_kcenon_adapters = argv[i + 1];
+            has_kcenon_adapters_flag = true;
+            i += 2;
+        } else if (flag.starts_with("--kcenon-adapters=") && !has_kcenon_adapters_flag) {
+            cli_kcenon_adapters = std::string(flag.substr(18));
+            has_kcenon_adapters_flag = true;
+            ++i;
         } else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) {
             kcenon_lock_arg = argv[i + 1];
             i += 2;
         } else break;
     }
     if (i != argc - 1) {
-        return usage_error("expected sbom [--json] [--format cyclonedx|spdx] [--backend standalone|kcenon] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
+        return usage_error("expected sbom [--json] [--format cyclonedx|spdx] [--backend standalone|kcenon] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
     }
     if (format != "cyclonedx" && format != "spdx") {
         return usage_error("--format expects cyclonedx or spdx");
@@ -1119,7 +1259,19 @@ int sbom_command(int argc, char** argv) {
     if (cli_backend == "standalone" && !kcenon_lock_arg.empty()) {
         return usage_error("--backend standalone cannot be combined with --kcenon-lock");
     }
+    if (cli_backend == "standalone" && has_kcenon_adapters_flag) {
+        return usage_error("--backend standalone cannot be combined with --kcenon-adapters");
+    }
     const std::string raw_arg = argv[i];
+    std::vector<std::string> cli_adapter_tokens;
+    if (has_kcenon_adapters_flag) {
+        cli_adapter_tokens = split_csv_tokens(cli_kcenon_adapters);
+        if (cli_adapter_tokens.empty()) {
+            return usage_error("--kcenon-adapters expects at least one adapter name");
+        }
+    }
+    const std::string effective_cli_backend =
+        (cli_backend.empty() && !cli_adapter_tokens.empty()) ? "kcenon" : cli_backend;
     const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
     if (!source) return usage_error("cannot read source file '" + target + "'");
@@ -1131,7 +1283,9 @@ int sbom_command(int argc, char** argv) {
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
 
-        const SbomReport out = collect_sbom_report(raw_arg, target, program, files, cli_backend, kcenon_lock_arg, argv[0], format, true);
+        const SbomReport out = collect_sbom_report(
+            raw_arg, target, program, files, effective_cli_backend, kcenon_lock_arg, argv[0], format, true,
+            cli_adapter_tokens);
         std::cout << out.json;
         return exit_ok;
     } catch (const salus::Diagnostic& d) {
@@ -1910,6 +2064,10 @@ bool check_display_unit(std::string_view unit) {
     // 언어의 단독 스칼라는 빈 단위를 허용하지만 표시·입력 명령은 단위 표기가 필수다.
     if (unit.empty()) {
         report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit"});
+        return false;
+    }
+    if (unit.find("mmHg") != std::string_view::npos) {
+        report("<units>", {{1, 1}, "E_UNIT", "unit alias 'mmHg' requires --allow-alias mmHg=mm[Hg] in clinical entry"});
         return false;
     }
     try {

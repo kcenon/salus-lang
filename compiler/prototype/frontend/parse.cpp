@@ -162,17 +162,18 @@ public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
                     std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false,
-                    const DocModules* doc_modules = nullptr, bool doc_constants = false)
+                    const DocModules* doc_modules = nullptr, bool doc_constants = false,
+                    bool split_format_pieces = false)
         : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions),
-          doc_modules_(doc_modules), doc_constants_(doc_constants) {
+          doc_modules_(doc_modules), doc_constants_(doc_constants), split_format_pieces_(split_format_pieces) {
         advance();
     }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions,
-           const DocModules* doc_modules)
-        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit),
-          doc_omissions_(doc_omissions), doc_modules_(doc_modules) {}
+           const DocModules* doc_modules, formatting::Pieces* pieces = nullptr, bool split_format_pieces = false)
+        : lexer_(source), locations_(nullptr), pieces_(pieces), diagnostics_(&diagnostics), limit_(limit),
+          doc_omissions_(doc_omissions), doc_modules_(doc_modules), split_format_pieces_(split_format_pieces) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -420,13 +421,17 @@ private:
                 fn.trace.test_id = attribute_id();
                 expect_punct(")", "after test ID");
             }
+        } else if (is_word("test_only")) {
+            if (fn.is_test_only) syntax_error(pos, "duplicate #[test_only]");
+            fn.is_test_only = true;
+            advance();
         } else if (is_word("init")) {
             if (fn.is_init) syntax_error(pos, "duplicate #[init]");
             fn.is_init = true;
             advance();
         } else {
             if (!is_word("req") && !is_word("risk_control") && !is_word("verifies"))
-                unexpected("a function attribute: test, init, req, risk_control or verifies");
+                unexpected("a function attribute: test, test_only, init, req, risk_control or verifies");
             const std::string kind = cur_.text;
             advance();
             expect_punct("(", "after the trace attribute");
@@ -463,13 +468,12 @@ private:
         const Position start = cur_.pos;
         Function function;
         StructAttributes attrs;
-        bool has_fn_attr = false;
         while (is_punct("#[")) {
-            const std::size_t before_derives = attrs.derives.size();
-            const bool before_repr = attrs.repr_c;
             function_attribute(function, attrs);
-            if (attrs.derives.size() == before_derives && attrs.repr_c == before_repr) has_fn_attr = true;
         }
+        const bool has_fn_attr = function.is_test || function.is_init ||
+            !function.trace.requirements.empty() || !function.trace.controls.empty() ||
+            !function.trace.verifies.empty();
         auto reject_struct_only_attrs = [&] {
             if (!attrs.derives.empty())
                 syntax_error(attrs.derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
@@ -480,6 +484,10 @@ private:
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
             syntax_error(start, "put #[req] and #[risk_control] on an implementation function");
+        if (function.is_test_only &&
+            (function.is_test || !function.trace.requirements.empty() || !function.trace.controls.empty() ||
+             !function.trace.verifies.empty()))
+            syntax_error(start, "#[test_only] cannot be combined with #[test], #[req], #[risk_control] or #[verifies]");
         const bool exported = is_word("export");
         if (exported) advance();
         const bool async = is_word("async");
@@ -504,6 +512,7 @@ private:
             reject_struct_only_attrs();
             Structure range = parse_range_type(start);
             range.exported = exported;
+            range.is_test_only = function.is_test_only;
             program.structures.push_back(std::move(range));
         } else if (is_word("struct")) {
             std::vector<Function> associated;
@@ -512,30 +521,40 @@ private:
             structure.derives = std::move(attrs.derives);
             structure.repr_c = attrs.repr_c;
             structure.repr_pos = attrs.repr_pos;
+            structure.is_test_only = function.is_test_only;
+            if (structure.destructor) structure.destructor->is_test_only = function.is_test_only;
             expand_struct_derives(structure, associated);
+            if (structure.is_test_only) {
+                for (Function& method : associated) method.is_test_only = true;
+            }
             program.structures.push_back(std::move(structure));
             std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
             reject_struct_only_attrs();
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
+            program.structures.back().is_test_only = function.is_test_only;
         } else if (is_word("const")) {
             reject_struct_only_attrs();
-            program.constants.push_back(parse_module_constant(start, exported));
+            program.constants.push_back(parse_module_constant(start, exported, function.is_test_only));
         } else if (is_word("concept")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on concept declarations");
             program.concepts.push_back(parse_concept(start, exported));
         } else if (is_word("impl")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on impl blocks");
             if (exported) syntax_error(start, "an impl block cannot be marked `export`");
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
         } else if (is_word("extern")) {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on extern blocks");
             parse_extern_block(program, exported);
         } else {
             reject_struct_only_attrs();
+            if (function.is_test_only) syntax_error(start, "#[test_only] is not allowed on this declaration");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
     }
@@ -837,7 +856,7 @@ private:
         return decl;
     }
 
-    Constant parse_module_constant(Position start, bool exported) {
+    Constant parse_module_constant(Position start, bool exported, bool is_test_only = false) {
         advance();
         const Position at = cur_.pos;
         auto name = expect_name("the constant name");
@@ -854,7 +873,7 @@ private:
         }
         expect_punct(";", "after the constant declaration");
         extent(at, start, last_end_);
-        return {std::move(name), at, std::move(type), std::move(initializer), exported};
+        return {std::move(name), at, std::move(type), std::move(initializer), exported, is_test_only};
     }
 
     void skip_document_token() {
@@ -924,8 +943,13 @@ private:
 
     void report(const Diagnostic& d) {
         record(d);
-        if (lexer_.fault() != Lexer::Fault::None) {  // d는 어휘 진단이다: 잘못된 텍스트를 지나간다
+        const auto fault = lexer_.fault();
+        if (fault != Lexer::Fault::None) {  // d는 어휘 진단이다: 잘못된 텍스트를 지나간다
+            const std::size_t err_begin = lexer_.token_begin();
             if (!lexer_.resume()) throw Stop{};
+            if (pieces_ && (fault == Lexer::Fault::String || fault == Lexer::Fault::Char)) {
+                pieces_->push_back({err_begin, lexer_.offset(), formatting::Role::String});
+            }
             skip_advance();
         }
         if (cur_.kind == Tok::End) throw Stop{};  // 이후 오류는 끝에 관한 것뿐일 것이다
@@ -1113,24 +1137,27 @@ private:
 
     // ----- 토큰 도우미 ---------------------------------------------------
 
-    void advance(bool split_digits = false) {
+    void advance(bool split_digits = false, bool allow_unit_quote = false) {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next(nullptr, split_digits);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(pieces_, split_digits, allow_unit_quote);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            if (pieces_ && next.kind != Tok::End)
+                pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
+                    (next.kind == Tok::String || next.kind == Tok::Char) ? formatting::Role::String : formatting::Role::Ordinary});
             track_group();
             cur_ = std::move(next);
             return;
         }
         if (!locations_) {
-            cur_ = lexer_.next(pieces_, split_digits);
+            cur_ = lexer_.next(pieces_, split_digits, allow_unit_quote);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
-                    cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
+                    (cur_.kind == Tok::String || cur_.kind == Tok::Char) ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
-        try { cur_ = lexer_.next(nullptr, split_digits); }
+        try { cur_ = lexer_.next(nullptr, split_digits, allow_unit_quote); }
         catch (const Diagnostic& d) {
             // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
@@ -1261,20 +1288,27 @@ private:
         Structure declaration;
         declaration.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text)))
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
         TypeRef base = parse_type();
-        if (!is_word("in")) unexpected("'in' after the range base type");
-        advance();
-        Expr interval = parse_expression();
-        if (interval.kind != Expr::Kind::Range)
-            syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
-        declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
-        const Position end = after_punctuation();
-        expect_punct(";", "after a range type declaration");
-        extent(declaration.pos, start, end);
+        if (is_word("in")) {
+            advance();
+            Expr interval = parse_expression();
+            if (interval.kind != Expr::Kind::Range)
+                syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
+            declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
+            const Position end = after_punctuation();
+            expect_punct(";", "after a range type declaration");
+            extent(declaration.pos, start, end);
+        } else {
+            declaration.type_alias = std::move(base);
+            const Position end = after_punctuation();
+            expect_punct(";", "after a type alias declaration");
+            extent(declaration.pos, start, end);
+        }
         return declaration;
     }
 
@@ -1283,7 +1317,8 @@ private:
         Structure structure;
         structure.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
@@ -1350,6 +1385,10 @@ private:
                 }
                 if (!attr_target.trace.verifies.empty()) {
                     syntax_error(attr_pos, "#[verifies] requires #[test] and is not allowed on struct methods");
+                }
+                if (attr_target.is_test_only &&
+                    (!attr_target.trace.requirements.empty() || !attr_target.trace.controls.empty())) {
+                    syntax_error(attr_pos, "#[test_only] cannot be combined with #[req] or #[risk_control]");
                 }
                 has_member_attr = true;
             }
@@ -1427,7 +1466,8 @@ private:
         Structure enumeration;
         enumeration.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -1966,6 +2006,7 @@ private:
             stmt.name = std::move(structure.name);
             stmt.omitted_structure_body = structure.omitted_body;
             stmt.range_type = std::move(structure.range_type);
+            stmt.type_alias = std::move(structure.type_alias);
             body.push_back(std::move(stmt));
             return false;
         }
@@ -2118,7 +2159,7 @@ private:
         if ((first.text == "f64" || first.text == "f32" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
             int brackets = 1;
             while (brackets && after.kind != Tok::End) {
-                after = probe.next(nullptr, true);
+                after = probe.next(nullptr, true, true);
                 if (after.kind == Tok::Punct && after.text == "[") ++brackets;
                 if (after.kind == Tok::Punct && after.text == "]") --brackets;
             }
@@ -2246,11 +2287,13 @@ private:
             advance();
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "str" || name == "String" ||
-                   name == "void" || name == "PatientId" || name == "bool" || name == "RoundingMode") {
+        } else if (name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
+                   name == "u64" || name == "usize" || name == "str" || name == "String" || name == "void" ||
+                   name == "PatientId" || name == "bool" || name == "char" || name == "RoundingMode") {
             advance();
             type.name = name;
-            if ((name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "bool" ||
+            if ((name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
+                 name == "u64" || name == "usize" || name == "bool" || name == "char" ||
                  name == "RoundingMode") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
@@ -2326,8 +2369,8 @@ private:
             advance();
             type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, "
-                                   "f64[unit], &str, str, String, void, bool, PatientId, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, f64, "
+                                   "f64[unit], &str, str, String, void, bool, char, PatientId, "
                                    "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
@@ -2443,9 +2486,30 @@ private:
                     syntax_error(cur_.pos, "whitespace is not allowed inside a bracketed "
                                            "unit name; write it exactly, e.g. [degF]");
                 }
-                const std::string full_name = cur_.text;
+                std::string full_name = cur_.text;
+                advance(true, true);  // 이름 (UCUM [hnsf'U] 아포스트로피 허용)
+                if (is_punct("'")) {
+                    if (cur_.spaced) {
+                        syntax_error(cur_.pos, "whitespace is not allowed inside a bracketed "
+                                               "unit name; write it exactly, e.g. [degF]");
+                    }
+                    full_name += '\'';
+                    advance(true, false);
+                    if (cur_.kind == Tok::End) {
+                        syntax_error(open, "unterminated unit; close it with ']'");
+                    }
+                    if (cur_.kind != Tok::Ident) {
+                        syntax_error(cur_.pos, "expected a UCUM unit identifier after ''' inside '[' ... ']'");
+                    }
+                    if (cur_.spaced) {
+                        syntax_error(cur_.pos, "whitespace is not allowed inside the bracketed "
+                                               "unit name '[" + full_name.substr(0, 24) + "]'; write it exactly, "
+                                               "e.g. [degF]");
+                    }
+                    full_name += cur_.text;
+                    advance(true, false);
+                }
                 const std::string name = full_name.substr(0, 24);  // 메시지용
-                advance(true);  // 이름
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -2833,6 +2897,7 @@ private:
         switch (cur_.kind) {
             case Tok::Number:
             case Tok::String:
+            case Tok::Char:
             case Tok::FormatStart:
                 return true;
             case Tok::Ident:
@@ -2918,6 +2983,20 @@ private:
             if (is_range_op()) syntax_error(cur_.pos, string_range);
             return pattern;
         }
+        if (cur_.kind == Tok::Char) {
+            const auto lo_cp = static_cast<std::int32_t>(decode_single_utf8_scalar(cur_.text));
+            advance();
+            if (!is_range_op()) return {.kind = Pattern::Kind::Char, .pos = pos, .lo = lo_cp, .hi = lo_cp, .fields = {}};
+            const bool inclusive = is_punct("..=");
+            mark(formatting::Role::Range);
+            advance();
+            if (cur_.kind != Tok::Char) syntax_error(cur_.pos, "expected a character literal on the right of a char range pattern");
+            const auto hi_cp = static_cast<std::int32_t>(decode_single_utf8_scalar(cur_.text));
+            advance();
+            if (hi_cp < lo_cp || (!inclusive && hi_cp == lo_cp))
+                throw Diagnostic{pos, "E_MATCH", "match range contains no char value"};
+            return {.kind = Pattern::Kind::Char, .pos = pos, .lo = lo_cp, .hi = inclusive ? hi_cp : hi_cp - 1, .fields = {}};
+        }
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
         if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(depth);
@@ -2935,6 +3014,27 @@ private:
         if (end < lo || (!inclusive && end == lo))
             throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};
         return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = inclusive ? end : end - 1, .fields = {}};
+    }
+
+    static std::uint32_t decode_single_utf8_scalar(std::string_view utf8) {
+        if (utf8.empty()) return 0;
+        const auto b0 = static_cast<unsigned char>(utf8[0]);
+        if (b0 < 0x80) return utf8.size() == 1 ? b0 : 0;
+        std::size_t expected = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((b0 & 0xE0) == 0xC0) { expected = 2; cp = b0 & 0x1Fu; min_cp = 0x80u; }
+        else if ((b0 & 0xF0) == 0xE0) { expected = 3; cp = b0 & 0x0Fu; min_cp = 0x800u; }
+        else if ((b0 & 0xF8) == 0xF0) { expected = 4; cp = b0 & 0x07u; min_cp = 0x10000u; }
+        else return 0;
+        if (utf8.size() != expected) return 0;
+        for (std::size_t i = 1; i < expected; ++i) {
+            const auto bi = static_cast<unsigned char>(utf8[i]);
+            if ((bi & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (bi & 0x3Fu);
+        }
+        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0;
+        return cp;
     }
 
     // `Type::Variant`, `Type::Variant(a, _)` 또는
@@ -3448,6 +3548,12 @@ private:
                 advance();
                 return string;
             }
+            case Tok::Char: {
+                Expr ch = make_node(Expr::Kind::Char, pos, cur_.text);
+                ch.char_value = decode_single_utf8_scalar(ch.text);
+                advance();
+                return ch;
+            }
             case Tok::FormatStart:
                 return parse_format();
             case Tok::Ident:
@@ -3809,16 +3915,45 @@ private:
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         Expr format = make_node(Expr::Kind::Format, pos, {});
+        bool first_piece = true;
 
         for (;;) {
-            FormatPiece piece = lexer_.scan_format_piece(pos);
+            const std::size_t seg_begin = first_piece && pieces_ && !pieces_->empty()
+                ? pieces_->back().begin
+                : lexer_.offset();
+            FormatPiece piece;
+            try {
+                piece = lexer_.scan_format_piece(pos);
+            } catch (const Diagnostic&) {
+                if (split_format_pieces_ && pieces_) {
+                    const std::size_t fail_end = lexer_.offset();
+                    if (first_piece && !pieces_->empty()) {
+                        pieces_->back().end = fail_end;
+                        pieces_->back().role = formatting::Role::String;
+                    } else if (fail_end > seg_begin) {
+                        pieces_->push_back({seg_begin, fail_end, formatting::Role::String});
+                    }
+                }
+                throw;
+            }
+            const std::size_t seg_end = lexer_.offset();
+            if (split_format_pieces_ && pieces_) {
+                const std::size_t mask_end = piece.hole && seg_end > seg_begin ? seg_end - 1 : seg_end;
+                if (first_piece && !pieces_->empty()) {
+                    pieces_->back().end = mask_end;
+                    pieces_->back().role = formatting::Role::String;
+                } else if (mask_end > seg_begin) {
+                    pieces_->push_back({seg_begin, mask_end, formatting::Role::String});
+                }
+            }
+            first_piece = false;
             if (!piece.text.empty()) {
                 format.args.push_back(
                     make_node(Expr::Kind::String, piece.text_pos, std::move(piece.text)));
             }
             if (!piece.hole) {
                 seal(format);
-                finish_raw(count, formatting::Role::String);
+                if (!split_format_pieces_) finish_raw(count, formatting::Role::String);
                 return format;
             }
 
@@ -3869,6 +4004,7 @@ private:
     bool doc_omissions_ = false;
     const DocModules* doc_modules_ = nullptr;
     bool doc_constants_ = false;
+    bool split_format_pieces_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -3898,8 +4034,10 @@ project::Manifest project::parse(std::string_view source) {
         }
         if (!slot) {
             project_error(key.pos, key.kind == Tok::Ident
-                ? "unknown manifest key '" + key.text + "'; expected 'entry', 'checks' or 'requirements'"
-                : "expected a manifest key ('entry', 'checks' or 'requirements'), found " + describe(key));
+                ? "unknown manifest key '" + key.text +
+                      "'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'"
+                : "expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'), found " +
+                      describe(key));
         }
         if (*slot) project_error(key.pos, "duplicate manifest key '" + key.text + "'; each key may appear only once");
 
@@ -3970,6 +4108,101 @@ formatting::Pieces formatting::parse_pieces(std::string_view source) {
     Pieces pieces;
     Parser(source, nullptr, &pieces).parse_program(program);
     return pieces;
+}
+
+std::string formatting::mask_non_code(std::string_view source) {
+    std::string masked(source);
+    Pieces pieces;
+    Program program;
+    std::vector<Diagnostic> diagnostics;
+    Parser parser(source, diagnostics, 100000, false, nullptr, &pieces, true);
+    try { parser.check_program(program); }
+    catch (const Stop&) {}
+
+    std::size_t max_covered = 0;
+    auto blank_range = [&](std::size_t lo, std::size_t hi) {
+        lo = std::min(lo, masked.size());
+        hi = std::min(hi, masked.size());
+        for (std::size_t i = lo; i < hi; ++i) {
+            if (masked[i] != '\n' && masked[i] != '\r') masked[i] = ' ';
+        }
+    };
+    for (const Piece& p : pieces) {
+        if (p.end > max_covered && p.end <= masked.size()) max_covered = p.end;
+        if (p.role == Role::LineComment || p.role == Role::BlockComment ||
+            p.role == Role::String || p.role == Role::Unit) {
+            blank_range(p.begin, p.end);
+        }
+    }
+
+    if (max_covered < masked.size()) {
+        enum class TailState { Code, LineComment, BlockComment, StringLit, CharLit };
+        TailState tst = TailState::Code;
+        int tail_depth = 0;
+        for (std::size_t i = max_covered; i < masked.size(); ++i) {
+            const char c = masked[i];
+            const char next = (i + 1 < masked.size()) ? masked[i + 1] : '\0';
+            switch (tst) {
+            case TailState::LineComment:
+                if (c == '\n') tst = TailState::Code;
+                else if (c != '\r') masked[i] = ' ';
+                break;
+            case TailState::BlockComment:
+                if (c == '/' && next == '*') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    ++tail_depth;
+                } else if (c == '*' && next == '/') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    if (--tail_depth == 0) tst = TailState::Code;
+                } else if (c != '\n' && c != '\r') {
+                    masked[i] = ' ';
+                }
+                break;
+            case TailState::StringLit:
+                if (c != '\n' && c != '\r') masked[i] = ' ';
+                if (c == '\\' && i + 1 < masked.size()) {
+                    ++i;
+                    if (masked[i] != '\n' && masked[i] != '\r') masked[i] = ' ';
+                } else if (c == '"') {
+                    tst = TailState::Code;
+                }
+                break;
+            case TailState::CharLit:
+                if (c == '\n' || c == '\r') {
+                    tst = TailState::Code;
+                    break;
+                }
+                masked[i] = ' ';
+                if (c == '\\' && i + 1 < masked.size() && next != '\n' && next != '\r') {
+                    masked[++i] = ' ';
+                } else if (c == '\'') {
+                    tst = TailState::Code;
+                }
+                break;
+            case TailState::Code:
+                if (c == '/' && next == '/') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    tst = TailState::LineComment;
+                } else if (c == '/' && next == '*') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    tail_depth = 1;
+                    tst = TailState::BlockComment;
+                } else if (c == '"') {
+                    masked[i] = ' ';
+                    tst = TailState::StringLit;
+                } else if (c == '\'') {
+                    masked[i] = ' ';
+                    tst = TailState::CharLit;
+                }
+                break;
+            }
+        }
+    }
+    return masked;
 }
 
 formatting::ConcreteSyntax formatting::parse_concrete(std::string_view source) {

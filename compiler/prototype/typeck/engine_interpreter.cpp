@@ -46,11 +46,14 @@ struct Value {
     double number = 0.0;
     float number32 = 0.0f;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    std::int8_t i8 = 0;
+    std::int16_t i16 = 0;
     std::uint8_t u8 = 0;
     std::uint16_t u16 = 0;
     std::uint32_t u32 = 0;
     std::uint64_t u64 = 0;
     std::int64_t i64 = 0;
+    std::uint32_t ch = 0;
     std::shared_ptr<Object> cell_box; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
@@ -185,6 +188,8 @@ std::uint64_t unsigned_value(const Value& value, Kind kind) {
 }
 
 std::int64_t to_i64(const Value& value, Kind source) {
+    if (source == Kind::Int8) return value.i8;
+    if (source == Kind::Int16) return value.i16;
     if (source == Kind::Int64) return value.i64;
     if (source == Kind::Int32) return value.integer;
     return static_cast<std::int64_t>(unsigned_value(value, source));
@@ -213,12 +218,18 @@ std::string display(const Value& value, const Type& type) {
         }
         return s;
     }
+    case Kind::Int8:
+        return std::to_string(value.i8);
+    case Kind::Int16:
+        return std::to_string(value.i16);
     case Kind::Int32:
         return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Int64:
         return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
-    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::USize:
         return std::to_string(unsigned_value(value, type.kind));
+    case Kind::Char:
+        return encode_utf8_scalar(value.ch);
     case Kind::RangeValue:
         return display(value, type.structure->bounded_range->base);
     case Kind::Range:
@@ -239,9 +250,12 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
+    case Kind::Int8: case Kind::Int16: case Kind::USize:
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::Int64: case Kind::RangeValue:
     case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
+    case Kind::Char:
+        return format_char_literal(value.ch);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
     case Kind::RoundingMode: return "RoundingMode::" + std::string(rounding_mode_names.at(value.integer));
@@ -769,10 +783,18 @@ private:
                 if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
             return true;
         }
+        case Pattern::Kind::Char:
         case Pattern::Kind::Boolean: case Pattern::Kind::Integer:
         case Pattern::Kind::JobPriority: case Pattern::Kind::RoundingMode: {
-            const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
-            return p.lo <= tag && tag <= p.hi;
+            std::int64_t tag = subject.integer;
+            if (p.kind == Pattern::Kind::Boolean) tag = subject.boolean ? 1 : 0;
+            else if (p.kind == Pattern::Kind::Char) tag = static_cast<std::int64_t>(subject.ch);
+            else if (p.kind == Pattern::Kind::Integer) {
+                const Kind kind = analysis_.patterns.at(&p).scalar_kind;
+                if (kind == Kind::Int8) tag = subject.i8;
+                else if (kind == Kind::Int16) tag = subject.i16;
+            }
+            return static_cast<std::int64_t>(p.lo) <= tag && tag <= static_cast<std::int64_t>(p.hi);
         }
         }
         return false;
@@ -812,9 +834,28 @@ private:
         co_return Value{};
     }
 
+    void notify_ast_panic() {
+        if (unwinding_ == 0 && ast_panic_notifier && *ast_panic_notifier) {
+            auto notifier = std::move(*ast_panic_notifier);
+            *ast_panic_notifier = {};
+            notifier();
+        }
+    }
+
+    template<class Fn>
+    auto run_checked_int(Fn&& fn) {
+        try {
+            return fn();
+        } catch (const Diagnostic& d) {
+            if (d.code == "E_RUNTIME") notify_ast_panic();
+            throw;
+        }
+    }
+
     void check_loop_bound(const Expr& e, std::int64_t& iter, std::size_t mark) {
         if (!e.loop_bound) return;
         if (iter >= *e.loop_bound) {
+            notify_ast_panic();
             drain(mark);
             throw Diagnostic{e.pos, "E_RUNTIME",
                              "bounded loop exceeded iteration limit " + std::to_string(*e.loop_bound)};
@@ -984,9 +1025,24 @@ private:
         const ExprInfo& meta = info(e);
         if (meta.variant) co_return co_await construct(e, meta, env);
         if (meta.unit_result_argument) co_return co_await eval(e.args.front(), env);
+        if (meta.i8_literal) {
+            Value v;
+            v.i8 = *meta.i8_literal;
+            co_return v;
+        }
+        if (meta.i16_literal) {
+            Value v;
+            v.i16 = *meta.i16_literal;
+            co_return v;
+        }
         if (meta.i64_literal) {
             Value v;
             v.i64 = *meta.i64_literal;
+            co_return v;
+        }
+        if (meta.char_literal) {
+            Value v;
+            v.ch = *meta.char_literal;
             co_return v;
         }
         if (meta.f32_literal) {
@@ -1033,6 +1089,11 @@ private:
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
+            co_return v;
+        }
+        case Expr::Kind::Char: {
+            Value v;
+            v.ch = e.char_value;
             co_return v;
         }
         case Expr::Kind::If: {
@@ -1177,7 +1238,11 @@ private:
             if (e.text == "!") {
                 v.boolean = !v.boolean;
             } else if (e.text == "~") {
-                if (meta.type.kind == Kind::Int32) {
+                if (meta.type.kind == Kind::Int8) {
+                    v.i8 = static_cast<std::int8_t>(~v.i8);
+                } else if (meta.type.kind == Kind::Int16) {
+                    v.i16 = static_cast<std::int16_t>(~v.i16);
+                } else if (meta.type.kind == Kind::Int32) {
                     v.integer = ~v.integer;
                 } else if (meta.type.kind == Kind::Int64) {
                     v.i64 = ~v.i64;
@@ -1191,10 +1256,14 @@ private:
                     v.u64 = ~v.u64;
                 }
             } else if (e.text == "-") {
-                if (meta.type.kind == Kind::Int32) {
-                    v.integer = eval_i32('-', 0, v.integer, e.pos);
+                if (meta.type.kind == Kind::Int8) {
+                    v.i8 = run_checked_int([&] { return eval_i8('-', 0, v.i8, e.pos); });
+                } else if (meta.type.kind == Kind::Int16) {
+                    v.i16 = run_checked_int([&] { return eval_i16('-', 0, v.i16, e.pos); });
+                } else if (meta.type.kind == Kind::Int32) {
+                    v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
                 } else if (meta.type.kind == Kind::Int64) {
-                    v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                    v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 } else if (meta.type.kind == Kind::Float32) {
                     v.number32 = -v.number32;
                 } else {
@@ -1268,19 +1337,39 @@ private:
                 co_return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 co_return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 co_return v;
             }
             if (is_unsigned_integer(source)) {
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) co_return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(value);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
+                if (meta.type.kind == Kind::Char) v.ch = static_cast<std::uint32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
+                co_return v;
+            }
+            if (source == Kind::Char) {
+                if (meta.type.kind == Kind::UInt32) v.u32 = v.ch;
+                if (meta.type.kind == Kind::UInt64 || meta.type.kind == Kind::USize) v.u64 = v.ch;
+                co_return v;
+            }
+            if (source == Kind::Int8) {
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(v.i8);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i8);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i8);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i8);
+                co_return v;
+            }
+            if (source == Kind::Int16) {
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i16);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i16);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i16);
                 co_return v;
             }
             if (source == Kind::Int32) {
@@ -2606,55 +2695,75 @@ private:
 
     Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
         Value v;
-        if (result == Kind::Int32) {
-            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
-                                          : eval_i32(op.front(), left.integer, right.integer, pos);
+        return run_checked_int([&]() -> Value {
+            if (result == Kind::Int8) {
+                v.i8 = is_bitwise_op(op) ? eval_i8_bit(op, left.i8, right.i8, pos)
+                                         : eval_i8(op.front(), left.i8, right.i8, pos);
+                return v;
+            }
+            if (result == Kind::Int16) {
+                v.i16 = is_bitwise_op(op) ? eval_i16_bit(op, left.i16, right.i16, pos)
+                                          : eval_i16(op.front(), left.i16, right.i16, pos);
+                return v;
+            }
+            if (result == Kind::Int32) {
+                v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
+                                              : eval_i32(op.front(), left.integer, right.integer, pos);
+                return v;
+            }
+            if (result == Kind::Int64) {
+                v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
+                                          : eval_i64(op.front(), left.i64, right.i64, pos);
+                return v;
+            }
+            if (result == Kind::UInt8) {
+                v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
+                return v;
+            }
+            if (result == Kind::UInt16) {
+                v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
+                return v;
+            }
+            if (result == Kind::UInt32) {
+                v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
+                                          : eval_u32(op.front(), left.u32, right.u32, pos);
+                return v;
+            }
+            if (result == Kind::UInt64) {
+                v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
+                                          : eval_u64(op.front(), left.u64, right.u64, pos);
+                return v;
+            }
+            if (result == Kind::USize) {
+                v.u64 = is_bitwise_op(op) ? eval_usize_bit(op, left.u64, right.u64, pos)
+                                          : eval_usize(op.front(), left.u64, right.u64, pos);
+                return v;
+            }
+            if (result == Kind::Float32) {
+                if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
+                v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
+                                    "the result of `" + std::string(op) + "`");
+                return v;
+            }
+            if (op == "+") v.number = left.number + right.number;
+            else if (op == "-") v.number = left.number - right.number;
+            else if (op == "*") v.number = left.number * right.number;
+            else {
+                if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
+                v.number = left.number / right.number;
+            }
+            v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
             return v;
-        }
-        if (result == Kind::Int64) {
-            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
-                                      : eval_i64(op.front(), left.i64, right.i64, pos);
-            return v;
-        }
-        if (result == Kind::UInt8) {
-            v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
-            return v;
-        }
-        if (result == Kind::UInt16) {
-            v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
-            return v;
-        }
-        if (result == Kind::UInt32) {
-            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
-                                      : eval_u32(op.front(), left.u32, right.u32, pos);
-            return v;
-        }
-        if (result == Kind::UInt64) {
-            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
-                                      : eval_u64(op.front(), left.u64, right.u64, pos);
-            return v;
-        }
-        if (result == Kind::Float32) {
-            if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
-            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
-                                "the result of `" + std::string(op) + "`");
-            return v;
-        }
-        if (op == "+") v.number = left.number + right.number;
-        else if (op == "-") v.number = left.number - right.number;
-        else if (op == "*") v.number = left.number * right.number;
-        else {
-            if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
-            v.number = left.number / right.number;
-        }
-        v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
-        return v;
+        });
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
+        if (kind == Kind::Int8) return compare_numbers(op, left.i8, right.i8);
+        if (kind == Kind::Int16) return compare_numbers(op, left.i16, right.i16);
         if (kind == Kind::Int32 || kind == Kind::JobPriority || kind == Kind::RoundingMode)
             return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64 || kind == Kind::RawPtr) return compare_numbers(op, left.i64, right.i64);
+        if (kind == Kind::Char) return compare_numbers(op, left.ch, right.ch);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
         if (kind == Kind::Float32) return compare_numbers(op, left.number32, right.number32);
@@ -3124,6 +3233,8 @@ private:
         case Kind::Int32: scalar_kind = 3; break;
         case Kind::Int64: scalar_kind = 4; break;
         case Kind::Float32: scalar_kind = 5; break;
+        case Kind::Int8: scalar_kind = 6; break;
+        case Kind::Int16: scalar_kind = 7; break;
         default: break;
         }
         const auto parsed = parse_decimal_scalar(input_text, scalar_kind);
@@ -3145,6 +3256,8 @@ private:
                                     {make_variant(parse_error_type().structure, 1, {})});
             }
             switch (range.base.kind) {
+            case Kind::Int8: scalar.i8 = static_cast<std::int8_t>(*parsed); break;
+            case Kind::Int16: scalar.i16 = static_cast<std::int16_t>(*parsed); break;
             case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
             case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
             case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
@@ -3197,7 +3310,10 @@ private:
         const ExprInfo& meta = info(e);
         if (meta.variant) return eval(e, env).sync();
         if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
+        if (meta.i8_literal) { Value v; v.i8 = *meta.i8_literal; return v; }
+        if (meta.i16_literal) { Value v; v.i16 = *meta.i16_literal; return v; }
         if (meta.i64_literal) { Value v; v.i64 = *meta.i64_literal; return v; }
+        if (meta.char_literal) { Value v; v.ch = *meta.char_literal; return v; }
         if (meta.f32_literal) { Value v; v.number32 = *meta.f32_literal; return v; }
         if (meta.unsigned_literal) return make_unsigned(*meta.unsigned_literal, scalar_storage_kind(meta.type));
         if (meta.i32_literal) { Value v; v.integer = *meta.i32_literal; return v; }
@@ -3215,6 +3331,11 @@ private:
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
+            return v;
+        }
+        case Expr::Kind::Char: {
+            Value v;
+            v.ch = e.char_value;
             return v;
         }
         case Expr::Kind::Number: {
@@ -3301,15 +3422,19 @@ private:
             if (e.text == "*") return v;
             if (e.text == "!") v.boolean = !v.boolean;
             else if (e.text == "~") {
-                if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
+                if (meta.type.kind == Kind::Int8) v.i8 = static_cast<std::int8_t>(~v.i8);
+                else if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(~v.i16);
+                else if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
                 else if (meta.type.kind == Kind::Int64) v.i64 = ~v.i64;
                 else if (meta.type.kind == Kind::UInt8) v.u8 = static_cast<std::uint8_t>(~v.u8);
                 else if (meta.type.kind == Kind::UInt16) v.u16 = static_cast<std::uint16_t>(~v.u16);
                 else if (meta.type.kind == Kind::UInt32) v.u32 = ~v.u32;
                 else v.u64 = ~v.u64;
             } else if (e.text == "-") {
-                if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
-                else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                if (meta.type.kind == Kind::Int8) v.i8 = run_checked_int([&] { return eval_i8('-', 0, v.i8, e.pos); });
+                else if (meta.type.kind == Kind::Int16) v.i16 = run_checked_int([&] { return eval_i16('-', 0, v.i16, e.pos); });
+                else if (meta.type.kind == Kind::Int32) v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
+                else if (meta.type.kind == Kind::Int64) v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
                 else v.number = -v.number;
             }
@@ -3377,19 +3502,39 @@ private:
                 return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 return v;
             }
             if (is_unsigned_integer(source)) {
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(value);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
+                if (meta.type.kind == Kind::Char) v.ch = static_cast<std::uint32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
+                return v;
+            }
+            if (source == Kind::Char) {
+                if (meta.type.kind == Kind::UInt32) v.u32 = v.ch;
+                if (meta.type.kind == Kind::UInt64 || meta.type.kind == Kind::USize) v.u64 = v.ch;
+                return v;
+            }
+            if (source == Kind::Int8) {
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(v.i8);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i8);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i8);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i8);
+                return v;
+            }
+            if (source == Kind::Int16) {
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i16);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i16);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i16);
                 return v;
             }
             if (source == Kind::Int32) {

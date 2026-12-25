@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-11",
   "status": "evidenced",
-  "scope": "prototype-verified",
+  "scope": "prototype-verified (Point3<Lps>/Point3<Ras> enforced; vector wrappers and DICOM core coordinates P3b)",
   "ci_workflows": [
     "prototype-units.yml",
     "prototype-regression.yml"

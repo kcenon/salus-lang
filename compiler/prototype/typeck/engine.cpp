@@ -92,6 +92,18 @@ struct CellMetadata {
         analysis.locals.erase(&st);
         for (const Pattern& pattern : st.patterns) erase(pattern);
         for (const Expr& value : st.values) erase(value);
+        if (st.function) erase_function(*st.function);
+    }
+    void erase_function(const Function& fn) {
+        analysis.signatures.erase(&fn);
+        analysis.inferred_results.erase(&fn);
+        analysis.method_bindings.erase(&fn);
+        std::erase_if(analysis.element_clone_methods, [&](const auto& entry) { return entry.second == &fn; });
+        for (const auto& c : fn.contracts) erase(c.predicate);
+        for (const auto& def : fn.defaults) {
+            if (def) erase_function(*def);
+        }
+        for (const Statement& st : fn.body) erase(st);
     }
     static bool keeps_marker(const Type& type, const StructInfo* marker) {
         const Type& leaf = leaf_type(type);
@@ -252,6 +264,29 @@ bool contains_bare_float(const detail::Type& t) {
     return contains_bare_float(t, seen);
 }
 
+bool contains_heap_clone_type(const detail::Type& t, std::unordered_set<const detail::StructInfo*>& seen) {
+    if (t.owned_text || is_live_handle(t.kind) || t.kind == Kind::Channel) return true;
+    if (t.element && contains_heap_clone_type(*t.element, seen)) return true;
+    if (t.kind != Kind::Struct || !t.structure) return false;
+    if (!seen.insert(t.structure).second) return false;
+    const auto* s = t.structure;
+    if (s->vector_element || s->arc || s->sync_kind != StructInfo::SyncKind::None) return true;
+    for (const auto& f : s->fields) {
+        if (contains_heap_clone_type(f, seen)) return true;
+    }
+    for (const auto& v : s->variants) {
+        for (const auto& f : v.fields) {
+            if (contains_heap_clone_type(f, seen)) return true;
+        }
+    }
+    return false;
+}
+
+bool contains_heap_clone_type(const detail::Type& t) {
+    std::unordered_set<const detail::StructInfo*> seen;
+    return contains_heap_clone_type(t, seen);
+}
+
 bool is_dynamic_alloc_call(std::string_view path) {
     return path == "String::from" ||
            path == "bytes::new" || path == "bytes::from_text" || path == "bytes::push" ||
@@ -261,9 +296,10 @@ bool is_dynamic_alloc_call(std::string_view path) {
            path == "json::get_num_str" || path == "io::read_line" ||
            (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
            (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
+           (path.starts_with("Arc::<") && path.ends_with(">::clone")) ||
            (path.starts_with("Mutex::<") && path.ends_with(">::new")) ||
            (path.starts_with("RwLock::<") && path.ends_with(">::new")) ||
-           path == "Vec::new" || path == "Arc::new" ||
+           path == "Vec::new" || path == "Arc::new" || path == "Arc::clone" ||
            path == "Mutex::new" || path == "RwLock::new";
 }
 
@@ -289,14 +325,16 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
                 break;
             }
             if (info.method == Method::VecPush || info.method == Method::VecMap ||
-                info.method == Method::VecFilter || info.method == Method::VecClone)
+                info.method == Method::VecFilter || info.method == Method::VecClone ||
+                info.method == Method::ArcClone)
+                return true;
+            if (info.method == Method::OptionClone && contains_heap_clone_type(info.type))
                 return true;
             if (info.method == Method::Into && info.type.owned_text) return true;
-            if (info.method == Method::Clone && !e.args.empty()) {
+            if ((info.method == Method::Clone || (e.kind == Expr::Kind::Method && e.text == "clone")) &&
+                !e.args.empty()) {
                 if (const auto rit = analysis->exprs.find(&e.args.front()); rit != analysis->exprs.end()) {
-                    const auto& rt = rit->second.type;
-                    if (rt.owned_text || (rt.kind == Kind::Struct && rt.structure && rt.structure->vector_element))
-                        return true;
+                    if (contains_heap_clone_type(rit->second.type)) return true;
                 }
             }
         }
@@ -347,8 +385,52 @@ bool is_plaintext_net_primitive(std::string_view path) {
     return path == "tcp::listen_loopback_plaintext" || path == "tcp::listen_addr" ||
            path == "tcp::connect_loopback_plaintext" || path == "tcp::try_connect_loopback_plaintext" ||
            path == "tcp::connect_addr" || path == "tcp::try_connect_addr" ||
-           path == "http::request" ||
+           path == "http::request" || path == "http::request_ex" ||
+           path == "http::request_raii" || path == "http::request_ex_raii" ||
+           path == "dicom::c_echo" || path == "dicom::c_store" ||
+           path == "dicom::echo_scp_start" || path == "dicom::echo_scp_start_bind" ||
+           path == "dicom::store_scp_start" || path == "dicom::store_scp_start_bind" ||
            path == "net::listen" || path == "net::connect" || path == "net::try_connect";
+}
+
+std::optional<std::string> plaintext_net_callee_name(
+    const Expr& e, const Program& program, const detail::Analysis* analysis,
+    const std::function<const Function*(const Function*)>& origin_of) {
+    if (e.kind == Expr::Kind::Call) {
+        if (is_plaintext_net_primitive(e.text)) return e.text;
+        if (!analysis) return std::nullopt;
+        const auto it = analysis->exprs.find(&e);
+        if (it == analysis->exprs.end()) return std::nullopt;
+        const Function* callee = origin_of(it->second.callee);
+        if (!callee || callee->pos.file == e.pos.file || callee->pos.file >= program.modules.size()) {
+            return std::nullopt;
+        }
+        const std::string& mod = program.modules[callee->pos.file].name;
+        if (mod == "salus.http" && (callee->name == "request" || callee->name == "request_ex" ||
+                                    callee->name == "request_raii" || callee->name == "request_ex_raii")) {
+            return "http::" + callee->name;
+        }
+        if (mod == "salus.dicom" &&
+            (callee->name == "c_echo" || callee->name == "c_store" ||
+             callee->name == "echo_scp_start" || callee->name == "echo_scp_start_bind" ||
+             callee->name == "store_scp_start" || callee->name == "store_scp_start_bind")) {
+            return "dicom::" + callee->name;
+        }
+        if (mod == "salus.net" &&
+            (callee->name == "listen" || callee->name == "connect" || callee->name == "try_connect")) {
+            return "net::" + callee->name;
+        }
+    } else if (e.kind == Expr::Kind::Method && e.text == "c_store" && analysis) {
+        const auto it = analysis->exprs.find(&e);
+        if (it == analysis->exprs.end()) return std::nullopt;
+        const Function* callee = origin_of(it->second.callee);
+        if (callee && callee->associated_type == "DicomDataset" &&
+            callee->pos.file != e.pos.file && callee->pos.file < program.modules.size() &&
+            program.modules[callee->pos.file].name == "salus.dicom") {
+            return std::string("DicomDataset::c_store");
+        }
+    }
+    return std::nullopt;
 }
 
 std::unordered_map<const Function*, const Function*> collect_method_origins(const detail::Analysis* analysis) {
@@ -372,15 +454,398 @@ std::set<std::string> collect_init_functions(const Program& program) {
     return init_fns;
 }
 
+class StaticClassCBoxClassifier {
+public:
+    explicit StaticClassCBoxClassifier(const detail::Analysis& analysis) {
+        auto mark_repr_c = [&](auto& self, const detail::Type& t) -> void {
+            if (t.kind == Kind::Array && t.element) {
+                repr_c_array_ids_.insert(detail::type_identity(t));
+                self(self, *t.element);
+            } else if (t.kind == Kind::Struct && t.structure && t.structure->repr_c) {
+                for (const auto& f : t.structure->fields) self(self, f);
+            }
+        };
+        for (const auto& [_, info] : analysis.structures) {
+            if (info.repr_c) {
+                for (const auto& f : info.fields) mark_repr_c(mark_repr_c, f);
+            }
+        }
+        for (const auto& [_, instances] : analysis.structure_instances) {
+            for (const auto& entry : instances) {
+                const auto& info = entry.second;
+                if (info.repr_c) {
+                    for (const auto& f : info.fields) mark_repr_c(mark_repr_c, f);
+                }
+            }
+        }
+    }
+
+    bool is_boxed(const detail::Type& t, bool in_repr_c = false) {
+        return classify(t, in_repr_c).boxed;
+    }
+
+private:
+    struct Layout {
+        bool boxed = false;
+        std::size_t size = 0;
+        std::size_t align = 1;
+    };
+
+    static std::size_t align_up(std::size_t offset, std::size_t alignment) {
+        return (offset + alignment - 1) & ~(alignment - 1);
+    }
+
+    Layout classify_leaf_kind(Kind k, const detail::Type& raw) {
+        switch (k) {
+        case Kind::Int8:
+        case Kind::UInt8:
+        case Kind::Bool:
+            return {false, 1, 1};
+        case Kind::Int16:
+        case Kind::UInt16:
+            return {false, 2, 2};
+        case Kind::Char:
+        case Kind::Int32:
+        case Kind::UInt32:
+        case Kind::Float32:
+        case Kind::JobPriority:
+        case Kind::RoundingMode:
+        case Kind::Channel:
+        case Kind::TaskScope:
+        case Kind::Atomic:
+            return {false, 4, 4};
+        case Kind::USize:
+        case Kind::Int64:
+        case Kind::UInt64:
+        case Kind::Number:
+        case Kind::CellRef:
+        case Kind::RawPtr:
+            return {false, 8, 8};
+        case Kind::Text:
+        case Kind::LoincCode:
+        case Kind::SnomedCode:
+        case Kind::Kcd8Code:
+        case Kind::Kcd9Code:
+        case Kind::PatientId:
+            if (raw.owned_text) return {true, 0, 1};
+            return {false, 8, 8};
+        case Kind::Phi:
+            if (raw.element) return classify(*raw.element, false);
+            return {false, 8, 8};
+        case Kind::Cell:
+            if (raw.element) return classify(*raw.element, false);
+            return {false, 4, 4};
+        case Kind::RangeValue:
+            if (raw.structure && raw.structure->bounded_range) {
+                return classify_leaf_kind(detail::scalar_storage_kind(raw), raw);
+            }
+            return {true, 0, 1};
+        case Kind::Point:
+        case Kind::Range:
+            return {false, 24, 8};
+        case Kind::Affine:
+            return {false, 1, 1};
+        default:
+            return {true, 0, 1};
+        }
+    }
+
+    Layout classify_struct(const detail::StructInfo* s) {
+        if (!s) return {true, 0, 1};
+        if (const auto it = cache_.find(s); it != cache_.end()) return it->second;
+        if (!visiting_.insert(s).second) return {true, 0, 1};
+        Layout res{true, 0, 1};
+        if (!(s->vector_element || s->arc ||
+              s->sync_kind != StructInfo::SyncKind::None ||
+              s->effective_destructor() != nullptr || s->owned_future != nullptr)) {
+            if (s->variants.empty()) {
+                if (s->fields.empty()) {
+                    res = {false, 1, 1};
+                } else {
+                    std::size_t off = 0;
+                    std::size_t max_a = 1;
+                    bool ok = true;
+                    for (const auto& f : s->fields) {
+                        const Layout fl = classify(f, s->repr_c);
+                        if (fl.boxed) {
+                            ok = false;
+                            break;
+                        }
+                        off = align_up(off, fl.align) + fl.size;
+                        max_a = std::max(max_a, fl.align);
+                    }
+                    const std::size_t total_sz = align_up(off, max_a);
+                    const std::size_t cap = s->repr_c ? 65536u : 1024u;
+                    if (ok && total_sz <= cap) res = {false, total_sz, max_a};
+                }
+            } else {
+                std::size_t max_vsz = 4;
+                std::size_t max_val = 4;
+                bool ok = true;
+                for (const auto& v : s->variants) {
+                    std::size_t off = 4; // discriminant _tag : i32
+                    std::size_t val = 4;
+                    for (const auto& f : v.fields) {
+                        if (f.kind == Kind::Void || f.kind == Kind::Never) continue;
+                        const Layout fl = classify(f, false);
+                        if (fl.boxed) {
+                            ok = false;
+                            break;
+                        }
+                        off = align_up(off, fl.align) + fl.size;
+                        val = std::max(val, fl.align);
+                    }
+                    if (!ok) break;
+                    max_vsz = std::max(max_vsz, align_up(off, val));
+                    max_val = std::max(max_val, val);
+                }
+                const std::size_t total_sz = align_up(max_vsz, max_val);
+                if (ok && total_sz <= 1024u) res = {false, total_sz, max_val};
+            }
+        }
+        visiting_.erase(s);
+        cache_.emplace(s, res);
+        return res;
+    }
+
+    Layout classify(const detail::Type& t, bool in_repr_c) {
+        if (t.kind == Kind::Array) {
+            if (t.length <= 0 || !t.element) return {true, 0, 1};
+            const bool arr_repr_c = in_repr_c || repr_c_array_ids_.contains(detail::type_identity(t));
+            const Layout elem = classify(*t.element, false);
+            if (elem.boxed) return {true, 0, 1};
+            const std::size_t stride = align_up(elem.size, elem.align);
+            const std::size_t total_sz = stride * static_cast<std::size_t>(t.length);
+            const std::size_t cap = arr_repr_c ? 4096u : 256u;
+            if (total_sz > cap) return {true, 0, 1};
+            return {false, total_sz, elem.align};
+        }
+        if (t.kind == Kind::Struct || t.kind == Kind::Closure) {
+            return classify_struct(t.structure);
+        }
+        return classify_leaf_kind(t.kind, t);
+    }
+
+    std::unordered_set<std::string> repr_c_array_ids_;
+    std::unordered_map<const detail::StructInfo*, Layout> cache_;
+    std::unordered_set<const detail::StructInfo*> visiting_;
+};
+
+char safety_class_of_pos(const Program& program, const Position& pos, std::optional<char> cli_cls) {
+    const std::optional<char> mod_cls =
+        pos.file < program.modules.size() ? program.modules[pos.file].safety_class : program.safety_class;
+    return stricter_safety_class(mod_cls, cli_cls);
+}
+
+void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
+                                      const detail::Analysis& analysis,
+                                      const std::function<char(const Position&)>& safety_class_of,
+                                      const Expr& e, bool in_init);
+
+void check_class_c_static_boxing_function(StaticClassCBoxClassifier& classifier,
+                                          const detail::Analysis& analysis,
+                                          const std::function<char(const Position&)>& safety_class_of,
+                                          const Function& fn, bool allow_init);
+
+void check_class_c_static_boxing_stmt(StaticClassCBoxClassifier& classifier,
+                                      const detail::Analysis& analysis,
+                                      const std::function<char(const Position&)>& safety_class_of,
+                                      const Statement& st, bool in_init) {
+    for (const Expr& v : st.values) check_class_c_static_boxing_expr(classifier, analysis, safety_class_of, v, in_init);
+    if (st.function) {
+        check_class_c_static_boxing_function(classifier, analysis, safety_class_of, *st.function, true);
+    }
+}
+
+void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
+                                      const detail::Analysis& analysis,
+                                      const std::function<char(const Position&)>& safety_class_of,
+                                      const Expr& e, bool in_init) {
+    const bool is_closure = e.kind == Expr::Kind::Closure ||
+                            e.kind == Expr::Kind::MoveClosure ||
+                            e.kind == Expr::Kind::AsyncMove;
+    const bool is_closure_body = is_closure || e.closure_invocation;
+    if (!in_init) {
+        if (e.kind == Expr::Kind::Array || e.kind == Expr::Kind::Repeat) {
+            if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                if (classifier.is_boxed(it->second.type)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (boxed array) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        } else if (e.kind == Expr::Kind::Construct || e.kind == Expr::Kind::Tuple) {
+            if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                if (classifier.is_boxed(it->second.type)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        } else if ((e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Name) &&
+                   e.kind != Expr::Kind::Closure) {
+            if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                if (it->second.variant && classifier.is_boxed(it->second.type)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        } else if (is_closure) {
+            if (const auto it = analysis.exprs.find(&e); it != analysis.exprs.end()) {
+                if (classifier.is_boxed(it->second.type)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (boxed object) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        } else if (e.kind == Expr::Kind::Assign && !e.args.empty() &&
+                   e.args.front().kind == Expr::Kind::Index && !e.args.front().args.empty()) {
+            const Expr& arr_expr = e.args.front().args.front();
+            if (const auto it = analysis.exprs.find(&arr_expr); it != analysis.exprs.end()) {
+                const detail::Type& arr_ty = it->second.type;
+                if (arr_ty.kind == Kind::Array && !is_owned(arr_ty) && classifier.is_boxed(arr_ty)) {
+                    throw Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "implicit dynamic allocation (array copy-on-write allocation) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};
+                }
+            }
+        }
+    }
+    for (const Expr& arg : e.args) check_class_c_static_boxing_expr(classifier, analysis, safety_class_of, arg, is_closure ? false : in_init);
+    for (const Statement& st : e.body) check_class_c_static_boxing_stmt(classifier, analysis, safety_class_of, st, is_closure_body ? false : in_init);
+}
+
+void check_class_c_static_boxing_function(StaticClassCBoxClassifier& classifier,
+                                          const detail::Analysis& analysis,
+                                          const std::function<char(const Position&)>& safety_class_of,
+                                          const Function& fn, bool allow_init) {
+    if (fn.is_test || fn.is_test_only || safety_class_of(fn.pos) != 'C') return;
+    const bool body_in_init = allow_init && fn.is_init;
+    for (const auto& c : fn.contracts) {
+        check_class_c_static_boxing_expr(classifier, analysis, safety_class_of, c.predicate, false);
+    }
+    for (const auto& def : fn.defaults) {
+        if (def && !def->is_init) {
+            for (const auto& c : def->contracts) {
+                check_class_c_static_boxing_expr(classifier, analysis, safety_class_of, c.predicate, false);
+            }
+            for (const Statement& st : def->body) {
+                check_class_c_static_boxing_stmt(classifier, analysis, safety_class_of, st, false);
+            }
+        }
+    }
+    for (const Statement& st : fn.body) {
+        check_class_c_static_boxing_stmt(classifier, analysis, safety_class_of, st, body_in_init);
+    }
+}
+
+void enforce_pre_typecheck_profile_bans_stmt(const Program& program, std::optional<char> cli_cls,
+                                             const Statement& st, char cls);
+
+void enforce_pre_typecheck_profile_bans_expr(const Program& program, std::optional<char> cli_cls,
+                                             const Expr& e, char cls) {
+    if (e.kind == Expr::Kind::Call && e.text == "panic") {
+        throw Diagnostic{
+            e.pos, "E_PROFILE",
+            "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+    }
+    if (e.kind == Expr::Kind::Method && (e.text == "unwrap" || e.text == "expect")) {
+        throw Diagnostic{
+            e.pos, "E_PROFILE",
+            "`." + e.text + "()` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+    }
+    for (const Expr& arg : e.args) enforce_pre_typecheck_profile_bans_expr(program, cli_cls, arg, cls);
+    for (const Statement& st : e.body) enforce_pre_typecheck_profile_bans_stmt(program, cli_cls, st, cls);
+}
+
+void enforce_pre_typecheck_profile_bans_stmt(const Program& program, std::optional<char> cli_cls,
+                                             const Statement& st, char cls) {
+    if (cls != 'B' && cls != 'C') return;
+    for (const Expr& v : st.values) enforce_pre_typecheck_profile_bans_expr(program, cli_cls, v, cls);
+    if (st.function) {
+        const Function& lf = *st.function;
+        if (!lf.is_test && !lf.is_test_only) {
+            const char lf_cls = safety_class_of_pos(program, lf.pos, cli_cls);
+            if (lf_cls == 'B' || lf_cls == 'C') {
+                for (const auto& c : lf.contracts) enforce_pre_typecheck_profile_bans_expr(program, cli_cls, c.predicate, lf_cls);
+                for (const auto& def : lf.defaults) {
+                    if (def && !def->is_test && !def->is_test_only) {
+                        for (const auto& c : def->contracts) {
+                            enforce_pre_typecheck_profile_bans_expr(program, cli_cls, c.predicate, lf_cls);
+                        }
+                        for (const Statement& child : def->body) {
+                            enforce_pre_typecheck_profile_bans_stmt(program, cli_cls, child, lf_cls);
+                        }
+                    }
+                }
+                for (const Statement& child : lf.body) enforce_pre_typecheck_profile_bans_stmt(program, cli_cls, child, lf_cls);
+            }
+        }
+    }
+}
+
+void enforce_pre_typecheck_profile_bans(const Program& program, std::optional<char> cli_cls) {
+    auto safety_class_of = [&](const Position& pos) -> char {
+        return safety_class_of_pos(program, pos, cli_cls);
+    };
+    std::function<void(const Function&)> walk_fn = [&](const Function& fn) {
+        if (fn.is_test || fn.is_test_only) return;
+        const char cls = safety_class_of(fn.pos);
+        if (cls != 'B' && cls != 'C') return;
+        for (const auto& c : fn.contracts) enforce_pre_typecheck_profile_bans_expr(program, cli_cls, c.predicate, cls);
+        for (const auto& def : fn.defaults) {
+            if (def) walk_fn(*def);
+        }
+        for (const Statement& st : fn.body) enforce_pre_typecheck_profile_bans_stmt(program, cli_cls, st, cls);
+    };
+    for (const Function& fn : program.functions) walk_fn(fn);
+    for (const Constant& c : program.constants) {
+        if (c.is_test_only || !c.initializer) continue;
+        const char cls = safety_class_of(c.pos);
+        if (cls == 'B' || cls == 'C') {
+            enforce_pre_typecheck_profile_bans_expr(program, cli_cls, *c.initializer, cls);
+        }
+    }
+    for (const Structure& st : program.structures) {
+        if (st.destructor && !st.is_test_only) walk_fn(*st.destructor);
+    }
+}
+
+void enforce_class_c_static_boxing(const Program& program, const detail::Analysis& analysis,
+                                   std::optional<char> cli_cls) {
+    auto safety_class_of = [&](const Position& pos) -> char {
+        return safety_class_of_pos(program, pos, cli_cls);
+    };
+
+    StaticClassCBoxClassifier classifier(analysis);
+    for (const Function& fn : program.functions) {
+        check_class_c_static_boxing_function(classifier, analysis, safety_class_of, fn, true);
+    }
+    for (const auto& inst : analysis.method_instances) {
+        if (!inst || !inst->origin || inst->origin->is_test || inst->origin->is_test_only) continue;
+        check_class_c_static_boxing_function(classifier, analysis, safety_class_of, inst->body, true);
+    }
+    for (const auto& cl : analysis.closures) {
+        if (!cl) continue;
+        check_class_c_static_boxing_function(classifier, analysis, safety_class_of, cl->body, false);
+    }
+    for (const Structure& st : program.structures) {
+        if (st.destructor && !st.is_test_only) {
+            check_class_c_static_boxing_function(classifier, analysis, safety_class_of, *st.destructor, true);
+        }
+    }
+}
+
 void enforce_statement_body_safety_class(
-    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const Program& program, const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
     const std::set<std::string>& init_fns,
     const detail::Analysis* analysis,
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out);
 
 void enforce_function_safety_class(
-    const Function& fn, char cls,
+    const Program& program, const Function& fn, char cls,
     const std::set<std::string>& init_fns,
     bool in_destructor,
     const detail::Analysis* analysis,
@@ -388,6 +853,7 @@ void enforce_function_safety_class(
     std::vector<std::pair<std::string, Position>>& callees_out);
 
 void enforce_expr_and_stmt_safety_class(
+    const Program& program,
     const std::vector<Statement>* stmts, const Expr* single_expr, const Statement* single_stmt,
     char cls, bool is_test, bool cur_is_init, bool cur_is_main,
     const std::set<std::string>& init_fns,
@@ -410,24 +876,22 @@ void enforce_expr_and_stmt_safety_class(
             throw Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
         }
         if (!is_test) {
-            if (e.kind == Expr::Kind::Call) {
-                if (e.text == "panic") {
+            if (e.kind == Expr::Kind::Call && e.text == "panic") {
+                throw Diagnostic{
+                    e.pos, "E_PROFILE",
+                    "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+            }
+            if (const auto net_name = plaintext_net_callee_name(e, program, analysis, origin_of)) {
+                if (cls == 'C') {
                     throw Diagnostic{
-                        e.pos, "E_PROFILE",
-                        "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                        e.pos, "E_PHI",
+                        "plaintext network primitive `" + *net_name + "` is forbidden in IEC 62304 Class C [CL-49]"};
                 }
-                if (is_plaintext_net_primitive(e.text)) {
-                    if (cls == 'C') {
-                        throw Diagnostic{
-                            e.pos, "E_PHI",
-                            "plaintext network primitive `" + e.text + "` is forbidden in IEC 62304 Class C [CL-49]"};
-                    }
-                    if (!has_plaintext_allow) {
-                        throw Diagnostic{
-                            e.pos, "E_PHI",
-                            "plaintext network primitive `" + e.text +
-                                "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
-                    }
+                if (!has_plaintext_allow) {
+                    throw Diagnostic{
+                        e.pos, "E_PHI",
+                        "plaintext network primitive `" + *net_name +
+                            "` requires an enclosing #[allow(plaintext, risk = \"...\", phi = \"...\", reason = \"...\")] in IEC 62304 Class B [CL-49]"};
                 }
             }
             if (e.kind == Expr::Kind::Method && (e.text == "unwrap" || e.text == "expect")) {
@@ -527,6 +991,7 @@ void enforce_expr_and_stmt_safety_class(
         const bool is_closure = e.kind == Expr::Kind::Closure ||
                                 e.kind == Expr::Kind::MoveClosure ||
                                 e.kind == Expr::Kind::AsyncMove;
+        const bool is_closure_body = is_closure || e.closure_invocation;
         const bool is_loop = e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                              e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop;
         for (std::size_t ai = 0; ai < e.args.size(); ++ai) {
@@ -537,8 +1002,14 @@ void enforce_expr_and_stmt_safety_class(
             walk_expr(e.args[ai], has_plaintext_allow, arg_in_loop,
                       is_closure ? false : expr_init, is_closure ? false : expr_main);
         }
-        walk_stmts(e.body, has_plaintext_allow, is_closure ? false : (is_loop ? true : in_loop),
-                   is_closure ? false : expr_init, is_closure ? false : expr_main);
+        const std::vector<Statement>* body_stmts = &e.body;
+        if (is_closure_body && analysis) {
+            if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end() && it->second.closure) {
+                body_stmts = &it->second.closure->body.body;
+            }
+        }
+        walk_stmts(*body_stmts, has_plaintext_allow, is_closure_body ? false : (is_loop ? true : in_loop),
+                   is_closure_body ? false : expr_init, is_closure_body ? false : expr_main);
     };
 
     walk_stmt = [&](const Statement& st, bool parent_plaintext_allow, bool in_loop, bool st_init, bool st_main) {
@@ -559,7 +1030,8 @@ void enforce_expr_and_stmt_safety_class(
         for (const auto& v : st.values) walk_expr(v, stmt_allow, in_loop, st_init, st_main);
         if (st.function) {
             std::vector<std::pair<std::string, Position>> local_callees;
-            enforce_function_safety_class(*st.function, cls, init_fns, false, analysis, method_origins, local_callees);
+            enforce_function_safety_class(program, *st.function, cls, init_fns, false, analysis, method_origins,
+                                          local_callees);
             for (const auto& lc : local_callees) callees_out.push_back(lc);
         }
     };
@@ -575,17 +1047,17 @@ void enforce_expr_and_stmt_safety_class(
 }
 
 void enforce_statement_body_safety_class(
-    const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
+    const Program& program, const Statement& root_stmt, char cls, bool is_test, bool is_init, bool is_main,
     const std::set<std::string>& init_fns,
     const detail::Analysis* analysis,
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out) {
-    enforce_expr_and_stmt_safety_class(nullptr, nullptr, &root_stmt, cls, is_test, is_init, is_main,
+    enforce_expr_and_stmt_safety_class(program, nullptr, nullptr, &root_stmt, cls, is_test, is_init, is_main,
                                        init_fns, analysis, method_origins, callees_out);
 }
 
 void enforce_function_safety_class(
-    const Function& fn, char cls,
+    const Program& program, const Function& fn, char cls,
     const std::set<std::string>& init_fns,
     bool in_destructor,
     const detail::Analysis* analysis,
@@ -595,7 +1067,8 @@ void enforce_function_safety_class(
     const bool fn_is_main = analysis ? (&fn == analysis->main) : (fn.name == "main");
 
     // Class B/C: exported non-test functions must carry #[req("...")] traceability.
-    if (!in_destructor && !fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
+    if (!in_destructor && !fn.is_test && !fn.is_test_only && fn.exported && fn.name != "main" &&
+        fn.trace.requirements.empty()) {
         throw Diagnostic{
             fn.pos, "E_PROFILE",
             "IEC 62304 Class " + std::string(1, cls) + " requires #[req(\"...\")] on exported function `" +
@@ -603,7 +1076,7 @@ void enforce_function_safety_class(
     }
 
     // Class C: async functions and bare f64/f32 public boundaries are forbidden.
-    if (cls == 'C' && !fn.is_test && !in_destructor) {
+    if (cls == 'C' && !fn.is_test && !fn.is_test_only && !in_destructor) {
         if (fn.is_async) {
             throw Diagnostic{fn.pos, "E_PROFILE", "async fn is forbidden in IEC 62304 Class C [CL-13]"};
         }
@@ -637,18 +1110,102 @@ void enforce_function_safety_class(
     }
 
     for (const auto& c : fn.contracts) {
-        enforce_expr_and_stmt_safety_class(nullptr, &c.predicate, nullptr, cls, fn.is_test, false, false,
+        enforce_expr_and_stmt_safety_class(program, nullptr, &c.predicate, nullptr, cls,
+                                           fn.is_test || fn.is_test_only, false, false,
                                            init_fns, analysis, method_origins, callees_out);
     }
     for (const auto& def : fn.defaults) {
         if (def) {
             std::vector<std::pair<std::string, Position>> def_callees;
-            enforce_function_safety_class(*def, cls, init_fns, false, analysis, method_origins, def_callees);
+            enforce_function_safety_class(program, *def, cls, init_fns, false, analysis, method_origins, def_callees);
             for (const auto& dc : def_callees) callees_out.push_back(dc);
         }
     }
-    enforce_expr_and_stmt_safety_class(&fn.body, nullptr, nullptr, cls, fn.is_test, fn.is_init, fn_is_main,
+    enforce_expr_and_stmt_safety_class(program, &fn.body, nullptr, nullptr, cls,
+                                       fn.is_test || fn.is_test_only, fn.is_init, fn_is_main,
                                        init_fns, analysis, method_origins, callees_out);
+}
+
+void enforce_class_c_recursion(
+    const Program& program,
+    const detail::Analysis* analysis,
+    const detail::Callers& callers,
+    const std::unordered_map<const Function*, const Function*>& method_origins,
+    const std::function<char(const Position&)>& safety_class_of,
+    const detail::Callers* extra_callees = nullptr) {
+    auto origin_of = [&](const Function* f) -> const Function* {
+        if (!f) return nullptr;
+        const auto it = method_origins.find(f);
+        return it == method_origins.end() ? f : it->second;
+    };
+    std::unordered_set<const Function*> test_only_destructors;
+    for (const auto& st : program.structures) {
+        if (st.destructor && st.is_test_only) test_only_destructors.insert(&*st.destructor);
+    }
+    auto is_skipped = [&](const Function* f) {
+        return !f || f->is_test || f->is_test_only || test_only_destructors.contains(f);
+    };
+    std::vector<const Function*> class_c_roots;
+    auto add_if_class_c = [&](const Function* raw) {
+        const Function* f = origin_of(raw);
+        if (is_skipped(f)) return;
+        if (safety_class_of(f->pos) == 'C') class_c_roots.push_back(f);
+    };
+    for (const auto& fn : program.functions) add_if_class_c(&fn);
+    for (const auto& st : program.structures) {
+        if (st.destructor) add_if_class_c(&*st.destructor);
+    }
+    if (analysis) {
+        for (const auto* lf : analysis->local_functions) add_if_class_c(lf);
+        for (const auto& cl : analysis->closures) {
+            if (cl) add_if_class_c(&cl->body);
+        }
+        for (const auto& inst : analysis->method_instances) {
+            if (inst) add_if_class_c(&inst->body);
+        }
+    }
+    if (class_c_roots.empty()) return;
+    std::unordered_map<const Function*, std::vector<const Function*>> callees_map;
+    for (const auto& [raw_callee, raw_callers] : callers) {
+        const Function* callee = origin_of(raw_callee);
+        if (is_skipped(callee)) continue;
+        for (const auto* raw_caller : raw_callers) {
+            const Function* caller = origin_of(raw_caller);
+            if (is_skipped(caller)) continue;
+            callees_map[caller].push_back(callee);
+        }
+    }
+    if (extra_callees) {
+        for (const auto& [raw_caller, raw_callees] : *extra_callees) {
+            const Function* caller = origin_of(raw_caller);
+            if (is_skipped(caller)) continue;
+            for (const auto* raw_callee : raw_callees) {
+                const Function* callee = origin_of(raw_callee);
+                if (is_skipped(callee)) continue;
+                callees_map[caller].push_back(callee);
+            }
+        }
+    }
+    std::unordered_map<const Function*, int> state;
+    std::function<void(const Function*)> dfs = [&](const Function* node) {
+        state[node] = 1;
+        if (const auto it = callees_map.find(node); it != callees_map.end()) {
+            for (const Function* callee : it->second) {
+                const int st = state[callee];
+                if (st == 1) {
+                    throw Diagnostic{
+                        node->pos, "E_PROFILE",
+                        "recursion (`" + node->name + "` -> `" + callee->name +
+                            "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                }
+                if (st == 0) dfs(callee);
+            }
+        }
+        state[node] = 2;
+    };
+    for (const Function* root : class_c_roots) {
+        if (state[root] == 0) dfs(root);
+    }
 }
 
 } // namespace
@@ -668,6 +1225,7 @@ struct ReplSession::Impl {
     Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
           interpreter(analysis, in, out, errors, scheduler, true) {
+        enforce_pre_typecheck_profile_bans(module, std::nullopt);
         detail::Callers callers;
         checker.check_module(ModuleCheck::Library, &callers);
         detail::enforce_safety_class(module, &analysis, &callers, std::nullopt);
@@ -693,10 +1251,127 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     if (type_only && cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression)
         fail(cell.pos, "E_TYPE", "expected an expression after :type");
     CellMetadata metadata{s.analysis, cell, s.bindings, s.module_markers};
+    const std::size_t prev_closures = s.analysis.closures.size();
+    const std::size_t prev_instances = s.analysis.method_instances.size();
+    const std::size_t prev_local_functions = s.analysis.local_functions.size();
+    const std::size_t prev_impl_assoc_bindings = s.analysis.impl_assoc_bindings.size();
+    const bool prev_live_io = s.analysis.live_io;
+    const auto prev_effectful_functions = s.analysis.effectful_functions;
+    const auto prev_impl_methods = s.analysis.impl_methods;
+    const auto prev_concept_impls = s.analysis.concept_impls;
+    const auto prev_element_clone_methods = s.analysis.element_clone_methods;
+    std::unordered_map<detail::StructInfo*, detail::StructInfo> saved_structs;
+    auto snapshot_table = [&](auto& table) {
+        for (auto& entry : table) saved_structs.emplace(&entry.second.info, entry.second.info);
+    };
+    for (auto& [_, info] : s.analysis.structures) saved_structs.emplace(&info, info);
+    for (auto& [_, instances] : s.analysis.structure_instances) {
+        for (auto& entry : instances) saved_structs.emplace(&entry.second, entry.second);
+    }
+    snapshot_table(s.analysis.explicit_results);
+    snapshot_table(s.analysis.options);
+    snapshot_table(s.analysis.arcs);
+    snapshot_table(s.analysis.mutexes);
+    snapshot_table(s.analysis.mutex_guards);
+    snapshot_table(s.analysis.rwlocks);
+    snapshot_table(s.analysis.rwlock_read_guards);
+    snapshot_table(s.analysis.rwlock_write_guards);
+    snapshot_table(s.analysis.tuples);
+    snapshot_table(s.analysis.vectors);
+    std::unordered_set<const Function*> pre_existing_inferred;
+    for (auto& [fn, entry] : s.analysis.inferred_results) {
+        pre_existing_inferred.insert(fn);
+        saved_structs.emplace(&entry.info, entry.info);
+    }
+    for (auto& local : s.analysis.local_structures) {
+        if (local) saved_structs.emplace(&local->info, local->info);
+    }
+    bool committed = false;
+    struct ReplCellRollback {
+        detail::Analysis& analysis;
+        Checker& checker;
+        CellMetadata& metadata;
+        const Statement& cell;
+        std::size_t prev_closures;
+        std::size_t prev_instances;
+        std::size_t prev_local_functions;
+        std::size_t prev_impl_assoc_bindings;
+        bool prev_live_io;
+        const std::set<std::pair<std::uint32_t, std::string>>& prev_effectful_functions;
+        const std::unordered_map<const detail::StructInfo*, std::vector<const Function*>>& prev_impl_methods;
+        const std::map<std::pair<std::string, const detail::StructInfo*>, const ImplDecl*>& prev_concept_impls;
+        const std::unordered_map<const detail::StructInfo*, const Function*>& prev_element_clone_methods;
+        const std::unordered_map<detail::StructInfo*, detail::StructInfo>& saved_structs;
+        const std::unordered_set<const Function*>& pre_existing_inferred;
+        bool& committed;
+        ~ReplCellRollback() {
+            checker.forget_statement(cell);
+            if (committed) return;
+            for (std::size_t i = prev_instances; i < analysis.method_instances.size(); ++i) {
+                if (const auto& inst = analysis.method_instances[i]) {
+                    checker.forget_function(inst->body);
+                    metadata.erase_function(inst->body);
+                    analysis.concept_impl_methods.erase(&inst->body);
+                    analysis.impl_method_decl.erase(&inst->body);
+                }
+            }
+            for (std::size_t i = prev_closures; i < analysis.closures.size(); ++i) {
+                if (const auto& cl = analysis.closures[i]) {
+                    checker.forget_function(cl->body);
+                    analysis.passed_callbacks.erase(cl.get());
+                    metadata.erase_function(cl->body);
+                    analysis.concept_impl_methods.erase(&cl->body);
+                    analysis.impl_method_decl.erase(&cl->body);
+                }
+            }
+            auto erase_new_layouts = [&](auto& table) {
+                std::erase_if(table, [&](const auto& entry) {
+                    return !saved_structs.contains(const_cast<detail::StructInfo*>(&entry.second.info));
+                });
+            };
+            erase_new_layouts(analysis.explicit_results);
+            erase_new_layouts(analysis.options);
+            erase_new_layouts(analysis.arcs);
+            erase_new_layouts(analysis.mutexes);
+            erase_new_layouts(analysis.mutex_guards);
+            erase_new_layouts(analysis.rwlocks);
+            erase_new_layouts(analysis.rwlock_read_guards);
+            erase_new_layouts(analysis.rwlock_write_guards);
+            erase_new_layouts(analysis.tuples);
+            erase_new_layouts(analysis.vectors);
+            std::erase_if(analysis.structures, [&](const auto& entry) {
+                return !saved_structs.contains(const_cast<detail::StructInfo*>(&entry.second));
+            });
+            for (auto& [_, instances] : analysis.structure_instances) {
+                std::erase_if(instances, [&](const auto& entry) {
+                    return !saved_structs.contains(const_cast<detail::StructInfo*>(&entry.second));
+                });
+            }
+            std::erase_if(analysis.inferred_results, [&](const auto& entry) {
+                return !pre_existing_inferred.contains(entry.first);
+            });
+            for (const auto& [ptr, saved] : saved_structs) *ptr = saved;
+            analysis.live_io = prev_live_io;
+            analysis.effectful_functions = prev_effectful_functions;
+            analysis.impl_methods = prev_impl_methods;
+            analysis.concept_impls = prev_concept_impls;
+            analysis.element_clone_methods = prev_element_clone_methods;
+            analysis.method_instances.resize(prev_instances);
+            analysis.closures.resize(prev_closures);
+            analysis.local_functions.resize(prev_local_functions);
+            analysis.impl_assoc_bindings.resize(prev_impl_assoc_bindings);
+        }
+    } rollback{s.analysis, s.checker, metadata, cell, prev_closures, prev_instances, prev_local_functions,
+               prev_impl_assoc_bindings, prev_live_io, prev_effectful_functions, prev_impl_methods,
+               prev_concept_impls, prev_element_clone_methods, saved_structs, pre_existing_inferred, committed};
+    const char eff = safety_class_of_pos(s.module, cell.pos, std::nullopt);
+    enforce_pre_typecheck_profile_bans_stmt(s.module, std::nullopt, cell, eff);
     auto types = s.bindings.types;
     const auto type = s.checker.check_cell(cell, types, s.console);
     auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
-    detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell);
+    detail::enforce_repl_cell_safety_class(s.module, s.analysis, cell, &s.checker.callers(), nullptr, prev_closures,
+                                           prev_instances);
+    committed = true;
     if (type_only) return type_text(type);
 
     std::string result;
@@ -864,6 +1539,7 @@ std::size_t detail::TupleHash::operator()(const std::vector<GenericEnumKey>& key
 
 detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects,
                                  const MarkerIdentities* markers, std::optional<char> safety_class) {
+    enforce_pre_typecheck_profile_bans(program, safety_class);
     Analysis analysis;
     Callers local_callers;
     Callers* effective_callers = callers ? callers : &local_callers;
@@ -882,10 +1558,12 @@ detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects
     auto& signature = analysis.signatures.emplace(&cell, Signature{{}, void_type()}).first->second;
     for (const auto& param : cell.params) signature.params.push_back(staged.types.locals.at(param.name));
     const auto& statement = cell.body.front();
+    const char eff = safety_class_of_pos(program, statement.pos, std::nullopt);
+    enforce_pre_typecheck_profile_bans_stmt(program, std::nullopt, statement, eff);
     const Type result = checker.check_cell(statement, staged.types, cell, &effects);
     if (statement.kind != Statement::Kind::Let) signature.result = result;
     staged.moves = check_cell_moves(statement, staged.moves, checker.move_queries());
-    enforce_repl_cell_safety_class(program, analysis, statement);
+    enforce_repl_cell_safety_class(program, analysis, statement, &checker.callers(), &effects.callees);
     if (required_pure) *required_pure = checker.required_pure(effects);
     return analysis;
 }
@@ -911,15 +1589,17 @@ std::vector<const Expr*> detail::cell_expressions(const Statement& cell, const A
 }
 
 void detail::collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
-                                 std::vector<Diagnostic>& diagnostics, bool doc_omissions) {
+                                 std::vector<Diagnostic>& diagnostics, bool doc_omissions,
+                                 std::optional<char> safety_class) {
     Analysis analysis;
     try {
+        if (!doc_omissions) enforce_pre_typecheck_profile_bans(program, safety_class);
         const auto mode = doc_omissions ? ModuleCheck::DocLibrary :
             require_main ? ModuleCheck::Program : ModuleCheck::Library;
         Callers callers;
         Checker(program, analysis).check_module(mode, &callers, &diagnostics, limit);
         if (!doc_omissions && diagnostics.empty()) {
-            enforce_safety_class(program, &analysis, &callers, std::nullopt);
+            enforce_safety_class(program, &analysis, &callers, safety_class);
         }
     } catch (const Diagnostic& diagnostic) {
         // 선언 또는 모듈 전체의 효과 검사는 본문별로 복구할 수 없다.
@@ -930,22 +1610,16 @@ void detail::collect_diagnostics(const Program& program, bool require_main, std:
 void detail::enforce_safety_class(const Program& program, const Analysis* analysis,
                                   const Callers* callers, std::optional<char> cli_cls) {
     auto safety_class_of = [&](const Position& pos) -> char {
-        const std::optional<char> mod_cls =
-            pos.file < program.modules.size() ? program.modules[pos.file].safety_class : program.safety_class;
-        return stricter_safety_class(mod_cls, cli_cls);
+        return safety_class_of_pos(program, pos, cli_cls);
     };
 
     const auto method_origins = collect_method_origins(analysis);
-    auto origin_of = [&](const Function* f) -> const Function* {
-        if (!f) return nullptr;
-        const auto it = method_origins.find(f);
-        return it == method_origins.end() ? f : it->second;
-    };
 
     const auto init_fns = collect_init_functions(program);
     if (analysis) {
         for (const auto& [_, info] : analysis->structures) {
-            if (!info.decl || !info.decl->exported || safety_class_of(info.decl->pos) != 'C') continue;
+            if (!info.decl || info.decl->is_test_only || !info.decl->exported ||
+                safety_class_of(info.decl->pos) != 'C') continue;
             for (const auto& f : info.fields) {
                 if (contains_bare_float(f)) {
                     throw Diagnostic{
@@ -965,7 +1639,7 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
         }
     }
     for (const auto& st : program.structures) {
-        if (safety_class_of(st.pos) == 'C' && st.exported) {
+        if (safety_class_of(st.pos) == 'C' && st.exported && !st.is_test_only) {
             for (const auto& fld : st.fields) {
                 if (is_bare_float_type(fld.type.name)) {
                     throw Diagnostic{
@@ -994,8 +1668,8 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     auto record_fn = [&](const Function& fn, bool in_destructor) {
         const char eff = safety_class_of(fn.pos);
         std::vector<std::pair<std::string, Position>> callees;
-        enforce_function_safety_class(fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
-        if (eff == 'C' && !fn.is_test) {
+        enforce_function_safety_class(program, fn, eff, init_fns, in_destructor, analysis, method_origins, callees);
+        if (eff == 'C' && !fn.is_test && !fn.is_test_only) {
             class_c_fns.emplace(fn.name, fn.pos);
             class_c_edges[fn.name] = std::move(callees);
         }
@@ -1004,56 +1678,32 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
     for (const auto& st : program.structures) {
         if (st.destructor) record_fn(*st.destructor, true);
     }
+    if (analysis) {
+        std::unordered_set<const Function*> destructor_origins;
+        std::unordered_set<const Function*> test_only_destructors;
+        for (const auto& st : program.structures) {
+            if (st.destructor) {
+                destructor_origins.insert(&*st.destructor);
+                if (st.is_test_only) test_only_destructors.insert(&*st.destructor);
+            }
+        }
+        for (const auto& inst : analysis->method_instances) {
+            if (!inst || !inst->origin || inst->origin->is_test || inst->origin->is_test_only ||
+                test_only_destructors.contains(inst->origin)) {
+                continue;
+            }
+            const char eff = safety_class_of(inst->body.pos);
+            if (eff != 'B' && eff != 'C') continue;
+            std::vector<std::pair<std::string, Position>> inst_callees;
+            enforce_function_safety_class(program, inst->body, eff, init_fns,
+                                          destructor_origins.contains(inst->origin), analysis, method_origins,
+                                          inst_callees);
+        }
+    }
 
     if (callers) {
-        std::vector<const Function*> class_c_roots;
-        auto add_if_class_c = [&](const Function* raw) {
-            const Function* f = origin_of(raw);
-            if (!f || f->is_test) return;
-            if (safety_class_of(f->pos) == 'C') class_c_roots.push_back(f);
-        };
-        for (const auto& fn : program.functions) add_if_class_c(&fn);
-        for (const auto& st : program.structures) {
-            if (st.destructor) add_if_class_c(&*st.destructor);
-        }
-        if (analysis) {
-            for (const auto* lf : analysis->local_functions) add_if_class_c(lf);
-            for (const auto& cl : analysis->closures) {
-                if (cl) add_if_class_c(&cl->body);
-            }
-        }
-        if (!class_c_roots.empty()) {
-            std::unordered_map<const Function*, std::vector<const Function*>> callees_map;
-            for (const auto& [raw_callee, raw_callers] : *callers) {
-                const Function* callee = origin_of(raw_callee);
-                if (!callee || callee->is_test) continue;
-                for (const auto* raw_caller : raw_callers) {
-                    const Function* caller = origin_of(raw_caller);
-                    if (!caller || caller->is_test) continue;
-                    callees_map[caller].push_back(callee);
-                }
-            }
-            std::unordered_map<const Function*, int> state;
-            std::function<void(const Function*)> dfs = [&](const Function* node) {
-                state[node] = 1;
-                if (const auto it = callees_map.find(node); it != callees_map.end()) {
-                    for (const Function* callee : it->second) {
-                        const int st = state[callee];
-                        if (st == 1) {
-                            throw Diagnostic{
-                                node->pos, "E_PROFILE",
-                                "recursion (`" + node->name + "` -> `" + callee->name +
-                                    "`) is forbidden in IEC 62304 Class C [CL-13]"};
-                        }
-                        if (st == 0) dfs(callee);
-                    }
-                }
-                state[node] = 2;
-            };
-            for (const Function* root : class_c_roots) {
-                if (state[root] == 0) dfs(root);
-            }
-        }
+        enforce_class_c_recursion(program, analysis, *callers, method_origins, safety_class_of);
+        if (analysis) enforce_class_c_static_boxing(program, *analysis, cli_cls);
         return;
     }
 
@@ -1097,17 +1747,62 @@ void detail::enforce_safety_class(const Program& program, const Analysis* analys
             if (state[name] == 0) dfs(name);
         }
     }
+    if (analysis) enforce_class_c_static_boxing(program, *analysis, cli_cls);
 }
 
-void detail::enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell) {
-    const std::optional<char> mod_cls =
-        cell.pos.file < program.modules.size() ? program.modules[cell.pos.file].safety_class : program.safety_class;
-    const char eff = stricter_safety_class(mod_cls, std::nullopt);
+void detail::enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell,
+                                          const Callers* callers, const Callers* extra_callees,
+                                          std::size_t prev_closures, std::size_t prev_instances) {
+    const char eff = safety_class_of_pos(program, cell.pos, std::nullopt);
     if (eff != 'B' && eff != 'C') return;
     const auto method_origins = collect_method_origins(&analysis);
     const auto init_fns = collect_init_functions(program);
     std::vector<std::pair<std::string, Position>> callees;
-    enforce_statement_body_safety_class(cell, eff, false, false, false, init_fns, &analysis, method_origins, callees);
+    enforce_statement_body_safety_class(program, cell, eff, false, false, false, init_fns, &analysis, method_origins,
+                                        callees);
+    std::unordered_set<const Function*> destructor_origins;
+    std::unordered_set<const Function*> test_only_destructors;
+    for (const auto& st : program.structures) {
+        if (st.destructor) {
+            destructor_origins.insert(&*st.destructor);
+            if (st.is_test_only) test_only_destructors.insert(&*st.destructor);
+        }
+    }
+    for (std::size_t i = prev_instances; i < analysis.method_instances.size(); ++i) {
+        const auto& inst = analysis.method_instances[i];
+        if (!inst || !inst->origin || inst->origin->is_test || inst->origin->is_test_only ||
+            test_only_destructors.contains(inst->origin)) {
+            continue;
+        }
+        const char inst_cls = safety_class_of_pos(program, inst->body.pos, std::nullopt);
+        if (inst_cls != 'B' && inst_cls != 'C') continue;
+        enforce_function_safety_class(program, inst->body, inst_cls, init_fns,
+                                      destructor_origins.contains(inst->origin), &analysis, method_origins,
+                                      callees);
+    }
+    if (eff == 'C') {
+        auto safety_class_of = [&](const Position& pos) -> char {
+            return safety_class_of_pos(program, pos, std::nullopt);
+        };
+        if (callers) {
+            enforce_class_c_recursion(program, &analysis, *callers, method_origins, safety_class_of, extra_callees);
+        }
+        StaticClassCBoxClassifier classifier(analysis);
+        check_class_c_static_boxing_stmt(classifier, analysis, safety_class_of, cell, false);
+        for (std::size_t i = prev_closures; i < analysis.closures.size(); ++i) {
+            const auto& cl = analysis.closures[i];
+            if (!cl) continue;
+            check_class_c_static_boxing_function(classifier, analysis, safety_class_of, cl->body, false);
+        }
+        for (std::size_t i = prev_instances; i < analysis.method_instances.size(); ++i) {
+            const auto& inst = analysis.method_instances[i];
+            if (!inst || !inst->origin || inst->origin->is_test || inst->origin->is_test_only ||
+                test_only_destructors.contains(inst->origin)) {
+                continue;
+            }
+            check_class_c_static_boxing_function(classifier, analysis, safety_class_of, inst->body, true);
+        }
+    }
 }
 
 bool detail::analyze_document(const Program& program, Analysis& analysis) {

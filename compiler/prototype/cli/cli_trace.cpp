@@ -393,7 +393,7 @@ struct Index {
             for (const auto& [id, hazard] : fn.trace.controls)
                 rows[id].implementations.push_back({site, "risk_control", hazard});
             for (const auto& id : fn.trace.verifies) rows[id].tests.push_back(site);
-            if (fn.exported && !fn.is_test && fn.trace.requirements.empty())
+            if (fn.exported && !fn.is_test && !fn.is_test_only && fn.trace.requirements.empty())
                 issue(Site{path, fn.name, fn.pos, {}}, "E_TRACE_PUBLIC", "exported function has no #[req]: " + fn.name);
         }
     }

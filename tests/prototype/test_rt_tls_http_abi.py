@@ -1962,6 +1962,309 @@ fn main() -> i32 {
                 srv.close()
                 th.join(timeout=5)
 
+    def test_tls_abrupt_close_and_tls12_cipher_hardening(self):
+        if not BINARY.is_file():
+            self.skipTest("prototype binary not built")
+        if not ssl.HAS_TLSv1_3:
+            self.skipTest("Python ssl module lacks TLS 1.3 support")
+        cli_sal = r"""
+module tls_hardening_cli;
+import salus.tls;
+import salus.env;
+import salus.strings;
+
+fn main() -> i32 {
+    if env::arg_count() < 5 { return 10; }
+    let eof_port = strings::parse_i32(env::arg(0)).unwrap_or(0);
+    let weak_port = strings::parse_i32(env::arg(1)).unwrap_or(0);
+    let ca_pem = env::arg(2);
+    let c_cert = env::arg(3);
+    let c_key = env::arg(4);
+
+    // Abrupt TCP close without SSL close_notify must report Err(err_io) rather than Ok(None).
+    match tls::connect_raii("127.0.0.1", eof_port, ca_pem, c_cert, c_key, tls::profile_tls13(), 3000) {
+        Err(_) => { return 20; },
+        Ok(raw1) => {
+            var s1 = raw1;
+            match s1.read_checked(16, 3000) {
+                Ok(Some(msg)) => { if msg != "hi" { return 21; } },
+                _ => { return 22; },
+            }
+            match s1.read_checked(16, 3000) {
+                Err(e) => { if e.code != tls::err_io() { return 23; } },
+                _ => { return 24; },
+            }
+        },
+    }
+
+    match tls::connect_raii("127.0.0.1", eof_port, ca_pem, c_cert, c_key, tls::profile_tls13(), 3000) {
+        Err(_) => { return 30; },
+        Ok(raw2) => {
+            var s2 = raw2;
+            match s2.read_bytes(16, 3000) {
+                Ok(Some(got)) => { if got.len() != 2 { return 31; } },
+                _ => { return 32; },
+            }
+            match s2.read_bytes(16, 3000) {
+                Err(e) => { if e.code != tls::err_io() { return 33; } },
+                _ => { return 34; },
+            }
+        },
+    }
+
+    // Weak non-ECDHE CBC cipher on TLS 1.2 endpoint must be rejected by profile_tls12_min.
+    match tls::connect_raii("127.0.0.1", weak_port, ca_pem, "", "", tls::profile_tls12_min(), 3000) {
+        Ok(_) => { return 40; },
+        Err(e) => { if e.code != tls::err_tls_handshake() && e.code != tls::err_io() { return 41; } },
+    }
+
+    io::println("TLS_HARDENING_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            cli_src = tmpdir / "tls_hardening_cli.sal"
+            cli_bin = tmpdir / "tls_hardening_cli"
+            cli_src.write_text(cli_sal, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            eof_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            eof_ctx.load_cert_chain(certfile=certs["server_cert"], keyfile=certs["server_key"])
+            eof_ctx.load_verify_locations(cafile=certs["ca"])
+            eof_ctx.verify_mode = ssl.CERT_REQUIRED
+            eof_srv = socket.create_server(("127.0.0.1", 0))
+            eof_port = eof_srv.getsockname()[1]
+
+            weak_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            weak_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            weak_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+            weak_ctx.set_ciphers("AES128-SHA:@SECLEVEL=1")
+            weak_ctx.load_cert_chain(certfile=certs["server_cert"], keyfile=certs["server_key"])
+            weak_srv = socket.create_server(("127.0.0.1", 0))
+            weak_port = weak_srv.getsockname()[1]
+
+            def serve_eof():
+                for _ in range(2):
+                    conn, _ = eof_srv.accept()
+                    tls_sock = None
+                    try:
+                        tls_sock = eof_ctx.wrap_socket(conn, server_side=True)
+                        tls_sock.sendall(b"hi")
+                        # Close TCP transport abruptly without calling tls_sock.unwrap() (no close_notify).
+                        tls_sock.close()
+                    except (OSError, ssl.SSLError):
+                        if tls_sock is not None:
+                            tls_sock.close()
+                        else:
+                            conn.close()
+
+            def serve_weak():
+                conn, _ = weak_srv.accept()
+                try:
+                    with weak_ctx.wrap_socket(conn, server_side=True):
+                        pass
+                except (OSError, ssl.SSLError):
+                    pass
+                finally:
+                    conn.close()
+
+            t1 = threading.Thread(target=serve_eof, daemon=True)
+            t2 = threading.Thread(target=serve_weak, daemon=True)
+            t1.start()
+            t2.start()
+            try:
+                res = subprocess.run(
+                    [str(cli_bin), str(eof_port), str(weak_port), certs["ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, f"hardening failed rc={res.returncode} out={res.stdout} err={res.stderr}")
+                self.assertIn("TLS_HARDENING_OK", res.stdout)
+            finally:
+                eof_srv.close()
+                weak_srv.close()
+                t1.join(timeout=5)
+                t2.join(timeout=5)
+
+    def test_http_and_https_raii_wrappers_and_class_b_plaintext_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            # Class B compile-time [E_PHI] gate on plaintext RAII HTTP primitives
+            for call_expr in (
+                'http::request_raii("GET", "127.0.0.1", 8080, "/", "text/plain", "", 1000)',
+                'http::request_ex_raii("GET", "127.0.0.1", 8080, "/", "text/plain", "", "", false, 1000)',
+            ):
+                bad_src = tmpdir / "bad_plain.sal"
+                bad_src.write_text(
+                    "#![safety_class(B)]\n"
+                    "module b.plain_raii;\n"
+                    "import salus.http;\n"
+                    f"fn main() {{ let _ = {call_expr}; }}\n",
+                    encoding="utf-8",
+                )
+                chk = subprocess.run([str(BINARY), "check", str(bad_src)], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(chk.returncode, 0, call_expr)
+                self.assertIn("[E_PHI]", chk.stderr, chk.stderr)
+
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            class HttpHandler(http.server.BaseHTTPRequestHandler):
+                def _reply(self, body: bytes):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    self._reply(b'{"mode":"raii-get"}')
+
+                def do_POST(self):
+                    n = int(self.headers.get("Content-Length", "0"))
+                    req_body = self.rfile.read(n).decode("utf-8", "replace")
+                    hdr = self.headers.get("X-Test", "")
+                    self._reply(f'{{"echo":"{req_body}","hdr":"{hdr}"}}'.encode("utf-8"))
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = http.server.HTTPServer(("127.0.0.1", 0), HttpHandler)
+            http_port = httpd.server_address[1]
+
+            def serve_http():
+                for _ in range(3):
+                    httpd.handle_request()
+
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.load_verify_locations(certs["ca"])
+            ctx.load_cert_chain(certs["server_cert"], certs["server_key"])
+            lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            lsock.bind(("127.0.0.1", 0))
+            lsock.listen(4)
+            lsock.settimeout(10.0)
+            https_port = lsock.getsockname()[1]
+
+            def serve_https():
+                for _ in range(2):
+                    conn, _ = lsock.accept()
+                    with ctx.wrap_socket(conn, server_side=True) as tls:
+                        data = b""
+                        while b"\r\n\r\n" not in data:
+                            chunk = tls.recv(4096)
+                            if not chunk:
+                                break
+                            data += chunk
+                        body = b'{"tls":"raii"}'
+                        resp = (
+                            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii") + body
+                        tls.sendall(resp)
+
+            sal_code = """
+module http_raii_test;
+import salus.http;
+import salus.tls;
+import salus.env;
+import salus.json;
+
+export fn main() -> i32 {
+    let http_port: i32 = text::parse_i32(env::arg(0));
+    let https_port: i32 = text::parse_i32(env::arg(1));
+    let ca: str = env::arg(2);
+    let cert: str = env::arg(3);
+    let key: str = env::arg(4);
+
+    match http::request_raii("GET", "127.0.0.1", http_port, "/bad", "application/json", "", 0) {
+        Ok(_) => return 10,
+        Err(e) => {
+            if e.code != -1 || e.op != "request" { return 11; }
+        },
+    }
+
+    match http::request_raii("GET", "127.0.0.1", http_port, "/health", "application/json", "", 3000) {
+        Err(_) => return 12,
+        Ok(r1) => {
+            if r1.status() != 200 || r1.body_len() <= 0 || r1.header("Content-Type") != "application/json" {
+                return 12;
+            }
+            if json::get_str(r1.body(), "mode") != "raii-get" { return 13; }
+        },
+    }
+    match http::request_raii("GET", "127.0.0.1", http_port, "/health2", "application/json", "", 3000) {
+        Err(_) => return 14,
+        Ok(r2) => {
+            if r2.status() != 200 || r2.raw_handle() <= 0 { return 14; }
+        },
+    }
+    match http::request_ex_raii(
+        "POST", "127.0.0.1", http_port, "/echo", "text/plain",
+        "X-Test: raii\\r\\n", "ping", false, 3000
+    ) {
+        Err(_) => return 15,
+        Ok(r3) => {
+            if r3.status() != 200 || json::get_str(r3.body(), "echo") != "ping" || json::get_str(r3.body(), "hdr") != "raii" {
+                return 15;
+            }
+        },
+    }
+    match http::https_request_raii(
+        "GET", "127.0.0.1", https_port, "/fhir", "application/json", "", ca, cert, key, 3000
+    ) {
+        Err(_) => return 16,
+        Ok(rt) => {
+            if rt.status() != 200 || rt.body_len() <= 0 || json::get_str(rt.body(), "tls") != "raii" {
+                return 16;
+            }
+        },
+    }
+    match http::https_request_profile_raii(
+        "GET", "127.0.0.1", https_port, "/fhir", "application/json", "", "", false,
+        ca, cert, key, tls::profile_tls13(), 3000
+    ) {
+        Err(_) => return 17,
+        Ok(rp) => {
+            if rp.status() != 200 || json::get_str(rp.body(), "tls") != "raii" {
+                return 17;
+            }
+        },
+    }
+    io::println("HTTP_RAII_OK");
+    return 0;
+}
+"""
+            cli_src = tmpdir / "raii_client.sal"
+            cli_bin = tmpdir / "raii_client"
+            cli_src.write_text(sal_code, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            t_http = threading.Thread(target=serve_http, daemon=True)
+            t_https = threading.Thread(target=serve_https, daemon=True)
+            t_http.start()
+            t_https.start()
+            try:
+                res = subprocess.run(
+                    [str(cli_bin), str(http_port), str(https_port), certs["ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, f"HTTP RAII failed rc={res.returncode} out={res.stdout} err={res.stderr}")
+                self.assertIn("HTTP_RAII_OK", res.stdout)
+            finally:
+                t_http.join(timeout=5)
+                t_https.join(timeout=5)
+                httpd.server_close()
+                lsock.close()
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

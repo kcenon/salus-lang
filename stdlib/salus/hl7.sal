@@ -43,8 +43,9 @@ fn contains_hl7_hd_forbidden(s: str) -> bool {
 }
 
 fn contains_custom_msh2_sep(s: str, msg: &Hl7Message) -> bool {
-    text::contains(s, msg.comp_sep) || text::contains(s, msg.rep_sep) ||
-    text::contains(s, msg.esc_char) || text::contains(s, msg.subcomp_sep)
+    text::contains(s, msg.field_sep) || text::contains(s, msg.comp_sep) ||
+    text::contains(s, msg.rep_sep) || text::contains(s, msg.esc_char) ||
+    text::contains(s, msg.subcomp_sep)
 }
 
 fn hl7_days_in_month(yr: i32, mo: i32) -> i32 {
@@ -907,19 +908,20 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     if !strings::starts_with(raw, "MSH") {
         return Err(Hl7Error { code: "E_HL7_NO_MSH", detail: "message must start with MSH segment" });
     }
-    let fsep = text::slice(raw, 3, 4);
-    if fsep != "|" {
-        return Err(Hl7Error { code: "E_HL7_SEP", detail: "unsupported MSH-1 field separator (expected '|')" });
+    let b3 = text::byte_at(raw, 3);
+    if b3 < 33 || b3 > 126 {
+        return Err(Hl7Error { code: "E_HL7_SEP", detail: "MSH-1 field separator must be printable non-space ASCII" });
     }
+    let fsep = text::slice(raw, 3, 4);
     let b4 = text::byte_at(raw, 4);
     let b5 = text::byte_at(raw, 5);
     let b6 = text::byte_at(raw, 6);
     let b7 = text::byte_at(raw, 7);
     let b8 = text::byte_at(raw, 8);
     if b4 < 33 || b4 > 126 || b5 < 33 || b5 > 126 || b6 < 33 || b6 > 126 || b7 < 33 || b7 > 126 ||
-    b4 == 124 || b5 == 124 || b6 == 124 || b7 == 124 || b8 != 124 ||
+    b4 == b3 || b5 == b3 || b6 == b3 || b7 == b3 || b8 != b3 ||
     b4 == b5 || b4 == b6 || b4 == b7 || b5 == b6 || b5 == b7 || b6 == b7 {
-        return Err(Hl7Error { code: "E_HL7_ENC", detail: "MSH-2 must contain 4 distinct printable encoding characters followed by '|'" });
+        return Err(Hl7Error { code: "E_HL7_ENC", detail: "MSH-2 must contain 4 distinct printable encoding characters distinct from MSH-1 followed by MSH-1" });
     }
     let csep = text::slice(raw, 4, 5);
     let rsep = text::slice(raw, 5, 6);
@@ -970,15 +972,16 @@ export fn build_ack_at(
     } else {
         ver
     };
-    // Under non-default MSH-2 encoding, fail closed if echoed fields contain either standard
+    // Under non-default MSH-1/MSH-2 encoding, fail closed if echoed fields contain either standard
     // ACK delimiters (^ ~ \ &) or custom inbound delimiters so literal data is never reinterpreted.
-    let default_msh2 = msg.comp_sep == "^" && msg.rep_sep == "~" &&
+    let default_msh2 = msg.field_sep == "|" && msg.comp_sep == "^" && msg.rep_sep == "~" &&
     msg.esc_char == "\\" && msg.subcomp_sep == "&";
     let bad_inbound_fields = if default_msh2 {
         contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac)
     } else {
         contains_hl7_strict_sep(recv_app) || contains_hl7_strict_sep(recv_fac) ||
         contains_custom_msh2_sep(recv_app, msg) || contains_custom_msh2_sep(recv_fac, msg) ||
+        contains_custom_msh2_sep(sending_app, msg) || contains_custom_msh2_sep(sending_fac, msg) ||
         contains_custom_msh2_sep(ctrl_id, msg) || contains_custom_msh2_sep(effective_ver, msg)
     };
     if contains_hl7_hd_forbidden(sending_app) || contains_hl7_hd_forbidden(sending_fac) ||
@@ -1024,4 +1027,76 @@ export fn build_ack(
         });
     }
     return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, inbound_ts);
+}
+
+export struct Hl7ErrDetail {
+    export severity: str;
+    export error_code: str;
+    export location: str;
+    export diagnostic: str;
+}
+
+/// Validates HL7 v2 Table 0516 ERR-4 error severity (`W`, `I`, `E`, `F`).
+#[req("REQ-MED-HL7")]
+export fn is_valid_err_severity(s: str) -> bool {
+    s == "E" || s == "W" || s == "I" || s == "F"
+}
+
+/// Builds a compliant HL7 v2 ACK response appending a structured `ERR` segment with explicit MSH-7 `timestamp`.
+#[req("REQ-MED-HL7")]
+export fn build_ack_with_err_at(
+    msg: &Hl7Message,
+    ack_code: str,
+    text_msg: str,
+    sending_app: str,
+    sending_fac: str,
+    timestamp: str,
+    err: &Hl7ErrDetail
+) -> Result<str, Hl7Error> {
+    if !is_valid_err_severity(err.severity) {
+        return Err(Hl7Error {
+            code: "E_HL7_ERR_SEV",
+            detail: "ERR-4 severity must be E, W, I, or F",
+        });
+    }
+    if strings::is_empty(err.error_code) || contains_hl7_strict_sep(err.error_code) {
+        return Err(Hl7Error {
+            code: "E_HL7_INJECTION",
+            detail: "ERR-3 error_code must be non-empty and free of delimiters/control characters",
+        });
+    }
+    if contains_hl7_hd_forbidden(err.location) {
+        return Err(Hl7Error {
+            code: "E_HL7_INJECTION",
+            detail: "ERR-2 location contains disallowed delimiter or control character",
+        });
+    }
+    let safe_diag = escape_text(err.diagnostic)?;
+    let base_ack = build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, timestamp)?;
+    let err_seg = if strings::is_empty(safe_diag) {
+        f"ERR||{err.location}|{err.error_code}|{err.severity}"
+    } else {
+        f"ERR||{err.location}|{err.error_code}|{err.severity}||||{safe_diag}"
+    };
+    return Ok(f"{base_ack}{err_seg}\r");
+}
+
+/// Builds a compliant HL7 v2 ACK+ERR response using inbound MSH-7 timestamp (fail-closed if absent/invalid).
+#[req("REQ-MED-HL7")]
+export fn build_ack_with_err(
+    msg: &Hl7Message,
+    ack_code: str,
+    text_msg: str,
+    sending_app: str,
+    sending_fac: str,
+    err: &Hl7ErrDetail
+) -> Result<str, Hl7Error> {
+    let inbound_ts = msg.field("MSH", 7).unwrap_or("");
+    if !is_valid_hl7_timestamp(inbound_ts) {
+        return Err(Hl7Error {
+            code: "E_HL7_MISSING_TS",
+            detail: "missing or invalid MSH-7 timestamp; supply explicit timestamp via build_ack_with_err_at",
+        });
+    }
+    return build_ack_with_err_at(msg, ack_code, text_msg, sending_app, sending_fac, inbound_ts, err);
 }

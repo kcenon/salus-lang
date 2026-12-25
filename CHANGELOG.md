@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 > **Pre-Release Engineering Notice**: Tags `0.2.0-alpha.*` are non-clinical research prototypes (`clinical_regulatory_ready: false`, `v1_release_ready: false`, solo maintainer `bus factor = 1`). They must not be used for medical device software, production, or real patient data (`#32`).
 
+## [Unreleased]
+
+### Safety, Runtime Parity & Tooling Alignment
+- **AST/MIR/LLVM Safety-Class & Primitive Parity**: Enforced pre-typecheck safety profile bans uniformly across AST, MIR, LLVM, and REPL paths alongside Class C static boxed-array/object and heap-clone checks; widened unary `!` / `-` overload resolution to local bindings and structs/enums; aligned unsigned `u8`/`u16`/`u32`/`u64` integer behavior, nested variant pattern binding, and `#[test_only]` / general `type` alias validation across all three engines.
+- **Native Runtime & Adapter Hardening**: Enforced deterministic `atexit` teardown and handle-table cleanup across all six `kcenon` adapter registries, single-process exclusive WAL locking (`SALUS_DB_ERR_LOCKED = -9`) in `salus.db`, and atomic non-overwriting C-STORE SCP conflict rejection (`0xC001`) in `salus.dicom`.
+- **CLI, LSP & Stdlib Additions**: Enabled `salus emit-llvm --release` with `CL-01` recording/tracing mutual exclusions, added `--kcenon-adapters` filtering to `salus sbom` and `cli_report`, tightened native LSP `unit` semantic token modifiers to unit-typed numeric annotations (`f64[...]`/`f32[...]`/`i32[...]`/`i64[...]`), added `fhir::{parse_patient_unverified, unverified_patient_display, FhirPatientDisplay, classify_http_write_attempt, classify_conditional_create}` plus `DbHandle::{count, begin, commit, rollback}` helpers, and aligned `Dockerfile` header docs (`dev (default)` target; `cli` stage notes `libsqlite3-dev`/`libssl-dev`).
+- **Documentation & Parity Reconciliation**: Aligned paired EN/KO specifications, guides, Claims Register notes (`19 Evidenced / 6 Tested / 53 Design only`), SOUP/third-party notices, container documentation, and VS Code extension documentation with verified prototype behavior.
+
 ## [0.2.0-alpha.4] - 2026-12-24
 
 ### Traceability, Verification Reports & Release Safety

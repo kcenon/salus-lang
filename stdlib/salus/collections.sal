@@ -686,7 +686,7 @@ export fn int_set_new() -> IntSet {
     IntSet { items: Vec::<i32>::new(), buckets: Vec::<i32>::new(), tombstones: 0 }
 }
 
-/// Stable, iterative O(n log n) bottom-up merge sort for `Vec<i32>` (Class B/C friendly).
+/// Stable, iterative O(n log n) bottom-up merge sort for `Vec<i32>` (Class B; allocates scratch `Vec`).
 #[req("REQ-STD-COLLECTIONS")]
 export fn sort_i32(v: &mut Vec<i32>) {
     let n = v.len();

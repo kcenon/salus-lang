@@ -35,12 +35,18 @@ bool same_range(const std::optional<ast::RangeTypeDeclaration>& a,
         (same_type(a->base, b->base) && same_expr(a->interval, b->interval)));
 }
 
+bool same_type_alias(const std::optional<ast::TypeRef>& a,
+                     const std::optional<ast::TypeRef>& b) {
+    return a.has_value() == b.has_value() && (!a || same_type(*a, *b));
+}
+
 bool same_statement(const ast::Statement& a, const ast::Statement& b) {
     return a.kind == b.kind
         && a.is_const == b.is_const
         && a.name == b.name
         && same_type(a.annotation, b.annotation)
         && same_range(a.range_type, b.range_type)
+        && same_type_alias(a.type_alias, b.type_alias)
         && static_cast<bool>(a.function) == static_cast<bool>(b.function)
         && (!a.function || same_function_definition(*a.function, *b.function))
         && std::ranges::equal(a.patterns, b.patterns, same_pattern)
@@ -114,11 +120,13 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
     if (a.type_parameter.has_value() != b.type_parameter.has_value() ||
         (a.type_parameter && a.type_parameter->name != b.type_parameter->name)) return false;
-    if (!same_range(a.range_type, b.range_type) || a.variants.has_value() != b.variants.has_value()) return false;
+    if (!same_range(a.range_type, b.range_type) || !same_type_alias(a.type_alias, b.type_alias) ||
+        a.variants.has_value() != b.variants.has_value()) return false;
     if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
             return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);
         })) return false;
-    return a.exported == b.exported && a.marker == b.marker && std::ranges::equal(a.fields, b.fields, same_field)
+    return a.exported == b.exported && a.is_test_only == b.is_test_only && a.marker == b.marker &&
+        std::ranges::equal(a.fields, b.fields, same_field)
         && a.destructor.has_value() == b.destructor.has_value();
 }
 
@@ -150,7 +158,7 @@ bool same_signature(const ast::Function& a, const ast::Function& b) {
         && a.type_bound.has_value() == b.type_bound.has_value()
         && (!a.type_bound || same_field_name(*a.type_bound, *b.type_bound))
         && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
-        && a.exported == b.exported && a.is_async == b.is_async && a.is_constexpr == b.is_constexpr && a.is_test == b.is_test && a.trace == b.trace
+        && a.exported == b.exported && a.is_async == b.is_async && a.is_constexpr == b.is_constexpr && a.is_test == b.is_test && a.is_test_only == b.is_test_only && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)
         && same_type(a.result, b.result)
         && std::ranges::equal(a.contracts, b.contracts, same_contract);
@@ -167,7 +175,7 @@ bool contains_local_result_type(const ast::Expr& expr);
 
 bool contains_local_result_type(const std::vector<ast::Statement>& body) {
     return std::ranges::any_of(body, [](const ast::Statement& st) {
-        return st.range_type || (st.function && contains_local_result_type(st.function->body)) ||
+        return st.range_type || st.type_alias || (st.function && contains_local_result_type(st.function->body)) ||
             std::ranges::any_of(st.values, [](const ast::Expr& e) { return contains_local_result_type(e); });
     });
 }

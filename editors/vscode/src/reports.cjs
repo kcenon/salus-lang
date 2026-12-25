@@ -7,8 +7,11 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const REPORT_CANDIDATES = [
   { file: "build-report.html", label: "Build Report (HTML)", kind: "html" },
   { file: "verification-report.html", label: "Verification Report (HTML)", kind: "html" },
+  { file: "build-report.md", label: "Build Report (Markdown)", kind: "markdown" },
+  { file: "verification-report.md", label: "Verification Report (Markdown)", kind: "markdown" },
   { file: "build-report.json", label: "Build Report (JSON)", kind: "json" },
   { file: "verification-report.json", label: "Verification Report (JSON)", kind: "json" },
+  { file: "sbom.cdx.json", label: "CycloneDX SBOM (JSON)", kind: "json" },
   { file: "audit.json", label: "Safety Audit (JSON)", kind: "json" },
   { file: "trace.json", label: "Requirement Traceability (JSON)", kind: "json" },
   { file: "provenance.json", label: "Supply Chain Provenance (JSON)", kind: "json" },
@@ -156,8 +159,9 @@ function activateReports(context) {
         ? (path.isAbsolute(configuredReportDir) ? configuredReportDir : path.resolve(projectDir, configuredReportDir))
         : defaultReportDir;
       const effectiveFormat = buildCfg.get("reportFormat", "") || "all";
+      const configuredProfile = buildCfg.get("profile", "debug");
       const extraArgs = buildProfileArgs({
-        profile: "debug",
+        profile: configuredProfile,
         safetyClass: buildCfg.get("safetyClass", ""),
         backend: buildCfg.get("backend", ""),
         verifyReproducible: buildCfg.get("verifyReproducible", false),
@@ -165,7 +169,6 @@ function activateReports(context) {
       }, projectDir);
       args = [
         "build",
-        "--release",
         "-o",
         outBin,
         ...extraArgs,
@@ -212,7 +215,7 @@ function activateReports(context) {
   async function openReport(arg) {
     if (arg instanceof vscode.Uri && ["file", "vscode-remote"].includes(arg.scheme)) {
       if (arg.path.endsWith(".html")) return openHtmlPanel(arg.fsPath);
-      if (arg.path.endsWith(".json")) {
+      if (arg.path.endsWith(".json") || arg.path.endsWith(".md")) {
         const doc = await vscode.workspace.openTextDocument(arg);
         return vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
       }

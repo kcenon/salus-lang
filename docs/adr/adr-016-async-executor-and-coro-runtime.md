@@ -30,3 +30,7 @@ A repository-wide code audit confirmed that **zero compiler codegen paths, stdli
 - Eliminates dead unwired executor code (`native_rt_exec.cpp`, `salus_rt_exec.h`, and 670 lines of unwired executor logic in `kcenon_thread_pool.cpp`).
 - Reduces the C ABI header contract surface from 9 headers to 8 (`23` runtime core `.cpp` files in `libsalus_rt.a`).
 - Keeps `salus_rt_pool_*` (`stdlib/salus/pool.sal` and `WorkerPool`) and `kcenon::thread` pool live-linking intact.
+
+## Subsequent Updates
+
+- `runtime/abi/salus_rt_crypto.h` was subsequently added for built-in cryptography primitives (`stdlib/salus/crypto.sal`), bringing the active flat C ABI contract surface to **9** `salus_rt_*.h` headers (plus the C++ header-only `salus_rt_handle_table.hpp` in `runtime/abi/`).

@@ -197,9 +197,18 @@ test("reports.cjs sanitizes HTML offline and discovers project build/verify repo
   const repDir = path.join(dir, "dist/report");
   await fs.mkdir(repDir, { recursive: true });
   await fs.writeFile(path.join(repDir, "build-report.html"), "<html></html>");
+  await fs.writeFile(path.join(repDir, "build-report.md"), "# Build Report");
+  await fs.writeFile(path.join(repDir, "verification-report.md"), "# Verification Report");
+  await fs.writeFile(path.join(repDir, "sbom.cdx.json"), "{}");
   await fs.writeFile(path.join(repDir, "audit.json"), "{}");
   const found = discoverProjectReports(dir, undefined);
-  assert.deepEqual(found.map(f => f.file), ["build-report.html", "audit.json"]);
+  assert.deepEqual(found.map(f => f.file), [
+    "build-report.html",
+    "build-report.md",
+    "verification-report.md",
+    "sbom.cdx.json",
+    "audit.json"
+  ]);
 });
 
 test("project-lang.cjs parses all 7 .salproj directives, completions and links", async t => {

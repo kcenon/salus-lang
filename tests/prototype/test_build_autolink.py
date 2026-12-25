@@ -225,8 +225,10 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(run_env.stdout.strip(), "mock-kcenon::thread")
 
             exe_eq = tmp_path / "app_eq_manifest"
+            report_dir = tmp_path / "pool_report"
             build_eq = subprocess.run(
-                [str(SALUS), "build", "--backend=kcenon", f"--kcenon-prefix={prefix}", "-o", str(exe_eq), str(src)],
+                [str(SALUS), "build", "--backend=kcenon", f"--kcenon-prefix={prefix}",
+                 "--report", str(report_dir), "-o", str(exe_eq), str(src)],
                 env=poison_env,
                 capture_output=True,
                 text=True,
@@ -236,6 +238,294 @@ class BuildAutolinkTests(unittest.TestCase):
             run_eq = subprocess.run([str(exe_eq)], capture_output=True, text=True)
             self.assertEqual(run_eq.returncode, 0, f"stderr:\n{run_eq.stderr}")
             self.assertEqual(run_eq.stdout.strip(), "mock-kcenon::thread")
+
+            sbom_doc = json.loads((report_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
+            sbom_names = {c["name"] for c in sbom_doc["components"]}
+            for req_comp in ("kcenon/common_system", "kcenon/thread_system", "simdutf"):
+                self.assertIn(req_comp, sbom_names)
+            for absent_comp in ("kcenon/pacs_system", "kcenon/database_system", "kcenon/network_system",
+                                "sqlite3", "openssl", "icu4c"):
+                self.assertNotIn(absent_comp, sbom_names)
+
+            # salus verify --binary --report with a pool-only kcenon.lock.json auto-detects pool only.
+            verify_dir = tmp_path / "verify_pool_proj"
+            verify_dir.mkdir()
+            (verify_dir / "pool_app.sal").write_text(
+                src.read_text(encoding="utf-8") + "\n#[test]\nfn test_ok() { assert(1 + 1 == 2); }\n",
+                encoding="utf-8",
+            )
+            (verify_dir / "pool_kcenon.salproj").write_text(
+                'entry "pool_app.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            full_lock = json.loads((ROOT / "runtime/adapters/kcenon.lock.json").read_text(encoding="utf-8"))
+            pool_only_lock = {
+                "schema": full_lock["schema"],
+                "default_ref": full_lock["default_ref"],
+                "release_ref": full_lock["release_ref"],
+                "repositories": {
+                    k: full_lock["repositories"][k] for k in ("common_system", "thread_system")
+                },
+                "transitive_soup": {
+                    k: full_lock["transitive_soup"][k] for k in ("simdutf",)
+                },
+            }
+            (verify_dir / "kcenon.lock.json").write_text(json.dumps(pool_only_lock), encoding="utf-8")
+            verify_report_dir = tmp_path / "verify_pool_report"
+            verify_res = subprocess.run(
+                [str(SALUS), "verify", "--binary", str(exe_eq), "--report", str(verify_report_dir),
+                 str(verify_dir / "pool_kcenon.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(verify_res.returncode, 0, f"verify stderr:\n{verify_res.stderr}")
+            verify_sbom = json.loads((verify_report_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
+            verify_names = {c["name"] for c in verify_sbom["components"]}
+            for req_comp in ("kcenon/common_system", "kcenon/thread_system", "simdutf"):
+                self.assertIn(req_comp, verify_names)
+            for absent_comp in ("kcenon/pacs_system", "kcenon/database_system", "kcenon/network_system",
+                                "sqlite3", "openssl", "icu4c"):
+                self.assertNotIn(absent_comp, verify_names)
+
+            # Test-only kcenon project (no fn main()) with salus verify --report also auto-detects pool only.
+            verify_test_only_dir = tmp_path / "verify_test_only_proj"
+            verify_test_only_dir.mkdir()
+            (verify_test_only_dir / "pool_tests.sal").write_text(
+                "module pool_tests;\nimport salus.pool;\n\n"
+                "#[req(\"R-POOL\")]\n"
+                "export fn backend_label() -> str {\n"
+                "    pool::backend_name()\n"
+                "}\n\n"
+                "#[verifies(\"R-POOL\")]\n"
+                "#[test]\nfn test_pool_ok() {\n"
+                "    assert(1 + 1 == 2);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (verify_test_only_dir / "pool_tests.salproj").write_text(
+                'entry "pool_tests.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            (verify_test_only_dir / "kcenon.lock.json").write_text(json.dumps(pool_only_lock), encoding="utf-8")
+            test_only_report_dir = tmp_path / "verify_test_only_report"
+            test_only_verify = subprocess.run(
+                [str(SALUS), "verify", "--report", str(test_only_report_dir),
+                 str(verify_test_only_dir / "pool_tests.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(test_only_verify.returncode, 0, f"test-only verify stderr:\n{test_only_verify.stderr}")
+            test_only_sbom = json.loads((test_only_report_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
+            test_only_names = {c["name"] for c in test_only_sbom["components"]}
+            for req_comp in ("kcenon/common_system", "kcenon/thread_system", "simdutf"):
+                self.assertIn(req_comp, test_only_names)
+            for absent_comp in ("kcenon/pacs_system", "kcenon/database_system", "kcenon/network_system",
+                                "sqlite3", "openssl", "icu4c"):
+                self.assertNotIn(absent_comp, test_only_names)
+
+            # Unused time::now() parameter default must not trigger pool on a container-only verify report.
+            verify_cont_dir = tmp_path / "verify_container_unused_default_proj"
+            verify_cont_dir.mkdir()
+            (verify_cont_dir / "frame_tests.sal").write_text(
+                "module frame_tests;\nimport salus.framing;\n\n"
+                "#[req(\"R-FRAME\")]\n"
+                "export fn label() -> str { framing::backend_name() }\n\n"
+                "fn pad(x: i32, t: i32 = time::now()) -> i32 { x + t }\n\n"
+                "#[verifies(\"R-FRAME\")]\n"
+                "#[test]\nfn test_frame_ok() {\n"
+                "    assert(framing::pdu_associate_rq() == 1 && pad(1, 2) == 3);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (verify_cont_dir / "frame_tests.salproj").write_text(
+                'entry "frame_tests.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            container_only_lock = {
+                "schema": full_lock["schema"],
+                "default_ref": full_lock["default_ref"],
+                "release_ref": full_lock["release_ref"],
+                "repositories": {
+                    k: full_lock["repositories"][k] for k in ("common_system", "container_system")
+                },
+            }
+            (verify_cont_dir / "kcenon.lock.json").write_text(json.dumps(container_only_lock), encoding="utf-8")
+            cont_report_dir = tmp_path / "verify_container_report"
+            cont_verify = subprocess.run(
+                [str(SALUS), "verify", "--report", str(cont_report_dir),
+                 str(verify_cont_dir / "frame_tests.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(cont_verify.returncode, 0, f"container verify stderr:\n{cont_verify.stderr}")
+            cont_sbom = json.loads((cont_report_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
+            cont_names = {c["name"] for c in cont_sbom["components"]}
+            for req_comp in ("kcenon/common_system", "kcenon/container_system"):
+                self.assertIn(req_comp, cont_names)
+            for absent_comp in ("kcenon/thread_system", "simdutf", "kcenon/pacs_system",
+                                "kcenon/database_system", "kcenon/network_system"):
+                self.assertNotIn(absent_comp, cont_names)
+
+            container_plus_pool_lock = {
+                "schema": full_lock["schema"],
+                "default_ref": full_lock["default_ref"],
+                "release_ref": full_lock["release_ref"],
+                "repositories": {
+                    k: full_lock["repositories"][k]
+                    for k in ("common_system", "container_system", "thread_system")
+                },
+                "transitive_soup": {
+                    k: full_lock["transitive_soup"][k] for k in ("simdutf",)
+                },
+            }
+
+            # Nested default argument: outer(1) does not pull time::now(), while outer() pulls pool.
+            nested_def_base = (
+                "module frame_nested_def;\nimport salus.framing;\n\n"
+                "#[req(\"R-FRAME\")]\n"
+                "export fn label() -> str { framing::backend_name() }\n\n"
+                "fn inner(t: i32 = time::now()) -> i32 { t }\n"
+                "fn outer(t: i32 = inner()) -> i32 { t }\n\n"
+            )
+            nested_unused_dir = tmp_path / "verify_nested_def_unused"
+            nested_unused_dir.mkdir()
+            (nested_unused_dir / "nested_unused.sal").write_text(
+                nested_def_base
+                + "#[verifies(\"R-FRAME\")]\n#[test]\nfn test_ok() {\n"
+                + "    assert(framing::pdu_associate_rq() == 1 && outer(1) == 1);\n}\n",
+                encoding="utf-8",
+            )
+            (nested_unused_dir / "proj.salproj").write_text(
+                'entry "nested_unused.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            (nested_unused_dir / "kcenon.lock.json").write_text(json.dumps(container_only_lock), encoding="utf-8")
+            nested_unused_rep = tmp_path / "rep_nested_unused"
+            res_nested_unused = subprocess.run(
+                [str(SALUS), "verify", "--report", str(nested_unused_rep), str(nested_unused_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_nested_unused.returncode, 0, res_nested_unused.stderr)
+            nu_names = {c["name"] for c in json.loads((nested_unused_rep / "sbom.cdx.json").read_text(encoding="utf-8"))["components"]}
+            self.assertIn("kcenon/container_system", nu_names)
+            self.assertNotIn("kcenon/thread_system", nu_names)
+
+            nested_used_dir = tmp_path / "verify_nested_def_used"
+            nested_used_dir.mkdir()
+            (nested_used_dir / "nested_used.sal").write_text(
+                nested_def_base
+                + "#[verifies(\"R-FRAME\")]\n#[test]\nfn test_ok() {\n"
+                + "    let t = outer();\n"
+                + "    assert(framing::pdu_associate_rq() == 1 && t >= 0);\n}\n",
+                encoding="utf-8",
+            )
+            (nested_used_dir / "proj.salproj").write_text(
+                'entry "nested_used.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            (nested_used_dir / "kcenon.lock.json").write_text(json.dumps(container_only_lock), encoding="utf-8")
+            res_nested_used_fail = subprocess.run(
+                [str(SALUS), "verify", "--report", str(tmp_path / "rep_nested_used_fail"), str(nested_used_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_nested_used_fail.returncode, 0, res_nested_used_fail.stderr)
+            self.assertIn("thread_system", res_nested_used_fail.stderr)
+
+            (nested_used_dir / "kcenon.lock.json").write_text(json.dumps(container_plus_pool_lock), encoding="utf-8")
+            nested_used_rep = tmp_path / "rep_nested_used_ok"
+            res_nested_used_ok = subprocess.run(
+                [str(SALUS), "verify", "--report", str(nested_used_rep), str(nested_used_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_nested_used_ok.returncode, 0, res_nested_used_ok.stderr)
+            nud_names = {c["name"] for c in json.loads((nested_used_rep / "sbom.cdx.json").read_text(encoding="utf-8"))["components"]}
+            self.assertIn("kcenon/container_system", nud_names)
+            self.assertIn("kcenon/thread_system", nud_names)
+
+            # Instantiated generic signature: pad::<i32>(1) stays container-only; pad::<AtomicI32>(1) triggers pool.
+            gen_pad_base = (
+                "module frame_gen_pad;\nimport salus.framing;\n\n"
+                "#[req(\"R-FRAME\")]\n"
+                "export fn label() -> str { framing::backend_name() }\n\n"
+                "fn pad<T>(x: i32, _t: Option<T> = None) -> i32 { x }\n\n"
+            )
+            gen_i32_dir = tmp_path / "verify_gen_i32"
+            gen_i32_dir.mkdir()
+            (gen_i32_dir / "gen_i32.sal").write_text(
+                gen_pad_base
+                + "#[verifies(\"R-FRAME\")]\n#[test]\nfn test_ok() {\n"
+                + "    assert(framing::pdu_associate_rq() == 1 && pad::<i32>(1) == 1);\n}\n",
+                encoding="utf-8",
+            )
+            (gen_i32_dir / "proj.salproj").write_text(
+                'entry "gen_i32.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            (gen_i32_dir / "kcenon.lock.json").write_text(json.dumps(container_only_lock), encoding="utf-8")
+            gen_i32_rep = tmp_path / "rep_gen_i32"
+            res_gen_i32 = subprocess.run(
+                [str(SALUS), "verify", "--report", str(gen_i32_rep), str(gen_i32_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_gen_i32.returncode, 0, res_gen_i32.stderr)
+            gi_names = {c["name"] for c in json.loads((gen_i32_rep / "sbom.cdx.json").read_text(encoding="utf-8"))["components"]}
+            self.assertIn("kcenon/container_system", gi_names)
+            self.assertNotIn("kcenon/thread_system", gi_names)
+
+            gen_atomic_dir = tmp_path / "verify_gen_atomic"
+            gen_atomic_dir.mkdir()
+            (gen_atomic_dir / "gen_atomic.sal").write_text(
+                gen_pad_base
+                + "#[verifies(\"R-FRAME\")]\n#[test]\nfn test_ok() {\n"
+                + "    assert(framing::pdu_associate_rq() == 1 && pad::<AtomicI32>(1) == 1);\n}\n",
+                encoding="utf-8",
+            )
+            (gen_atomic_dir / "proj.salproj").write_text(
+                'entry "gen_atomic.sal";\nruntime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            (gen_atomic_dir / "kcenon.lock.json").write_text(json.dumps(container_only_lock), encoding="utf-8")
+            res_gen_atomic_fail = subprocess.run(
+                [str(SALUS), "verify", "--report", str(tmp_path / "rep_gen_atomic_fail"), str(gen_atomic_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_gen_atomic_fail.returncode, 0, res_gen_atomic_fail.stderr)
+            self.assertIn("thread_system", res_gen_atomic_fail.stderr)
+
+            (gen_atomic_dir / "kcenon.lock.json").write_text(json.dumps(container_plus_pool_lock), encoding="utf-8")
+            gen_atomic_rep = tmp_path / "rep_gen_atomic_ok"
+            res_gen_atomic_ok = subprocess.run(
+                [str(SALUS), "verify", "--report", str(gen_atomic_rep), str(gen_atomic_dir / "proj.salproj")],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_gen_atomic_ok.returncode, 0, res_gen_atomic_ok.stderr)
+            ga_names = {c["name"] for c in json.loads((gen_atomic_rep / "sbom.cdx.json").read_text(encoding="utf-8"))["components"]}
+            self.assertIn("kcenon/container_system", ga_names)
+            self.assertIn("kcenon/thread_system", ga_names)
+
+            err_comma = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(prefix),
+                 "--kcenon-adapter", ",", "-o", str(tmp_path / "fail_comma"), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(err_comma.returncode, 2, err_comma.stderr)
 
             # 3) Explicit error handling without invoking Python.
             missing_prefix = tmp_path / "does-not-exist"
@@ -279,6 +569,34 @@ class BuildAutolinkTests(unittest.TestCase):
                 )
                 self.assertEqual(err_dep.returncode, 2)
                 self.assertIn("--kcenon-prefix", err_dep.stderr)
+
+            # M5: --kcenon-adapter without --backend kcenon or manifest kcenon fails cleanly,
+            # and standalone .salproj with stray kcenon_adapters emits standalone report SBOM.
+            rep_bad = tmp_path / "rep_bad"
+            err_mismatch = subprocess.run(
+                [str(SALUS), "build", "--kcenon-adapter", "pool", "--report", str(rep_bad),
+                 "-o", str(tmp_path / "fail5"), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(err_mismatch.returncode, 2, err_mismatch.stderr)
+            self.assertIn("standalone", err_mismatch.stderr)
+
+            proj_stray = tmp_path / "stray.salproj"
+            proj_stray.write_text('entry "pool_app.sal";\nkcenon_adapters "pool";\n', encoding="utf-8")
+            rep_stray = tmp_path / "rep_stray"
+            ok_stray = subprocess.run(
+                [str(SALUS), "build", "--report", str(rep_stray), "-o", str(tmp_path / "stray_bin"), str(proj_stray)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_stray.returncode, 0, ok_stray.stderr)
+            stray_sbom = json.loads((rep_stray / "sbom.cdx.json").read_text(encoding="utf-8"))
+            self.assertFalse(any(c["name"].startswith("kcenon/") for c in stray_sbom["components"]))
+            self.assertEqual(
+                json.loads((rep_stray / "provenance.json").read_text(encoding="utf-8"))["runtime_backend"],
+                "standalone",
+            )
 
     def test_kcenon_autolink_cli_and_salproj_live(self) -> None:
         if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1" and not KCENON_BUILD_DIR.is_dir():

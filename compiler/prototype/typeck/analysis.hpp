@@ -52,7 +52,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
@@ -137,6 +137,8 @@ struct StructInfo : FieldLayout {
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
     std::vector<Type> extra_type_arguments{};
     const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
+    enum class AliasState : std::uint8_t { None, Resolving, Resolved } alias_state = AliasState::None;
+    std::optional<Type> aliased_type{};
 
     const Function* effective_destructor() const {
         if (specialized_destructor) return specialized_destructor;
@@ -234,6 +236,9 @@ struct ExprInfo {
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
     bool had_literal_context = false;
+    bool prelim_deferred = false;
+    bool prelim_statements_exit = false;
+    std::size_t prelim_scope_level = 0;
     bool parameter_default = false;
     bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
@@ -272,6 +277,9 @@ struct ExprInfo {
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
     bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
     std::optional<std::int64_t> i64_literal;
+    std::optional<std::int16_t> i16_literal;
+    std::optional<std::int8_t> i8_literal;
+    std::optional<std::uint32_t> char_literal;
     std::optional<float> f32_literal; // 컴파일할 때 검사를 마친 범위 값이다.
     std::optional<std::uint64_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
@@ -301,6 +309,7 @@ struct PatternInfo {
     std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
     std::string_view builtin_owner{};
     const StructInfo* tuple = nullptr;
+    Kind scalar_kind = Kind::Int32;
 };
 
 struct Signature {
@@ -443,9 +452,12 @@ struct BindingType : Type {
     bool borrowed_string = false;  // 그 바인딩이 빌린 String 페이로드다. 진단에 원래 타입을 적는다.
     bool param_borrow = false;     // 함수의 대여 매개변수(또는 그로부터 파생된 참조)다.
     const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
+    std::optional<std::int8_t> constant_i8{};
+    std::optional<std::int16_t> constant_i16{};
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint64_t> constant_unsigned{};
     std::optional<std::int64_t> constant_i64{};
+    std::optional<std::uint32_t> constant_char{};
     std::optional<float> constant_f32{};
 };
 
@@ -473,10 +485,13 @@ Analysis analyze_repl_cell(const Program& program, const Effects& effects, const
                            CellBindings& staged, FunctionSet* required_pure = nullptr,
                            const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
-                         std::vector<Diagnostic>& diagnostics, bool doc_omissions = false);
+                         std::vector<Diagnostic>& diagnostics, bool doc_omissions = false,
+                         std::optional<char> safety_class = std::nullopt);
 void enforce_safety_class(const Program& program, const Analysis* analysis,
                           const Callers* callers, std::optional<char> cli_cls);
-void enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell);
+void enforce_repl_cell_safety_class(const Program& program, const Analysis& analysis, const Statement& cell,
+                                    const Callers* callers = nullptr, const Callers* extra_callees = nullptr,
+                                    std::size_t prev_closures = 0, std::size_t prev_instances = 0);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
 EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,

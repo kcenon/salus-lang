@@ -30,10 +30,10 @@ Rather than maintaining separate implementations for scripting, debugging, and d
 
 | Stage / Engine | Implementation | Primary Role | Key Properties |
 |---|---|---|---|
-| **Front-End & Static Checker** | `parse.cpp`, `units.cpp`, `ownership.cpp` | Lossless CST, NLL borrows, UCUM, `Lps`/`Ras`, `Phi<T>` | Zero external C++ dependencies; rejects invalid code before any engine runs (`CL-62`) |
-| **AST Interpreter** | `engine.cpp` | Fast edit-run loop, `#[test]`, interactive REPL | Covers 100% of prototype syntax as reference baseline |
-| **MIR VM** | `mir_lower.cpp`, `mir_vm.cpp` | DAP debugger, live hot reload, `--explore-schedules`, `.salrec` replay | Executes checked MIR with virtual clock determinism and XChaCha20 encrypted tapes |
-| **LLVM Native AOT** | `mir_llvm.cpp`, `native_build.cpp` | Standalone ELF / Mach-O executables via `salus build` | Deterministic IEEE-754 (no FMA merging), `--release` hardening, prioritized worker pool |
+| **Front-End & Static Checker** | `frontend/parse.cpp`, `frontend/units.cpp`, `typeck/ownership.cpp` | Lossless CST, NLL borrows, UCUM, `Lps`/`Ras`, `Phi<T>` | Zero external C++ dependencies; rejects invalid code before any engine runs (`CL-62`) |
+| **AST Interpreter** | `typeck/engine.cpp`, `typeck/engine_interpreter.cpp` | Fast edit-run loop, `#[test]`, interactive REPL | Covers 100% of prototype syntax as reference baseline |
+| **MIR VM** | `mir/mir_lower.cpp`, `mir/mir_vm.cpp` | DAP debugger, live hot reload, `--explore-schedules`, `.salrec` replay | Executes checked MIR with virtual clock determinism and XChaCha20 encrypted tapes |
+| **LLVM Native AOT** | `codegen/mir_llvm.cpp`, `codegen/native_build.cpp` | Standalone ELF / Mach-O executables via `salus build` | Deterministic IEEE-754 (no FMA merging), `--release` hardening, prioritized worker pool |
 
 ![Dual-Execution Pipeline & Differential Equivalence](images/diagrams/dual-execution-pipeline.svg)
 
@@ -62,11 +62,11 @@ Salus embeds clinical domain invariants directly into the type system and pairs 
 
 ## 4. Standard Library & Flat C ABI Runtime Bridge
 
-The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **16 3-engine modules** (10 pure-Salus computation/protocol modules + 6 built-in runtime / `LiveIo` modules: `cli`, `crypto`, `env`, `fs`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **8 native-FFI modules** (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-16-3-engine-vs-8-native-ffi-modules)):
+The 24 prototype modules in `stdlib/salus/` are organized into three cleanly separated tiers so **16 3-engine modules** (`9` pure-Salus computation/protocol modules + `7` built-in runtime / `LiveIo` modules: `cli`, `crypto`, `env`, `fs`, `json`, `net`, `tui`) run identically across AST, MIR, and LLVM AOT, while **8 native-FFI modules** (`audit`, `db`, `dicom`, `framing`, `http`, `log`, `pool`, `tls`) cross an exception-free `extern "C"` boundary (`runtime/abi/salus_rt_*.h`) and fail closed with `E_RUNTIME` when invoked in AST/MIR interpreters ([Stdlib Engine Matrix](guide/stdlib.md#execution-engine-compatibility-matrix-16-3-engine-vs-8-native-ffi-modules)):
 
 ![Standard Library Architecture (24 Modules Across 3 Tiers)](images/diagrams/stdlib-module-architecture.svg)
 
-Below the eight C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
+Below the nine C ABI headers, callers select between two ABI-compatible native link targets without altering `.sal` source code:
 
 ![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20/C++23](images/diagrams/runtime-abi-layers.svg)
 
@@ -84,7 +84,7 @@ The codebase maintains a strict **4-layer language isolation boundary** so the c
 | Directory | Layer | Language / Stack | Responsibility |
 |---|---|---|---|
 | `compiler/prototype/` | Layer 1 (Core) | C++20 + C99 (Monocypher/PicoSHA2) | Self-contained parser, checker, AST/MIR engines, LLVM emitter, LSP, DAP |
-| `runtime/` | Layer 1 (Core) | C ABI + optional C++20/C++23 | Eight `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
+| `runtime/` | Layer 1 (Core) | C ABI + optional C++20/C++23 | Nine `salus_rt_*.h` contracts + `kcenon` ecosystem adapters |
 | `stdlib/salus/` | Layer 1 (Core) | Salus + C99 shims | 24 standard and prototype clinical domain modules + 5 standalone C shims |
 | `tests/ui/declarative/`, `tests/run/declarative/` | Layer 2 (Tests) | `.sal` + native runner | Zero-Python declarative UI diagnostic and 3-engine execution fixtures (`salus test`) |
 | `examples/` | Showcase & TUI | `.sal` / `.salproj` | Single-file exercises, 11 medical domain projects, 6 archetypes, 4 TUI & hybrid CLI/TUI apps |
@@ -102,7 +102,7 @@ All engineering workflows — from first edit in VS Code through concurrency sch
 
 ![Salus Developer & Verification Workflow](images/diagrams/dev-workflow-lifecycle.svg)
 
-- **Structured Concurrency & Deterministic Virtual Time**: `task::scope` guarantees child tasks never outlive their lexical parent; cooperative `s.spawn` tasks share the parent thread for safe local borrowing while `s.spawn_parallel` offloads owned pure CPU jobs to prioritized native worker pools (`tools/doccheck` & [Concurrency Guide](guide/concurrency.md)). Schedule nondeterminism is captured cleanly by `--explore-schedules` into replayable `schedulePath` fingerprints.
+- **Structured Concurrency & Deterministic Virtual Time**: `task::scope` guarantees child tasks never outlive their lexical parent; cooperative `s.spawn` tasks share the parent thread for safe local borrowing while `s.spawn_parallel` offloads owned pure CPU jobs to prioritized native worker pools ([Concurrency Guide](guide/concurrency.md)). Schedule nondeterminism is captured cleanly by `--explore-schedules` into replayable `schedulePath` fingerprints.
 - **IEC 62304 Traceability & Evidence Byproducts**: Source-level `#[req(...)]`, `#[risk_control(...)]`, and `#[verifies(...)]` annotations flow through `salus trace`, `salus verify`, and `--release` CycloneDX SBOM / provenance bundles (`salus sbom`, `salus evidence`) checked by the executable [Qualification Kit](safety-manual.md).
 
 ![IEC 62304 Traceability & Release Evidence Pipeline](images/diagrams/regulatory-traceability.svg)

@@ -1,5 +1,6 @@
 #![safety_class(B)]
 module salus.audit;
+import salus.workflow;
 
 extern "C" {
     fn salus_rt_obs_backend_name() -> str;
@@ -136,4 +137,274 @@ export fn open_raii(path: str) -> Result<AuditLog, AuditError> {
         return Err(AuditError { code: h, op: "open" });
     }
     return Ok(AuditLog { handle: h });
+}
+
+fn is_blank(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return true;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b != 32 && b != 9 && b != 13 && b != 10 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Non-Copy linear decision proof token issued only after writing a durable decision audit (CL-28).
+export struct DecisionRef {
+    decision_id: str;
+    job_id: str;
+    job_version: i32;
+    target_patient: str;
+    order_version: i32;
+    audit_ts_ms: i64;
+
+    #[req("REQ-STD-AUDIT")]
+    export fn decision_id(&self) -> str { self.decision_id }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn job_id(&self) -> str { self.job_id }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn job_version(&self) -> i32 { self.job_version }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn target_patient(&self) -> str { self.target_patient }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn order_version(&self) -> i32 { self.order_version }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn audit_ts_ms(&self) -> i64 { self.audit_ts_ms }
+}
+
+/// Distinct non-Copy linear pending decision reference for emergency-path actions during audit outages.
+export struct PendingDecisionRef {
+    decision_id: str;
+    job_id: str;
+    job_version: i32;
+    target_patient: str;
+    order_version: i32;
+    reason: str;
+    audit_ts_ms: i64;
+
+    #[req("REQ-STD-AUDIT")]
+    export fn decision_id(&self) -> str { self.decision_id }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn job_id(&self) -> str { self.job_id }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn job_version(&self) -> i32 { self.job_version }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn target_patient(&self) -> str { self.target_patient }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn order_version(&self) -> i32 { self.order_version }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn reason(&self) -> str { self.reason }
+
+    #[req("REQ-STD-AUDIT")]
+    export fn audit_ts_ms(&self) -> i64 { self.audit_ts_ms }
+}
+
+/// Records a PHI-free decision audit entry first and returns a move-only `DecisionRef` on success (CL-28).
+#[req("REQ-STD-AUDIT")]
+export fn decide(
+    log: &mut AuditLog,
+    actor: str,
+    decision_id: str,
+    job_id: str,
+    job_version: i32,
+    target_patient: str,
+    order_version: i32,
+    ts_ms: i64
+) -> Result<DecisionRef, AuditError> {
+    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) || has_nul(target_patient) {
+        return Err(AuditError { code: -7, op: "decide_nul" });
+    }
+    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || is_blank(target_patient) ||
+    job_version < 0 || order_version < 0 {
+        return Err(AuditError { code: -1, op: "decide_invalid" });
+    }
+    let resource_id = f"decision:{decision_id}/job:{job_id}@v{job_version}/order@v{order_version}";
+    match log.append(actor, "decision", resource_id, ts_ms) {
+        Ok(_) => return Ok(DecisionRef {
+            decision_id: decision_id,
+            job_id: job_id,
+            job_version: job_version,
+            target_patient: target_patient,
+            order_version: order_version,
+            audit_ts_ms: ts_ms,
+        }),
+        Err(e) => return Err(e),
+    }
+}
+
+/// Issues a distinct emergency-path `PendingDecisionRef` when the audit store is unavailable (CL-28).
+#[req("REQ-STD-AUDIT")]
+export fn decide_emergency(
+    actor: str,
+    decision_id: str,
+    job_id: str,
+    job_version: i32,
+    target_patient: str,
+    order_version: i32,
+    reason: str,
+    ts_ms: i64
+) -> Result<PendingDecisionRef, AuditError> {
+    if has_nul(actor) || has_nul(decision_id) || has_nul(job_id) || has_nul(target_patient) || has_nul(reason) {
+        return Err(AuditError { code: -7, op: "decide_emergency_nul" });
+    }
+    if is_blank(actor) || is_blank(decision_id) || is_blank(job_id) || is_blank(target_patient) ||
+    is_blank(reason) || job_version < 0 || order_version < 0 {
+        return Err(AuditError { code: -1, op: "decide_emergency_invalid" });
+    }
+    return Ok(PendingDecisionRef {
+        decision_id: decision_id,
+        job_id: job_id,
+        job_version: job_version,
+        target_patient: target_patient,
+        order_version: order_version,
+        reason: reason,
+        audit_ts_ms: ts_ms,
+    });
+}
+
+/// Consumes a linear `DecisionRef`, validates job/version match and transition legality, and returns the updated `GatewayJob` (CL-28).
+#[req("REQ-STD-AUDIT")]
+export fn apply_decision(
+    job: workflow::GatewayJob,
+    decision: DecisionRef,
+    next_state: workflow::GatewayState
+) -> Result<workflow::GatewayJob, workflow::TransitionError> {
+    let from_c = workflow::gateway_state_code(job.state);
+    let to_c = workflow::gateway_state_code(next_state);
+    let from_name = workflow::gateway_state_name_by_code(from_c);
+    let to_name = workflow::gateway_state_name_by_code(to_c);
+    if job.job_id != decision.job_id || job.job_version != decision.job_version || job.order_version != decision.order_version {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "decision reference mismatch (job_id, job_version, or order_version)",
+        });
+    }
+    if from_c == 2 {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "PendingAudit requires emergency decision path (PendingDecisionRef)",
+        });
+    }
+    let is_auto_link = from_c == 0 && to_c == 3;
+    if !is_auto_link && !workflow::gateway_can_transition_by_code(from_c, workflow::GatewayEvent::HumanDecision, to_c) {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "disallowed decision state transition",
+        });
+    }
+    if to_c == 12 && from_c != 9 && from_c != 10 && from_c != 11 && job.has_initiation_marker {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "initiated job cannot discard directly to Done without withdrawal",
+        });
+    }
+    if to_c == 12 && decision.target_patient != job.patient_id {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "discard transition cannot change patient_id",
+        });
+    }
+    match workflow::gateway_state_from_code(to_c) {
+        Some(ns) => return Ok(workflow::GatewayJob {
+            job_id: job.job_id,
+            study_uid: job.study_uid,
+            patient_id: if to_c == 12 { job.patient_id } else { decision.target_patient },
+            order_version: job.order_version,
+            job_version: job.job_version + 1,
+            state: ns,
+            redecide_flagged: false,
+            has_initiation_marker: job.has_initiation_marker,
+        }),
+        None => return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "unknown target gateway state",
+        }),
+    }
+}
+
+/// Consumes a `PendingDecisionRef` on emergency-only source states (`PendingAudit`, `Quarantined`, `NeedsCorrection`) (CL-28).
+#[req("REQ-STD-AUDIT")]
+export fn apply_emergency_decision(
+    job: workflow::GatewayJob,
+    pending: PendingDecisionRef,
+    next_state: workflow::GatewayState
+) -> Result<workflow::GatewayJob, workflow::TransitionError> {
+    let from_c = workflow::gateway_state_code(job.state);
+    let to_c = workflow::gateway_state_code(next_state);
+    let from_name = workflow::gateway_state_name_by_code(from_c);
+    let to_name = workflow::gateway_state_name_by_code(to_c);
+    if from_c != 1 && from_c != 2 && from_c != 8 {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "emergency decision is only permitted from PendingAudit, Quarantined, or NeedsCorrection",
+        });
+    }
+    if job.job_id != pending.job_id || job.job_version != pending.job_version || job.order_version != pending.order_version {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "pending decision reference mismatch (job_id, job_version, or order_version)",
+        });
+    }
+    if !workflow::gateway_can_transition_by_code(from_c, workflow::GatewayEvent::HumanDecision, to_c) {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "disallowed emergency decision state transition",
+        });
+    }
+    if to_c == 12 && job.has_initiation_marker {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "initiated job cannot discard directly to Done without withdrawal",
+        });
+    }
+    if to_c == 12 && pending.target_patient != job.patient_id {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "discard transition cannot change patient_id",
+        });
+    }
+    match workflow::gateway_state_from_code(to_c) {
+        Some(ns) => return Ok(workflow::GatewayJob {
+            job_id: job.job_id,
+            study_uid: job.study_uid,
+            patient_id: if to_c == 12 { job.patient_id } else { pending.target_patient },
+            order_version: job.order_version,
+            job_version: job.job_version + 1,
+            state: ns,
+            redecide_flagged: false,
+            has_initiation_marker: job.has_initiation_marker,
+        }),
+        None => return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "unknown target gateway state",
+        }),
+    }
 }

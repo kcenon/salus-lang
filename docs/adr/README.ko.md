@@ -49,4 +49,11 @@
 | 14 | 발신자 관측 MLLP 루프백 ACK 250 ms | `bce65f1` · [계측과 현 관측 한계](../prereg/m2-a01-equivalence.ko.md#루프백-기술-리허설과-채택-기준) |
 | 15 | G2 `f64` 단위 오라클 398건과 하위 구성 | `9dd771a` · [수치·정적 거부의 구성](../prereg/m1-unit-oracle.ko.md#g2-최소-사례와-채택-기준) |
 | 16 | G0 자동 위임 판정과 P0 착수 | `c5a1185` · [판정과 남은 단계](../prereg/g0-review.md) |
+| 17 | P0 완료(설계 EBNF 동결 및 1차 위해 검토) | [판정과 재현](../prereg/p0-completion.ko.md) |
+| 18 | P1a 착수(선행 모델·UCUM 대조·최소 UI 기준선 동결) | [판정과 재현](../prereg/p1a-entry.ko.md) |
 | 19 | 참가자·대표 사용자의 관측을 검증 게이트 조건과 중단 사유에서 제외. 사유: 개인 프로젝트이므로 외부 관측을 확보하기 어려움 | 2026-12-06 사용자 결정 · [결정 기록](../08-roadmap.ko.md#815-결정-기록) · [G1 판정](../prereg/g1-investment.md) · [G3b ⑨](../prereg/g3b-med-ops-formative.md) |
+| 20 | P1a 종료 승인 | 2026-12-15 소유자 승인 (`develop` @ `fbf59ad`) · [종료 근거와 서명](../prereg/p1a-exit-evidence.ko.md) |
+| 21 | G1 계속 및 #36 절차 승인 | 2026-12-17 소유자 승인 (`develop` @ `ed3b86b`) · [G1 판정 자료](../prereg/g1-decision-package.ko.md) · [P3 착수 동결 기록](../prereg/p3-entry-freeze.ko.md) |
+| 22 | P1b/P2 종료 및 G2 의미 일치 통과 | 2026-12-17 소유자 승인 (`develop` @ `8cb8c74`) · [P1b 체크리스트](../prereg/p1b-tooling-checklist.ko.md) · [G2 동결 명세](../prereg/g2-native-freeze.ko.md) |
+| 23 | 개인 프로젝트 2단계 LLM-대리 게이트 (`#71`, `#73`) | 2026-12-18 소유자 결정 · [결정 기록](../08-roadmap.ko.md#815-결정-기록) · [G4 판정 자료](../prereg/g4-decision-package.ko.md) |
+| 24 | 보수적 재평가 기준선 및 단계별 개선 로드맵 (`#479`, `#480`) | 2026-12-19 소유자 결정 · [결정 기록](../08-roadmap.ko.md#815-결정-기록) · [단계별 로드맵](../08-roadmap.ko.md#83-두-트랙-단계-관문) |

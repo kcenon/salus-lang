@@ -410,16 +410,7 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
     }
 }
 
-/// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
-/// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
-#[req("REQ-MED-FHIR")]
-export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
-    if !json::is_valid(doc) {
-        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
-    }
-    if contains_modifier_extension_key(doc) {
-        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
-    }
+fn parse_patient_fields(doc: str) -> Result<FhirPatient, FhirError> {
     let rt = parse_resource_type(doc)?;
     if rt != "Patient" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Patient" });
@@ -466,6 +457,31 @@ export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
         birth_date: birth_date,
         gender: gender,
     });
+}
+
+/// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
+/// Rejects unrecognized `modifierExtension` elements anywhere in the document (CL-22).
+#[req("REQ-MED-FHIR")]
+export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    if contains_modifier_extension_key(doc) {
+        return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "unrecognized modifierExtension disallowed (CL-22)" });
+    }
+    return parse_patient_fields(doc);
+}
+
+/// Parses a FHIR R4 Patient JSON document into an opaque `Unverified<FhirPatient>` handle for display-only fallback when `modifierExtension` may be present (CL-22).
+/// Use `unverified_patient_display(&u)` to inspect display fields; promotion via `.verify(...)` fails closed when an unknown `modifierExtension` is present.
+#[req("REQ-MED-FHIR")]
+export fn parse_patient_unverified(doc: str) -> Result<Unverified<FhirPatient>, FhirError> {
+    if !json::is_valid(doc) {
+        return Err(FhirError { code: "E_FHIR_JSON", detail: "invalid FHIR JSON document" });
+    }
+    let has_mod = contains_modifier_extension_key(doc);
+    let p = parse_patient_fields(doc)?;
+    return Ok(Unverified::<FhirPatient> { inner: p, has_unknown_modifier: has_mod });
 }
 
 /// Converts a parsed `FhirPatient` into a PHI-wrapped `FhirPatientPhi` boundary view.
@@ -1713,4 +1729,106 @@ export fn validate_against_profile_bundle(resource_json: str, bundle_json: str, 
         i += 1;
     }
     return make_profile_invalid(profile_url, "ERR_IG_PROFILE_NOT_FOUND", profile_url);
+}
+
+/// Display-only projection of an unverified FHIR R4 Patient carrying unresolved `modifierExtension` state (CL-22).
+export struct FhirPatientDisplay {
+    export id: str;
+    export family: str;
+    export given: str;
+    export birth_date: str;
+    export gender: str;
+    export unverified_modifier_present: bool;
+}
+
+/// Linear verification gate that keeps unverified external FHIR payloads opaque until explicitly checked.
+export struct Unverified<T> {
+    inner: T;
+    has_unknown_modifier: bool;
+
+    /// Returns `true` when the underlying payload carried an unrecognized `modifierExtension`.
+    #[req("REQ-MED-FHIR")]
+    export fn has_unknown_modifier_extension(&self) -> bool {
+        return self.has_unknown_modifier;
+    }
+
+    #[req("REQ-MED-FHIR")]
+    export fn verify(self, checked: bool, reason: str) -> Result<T, FhirError> {
+        if self.has_unknown_modifier {
+            return Err(FhirError { code: "E_FHIR_MODIFIER_EXT", detail: "cannot promote value with unrecognized modifierExtension to verified value (CL-22)" });
+        }
+        if !checked {
+            return Err(FhirError { code: "E_FHIR_UNVERIFIED", detail: reason });
+        }
+        return Ok(self.inner);
+    }
+}
+
+/// Wraps an unverified payload before validation/verification (fail-closed boundary).
+#[req("REQ-MED-FHIR")]
+export fn unverified<T>(value: T) -> Unverified<T> {
+    return Unverified::<T> { inner: value, has_unknown_modifier: false };
+}
+
+/// Extracts a read-only display projection from an unverified Patient handle without promoting it to a verified `FhirPatient` (CL-22).
+#[req("REQ-MED-FHIR")]
+export fn unverified_patient_display(u: &Unverified<FhirPatient>) -> FhirPatientDisplay {
+    return FhirPatientDisplay {
+        id: u.inner.id,
+        family: u.inner.family,
+        given: u.inner.given,
+        birth_date: u.inner.birth_date,
+        gender: u.inner.gender,
+        unverified_modifier_present: u.has_unknown_modifier,
+    };
+}
+
+/// Three-outcome HTTP write classification preserving uncertainty instead of folding timeouts into failure (CL-53).
+export enum WriteOutcome {
+    Committed(str),
+    Rejected(str),
+    Uncertain(str),
+}
+
+/// Classifies a post-send HTTP write attempt into `Committed` (2xx except `202 Accepted`), `Rejected` (4xx), or `Uncertain` (`202` pending/5xx/timeout/no response).
+#[req("REQ-MED-FHIR")]
+export fn classify_http_write(status: i32, has_response: bool, detail: str) -> WriteOutcome {
+    if !has_response {
+        return WriteOutcome::Uncertain(detail);
+    }
+    if status >= 200 && status <= 299 && status != 202 {
+        return WriteOutcome::Committed(detail);
+    }
+    if status >= 400 && status <= 499 {
+        return WriteOutcome::Rejected(detail);
+    }
+    return WriteOutcome::Uncertain(detail);
+}
+
+/// Classifies an HTTP write attempt distinguishing pre-send connection/DNS failure (`!sent` -> `Rejected`)
+/// from post-send uncertainty (`sent && !has_response` -> `Uncertain`).
+#[req("REQ-MED-FHIR")]
+export fn classify_http_write_attempt(sent: bool, status: i32, has_response: bool, detail: str) -> WriteOutcome {
+    if !sent {
+        return WriteOutcome::Rejected(detail);
+    }
+    return classify_http_write(status, has_response, detail);
+}
+
+/// Classifies a FHIR conditional create attempt: `201` -> `Committed`, `200` (already exists / version conflict) or `4xx` or `!sent` -> `Rejected`, `5xx`/post-send missing response -> `Uncertain`.
+#[req("REQ-MED-FHIR")]
+export fn classify_conditional_create(sent: bool, status: i32, has_response: bool, detail: str) -> WriteOutcome {
+    if !sent {
+        return WriteOutcome::Rejected(detail);
+    }
+    if !has_response {
+        return WriteOutcome::Uncertain(detail);
+    }
+    if status == 201 {
+        return WriteOutcome::Committed(detail);
+    }
+    if status == 200 || (status >= 400 && status <= 499) {
+        return WriteOutcome::Rejected(detail);
+    }
+    return WriteOutcome::Uncertain(detail);
 }

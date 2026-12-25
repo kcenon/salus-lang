@@ -30,3 +30,7 @@ Phase C 아키텍처 점검(`#524`) 이전까지 Salus 런타임 계층에는 �
 - 미연결 dead code(`native_rt_exec.cpp`, `salus_rt_exec.h` 및 `kcenon_thread_pool.cpp` 내 670줄의 미사용 executor 구현)가 제거되었습니다.
 - flat C ABI 헤더 수가 9종에서 8종으로 축소되었고, `libsalus_rt.a` 런타임 코어 `.cpp` 소스 수도 24개에서 23개로 단순화되었습니다.
 - `salus_rt_pool_*`(`stdlib/salus/pool.sal`, `WorkerPool`) 및 `kcenon::thread` 풀 live-link 지원은 그대로 유지됩니다.
+
+## 후속 갱신
+
+- 이후 내장 암호 프리미티브(`stdlib/salus/crypto.sal`)용 `runtime/abi/salus_rt_crypto.h`가 추가되어 현재 활성 flat C ABI 계약 표면은 `salus_rt_*.h` **9종**(및 헤더 전용 C++ `runtime/abi/salus_rt_handle_table.hpp`)입니다.

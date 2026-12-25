@@ -197,14 +197,15 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep,
-                  const replay::SourceReader* sources_from, ResumedRecordNotice* notice, bool authenticate) {
+                  const replay::SourceReader* sources_from, ResumedRecordNotice* notice, bool authenticate,
+                  std::optional<char> safety_class) {
     const auto& path = files.front().path;
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
     const bool revised = playback && !playback->reloads.empty() && sources_from;
     // 여러 판의 재생은 리비전별 검사에서 기존 진단을 유지하며 모든 판의 준비가 끝난 뒤 입력을 연다.
     // 그 밖의 기록과 재생에서는 외부 입력이나 새 기록 목적지를 열기 전에 이진 I/O를 거부한다.
-    if (!revised && detail::analyze(program).live_io)
+    if (!revised && detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class).live_io)
         throw replay::RecordError("binary I/O is unavailable in recording or replay");
     const bool authenticated_input = sources_from && sources_from->authenticated();
     // 끝난 자리를 담은 중단 기록의 재생도 같은 경로로 실행해 그 순번에서 끝낸다(mir.hpp의 Ending).
@@ -459,9 +460,9 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
         if (mir) {
             // 여러 판 기록의 재생에서 판 1을 검사·로워링하지 못하는 것도 재생 검증 실패다(판 2 이후와 같은 문구, 종료 코드 2).
             auto module = [&] {
-                if (!revised) return lower_linked(program, files, debug || ending);
+                if (!revised) return lower_linked(program, files, debug || ending, safety_class);
                 try {
-                    return lower_linked(program, files, true);
+                    return lower_linked(program, files, true, safety_class);
                 } catch (const Diagnostic& d) {
                     throw replay::RecordError(mir::rebuild_failure(1, "compile", d.code));
                 }
@@ -509,7 +510,7 @@ int recorded_run(const Program& program, const std::vector<modules::File>& files
                 }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);
         } else {
-            const auto analysis = detail::analyze(program);
+            const auto analysis = detail::analyze(program, true, nullptr, nullptr, nullptr, safety_class);
             if (analysis.live_io) throw replay::RecordError("binary I/O is unavailable in recording or replay");
             result = detail::execute_checked(analysis, std::cout, std::cerr, options);
         }

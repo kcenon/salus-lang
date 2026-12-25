@@ -86,7 +86,9 @@ int32_t salus_rt_pool_peak_active(int32_t handle);
 /* Returns total claimed jobs, or negative status on invalid handle. */
 int64_t salus_rt_pool_claims(int32_t handle);
 
-/* Destroys the pool and releases its handle slot. */
+/* Synchronously joins pool workers, destroys the pool, and releases its handle slot.
+ * Returns SALUS_RT_ERR_INVALID without removing the pool if called from a worker
+ * thread belonging to that pool. */
 int32_t salus_rt_pool_destroy(int32_t handle);
 
 #ifdef __cplusplus

@@ -42,7 +42,7 @@ Even on the current prototype compiler, ANSI/VT100 escape strings (`ESC[...]`) c
 
 ### 3.2 Tier 1 — Interactive TUI Built on Minimal `salus::live_io` Extension (`term::*`)
 
-Adds 1 linear resource (`Terminal`) and 6 built-in operations to `salus::live_io::Op` and `Kind` in `compiler/prototype/runtime/live_io.hpp`. Because it shares the `live_io` layer, it connects with a consistent ABI across all three executors: AST (`typeck/engine.cpp`), MIR (`mir/mir_vm.cpp`), and LLVM native (`codegen/mir_llvm.cpp` + `runtime/native_live_io.cpp`).
+Adds 1 linear resource (`Terminal`) and 7 built-in operations to `salus::live_io::Op` and `Kind` in `compiler/prototype/runtime/live_io.hpp`. Because it shares the `live_io` layer, it connects with a consistent ABI across all three executors: AST (`typeck/engine.cpp`), MIR (`mir/mir_vm.cpp`), and LLVM native (`codegen/mir_llvm.cpp` + `runtime/native_live_io.cpp`).
 
 ## 4. `term::*` Built-in API Specification
 
@@ -58,12 +58,13 @@ Adds 1 linear resource (`Terminal`) and 6 built-in operations to `salus::live_io
 |---|---|---|---|
 | `term::is_tty() -> i32` | `TermIsTty` | No | Returns `1` if both `stdin` and `stdout` are interactive TTYs; `0` if piped or redirected. |
 | `term::open() -> Terminal` | `TermOpen` | No | Saves the current `termios`, enters raw mode, enables the alternate screen (`\x1b[?1049h`), hides the cursor (`\x1b[?25l`), creates a `SIGWINCH` self-pipe, and enforces a single active `Terminal` session guard. Runtime error if not a TTY or if another session is already active. |
-| `term::cols(t: &mut Terminal) -> i32` | `TermCols` | No | Current terminal width in columns (`1..=1000`). Defaults to `80` if the query fails. |
-| `term::rows(t: &mut Terminal) -> i32` | `TermRows` | No | Current terminal height in rows (`1..=500`). Defaults to `24` if the query fails. |
+| `term::cols(t: &mut Terminal) -> i32` | `TermCols` | No | Current terminal width in columns (`1..=1000`, defaults to `80` if query fails). `salus.tui::Buffer` separately clamps its cell buffer to `1..=240`. |
+| `term::rows(t: &mut Terminal) -> i32` | `TermRows` | No | Current terminal height in rows (`1..=500`, defaults to `24` if query fails). `salus.tui::Buffer` separately clamps its cell buffer to `1..=120`. |
 | `term::write(t: &mut Terminal, buf: &mut Bytes) -> i32` | `TermWrite` | Yes (`may_block`) | Writes the bytes in `buf` to `stdout` without a trailing newline and flushes immediately. Returns bytes written, or a negative error code on failure. |
 | `term::read_event(t: &mut Terminal, timeout_ms: i32) -> i32` | `TermReadEvent` | Yes (`may_block`) | Waits via `poll` for up to `timeout_ms` milliseconds for input or resize and returns a normalized event code (`i32`). |
+| `term::close(t: Terminal) -> void` | `TermClose` | No | Consumes linear ownership of `Terminal` to explicitly close it and immediately restore cursor, main screen, and saved `termios`. |
 
-Teardown uses deterministic RAII drop (`LiveDrop` / `~TerminalResource()`) rather than a separate `Op` enum entry, restoring the cursor (`\x1b[?25h`), main screen (`\x1b[?1049l`), and saved `termios` on scope exit or unwind.
+In addition to explicit `term::close`, deterministic RAII teardown (`LiveDrop` / `~TerminalResource()`) restores the cursor (`\x1b[?25h`), main screen (`\x1b[?1049l`), and saved `termios` on scope exit, early return, or unwind.
 
 ### 4.3 `term::read_event` Normalized Event Codes
 
@@ -110,7 +111,7 @@ The `med.ops` reconciliation CLI rules in [08 §8.14](08-roadmap.md#814-gui-supp
 | Phase | Scope of Work | Verification Criteria |
 |---|---|---|
 | **Phase 1 (Tier 0)** | Write 3 pure-Salus + ANSI frame-buffer TUI examples without compiler changes (`med_ops_tui`, `icu_dashboard_tui`, `viewer_state_tui`) | `salus verify`, `test_examples.py` 3-engine equivalence, `doccheck --syntax` |
-| **Phase 2 (Tier 1 Runtime)** | Add the 6 `term::*` operations and the `Terminal` linear resource to `compiler/prototype/runtime/live_io.{hpp,cpp}`, `typeck/engine.cpp`, `mir/mir_vm.cpp`, `codegen/mir_llvm.cpp`, `runtime/native_live_io.cpp` | AST/MIR/native unit and contract tests, terminal restoration verification on panic |
+| **Phase 2 (Tier 1 Runtime)** | Add the 7 `term::*` operations and the `Terminal` linear resource to `compiler/prototype/runtime/live_io.{hpp,cpp}`, `typeck/engine.cpp`, `mir/mir_vm.cpp`, `codegen/mir_llvm.cpp`, `runtime/native_live_io.cpp` | AST/MIR/native unit and contract tests, terminal restoration verification on panic |
 | **Phase 3 (Interactive TUI)** | Add `term::*`-based full-screen interactive TUI samples (`med_ops_tui` extension, real-time monitoring dashboard) and TTY smoke tests | `salus verify` + virtual PTY (`pty.openpty`) integration tests |
 
 ## 7. Full-Screen Fixed-Layout TUI Screenshots

@@ -70,6 +70,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -246,16 +247,52 @@ bool is_active_orc5(std::string_view st) noexcept {
 struct PacsSlot {
     std::mutex mu;
     kcenon::pacs::core::dicom_dataset ds;
+    uint64_t uid_gen = 0;
 };
+
+std::atomic<uint64_t> g_next_pacs_uid_gen{1};
 
 struct PacsRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<PacsSlot>, kMaxDatasets> table;
+    struct Inner {
+        std::mutex mu;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<PacsSlot>, kMaxDatasets> table;
+
+        ~Inner() {
+            std::array<std::shared_ptr<PacsSlot>, kMaxDatasets> remaining{};
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                remaining = table.drain_locked();
+            }
+            remaining.fill({});
+        }
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu = storage.inner.mu;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<PacsSlot>, kMaxDatasets>& table =
+        storage.inner.table;
+
+    ~PacsRegistry();
 };
 
+std::atomic<bool> g_pacs_registry_destroyed{false};
+
+PacsRegistry::~PacsRegistry() {
+    const bool quiesced = salus::rt::exit_quiesce_registry().quiesce_all_pools();
+    if (g_pacs_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+    if (!quiesced) return;
+    storage.inner.~Inner();
+}
+
 PacsRegistry& registry() noexcept {
-    static auto* const state = new PacsRegistry();
-    return *state;
+    static PacsRegistry state;
+    return state;
 }
 
 int32_t alloc_pacs_slot_locked(PacsRegistry& reg, std::shared_ptr<PacsSlot> slot) noexcept {
@@ -263,6 +300,7 @@ int32_t alloc_pacs_slot_locked(PacsRegistry& reg, std::shared_ptr<PacsSlot> slot
 }
 
 std::shared_ptr<PacsSlot> lookup_slot(int32_t handle) noexcept {
+    if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.table.get_locked(handle);
@@ -380,12 +418,112 @@ std::span<const uint8_t> trimmed_raw_span(const kcenon::pacs::core::dicom_elemen
     return s.subspan(0u, n);
 }
 
+std::string trim_uid_str(std::string_view s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\0')) s.remove_suffix(1u);
+    return std::string(s);
+}
+
 std::string raw_string_trimmed(const kcenon::pacs::core::dicom_dataset& ds,
                                kcenon::pacs::core::dicom_tag tag) {
     const auto* elem = ds.get(tag);
     if (!elem || !salus_is_string_vr(elem->vr())) return {};
     const auto sp = trimmed_raw_span(*elem);
     return std::string(reinterpret_cast<const char*>(sp.data()), sp.size());
+}
+
+enum class UidElemState { Missing, EmptyUi, ValidUi, Malformed };
+
+UidElemState inspect_uid_element(const kcenon::pacs::core::dicom_dataset& ds,
+                                 kcenon::pacs::core::dicom_tag tag,
+                                 std::string& out_uid) {
+    out_uid.clear();
+    const auto* elem = ds.get(tag);
+    if (!elem) return UidElemState::Missing;
+    if (elem->vr() != kcenon::pacs::encoding::vr_type::UI) return UidElemState::Malformed;
+    const auto sp = trimmed_raw_span(*elem);
+    if (sp.empty()) return UidElemState::EmptyUi;
+    for (uint8_t b : sp) {
+        if (b == 0u) return UidElemState::Malformed;
+    }
+    out_uid.assign(reinterpret_cast<const char*>(sp.data()), sp.size());
+    return UidElemState::ValidUi;
+}
+
+enum class RawDimseCheck { Ok, Malformed, DupUid, DupTag, Full, Abort };
+
+RawDimseCheck validate_raw_top_level_dataset(std::span<const uint8_t> data, bool explicit_vr);
+
+RawDimseCheck validate_raw_top_level_dimse_bytes(std::span<const uint8_t> data, bool explicit_vr, bool is_cmd) {
+    if (!is_cmd) {
+        return validate_raw_top_level_dataset(data, explicit_vr);
+    }
+    std::unordered_set<uint32_t> seen_cmd_tags;
+    std::span<const uint8_t> cur = data;
+    std::size_t elem_idx = 0u;
+    RawDimseCheck worst = RawDimseCheck::Ok;
+    while (!cur.empty()) {
+        if (cur.size() < 4u) return RawDimseCheck::Abort;
+        const uint16_t g = static_cast<uint16_t>(cur[0]) | (static_cast<uint16_t>(cur[1]) << 8);
+        if (g == 0xFFFEu) {
+            if (elem_idx == 0u || cur.size() < 8u) return RawDimseCheck::Abort;
+            const uint32_t dlen =
+                static_cast<uint32_t>(cur[4]) |
+                (static_cast<uint32_t>(cur[5]) << 8) |
+                (static_cast<uint32_t>(cur[6]) << 16) |
+                (static_cast<uint32_t>(cur[7]) << 24);
+            if (dlen != 0u) return RawDimseCheck::Abort;
+            cur = cur.subspan(8u);
+            worst = RawDimseCheck::Malformed;
+            ++elem_idx;
+            continue;
+        }
+        const std::size_t before = cur.size();
+        auto elem_res = explicit_vr
+            ? kcenon::pacs::encoding::explicit_vr_codec::decode_element(cur)
+            : kcenon::pacs::encoding::implicit_vr_codec::decode_element(cur);
+        if (!elem_res.is_ok() || cur.size() >= before) return RawDimseCheck::Abort;
+        const auto tag = elem_res.value().tag();
+        const uint16_t el = tag.element();
+        const auto raw_bytes = elem_res.value().raw_data();
+        const std::size_t vlen = raw_bytes.size();
+        if (tag.group() == 0x0000u && elem_res.value().is_sequence()) {
+            return RawDimseCheck::Abort;
+        }
+        if (!elem_res.value().is_sequence() && vlen > max_bytes_for_tag(tag)) {
+            return RawDimseCheck::Abort;
+        }
+        if (elem_idx == 0u) {
+            if (tag.group() != 0x0000u || el != 0x0000u || vlen != 4u) {
+                return RawDimseCheck::Abort;
+            }
+            const uint32_t declared =
+                static_cast<uint32_t>(raw_bytes[0]) |
+                (static_cast<uint32_t>(raw_bytes[1]) << 8) |
+                (static_cast<uint32_t>(raw_bytes[2]) << 16) |
+                (static_cast<uint32_t>(raw_bytes[3]) << 24);
+            if (declared != static_cast<uint32_t>(cur.size())) {
+                return RawDimseCheck::Abort;
+            }
+        }
+        if (tag.group() != 0x0000u) {
+            worst = RawDimseCheck::Malformed;
+            ++elem_idx;
+            continue;
+        }
+        if ((el == 0x0100u || el == 0x0110u || el == 0x0800u) && vlen != 2u) {
+            return RawDimseCheck::Abort;
+        }
+        if ((el == 0x0000u && vlen != 4u) ||
+            ((el == 0x0120u || el == 0x0700u || el == 0x0900u) && vlen != 2u)) {
+            worst = RawDimseCheck::Malformed;
+        }
+        const uint32_t key = (static_cast<uint32_t>(tag.group()) << 16) | tag.element();
+        if (!seen_cmd_tags.insert(key).second) {
+            worst = RawDimseCheck::Malformed;
+        }
+        ++elem_idx;
+    }
+    return elem_idx > 0u ? worst : RawDimseCheck::Abort;
 }
 
 std::string resolve_charset(const kcenon::pacs::core::dicom_dataset& root_ds,
@@ -432,18 +570,71 @@ int32_t insert_binary_element_locked(kcenon::pacs::core::dicom_dataset& ds,
     }
 }
 
-void fsync_parent_dir(const std::string& dst) {
-    const std::size_t slash = dst.rfind('/');
-    const std::string parent_dir =
-        (slash == std::string::npos) ? "." : ((slash == 0) ? "/" : dst.substr(0, slash));
-    const int dir_fd = ::open(parent_dir.c_str(), O_RDONLY | O_DIRECTORY);
-    if (dir_fd >= 0) {
-        (void)::fsync(dir_fd);
+bool fsync_parent_dir(const std::string& dst) noexcept {
+    try {
+        const std::size_t slash = dst.rfind('/');
+        char stack_dir[1024];
+        std::string heap_dir;
+        const char* parent_cstr = ".";
+        if (slash != std::string::npos) {
+            const std::size_t dlen = (slash == 0) ? 1u : slash;
+            if (dlen < sizeof(stack_dir)) {
+                std::memcpy(stack_dir, dst.data(), dlen);
+                stack_dir[dlen] = '\0';
+                parent_cstr = stack_dir;
+            } else {
+                heap_dir = dst.substr(0, dlen);
+                parent_cstr = heap_dir.c_str();
+            }
+        }
+        const int dir_fd = ::open(parent_cstr, O_RDONLY | O_DIRECTORY);
+        if (dir_fd < 0) return false;
+        int rc = -1;
+        do {
+            rc = ::fsync(dir_fd);
+        } while (rc != 0 && errno == EINTR);
+        const int saved = errno;
         ::close(dir_fd);
+        errno = saved;
+        return rc == 0;
+    } catch (...) {
+        return false;
     }
 }
 
-int32_t atomic_write_file_0600(const std::string& dst, std::span<const uint8_t> bytes) {
+bool sha256_file_bytes(const std::string& path, std::array<uint8_t, 32>& out_hash) noexcept {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    salus_sha256_ctx ctx{};
+    salus_sha256_init(&ctx);
+    uint8_t buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) {
+            salus_sha256_update(&ctx, buf, static_cast<std::size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            salus_sha256_wipe(&ctx, sizeof(ctx));
+            return false;
+        }
+    }
+    ::close(fd);
+    salus_sha256_final(&ctx, out_hash.data());
+    salus_sha256_wipe(&ctx, sizeof(ctx));
+    return true;
+}
+
+int32_t atomic_write_file_0600(const std::string& dst, std::span<const uint8_t> bytes,
+                               bool overwrite = true, bool* out_conflict = nullptr) {
+    if (out_conflict) *out_conflict = false;
     if (dst.empty() || bytes.empty()) return SALUS_PACS_ERR_IO;
     const std::size_t slash = dst.rfind('/');
     std::string tmp_path = (slash == std::string::npos)
@@ -476,15 +667,42 @@ int32_t atomic_write_file_0600(const std::string& dst, std::span<const uint8_t> 
     const int close_rc = ::close(tmp_fd);
     cleanup.fd = -1;
     if (close_rc != 0) return SALUS_PACS_ERR_IO;
-    if (::rename(tmp_path.c_str(), dst.c_str()) != 0) return SALUS_PACS_ERR_IO;
-    cleanup.armed = false;
-    fsync_parent_dir(dst);
-    return SALUS_PACS_OK;
+    if (overwrite) {
+        if (::rename(tmp_path.c_str(), dst.c_str()) != 0) return SALUS_PACS_ERR_IO;
+        cleanup.armed = false;
+        return fsync_parent_dir(dst) ? SALUS_PACS_OK : SALUS_PACS_ERR_IO;
+    }
+    if (::link(tmp_path.c_str(), dst.c_str()) == 0) {
+        if (::unlink(tmp_path.c_str()) != 0 && errno != ENOENT) return SALUS_PACS_ERR_IO;
+        cleanup.armed = false;
+        return fsync_parent_dir(dst) ? SALUS_PACS_OK : SALUS_PACS_ERR_IO;
+    }
+    if (errno == EEXIST) {
+        if (::unlink(tmp_path.c_str()) != 0 && errno != ENOENT) return SALUS_PACS_ERR_IO;
+        cleanup.armed = false;
+        std::array<uint8_t, 32> new_hash{};
+        std::array<uint8_t, 32> cur_hash{};
+        salus_sha256_ctx ctx{};
+        salus_sha256_init(&ctx);
+        salus_sha256_update(&ctx, bytes.data(), bytes.size());
+        salus_sha256_final(&ctx, new_hash.data());
+        salus_sha256_wipe(&ctx, sizeof(ctx));
+        const bool existing_ok = sha256_file_bytes(dst, cur_hash);
+        if (existing_ok && new_hash == cur_hash) {
+            return fsync_parent_dir(dst) ? SALUS_PACS_OK : SALUS_PACS_ERR_IO;
+        }
+        if (out_conflict) *out_conflict = existing_ok;
+        return SALUS_PACS_ERR_IO;
+    }
+    return SALUS_PACS_ERR_IO;
 }
 
 int32_t write_dataset_part10_to_path(const kcenon::pacs::core::dicom_dataset& src_ds,
                                      const std::string& dst_path,
-                                     std::string_view ts_uid) {
+                                     std::string_view ts_uid,
+                                     bool overwrite = true,
+                                     bool* out_conflict = nullptr) {
+    if (out_conflict) *out_conflict = false;
     using kcenon::pacs::core::dicom_tag;
     using kcenon::pacs::encoding::transfer_syntax;
     using kcenon::pacs::encoding::vr_type;
@@ -514,7 +732,7 @@ int32_t write_dataset_part10_to_path(const kcenon::pacs::core::dicom_dataset& sr
     auto file = kcenon::pacs::core::dicom_file::create(std::move(copy), *ts_ptr);
     const auto bytes = file.to_bytes();
     if (bytes.empty()) return SALUS_PACS_ERR_IO;
-    return atomic_write_file_0600(dst_path, bytes);
+    return atomic_write_file_0600(dst_path, bytes, overwrite, out_conflict);
 }
 
 // ---------------- Strict Part 10 Wire Validation (Ascending Unique Tags + Bounds) ----------------
@@ -543,36 +761,46 @@ int32_t strict_validate_dataset(StrictReader& r, bool explicit_vr, int depth, bo
 
 int32_t strict_validate_sq(StrictReader& r, uint32_t sq_len, bool explicit_vr, int depth) {
     if (depth >= kMaxSqDepth) return SALUS_PACS_ERR_BAD_DICM;
-    if (sq_len != 0xFFFFFFFFu && sq_len > r.len - r.pos) return SALUS_PACS_ERR_BAD_DICM;
-    const std::size_t sq_end = (sq_len == 0xFFFFFFFFu) ? r.len : (r.pos + static_cast<std::size_t>(sq_len));
+    const bool defined_len = (sq_len != 0xFFFFFFFFu);
+    if (defined_len && sq_len > r.len - r.pos) return SALUS_PACS_ERR_BAD_DICM;
+    StrictReader sq_sub{
+        r.p + r.pos,
+        defined_len ? static_cast<std::size_t>(sq_len) : (r.len - r.pos),
+        0u,
+    };
+    StrictReader* cur = defined_len ? &sq_sub : &r;
+    if (defined_len) r.pos += static_cast<std::size_t>(sq_len);
     std::size_t item_count = 0;
 
-    while (r.pos < sq_end) {
+    while (cur->pos < cur->len) {
         uint16_t ig = 0, ie = 0;
         uint32_t ilen = 0;
-        if (!strict_read_u16(r, ig) || !strict_read_u16(r, ie) || !strict_read_u32(r, ilen)) {
+        if (!strict_read_u16(*cur, ig) || !strict_read_u16(*cur, ie) || !strict_read_u32(*cur, ilen)) {
             return SALUS_PACS_ERR_BAD_DICM;
         }
         if (ig == 0xFFFEu && ie == 0xE0DDu) {
             if (ilen != 0u) return SALUS_PACS_ERR_BAD_DICM;
-            return (sq_len == 0xFFFFFFFFu) ? SALUS_PACS_OK : SALUS_PACS_ERR_BAD_DICM;
+            return defined_len ? SALUS_PACS_ERR_BAD_DICM : SALUS_PACS_OK;
         }
         if (ig != 0xFFFEu || ie != 0xE000u) return SALUS_PACS_ERR_BAD_DICM;
         if (item_count >= kMaxSqItems) return SALUS_PACS_ERR_FULL;
         ++item_count;
 
         if (ilen == 0xFFFFFFFFu) {
-            const int32_t rc = strict_validate_dataset(r, explicit_vr, depth + 1, true);
+            const int32_t rc = strict_validate_dataset(*cur, explicit_vr, depth + 1, true);
             if (rc != SALUS_PACS_OK) return rc;
         } else {
-            if (ilen > sq_end - r.pos) return SALUS_PACS_ERR_BAD_DICM;
-            StrictReader sub{r.p + r.pos, static_cast<std::size_t>(ilen), 0u};
-            r.pos += static_cast<std::size_t>(ilen);
+            if (ilen > cur->len - cur->pos) return SALUS_PACS_ERR_BAD_DICM;
+            StrictReader sub{cur->p + cur->pos, static_cast<std::size_t>(ilen), 0u};
+            cur->pos += static_cast<std::size_t>(ilen);
             const int32_t rc = strict_validate_dataset(sub, explicit_vr, depth + 1, false);
-            if (rc != SALUS_PACS_OK) return rc;
+            if (rc != SALUS_PACS_OK || sub.pos != sub.len) {
+                return (rc != SALUS_PACS_OK) ? rc : SALUS_PACS_ERR_BAD_DICM;
+            }
         }
     }
-    return (sq_len == 0xFFFFFFFFu) ? SALUS_PACS_ERR_BAD_DICM : SALUS_PACS_OK;
+    if (!defined_len) return SALUS_PACS_ERR_BAD_DICM;
+    return (cur->pos == cur->len) ? SALUS_PACS_OK : SALUS_PACS_ERR_BAD_DICM;
 }
 
 int32_t strict_validate_dataset(StrictReader& r, bool explicit_vr, int depth, bool stop_at_item_delim) {
@@ -639,6 +867,126 @@ int32_t strict_validate_dataset(StrictReader& r, bool explicit_vr, int depth, bo
         r.pos += static_cast<std::size_t>(vlen);
     }
     return stop_at_item_delim ? SALUS_PACS_ERR_BAD_DICM : SALUS_PACS_OK;
+}
+
+RawDimseCheck validate_raw_dataset_span(StrictReader& r, bool explicit_vr, int depth, bool stop_at_item_delim);
+
+RawDimseCheck validate_raw_sq_span(StrictReader& r, uint32_t sq_len, bool explicit_vr, int depth) {
+    if (depth >= kMaxSqDepth) return RawDimseCheck::Abort;
+    const bool defined_len = (sq_len != 0xFFFFFFFFu);
+    if (defined_len && sq_len > r.len - r.pos) return RawDimseCheck::Abort;
+    StrictReader sq_sub{
+        r.p + r.pos,
+        defined_len ? static_cast<std::size_t>(sq_len) : (r.len - r.pos),
+        0u,
+    };
+    StrictReader* cur = defined_len ? &sq_sub : &r;
+    if (defined_len) r.pos += static_cast<std::size_t>(sq_len);
+    std::size_t item_count = 0;
+
+    while (cur->pos < cur->len) {
+        uint16_t ig = 0, ie = 0;
+        uint32_t ilen = 0;
+        if (!strict_read_u16(*cur, ig) || !strict_read_u16(*cur, ie) || !strict_read_u32(*cur, ilen)) {
+            return RawDimseCheck::Abort;
+        }
+        if (ig == 0xFFFEu && ie == 0xE0DDu) {
+            if (ilen != 0u) return RawDimseCheck::Abort;
+            return defined_len ? RawDimseCheck::Abort : RawDimseCheck::Ok;
+        }
+        if (ig != 0xFFFEu || ie != 0xE000u) return RawDimseCheck::Abort;
+        if (item_count >= kMaxSqItems) return RawDimseCheck::Full;
+        ++item_count;
+
+        if (ilen == 0xFFFFFFFFu) {
+            const RawDimseCheck rc = validate_raw_dataset_span(*cur, explicit_vr, depth + 1, true);
+            if (rc != RawDimseCheck::Ok) return rc;
+        } else {
+            if (ilen > cur->len - cur->pos) return RawDimseCheck::Abort;
+            StrictReader sub{cur->p + cur->pos, static_cast<std::size_t>(ilen), 0u};
+            cur->pos += static_cast<std::size_t>(ilen);
+            const RawDimseCheck rc = validate_raw_dataset_span(sub, explicit_vr, depth + 1, false);
+            if (rc != RawDimseCheck::Ok) return rc;
+            if (sub.pos != sub.len) return RawDimseCheck::Abort;
+        }
+    }
+    if (!defined_len) return RawDimseCheck::Abort;
+    return (cur->pos == cur->len) ? RawDimseCheck::Ok : RawDimseCheck::Abort;
+}
+
+RawDimseCheck validate_raw_dataset_span(StrictReader& r, bool explicit_vr, int depth, bool stop_at_item_delim) {
+    if (depth > kMaxSqDepth) return RawDimseCheck::Abort;
+    std::unordered_set<uint32_t> seen_tags;
+    std::size_t tag_count = 0;
+
+    while (r.pos < r.len) {
+        uint16_t g = 0, e = 0;
+        if (!strict_read_u16(r, g) || !strict_read_u16(r, e)) return RawDimseCheck::Abort;
+        if (stop_at_item_delim && g == 0xFFFEu && e == 0xE00Du) {
+            uint32_t dlen = 0;
+            if (!strict_read_u32(r, dlen) || dlen != 0u) return RawDimseCheck::Abort;
+            return RawDimseCheck::Ok;
+        }
+        if (g == 0xFFFEu) {
+            return (depth == 0 && !stop_at_item_delim) ? RawDimseCheck::Malformed : RawDimseCheck::Abort;
+        }
+
+        kcenon::pacs::encoding::vr_type vr = kcenon::pacs::encoding::vr_type::UN;
+        uint32_t vlen = 0;
+        if (explicit_vr) {
+            if (r.len - r.pos < 2u) return RawDimseCheck::Abort;
+            const std::string_view vr_sv(reinterpret_cast<const char*>(r.p + r.pos), 2u);
+            r.pos += 2u;
+            const auto parsed_vr = kcenon::pacs::encoding::from_string(vr_sv);
+            if (!parsed_vr) return RawDimseCheck::Abort;
+            vr = *parsed_vr;
+            if (salus_is_long_vr(vr)) {
+                uint16_t reserved = 0;
+                if (!strict_read_u16(r, reserved) || !strict_read_u32(r, vlen)) return RawDimseCheck::Abort;
+            } else {
+                uint16_t vlen16 = 0;
+                if (!strict_read_u16(r, vlen16)) return RawDimseCheck::Abort;
+                vlen = vlen16;
+            }
+        } else {
+            if (!strict_read_u32(r, vlen)) return RawDimseCheck::Abort;
+            if (e == 0x0000u) {
+                vr = kcenon::pacs::encoding::vr_type::UL;
+            } else if (vlen == 0xFFFFFFFFu) {
+                vr = kcenon::pacs::encoding::vr_type::SQ;
+            } else if (const auto ti = kcenon::pacs::core::dicom_dictionary::instance().find(
+                           kcenon::pacs::core::dicom_tag{g, e})) {
+                vr = static_cast<kcenon::pacs::encoding::vr_type>(ti->vr);
+            }
+        }
+
+        const uint32_t key = (static_cast<uint32_t>(g) << 16) | e;
+        if (!seen_tags.insert(key).second) {
+            if (depth == 0 && (g == 0x0008u && (e == 0x0016u || e == 0x0018u))) {
+                return RawDimseCheck::DupUid;
+            }
+            return RawDimseCheck::DupTag;
+        }
+        if (tag_count >= kMaxTagsPerDs) return RawDimseCheck::Full;
+        ++tag_count;
+
+        if (vr == kcenon::pacs::encoding::vr_type::SQ) {
+            const RawDimseCheck sq_rc = validate_raw_sq_span(r, vlen, explicit_vr, depth);
+            if (sq_rc != RawDimseCheck::Ok) return sq_rc;
+            continue;
+        }
+        const std::size_t max_b = max_bytes_for_tag(kcenon::pacs::core::dicom_tag{g, e});
+        if (vlen == 0xFFFFFFFFu || vlen > max_b || vlen > r.len - r.pos) {
+            return RawDimseCheck::Abort;
+        }
+        r.pos += static_cast<std::size_t>(vlen);
+    }
+    return stop_at_item_delim ? RawDimseCheck::Abort : RawDimseCheck::Ok;
+}
+
+RawDimseCheck validate_raw_top_level_dataset(std::span<const uint8_t> data, bool explicit_vr) {
+    StrictReader r{data.data(), data.size(), 0u};
+    return validate_raw_dataset_span(r, explicit_vr, 0, false);
 }
 
 int32_t validate_part10_strict(std::span<const uint8_t> raw) noexcept {
@@ -1038,18 +1386,25 @@ bool is_valid_ae(const char* ae) noexcept {
 
 bool is_valid_uid_str(std::string_view uid) noexcept {
     if (uid.empty() || uid.size() > 64u || uid.front() == '.' || uid.back() == '.') return false;
-    bool prev_dot = false;
+    std::size_t comp_len = 0u;
+    char comp_first = '\0';
     for (char c : uid) {
         if (c == '.') {
-            if (prev_dot) return false;
-            prev_dot = true;
+            if (comp_len == 0u) return false;
+            comp_len = 0u;
+            comp_first = '\0';
         } else if (c >= '0' && c <= '9') {
-            prev_dot = false;
+            if (comp_len == 0u) {
+                comp_first = c;
+            } else if (comp_first == '0') {
+                return false;
+            }
+            ++comp_len;
         } else {
             return false;
         }
     }
-    return true;
+    return comp_len > 0u;
 }
 
 bool is_supported_storage_sop(std::string_view uid) noexcept {
@@ -1177,6 +1532,7 @@ struct ScpConnTransport {
     int fd = -1;
     int wake_fd = -1;
 #ifdef PACS_WITH_TLS
+    SSL_CTX* ctx = nullptr;
     SSL* ssl = nullptr;
 #endif
     ~ScpConnTransport() {
@@ -1185,6 +1541,10 @@ struct ScpConnTransport {
             (void)SSL_shutdown(ssl);
             SSL_free(ssl);
             ssl = nullptr;
+        }
+        if (ctx) {
+            SSL_CTX_free(ctx);
+            ctx = nullptr;
         }
 #endif
         if (fd >= 0) {
@@ -1197,6 +1557,7 @@ struct ScpConnTransport {
 bool scp_write_all(ScpConnTransport& t, const uint8_t* data, std::size_t len, int64_t deadline_ms) noexcept {
     std::size_t sent = 0u;
     while (sent < len) {
+        if (now_ms() >= deadline_ms) return false;
 #ifdef PACS_WITH_TLS
         if (t.ssl) {
             ERR_clear_error();
@@ -1235,6 +1596,7 @@ bool scp_write_all(ScpConnTransport& t, const uint8_t* data, std::size_t len, in
 bool scp_read_exact(ScpConnTransport& t, uint8_t* dst, std::size_t len, int64_t deadline_ms) noexcept {
     std::size_t got = 0u;
     while (got < len) {
+        if (now_ms() >= deadline_ms) return false;
 #ifdef PACS_WITH_TLS
         if (t.ssl) {
             ERR_clear_error();
@@ -1267,20 +1629,23 @@ bool scp_read_exact(ScpConnTransport& t, uint8_t* dst, std::size_t len, int64_t 
     return true;
 }
 
-bool scp_read_full_pdu(ScpConnTransport& t, std::vector<uint8_t>& out_pdu, int64_t deadline_ms) {
+enum class ReadPduStatus { Ok, IoError, Oversized };
+
+ReadPduStatus scp_read_full_pdu(ScpConnTransport& t, std::vector<uint8_t>& out_pdu, int64_t deadline_ms) {
     uint8_t hdr[6];
-    if (!scp_read_exact(t, hdr, 6u, deadline_ms)) return false;
+    if (!scp_read_exact(t, hdr, 6u, deadline_ms)) return ReadPduStatus::IoError;
     const uint32_t plen = (static_cast<uint32_t>(hdr[2]) << 24) |
                           (static_cast<uint32_t>(hdr[3]) << 16) |
                           (static_cast<uint32_t>(hdr[4]) << 8) |
                           static_cast<uint32_t>(hdr[5]);
-    if (plen > kMaxDimseBytes) return false;
+    const uint32_t max_allowed = (hdr[0] == 0x04u) ? kDefaultMaxPduSize : 65536u;
+    if (plen > max_allowed) return ReadPduStatus::Oversized;
     out_pdu.resize(6u + static_cast<std::size_t>(plen));
     std::memcpy(out_pdu.data(), hdr, 6u);
     if (plen > 0u) {
-        if (!scp_read_exact(t, out_pdu.data() + 6u, plen, deadline_ms)) return false;
+        if (!scp_read_exact(t, out_pdu.data() + 6u, plen, deadline_ms)) return ReadPduStatus::IoError;
     }
-    return true;
+    return ReadPduStatus::Ok;
 }
 
 struct DimseServerSlot {
@@ -1337,20 +1702,44 @@ struct DimseServerSlot {
 };
 
 struct ServerRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<DimseServerSlot>, kMaxServers> table;
+    struct Inner {
+        std::mutex mu;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<DimseServerSlot>, kMaxServers> table;
 
-    ~ServerRegistry() {
-        std::vector<std::shared_ptr<DimseServerSlot>> remaining;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            remaining = table.drain_locked();
+        ~Inner() {
+            std::array<std::shared_ptr<DimseServerSlot>, kMaxServers> remaining{};
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                remaining = table.drain_locked();
+            }
+            for (auto& server : remaining) {
+                if (server) server->stop_and_join();
+            }
         }
-        for (auto& server : remaining) {
-            if (server) server->stop_and_join();
-        }
-    }
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu = storage.inner.mu;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<DimseServerSlot>, kMaxServers>& table =
+        storage.inner.table;
+
+    ~ServerRegistry();
 };
+
+std::atomic<bool> g_pacs_server_registry_destroyed{false};
+
+ServerRegistry::~ServerRegistry() {
+    const bool quiesced = salus::rt::exit_quiesce_registry().quiesce_all_pools();
+    if (g_pacs_server_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+    if (!quiesced) return;
+    storage.inner.~Inner();
+}
 
 ServerRegistry& server_registry() noexcept {
     static ServerRegistry reg;
@@ -1358,7 +1747,9 @@ ServerRegistry& server_registry() noexcept {
 }
 
 void stop_all_servers_atexit() noexcept {
-    std::vector<std::shared_ptr<DimseServerSlot>> remaining;
+    if (!salus::rt::exit_quiesce_registry().quiesce_all_pools()) return;
+    if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) return;
+    std::array<std::shared_ptr<DimseServerSlot>, kMaxServers> remaining{};
     {
         auto& reg = server_registry();
         std::lock_guard<std::mutex> lock(reg.mu);
@@ -1370,9 +1761,110 @@ void stop_all_servers_atexit() noexcept {
 }
 
 std::shared_ptr<DimseServerSlot> lookup_server(int32_t handle) noexcept {
+    if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = server_registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.table.get_locked(handle);
+}
+
+bool check_assoc_uid_bytes(std::span<const uint8_t> raw) noexcept {
+    if (raw.empty() || raw.size() > 64u) return false;
+    std::size_t n = raw.size();
+    while (n > 0u && (raw[n - 1u] == static_cast<uint8_t>(' ') || raw[n - 1u] == 0u)) {
+        --n;
+    }
+    if (n == 0u) return false;
+    for (std::size_t i = 0u; i < n; ++i) {
+        if (raw[i] == 0u) return false;
+    }
+    return is_valid_uid_str(std::string_view(reinterpret_cast<const char*>(raw.data()), n));
+}
+
+bool validate_raw_ae_field(std::span<const uint8_t> field) noexcept {
+    if (field.size() != 16u) return false;
+    bool non_space = false;
+    for (const uint8_t b : field) {
+        if (b < 0x20u || b == static_cast<uint8_t>('\\') || b >= 0x7Fu) return false;
+        if (b != static_cast<uint8_t>(' ')) non_space = true;
+    }
+    return non_space;
+}
+
+bool validate_raw_assoc_rq(std::span<const uint8_t> raw_pdu) noexcept {
+    if (raw_pdu.size() < 74u || raw_pdu[0] != 0x01u) return false;
+    const uint32_t pdu_len = (static_cast<uint32_t>(raw_pdu[2]) << 24) |
+                             (static_cast<uint32_t>(raw_pdu[3]) << 16) |
+                             (static_cast<uint32_t>(raw_pdu[4]) << 8) |
+                             static_cast<uint32_t>(raw_pdu[5]);
+    if (pdu_len != raw_pdu.size() - 6u) return false;
+    if (raw_pdu[6] != 0x00u || raw_pdu[7] != 0x01u) return false;
+    if (!validate_raw_ae_field(raw_pdu.subspan(10u, 16u)) ||
+        !validate_raw_ae_field(raw_pdu.subspan(26u, 16u))) {
+        return false;
+    }
+    std::size_t pos = 74u;
+    std::size_t app_ctx_count = 0u;
+    std::size_t max_pdu_count = 0u;
+    while (pos < raw_pdu.size()) {
+        if (raw_pdu.size() - pos < 4u) return false;
+        const uint8_t itype = raw_pdu[pos];
+        const uint16_t ilen = static_cast<uint16_t>(
+            (static_cast<uint16_t>(raw_pdu[pos + 2u]) << 8) | raw_pdu[pos + 3u]);
+        pos += 4u;
+        if (ilen > raw_pdu.size() - pos) return false;
+        const auto item = raw_pdu.subspan(pos, ilen);
+        if (itype == 0x10u) {
+            ++app_ctx_count;
+            if (app_ctx_count != 1u || !check_assoc_uid_bytes(item)) return false;
+        } else if (itype == 0x20u) {
+            if (ilen < 4u) return false;
+            std::size_t spos = 4u;
+            std::size_t abs_count = 0u;
+            std::size_t ts_count = 0u;
+            while (spos < ilen) {
+                if (ilen - spos < 4u) return false;
+                const uint8_t stype = item[spos];
+                const uint16_t slen = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(item[spos + 2u]) << 8) | item[spos + 3u]);
+                spos += 4u;
+                if (slen > ilen - spos) return false;
+                const auto sub = item.subspan(spos, slen);
+                if (stype == 0x30u) {
+                    ++abs_count;
+                    if (abs_count != 1u || !check_assoc_uid_bytes(sub)) return false;
+                } else if (stype == 0x40u) {
+                    ++ts_count;
+                    if (!check_assoc_uid_bytes(sub)) return false;
+                }
+                spos += slen;
+            }
+            if (spos != ilen || abs_count != 1u || ts_count == 0u) return false;
+        } else if (itype == 0x50u) {
+            std::size_t spos = 0u;
+            while (spos < ilen) {
+                if (ilen - spos < 4u) return false;
+                const uint8_t stype = item[spos];
+                const uint16_t slen = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(item[spos + 2u]) << 8) | item[spos + 3u]);
+                spos += 4u;
+                if (slen > ilen - spos) return false;
+                if (stype == 0x51u) {
+                    ++max_pdu_count;
+                    if (max_pdu_count != 1u || slen != 4u) return false;
+                    const uint32_t max_pdu =
+                        (static_cast<uint32_t>(item[spos]) << 24) |
+                        (static_cast<uint32_t>(item[spos + 1u]) << 16) |
+                        (static_cast<uint32_t>(item[spos + 2u]) << 8) |
+                        static_cast<uint32_t>(item[spos + 3u]);
+                    if (max_pdu > 0u && max_pdu < 16u) return false;
+                }
+                spos += slen;
+            }
+            if (spos != ilen) return false;
+        }
+        pos += ilen;
+    }
+    return pos == raw_pdu.size() && app_ctx_count == 1u;
 }
 
 void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd) {
@@ -1393,6 +1885,7 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
         }
         tr.ssl = ssl;
         while (true) {
+            if (now_ms() >= assoc_deadline) return;
             ERR_clear_error();
             const int rc = SSL_accept(ssl);
             if (rc == 1) break;
@@ -1407,10 +1900,34 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
 #endif
 
     std::vector<uint8_t> raw_pdu;
-    if (!scp_read_full_pdu(tr, raw_pdu, assoc_deadline)) return;
+    const ReadPduStatus rq_st = scp_read_full_pdu(tr, raw_pdu, assoc_deadline);
+    if (rq_st != ReadPduStatus::Ok) {
+        if (rq_st == ReadPduStatus::Oversized) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::invalid_pdu_parameter);
+            (void)scp_write_all(tr, ab.data(), ab.size(), assoc_deadline);
+        }
+        return;
+    }
+    if (!validate_raw_assoc_rq(raw_pdu)) {
+        const auto ab = pdu_encoder::encode_abort(
+            abort_source::service_provider, abort_reason::invalid_pdu_parameter);
+        (void)scp_write_all(tr, ab.data(), ab.size(), assoc_deadline);
+        return;
+    }
     auto dec_rq = pdu_decoder::decode(raw_pdu);
     if (dec_rq.is_err() || !std::holds_alternative<associate_rq>(dec_rq.value())) return;
     const auto& rq = std::get<associate_rq>(dec_rq.value());
+
+    if (trim_uid_str(rq.application_context) != kDicomAppContextUid) {
+        const associate_rj rj{
+            reject_result::rejected_permanent,
+            static_cast<uint8_t>(reject_source::service_user),
+            static_cast<uint8_t>(reject_reason_user::application_context_not_supported)};
+        const auto bytes = pdu_encoder::encode_associate_rj(rj);
+        (void)scp_write_all(tr, bytes.data(), bytes.size(), assoc_deadline);
+        return;
+    }
 
     if (rq.called_ae_title != srv->ae_title) {
         const associate_rj rj{
@@ -1422,7 +1939,12 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
         return;
     }
 
-    std::unordered_map<uint8_t, transfer_syntax> pc_map;
+    struct AcceptedPc {
+        transfer_syntax ts;
+        std::string abstract_syntax;
+    };
+    std::unordered_map<uint8_t, AcceptedPc> pc_map;
+    std::array<bool, 256> seen_pcs{};
     associate_ac ac;
     ac.called_ae_title = rq.called_ae_title;
     ac.calling_ae_title = rq.calling_ae_title;
@@ -1432,27 +1954,36 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
     ac.user_info.implementation_version_name = std::string(kSalusImplVer);
 
     bool any_accepted = false;
+    bool has_dup_pc = false;
     for (const auto& pc : rq.presentation_contexts) {
-        const bool sop_ok = (pc.abstract_syntax == kDicomVerificationSop) ||
-                            (srv->has_store && is_supported_storage_sop(pc.abstract_syntax));
+        const std::string norm_abs = trim_uid_str(pc.abstract_syntax);
+        if (seen_pcs[pc.id]) has_dup_pc = true;
+        const bool valid_pc_id =
+            (pc.id != 0u) && ((pc.id & 1u) == 1u) && !seen_pcs[pc.id];
+        seen_pcs[pc.id] = true;
+        const bool sop_ok = (norm_abs == kDicomVerificationSop) ||
+                            (srv->has_store && is_supported_storage_sop(norm_abs));
         bool has_exp = false;
         bool has_imp = false;
         for (const auto& ts_uid : pc.transfer_syntaxes) {
             if (ts_uid == kDicomTsExplicitLe) has_exp = true;
             else if (ts_uid == kDicomTsImplicitLe) has_imp = true;
         }
-        if (!sop_ok) {
+        if (!valid_pc_id) {
+            ac.presentation_contexts.emplace_back(
+                pc.id, presentation_context_result::user_rejection, std::string(kDicomTsExplicitLe));
+        } else if (!sop_ok) {
             ac.presentation_contexts.emplace_back(
                 pc.id, presentation_context_result::abstract_syntax_not_supported, std::string(kDicomTsExplicitLe));
         } else if (has_exp) {
             ac.presentation_contexts.emplace_back(
                 pc.id, presentation_context_result::acceptance, std::string(kDicomTsExplicitLe));
-            pc_map.emplace(pc.id, transfer_syntax::explicit_vr_little_endian);
+            pc_map.emplace(pc.id, AcceptedPc{transfer_syntax::explicit_vr_little_endian, norm_abs});
             any_accepted = true;
         } else if (has_imp) {
             ac.presentation_contexts.emplace_back(
                 pc.id, presentation_context_result::acceptance, std::string(kDicomTsImplicitLe));
-            pc_map.emplace(pc.id, transfer_syntax::implicit_vr_little_endian);
+            pc_map.emplace(pc.id, AcceptedPc{transfer_syntax::implicit_vr_little_endian, norm_abs});
             any_accepted = true;
         } else {
             ac.presentation_contexts.emplace_back(
@@ -1460,7 +1991,7 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
         }
     }
 
-    if (!any_accepted) {
+    if (has_dup_pc || !any_accepted) {
         const associate_rj rj{
             reject_result::rejected_permanent,
             static_cast<uint8_t>(reject_source::service_user),
@@ -1473,84 +2004,301 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
     const auto ac_bytes = pdu_encoder::encode_associate_ac(ac);
     if (!scp_write_all(tr, ac_bytes.data(), ac_bytes.size(), assoc_deadline)) return;
 
-    const uint32_t send_pdu_limit =
-        (rq.user_info.max_pdu_length >= 1024u && rq.user_info.max_pdu_length < kDefaultMaxPduSize)
-            ? rq.user_info.max_pdu_length
+    const uint32_t peer_m = rq.user_info.max_pdu_length;
+    uint32_t send_pdu_limit =
+        (peer_m >= 16u && peer_m < kDefaultMaxPduSize)
+            ? peer_m
             : kDefaultMaxPduSize;
+    send_pdu_limit &= ~uint32_t{1u};
 
     detail::dimse_assembler assembler([&](uint8_t pc_id) -> std::optional<transfer_syntax> {
         const auto it = pc_map.find(pc_id);
-        return (it != pc_map.end()) ? std::optional<transfer_syntax>(it->second) : std::nullopt;
+        return (it != pc_map.end()) ? std::optional<transfer_syntax>(it->second.ts) : std::nullopt;
     });
 
+    std::vector<uint8_t> raw_cmd_bytes;
+    std::vector<uint8_t> raw_ds_bytes;
+    int64_t rx_deadline = 0;
+
     while (!srv->is_stop_requested()) {
-        const int64_t rx_deadline = now_ms() + 15000LL;
-        if (!scp_read_full_pdu(tr, raw_pdu, rx_deadline)) break;
+        if (!assembler.in_progress()) {
+            rx_deadline = now_ms() + 15000LL;
+        }
+        const ReadPduStatus rx_st = scp_read_full_pdu(tr, raw_pdu, rx_deadline);
+        if (rx_st != ReadPduStatus::Ok) {
+            if (rx_st == ReadPduStatus::Oversized) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::invalid_pdu_parameter);
+                (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+            }
+            break;
+        }
+        if (raw_pdu[0] == 0x05u) {
+            if (assembler.in_progress() || raw_pdu.size() != 10u ||
+                raw_pdu[6] != 0u || raw_pdu[7] != 0u ||
+                raw_pdu[8] != 0u || raw_pdu[9] != 0u) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+            } else {
+                const auto rp = pdu_encoder::encode_release_rp();
+                (void)scp_write_all(tr, rp.data(), rp.size(), rx_deadline);
+            }
+            break;
+        }
         auto dec = pdu_decoder::decode(raw_pdu);
-        if (dec.is_err()) break;
+        if (dec.is_err()) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
+            (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+            break;
+        }
         auto& var = dec.value();
 
         if (std::holds_alternative<release_rq_pdu>(var)) {
-            const auto rp = pdu_encoder::encode_release_rp();
-            (void)scp_write_all(tr, rp.data(), rp.size(), rx_deadline);
+            if (assembler.in_progress()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+            } else {
+                const auto rp = pdu_encoder::encode_release_rp();
+                (void)scp_write_all(tr, rp.data(), rp.size(), rx_deadline);
+            }
             break;
         }
         if (std::holds_alternative<abort_pdu>(var)) {
             break;
         }
         if (!std::holds_alternative<p_data_tf_pdu>(var)) {
-            const auto ab = pdu_encoder::encode_abort(abort_source::service_user, abort_reason::unexpected_pdu);
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
             (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
             break;
         }
 
         auto& pdata = std::get<p_data_tf_pdu>(var);
-        for (auto& pdv : pdata.pdvs) {
+        if (pdata.pdvs.empty()) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
+            (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+            break;
+        }
+        for (std::size_t idx = 0u; idx < pdata.pdvs.size(); ++idx) {
+            auto& pdv = pdata.pdvs[idx];
+            if (pc_map.find(pdv.context_id) == pc_map.end()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+                return;
+            }
+            {
+                auto& dst_vec = pdv.is_command ? raw_cmd_bytes : raw_ds_bytes;
+                if (pdv.data.size() > kMaxDimseBytes || dst_vec.size() > kMaxDimseBytes - pdv.data.size()) {
+                    const auto ab = pdu_encoder::encode_abort(
+                        abort_source::service_provider, abort_reason::unexpected_pdu);
+                    (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+                    return;
+                }
+                try {
+                    dst_vec.insert(dst_vec.end(), pdv.data.begin(), pdv.data.end());
+                } catch (const std::bad_alloc&) {
+                    const auto ab = pdu_encoder::encode_abort(
+                        abort_source::service_provider, abort_reason::unexpected_pdu);
+                    (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+                    return;
+                }
+            }
             auto msg_res = assembler.add(std::move(pdv));
             if (msg_res.is_err()) {
-                const auto ab = pdu_encoder::encode_abort(abort_source::service_user, abort_reason::not_specified);
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
                 (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
                 return;
             }
             if (!msg_res.value().has_value()) continue;
+            if (idx + 1u != pdata.pdvs.size()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
+                return;
+            }
+            struct RawClearGuard {
+                std::vector<uint8_t>& cmd;
+                std::vector<uint8_t>& ds;
+                ~RawClearGuard() noexcept {
+                    cmd.clear();
+                    ds.clear();
+                }
+            } raw_clear{raw_cmd_bytes, raw_ds_bytes};
 
             const uint8_t rx_pc = msg_res.value()->first;
             auto& msg = msg_res.value()->second;
             const auto ts_it = pc_map.find(rx_pc);
             if (ts_it == pc_map.end()) {
-                const auto ab = pdu_encoder::encode_abort(abort_source::service_user, abort_reason::not_specified);
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
                 (void)scp_write_all(tr, ab.data(), ab.size(), rx_deadline);
                 return;
             }
-            const transfer_syntax ts = ts_it->second;
+            const transfer_syntax ts = ts_it->second.ts;
+            const std::string& pc_abs = ts_it->second.abstract_syntax;
 
-            if (msg.command() == dimse::command_field::c_echo_rq) {
-                auto rsp = dimse::make_c_echo_rsp(msg.message_id(), dimse::status_success,
-                                                  msg.affected_sop_class_uid());
+            const auto* cf_el = msg.command_set().get(dimse::tag_command_field);
+            const auto* dst_el = msg.command_set().get(dimse::tag_command_data_set_type);
+            if (!cf_el || cf_el->raw_data().size() != 2u || !dst_el || dst_el->raw_data().size() != 2u) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                return;
+            }
+            const auto* mid_el = msg.command_set().get(kcenon::pacs::core::dicom_tag{0x0000, 0x0110});
+            const bool has_valid_mid = (mid_el && mid_el->raw_data().size() == 2u);
+            RawDimseCheck cmd_chk = RawDimseCheck::Ok;
+            try {
+                cmd_chk = validate_raw_top_level_dimse_bytes(raw_cmd_bytes, false, true);
+            } catch (const std::bad_alloc&) {
+                cmd_chk = RawDimseCheck::Abort;
+            }
+            if (cmd_chk == RawDimseCheck::Abort) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                return;
+            }
+            const auto echo_ds_type =
+                msg.command_set().get_numeric<uint16_t>(dimse::tag_command_data_set_type);
+            if (msg.command() == dimse::command_field::c_echo_rq &&
+                !msg.has_dataset() &&
+                echo_ds_type &&
+                *echo_ds_type == dimse::command_data_set_type_null) {
+                if (!has_valid_mid) {
+                    const auto ab = pdu_encoder::encode_abort(
+                        abort_source::service_provider, abort_reason::unexpected_pdu);
+                    (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                    return;
+                }
+                std::string norm_cls;
+                const UidElemState cls_st = inspect_uid_element(
+                    msg.command_set(), kcenon::pacs::core::dicom_tag{0x0000, 0x0002}, norm_cls);
+                dimse::status_code echo_st = dimse::status_error_cannot_understand;
+                try {
+                    if (cmd_chk == RawDimseCheck::Ok &&
+                        cls_st == UidElemState::ValidUi && is_valid_uid_str(norm_cls)) {
+                        if (pc_abs != kDicomVerificationSop || norm_cls != kDicomVerificationSop) {
+                            echo_st = dimse::status_refused_sop_class_not_supported;
+                        } else {
+                            echo_st = dimse::status_success;
+                        }
+                    }
+                } catch (const std::bad_alloc&) {
+                    echo_st = dimse::status_refused_out_of_resources;
+                }
+                const std::string& resp_cls =
+                    (cls_st == UidElemState::ValidUi) ? norm_cls : msg.affected_sop_class_uid();
+                auto rsp = dimse::make_c_echo_rsp(msg.message_id(), echo_st, resp_cls);
                 auto rsp_pdus = detail::encode_dimse_pdus(rx_pc, rsp, ts, send_pdu_limit);
                 if (rsp_pdus.is_ok()) {
                     (void)scp_write_all(tr, rsp_pdus.value().data(), rsp_pdus.value().size(), now_ms() + 10000LL);
                 }
-            } else if (msg.command() == dimse::command_field::c_store_rq && srv->has_store &&
-                       msg.has_dataset() && msg.dataset().is_ok()) {
-                const std::string sop_cls = msg.affected_sop_class_uid();
-                const std::string sop_inst = msg.affected_sop_instance_uid();
+            } else if (msg.command() == dimse::command_field::c_store_rq && srv->has_store) {
+                if (!has_valid_mid) {
+                    const auto ab = pdu_encoder::encode_abort(
+                        abort_source::service_provider, abort_reason::unexpected_pdu);
+                    (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                    return;
+                }
+                const auto ds_type = msg.command_set().get_numeric<uint16_t>(dimse::tag_command_data_set_type);
+                if (!ds_type || *ds_type == dimse::command_data_set_type_null) {
+                    const auto ab = pdu_encoder::encode_abort(
+                        abort_source::service_provider, abort_reason::unexpected_pdu);
+                    (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                    return;
+                }
+                const auto* prio_el = msg.command_set().get(kcenon::pacs::core::dicom_tag{0x0000, 0x0700});
+                const auto prio_val =
+                    msg.command_set().get_numeric<uint16_t>(kcenon::pacs::core::dicom_tag{0x0000, 0x0700});
+                const bool has_valid_prio =
+                    (prio_el && prio_el->raw_data().size() == 2u && prio_val && *prio_val <= 2u);
+                const std::string sop_cls = trim_uid_str(msg.affected_sop_class_uid());
+                const std::string sop_inst = trim_uid_str(msg.affected_sop_instance_uid());
                 dimse::status_code st = dimse::status_error_cannot_understand;
-                if (is_valid_uid_str(sop_inst)) {
-                    kcenon::pacs::core::dicom_dataset rx_ds = msg.dataset().value().get();
-                    if (raw_string_trimmed(rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0016}).empty() &&
-                        !sop_cls.empty()) {
-                        rx_ds.set_string(kcenon::pacs::core::dicom_tag{0x0008, 0x0016}, vr_type::UI, sop_cls);
+                try {
+                    if (cmd_chk != RawDimseCheck::Ok || !has_valid_prio) {
+                        st = dimse::status_error_cannot_understand;
+                    } else if (is_valid_uid_str(sop_cls) && is_valid_uid_str(sop_inst)) {
+                        if (sop_cls != pc_abs || !is_supported_storage_sop(sop_cls)) {
+                            st = dimse::status_refused_sop_class_not_supported;
+                        } else {
+                            const RawDimseCheck ds_chk =
+                                raw_ds_bytes.empty()
+                                ? RawDimseCheck::Malformed
+                                : (!msg.has_dataset() || msg.dataset().is_err())
+                                      ? RawDimseCheck::Abort
+                                      : validate_raw_top_level_dimse_bytes(
+                                            raw_ds_bytes, ts == transfer_syntax::explicit_vr_little_endian, false);
+                            if (ds_chk == RawDimseCheck::Abort) {
+                                const auto ab = pdu_encoder::encode_abort(
+                                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                                (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
+                                return;
+                            } else if (ds_chk == RawDimseCheck::Full) {
+                                st = dimse::status_refused_out_of_resources;
+                            } else if (ds_chk == RawDimseCheck::DupUid) {
+                                st = dimse::status_error_dataset_mismatch;
+                            } else if (ds_chk == RawDimseCheck::DupTag || ds_chk == RawDimseCheck::Malformed) {
+                                st = dimse::status_error_cannot_understand;
+                            } else {
+                                kcenon::pacs::core::dicom_dataset rx_ds = msg.dataset().value().get();
+                                std::string ds_cls;
+                                std::string ds_inst;
+                                const UidElemState cls_st = inspect_uid_element(
+                                    rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0016}, ds_cls);
+                                const UidElemState inst_st = inspect_uid_element(
+                                    rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0018}, ds_inst);
+                                const bool cls_mismatch =
+                                    (cls_st == UidElemState::Malformed) ||
+                                    (cls_st == UidElemState::ValidUi && ds_cls != sop_cls);
+                                const bool inst_mismatch =
+                                    (inst_st == UidElemState::Malformed) ||
+                                    (inst_st == UidElemState::ValidUi && ds_inst != sop_inst);
+                                const std::size_t extra_uid_tags =
+                                    ((cls_st == UidElemState::Missing) ? 1u : 0u) +
+                                    ((inst_st == UidElemState::Missing) ? 1u : 0u);
+                                if (cls_mismatch || inst_mismatch) {
+                                    st = dimse::status_error_dataset_mismatch;
+                                } else if (rx_ds.size() + extra_uid_tags > kMaxTagsPerDs) {
+                                    st = dimse::status_refused_out_of_resources;
+                                } else {
+                                    if (cls_st == UidElemState::Missing || cls_st == UidElemState::EmptyUi) {
+                                        rx_ds.set_string(kcenon::pacs::core::dicom_tag{0x0008, 0x0016}, vr_type::UI, sop_cls);
+                                    }
+                                    if (inst_st == UidElemState::Missing || inst_st == UidElemState::EmptyUi) {
+                                        rx_ds.set_string(kcenon::pacs::core::dicom_tag{0x0008, 0x0018}, vr_type::UI, sop_inst);
+                                    }
+                                    if (inspect_uid_element(rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0016}, ds_cls) != UidElemState::ValidUi ||
+                                        ds_cls != sop_cls ||
+                                        inspect_uid_element(rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0018}, ds_inst) != UidElemState::ValidUi ||
+                                        ds_inst != sop_inst) {
+                                        st = dimse::status_refused_out_of_resources;
+                                    } else {
+                                        const std::string out_path = srv->store_dir + "/" + sop_inst + ".dcm";
+                                        bool conflict = false;
+                                        if (write_dataset_part10_to_path(rx_ds, out_path, ts.uid(), false, &conflict) == SALUS_PACS_OK) {
+                                            std::lock_guard<std::mutex> lock(srv->mu);
+                                            srv->received_count += 1;
+                                            st = dimse::status_success;
+                                        } else if (conflict) {
+                                            st = dimse::status_error_unable_to_process;
+                                        } else {
+                                            st = dimse::status_refused_out_of_resources;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (raw_string_trimmed(rx_ds, kcenon::pacs::core::dicom_tag{0x0008, 0x0018}).empty()) {
-                        rx_ds.set_string(kcenon::pacs::core::dicom_tag{0x0008, 0x0018}, vr_type::UI, sop_inst);
-                    }
-                    const std::string out_path = srv->store_dir + "/" + sop_inst + ".dcm";
-                    if (write_dataset_part10_to_path(rx_ds, out_path, ts.uid()) == SALUS_PACS_OK) {
-                        std::lock_guard<std::mutex> lock(srv->mu);
-                        srv->received_count += 1;
-                        st = dimse::status_success;
-                    }
+                } catch (const std::bad_alloc&) {
+                    st = dimse::status_refused_out_of_resources;
                 }
                 auto rsp = dimse::make_c_store_rsp(msg.message_id(), sop_cls, sop_inst, st);
                 auto rsp_pdus = detail::encode_dimse_pdus(rx_pc, rsp, ts, send_pdu_limit);
@@ -1558,7 +2306,8 @@ void scp_handle_connection(const std::shared_ptr<DimseServerSlot>& srv, int cfd)
                     (void)scp_write_all(tr, rsp_pdus.value().data(), rsp_pdus.value().size(), now_ms() + 10000LL);
                 }
             } else {
-                const auto ab = pdu_encoder::encode_abort(abort_source::service_user, abort_reason::not_specified);
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
                 (void)scp_write_all(tr, ab.data(), ab.size(), now_ms() + 5000LL);
                 return;
             }
@@ -1613,6 +2362,9 @@ void scp_accept_loop(std::shared_ptr<DimseServerSlot> srv) {
 
 int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t port, const char* store_dir,
                          bool use_tls, const char* cert_pem, const char* key_pem, const char* ca_pem) {
+    if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
+        return SALUS_PACS_ERR_IO;
+    }
     std::string bare_host;
     if (!parse_bind_host(bind_host, bare_host) ||
         !is_valid_ae(ae_title) || port < 0 || port > 65535) {
@@ -1704,20 +2456,30 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
         if (::pipe(srv->wake_pipe) != 0) return SALUS_PACS_ERR_IO;
 
         int32_t handle = SALUS_PACS_ERR_FULL;
+        if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
+            srv->stop_and_join();
+            return SALUS_PACS_ERR_IO;
+        }
         {
             auto& reg = server_registry();
             std::lock_guard<std::mutex> lock(reg.mu);
             handle = reg.table.alloc_locked(std::shared_ptr<DimseServerSlot>(srv), SALUS_PACS_ERR_FULL);
         }
-        if (handle <= 0) return SALUS_PACS_ERR_FULL;
+        if (handle <= 0) {
+            srv->stop_and_join();
+            return SALUS_PACS_ERR_FULL;
+        }
 
         try {
             srv->worker = std::thread([srv]() { scp_accept_loop(srv); });
         } catch (...) {
-            auto& reg = server_registry();
-            std::lock_guard<std::mutex> lock(reg.mu);
-            std::shared_ptr<DimseServerSlot> dropped;
-            (void)reg.table.take_locked(handle, dropped);
+            if (!g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
+                auto& reg = server_registry();
+                std::lock_guard<std::mutex> lock(reg.mu);
+                std::shared_ptr<DimseServerSlot> dropped;
+                (void)reg.table.take_locked(handle, dropped);
+            }
+            srv->stop_and_join();
             return SALUS_PACS_ERR_IO;
         }
         static std::once_flag s_scp_atexit_once;
@@ -1730,30 +2492,440 @@ int32_t start_scp_common(const char* bind_host, const char* ae_title, int32_t po
     }
 }
 
-int32_t configure_scu_tls(kcenon::pacs::network::association_config& cfg,
-                          bool use_tls,
-                          const char* ca_pem,
-                          const char* client_cert_pem,
-                          const char* client_key_pem) {
-    if (!use_tls) return SALUS_PACS_OK;
-#ifndef PACS_WITH_TLS
-    (void)cfg; (void)ca_pem; (void)client_cert_pem; (void)client_key_pem;
-    return SALUS_PACS_ERR_IO;
-#else
-    if (!ca_pem || !*ca_pem) return SALUS_PACS_ERR_INVALID;
-    const bool has_cert = (client_cert_pem && *client_cert_pem);
-    const bool has_key = (client_key_pem && *client_key_pem);
-    if (has_cert != has_key) return SALUS_PACS_ERR_INVALID;
-    cfg.tls.enabled = true;
-    cfg.tls.min_version = kcenon::pacs::network::tls_config::tls_version::v1_3;
-    cfg.tls.verify_peer = true;
-    cfg.tls.ca_path = ca_pem;
-    if (has_cert) {
-        cfg.tls.cert_path = client_cert_pem;
-        cfg.tls.key_path = client_key_pem;
+int32_t scu_connect_transport(const char* host,
+                                const char* calling_ae,
+                                const char* called_ae,
+                                int32_t port,
+                                bool use_tls,
+                                const char* ca_pem,
+                                const char* client_cert_pem,
+                                const char* client_key_pem,
+                                int64_t deadline_ms,
+                                ScpConnTransport& out_tr) {
+    std::string bare_host;
+    if (!host || !*host || !parse_bind_host(host, bare_host) ||
+        !is_valid_ae(calling_ae) || !is_valid_ae(called_ae) ||
+        port <= 0 || port > 65535) {
+        return SALUS_PACS_ERR_INVALID;
     }
-    return SALUS_PACS_OK;
+    if (use_tls) {
+#ifndef PACS_WITH_TLS
+        (void)ca_pem; (void)client_cert_pem; (void)client_key_pem;
+        return SALUS_PACS_ERR_IO;
+#else
+        if (!ca_pem || !*ca_pem) return SALUS_PACS_ERR_INVALID;
+        const bool has_cert = (client_cert_pem && *client_cert_pem);
+        const bool has_key = (client_key_pem && *client_key_pem);
+        if (has_cert != has_key) return SALUS_PACS_ERR_INVALID;
 #endif
+    }
+
+    ensure_sigpipe_ignored();
+    char port_str[16];
+    std::snprintf(port_str, sizeof(port_str), "%d", port);
+    struct addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo* res = nullptr;
+    if (::getaddrinfo(bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
+        return SALUS_PACS_ERR_IO;
+    }
+    int fd = -1;
+    for (struct addrinfo* rp = res; rp != nullptr; rp = rp->ai_next) {
+        const int sfd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (sfd < 0) continue;
+        if (!set_nonblocking_and_nosigpipe(sfd)) {
+            ::close(sfd);
+            continue;
+        }
+        const int crc = ::connect(sfd, rp->ai_addr, rp->ai_addrlen);
+        if (crc == 0) {
+            fd = sfd;
+            break;
+        }
+        if (errno == EINPROGRESS) {
+            if (wait_fd_rw(sfd, true, deadline_ms)) {
+                int soerr = 0;
+                socklen_t slen = sizeof(soerr);
+                if (::getsockopt(sfd, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) {
+                    fd = sfd;
+                    break;
+                }
+            }
+        }
+        ::close(sfd);
+    }
+    ::freeaddrinfo(res);
+    if (fd < 0) return SALUS_PACS_ERR_IO;
+    out_tr.fd = fd;
+
+#ifdef PACS_WITH_TLS
+    if (use_tls) {
+        SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+        if (!ctx) return SALUS_PACS_ERR_IO;
+        out_tr.ctx = ctx;
+        if (SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1 ||
+            SSL_CTX_load_verify_locations(ctx, ca_pem, nullptr) != 1) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+        if (client_cert_pem && *client_cert_pem) {
+            if (SSL_CTX_use_certificate_chain_file(ctx, client_cert_pem) != 1 ||
+                SSL_CTX_use_PrivateKey_file(ctx, client_key_pem, SSL_FILETYPE_PEM) != 1 ||
+                SSL_CTX_check_private_key(ctx) != 1) {
+                return SALUS_PACS_ERR_INVALID;
+            }
+        }
+        SSL* ssl = SSL_new(ctx);
+        if (!ssl || SSL_set_fd(ssl, fd) != 1) {
+            if (ssl) SSL_free(ssl);
+            return SALUS_PACS_ERR_IO;
+        }
+        out_tr.ssl = ssl;
+        struct in_addr ip4{};
+        struct in6_addr ip6{};
+        const bool is_ip =
+            (::inet_pton(AF_INET, bare_host.c_str(), &ip4) == 1 ||
+             ::inet_pton(AF_INET6, bare_host.c_str(), &ip6) == 1);
+        if (!is_ip) (void)SSL_set_tlsext_host_name(ssl, bare_host.c_str());
+        const int id_ok = is_ip
+            ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), bare_host.c_str())
+            : X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), bare_host.c_str(), 0);
+        if (id_ok != 1) return SALUS_PACS_ERR_INVALID;
+        for (;;) {
+            if (now_ms() >= deadline_ms) return SALUS_PACS_ERR_IO;
+            ERR_clear_error();
+            const int rc = SSL_connect(ssl);
+            if (rc == 1) break;
+            const int err = SSL_get_error(ssl, rc);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                if (!wait_fd_rw(fd, err == SSL_ERROR_WANT_WRITE, deadline_ms)) return SALUS_PACS_ERR_IO;
+                continue;
+            }
+            return SALUS_PACS_ERR_IO;
+        }
+    }
+#endif
+    return SALUS_PACS_OK;
+}
+
+bool validate_raw_assoc_ac_pc(std::span<const uint8_t> raw_pdu,
+                               uint8_t expected_pc,
+                               std::string& out_ts) {
+    out_ts.clear();
+    if (raw_pdu.size() < 74u || raw_pdu[0] != 0x02u) return false;
+    const uint32_t pdu_len = (static_cast<uint32_t>(raw_pdu[2]) << 24) |
+                             (static_cast<uint32_t>(raw_pdu[3]) << 16) |
+                             (static_cast<uint32_t>(raw_pdu[4]) << 8) |
+                             static_cast<uint32_t>(raw_pdu[5]);
+    if (6u + static_cast<std::size_t>(pdu_len) != raw_pdu.size()) return false;
+    if (raw_pdu[6] != 0x00u || raw_pdu[7] != 0x01u) return false;
+
+    std::size_t pos = 74u;
+    std::size_t app_ctx_count = 0u;
+    std::size_t total_pc_count = 0u;
+    std::size_t expected_pc_count = 0u;
+    std::size_t max_pdu_count = 0u;
+    bool accepted = false;
+    while (pos + 4u <= raw_pdu.size()) {
+        const uint8_t itype = raw_pdu[pos];
+        const uint16_t ilen = static_cast<uint16_t>(
+            (static_cast<uint16_t>(raw_pdu[pos + 2u]) << 8) | raw_pdu[pos + 3u]);
+        pos += 4u;
+        if (static_cast<std::size_t>(ilen) > raw_pdu.size() - pos) return false;
+        const std::span<const uint8_t> item = raw_pdu.subspan(pos, ilen);
+        if (itype == 0x10u) {
+            ++app_ctx_count;
+            if (app_ctx_count != 1u || !check_assoc_uid_bytes(item)) return false;
+            std::size_t alen = item.size();
+            while (alen > 0u &&
+                   (item[alen - 1u] == static_cast<uint8_t>(' ') || item[alen - 1u] == 0u)) {
+                --alen;
+            }
+            if (std::string_view(reinterpret_cast<const char*>(item.data()), alen) !=
+                kDicomAppContextUid) {
+                return false;
+            }
+        } else if (itype == 0x50u) {
+            std::size_t spos = 0u;
+            while (spos + 4u <= static_cast<std::size_t>(ilen)) {
+                const uint8_t stype = item[spos];
+                const uint16_t slen = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(item[spos + 2u]) << 8) | item[spos + 3u]);
+                spos += 4u;
+                if (static_cast<std::size_t>(slen) > static_cast<std::size_t>(ilen) - spos) {
+                    return false;
+                }
+                if (stype == 0x51u) {
+                    ++max_pdu_count;
+                    if (max_pdu_count != 1u || slen != 4u) return false;
+                    const uint32_t max_pdu =
+                        (static_cast<uint32_t>(item[spos]) << 24) |
+                        (static_cast<uint32_t>(item[spos + 1u]) << 16) |
+                        (static_cast<uint32_t>(item[spos + 2u]) << 8) |
+                        static_cast<uint32_t>(item[spos + 3u]);
+                    if (max_pdu > 0u && max_pdu < 16u) return false;
+                }
+                spos += slen;
+            }
+            if (spos != static_cast<std::size_t>(ilen)) return false;
+        } else if (itype == 0x21u) {
+            if (ilen < 4u) return false;
+            ++total_pc_count;
+            const uint8_t pc_id = item[0];
+            const uint8_t result = item[2];
+            if (pc_id != expected_pc) return false;
+            ++expected_pc_count;
+            std::size_t spos = 4u;
+            std::size_t ts_count = 0u;
+            bool ts_valid = true;
+            std::string item_ts;
+            while (spos + 4u <= static_cast<std::size_t>(ilen)) {
+                const uint8_t stype = item[spos];
+                const uint16_t slen = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(item[spos + 2u]) << 8) | item[spos + 3u]);
+                spos += 4u;
+                if (static_cast<std::size_t>(slen) > static_cast<std::size_t>(ilen) - spos) {
+                    return false;
+                }
+                if (pc_id == expected_pc && result == 0u && stype == 0x40u) {
+                    ++ts_count;
+                    if (ts_count != 1u || slen == 0u || slen > 64u) {
+                        ts_valid = false;
+                    } else {
+                        std::size_t tlen = slen;
+                        while (tlen > 0u &&
+                               (item[spos + tlen - 1u] == static_cast<uint8_t>(' ') ||
+                                item[spos + tlen - 1u] == 0u)) {
+                            --tlen;
+                        }
+                        if (tlen == 0u) {
+                            ts_valid = false;
+                        } else {
+                            for (std::size_t k = 0u; k < tlen; ++k) {
+                                if (item[spos + k] == 0u) {
+                                    ts_valid = false;
+                                    break;
+                                }
+                            }
+                            if (ts_valid) {
+                                item_ts.assign(
+                                    reinterpret_cast<const char*>(item.data() + spos), tlen);
+                                if (!is_valid_uid_str(item_ts)) ts_valid = false;
+                            }
+                        }
+                    }
+                }
+                spos += slen;
+            }
+            if (spos != static_cast<std::size_t>(ilen)) return false;
+            if (pc_id == expected_pc && result == 0u) {
+                if (ts_count != 1u || !ts_valid ||
+                    (item_ts != kDicomTsExplicitLe && item_ts != kDicomTsImplicitLe)) {
+                    return false;
+                }
+                out_ts = std::move(item_ts);
+                accepted = true;
+            }
+        }
+        pos += ilen;
+    }
+    return pos == raw_pdu.size() && app_ctx_count == 1u &&
+           total_pc_count == 1u && expected_pc_count == 1u && accepted;
+}
+
+int32_t scu_exchange_dimse(const char* host,
+                           int32_t port,
+                           const char* calling_ae,
+                           const char* called_ae,
+                           const std::string& abstract_syntax,
+                           const std::string& expected_sop_inst,
+                           kcenon::pacs::network::dimse::command_field expected_rsp_cf,
+                           const kcenon::pacs::network::dimse::dimse_message& rq_msg,
+                           bool use_tls,
+                           const char* ca_pem,
+                           const char* client_cert_pem,
+                           const char* client_key_pem,
+                           int32_t timeout_ms) {
+    using namespace kcenon::pacs::encoding;
+    using namespace kcenon::pacs::network;
+    if (timeout_ms <= 0) return SALUS_PACS_ERR_INVALID;
+    const int64_t deadline = now_ms() + static_cast<int64_t>(timeout_ms);
+
+    ScpConnTransport tr;
+    const int32_t conn_rc = scu_connect_transport(
+        host, calling_ae, called_ae, port,
+        use_tls, ca_pem, client_cert_pem, client_key_pem, deadline, tr);
+    if (conn_rc != SALUS_PACS_OK) return conn_rc;
+
+    associate_rq rq_pdu;
+    rq_pdu.calling_ae_title = calling_ae;
+    rq_pdu.called_ae_title = called_ae;
+    rq_pdu.application_context = std::string(kDicomAppContextUid);
+    rq_pdu.presentation_contexts.emplace_back(
+        uint8_t{1},
+        abstract_syntax,
+        std::vector<std::string>{std::string(kDicomTsExplicitLe), std::string(kDicomTsImplicitLe)});
+    rq_pdu.user_info.max_pdu_length = kDefaultMaxPduSize;
+    rq_pdu.user_info.implementation_class_uid = std::string(kSalusImplUid);
+    rq_pdu.user_info.implementation_version_name = std::string(kSalusImplVer);
+
+    const auto rq_bytes = pdu_encoder::encode_associate_rq(rq_pdu);
+    if (!scp_write_all(tr, rq_bytes.data(), rq_bytes.size(), deadline)) return SALUS_PACS_ERR_IO;
+
+    std::vector<uint8_t> raw_pdu;
+    const ReadPduStatus ac_st = scp_read_full_pdu(tr, raw_pdu, deadline);
+    if (ac_st != ReadPduStatus::Ok) {
+        if (ac_st == ReadPduStatus::Oversized) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::invalid_pdu_parameter);
+            (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+        }
+        return SALUS_PACS_ERR_IO;
+    }
+    std::string raw_ts;
+    if (!validate_raw_assoc_ac_pc(raw_pdu, 1u, raw_ts)) return SALUS_PACS_ERR_IO;
+    auto dec_ac = pdu_decoder::decode(raw_pdu);
+    if (dec_ac.is_err() || !std::holds_alternative<associate_ac>(dec_ac.value())) {
+        return SALUS_PACS_ERR_IO;
+    }
+    const auto& ac = std::get<associate_ac>(dec_ac.value());
+    std::optional<transfer_syntax> accepted_ts;
+    std::size_t pc1_count = 0u;
+    for (const auto& pc : ac.presentation_contexts) {
+        if (pc.id == 1u) {
+            ++pc1_count;
+            if (pc.result == presentation_context_result::acceptance && pc.transfer_syntax == raw_ts) {
+                if (pc.transfer_syntax == kDicomTsExplicitLe) {
+                    accepted_ts = transfer_syntax::explicit_vr_little_endian;
+                } else if (pc.transfer_syntax == kDicomTsImplicitLe) {
+                    accepted_ts = transfer_syntax::implicit_vr_little_endian;
+                }
+            }
+        }
+    }
+    if (ac.presentation_contexts.size() != 1u || pc1_count != 1u || !accepted_ts.has_value()) {
+        return SALUS_PACS_ERR_IO;
+    }
+
+    uint32_t send_pdu_limit =
+        (ac.user_info.max_pdu_length >= 16u && ac.user_info.max_pdu_length < kDefaultMaxPduSize)
+            ? ac.user_info.max_pdu_length
+            : kDefaultMaxPduSize;
+    send_pdu_limit &= ~uint32_t{1u};
+    auto tx_pdus = detail::encode_dimse_pdus(uint8_t{1}, rq_msg, *accepted_ts, send_pdu_limit);
+    if (tx_pdus.is_err() ||
+        !scp_write_all(tr, tx_pdus.value().data(), tx_pdus.value().size(), deadline)) {
+        return SALUS_PACS_ERR_IO;
+    }
+
+    detail::dimse_assembler assembler([&](uint8_t pc_id) -> std::optional<transfer_syntax> {
+        return (pc_id == 1u) ? accepted_ts : std::nullopt;
+    });
+    std::vector<uint8_t> raw_cmd_bytes;
+
+    for (;;) {
+        const ReadPduStatus rx_st = scp_read_full_pdu(tr, raw_pdu, deadline);
+        if (rx_st != ReadPduStatus::Ok) {
+            if (rx_st == ReadPduStatus::Oversized) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::invalid_pdu_parameter);
+                (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+            }
+            return SALUS_PACS_ERR_IO;
+        }
+        auto dec = pdu_decoder::decode(raw_pdu);
+        if (dec.is_err()) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
+            (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+            return SALUS_PACS_ERR_IO;
+        }
+        auto& var = dec.value();
+        if (std::holds_alternative<abort_pdu>(var)) return SALUS_PACS_ERR_IO;
+        if (!std::holds_alternative<p_data_tf_pdu>(var)) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
+            (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+            return SALUS_PACS_ERR_IO;
+        }
+        auto& pdata = std::get<p_data_tf_pdu>(var);
+        if (pdata.pdvs.empty()) {
+            const auto ab = pdu_encoder::encode_abort(
+                abort_source::service_provider, abort_reason::unexpected_pdu);
+            (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+            return SALUS_PACS_ERR_IO;
+        }
+        for (std::size_t idx = 0u; idx < pdata.pdvs.size(); ++idx) {
+            auto& pdv = pdata.pdvs[idx];
+            if (pdv.context_id != 1u || !pdv.is_command ||
+                pdv.data.size() > detail::max_command_set_length ||
+                raw_cmd_bytes.size() > detail::max_command_set_length - pdv.data.size()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+                return SALUS_PACS_ERR_IO;
+            }
+            raw_cmd_bytes.insert(raw_cmd_bytes.end(), pdv.data.begin(), pdv.data.end());
+            auto msg_res = assembler.add(std::move(pdv));
+            if (msg_res.is_err()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+                return SALUS_PACS_ERR_IO;
+            }
+            if (!msg_res.value().has_value()) continue;
+            if (idx + 1u != pdata.pdvs.size()) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+                return SALUS_PACS_ERR_IO;
+            }
+
+            const uint8_t rx_pc = msg_res.value()->first;
+            const auto& msg = msg_res.value()->second;
+            if (rx_pc != 1u || msg.has_dataset() ||
+                validate_raw_top_level_dimse_bytes(raw_cmd_bytes, false, true) != RawDimseCheck::Ok) {
+                const auto ab = pdu_encoder::encode_abort(
+                    abort_source::service_provider, abort_reason::unexpected_pdu);
+                (void)scp_write_all(tr, ab.data(), ab.size(), deadline);
+                return SALUS_PACS_ERR_IO;
+            }
+            const auto& cs = msg.command_set();
+            const auto* cf_el = cs.get(dimse::tag_command_field);
+            const auto* mid_el = cs.get(kcenon::pacs::core::dicom_tag{0x0000, 0x0120});
+            const auto* dst_el = cs.get(dimse::tag_command_data_set_type);
+            const auto* st_el = cs.get(kcenon::pacs::core::dicom_tag{0x0000, 0x0900});
+            bool ok = (cf_el && cf_el->raw_data().size() == 2u &&
+                       mid_el && mid_el->raw_data().size() == 2u &&
+                       dst_el && dst_el->raw_data().size() == 2u &&
+                       st_el && st_el->raw_data().size() == 2u &&
+                       msg.command() == expected_rsp_cf &&
+                       msg.message_id_responded_to() == rq_msg.message_id() &&
+                       msg.status() == dimse::status_success);
+            if (ok) {
+                std::string rsp_uid;
+                if (cs.get(kcenon::pacs::core::dicom_tag{0x0000, 0x0002})) {
+                    if (inspect_uid_element(cs, kcenon::pacs::core::dicom_tag{0x0000, 0x0002}, rsp_uid) != UidElemState::ValidUi ||
+                        rsp_uid != abstract_syntax) {
+                        ok = false;
+                    }
+                }
+                if (ok && !expected_sop_inst.empty() && cs.get(kcenon::pacs::core::dicom_tag{0x0000, 0x1000})) {
+                    if (inspect_uid_element(cs, kcenon::pacs::core::dicom_tag{0x0000, 0x1000}, rsp_uid) != UidElemState::ValidUi ||
+                        rsp_uid != expected_sop_inst) {
+                        ok = false;
+                    }
+                }
+            }
+            const auto rel_rq = pdu_encoder::encode_release_rq();
+            if (scp_write_all(tr, rel_rq.data(), rel_rq.size(), deadline)) {
+                (void)scp_read_full_pdu(tr, raw_pdu, deadline);
+            }
+            return ok ? SALUS_PACS_OK : SALUS_PACS_ERR_IO;
+        }
+    }
 }
 
 int32_t scu_c_echo_impl(const char* host, int32_t port,
@@ -1767,37 +2939,12 @@ int32_t scu_c_echo_impl(const char* host, int32_t port,
     }
     try {
         using namespace kcenon::pacs::network;
-        association_config cfg;
-        cfg.calling_ae_title = calling_ae;
-        cfg.called_ae_title = called_ae;
-        cfg.proposed_contexts.emplace_back(
-            uint8_t{1},
-            std::string(kDicomVerificationSop),
-            std::vector<std::string>{std::string(kDicomTsExplicitLe), std::string(kDicomTsImplicitLe)});
-        const int32_t tls_rc = configure_scu_tls(cfg, use_tls, ca_pem, client_cert_pem, client_key_pem);
-        if (tls_rc != SALUS_PACS_OK) return tls_rc;
-
-        const auto timeout = std::chrono::milliseconds{timeout_ms};
-        auto conn = association::connect(host, static_cast<uint16_t>(port), cfg, timeout);
-        if (conn.is_err()) return SALUS_PACS_ERR_IO;
-
-        auto& assoc = conn.value();
         auto rq = dimse::make_c_echo_rq(1, kDicomVerificationSop);
-        const auto sent = assoc.send_dimse(1, rq);
-        if (sent.is_err()) {
-            (void)assoc.release(timeout);
-            return SALUS_PACS_ERR_IO;
-        }
-        auto rsp = assoc.receive_dimse(timeout);
-        (void)assoc.release(timeout);
-        if (rsp.is_err()) return SALUS_PACS_ERR_IO;
-
-        const auto& msg = rsp.value().second;
-        if (msg.command() != dimse::command_field::c_echo_rsp ||
-            msg.status() != dimse::status_success) {
-            return SALUS_PACS_ERR_IO;
-        }
-        return SALUS_PACS_OK;
+        return scu_exchange_dimse(
+            host, port, calling_ae, called_ae,
+            std::string(kDicomVerificationSop), std::string{},
+            dimse::command_field::c_echo_rsp, rq,
+            use_tls, ca_pem, client_cert_pem, client_key_pem, timeout_ms);
     } catch (...) {
         return SALUS_PACS_ERR_IO;
     }
@@ -1832,8 +2979,9 @@ int32_t scu_c_store_impl(const char* host, int32_t port,
                 std::array<uint8_t, 32> uid_key{};
                 if (!get_uid_hmac_key(uid_key)) return SALUS_PACS_ERR_IO;
                 char seed_buf[64];
-                std::snprintf(seed_buf, sizeof(seed_buf), "%p:%zu",
-                              static_cast<const void*>(&slot->ds), slot->ds.size());
+                std::snprintf(seed_buf, sizeof(seed_buf), "%p:%llu",
+                              static_cast<const void*>(&slot->ds),
+                              static_cast<unsigned long long>(slot->uid_gen));
                 sop_inst = hmac_remap_uid(uid_key, "cstore-default", seed_buf);
                 salus_sha256_wipe(uid_key.data(), uid_key.size());
             }
@@ -1844,45 +2992,23 @@ int32_t scu_c_store_impl(const char* host, int32_t port,
                 if (t.group() == 0x0002u) continue;
                 tx_ds.insert(el);
             }
+            if (raw_string_trimmed(tx_ds, dicom_tag{0x0008, 0x0016}).empty()) {
+                tx_ds.set_string(dicom_tag{0x0008, 0x0016},
+                                 kcenon::pacs::encoding::vr_type::UI, sop_class);
+            }
+            if (raw_string_trimmed(tx_ds, dicom_tag{0x0008, 0x0018}).empty()) {
+                tx_ds.set_string(dicom_tag{0x0008, 0x0018},
+                                 kcenon::pacs::encoding::vr_type::UI, sop_inst);
+            }
         }
 
-        association_config cfg;
-        cfg.calling_ae_title = calling_ae;
-        cfg.called_ae_title = called_ae;
-        cfg.proposed_contexts.emplace_back(
-            uint8_t{1},
-            sop_class,
-            std::vector<std::string>{std::string(kDicomTsExplicitLe), std::string(kDicomTsImplicitLe)});
-        const int32_t tls_rc = configure_scu_tls(cfg, use_tls, ca_pem, client_cert_pem, client_key_pem);
-        if (tls_rc != SALUS_PACS_OK) return tls_rc;
-
-        const auto timeout = std::chrono::milliseconds{timeout_ms};
-        auto conn = association::connect(host, static_cast<uint16_t>(port), cfg, timeout);
-        if (conn.is_err()) return SALUS_PACS_ERR_IO;
-
-        auto& assoc = conn.value();
-        const auto ctx_id = assoc.accepted_context_id(sop_class);
-        if (!ctx_id) {
-            (void)assoc.release(timeout);
-            return SALUS_PACS_ERR_IO;
-        }
         auto rq = dimse::make_c_store_rq(1, sop_class, sop_inst, dimse::priority_medium);
         rq.set_dataset(std::move(tx_ds));
-        const auto sent = assoc.send_dimse(*ctx_id, rq);
-        if (sent.is_err()) {
-            (void)assoc.release(timeout);
-            return SALUS_PACS_ERR_IO;
-        }
-        auto rsp = assoc.receive_dimse(timeout);
-        (void)assoc.release(timeout);
-        if (rsp.is_err()) return SALUS_PACS_ERR_IO;
-
-        const auto& msg = rsp.value().second;
-        if (msg.command() != dimse::command_field::c_store_rsp ||
-            msg.status() != dimse::status_success) {
-            return SALUS_PACS_ERR_IO;
-        }
-        return SALUS_PACS_OK;
+        return scu_exchange_dimse(
+            host, port, calling_ae, called_ae,
+            sop_class, sop_inst,
+            dimse::command_field::c_store_rsp, rq,
+            use_tls, ca_pem, client_cert_pem, client_key_pem, timeout_ms);
     } catch (...) {
         return SALUS_PACS_ERR_IO;
     }
@@ -1897,13 +3023,16 @@ const char* salus_rt_pacs_backend_name(void) {
 }
 
 int32_t salus_rt_dicom_new(void) {
+    if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return SALUS_PACS_ERR_IO;
     try {
         auto slot = std::make_shared<PacsSlot>();
+        slot->uid_gen = g_next_pacs_uid_gen.fetch_add(1u, std::memory_order_relaxed);
         slot->ds.set_string(
             kcenon::pacs::core::dicom_tag{0x0008, 0x0005},
             kcenon::pacs::encoding::vr_type::CS,
             "ISO_IR 192");
 
+        if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return SALUS_PACS_ERR_IO;
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
         return alloc_pacs_slot_locked(reg, std::move(slot));
@@ -2446,6 +3575,7 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
 }
 
 int32_t salus_rt_dicom_read_part10(const char* path) {
+    if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return SALUS_PACS_ERR_IO;
     if (!path || !*path) return SALUS_PACS_ERR_INVALID;
     struct stat st{};
     if (::stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
@@ -2477,8 +3607,10 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
         if (res.is_err()) return SALUS_PACS_ERR_BAD_DICM;
 
         auto slot = std::make_shared<PacsSlot>();
+        slot->uid_gen = g_next_pacs_uid_gen.fetch_add(1u, std::memory_order_relaxed);
         slot->ds = res.value().dataset();
 
+        if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return SALUS_PACS_ERR_IO;
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
         return alloc_pacs_slot_locked(reg, std::move(slot));
@@ -2518,6 +3650,7 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
 }
 
 int32_t salus_rt_dicom_free(int32_t handle) {
+    if (g_pacs_registry_destroyed.load(std::memory_order_acquire)) return SALUS_PACS_ERR_NOT_FOUND;
     std::shared_ptr<PacsSlot> removed;
     {
         auto& reg = registry();
@@ -2594,6 +3727,9 @@ int32_t salus_rt_dimse_scp_received_count(int32_t server_handle) {
 }
 
 int32_t salus_rt_dimse_scp_stop(int32_t server_handle) {
+    if (g_pacs_server_registry_destroyed.load(std::memory_order_acquire)) {
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
     try {
         std::shared_ptr<DimseServerSlot> server;
         {

@@ -1,0 +1,17 @@
+module cl70_fails_array_write_past_end;
+// claim: CL-70
+// rule: 배열 원소 대입에서도 길이와 같은 첨자 3은 범위 밖이므로 릴리스 빌드를 포함한 모든 실행기에서 쓰기 전에 패닉해야 한다. 읽기에만 경계 검사를 두고 첨자 쓰기 경로의 검사를 빠뜨리는 결함을 가려낸다
+// release
+// out: 10
+
+fn write_at(index: i32, next: i32) {
+    var values: [i32; 3] = [10, 20, 30];
+    values[0] = 10;
+    io::println(values[0]);
+    values[index] = next; // fails: E_RUNTIME
+    io::println("after");
+}
+
+fn main() {
+    write_at(3, 99);
+}

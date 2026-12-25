@@ -317,6 +317,8 @@ const Constant* Checker::named_constant(const Expr& e) const {
     if (!constant.exported && constant.pos.file != e.pos.file)
         fail(e.pos, "E_MODULE_PRIVATE", "`" + constant.name + "` is private to module `" +
              program_.modules.at(constant.pos.file).name + "`; declare it `export const` to use it from another module");
+    if (constant.is_test_only && !in_test_context(e.pos.file))
+        fail(e.pos, "E_PROFILE", "cannot use #[test_only] constant `" + constant.name + "` in product code [CL-20]");
     return &constant;
 }
 
@@ -324,6 +326,7 @@ ExprInfo Checker::evaluate_constant(const Constant& constant, Position use) {
     if (const auto it = constant_values_.find(&constant); it != constant_values_.end()) return it->second;
     if (!pending_constants_.insert(&constant).second)
         fail(use, "E_TYPE", "cyclic initializer for constant `" + constant.name + "`");
+    const TestOnlyDeclScope test_scope(*this, constant.is_test_only);
     const Type type = resolve_type(constant.type);
     ExprInfo value;
     if (!constant.initializer) {
@@ -334,11 +337,13 @@ ExprInfo Checker::evaluate_constant(const Constant& constant, Position use) {
     } else {
         const Expr& expr = *constant.initializer;
         if (is_unsigned_integer(type.kind)) {
-            check_const_unsigned(expr, type, true);
+            check_const_unsigned(expr, type);
             value = analysis_.exprs.at(&expr);
         } else {
-            if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
-                type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
+            if (type.kind != Kind::Int8 && type.kind != Kind::Int16 &&
+                type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
+                type.kind != Kind::Bool && type.kind != Kind::Char &&
+                type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
                 !is_terminology_code(type.kind) &&
                 (type.kind != Kind::Text || type.owned_text || type.text_view))
                 fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
@@ -373,7 +378,9 @@ void Checker::require_constant_expression(const Expr& e, const Scope* locals) co
     using K = Expr::Kind;
     if (e.kind == K::Name) {
         if (const auto* local = locals ? locals->find(e.text) : nullptr) {
-            if (local->constant_i32 || local->constant_unsigned || local->constant_i64 || local->constant_f32) return;
+            if (local->constant_i8 || local->constant_i16 || local->constant_i32 ||
+                local->constant_unsigned || local->constant_i64 || local->constant_char || local->constant_f32)
+                return;
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
         }
         if (builtin_nonfinite(e)) return;
@@ -382,7 +389,8 @@ void Checker::require_constant_expression(const Expr& e, const Scope* locals) co
         if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
         return;
     }
-    if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::CodeLiteral) return;
+    if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::Char ||
+        e.kind == K::String || e.kind == K::CodeLiteral) return;
     const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!" || e.text == "~");
     const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_bitwise_op(e.text) || is_short_circuit(e.text));
     const bool call = e.kind == K::Call && !e.closure_invocation;
@@ -396,7 +404,8 @@ void Checker::require_constant_expression(const Expr& e, const Scope* locals) co
 void Checker::require_constexpr_expression(const Expr& e) const {
     using K = Expr::Kind;
     switch (e.kind) {
-    case K::Name: case K::Number: case K::Boolean: case K::String: case K::CodeLiteral: case K::Unit:
+    case K::Name: case K::Number: case K::Boolean: case K::Char:
+    case K::String: case K::CodeLiteral: case K::Unit:
     case K::If: case K::Return:
         break;
     case K::Block:
@@ -435,7 +444,10 @@ void Checker::check_constant_call(const Function& fn, Position at) {
     if (depth == constexpr_depth_.end()) {
         constexpr_active_.push_back({&fn, 1});
         try {
-            require_constexpr_statements(fn.body);
+            {
+                const FunctionBodyContext boundary(*this, fn);
+                require_constexpr_statements(fn.body);
+            }
             check_body(fn);
         } catch (const Diagnostic&) {
             constexpr_active_.pop_back();
@@ -469,8 +481,11 @@ ExprInfo Checker::fold_constant_call(const Expr& e, const ExprInfo& info,
         value = std::move(returned.value);
     }
     ExprInfo folded = info;
+    folded.i8_literal = value.i8_literal;
+    folded.i16_literal = value.i16_literal;
     folded.i32_literal = value.i32_literal;
     folded.i64_literal = value.i64_literal;
+    folded.char_literal = value.char_literal;
     folded.f32_literal = value.f32_literal;
     folded.unsigned_literal = value.unsigned_literal;
     folded.constant_scalar = std::move(value.constant_scalar);
@@ -488,7 +503,10 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
             fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
         return info;
     }
-    if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nonfinite) return info;
+    if (info.i8_literal || info.i16_literal || info.i32_literal || info.i64_literal ||
+        info.unsigned_literal || info.char_literal || info.f32_literal || info.explicit_nonfinite)
+        return info;
+    if (e.kind == K::Char) { info.char_literal = e.char_value; return info; }
     if (e.kind == K::String) info.constant_scalar = e.text;
     else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
     else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
@@ -512,22 +530,51 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         return branch < e.args.size() ? fold_constant(e.args[branch], scope, remaining) : info;
     } else if (e.kind == K::Return) {
         throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
-    } else if (constexpr_cast(e)) {
+    } else if (e.kind == K::Cast && e.args.size() == 1 &&
+               (info.type.kind == Kind::Never || is_constexpr_cast_target(info.type, e.args.front()))) {
         const auto input = fold_constant(e.args.front(), scope, remaining);
+        if (info.type.kind == Kind::Never) return input;
         if (info.type.kind == Kind::Float32) {
-            info.constant_scalar = input.unsigned_literal ? static_cast<float>(*input.unsigned_literal) :
-                                                           std::get<float>(input.constant_scalar);
+            if (input.unsigned_literal) info.constant_scalar = static_cast<float>(*input.unsigned_literal);
+            else if (input.i8_literal) info.constant_scalar = static_cast<float>(*input.i8_literal);
+            else if (input.i16_literal) info.constant_scalar = static_cast<float>(*input.i16_literal);
+            else info.constant_scalar = std::get<float>(input.constant_scalar);
             info.explicit_nonfinite = input.explicit_nonfinite;
             return info;
         }
         if (info.type.kind == Kind::Number) {
             if (input.unsigned_literal) info.constant_scalar = static_cast<double>(*input.unsigned_literal);
+            else if (input.i8_literal) info.constant_scalar = static_cast<double>(*input.i8_literal);
+            else if (input.i16_literal) info.constant_scalar = static_cast<double>(*input.i16_literal);
             else if (input.i32_literal) info.constant_scalar = static_cast<double>(*input.i32_literal);
             else if (input.type.kind == Kind::Float32)
                 info.constant_scalar = static_cast<double>(std::get<float>(input.constant_scalar));
             else
                 info.constant_scalar = convert_unit_value(std::get<double>(input.constant_scalar),
                                                           info.number, info.offset);
+        } else if (info.type.kind == Kind::Char) {
+            info.char_literal = input.char_literal ? *input.char_literal
+                                                   : static_cast<std::uint32_t>(*input.unsigned_literal);
+        } else if (is_unsigned_integer(info.type.kind)) {
+            info.unsigned_literal = input.char_literal ? static_cast<std::uint64_t>(*input.char_literal)
+                                                       : *input.unsigned_literal;
+        } else if (info.type.kind == Kind::Int8) {
+            info.i8_literal = *input.i8_literal;
+        } else if (info.type.kind == Kind::Int16) {
+            if (input.i16_literal) info.i16_literal = *input.i16_literal;
+            else if (input.i8_literal) info.i16_literal = static_cast<std::int16_t>(*input.i8_literal);
+            else info.i16_literal = static_cast<std::int16_t>(*input.unsigned_literal);
+        } else if (info.type.kind == Kind::Int32 && !info.type.quantity) {
+            if (input.i32_literal) info.i32_literal = *input.i32_literal;
+            else if (input.i8_literal) info.i32_literal = static_cast<std::int32_t>(*input.i8_literal);
+            else if (input.i16_literal) info.i32_literal = static_cast<std::int32_t>(*input.i16_literal);
+            else info.i32_literal = static_cast<std::int32_t>(*input.unsigned_literal);
+        } else if (info.type.kind == Kind::Int64 && !info.type.quantity) {
+            if (input.i64_literal) info.i64_literal = *input.i64_literal;
+            else if (input.i32_literal) info.i64_literal = static_cast<std::int64_t>(*input.i32_literal);
+            else if (input.i16_literal) info.i64_literal = static_cast<std::int64_t>(*input.i16_literal);
+            else if (input.i8_literal) info.i64_literal = static_cast<std::int64_t>(*input.i8_literal);
+            else info.i64_literal = static_cast<std::int64_t>(*input.unsigned_literal);
         } else {
             try {
                 if (info.type.kind == Kind::Int64)
@@ -543,6 +590,10 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         const char op = e.text.front();
         const bool unary = e.kind == K::Unary;
         const auto eval_right = [&] { return fold_constant(e.args[1], scope, remaining); };
+        if (info.type.kind == Kind::Never) {
+            if (!unary) (void)eval_right();
+            return left;
+        }
         if (!unary && is_comparison(e.text)) {
             info.constant_scalar = constant_compare(e.text, left, eval_right());
         } else if (info.type.kind == Kind::Bool) {
@@ -550,6 +601,38 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
             if (unary) info.constant_scalar = !lhs;
             else if ((op == '&' && !lhs) || (op == '|' && lhs)) info.constant_scalar = lhs;
             else info.constant_scalar = std::get<bool>(eval_right().constant_scalar);
+        } else if (info.type.kind == Kind::Int8) {
+            try {
+                const auto lhs = *left.i8_literal;
+                if (!unary) {
+                    const auto rhs = *eval_right().i8_literal;
+                    info.i8_literal = is_bitwise_op(e.text) ? eval_i8_bit(e.text, lhs, rhs, e.pos)
+                                                            : eval_i8(op, lhs, rhs, e.pos);
+                } else if (op == '~') {
+                    info.i8_literal = static_cast<std::int8_t>(~lhs);
+                } else {
+                    info.i8_literal = op == '-' ? eval_i8('-', 0, lhs, e.pos) : lhs;
+                }
+            } catch (const Diagnostic& diagnostic) {
+                if (diagnostic.code != "E_RUNTIME") throw;
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+            }
+        } else if (info.type.kind == Kind::Int16) {
+            try {
+                const auto lhs = *left.i16_literal;
+                if (!unary) {
+                    const auto rhs = *eval_right().i16_literal;
+                    info.i16_literal = is_bitwise_op(e.text) ? eval_i16_bit(e.text, lhs, rhs, e.pos)
+                                                             : eval_i16(op, lhs, rhs, e.pos);
+                } else if (op == '~') {
+                    info.i16_literal = static_cast<std::int16_t>(~lhs);
+                } else {
+                    info.i16_literal = op == '-' ? eval_i16('-', 0, lhs, e.pos) : lhs;
+                }
+            } catch (const Diagnostic& diagnostic) {
+                if (diagnostic.code != "E_RUNTIME") throw;
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+            }
         } else if (info.type.kind == Kind::Int32) {
             try {
                 const auto lhs = *left.i32_literal;
@@ -617,10 +700,14 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
                         info.unsigned_literal = l32;
                     }
                 } else {
+                    const bool is_usize = info.type.kind == Kind::USize;
                     if (!unary) {
                         const auto rhs = *eval_right().unsigned_literal;
-                        info.unsigned_literal = is_bitwise_op(e.text) ? eval_u64_bit(e.text, lhs, rhs, e.pos)
-                                                                      : eval_u64(op, lhs, rhs, e.pos);
+                        info.unsigned_literal = is_bitwise_op(e.text)
+                            ? (is_usize ? eval_usize_bit(e.text, lhs, rhs, e.pos)
+                                        : eval_u64_bit(e.text, lhs, rhs, e.pos))
+                            : (is_usize ? eval_usize(op, lhs, rhs, e.pos)
+                                        : eval_u64(op, lhs, rhs, e.pos));
                     } else if (op == '~') {
                         info.unsigned_literal = ~lhs;
                     } else {
@@ -773,6 +860,7 @@ const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) 
 const StructInfo* Checker::vector_type_of(const Type& element, Position pos) const {
     const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
         widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
+        element.kind == Kind::USize || element.kind == Kind::Char ||
         (element.kind == Kind::Text && !element.text_view);
     const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
         element.structure->sync_kind == StructInfo::SyncKind::None &&
@@ -977,6 +1065,7 @@ const StructInfo& Checker::structure_instance(const StructInfo& origin, std::vec
     for (std::size_t i = 1; i < arguments.size(); ++i) info.extra_type_arguments.push_back(arguments[i]);
     active_structure_instances_.insert(&decl);
     try {
+        const TestOnlyDeclScope test_scope(*this, decl.is_test_only);
         const MethodTypeBinding binding = make_type_binding(params, arguments);
         const StructureFieldContext fields(*this, binding);
         collect_fields(info, decl.fields, decl.name);
@@ -1040,26 +1129,34 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         for (const auto raw_arg : raw_args) {
             resolved_args.push_back(scoped_type(raw_arg, pos));
         }
-        return &structure_instance(*origin, std::move(resolved_args), pos);
+        return check_test_only_type(&structure_instance(*origin, std::move(resolved_args), pos), pos);
     }
+    const auto resolve_if_alias = [&](const StructInfo* info) -> const StructInfo* {
+        check_test_only_type(info, pos);
+        if (info && info->decl && info->decl->type_alias) {
+            (void)resolve_type_alias(const_cast<StructInfo&>(*info), pos);
+        }
+        return info;
+    };
     const auto sep = path.find("::");
     if (sep == std::string::npos) {
         if (local_types_)
-            if (const auto* local = local_types_->find(path)) return *local;
+            if (const auto* local = local_types_->find(path)) return resolve_if_alias(*local);
         const auto it = analysis_.structures.find(scoped_name(pos.file, path));
-        if (it != analysis_.structures.end()) return &it->second;
+        if (it != analysis_.structures.end()) return resolve_if_alias(&it->second);
         if (concept_probe_ && path.starts_with("__salus_c")) {
             const auto wit = analysis_.structures.find(scoped_name(concept_probe_file_, path));
-            if (wit != analysis_.structures.end()) return &wit->second;
+            if (wit != analysis_.structures.end()) return resolve_if_alias(&wit->second);
         }
-        if (const auto* selected = selected_type(path, pos)) return selected;
+        if (const auto* selected = selected_type(path, pos)) return resolve_if_alias(selected);
         if (path == "Error") return checked_error_type().structure;
         if (path == "ParseError") return parse_error_type().structure;
         if (path == "LockError") return lock_error_type().structure;
         if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
         // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
         static const std::unordered_set<std::string_view> builtin = {
-            "void", "f64", "f32", "i32", "u64", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel",
+            "void", "f64", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+            "Duration", "bool", "char", "str", "String", "PatientId", "Range", "Channel",
             "Cell", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard", "LockError",
             "Code", atomic_name};
         if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
@@ -1070,7 +1167,7 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
     }
     const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2);
     if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
-    if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return info;
+    if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return resolve_if_alias(info);
     if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
     fail(pos, "E_NAME",
          "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
@@ -1137,11 +1234,143 @@ void Checker::require_visible(const Type& type, Position at, const std::string& 
     if (!structure) return;
     const Structure& decl = *structure->decl;
     if (decl.exported || decl.pos.file == at.file) return;
-    const std::string category = decl.range_type ? "type" : decl.variants ? "enum" : "struct";
+    const std::string category = (decl.range_type || decl.type_alias) ? "type" : decl.variants ? "enum" : "struct";
     fail(at, "E_MODULE_PRIVATE",
          what + " exposes `" + type_text(type) + "`, whose " + category +
              " is private to its module; the module must declare `export " + category + " " +
              decl.name + "` or keep such values inside the module");
+}
+
+void Checker::require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const {
+    const Type& leaf = leaf_type(type);
+    if (leaf.kind == Kind::RawPtr && leaf.element) {
+        require_exported_alias_target_visible(*leaf.element, at, alias_name);
+        return;
+    }
+    if ((leaf.kind == Kind::Cell || leaf.kind == Kind::Channel || leaf.kind == Kind::Phi) && leaf.element) {
+        require_exported_alias_target_visible(*leaf.element, at, alias_name);
+        return;
+    }
+    auto check_marker = [&](const std::shared_ptr<const CoordinateMarker>& marker_opt) {
+        if (!marker_opt) return;
+        const CoordinateMarker& marker = *marker_opt;
+        if (marker.local)
+            fail(at, "E_MODULE_PRIVATE",
+                 "exported type alias `" + alias_name + "` cannot refer to local coordinate marker `" + marker.name + "`");
+        const auto it = analysis_.structures.find(scoped_name(marker.file, marker.name));
+        if (it != analysis_.structures.end() && it->second.decl && !it->second.decl->exported) {
+            fail(at, "E_MODULE_PRIVATE",
+                 "exported type alias `" + alias_name + "` cannot refer to private type `" +
+                     it->second.decl->name + "` of the same module; declare it `export`");
+        }
+    };
+    if (leaf.kind == Kind::Point || leaf.kind == Kind::Affine) check_marker(leaf.frame.marker);
+    if (leaf.kind == Kind::Affine) check_marker(leaf.target.marker);
+    if (is_checked_result(leaf)) {
+        require_exported_alias_target_visible(result_success_type(*leaf.structure), at, alias_name);
+        require_exported_alias_target_visible(result_error_type(*leaf.structure), at, alias_name);
+        return;
+    }
+    if (is_option(leaf)) {
+        require_exported_alias_target_visible(option_payload(*leaf.structure), at, alias_name);
+        return;
+    }
+    const auto* structure = (leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue) ? leaf.structure : nullptr;
+    if (!structure) return;
+    if (structure->tuple) {
+        for (const Type& field : structure->fields)
+            require_exported_alias_target_visible(field, at, alias_name);
+        return;
+    }
+    if (structure->vector_element) {
+        require_exported_alias_target_visible(*structure->vector_element, at, alias_name);
+        return;
+    }
+    if (structure->arc) {
+        require_exported_alias_target_visible(structure->fields.front(), at, alias_name);
+        return;
+    }
+    if (structure->sync_kind != StructInfo::SyncKind::None) {
+        if (structure->sync_payload)
+            require_exported_alias_target_visible(*structure->sync_payload, at, alias_name);
+        return;
+    }
+    if (structure == checked_error_type().structure ||
+        structure == parse_error_type().structure ||
+        structure == lock_error_type().structure) {
+        return;
+    }
+    if (structure->type_argument) {
+        for (const auto& arg : structure->all_type_arguments())
+            require_exported_alias_target_visible(arg, at, alias_name);
+    }
+    if (!structure->decl || structure->decl->exported) return;
+    const std::string category = structure->decl->range_type ? "type" : structure->decl->variants ? "enum" : "struct";
+    fail(at, "E_MODULE_PRIVATE",
+         "exported type alias `" + alias_name + "` cannot refer to private " + category + " `" +
+             structure->decl->name + "` of the same module; declare it `export " + category + " " +
+             structure->decl->name + "`");
+}
+
+const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) const {
+    auto ensure_target_layout = [&](const Type& target) {
+        if (!structures_collected_ || !active_structure_instances_.empty()) return;
+        const Type& leaf = leaf_type(target);
+        if (leaf.kind == Kind::Struct && leaf.structure &&
+            leaf.structure->state == StructInfo::State::New &&
+            (!leaf.structure->decl || !leaf.structure->decl->type_parameter || leaf.structure->type_argument)) {
+            resolve_layout(const_cast<StructInfo&>(*leaf.structure), 0);
+        }
+    };
+    if (info.alias_state == StructInfo::AliasState::Resolved) {
+        ensure_target_layout(*info.aliased_type);
+        return *info.aliased_type;
+    }
+    if (info.alias_state == StructInfo::AliasState::Resolving)
+        fail(use_pos, "E_TYPE", "cyclic type alias `" + info.decl->name + "`");
+    info.alias_state = StructInfo::AliasState::Resolving;
+    struct AliasAttempt {
+        StructInfo& info;
+        ~AliasAttempt() {
+            if (info.alias_state != StructInfo::AliasState::Resolved)
+                info.alias_state = StructInfo::AliasState::None;
+        }
+    } attempt{info};
+    const TestOnlyDeclScope test_scope(*this, info.decl->is_test_only);
+    struct ModuleAliasScope {
+        const Checker& checker;
+        const LocalTypes* previous_locals;
+        const MethodTypeBinding* previous_binding;
+        ModuleAliasScope(const Checker& c)
+            : checker(c),
+              previous_locals(std::exchange(c.local_types_, nullptr)),
+              previous_binding(std::exchange(c.type_binding_, nullptr)) {}
+        ~ModuleAliasScope() {
+            checker.type_binding_ = previous_binding;
+            checker.local_types_ = previous_locals;
+        }
+    } mod_scope(*this);
+    Type resolved = scoped_type(info.decl->type_alias->name, info.decl->type_alias->pos);
+    if (leaf_type(resolved).kind == Kind::Closure)
+        fail(info.decl->type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+    if (info.decl->exported)
+        require_exported_alias_target_visible(resolved, info.decl->type_alias->pos, info.decl->name);
+    info.aliased_type = std::move(resolved);
+    info.alias_state = StructInfo::AliasState::Resolved;
+    info.state = StructInfo::State::Ready;
+    info.depth = 1;
+    ensure_target_layout(*info.aliased_type);
+    return *info.aliased_type;
+}
+
+const StructInfo* Checker::unwrap_alias_struct(const StructInfo* info, Position pos) const {
+    while (info && info->decl && info->decl->type_alias) {
+        const Type& target = resolve_type_alias(const_cast<StructInfo&>(*info), pos);
+        if ((target.kind != Kind::Struct && target.kind != Kind::RangeValue) || !target.structure)
+            return nullptr;
+        info = target.structure;
+    }
+    return info;
 }
 
 void Checker::resolve_layout(StructInfo& info, int nesting) const {
@@ -1219,10 +1448,115 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         for (const Type& field : variant.fields) include(field);
     info.state = StructInfo::State::Ready;
     if (info.decl->destructor && info.type_argument && !info.specialized_destructor) {
-        info.specialized_destructor =
-            &const_cast<Checker*>(this)->specialize_method(*info.decl->destructor, info.all_type_arguments(),
-                                                           info.decl->destructor->pos);
-        info.destructors.insert(info.destructors.begin(), info.specialized_destructor);
+        if (!declarations_collected_) {
+            deferred_destructor_layouts_.push_back(&info);
+        } else {
+            try {
+                info.specialized_destructor =
+                    &const_cast<Checker*>(this)->specialize_method(*info.decl->destructor, info.all_type_arguments(),
+                                                                   info.decl->destructor->pos);
+                info.destructors.insert(info.destructors.begin(), info.specialized_destructor);
+            } catch (...) {
+                info.state = StructInfo::State::New;
+                throw;
+            }
+        }
+    }
+}
+
+void Checker::finalize_deferred_destructors() {
+    if (deferred_destructor_layouts_.empty()) return;
+    struct ClearDeferred {
+        std::vector<StructInfo*>& list;
+        ~ClearDeferred() { list.clear(); }
+    } clear_deferred{deferred_destructor_layouts_};
+    for (std::size_t i = 0; i < deferred_destructor_layouts_.size(); ++i) {
+        StructInfo* info = deferred_destructor_layouts_[i];
+        if (!info || !info->decl || !info->decl->destructor || !info->type_argument || info->specialized_destructor) {
+            continue;
+        }
+        try {
+            info->specialized_destructor =
+                &specialize_method(*info->decl->destructor, info->all_type_arguments(), info->decl->destructor->pos);
+            info->destructors.insert(info->destructors.begin(), info->specialized_destructor);
+        } catch (...) {
+            info->state = StructInfo::State::New;
+            info->depth = 0;
+            info->destructors.clear();
+            info->protected_fields = false;
+            throw;
+        }
+    }
+    std::unordered_set<const StructInfo*> mutable_layouts;
+    auto collect_table = [&](auto& table) {
+        for (auto& entry : table) mutable_layouts.insert(&entry.second.info);
+    };
+    for (auto& [_, info] : analysis_.structures) mutable_layouts.insert(&info);
+    for (auto& [_, instances] : analysis_.structure_instances) {
+        for (auto& entry : instances) mutable_layouts.insert(&entry.second);
+    }
+    collect_table(analysis_.explicit_results);
+    collect_table(analysis_.options);
+    collect_table(analysis_.arcs);
+    collect_table(analysis_.mutexes);
+    collect_table(analysis_.mutex_guards);
+    collect_table(analysis_.rwlocks);
+    collect_table(analysis_.rwlock_read_guards);
+    collect_table(analysis_.rwlock_write_guards);
+    collect_table(analysis_.tuples);
+    collect_table(analysis_.vectors);
+    for (auto& [_, entry] : analysis_.inferred_results) mutable_layouts.insert(&entry.info);
+    for (auto& local : analysis_.local_structures) {
+        if (local) mutable_layouts.insert(&local->info);
+    }
+    std::unordered_set<const StructInfo*> refreshed;
+    auto refresh = [&](auto& self, StructInfo& info) -> void {
+        if (info.state != StructInfo::State::Ready || !mutable_layouts.contains(&info) || !refreshed.insert(&info).second) {
+            return;
+        }
+        info.destructors.clear();
+        std::unordered_set<const Function*> seen;
+        const Function* own_dtor = info.type_argument ? info.specialized_destructor
+                                                      : (info.decl && info.decl->destructor ? &*info.decl->destructor : nullptr);
+        if (own_dtor && seen.insert(own_dtor).second) info.destructors.push_back(own_dtor);
+        auto include_field = [&](const Type& field) {
+            const Type& leaf = leaf_type(field);
+            if (leaf.kind == Kind::Struct && leaf.structure && mutable_layouts.contains(leaf.structure)) {
+                self(self, const_cast<StructInfo&>(*leaf.structure));
+            }
+            if (const auto* targets = destructors_of(field)) {
+                for (const Function* dtor : *targets) {
+                    if (seen.insert(dtor).second) info.destructors.push_back(dtor);
+                }
+            }
+        };
+        for (const Type& field : info.fields) include_field(field);
+        if (info.vector_element) include_field(*info.vector_element);
+        if (info.sync_payload) include_field(*info.sync_payload);
+        for (const VariantInfo& variant : info.variants) {
+            for (const Type& field : variant.fields) include_field(field);
+        }
+    };
+    auto refresh_table = [&](auto& table) {
+        for (auto& entry : table) refresh(refresh, entry.second.info);
+    };
+    for (auto& [_, info] : analysis_.structures) refresh(refresh, info);
+    for (auto& [_, instances] : analysis_.structure_instances) {
+        for (auto& entry : instances) refresh(refresh, entry.second);
+    }
+    refresh_table(analysis_.explicit_results);
+    refresh_table(analysis_.options);
+    refresh_table(analysis_.arcs);
+    refresh_table(analysis_.mutexes);
+    refresh_table(analysis_.mutex_guards);
+    refresh_table(analysis_.rwlocks);
+    refresh_table(analysis_.rwlock_read_guards);
+    refresh_table(analysis_.rwlock_write_guards);
+    refresh_table(analysis_.tuples);
+    refresh_table(analysis_.vectors);
+    for (auto& [_, entry] : analysis_.inferred_results) refresh(refresh, entry.info);
+    for (auto& local : analysis_.local_structures) {
+        if (local) refresh(refresh, local->info);
     }
 }
 
@@ -1247,10 +1581,14 @@ BoundedRange Checker::resolve_bounded_range(const RangeTypeDeclaration& declarat
         const auto upper = parse_float32_bound(interval.args[1], type);
         return {type, checked_bounds(lower, upper, interval)};
     }
-    if (type.quantity || (type.kind != Kind::Int32 && type.kind != Kind::Int64 &&
-        (!is_unsigned_integer(type.kind) || type.kind == Kind::UInt64)))
-        fail(declaration.base.pos, "E_TYPE", "a range type requires f32 or a bare i32, i64, u8, u16 or u32 base");
-    const auto maximum = type.kind == Kind::Int32 ? std::numeric_limits<std::int32_t>::max() :
+    if (type.quantity || (type.kind != Kind::Int8 && type.kind != Kind::Int16 &&
+        type.kind != Kind::Int32 && type.kind != Kind::Int64 &&
+        (!is_unsigned_integer(type.kind) || type.kind == Kind::UInt64 || type.kind == Kind::USize)))
+        fail(declaration.base.pos, "E_TYPE",
+             "a range type requires f32 or a bare i8, i16, i32, i64, u8, u16 or u32 base");
+    const auto maximum = type.kind == Kind::Int8 ? std::numeric_limits<std::int8_t>::max() :
+        type.kind == Kind::Int16 ? std::numeric_limits<std::int16_t>::max() :
+        type.kind == Kind::Int32 ? std::numeric_limits<std::int32_t>::max() :
         is_unsigned_integer(type.kind) ? static_cast<std::int64_t>(unsigned_max(type.kind)) :
         std::numeric_limits<std::int64_t>::max();
     const auto bound = [&](const Expr& e) -> std::int64_t {
@@ -1280,10 +1618,7 @@ void Checker::collect_structures() {
             program_.modules.at(decl.pos.file).name == "std.net";
         if (!document_listener) require_user_structure_name(decl.name, decl.pos);
         if (decl.type_parameter) {
-            static const std::unordered_set<std::string_view> generic_builtins = {
-                "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec",
-                "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
-            if (generic_builtins.contains(decl.name))
+            if (is_reserved_generic_struct_name(decl.name))
                 fail(decl.pos, "E_NAME", "generic struct `" + decl.name + "` conflicts with a built-in type");
         }
         // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
@@ -1306,14 +1641,15 @@ void Checker::collect_structures() {
         if (decl.type_parameter) {
             if (decl.repr_c)
                 fail(decl.repr_pos.value_or(decl.pos), "E_TYPE", "#[repr(C)] does not support generic type parameters");
-            static const std::unordered_set<std::string_view> reserved = {
-                "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error",
-                "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             for (const auto& tp : decl.all_type_parameters()) {
                 require_user_structure_name(tp.name, tp.pos);
-                if (reserved.contains(tp.name))
-                    fail(tp.pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+                check_reserved_type_parameter_name(tp, "struct");
             }
+            continue;
+        }
+        const TestOnlyDeclScope test_scope(*this, decl.is_test_only);
+        if (decl.type_alias) {
+            (void)resolve_type_alias(info, decl.pos);
             continue;
         }
         if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
@@ -1334,7 +1670,8 @@ void Checker::collect_structures() {
     structures_collected_ = true;
     for (auto& entry : analysis_.structures) {
         auto& info = entry.second;
-        if (info.decl->type_parameter) continue;
+        if (info.decl->type_parameter || info.decl->type_alias) continue;
+        const TestOnlyDeclScope test_scope(*this, info.decl->is_test_only);
         resolve_layout(info, 0);
         if (info.repr_c) {
             if (info.decl->marker)
@@ -1360,18 +1697,27 @@ void Checker::collect_structures() {
                          "#[repr(C)] field `" + std::string(fname) + "` cannot use protected type `" + type_text(t) + "`");
                 }
                 switch (t.kind) {
-                case Kind::UInt8: case Kind::Bool:
+                case Kind::Int8: case Kind::UInt8: case Kind::Bool:
                     return {1u, 1u};
-                case Kind::UInt16:
+                case Kind::Int16: case Kind::UInt16:
                     return {2u, 2u};
                 case Kind::Int32: case Kind::UInt32: case Kind::Float32:
                     return {4u, 4u};
-                case Kind::Int64: case Kind::UInt64: case Kind::Number:
+                case Kind::Int64: case Kind::UInt64: case Kind::USize: case Kind::Number:
                     return {8u, 8u};
                 case Kind::RawPtr:
                     if (t.element && is_protected(*t.element)) {
                         fail(fpos, "E_PHI",
                              "#[repr(C)] pointer field `" + std::string(fname) + "` cannot point to protected type `" + type_text(*t.element) + "`");
+                    }
+                    if (t.element) {
+                        std::unordered_set<const StructInfo*> char_seen;
+                        if (type_contains_matching(
+                                *t.element, [](const Type& ct) { return ct.kind == Kind::Char; }, char_seen)) {
+                            fail(fpos, "E_TYPE",
+                                 "#[repr(C)] pointer field `" + std::string(fname) +
+                                     "` cannot point to Unicode scalar type `char`; use `u8` or `i8` for C `char`");
+                        }
                     }
                     return {8u, 8u};
                 case Kind::Array: {
@@ -1446,13 +1792,20 @@ void Checker::collect_structures() {
 }
 
 void Checker::declare_local_structure(const Statement& statement, LocalTypes& scope) {
-    const bool is_marker = !statement.omitted_structure_body && !statement.range_type;
+    const bool is_marker = !statement.omitted_structure_body && !statement.range_type && !statement.type_alias;
     if (statement.omitted_structure_body && !doc_omissions_)
         fail(*statement.omitted_structure_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
     require_user_structure_name(statement.name, statement.pos);
     if (scope.locals.contains(statement.name))
-        fail(statement.pos, "E_NAME", std::string(is_marker ? "marker" : "struct") +
+        fail(statement.pos, "E_NAME", std::string(statement.type_alias ? "type" : is_marker ? "marker" : "struct") +
              " `" + statement.name + "` is declared twice in this block");
+    std::optional<Type> aliased;
+    if (statement.type_alias) {
+        Type resolved = resolve_type(*statement.type_alias);
+        if (leaf_type(resolved).kind == Kind::Closure)
+            fail(statement.type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+        aliased = std::move(resolved);
+    }
     const auto range = statement.range_type ?
         std::optional{resolve_bounded_range(*statement.range_type)} : std::nullopt;
     const auto [definition, added] = local_declarations_.try_emplace(&statement, nullptr);
@@ -1466,7 +1819,12 @@ void Checker::declare_local_structure(const Statement& statement, LocalTypes& sc
     marker.declaration.marker = is_marker;
     marker.declaration.omitted_body = statement.omitted_structure_body;
     marker.declaration.range_type = statement.range_type;
+    marker.declaration.type_alias = statement.type_alias;
     marker.info.bounded_range = range;
+    if (aliased) {
+        marker.info.alias_state = StructInfo::AliasState::Resolved;
+        marker.info.aliased_type = std::move(aliased);
+    }
     const std::string& module = statement.pos.file == 0 ? program_.module_name :
                                 program_.modules.at(statement.pos.file).name;
     marker.info.decl = &marker.declaration;
@@ -1504,6 +1862,9 @@ void Checker::collect_signatures() {
 
     std::set<std::pair<std::uint32_t, std::string>> impl_method_keys;
     for (const ImplDecl& impl_decl : program_.impls) {
+        for (const FieldName& tp : impl_decl.type_parameters) {
+            check_reserved_type_parameter_name(tp, "impl");
+        }
         const std::string rec = impl_receiver_spelling(impl_decl);
         for (const std::string& mname : impl_decl.method_names) {
             impl_method_keys.emplace(impl_decl.pos.file, rec + "::" + mname);
@@ -1527,16 +1888,10 @@ void Checker::collect_signatures() {
                 fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
             if (fn.is_test)
                 fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
-            static const std::unordered_set<std::string_view> reserved = {
-                "_", "void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "bool", "str", "String",
-                "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
-                "Vec", "Arc", "Result", "Option", "Error",
-                "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             const auto tps = fn.all_type_parameters();
             const auto bounds = fn.all_type_bounds();
             for (const auto& tp : tps) {
-                if (reserved.contains(tp.name) || is_live_handle_name(tp.name))
-                    fail(tp.pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+                check_reserved_type_parameter_name(tp, fn.associated_type.empty() ? "function" : "method");
             }
             if (fn.associated_type.empty()) {
                 for (std::size_t idx = 0; idx < tps.size(); ++idx) {
@@ -1610,15 +1965,19 @@ void Checker::collect_signatures() {
         }
         if (!base_target)
             fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
+        check_test_only_type(base_target, impl_decl.target_pos);
+        base_target = unwrap_alias_struct(base_target, impl_decl.target_pos);
+        if (!base_target)
+            fail(impl_decl.target_pos, "E_TYPE", "type `" + impl_decl.target_type + "` in impl is not a struct or enum");
         if (base_target->decl->pos.file != impl_decl.pos.file && !base_target->decl->exported) {
             fail(impl_decl.target_pos, "E_MODULE_PRIVATE",
-                 "struct `" + impl_decl.target_type + "` is private to its module; declare it `export struct`");
+                 "struct `" + base_target->decl->name + "` is private to its module; declare it `export struct`");
         }
-        if (!base_target->decl->type_parameter && !impl_decl.target_type_args.empty()) {
+        if ((!base_target->decl->type_parameter || base_target->type_argument) && !impl_decl.target_type_args.empty()) {
             fail(impl_decl.target_pos, "E_TYPE",
                  "type `" + impl_decl.target_type + "` does not take type arguments");
         }
-        if (base_target->decl->type_parameter && impl_decl.target_type_args.empty()) {
+        if (base_target->decl->type_parameter && !base_target->type_argument && impl_decl.target_type_args.empty()) {
             fail(impl_decl.target_pos, "E_TYPE",
                  "generic type `" + impl_decl.target_type + "` requires type arguments in impl");
         }
@@ -1822,28 +2181,18 @@ void Checker::collect_signatures() {
             fail(impl_decl.pos, "E_TYPE",
                  "duplicate impl of `" + impl_decl.concept_name + "` for `" + receiver_name + "`");
     }
-    auto contains_range_value = [](auto& self, const Type& t, std::unordered_set<const StructInfo*>& seen) -> bool {
-        if (t.kind == Kind::RangeValue) return true;
-        if (t.kind == Kind::Array || t.kind == Kind::RawPtr) return t.element && self(self, *t.element, seen);
-        if (t.kind != Kind::Struct || !t.structure) return false;
-        if (!seen.insert(t.structure).second) return false;
-        if (t.structure->vector_element && self(self, *t.structure->vector_element, seen)) return true;
-        for (const Type& f : t.structure->fields)
-            if (self(self, f, seen)) return true;
-        for (const Type& a : t.structure->all_type_arguments())
-            if (self(self, a, seen)) return true;
-        for (const VariantInfo& v : t.structure->variants)
-            for (const Type& f : v.fields)
-                if (self(self, f, seen)) return true;
-        return false;
-    };
     const auto check_ffi_type = [&](Position pos, const Type& t) {
         if (is_protected(t)) {
             fail(pos, "E_PHI",
                  "extern \"C\" signature cannot use protected type `" + type_text(t) + "`");
         }
+        std::unordered_set<const StructInfo*> char_seen;
+        if (type_contains_matching(t, [](const Type& ct) { return ct.kind == Kind::Char; }, char_seen)) {
+            fail(pos, "E_TYPE",
+                 "extern \"C\" signature cannot use Unicode scalar type `char`; use `u8` or `i8` for C `char`");
+        }
         std::unordered_set<const StructInfo*> seen;
-        if (contains_range_value(contains_range_value, t, seen)) {
+        if (type_contains_matching(t, [](const Type& rt) { return rt.kind == Kind::RangeValue; }, seen)) {
             fail(pos, "E_TYPE",
                  "extern \"C\" signature cannot use range-constrained type `" + type_text(t) + "`");
         }
@@ -2218,10 +2567,15 @@ void Checker::collect_signatures() {
 }
 
 void Checker::collect_signature(const Function& fn) {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     if (fn.type_parameter && fn.is_constexpr)
         fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
     if (fn.type_parameter && fn.is_test)
         fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
+    if (fn.type_parameter) {
+        for (const auto& tp : fn.all_type_parameters())
+            check_reserved_type_parameter_name(tp, fn.associated_type.empty() ? "function" : "method");
+    }
     Signature sig;
     std::map<std::string, Position> seen;
     for (const Parameter& param : fn.params) {
@@ -2327,6 +2681,7 @@ void Checker::declare_local_function(const Function& fn, LocalFunctions& names) 
     if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
     if (!names.locals.emplace(fn.name, &fn).second)
         fail(fn.pos, "E_NAME", "function `" + fn.name + "` is declared twice in this block");
+    if (in_test_only_function()) test_only_locals_.insert(&fn);
     if (analysis_.signatures.contains(&fn)) return;
     collect_signature(fn);
     analysis_.local_functions.push_back(&fn);
@@ -2357,6 +2712,9 @@ void Checker::check_main() {
              "the program has no entry point; add `fn main() { ... }`");
     }
     const Function& fn = *it->second;
+    if (fn.is_test_only) {
+        fail(fn.pos, "E_PROFILE", "`main` cannot be marked #[test_only]");
+    }
     if (fn.type_parameter) {
         fail(fn.pos, "E_TYPE",
              "`main` cannot declare type parameters; declare it as `fn main()`");
@@ -2384,6 +2742,8 @@ void Checker::check_default(const Function& value, const Function& owner, std::s
         fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
     analysis_.signatures.emplace(&value, Signature{{}, expected});
     checking_defaults_.insert(&value);
+    const TestOnlyDeclScope test_scope(
+        *this, owner.is_test || owner.is_test_only || test_only_locals_.contains(&owner));
     const FunctionBodyContext boundary(*this, value, false, owner.local);
     const Expr& expression = value.default_expression();
     const Type actual = check_expected(expression, Scope{}, expected);
@@ -2417,6 +2777,7 @@ void Checker::check_function_body(const Function& fn) {
 }
 
 void Checker::check_body(const Function& fn) try {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
     const Signature& sig = analysis_.signatures.at(&fn);
     uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
@@ -2562,6 +2923,7 @@ void Checker::finish_result(const Type& success, Position pos) {
 }
 
 void Checker::infer_result(const Function& fn, Position at) try {
+    const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     auto [phase, added] = inference_.try_emplace(&fn, Inference::Checking);
     if (!added) {
         if (phase->second == Inference::Failed) fail(at, "E_TYPE", "cannot use the invalid inferred result of `" + fn.name + "`");
@@ -2681,7 +3043,9 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
 
 Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body,
-                          const Type* expect, std::size_t* checked_prefix) {
+                          const Type* expect, std::size_t* checked_prefix,
+                          bool defer_tail_literal, bool* statements_exited,
+                          const Expr* prelim_block_owner) {
     LocalDeclarations type_scope(local_types_);
     LocalDeclarations function_scope(local_functions_);
     const Function& fn = *current_function_;
@@ -2696,8 +3060,11 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             };
             if (!allow.has_risk || !trimmed_non_empty(allow.risk))
                 fail(allow.pos, "E_TYPE", "#[allow(plaintext)] requires a non-empty risk = \"...\" control ID");
-            if (!allow.has_phi || (allow.phi != "plaintext-accepted" && allow.phi != "no-phi"))
-                fail(allow.pos, "E_PHI", "#[allow(plaintext)] requires phi = \"plaintext-accepted\" or \"no-phi\"");
+            if (!allow.has_phi ||
+                (allow.phi != "plaintext-accepted" && allow.phi != "no-phi" && allow.phi != "review-export")) {
+                fail(allow.pos, "E_PHI",
+                     "#[allow(plaintext)] requires phi = \"plaintext-accepted\", \"no-phi\" or \"review-export\"");
+            }
         }
         Type value;
         switch (st.kind) {
@@ -2725,6 +3092,19 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             break;
         case Statement::Kind::Tail: {
             const Expr& expr = single_value(st);
+            if (defer_tail_literal) {
+                if (exits) {
+                    prelim_envs_[&expr] = snapshot_prelim_env(scope);
+                    ExprInfo deferred_info;
+                    deferred_info.type = number_type(Unit{}, false);
+                    deferred_info.prelim_deferred = true;
+                    record(expr, std::move(deferred_info));
+                    tail = simple_type(Kind::Never);
+                } else {
+                    tail = prelim_check_literal_tree(expr, scope);
+                }
+                break;
+            }
             if (function_body && fn.owned_future_body) {
                 tail = check_future_return(expr, scope, true);
                 break;
@@ -2751,7 +3131,13 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
         if (value.kind == Kind::Never) exits = true;
         if (checked_prefix) ++*checked_prefix;
     }
-    for (const Statement& st : statements) check_binding_use(st, scope);
+    if (defer_tail_literal && prelim_block_owner) {
+        prelim_envs_[prelim_block_owner] = snapshot_prelim_env(scope);
+    }
+    if (!(defer_tail_literal && !statements.empty() && statements.back().kind == Statement::Kind::Tail)) {
+        for (const Statement& st : statements) check_binding_use(st, scope);
+    }
+    if (statements_exited) *statements_exited = exits;
     return exits ? simple_type(Kind::Never) : tail;
 }
 
@@ -3238,7 +3624,10 @@ void Checker::mention_expr(const Expr& e, Mentions& m) {
         m.type_argument = true;
         mention_text(e.method_type_argument->name, m);
     }
-    mention_text(e.text, m);
+    if (e.kind != K::Number && e.kind != K::String && e.kind != K::Char &&
+        e.kind != K::Boolean && e.kind != K::Unit && e.kind != K::CodeLiteral) {
+        mention_text(e.text, m);
+    }
     mention_text(e.unit, m);
     mention_text(e.closure_result.name, m);
     for (const auto& field : e.fields) mention_text(field.name, m);
@@ -3849,6 +4238,7 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     fn.name = "<async-move@" + position_text(e.pos) + ">";
     fn.result = {e.pos, "void"};
     fn.is_async = fn.local = fn.owned_future_body = true;
+    fn.is_test_only = in_test_only_function();
     fn.body = e.body;
     Signature signature;
     signature.result = simple_type(Kind::Never); // 아직 반환형을 결정하지 않았다.
@@ -3920,6 +4310,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     closure.environment.info.state = StructInfo::State::Ready;
     fn.local = !moving;
     fn.is_async = e.closure_async;
+    fn.is_test_only = in_test_only_function();
     fn.annotated_move_closure = moving && !e.closure_result.name.empty();
     fn.body = e.body;
     Signature signature;
@@ -4185,15 +4576,17 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     ExprInfo constant;
     if (st.is_const) {
         bound = resolve_type(st.annotation);
-        if (is_i32_quantity(bound) || bound.kind == Kind::RangeValue) {
+        if (bound.kind == Kind::Int8 || bound.kind == Kind::Int16 || bound.kind == Kind::Char ||
+            is_i32_quantity(bound) || bound.kind == Kind::RangeValue) {
             require_constant_expression(value, &scope);
             require_signature_type(bound, check_constant_value(value, scope, bound), value.pos, "const initializer");
             auto folded = fold_constant(value);
             constant = folded;
             analysis_.exprs.at(&value) = std::move(folded);
         } else if (!is_unsigned_integer(bound.kind)) {
-            fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, u64, i32[unit] or a range type");
-        } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
+            fail(st.annotation.pos, "E_TYPE",
+                 "a block const requires i8, i16, u8, u16, u32, u64, usize, char, i32[unit] or a range type");
+        } else constant.unsigned_literal = check_const_unsigned(value, bound, &scope);
     } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
         if ((st.is_mutable && value.kind != Expr::Kind::MoveClosure) || in_cell_ || !st.annotation.name.empty())
             fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
@@ -4260,9 +4653,12 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     analysis_.locals.insert_or_assign(&st, bound);
     auto& binding = scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos)).first->second;
     binding.param_borrow = derived_param_borrow;
+    binding.constant_i8 = constant.i8_literal;
+    binding.constant_i16 = constant.i16_literal;
     binding.constant_i32 = constant.i32_literal;
     binding.constant_unsigned = constant.unsigned_literal;
     binding.constant_i64 = constant.i64_literal;
+    binding.constant_char = constant.char_literal;
     binding.constant_f32 = constant.f32_literal;
     return analysis_.exprs.at(&st.values.front()).type;
 }
@@ -4419,8 +4815,9 @@ Type Checker::record(const Expr& e, ExprInfo info) {
     info.parameter_default = current_function_ && current_function_->parameter_default;
     uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.shared_structure;
     // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
-    if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
-        e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
+    if (!info.prelim_deferred &&
+        (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+         e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct)) {
         for (const Expr& arg : e.args) {
             if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
                 info.type = simple_type(Kind::Never);

@@ -25,7 +25,7 @@
 | 문서 | 다루는 내용 |
 |---|---|
 | [시스템 아키텍처 가이드](architecture.ko.md) | 4계층 전체 스택, C++20 컴파일러 파이프라인, 3-엔진 실행 모델, 표준 라이브러리 계층, 상시 검증 레일 |
-| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 8종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터 비교 |
+| [kcenon 런타임 C ABI](runtime/kcenon-runtime-abi.ko.md) | 예외 없는 9종 `extern "C"` ABI 헤더 기반의 독립 C99 shim과 선택형 `kcenon` C++20/C++23 정적 어댑터 비교 |
 | [TUI 아키텍처 (`ADR-011`)](tui-architecture.ko.md) | 결정론적 Tier-0 ANSI 프레임버퍼와 패닉 시 터미널 복원 보장을 갖춘 Tier-1 `term::*` 선형 RAII 드라이버 |
 | [저장소 언어·의존성 경계](python-dependencies.ko.md) | Python 없는(Zero-Python) 컴파일러·런타임 코어(0%)와 Python QA 도구·독립 검증 오라클을 분리하는 4계층 아키텍처 |
 | [C 및 C++ 툴체인 의존성](cpp-dependencies.ko.md) | 외부 의존성 없는 C++20 컴파일러 빌드 요건, Clang 네이티브 링크 경로, 내장 암호 라이브러리 구성 |
@@ -58,6 +58,6 @@ v1(`Class A/B`) 및 장기(`Class C`, 3D 렌더링, GUI 기반) 목표 설계를
 | 영역 | 주요 문서 |
 |---|---|
 | **적격성 평가 전 가이드 및 보안 정책** | [안전 매뉴얼 (IEC 62304 Class A/B)](safety-manual.ko.md) · [보안 정책 및 CVD](../SECURITY.ko.md) |
-| **로드맵 및 의사결정** | [구현 로드맵](08-roadmap.ko.md) · [보수적 검토 기록](09-conservative-review.ko.md) · [아키텍처 결정 기록(`adr/`)](adr/README.ko.md) · [버전 관리·호환성 정책](versioning-policy.ko.md) · [이상 목록](anomalies.ko.md) |
-| **형식 명세** | [EBNF 핵심 문법](../spec/grammar.ebnf) · [문법 적합성](../spec/grammar-conformance.ko.md) · [Claim Ledger](../spec/claims.ko.md) · [진단 카탈로그](../spec/diagnostics.ko.md) · [게이트웨이 전이표](../spec/gateway-transitions.ko.md) · [P0 위해 분석](../spec/p0-hazards.ko.md) · [SOUP 목록](../spec/soup-inventory.ko.md) |
-| **사전 등록 및 검증 도구** | [사전 등록·벤치마크(`prereg/`)](prereg/g1-comparison.ko.md) · [문서·Claim 검사기](../tools/doccheck/README.ko.md) · [한국어 기술 용어집](korean-terminology.ko.md) · [선언적 테스트 정책](../tests/ui/declarative/README.md) |
+| **로드맵 및 의사결정** | [구현 로드맵](08-roadmap.ko.md) · [보수적 검토 기록](09-conservative-review.ko.md) · [저장소 종합 분석 (`b87359f`)](analysis-b87359f.ko.md) · [아키텍처 결정 기록(`adr/`)](adr/README.ko.md) · [버전 관리·호환성 정책](versioning-policy.ko.md) · [이상 목록](anomalies.ko.md) |
+| **형식 명세** | [EBNF 핵심 문법](../spec/grammar.ebnf) · [문법 적합성](../spec/grammar-conformance.ko.md) · [Claim Ledger](../spec/claims.ko.md) · [임상 표준 라이브러리 경계](../spec/clinical-stdlib-boundaries.ko.md) · [진단 카탈로그](../spec/diagnostics.ko.md) · [게이트웨이 전이표](../spec/gateway-transitions.ko.md) · [P0 위해 분석](../spec/p0-hazards.ko.md) · [SOUP 목록](../spec/soup-inventory.ko.md) |
+| **사전 등록 및 검증 도구** | [사전 등록·벤치마크(`prereg/`)](prereg/g1-comparison.ko.md) · [증거·문서 정합성 검증 (`#530`)](verification/evidence-parity-530.ko.md) · [비제품 모형·시뮬레이션 퇴역](verification/model-sim-retirement.ko.md) · [문서·Claim 검사기](../tools/doccheck/README.ko.md) · [한국어 기술 용어집](korean-terminology.ko.md) · [선언적 테스트 정책](../tests/ui/declarative/README.md) |

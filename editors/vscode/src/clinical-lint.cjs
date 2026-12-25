@@ -7,6 +7,17 @@ function isStdlibPath(filePath) {
   return /(?:^|\/)(?:stdlib\/salus|share\/salus\/stdlib\/salus)(?:\/|$)/.test(norm);
 }
 
+function buildClinicalLintArgs({ filePath, isProject = false, requireMain = true, includeStdlib = false, libraryFallback = false }) {
+  const useLibrary = !isProject && (libraryFallback || !requireMain);
+  return [
+    "lint",
+    "--json",
+    ...(useLibrary ? ["--library"] : []),
+    ...(includeStdlib ? ["--include-stdlib"] : []),
+    filePath
+  ];
+}
+
 // Parse `salus lint --json` output and filter out stdlib/foreign noise unless explicitly enabled.
 function parseClinicalLintOutput(stdout, targetFile, includeStdlib = false) {
   if (typeof stdout !== "string" || !stdout.trim()) return [];
@@ -117,14 +128,31 @@ function activateClinicalLint(context) {
       const cwd = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
       const lintCfg = vscode.workspace.getConfiguration("salus.lint", uri);
       const requireMain = lintCfg.get("requireMain", true);
-      const baseArgs = ["lint", "--json", ...(!isProject && !requireMain ? ["--library"] : []), uri.fsPath];
+      const includeStdlib = cfg.get("includeStdlib", false);
+      const baseArgs = buildClinicalLintArgs({
+        filePath: uri.fsPath,
+        isProject,
+        requireMain,
+        includeStdlib,
+        libraryFallback: false
+      });
       let res = await execJsonCommand(compiler, baseArgs, cwd, controller.signal);
       if (!controller.signal.aborted && res.code !== 0 && !res.stdout.trim() && isSal && requireMain) {
-        res = await execJsonCommand(compiler, ["lint", "--json", "--library", uri.fsPath], cwd, controller.signal);
+        res = await execJsonCommand(
+          compiler,
+          buildClinicalLintArgs({
+            filePath: uri.fsPath,
+            isProject,
+            requireMain,
+            includeStdlib,
+            libraryFallback: true
+          }),
+          cwd,
+          controller.signal
+        );
       }
       if (controller.signal.aborted) return [];
 
-      const includeStdlib = cfg.get("includeStdlib", false);
       const findings = parseClinicalLintOutput(res.stdout, uri.fsPath, includeStdlib);
       if (isProject) {
         collection.clear();
@@ -262,6 +290,7 @@ function activateClinicalLint(context) {
 
 module.exports = {
   isStdlibPath,
+  buildClinicalLintArgs,
   parseClinicalLintOutput,
   buildPlaintextReasonEdit,
   activateClinicalLint

@@ -15,7 +15,7 @@ make -C compiler/prototype test                                              # �
 python3 -IB tools/verify.py --full                                           # 저장소 전체 검증(examples 및 examples-e2e 포함)
 ```
 
-`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 85종 전부**(`run` `58`종은 기본 `--release` 및 추적 전용 사례 비릴리스 빌드, 루프백 MLLP/DICOM/병원 게이트웨이·실 `.dcm` 비식별화 CLI·`salus.db` StgCmt 저널 CLI·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `27`종은 디버그 및 `--release` 양쪽 빌드)를 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
+`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 85종 전부**(`run` `58`종은 기본 `--release` 및 추적 전용 사례 비릴리스 빌드, 루프백 MLLP/DICOM/병원 게이트웨이·실 `.dcm` 비식별화 CLI·`salus.db` StgCmt 저널 CLI·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `27`종은 디버그 및 `--release` 양쪽 빌드)를 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
 
 | 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
 |---|---|---|
@@ -36,7 +36,8 @@ python3 -IB tools/verify.py --full                                           # �
 | [integers.sal](integers.sal), [branches.sal](branches.sal), [logic.sal](logic.sal), [fibonacci.sal](fibonacci.sal) | 정수 연산, 분기, 단락 평가(short-circuit), 재귀, 구조체 |
 | [match.sal](match.sal), [enum.sal](enum.sal), [pattern_bindings.sal](pattern_bindings.sal), [string_patterns.sal](string_patterns.sal) | exhaustive `match`, 열거형 분해, `if let` / `let ... else`, 문자열 패턴 |
 | [loops.sal](loops.sal), [batch_latency.sal](batch_latency.sal), [arrays.sal](arrays.sal) | `while let`, `for` 범위/배열, `var` 누적 |
-| [contracts.sal](contracts.sal), [guards.sal](guards.sal), [cleanup_panic.sal](cleanup_panic.sal) | `pre`/`post` 계약, 정상 반환 및 패닉 시 RAII 해제 순서 |
+| [contracts.sal](contracts.sal), [guards.sal](guards.sal), [cleanup_panic.sal](cleanup_panic.sal), [reply_balance.sal](reply_balance.sal) | `pre`/`post` 계약, 정상 반환 및 패닉 시 RAII 해제 순서, `--trace-result`·`--record` 리플레이 |
+| [temperature.sal](temperature.sal) | 절대 눈금 온도(`Cel`, `[degF]`) vs. 온도 차이(`K`)와 명시적 `Cel::from_absolute` 변환 |
 | [channel.sal](channel.sal), [cpu_jobs.sal](cpu_jobs.sal), [windowed_jobs.sal](windowed_jobs.sal), [timeout.sal](timeout.sal), [atomic.sal](atomic.sal), [lost_update.sal](lost_update.sal) | 비동기 태스크, 채널, 우선순위 CPU job, 가상 시계 타임아웃, 원자 연산, 스케줄 탐색 |
 | [traceability.sal](traceability.sal) / [traceability.salproj](traceability.salproj) | 요구사항·위험 통제 추적성 (`salus trace`, `salus verify`) |
 | [language/](language/README.ko.md) | 입문용 문법·단위 실습 3종(포장 계획, 냉장 온도 기록, 검사 기록 분류) |

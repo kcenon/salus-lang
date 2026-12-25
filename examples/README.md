@@ -36,7 +36,8 @@ Run any file with `compiler/prototype/build/salus run <file>` or compare AST, MI
 | [integers.sal](integers.sal), [branches.sal](branches.sal), [logic.sal](logic.sal), [fibonacci.sal](fibonacci.sal) | Integer arithmetic, branching, short-circuit logic, recursion, structs |
 | [match.sal](match.sal), [enum.sal](enum.sal), [pattern_bindings.sal](pattern_bindings.sal), [string_patterns.sal](string_patterns.sal) | Exhaustive `match`, enum destructuring, `if let` / `let ... else`, string patterns |
 | [loops.sal](loops.sal), [batch_latency.sal](batch_latency.sal), [arrays.sal](arrays.sal) | `while let`, `for` ranges/arrays, `var` accumulation |
-| [contracts.sal](contracts.sal), [guards.sal](guards.sal), [cleanup_panic.sal](cleanup_panic.sal) | `pre`/`post` contracts, RAII drop ordering on normal return and panic |
+| [contracts.sal](contracts.sal), [guards.sal](guards.sal), [cleanup_panic.sal](cleanup_panic.sal), [reply_balance.sal](reply_balance.sal) | `pre`/`post` contracts, RAII drop ordering on normal return and panic, and `--trace-result` / `--record` replay |
+| [temperature.sal](temperature.sal) | Temperature scale points (`Cel`, `[degF]`) vs. signed intervals (`K`) and explicit `Cel::from_absolute` |
 | [channel.sal](channel.sal), [cpu_jobs.sal](cpu_jobs.sal), [windowed_jobs.sal](windowed_jobs.sal), [timeout.sal](timeout.sal), [atomic.sal](atomic.sal), [lost_update.sal](lost_update.sal) | Async tasks, channels, prioritized CPU jobs, virtual clock timeouts, atomics, schedule exploration |
 | [traceability.sal](traceability.sal) / [traceability.salproj](traceability.salproj) | Requirement/risk-control traceability (`salus trace`, `salus verify`) |
 | [language/](language/README.md) | Three introductory syntax and unit exercises (packaging plan, cold storage, inspection log) |

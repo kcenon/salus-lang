@@ -14,6 +14,8 @@ std::optional<std::string> read_bytes(std::istream& input);
 std::string format_number(double value);
 std::string format_float32(float value);
 std::string format_point(std::string_view type_name, const std::array<double, 3>& mm);
+std::string encode_utf8_scalar(std::uint32_t codepoint);
+std::string format_char_literal(std::uint32_t codepoint);
 std::string audit_line(std::string_view label);
 const char* validate_phi_reveal_reason(std::string_view reason);
 bool write_structured_audit_sink(std::string_view event_kind, std::string_view detail,

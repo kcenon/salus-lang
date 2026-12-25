@@ -32,15 +32,20 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, RawPtr, PointSpace, F32 };
+    enum Kind { Unit, I8, I16, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, USize, I64, Char, RawPtr, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
-constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32 || type == Type::U64; }
+constexpr bool is_unsigned_integer(Type type) {
+    return type == Type::U8 || type == Type::U16 || type == Type::U32 || type == Type::U64 || type == Type::USize;
+}
+constexpr bool is_signed_integer(Type type) {
+    return type == Type::I8 || type == Type::I16 || type == Type::I32 || type == Type::I64;
+}
 constexpr bool is_point(Type type) {
     return type.kind == Type::PointLps || type.kind == Type::PointRas || type.kind == Type::PointSpace;
 }
@@ -247,6 +252,7 @@ struct Function {
     bool result_borrowed = false;
     bool is_async = false;
     bool class_c_no_alloc = false;
+    bool is_test_only = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -573,6 +579,11 @@ struct BuildBackendOptions {
     std::vector<std::string> kcenon_adapters;
     std::string kcenon_prefix;
 };
+
+std::vector<std::string> resolve_kcenon_adapters_for_sources(const std::vector<std::string>& sources,
+                                                             bool has_tasks,
+                                                             const BuildBackendOptions& backend);
+std::vector<std::string> resolve_native_kcenon_adapters(const Module& module, const BuildBackendOptions& backend);
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,

@@ -15,6 +15,7 @@
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
+#include "navigation.hpp"
 #include "native_cell.hpp"
 #include "native_object.hpp"
 #include "pattern_coverage.hpp"
@@ -643,6 +644,26 @@ constexpr UnitRow kUnits[] = {
      "기호 자리의 '.'은 문자가 아니라 연산자로 알린다"},
     {"unit-power-compact-single", "m64.g", "g.m64",
      "인자 한도를 넘어 지수로 줄여 쓸 때 1제곱 기호에는 지수를 붙이지 않는다"},
+    {"unit-mmhg", "mmHg", "mm[Hg]", "임상 약칭 mmHg는 정규 UCUM mm[Hg]로 정규화한다"},
+    {"unit-mmhg-power", "mmHg2", "mm[Hg].mm[Hg]", "임상 약칭 mmHg 뒤의 지수 접미를 분리한다"},
+    {"unit-mmhg-cancel", "mmHg/mm[Hg]", "1", "mmHg와 mm[Hg]는 같은 단위로 상쇄된다"},
+    {"unit-hnsfu", "[hnsf'U]", "HU", "UCUM CT 감쇠 계수 [hnsf'U]를 HU로 정규화한다"},
+    {"unit-hnsfu-cancel", "[hnsf'U]/HU", "1", "[hnsf'U]와 HU는 같은 단위로 상쇄된다"},
+    {"unit-forbidden-CC", "CC",
+     "3:7: [E_UNIT] forbidden unit abbreviation 'CC' at character 1 of unit 'CC'; use 'mL' instead",
+     "대문자 약칭 CC도 거부하고 mL를 안내한다"},
+    {"unit-forbidden-U", "U",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'U' at character 1 of unit 'U'; write an explicit UCUM unit instead (UCUM 'U' is enzyme katal umol/min, not insulin units)",
+     "ISMP 금지 약칭 U를 거부한다"},
+    {"unit-forbidden-u", "u",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'u' at character 1 of unit 'u'; write an explicit UCUM unit instead (UCUM 'U' is enzyme katal umol/min, not insulin units)",
+     "ISMP 금지 약칭 u를 거부한다"},
+    {"unit-forbidden-IU", "IU",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'IU' at character 1 of unit 'IU'; write an explicit UCUM unit instead",
+     "ISMP 금지 약칭 IU를 거부한다"},
+    {"unit-forbidden-Iu", "Iu",
+     "3:7: [E_UNIT] forbidden ISMP unit abbreviation 'Iu' at character 1 of unit 'Iu'; write an explicit UCUM unit instead",
+     "ISMP 금지 약칭 Iu를 거부한다"},
 };
 
 std::string unit_or_error(std::string_view text) {
@@ -1008,9 +1029,10 @@ constexpr ManifestRow kManifests[] = {
     {"proj-missing-semicolon", "entry \"a.sal\"\n",
      "2:1: [E_PROJECT] expected ';' after the 'entry' path, found end of input", "세미콜론이 없다"},
     {"proj-unknown-key", "target \"a.sal\";\n",
-     "1:1: [E_PROJECT] unknown manifest key 'target'; expected 'entry', 'checks' or 'requirements'", "모르는 지시어"},
+     "1:1: [E_PROJECT] unknown manifest key 'target'; expected 'entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'",
+     "모르는 지시어"},
     {"proj-not-a-key", "\"a.sal\";\n",
-     "1:1: [E_PROJECT] expected a manifest key ('entry', 'checks' or 'requirements'), found a string literal",
+     "1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'), found a string literal",
      "지시어 없이 경로부터 쓴 경우"},
     {"proj-lexer-error", "entry \"a.sal\";\nchecks \"x;\n", "2:8: [E_SYNTAX] unterminated string literal; add a closing '\"'",
      "문자열 자체를 읽을 수 없으면 렉서의 E_SYNTAX다"},
@@ -2793,6 +2815,177 @@ void test_intrusive_arc_and_iterative_array_release() {
     table.check("array/iterative-release-100k", "iterative salus_array_release frees 100k nested nodes on worker stack", "true", yes(array_ok));
 }
 
+void test_test_only_and_type_aliases() {
+    Table table("test_only_and_type_aliases",
+                "compiler/prototype/frontend/{parse,navigation}.cpp, reload_interface.cpp");
+
+    const auto parsed_to = salus::parse(
+        "module u_test_only;\n"
+        "#[test_only] const LIMIT: i32 = 5;\n"
+        "#[test_only] type CountAlias = i32;\n"
+        "#[test_only] enum Flag { On, Off }\n"
+        "#[test_only] struct Mock { val: i32; fn read(&self) -> i32 { self.val } }\n"
+        "struct Live { v: i32; #[test_only] fn dbg(&self) -> i32 { self.v } }\n"
+        "#[test_only] fn helper() -> i32 { 1 }\n"
+        "fn main() {}\n");
+    const bool parse_ok =
+        parsed_to.constants.size() == 1 && parsed_to.constants[0].is_test_only &&
+        parsed_to.structures.size() == 4 &&
+        parsed_to.structures[0].is_test_only && parsed_to.structures[0].type_alias &&
+        parsed_to.structures[1].is_test_only &&
+        parsed_to.structures[2].is_test_only &&
+        !parsed_to.structures[3].is_test_only &&
+        parsed_to.functions.size() == 4 &&
+        parsed_to.functions[0].is_test_only &&
+        parsed_to.functions[1].is_test_only &&
+        parsed_to.functions[2].is_test_only &&
+        !parsed_to.functions[3].is_test_only;
+    table.check("parse/test-only-targets",
+                "#[test_only] marks const, type alias, enum, struct (+methods), and fn selectively",
+                "true", yes(parse_ok));
+
+    const auto parsed_alias = salus::parse(
+        "module u_alias;\n"
+        "type ModAlias = Vec<i32>;\n"
+        "fn main() {\n"
+        "    type LocalAlias = i32;\n"
+        "}\n");
+    const bool alias_ok =
+        parsed_alias.structures.size() == 1 &&
+        parsed_alias.structures[0].type_alias &&
+        parsed_alias.structures[0].type_alias->name == "Vec<i32>" &&
+        parsed_alias.functions.size() == 1 &&
+        parsed_alias.functions[0].body.size() == 1 &&
+        parsed_alias.functions[0].body[0].type_alias &&
+        parsed_alias.functions[0].body[0].type_alias->name == "i32";
+    table.check("parse/general-type-alias",
+                "module and local general type aliases populate type_alias on Structure and Statement",
+                "true", yes(alias_ok));
+
+    table.check("reload/test-only-flip",
+                "toggling #[test_only] on a function invalidates hot-reload compatibility",
+                "incompatible",
+                reload("module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
+                       "module m;\n#[test_only] fn helper() -> i32 { 1 }\nfn main() {}\n"));
+
+    table.check("reload/type-alias-target",
+                "changing a type alias target invalidates hot-reload compatibility",
+                "incompatible",
+                reload("module m;\ntype N = i32;\nfn main() {}\n",
+                       "module m;\ntype N = i64;\nfn main() {}\n"));
+
+    std::ostringstream nav_top;
+    salus::navigation::inspect("module nav_a;\ntype PairAlias = Vec<i32>;\nfn main() {}\n", nav_top);
+    table.check("nav/top-type-alias",
+                "navigation::inspect renders top-level general type alias description",
+                "true", yes(nav_top.str().find("type PairAlias = Vec<i32>") != std::string::npos));
+
+    std::ostringstream nav_local;
+    salus::navigation::inspect("module nav_b;\nfn main() { type LocalAlias = i32; }\n", nav_local);
+    table.check("nav/local-type-alias",
+                "navigation::inspect renders local general type alias description",
+                "true", yes(nav_local.str().find("type LocalAlias = i32") != std::string::npos));
+
+    const auto rel_mir = salus::mir::lower(salus::parse(
+        "module dev.rel_ir;\n"
+        "#[test_only] struct MockBuf { x: i32; ~MockBuf() { trace::audit(\"REL_DROP_STRIP\"); } }\n"
+        "struct LiveGuard { y: i32; ~LiveGuard() { trace::audit(\"REL_LIVE_KEEP\"); } }\n"
+        "#[test_only] fn mock_fn() -> i32 { let _m = MockBuf { x: 1 }; trace::audit(\"REL_FN_STRIP\"); 1 }\n"
+        "#[test] fn t_fn() { let _ = mock_fn(); }\n"
+        "fn main() {\n"
+        "    var v: Vec<LiveGuard> = Vec::<LiveGuard>::new();\n"
+        "    v.push(LiveGuard { y: 2 });\n"
+        "    let f = |n: i32| -> i32 { trace::audit(\"DEV_CLOSURE_KEEP\"); n + 1 };\n"
+        "    io::println(f(3));\n"
+        "}\n"));
+    std::ostringstream ir_nonrel, ir_rel;
+    salus::mir::emit_llvm(rel_mir, "rel.sal", ir_nonrel, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(rel_mir, "rel.sal", ir_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool nonrel_has =
+        ir_nonrel.str().find("REL_DROP_STRIP") != std::string::npos &&
+        ir_nonrel.str().find("REL_FN_STRIP") != std::string::npos &&
+        ir_nonrel.str().find("DEV_CLOSURE_KEEP") != std::string::npos &&
+        ir_nonrel.str().find("REL_LIVE_KEEP") != std::string::npos;
+    table.check("codegen/non-release-keeps-test-only-ir",
+                "non-release emit_llvm retains test_only and test IR alongside product and dev-closure IR",
+                "true", yes(nonrel_has));
+    const bool rel_stripped =
+        ir_rel.str().find("REL_DROP_STRIP") == std::string::npos &&
+        ir_rel.str().find("REL_FN_STRIP") == std::string::npos &&
+        ir_rel.str().find("DEV_CLOSURE_KEEP") != std::string::npos &&
+        ir_rel.str().find("REL_LIVE_KEEP") != std::string::npos;
+    table.check("codegen/release-strips-test-only-ir",
+                "release emit_llvm strips #[test]/#[test_only] IR & destructors while keeping Vec<T> dtor and dev non-test closure",
+                "true", yes(rel_stripped));
+}
+
+void test_stage4_features() {
+    Table table("stage4_ucum_and_release_hardening",
+                "compiler/prototype/frontend/{parse,units}.cpp, codegen/mir_llvm.cpp");
+
+    table.check("check/clinical-unit-aliases",
+                "salus::check accepts f64[mmHg] and f64[[hnsf'U]] and unifies them with mm[Hg] and HU",
+                "ok",
+                attempt([] {
+                    salus::check(salus::parse("module u_clin;\n"
+                                              "fn bp(x: f64[mmHg]) -> f64[mm[Hg]] { x }\n"
+                                              "fn hu(y: f64[[hnsf'U]]) -> f64[HU] { y }\n"
+                                              "fn main() {}\n"));
+                    return std::string("ok");
+                }));
+
+    const std::string outside_quote_err =
+        attempt([] {
+            salus::check(salus::parse("module u_quote;\nfn main() { let _ = a.'b'; }\n"));
+            return std::string("ok");
+        });
+    table.check("parse/unit-quote-scoped-to-brackets",
+                "single quote outside unit brackets triggers E_SYNTAX",
+                "true", yes(outside_quote_err.find("[E_SYNTAX]") != std::string::npos));
+
+    const auto sync_mir = salus::mir::lower(salus::parse("module u_sync;\nfn main() { io::println(1); }\n"));
+    std::ostringstream sync_dev, sync_rel;
+    salus::mir::emit_llvm(sync_mir, "sync.sal", sync_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(sync_mir, "sync.sal", sync_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool sync_ok =
+        sync_dev.str().find("salus_native_main_release") == std::string::npos &&
+        sync_dev.str().find("salus_release_harden") == std::string::npos &&
+        sync_rel.str().find("@salus_native_main_release(") != std::string::npos;
+    table.check("codegen/sync-release-hardening-entry",
+                "release emit_llvm routes sync main through @salus_native_main_release",
+                "true", yes(sync_ok));
+
+    const auto async_mir = salus::mir::lower(salus::parse("module u_async;\nasync fn main() { io::println(1); }\n"));
+    std::ostringstream async_dev, async_rel;
+    salus::mir::emit_llvm(async_mir, "async.sal", async_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(async_mir, "async.sal", async_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool async_ok =
+        async_dev.str().find("@salus_release_harden") == std::string::npos &&
+        async_rel.str().find("@salus_release_harden()") != std::string::npos;
+    table.check("codegen/async-release-hardening-call",
+                "release emit_llvm emits @salus_release_harden() in async @main and omits it in dev IR",
+                "true", yes(async_ok));
+
+    const auto async_res_mir = salus::mir::lower(salus::parse(
+        "module u_async_res;\n"
+        "async fn main() -> Result<void> {\n"
+        "    if env::arg_count() < 0 { return Err(Error::OutOfRange(0, 0, 1)); }\n"
+        "    return Ok(());\n"
+        "}\n"));
+    std::ostringstream async_res_dev, async_res_rel;
+    salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool async_res_ok =
+        async_res_dev.str().find("call i32 @salus_tasks_main_result(") != std::string::npos &&
+        async_res_dev.str().find("call i32 @salus_tasks_main_result_release(") == std::string::npos &&
+        async_res_dev.str().find("salus_release_harden") == std::string::npos &&
+        async_res_rel.str().find("call i32 @salus_tasks_main_result_release(") != std::string::npos &&
+        async_res_rel.str().find("call i32 @salus_tasks_main_result(") == std::string::npos;
+    table.check("codegen/async-result-dev-vs-release-hardening",
+                "dev emit_llvm calls @salus_tasks_main_result without hardening; release calls @salus_tasks_main_result_release",
+                "true", yes(async_res_ok));
+}
+
 } // namespace
 
 int main() {
@@ -2824,6 +3017,8 @@ int main() {
     test_decimal_f32();
     test_derive_clone();
     test_intrusive_arc_and_iterative_array_release();
+    test_test_only_and_type_aliases();
+    test_stage4_features();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

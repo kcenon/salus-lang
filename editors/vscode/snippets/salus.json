@@ -120,19 +120,19 @@
   },
   "Salus audited unsafe block": {
     "prefix": "sal-unsafe",
-    "description": "안전 근거 주석과 함께 unsafe 블록을 작성합니다.",
+    "description": "안전 근거(#[safety]) 속성과 함께 unsafe 블록을 작성합니다.",
     "body": [
+      "#[safety(\"${1:safety rationale}\")]",
       "unsafe {",
-      "\t// SAFETY: ${1:rationale}",
       "\t$0",
       "}"
     ]
   },
   "Salus allow plaintext attribute": {
     "prefix": "sal-allow-plaintext",
-    "description": "사유(reason)를 명시해 평문 사용 허용 속성을 선언합니다.",
+    "description": "위험 통제(risk), PHI 정책(phi), 사유(reason)를 명시해 평문 사용 허용 속성을 선언합니다.",
     "body": [
-      "#[allow(plaintext, reason = \"${1:non-PHI clinical rationale}\")]",
+      "#[allow(plaintext, risk = \"${1:HAZ-001}\", phi = \"${2|no-phi,plaintext-accepted,review-export|}\", reason = \"${3:non-PHI clinical rationale}\")]",
       "$0"
     ]
   },
