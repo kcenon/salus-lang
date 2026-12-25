@@ -691,6 +691,16 @@ private:
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
     }
 
+    static void check_reserved_type_parameter_name(const FieldName& tp, std::string_view kind_label) {
+        static const std::unordered_set<std::string_view> reserved = {
+            "_", "Range", "Cell", "Channel", "Vec", "Arc", "Result", "Option", "Error",
+            "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
+        if (is_reserved_primitive_or_builtin(tp.name) || reserved.contains(tp.name) ||
+            is_live_handle_name(tp.name))
+            fail(tp.pos, "E_NAME",
+                 "choose a " + std::string(kind_label) + " type parameter distinct from built-in types");
+    }
+
     template<class Scalar>
     static RangeBounds<Scalar> checked_bounds(Scalar lower, Scalar upper, const Expr& interval) {
         const bool inclusive = is_inclusive_range(interval.text);

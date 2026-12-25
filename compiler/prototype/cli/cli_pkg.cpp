@@ -963,7 +963,7 @@ int bindgen_command(int argc, char** argv) {
         return std::string(s.substr(a, b - a + 1));
     };
 
-    auto map_c_type = [&](std::string raw, int line) -> std::optional<std::string> {
+    auto map_c_type = [&](std::string raw, int line, bool emit_diag = true) -> std::optional<std::string> {
         raw = trim_sv(raw);
         bool is_const = false;
         if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
@@ -975,7 +975,8 @@ int bindgen_command(int argc, char** argv) {
             if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
         }
         if (raw.find('*') != std::string::npos) {
-            report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
+            if (emit_diag)
+                report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
             return std::nullopt;
         }
         std::string base;
@@ -987,8 +988,9 @@ int bindgen_command(int argc, char** argv) {
         else if (raw == "int16_t" || raw == "short" || raw == "short int") base = "i16";
         else if (raw == "uint8_t" || raw == "unsigned char" || (raw == "char" && is_ptr)) base = "u8";
         else if (raw == "char") {
-            report(path, {{line, 1}, "E_SYNTAX",
-                          "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
+            if (emit_diag)
+                report(path, {{line, 1}, "E_SYNTAX",
+                              "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
             return std::nullopt;
         }
         else if (raw == "uint16_t" || raw == "unsigned short" || raw == "unsigned short int") base = "u16";
@@ -997,9 +999,15 @@ int bindgen_command(int argc, char** argv) {
         else if (raw == "double") base = "f64";
         else if (raw == "float") base = "f32";
         else if (raw == "bool" || raw == "_Bool") base = "bool";
-        else if (raw.starts_with("struct ")) base = trim_sv(raw.substr(7));
-        else {
-            report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+        else if (raw.starts_with("struct ")) {
+            std::string tag = trim_sv(raw.substr(7));
+            if (tag.empty() || tag.find_first_of(" \t\r\n") != std::string::npos) {
+                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+                return std::nullopt;
+            }
+            base = std::move(tag);
+        } else {
+            if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
             return std::nullopt;
         }
         if (is_ptr) return (is_const ? "*const " : "*mut ") + base;
@@ -1059,17 +1067,25 @@ int bindgen_command(int argc, char** argv) {
                 const auto comma = params_raw.find(',', pos);
                 std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
                                                                    : params_raw.substr(pos, comma - pos));
-                const auto psplit = p.find_last_of(" \t*");
-                if (psplit == std::string::npos) {
-                    report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
-                    return exit_diagnosed;
+                if (const auto bare = map_c_type(p, line_no, false); bare) {
+                    d.params.emplace_back("arg" + std::to_string(idx), *bare);
+                } else {
+                    const auto psplit = p.find_last_of(" \t*");
+                    if (psplit == std::string::npos) {
+                        if (p == "char") {
+                            (void)map_c_type(p, line_no, true);
+                        } else {
+                            report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
+                        }
+                        return exit_diagnosed;
+                    }
+                    std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
+                    std::string pname = trim_sv(p.substr(psplit + 1));
+                    if (pname.empty()) pname = "arg" + std::to_string(idx);
+                    const auto ptype = map_c_type(ptype_raw, line_no, true);
+                    if (!ptype) return exit_diagnosed;
+                    d.params.emplace_back(pname, *ptype);
                 }
-                std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
-                std::string pname = trim_sv(p.substr(psplit + 1));
-                if (pname.empty()) pname = "arg" + std::to_string(idx);
-                const auto ptype = map_c_type(ptype_raw, line_no);
-                if (!ptype) return exit_diagnosed;
-                d.params.emplace_back(pname, *ptype);
                 ++idx;
                 if (comma == std::string::npos) break;
                 pos = comma + 1;

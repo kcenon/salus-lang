@@ -1655,26 +1655,23 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const auto eq_context = [&](const Expr& operand) {
         return std::max(option_literal_context(operand, scope), result_literal_context(operand, scope));
     };
-    const auto pure_int_literal = [](auto& self, const Expr& node) -> bool {
-        if (is_bare_integer(node)) return true;
-        if (node.kind == Expr::Kind::Unary && (node.text == "-" || node.text == "+" || node.text == "~"))
-            return !node.args.empty() && self(self, node.args.front());
-        if (node.kind == Expr::Kind::Binary && !is_comparison(node.text) && node.args.size() == 2)
-            return self(self, node.args[0]) && self(self, node.args[1]);
-        return false;
-    };
-    const bool literal_right_first = !want_i32 && (!expect || (expect->kind == Kind::Int32 && !expect->quantity)) &&
-                                     (op == "%" || bitwise) &&
-                                     pure_int_literal(pure_int_literal, lhs) &&
-                                     !pure_int_literal(pure_int_literal, rhs);
+    const bool literal_right_first = (op == "%" || bitwise) &&
+                                     is_integer_literal_tree(lhs) &&
+                                     !is_integer_literal_tree(rhs);
     const bool right_first = (equality && eq_context(lhs) > eq_context(rhs)) || literal_right_first;
-    Type right;
-    if (right_first) right = check_expr(rhs, scope);
     const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
                                               expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
                                               expect->kind == Kind::Int64 || expect->kind == Kind::UInt32 ||
                                               expect->kind == Kind::UInt64 || expect->kind == Kind::USize ||
                                               (bitwise && is_unsigned_integer(expect->kind))) ? expect : nullptr;
+    Type right;
+    if (right_first) {
+        right = check_expr(rhs, scope);
+        if (literal_right_first && right.kind == Kind::Number && !right.quantity) {
+            if (quantity_context) right = check_expected(rhs, scope, *quantity_context);
+            else if (integer_context) right = check_expr(rhs, scope, true);
+        }
+    }
     Type expected_carrier;
     const auto strip_borrow = [&](const Type& value) -> const Type& {
         expected_carrier = value;

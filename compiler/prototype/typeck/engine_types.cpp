@@ -937,20 +937,21 @@ bool is_bare_integer(const Expr& e) {
 // 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
 bool is_integer_literal_tree(const Expr& e) {
     if (e.kind == Expr::Kind::Unary) {
-        return e.text == "-" && is_integer_literal_tree(e.args.front());
+        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
+               is_integer_literal_tree(e.args.front());
     }
     if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
-        return is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
+        return e.args.size() == 2 && is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
     }
     if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
-        return is_integer_literal_tree(e.body.back().values.front());
+        return !e.body.back().values.empty() && is_integer_literal_tree(e.body.back().values.front());
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
         return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        return std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-            return is_integer_literal_tree(e.args[arm.value]);
+        return !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return arm.value < e.args.size() && is_integer_literal_tree(e.args[arm.value]);
         });
     }
     return is_bare_integer(e);

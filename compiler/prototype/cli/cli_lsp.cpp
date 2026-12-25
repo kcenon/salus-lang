@@ -447,8 +447,7 @@ bool is_reserved_or_unsupported_ident(std::string_view word) {
         "false",  "struct", "enum",      "impl",     "pub",    "use",     "const",  "constexpr",
         "static", "break",  "continue",  "self",     "Self",   "type",    "where",  "in",
         "trait",  "unsafe", "async",     "await",    "move",   "ref",     "dyn",    "crate",
-        "super",  "extern", "i8",        "i16",      "i128",   "isize",   "u128",   "usize",
-        "char",
+        "super",  "extern", "i128",   "isize",   "u128",
     };
     for (const std::string_view w : kReservedOrUnsupported) {
         if (w == word) return true;
@@ -2896,6 +2895,52 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
             } else if (c == '"') {
                 masked[i] = ' ';
                 st = State::StringLit;
+            } else if (c == '\'') {
+                const std::size_t n = masked.size();
+                std::size_t end = 0;
+                if (i + 1 < n && masked[i + 1] == '\\') {
+                    if (i + 2 < n) {
+                        const char esc = masked[i + 2];
+                        if ((esc == 'n' || esc == 'r' || esc == 't' || esc == '\\' || esc == '\'' ||
+                             esc == '"' || esc == '0') &&
+                            i + 3 < n && masked[i + 3] == '\'') {
+                            end = i + 3;
+                        } else if (esc == 'x' && i + 5 < n &&
+                                   std::isxdigit(static_cast<unsigned char>(masked[i + 3])) &&
+                                   std::isxdigit(static_cast<unsigned char>(masked[i + 4])) &&
+                                   masked[i + 5] == '\'') {
+                            end = i + 5;
+                        } else if (esc == 'u' && i + 4 < n && masked[i + 3] == '{') {
+                            std::size_t k = i + 4;
+                            while (k < n && (std::isxdigit(static_cast<unsigned char>(masked[k])) || masked[k] == '_'))
+                                ++k;
+                            if (k > i + 4 && k + 1 < n && masked[k] == '}' && masked[k + 1] == '\'') {
+                                end = k + 1;
+                            }
+                        }
+                    }
+                } else if (i + 1 < n && masked[i + 1] != '\n' && masked[i + 1] != '\r' && masked[i + 1] != '\'') {
+                    const unsigned char u = static_cast<unsigned char>(masked[i + 1]);
+                    std::size_t len = 0;
+                    if (u < 0x80) len = 1;
+                    else if ((u & 0xE0) == 0xC0) len = 2;
+                    else if ((u & 0xF0) == 0xE0) len = 3;
+                    else if ((u & 0xF8) == 0xF0) len = 4;
+                    if (len > 0 && i + 1 + len < n && masked[i + 1 + len] == '\'') {
+                        bool ok = true;
+                        for (std::size_t b = 1; b < len; ++b) {
+                            if ((static_cast<unsigned char>(masked[i + 1 + b]) & 0xC0) != 0x80) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) end = i + 1 + len;
+                    }
+                }
+                if (end > i) {
+                    for (std::size_t j = i; j <= end; ++j) masked[j] = ' ';
+                    i = end;
+                }
             }
             break;
         }

@@ -572,29 +572,58 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertEqual(ra.returncode, 0, ra.stderr)
                 self.assertEqual(ra.stdout, "65788\n")
 
-            # 2. Nested FFI & #[repr(C)] container/enum rejections
-            for label, code_str in [
-                ("ffi_cell_char", 'extern "C" { fn f() -> Cell<char>; }\nfn main() {}'),
-                ("ffi_channel_char", 'extern "C" { fn f(c: Channel<char>); }\nfn main() {}'),
-                ("ffi_arc_char", 'extern "C" { fn f(a: Arc<char>); }\nfn main() {}'),
-                ("ffi_opt_char", 'extern "C" { fn f() -> Option<char>; }\nfn main() {}'),
-                ("ffi_vec_char", 'extern "C" { fn f(v: Vec<char>); }\nfn main() {}'),
-                ("ffi_ptr_cell_char", 'extern "C" { fn f(p: *const Cell<char>); }\nfn main() {}'),
-                ("ffi_enum_char", 'enum E { C(char), N }\nextern "C" { fn f(p: *const E); }\nfn main() {}'),
-                ("ffi_cell_range", 'type B = i8 in -1..=1;\nextern "C" { fn f() -> Cell<B>; }\nfn main() {}'),
-                ("repr_enum_char", 'enum E { C(char), N }\n#[repr(C)]\nstruct S { p: *const E; }\nfn main() {}'),
-                ("repr_vec_char", '#[repr(C)]\nstruct S { p: *const Vec<char>; }\nfn main() {}'),
-                ("repr_cell_char", '#[repr(C)]\nstruct S { p: *const Cell<char>; }\nfn main() {}'),
+            # 2. Nested FFI & #[repr(C)] container/enum rejections + positive controls
+            for label, code_str, expect_msg in [
+                ("ffi_cell_char", 'extern "C" { fn f() -> Cell<char>; }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_channel_char", 'extern "C" { fn f(c: Channel<char>); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_ptr_arc_char", 'extern "C" { fn f(a: *const Arc<char>); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_ptr_opt_char", 'extern "C" { fn f() -> *const Option<char>; }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_ptr_vec_char", 'extern "C" { fn f(v: *const Vec<char>); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_ptr_cell_char", 'extern "C" { fn f(p: *const Cell<char>); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_enum_char", 'enum E { C(char), N }\nextern "C" { fn f(p: *const E); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_rec_node_char", 'struct Node { next: *const Node; ch: char; }\nextern "C" { fn f(p: *const Node); }\nfn main() {}', "Unicode scalar type `char`"),
+                ("ffi_cell_range", 'type B = i8 in -1..=1;\nextern "C" { fn f() -> Cell<B>; }\nfn main() {}', "range-constrained type"),
+                ("repr_enum_char", 'enum E { C(char), N }\n#[repr(C)]\nstruct S { p: *const E; }\nfn main() {}', "Unicode scalar type `char`"),
+                ("repr_vec_char", '#[repr(C)]\nstruct S { p: *const Vec<char>; }\nfn main() {}', "Unicode scalar type `char`"),
+                ("repr_cell_char", '#[repr(C)]\nstruct S { p: *const Cell<char>; }\nfn main() {}', "Unicode scalar type `char`"),
             ]:
                 bf = self.write_case(tmp, f"{label}.sal", f"module m;\n{code_str}\n")
                 rb = self.run_salus("check", str(bf))
                 self.assertNotEqual(rb.returncode, 0, f"{label} should fail")
+                self.assertIn(expect_msg, rb.stderr, f"{label}: {rb.stderr}")
 
-            # 3. Generic parameter shadowing & char literal in generic definition-site check
+            for label, code_str in [
+                ("ffi_ptr_arc_i8", 'extern "C" { fn f(a: *const Arc<i8>); }\nfn main() {}'),
+                ("ffi_ptr_opt_i8", 'extern "C" { fn f() -> *const Option<i8>; }\nfn main() {}'),
+                ("ffi_ptr_vec_i8", 'extern "C" { fn f(v: *const Vec<i8>); }\nfn main() {}'),
+                ("ffi_rec_node_i8", 'struct OkNode { next: *const OkNode; v: i8; }\nextern "C" { fn f(p: *const OkNode); }\nfn main() {}'),
+                ("repr_ptr_vec_i8", '#[repr(C)]\nstruct R { p: *const Vec<i8>; }\nfn main() {}'),
+            ]:
+                pf = self.write_case(tmp, f"{label}.sal", f"module m;\n{code_str}\n")
+                rp = self.run_salus("check", str(pf))
+                self.assertEqual(rp.returncode, 0, f"{label} should pass: {rp.stderr}")
+
+            # 3. Generic parameter shadowing (top-level, struct, local fn, generic impl) & char literal
             for tp in ("i8", "i16", "usize", "char"):
                 gf = self.write_case(tmp, f"shadow_fn_{tp}.sal", f"module m;\nfn id<{tp}>(x: {tp}) -> {tp} {{ x }}\nfn main() {{}}\n")
                 rg = self.run_salus("check", str(gf))
                 self.assertNotEqual(rg.returncode, 0, f"fn id<{tp}> should fail")
+                self.assertIn("[E_NAME]", rg.stderr)
+
+                lf = self.write_case(tmp, f"shadow_local_fn_{tp}.sal", f"module m;\nfn main() {{ fn f<{tp}>(x: {tp}) -> {tp} {{ x }} }}\n")
+                rlf = self.run_salus("check", str(lf))
+                self.assertNotEqual(rlf.returncode, 0, f"local fn f<{tp}> should fail")
+                self.assertIn("[E_NAME]", rlf.stderr)
+
+                imf = self.write_case(
+                    tmp,
+                    f"shadow_impl_{tp}.sal",
+                    f"module m;\nconcept Marker {{}}\nstruct Box<T> {{ x: T; }}\nimpl<{tp}> Marker for Box<{tp}> {{}}\nfn main() {{}}\n",
+                )
+                rim = self.run_salus("check", str(imf))
+                self.assertNotEqual(rim.returncode, 0, f"impl<{tp}> should fail")
+                self.assertIn("[E_NAME]", rim.stderr)
+
             sf = self.write_case(tmp, "shadow_struct_char.sal", "module m;\nstruct S<char> { v: i32; }\nfn main() {}\n")
             self.assertNotEqual(self.run_salus("check", str(sf)).returncode, 0)
 
@@ -607,31 +636,160 @@ class Stage7PrimitivesTests(unittest.TestCase):
             self.assertNotEqual(rlt.returncode, 0)
             self.assertIn("[E_TYPE]", rlt.stderr)
 
-            # 4. Transparent type aliases in const / constexpr & symmetric literal inference
+            # 4. Transparent type aliases in const / constexpr, symmetric literal inference, widening & match
             alias_sym = self.write_case(
                 tmp,
                 "alias_sym.sal",
                 "module demo.alias_sym;\n"
                 "type Small16 = i16;\n"
                 "type UniCh = char;\n"
+                "type A = i16;\n"
                 "const X8: i8 = -2;\n"
                 "const Y16: Small16 = X8 as Small16;\n"
                 "const MCH: UniCh = (65 as u8) as UniCh;\n"
                 "constexpr fn to_s16(v: i8) -> Small16 { v as Small16 }\n"
+                "constexpr fn widen(v: i8) -> i16 { v as A }\n"
                 "const Z16: Small16 = to_s16(-5);\n"
                 "fn main() {\n"
+                "    type A = bool;\n"
+                "    const V: i16 = widen(-1);\n"
                 "    let x8: i8 = 2;\n"
                 "    let s8: i8 = 1;\n"
+                "    let u8v: u8 = 6;\n"
                 "    let x16: i16 = 3;\n"
-                "    let u: usize = 3;\n"
+                "    let us: usize = 3;\n"
                 "    let a = 4 & x8;\n"
                 "    let b = (4 | x8) + (5 ^ x8) + (1 << s8) + (8 >> s8) + (7 % x8) + ((-7) % x8) + ((~0) & x8) + ((1 + 2) & x8);\n"
                 "    let c = (4 & x16) + (7 % x16);\n"
-                "    let d = (4 & u) + (1 << u);\n"
-                "    io::println(f\"{Y16}:{MCH}:{Z16}:{a}:{b}:{c}:{d}\");\n"
+                "    let d = (4 & us) + (1 << us);\n"
+                "    let blk = 1 << { 3 };\n"
+                "    let blk_stmt = 1 << { let k = 1.0; 3 };\n"
+                "    let cond = 7 % (if true { 3 } else { 4 });\n"
+                "    let mexpr = 7 % (match true { true => 3, false => 4 });\n"
+                "    let w1: i32 = (4 & u8v) as i32;\n"
+                "    let w2: i32 = ((4 & x8) as i32) + ((x8 & 4) as i32) + ((7 % x8) as i32) + ((1 << s8) as i32);\n"
+                "    let w3: i16 = (4 & x8) as i16;\n"
+                "    let w4: i64 = (4 & x8) as i64;\n"
+                "    let w5: u64 = (4 & us) as u64;\n"
+                "    let msubj: i32 = match (4 & x8) { 0 => 42, _ => 99 };\n"
+                "    io::println(f\"{Y16}:{MCH}:{Z16}:{V}:{a}:{b}:{c}:{d}:{blk}:{blk_stmt}:{cond}:{mexpr}:{w1}:{w2}:{w3}:{w4}:{w5}:{msubj}\");\n"
                 "}\n",
             )
-            self.assert_three_engines(alias_sym, "-2:A:-5:0:23:1:8\n")
+            self.assert_three_engines(alias_sym, "-2:A:-5:-1:0:23:1:8:8:8:1:1:4:3:0:0:0:42\n")
+
+            bad_sym = self.write_case(tmp, "bad_sym_narrow.sal", "module m;\nfn main() { let s: i8 = 2; let bad: i32 = 4 & s; }\n")
+            rb_sym = self.run_salus("check", str(bad_sym))
+            self.assertNotEqual(rb_sym.returncode, 0)
+            self.assertIn("[E_TYPE]", rb_sym.stderr)
+
+            # 5. Bindgen unnamed C scalar/pointer/struct parameters
+            hdr = tmp / "unnamed_scalars.h"
+            hdr.write_text(
+                "struct Handle;\n"
+                "int8_t f_unnamed(signed char, int8_t, unsigned char, short int, unsigned short int, size_t, const uint8_t*, struct Handle*);\n"
+                "void f_named(struct Handle* h, signed char x);\n",
+                encoding="utf-8",
+            )
+            rbg = self.run_salus("bindgen", str(hdr))
+            self.assertEqual(rbg.returncode, 0, rbg.stderr)
+            self.assertIn(
+                "fn f_unnamed(arg0: i8, arg1: i8, arg2: u8, arg3: i16, arg4: u16, arg5: usize, arg6: *const u8, arg7: *mut Handle) -> i8;",
+                rbg.stdout,
+            )
+            self.assertIn("fn f_named(h: *mut Handle, x: i8);", rbg.stdout)
+
+            bad_hdr = tmp / "unnamed_plain_char.h"
+            bad_hdr.write_text("int f_bad(char);\n", encoding="utf-8")
+            rbg_bad = self.run_salus("bindgen", str(bad_hdr))
+            self.assertNotEqual(rbg_bad.returncode, 0)
+            self.assertIn("plain C 'char' by value", rbg_bad.stderr)
+
+            # 6. LSP cross-file rename with char literals, UCUM apostrophe, quotes, UTF-16 & narrow scalar renames
+            lsp_dir = (tmp / "lsp_rename_ws").resolve()
+            lsp_dir.mkdir(exist_ok=True)
+            h_path = lsp_dir / "h.sal"
+            app_path = lsp_dir / "app.sal"
+            h_src = "module h;\nexport fn x() -> i32 { 7 }\n"
+            line_call = "    let e: char = '🏥'; io::println(x());"
+            app_src = (
+                "module app;\n"
+                "import h.{x};\n"
+                "fn main() {\n"
+                "    let hu: f64[[hnsf'U]] = 10.0[[hnsf'U]];\n"
+                "    let c: char = 'x';\n"
+                "    let q: char = '\"';\n"
+                f"{line_call}\n"
+                "}\n"
+            )
+            h_path.write_text(h_src, encoding="utf-8")
+            app_path.write_text(app_src, encoding="utf-8")
+            h_uri = h_path.as_uri()
+            app_uri = app_path.as_uri()
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+                    for body in (json.dumps(m).encode("utf-8") for m in msgs)
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            x_col_utf16 = len(line_call[:line_call.index("x()")].encode("utf-16-le")) // 2
+            x_msgs = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": lsp_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_uri, "languageId": "salus", "version": 1, "text": h_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_uri, "languageId": "salus", "version": 1, "text": app_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_uri}, "position": {"line": 1, "character": 10}, "newName": "val"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            app_edits = x_msgs[2]["result"]["changes"][app_uri]
+            app_lines_edited = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in app_edits)
+            self.assertEqual(app_lines_edited, [(1, 10, 11), (6, x_col_utf16, x_col_utf16 + 1)], app_edits)
+            self.assertNotIn(4, [e["range"]["start"]["line"] for e in app_edits])
+
+            local_r = lsp_dir / "local_r.sal"
+            local_src = "module local_r;\nfn main() {\n    let old_name: i32 = 1;\n    io::println(old_name);\n}\n"
+            local_r.write_text(local_src, encoding="utf-8")
+            local_uri = local_r.as_uri()
+            local_reqs = [
+                {"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"rootUri": lsp_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": local_uri, "languageId": "salus", "version": 1, "text": local_src}}},
+            ]
+            for rid, new_id in enumerate(("i8", "i16", "usize", "char", "i128"), start=11):
+                local_reqs.append({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "method": "textDocument/rename",
+                    "params": {"textDocument": {"uri": local_uri}, "position": {"line": 2, "character": 8}, "newName": new_id},
+                })
+            local_reqs.extend([
+                {"jsonrpc": "2.0", "id": 20, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            local_res = run_lsp_msgs(local_reqs)
+            for rid, new_id in ((11, "i8"), (12, "i16"), (13, "usize"), (14, "char")):
+                self.assertIn("result", local_res[rid], f"rename to {new_id}: {local_res[rid]}")
+                edits = local_res[rid]["result"]["changes"][local_uri]
+                self.assertTrue(len(edits) >= 2 and all(ed["newText"] == new_id for ed in edits))
+            self.assertIn("error", local_res[15])
+            self.assertEqual(local_res[15]["error"]["code"], -32602)
 
 
 if __name__ == "__main__":

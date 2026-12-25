@@ -444,7 +444,10 @@ void Checker::check_constant_call(const Function& fn, Position at) {
     if (depth == constexpr_depth_.end()) {
         constexpr_active_.push_back({&fn, 1});
         try {
-            require_constexpr_statements(fn.body);
+            {
+                const FunctionBodyContext boundary(*this, fn);
+                require_constexpr_statements(fn.body);
+            }
             check_body(fn);
         } catch (const Diagnostic&) {
             constexpr_active_.pop_back();
@@ -527,7 +530,8 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         return branch < e.args.size() ? fold_constant(e.args[branch], scope, remaining) : info;
     } else if (e.kind == K::Return) {
         throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
-    } else if (constexpr_cast(e)) {
+    } else if (e.kind == K::Cast && e.args.size() == 1 &&
+               is_constexpr_cast_target(info.type, e.args.front())) {
         const auto input = fold_constant(e.args.front(), scope, remaining);
         if (info.type.kind == Kind::Float32) {
             if (input.unsigned_literal) info.constant_scalar = static_cast<float>(*input.unsigned_literal);
@@ -1883,14 +1887,10 @@ void Checker::collect_signatures() {
                 fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
             if (fn.is_test)
                 fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
-            static const std::unordered_set<std::string_view> reserved = {
-                "_", "Range", "Cell", "Channel", "Vec", "Arc", "Result", "Option", "Error"};
             const auto tps = fn.all_type_parameters();
             const auto bounds = fn.all_type_bounds();
             for (const auto& tp : tps) {
-                if (is_reserved_primitive_or_builtin(tp.name) || reserved.contains(tp.name) ||
-                    is_live_handle_name(tp.name))
-                    fail(tp.pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+                check_reserved_type_parameter_name(tp, "method");
             }
             if (fn.associated_type.empty()) {
                 for (std::size_t idx = 0; idx < tps.size(); ++idx) {
@@ -1981,6 +1981,7 @@ void Checker::collect_signatures() {
                  "generic type `" + impl_decl.target_type + "` requires type arguments in impl");
         }
         for (const FieldName& tp : impl_decl.type_parameters) {
+            check_reserved_type_parameter_name(tp, "impl");
             const bool constrained = std::ranges::any_of(impl_decl.target_type_args, [&](const TypeRef& ref) {
                 return mentions_tp_token(ref.name, tp.name);
             });
@@ -2571,6 +2572,10 @@ void Checker::collect_signature(const Function& fn) {
         fail(fn.pos, "E_TYPE", "constexpr fn does not support type parameters");
     if (fn.type_parameter && fn.is_test)
         fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
+    if (fn.type_parameter) {
+        for (const auto& tp : fn.all_type_parameters())
+            check_reserved_type_parameter_name(tp, "method");
+    }
     Signature sig;
     std::map<std::string, Position> seen;
     for (const Parameter& param : fn.params) {
