@@ -3044,7 +3044,8 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
 Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body,
                           const Type* expect, std::size_t* checked_prefix,
-                          bool defer_tail_literal, bool* statements_exited) {
+                          bool defer_tail_literal, bool* statements_exited,
+                          const Expr* prelim_block_owner) {
     LocalDeclarations type_scope(local_types_);
     LocalDeclarations function_scope(local_functions_);
     const Function& fn = *current_function_;
@@ -3092,7 +3093,16 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
         case Statement::Kind::Tail: {
             const Expr& expr = single_value(st);
             if (defer_tail_literal) {
-                tail = prelim_check_literal_tree(expr, scope);
+                if (exits) {
+                    prelim_envs_[&expr] = snapshot_prelim_env(scope);
+                    ExprInfo deferred_info;
+                    deferred_info.type = number_type(Unit{}, false);
+                    deferred_info.prelim_deferred = true;
+                    record(expr, std::move(deferred_info));
+                    tail = simple_type(Kind::Never);
+                } else {
+                    tail = prelim_check_literal_tree(expr, scope);
+                }
                 break;
             }
             if (function_body && fn.owned_future_body) {
@@ -3121,7 +3131,12 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
         if (value.kind == Kind::Never) exits = true;
         if (checked_prefix) ++*checked_prefix;
     }
-    for (const Statement& st : statements) check_binding_use(st, scope);
+    if (defer_tail_literal && prelim_block_owner) {
+        prelim_envs_[prelim_block_owner] = snapshot_prelim_env(scope);
+    }
+    if (!(defer_tail_literal && !statements.empty() && statements.back().kind == Statement::Kind::Tail)) {
+        for (const Statement& st : statements) check_binding_use(st, scope);
+    }
     if (statements_exited) *statements_exited = exits;
     return exits ? simple_type(Kind::Never) : tail;
 }
@@ -4800,8 +4815,9 @@ Type Checker::record(const Expr& e, ExprInfo info) {
     info.parameter_default = current_function_ && current_function_->parameter_default;
     uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.shared_structure;
     // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
-    if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
-        e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
+    if (!info.prelim_deferred &&
+        (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+         e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct)) {
         for (const Expr& arg : e.args) {
             if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
                 info.type = simple_type(Kind::Never);

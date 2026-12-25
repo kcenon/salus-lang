@@ -1772,7 +1772,7 @@ int bindgen_command(int argc, char** argv) {
         while (spec_start < toks.size() && is_storage_or_spec(toks[spec_start])) ++spec_start;
         if (spec_start < toks.size() && toks[spec_start] == "struct" &&
             (paren_tok == toks.size() || brace_tok < paren_tok)) {
-            if (brace_tok < toks.size()) {
+            if (brace_tok == spec_start + 1 || brace_tok == spec_start + 2) {
                 std::optional<std::string> outer_tag;
                 if (brace_tok == spec_start + 2) {
                     if (!is_valid_tag(toks[spec_start + 1])) {
@@ -1782,10 +1782,6 @@ int bindgen_command(int argc, char** argv) {
                     }
                     outer_tag = toks[spec_start + 1];
                     if (!register_file_scope_tag(*outer_tag, true, false, line_no)) return exit_diagnosed;
-                } else if (brace_tok != spec_start + 1) {
-                    report(path, {{line_no, 1}, "E_SYNTAX",
-                                  "invalid C struct declaration '" + raw_line + "' in bindgen"});
-                    return exit_diagnosed;
                 }
 
                 const auto open_brace = line.find('{');
@@ -1822,14 +1818,28 @@ int bindgen_command(int argc, char** argv) {
                 }
                 line = qual_prefix + "struct " + *outer_tag + " " + suffix;
             } else {
-                if (toks.size() != spec_start + 3 || toks[spec_start + 2] != ";" ||
-                    !is_valid_tag(toks[spec_start + 1])) {
+                if (spec_start + 1 >= toks.size() || !is_valid_tag(toks[spec_start + 1])) {
                     report(path, {{line_no, 1}, "E_SYNTAX",
                                   "invalid C opaque struct declaration '" + raw_line + "' in bindgen"});
                     return exit_diagnosed;
                 }
-                if (!register_file_scope_tag(toks[spec_start + 1], false, true, line_no)) return exit_diagnosed;
-                continue;
+                if (spec_start == 0 && toks.size() == 3 && toks[2] == ";") {
+                    if (!register_file_scope_tag(toks[1], false, true, line_no)) return exit_diagnosed;
+                    continue;
+                }
+                if (spec_start + 2 < toks.size()) {
+                    std::vector<std::string> suf_toks(
+                        toks.begin() + static_cast<std::ptrdiff_t>(spec_start + 2), toks.end());
+                    if (is_valid_decl_suffix(suf_toks)) {
+                        if (!register_file_scope_tag(toks[spec_start + 1], false, false, line_no)) {
+                            return exit_diagnosed;
+                        }
+                        continue;
+                    }
+                }
+                report(path, {{line_no, 1}, "E_SYNTAX",
+                              "invalid C opaque struct declaration '" + raw_line + "' in bindgen"});
+                return exit_diagnosed;
             }
         } else if (brace_tok < toks.size() && paren_tok == toks.size()) {
             if (!scan_struct_tags_in_tokens(toks, line_no)) return exit_diagnosed;

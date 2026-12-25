@@ -1095,11 +1095,11 @@ bool diverges_expr_impl(const Expr& e) {
     }
 }
 
+} // namespace
+
 bool may_diverge_expr(const Expr& e) {
     return diverges_expr_impl<true>(e);
 }
-
-} // namespace
 
 bool is_diverging_expr(const Expr& e) {
     return diverges_expr_impl<false>(e);

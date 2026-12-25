@@ -2295,7 +2295,7 @@ clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
 | `doc` | `salus doc [--json \| --markdown] FILE\|DIR` — 문서 주석을 JSON 또는 Markdown으로 추출 |
 | `lint` | `salus lint [--json] [--library] [--deny-warnings] [--include-stdlib] FILE` — 추가 정적 안전·스타일 린트 검사(`--include-stdlib`을 주지 않으면 가져온 `salus.*` 표준 라이브러리 모듈은 기본 제외되며, 표준 라이브러리 파일을 직접 지정하면 그대로 검사) |
 | `audit` | `salus audit [--json] [--library] [--backend standalone\|kcenon] [--safety-class A\|B\|C] FILE` — `unsafe` 블록·`extern "C"`·평문 표기 요약 |
-| `bindgen` | `salus bindgen [--json] HEADER.h` — C 헤더로부터 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `bindgen` | `salus bindgen [--json] HEADER.h` — 플랫 C FFI 헤더에서 Salus `extern "C"` FFI 바인딩 선언을 생성합니다(스칼라 C 타입, 단일 단계 포인터, 파일 스코프 `struct` 전방·정의 선언, `typedef struct`, `#` 전처리기 줄, `//`·`/* ... */` 주석, C11 `\`-줄바꿈 이어붙이기를 지원하며, `union`·가변 인자·함수 포인터·다중 포인터·값 전달 `struct`·일반 `char`·C11 트라이그래프·인라인 C 함수 정의·복합 선언자는 내장 스캐너 범위 밖이므로 선행 전처리나 플랫 C ABI 래퍼 헤더가 필요합니다). |
 | `units` | `salus units format [--kind dose\|measurement] VALUE UNIT` / `salus units parse-entry [--allow-alias a=b,...] ENTRY` — 임상 단위 형식화 및 파싱 |
 | `coverage-matrix` | `salus coverage-matrix [--json] [--library] FILE` — 함수별 MIR 판단 지점(`Op::Branch`) 수, 요구사항·위험 통제 검증 연결, `mir_digest`(`--library` 사용 시 생략)를 담은 `salus.coverage_matrix.v1` JSON 출력(`--json` 명시 허용; 텍스트·라인 커버리지 모드 없음) |
 | `sbom` | `salus sbom [--json] [--format cyclonedx\|spdx] [--backend standalone\|kcenon] [--kcenon-adapters LIST] [--kcenon-lock FILE] FILE.salproj\|FILE.sal` — CycloneDX 1.5 / SPDX 2.3 SBOM 생성(`--kcenon-adapters`: `all\|pool\|container\|observability\|database\|network\|pacs`) |

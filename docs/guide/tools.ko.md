@@ -24,7 +24,7 @@
 | `salus doc FILE\|DIR` | 문서 주석 추출(`--json` \| `--markdown`) |
 | `salus lint FILE` | 추가 정적 안전·스타일 린트 검사(`--json`, `--deny-warnings`) |
 | `salus audit FILE` | `unsafe` 블록·`extern "C"`·평문 표기 감사(`--safety-class A\|B\|C`) |
-| `salus bindgen HEADER.h` | C 헤더에서 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `salus bindgen HEADER.h` | 플랫 C FFI 헤더(스칼라 타입·단일 포인터·`struct`/`typedef struct`·`#` 지시어·주석·`\`-줄바꿈 이어붙이기)에서 Salus `extern "C"` FFI 바인딩 선언 생성 (미지원 C 확장이나 인라인 함수 정의를 포함한 헤더는 전처리 후 사용) |
 | `salus units [SUBCMD]` | 임상 단위 표시 및 입력 파싱(`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | 대화형으로 식(expression) 평가 |
 | `salus debug FILE` | MIR 소스 디버거 실행 |

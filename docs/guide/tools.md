@@ -24,7 +24,7 @@ A single `salus` command handles checking, running, testing, traceability, forma
 | `salus doc FILE\|DIR` | Extracts documentation comments (`--json` \| `--markdown`) |
 | `salus lint FILE` | Runs extra static safety/style lints (`--json`, `--deny-warnings`) |
 | `salus audit FILE` | Audits `unsafe` blocks, `extern "C"` declarations, and plaintext markers (`--safety-class A\|B\|C`) |
-| `salus bindgen HEADER.h` | Generates Salus `extern "C"` FFI binding declarations from a C header |
+| `salus bindgen HEADER.h` | Generates Salus `extern "C"` FFI binding declarations from a flat C FFI header (scalar types, single-level pointers, `struct`/`typedef struct`, `#` directives, comments, and `\`-newline splicing; preprocess headers using unsupported C extensions or inline definitions) |
 | `salus units [SUBCMD]` | Formats and checks clinical unit inputs (`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | Evaluates expressions interactively |
 | `salus debug FILE` | Launches the MIR source debugger |

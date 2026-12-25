@@ -874,7 +874,8 @@ private:
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
-                          bool defer_tail_literal = false, bool* statements_exited = nullptr);
+                          bool defer_tail_literal = false, bool* statements_exited = nullptr,
+                          const Expr* prelim_block_owner = nullptr);
 
     static bool is_owned_future(const Type& type) {
         return type.kind == Kind::Struct && type.structure->owned_future;
@@ -2076,11 +2077,23 @@ private:
     bool in_closure_ = false;
     mutable bool checking_test_only_decl_ = false;
     FunctionSet test_only_locals_;
+    struct PrelimEnv {
+        const Scope* scope = nullptr;
+        const LocalTypes* local_types = nullptr;
+        const LocalFunctions* local_functions = nullptr;
+    };
+    std::vector<std::unique_ptr<Scope>> prelim_scope_arena_;
+    std::vector<std::unique_ptr<LocalTypes>> prelim_type_arena_;
+    std::vector<std::unique_ptr<LocalFunctions>> prelim_fn_arena_;
+    std::unordered_map<const Expr*, PrelimEnv> prelim_envs_;
+    PrelimEnv snapshot_prelim_env(const Scope& scope);
+
     const Type* cast_expect_ = nullptr;
     Unit mm_;
 };
 
 inline void Checker::forget_expr(const Expr& e) {
+    prelim_envs_.erase(&e);
     for (const Expr& arg : e.args) forget_expr(arg);
     for (const Statement& st : e.body) forget_statement(st);
 }

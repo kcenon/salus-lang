@@ -2,31 +2,88 @@
 
 namespace salus::engine_detail {
 
+namespace {
+
+template<class Map, class Arena>
+const Map* clone_bindings_chain(const Map* node, Arena& arena) {
+    if (!node) return nullptr;
+    const Map* parent = clone_bindings_chain(node->parent, arena);
+    auto copy = std::make_unique<Map>();
+    copy->parent = parent;
+    copy->locals = node->locals;
+    const Map* ptr = copy.get();
+    arena.push_back(std::move(copy));
+    return ptr;
+}
+
+struct PrelimLocalDeclGuard {
+    const Bindings<const StructInfo*>*& active_types;
+    const Bindings<const Function*>*& active_functions;
+    const Bindings<const StructInfo*>* saved_types;
+    const Bindings<const Function*>* saved_functions;
+
+    PrelimLocalDeclGuard(const Bindings<const StructInfo*>*& at,
+                         const Bindings<const Function*>*& af,
+                         const Bindings<const StructInfo*>* nt,
+                         const Bindings<const Function*>* nf)
+        : active_types(at), active_functions(af), saved_types(at), saved_functions(af) {
+        if (nt) active_types = nt;
+        if (nf) active_functions = nf;
+    }
+
+    ~PrelimLocalDeclGuard() {
+        active_types = saved_types;
+        active_functions = saved_functions;
+    }
+};
+
+} // namespace
+
+Checker::PrelimEnv Checker::snapshot_prelim_env(const Scope& scope) {
+    PrelimEnv env;
+    env.scope = clone_bindings_chain(&scope, prelim_scope_arena_);
+    env.local_types = clone_bindings_chain(local_types_, prelim_type_arena_);
+    env.local_functions = clone_bindings_chain(local_functions_, prelim_fn_arena_);
+    return env;
+}
+
 Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
     using K = Expr::Kind;
-    if (!may_be_retypable_literal_tree(e)) {
-        return check_expr(e, scope, false, nullptr);
-    }
     const auto record_prelim = [&](const Expr& node, Type t) -> Type {
         ExprInfo info;
         info.type = t;
         info.prelim_deferred = true;
         return record(node, std::move(info));
     };
+    if (!may_be_retypable_literal_tree(e) && !may_diverge_expr(e)) {
+        prelim_envs_[&e] = snapshot_prelim_env(scope);
+        return record_prelim(e, number_type(Unit{}, false));
+    }
     switch (e.kind) {
     case K::Number:
         return number_type(Unit{}, false);
+    case K::Return:
+    case K::Break:
+    case K::Continue:
+    case K::While:
+    case K::WhileLet:
+        return check_expr(e, scope, false, nullptr);
     case K::Unary:
-        return prelim_check_literal_tree(e.args.front(), scope).kind == Kind::Never
-            ? simple_type(Kind::Never)
-            : number_type(Unit{}, false);
+        if (may_be_retypable_literal_tree(e)) {
+            return prelim_check_literal_tree(e.args.front(), scope).kind == Kind::Never
+                ? simple_type(Kind::Never)
+                : number_type(Unit{}, false);
+        }
+        break;
     case K::Binary: {
-        if (is_short_circuit(e.text) || is_comparison(e.text)) break;
-        const Type lhs = prelim_check_literal_tree(e.args[0], scope);
-        const Type rhs = prelim_check_literal_tree(e.args[1], scope);
-        return (lhs.kind == Kind::Never || rhs.kind == Kind::Never)
-            ? simple_type(Kind::Never)
-            : number_type(Unit{}, false);
+        if (may_be_retypable_literal_tree(e) && !is_short_circuit(e.text) && !is_comparison(e.text)) {
+            const Type lhs = prelim_check_literal_tree(e.args[0], scope);
+            const Type rhs = prelim_check_literal_tree(e.args[1], scope);
+            return (lhs.kind == Kind::Never || rhs.kind == Kind::Never)
+                ? simple_type(Kind::Never)
+                : number_type(Unit{}, false);
+        }
+        break;
     }
     case K::Block: {
         if (e.omitted_block && !doc_omissions_)
@@ -43,7 +100,7 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
         if (e.is_unsafe) ++unsafe_depth_;
         Type type;
         try {
-            type = check_statements(e.body, local, false, false, nullptr, nullptr, true, &prefix_exits);
+            type = check_statements(e.body, local, false, false, nullptr, nullptr, true, &prefix_exits, &e);
         } catch (...) {
             if (e.is_unsafe) --unsafe_depth_;
             throw;
@@ -54,15 +111,26 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
             const Position tail = e.body.empty() ? e.pos : single_value(e.body.back()).pos;
             reject_local_text_escape(type, block_level, tail);
         }
+        const bool has_tail = !e.body.empty() && e.body.back().kind == Statement::Kind::Tail;
         ExprInfo info;
-        info.type = std::move(type);
+        info.type = prefix_exits
+            ? simple_type(Kind::Never)
+            : (has_tail ? std::move(type) : void_type());
         info.prelim_deferred = true;
         info.prelim_statements_exit = prefix_exits;
         info.prelim_scope_level = block_level;
         return record(e, std::move(info));
     }
     case K::If:
+        if (e.args.size() == 2) {
+            prelim_envs_[&e] = snapshot_prelim_env(scope);
+            const Type condition = check_expr(e.args[0], scope);
+            require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
+            (void)prelim_check_literal_tree(e.args[1], scope);
+            return record_prelim(e, condition.kind == Kind::Never ? simple_type(Kind::Never) : void_type());
+        }
         if (e.args.size() == 3) {
+            prelim_envs_[&e] = snapshot_prelim_env(scope);
             const Type condition = check_expr(e.args[0], scope);
             require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
             const Type t1 = prelim_check_literal_tree(e.args[1], scope);
@@ -103,7 +171,43 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
     default:
         break;
     }
-    return check_expr(e, scope, false, nullptr);
+
+    // Compound expression with a may_diverge_expr child: probe only the diverging child paths so
+    // non-diverging contextual siblings (None ?? 2, None, Some(2), [2]) never resolve with expect=nullptr.
+    prelim_envs_[&e] = snapshot_prelim_env(scope);
+    bool diverges = false;
+    const auto probe_child = [&](const Expr& child) {
+        if (may_diverge_expr(child)) {
+            if (prelim_check_literal_tree(child, scope).kind == Kind::Never) diverges = true;
+        }
+    };
+    switch (e.kind) {
+    case K::Call:
+        if (e.text == "assert" && e.args.size() == 1 &&
+            e.args.front().kind == K::Boolean && e.args.front().text == "false") {
+            diverges = true;
+        } else {
+            for (const Expr& arg : e.args) probe_child(arg);
+        }
+        break;
+    case K::For:
+    case K::Timeout:
+    case K::Coalesce:
+    case K::OptionalChain:
+        if (!e.args.empty()) probe_child(e.args.front());
+        break;
+    case K::Assign:
+        if (e.args.size() >= 2) probe_child(e.args[1]);
+        break;
+    case K::Binary:
+        if (!e.args.empty()) probe_child(e.args[0]);
+        if (!is_short_circuit(e.text) && e.args.size() >= 2) probe_child(e.args[1]);
+        break;
+    default:
+        for (const Expr& arg : e.args) probe_child(arg);
+        break;
+    }
+    return record_prelim(e, diverges ? simple_type(Kind::Never) : number_type(Unit{}, false));
 }
 
 bool Checker::is_checked_diverging(const Expr& e) const {
@@ -230,7 +334,18 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
                 return known->second.type;
         }
     }
-    const Type result = resolve_expr(e, scope, want_i32, expect);
+    const Scope* effective_scope = &scope;
+    const LocalTypes* env_types = nullptr;
+    const LocalFunctions* env_functions = nullptr;
+    if (scope.locals.empty() && !scope.parent) {
+        if (const auto env_it = prelim_envs_.find(&e); env_it != prelim_envs_.end()) {
+            if (env_it->second.scope) effective_scope = env_it->second.scope;
+            env_types = env_it->second.local_types;
+            env_functions = env_it->second.local_functions;
+        }
+    }
+    const PrelimLocalDeclGuard decl_guard(local_types_, local_functions_, env_types, env_functions);
+    const Type result = resolve_expr(e, *effective_scope, want_i32, expect);
     ExprInfo& info = analysis_.exprs.at(&e);
     if (current_function_ && current_function_->is_constexpr) {
         if (result.kind != Kind::Never && result.kind != Kind::Void && !constexpr_scalar(result))
@@ -480,18 +595,30 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                 prev != analysis_.exprs.end() &&
                 (prev->second.prelim_deferred ||
                  is_retypable_integer_literal_tree(e) || is_retypable_float_literal_tree(e))) {
+                const bool was_deferred = prev->second.prelim_deferred;
                 const bool prefix_exits = prev->second.prelim_statements_exit;
                 const std::size_t block_level = prev->second.prelim_scope_level;
+                const auto env_it = prelim_envs_.find(&e);
+                const Scope& block_scope = (env_it != prelim_envs_.end() && env_it->second.scope)
+                    ? *env_it->second.scope
+                    : scope;
+                const PrelimLocalDeclGuard block_decl_guard(
+                    local_types_, local_functions_,
+                    env_it != prelim_envs_.end() ? env_it->second.local_types : nullptr,
+                    env_it != prelim_envs_.end() ? env_it->second.local_functions : nullptr);
                 if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
                     if (e.is_unsafe) ++unsafe_depth_;
                     Type type;
                     try {
-                        type = check_expr(single_value(e.body.back()), scope, want_i32, expect);
+                        type = check_expr(single_value(e.body.back()), block_scope, want_i32, expect);
                     } catch (...) {
                         if (e.is_unsafe) --unsafe_depth_;
                         throw;
                     }
                     if (e.is_unsafe) --unsafe_depth_;
+                    if (was_deferred) {
+                        for (const Statement& st : e.body) check_binding_use(st, block_scope);
+                    }
                     if (!prefix_exits && !type.text_loans.empty() && block_level > 0) {
                         reject_local_text_escape(type, block_level, single_value(e.body.back()).pos);
                     }
@@ -501,7 +628,13 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                     info.prelim_scope_level = block_level;
                     return record(e, std::move(info));
                 }
-                if (prefix_exits) return prev->second.type;
+                if (was_deferred || prefix_exits) {
+                    ExprInfo info;
+                    info.type = prefix_exits ? simple_type(Kind::Never) : void_type();
+                    info.prelim_statements_exit = prefix_exits;
+                    info.prelim_scope_level = block_level;
+                    return record(e, std::move(info));
+                }
             }
         }
         if (e.is_unsafe && in_phi_map_)
@@ -1488,6 +1621,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
                 require_assignable(simple_type(Kind::Bool), check_expr(guard, local), guard.pos, "match guard");
             }
             const Expr& expression = e.args[arm.value];
+            prelim_envs_[&expression] = snapshot_prelim_env(local);
             const Type value = prelim_check_literal_tree(expression, local);
             reject_local_text_escape(value, scope_level(local), expression.pos);
             if (value.kind != Kind::Never) {

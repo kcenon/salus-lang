@@ -3622,6 +3622,173 @@ class Stage7PrimitivesTests(unittest.TestCase):
             m1_bjson = json.loads(m1_bres.stdout)
             self.assertEqual([f["name"] for f in m1_bjson["functions"]], ["api"])
 
+    def test_stage7a_r17_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # M1: Exact Astra R16 WhileLet + None ?? 2, R15 dead-literal siblings,
+            # compound Option/Array wrappers, local let inside deferred blocks, and single-variant WhileLet.
+            r17_pos_src = (
+                "module m;\n"
+                "enum Single { Unit }\n"
+                "enum MyErr { Bad }\n"
+                "fn mk_single() -> Single { Single::Unit }\n"
+                "fn mk_ok() -> Result<i8, MyErr> { Ok(4) }\n"
+                "fn match_i8(v: i8) -> i8 {\n"
+                "    match true {\n"
+                "        false => v,\n"
+                "        true => if false { return 0; 1 }\n"
+                "                else { while let true = false {}; None ?? 2 },\n"
+                "    }\n"
+                "}\n"
+                "fn if_and_iflet_i16(v: i16) -> i16 {\n"
+                "    let o: Option<i8> = None;\n"
+                "    let a = if false { v } else {\n"
+                "        if false { return 0; 1 } else { while let true = false {}; None ?? 2 }\n"
+                "    };\n"
+                "    let b = if let Some(_) = o { v } else {\n"
+                "        if false { return 0; 1 } else { while let true = false {}; None ?? 3 }\n"
+                "    };\n"
+                "    a + b\n"
+                "}\n"
+                "fn loop_and_local_i64(v: i64) -> i64 {\n"
+                "    let a = loop {\n"
+                "        if false {\n"
+                "            break v;\n"
+                "        } else {\n"
+                "            break if false { return 0; 1 }\n"
+                "                  else { while let true = false {}; None ?? 2 };\n"
+                "        }\n"
+                "    };\n"
+                "    let b = match true {\n"
+                "        false => v,\n"
+                "        true => {\n"
+                "            let k: i64 = 10;\n"
+                "            while let true = false {};\n"
+                "            k + (None ?? 2)\n"
+                "        },\n"
+                "    };\n"
+                "    a + b\n"
+                "}\n"
+                "fn dead_lit_and_usize(v: usize) -> usize {\n"
+                "    let a = (if false { v } else if true { None ?? 2 } else { return 0; 1 }) + v;\n"
+                "    let b = match true {\n"
+                "        false => v,\n"
+                "        true => if false { return 0; 1 } else { while let true = false {}; None ?? 3 },\n"
+                "    };\n"
+                "    let c = (if true { 2 } else { while let Single::Unit = mk_single() {} }) + v;\n"
+                "    a + b + c\n"
+                "}\n"
+                "fn compound_opt_arr() -> i16 {\n"
+                "    let v1: Option<i16> = Some(3);\n"
+                "    let o1 = if false { v1 } else if true {\n"
+                "        Some({ while let true = false {}; 2 })\n"
+                "    } else {\n"
+                "        return 0;\n"
+                "    };\n"
+                "    let v2: Option<i16> = Some(4);\n"
+                "    let o2 = if false { v2 } else if true { None } else { return 0; };\n"
+                "    let v3: [i16; 1] = [5];\n"
+                "    let a3 = if false { v3 } else if true {\n"
+                "        [{ while let true = false {}; 6 }]\n"
+                "    } else {\n"
+                "        return 0;\n"
+                "    };\n"
+                "    (o1 ?? 0) + (o2 ?? 1) + a3[0]\n"
+                "}\n"
+                "fn deferred_used_res(v: i8) -> i8 {\n"
+                "    match true {\n"
+                "        false => v,\n"
+                "        true => if false { return 0; 1 } else {\n"
+                "            let r = mk_ok();\n"
+                "            while let true = false {};\n"
+                "            match r { Ok(x) => x, Err(_) => 0 }\n"
+                "        },\n"
+                "    }\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(match_i8(5));\n"
+                "    io::println(if_and_iflet_i16(5));\n"
+                "    io::println(loop_and_local_i64(4));\n"
+                "    io::println(dead_lit_and_usize(3));\n"
+                "    io::println(compound_opt_arr());\n"
+                "    io::println(deferred_used_res(1));\n"
+                "}\n"
+            )
+            r17_pos_file = self.write_case(root, "r17_pos.sal", r17_pos_src)
+            self.assert_three_engines(r17_pos_file, "2\n5\n14\n13\n9\n4\n")
+            ll_res = self.run_salus("emit-llvm", str(r17_pos_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
+            # Negative deferred-block diagnostics: unused Result & E_LIFETIME local escape.
+            for neg_name, neg_src, needle in [
+                (
+                    "r17_unused_res.sal",
+                    "module m;\nenum MyErr { Bad }\nfn mk_ok() -> Result<i8, MyErr> { Ok(1) }\n"
+                    "fn bad(v: i8) -> i8 {\n"
+                    "    match true {\n"
+                    "        false => v,\n"
+                    "        true => if false { return 0; 1 } else {\n"
+                    "            let r = mk_ok();\n"
+                    "            while let true = false {};\n"
+                    "            2\n"
+                    "        },\n"
+                    "    }\n"
+                    "}\nfn main() {}\n",
+                    "unused Result bound to `r`",
+                ),
+                (
+                    "r17_escape.sal",
+                    "module m;\n"
+                    "fn bad(b: &str) -> &str {\n"
+                    "    match true {\n"
+                    "        false => b,\n"
+                    "        true => if false { return b; b } else {\n"
+                    "            let s: String = String::from(\"hi\");\n"
+                    "            while let true = false {};\n"
+                    "            &s\n"
+                    "        },\n"
+                    "    }\n"
+                    "}\nfn main() {}\n",
+                    "[E_LIFETIME]",
+                ),
+            ]:
+                np = self.write_case(root, neg_name, neg_src)
+                for eng in ENGINES:
+                    with self.subTest(case=neg_name, engine=eng):
+                        res = self.run_salus("run", "--engine", eng, str(np))
+                        self.assertNotEqual(res.returncode, 0, f"{neg_name}/{eng} unexpectedly succeeded")
+                        self.assertIn(needle, res.stderr, f"{neg_name}/{eng}: {res.stderr}")
+
+            # M4: Qualified struct object declarations and opaque syntax validation.
+            m4_h1 = self.write_case(
+                root,
+                "m4_extern_ptr.h",
+                "extern struct S *p;\nint api(struct S *q);\n",
+            )
+            r_h1 = self.run_salus("bindgen", "--json", str(m4_h1))
+            self.assertEqual(r_h1.returncode, 0, r_h1.stderr)
+            self.assertEqual([f["name"] for f in json.loads(r_h1.stdout)["functions"]], ["api"])
+
+            m4_h2 = self.write_case(
+                root,
+                "m4_static_const_init.h",
+                "struct S { int x; };\nstatic const struct S s = {0};\nint api(struct S *q);\n",
+            )
+            r_h2 = self.run_salus("bindgen", "--json", str(m4_h2))
+            self.assertEqual(r_h2.returncode, 0, r_h2.stderr)
+            self.assertEqual([f["name"] for f in json.loads(r_h2.stdout)["functions"]], ["api"])
+
+            m4_bad = self.write_case(
+                root,
+                "m4_bad_struct.h",
+                "struct S Bad { int x; };\n",
+            )
+            r_bad = self.run_salus("bindgen", str(m4_bad))
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn("[E_SYNTAX]", r_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)
