@@ -1313,14 +1313,39 @@ private:
             const Expr& target = e.args.front();
             const bool field_over_index = target.kind == K::Field && !place_of(target);
             if (target.kind == K::Index || field_over_index) {
-                const Expr* base = target.kind == K::Index ? &target.args[0] : &target.args.front();
+                const Expr& recv = target.kind == K::Index ? target.args[0] : target.args.front();
+                const Expr* base = &recv;
                 std::optional<Place> place;
                 while (!(place = place_of(*base)) && (base->kind == K::Field || base->kind == K::Index))
                     base = &base->args.front();
                 if (place) indexed_.push_back(*place);
-                expr(target.kind == K::Index ? target.args[0] : target.args.front(), Mode::Borrow);
+                const auto struct_base = structure_call_loans_.size();
+                const auto excl_base = exclusive_call_loans_.size();
+                expr(recv, Mode::Borrow);
+                const auto hold_target_loans = [&](const Expr& src) {
+                    if (const auto* loans = borrows_of(src)) {
+                        for (const auto& loan : *loans) {
+                            structure_call_loans_.push_back({loan.var, loan.path, true});
+                            if (loan.exclusive && (!place || loan.var != place->var)) {
+                                exclusive_call_loans_.push_back(
+                                    Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
+                            }
+                            for (const auto& parent : loan.parents) {
+                                structure_call_loans_.push_back({parent.var, parent.path, true});
+                                if (parent.exclusive && (!place || parent.var != place->var)) {
+                                    exclusive_call_loans_.push_back(
+                                        Place{parent.var, std::string(bindings_.at(parent.var).name), parent.path, {}});
+                                }
+                            }
+                        }
+                    }
+                };
+                hold_target_loans(recv);
+                if (base != &recv) hold_target_loans(*base);
                 if (target.kind == K::Index) expr(target.args[1], Mode::Borrow);
                 expr(e.args[1], Mode::Move);
+                exclusive_call_loans_.resize(excl_base);
+                structure_call_loans_.resize(struct_base);
                 if (place) indexed_.pop_back();
                 if (!state_.live) return;
                 if (place) {
@@ -1357,6 +1382,7 @@ private:
             const auto method_facts = facts_(e);
             expr(e.args[0], method_facts.consumes_receiver ? Mode::Move : Mode::Borrow);
             const auto base = call_borrows_.size();
+            const auto struct_base = structure_call_loans_.size();
             const auto lock_base = lock_call_loans_.size();
             const int guard_args_base = sync_guard_call_args_;
             if (const auto* ll = lock_loans_of(e.args[0])) {
@@ -1375,6 +1401,7 @@ private:
                 }
                 call_borrows_.push_back(receiver);
             }
+            hold_returned_borrows(e.args[0], false);
             for (std::size_t i = 1; i < e.args.size(); ++i) {
                 expr(e.args[i], Mode::Move);
                 if (state_.live && facts_(e.args[i]).returns_sync_guard) ++sync_guard_call_args_;
@@ -1384,6 +1411,7 @@ private:
             }
             sync_guard_call_args_ = guard_args_base;
             call_borrows_.resize(base);
+            structure_call_loans_.resize(struct_base);
             lock_call_loans_.resize(lock_base);
             if (state_.live && method_facts.acquires_lock_guard) {
                 std::vector<Scope::LocalBorrow> origin;
@@ -1592,7 +1620,7 @@ private:
                 const bool range_slice = owner.kind == K::Index && owner.args.size() == 2 &&
                                          owner.args[1].kind == K::Range;
                 if (range_slice) {
-                    index(owner);
+                    index(owner, true);
                 } else {
                     expr(owner, Mode::Borrow);
                 }
@@ -1755,19 +1783,23 @@ private:
                 while (!(place = place_of(*projection)) &&
                        (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))
                     projection = &projection->args.front();
+                const auto before_arg_struct = structure_call_loans_.size();
+                const auto before_arg_excl = exclusive_call_loans_.size();
                 const auto push_borrow_loans = [&](auto& dst, const Expr& src, bool check_structure_conflict) {
                     if (const auto* arg_borrows = borrows_of(src)) {
                         for (const auto& loan : *arg_borrows) {
                             auto check_loan = [&](int v, const Path& p) {
                                 if (check_structure_conflict) {
-                                    for (const auto& held : structure_call_loans_) {
+                                    for (std::size_t idx = 0; idx < before_arg_struct; ++idx) {
+                                        const auto& held = structure_call_loans_[idx];
                                         if (held.var == v && overlaps(held.path, p)) {
                                             throw Diagnostic{argument.pos, "E_BORROW",
                                                              "cannot borrow '" + std::string(bindings_.at(v).name) +
                                                                  "' while it is already borrowed in this call"};
                                         }
                                     }
-                                    for (const auto& held : exclusive_call_loans_) {
+                                    for (std::size_t idx = 0; idx < before_arg_excl; ++idx) {
+                                        const auto& held = exclusive_call_loans_[idx];
                                         if (held.var == v && overlaps(held.path, p)) {
                                             throw Diagnostic{argument.pos, "E_BORROW",
                                                              "cannot borrow '" + std::string(bindings_.at(v).name) +
@@ -1775,7 +1807,8 @@ private:
                                         }
                                     }
                                 } else {
-                                    for (const auto& held : exclusive_call_loans_) {
+                                    for (std::size_t idx = 0; idx < before_arg_excl; ++idx) {
+                                        const auto& held = exclusive_call_loans_[idx];
                                         if (held.var == v && overlaps(held.path, p)) {
                                             throw Diagnostic{argument.pos, "E_BORROW",
                                                              "cannot borrow '" + std::string(bindings_.at(v).name) +
@@ -1796,11 +1829,31 @@ private:
                 };
                 // 직접 기다리는 비동기 호출(공유 수신자나 공유 구조체 인자)에서는 뒤 인자도
                 // 같은 태스크에서 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
-                if (place && exclusive_structure_arg) {
-                    require_writable(*place, argument.pos, true);
-                    observe_parameter(*place, CaptureAccess::Mutate);
+                if (exclusive_structure_arg) {
+                    if (place) {
+                        require_writable(*place, argument.pos, true);
+                        observe_parameter(*place, CaptureAccess::Mutate);
+                    }
                     push_borrow_loans(exclusive_call_loans_, argument, true);
-                    exclusive_call_loans_.push_back(*place);
+                    if (place) {
+                        for (std::size_t idx = 0; idx < before_arg_struct; ++idx) {
+                            const auto& held = structure_call_loans_[idx];
+                            if (held.var == place->var && overlaps(held.path, place->path)) {
+                                throw Diagnostic{argument.pos, "E_BORROW",
+                                                 "cannot borrow '" + describe(place->root, place->path) +
+                                                     "' while it is already borrowed in this call"};
+                            }
+                        }
+                        for (std::size_t idx = 0; idx < before_arg_excl; ++idx) {
+                            const auto& held = exclusive_call_loans_[idx];
+                            if (held.var == place->var && overlaps(held.path, place->path)) {
+                                throw Diagnostic{argument.pos, "E_BORROW",
+                                                 "cannot borrow '" + describe(place->root, place->path) +
+                                                     "' while it is already mutably borrowed in this call"};
+                            }
+                        }
+                        exclusive_call_loans_.push_back(*place);
+                    }
                 } else {
                     if (place && facts_(argument).forwards_mutable_borrow) {
                         require_writable(*place, argument.pos, true);
@@ -1808,7 +1861,8 @@ private:
                     }
                     push_borrow_loans(structure_call_loans_, argument, false);
                     if (place) {
-                        for (const auto& held : exclusive_call_loans_) {
+                        for (std::size_t idx = 0; idx < before_arg_excl; ++idx) {
+                            const auto& held = exclusive_call_loans_[idx];
                             if (held.var == place->var && overlaps(held.path, place->path)) {
                                 throw Diagnostic{argument.pos, "E_BORROW",
                                                  "cannot borrow '" + describe(place->root, place->path) +
@@ -2175,18 +2229,19 @@ private:
         return p;
     }
 
-    void index(const Expr& e) {
+    void index(const Expr& e, bool hold_any_place = false) {
         const Expr* receiver = &e.args.front();
         expr(*receiver, Mode::Borrow);
         const auto base = structure_call_loans_.size();
         std::optional<Place> held;
-        if (facts_(*receiver).owned) {
-            while (!(held = place_of(*receiver)) &&
-                   (receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))
-                receiver = &receiver->args.front();
+        if (hold_any_place || facts_(*receiver).owned) {
+            const Expr* cur = receiver;
+            while (!(held = place_of(*cur)) &&
+                   (cur->kind == Expr::Kind::Field || cur->kind == Expr::Kind::Index))
+                cur = &cur->args.front();
         }
         if (held) indexed_.push_back(*held);
-        else hold_returned_borrows(*receiver, true);
+        hold_returned_borrows(*receiver, true);
         expr(e.args[1], Mode::Move);
         if (held) indexed_.pop_back();
         structure_call_loans_.resize(base);

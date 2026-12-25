@@ -628,6 +628,159 @@ class Stage7SlicesTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, f"{label} unexpectedly passed `salus check`")
                     self.assertIn(needle, res.stdout + res.stderr, f"{label}: {res.stderr}")
 
+    def test_slice_edge_cases_three_engines(self):
+        code = """
+        module slice_edge_cases;
+
+        struct Row {
+            x: i32;
+        }
+
+        struct OwnedRow {
+            x: i32;
+            label: String;
+        }
+
+        struct WrapArr {
+            arr: [i32; 3];
+        }
+
+        fn touch_conditional_mut(m: &mut [i32], s: &[i32]) -> i32 {
+            m[0] = 77;
+            s[0]
+        }
+
+        fn ret_lo() -> i32 {
+            var a: [i32; 2] = [10, 20];
+            let s = &a[{ return 7; }..];
+            s.len()
+        }
+
+        fn ret_hi() -> i32 {
+            var a: [i32; 2] = [10, 20];
+            let s = &a[..{ return 9; }];
+            s.len()
+        }
+
+        fn ret_void() {
+            var a: [i32; 2] = [10, 20];
+            let s = &a[{ return; }..];
+            io::println(s.len());
+        }
+
+        fn bump_unboxed(s: &mut [Row]) {
+            var i: i32 = 0;
+            s[{ i += 1; i - 1 }].x += 10;
+            io::println(f"{i}:{s[0].x}:{s[1].x}");
+        }
+
+        fn bump_boxed(ms: &mut [OwnedRow]) {
+            var j: i32 = 0;
+            ms[{ j += 1; j - 1 }].x += 20;
+            io::println(f"{j}:{ms[0].x}:{ms[0].label}:{ms[1].x}:{ms[1].label}");
+        }
+
+        fn main() {
+            var v = Vec::<i32>::new();
+            v.push(2);
+            v.push(5);
+            let m = &mut v[..];
+            m[0] = m[1];
+            m[0] += m[1];
+            io::println(f"{v[0]}:{v[1]}");
+
+            var a: [i32; 3] = [1, 2, 3];
+            let b: [i32; 2] = [10, 20];
+            let pick_a = touch_conditional_mut(if true { &mut a[..1] } else { &mut a[1..] }, &b[..]);
+            io::println(f"{pick_a}:{a[0]}");
+
+            ret_void();
+            io::println(f"{ret_lo()}:{ret_hi()}");
+
+            var rows: [Row; 2] = [Row { x: 1 }, Row { x: 2 }];
+            bump_unboxed(&mut rows[..]);
+
+            var orows: [OwnedRow; 2] = [
+                OwnedRow { x: 1, label: String::from(f"one-{1}") },
+                OwnedRow { x: 2, label: String::from(f"two-{2}") }
+            ];
+            bump_boxed(&mut orows[..]);
+
+            var w = WrapArr { arr: [4, 5, 6] };
+            let ws = &w.arr;
+            io::println(f"{ws.len()}:{ws[0]}");
+            let wm = &mut w.arr;
+            wm[1] += 5;
+            io::println(f"{w.arr[0]}:{w.arr[1]}:{w.arr[2]}");
+        }
+        """
+        expected = (
+            "10:5\n"
+            "10:77\n"
+            "7:9\n"
+            "1:11:2\n"
+            "1:21:one-1:2:two-2\n"
+            "3:4\n"
+            "4:10:6\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            self.assert_three_engines(Path(td), "edge_cases.sal", code, expected)
+
+    def test_slice_soundness_rejections(self):
+        cases = [
+            # Bug A: mutating or reading underlying Vec while assigning through mutable slice target
+            ("assign_rhs_vec_clear", "fn f() { var v = Vec::<i32>::new(); v.push(2); v.push(4); let m = &mut v[..]; m[0] = { v.clear(); 12 }; }", "[E_"),
+            ("assign_idx_vec_clear", "fn f() { var v = Vec::<i32>::new(); v.push(2); v.push(4); let m = &mut v[..]; m[{v.clear(); 0}] = 12; }", "[E_"),
+            ("assign_rhs_vec_push", "fn f() { var v = Vec::<i32>::new(); v.push(2); v.push(4); let m = &mut v[..]; m[0] = { v.push(3); 12 }; }", "[E_"),
+            ("assign_rhs_vec_write", "fn f() { var v = Vec::<i32>::new(); v.push(2); v.push(4); let m = &mut v[..]; m[0] = { v[0] = 20; 12 }; }", "[E_"),
+            ("assign_rhs_vec_read", "fn f() { var v = Vec::<i32>::new(); v.push(2); v.push(4); let m = &mut v[..]; m[0] = { let x = v[0]; x }; }", "[E_"),
+            ("assign_field_over_idx_clear", "struct Row { x: i32; }\nfn f() { var v = Vec::<Row>::new(); v.push(Row { x: 1 }); let m = &mut v[..]; m[0].x = { v.clear(); 12 }; }", "[E_"),
+            # Bug B: mutating underlying Vec inside slice method arguments
+            ("method_arg_vec_clear_var", "fn f() { var v = Vec::<i32>::new(); v.push(2); let s = &v[..]; io::println(s.get({v.clear(); 0}) ?? 0); }", "[E_"),
+            ("method_arg_vec_clear_temp", "fn f() { var v = Vec::<i32>::new(); v.push(2); io::println((&v[..]).get({v.clear(); 0}) ?? 0); }", "[E_"),
+            # Bug C: overlapping borrows through if/block/alias arguments in calls
+            ("call_if_mut_and_shared", "fn foo(m: &mut [i32], s: &[i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; var b: [i32; 2] = [3, 4]; foo(if true { &mut a[..] } else { &mut b[..] }, &a[..]); }", "[E_BORROW]"),
+            ("call_block_mut_and_shared", "fn foo(m: &mut [i32], s: &[i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; foo({ &mut a[..] }, &a[..]); }", "[E_BORROW]"),
+            ("call_block_alias_and_reborrow", "fn foo(m: &mut [i32], s: &[i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; let m = &mut a[..]; foo({m}, &m[..]); }", "[E_BORROW]"),
+            ("call_block_alias_and_base", "fn foo(m: &mut [i32], s: &[i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; let m = &mut a[..]; foo({m}, &a[..]); }", "[E_BORROW]"),
+            ("call_base_and_block_alias", "fn foo(s: &[i32], m: &mut [i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; let m = &mut a[..]; foo(&a[..], {m}); }", "[E_BORROW]"),
+            ("call_if_shared_and_mut", "fn foo(s: &[i32], m: &mut [i32]) {}\nfn f() { var a: [i32; 2] = [1, 2]; var b: [i32; 2] = [3, 4]; foo(if true { &a[..] } else { &b[..] }, &mut a[..]); }", "[E_BORROW]"),
+            # Bug D: slices in Result<T> and Phi<T>
+            ("struct_result_slice", "struct W { xs: Result<&[i32]>; }", "[E_TYPE]"),
+            ("fn_result_slice_explicit", "fn f() -> Result<&[i32]> { let a: [i32; 1] = [8]; Ok(&a[..]) }", "[E_TYPE]"),
+            ("fn_result_slice_inferred", "fn f() -> Result<_> { let a: [i32; 1] = [8]; Ok(&a[..]) }", "[E_TYPE]"),
+            ("phi_new_slice_inferred", "fn f() { let a: [i32; 2] = [1, 2]; let _p = Phi::new(&a[..]); }", "[E_TYPE]"),
+            ("phi_new_slice_explicit", "fn f() { let a: [i32; 2] = [1, 2]; let s = &a[..]; let _p = Phi::<&[i32]>::new(s); }", "[E_TYPE]"),
+            # Bug F1: mutating sliced array inside its own range bounds
+            ("slice_range_hi_mutates_owner", "fn f() { var a: [i32; 2] = [10, 20]; let s = &a[..{a[0] = 22; 2}]; io::println(s[0]); }", "[E_"),
+            ("mut_slice_range_lo_mutates_owner", "fn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[{a[0] = 22; 0}..]; m[1] = 33; }", "[E_"),
+            # Bug G1: direct printing/formatting of slice values
+            ("print_slice_direct", "fn f() { let a: [i32; 2] = [1, 2]; let s = &a[..]; io::println(s); }", "[E_TYPE]"),
+            ("format_slice_direct", "fn f() { let a: [i32; 2] = [1, 2]; let s = &a[..]; io::println(f\"{s}\"); }", "[E_TYPE]"),
+            # Bug G2: strict element invariance (String vs str, f64[1] vs f64)
+            ("slice_string_to_str_let", "fn f() { let a: [String; 1] = [String::from(\"hi\")]; let _s: &[str] = &a; }", "[E_TYPE]"),
+            ("slice_string_to_str_call", "fn g(s: &[str]) {}\nfn f() { let a: [String; 1] = [String::from(\"hi\")]; g(&a); }", "[E_TYPE]"),
+            ("slice_str_to_string_let", "fn f() { let a: [str; 1] = [\"hi\"]; let _s: &[String] = &a; }", "[E_TYPE]"),
+            ("slice_dimless_to_bare_let", "fn f() { let a: [f64[1]; 1] = [1.0[1]]; let _s: &[f64] = &a; }", "[E_UNIT]"),
+            ("slice_bare_to_dimless_call", "fn g(s: &[f64[1]]) {}\nfn f() { let a: [f64; 1] = [1.0]; g(&a); }", "[E_UNIT]"),
+            # Bug I: closures returning slices and non-storable inferred generic T
+            ("closure_ret_local_slice", "fn f() { let a: [i32; 2] = [1, 2]; let bad = |s: &[i32]| { let b: [i32; 1] = [11]; &b[..] }; let _o = bad(&a); }", "[E_BORROW]"),
+            ("closure_ret_mut_slice", "fn f() { var a: [i32; 2] = [1, 2]; let c = |s: &mut [i32]| { s }; let _o = c(&mut a); }", "[E_BORROW]"),
+            ("generic_id_shared_slice", "fn id<T>(v: T) -> T { v }\nfn f() { let a: [i32; 2] = [1, 2]; let s = &a[..]; let _p = id(s); }", "[E_TYPE]"),
+            ("generic_id_mut_slice", "fn id<T>(v: T) -> T { v }\nfn f() { var a: [i32; 2] = [1, 2]; let m = &mut a[..]; let _p = id(m); }", "[E_TYPE]"),
+            # Bug J: passing mutable borrow alias into call inside assert/contract
+            ("assert_mut_slice_alias", "fn touch(s: &mut [i32]) -> bool { s[0] = 4; true }\nfn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[..]; assert(touch(m)); }", "[E_TYPE]"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for label, body, needle in cases:
+                src_text = f"module neg_{label};\n{body}\nfn main() {{}}\n"
+                src = self.write_case(tmp, f"{label}.sal", src_text)
+                with self.subTest(case=label):
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0, f"{label} unexpectedly passed `salus check`")
+                    self.assertIn(needle, res.stdout + res.stderr, f"{label}: {res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

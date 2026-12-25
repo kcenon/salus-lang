@@ -1686,6 +1686,7 @@ private:
         const Type slice_mir = types_.lower(meta.type, e.pos);
         const Index dst = slot(slice_mir, true);
         Instruction& inst = fn_.code[append(Op::MakeSlice, e.pos, dst, {base_slot, lo, hi})];
+        // Bit 0: inclusive (`..=`), bit 1: mutable slice (metadata for MIR inspection).
         inst.integer = (inclusive ? 1 : 0) | (is_mut ? 2 : 0);
         return dst;
     }
@@ -2768,6 +2769,24 @@ private:
                 }
                 return none;
             }
+            if (field) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                if (!live_) return none;
+                Index left = none;
+                if (e.text != "=") {
+                    left = slot(bound, true);
+                    fn_.code[append(Op::Field, target.pos, left, {receiver})].target = checked.field_index;
+                }
+                Index value = expression(e.args[1], scope);
+                if (!live_) return none;
+                if (left != none) {
+                    const Index result = slot(bound);
+                    fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
+                    value = result;
+                }
+                fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
+                return none;
+            }
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -2776,13 +2795,8 @@ private:
                 fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
                 value = result;
             }
-            if (field) {
-                const Index receiver = expression(target.args.front(), scope, true);
-                fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
-            } else {
-                if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
-                append(Op::Bind, e.pos, local, {value});
-            }
+            if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
+            append(Op::Bind, e.pos, local, {value});
             return none;
         }
         case K::If: return branch(e, scope, type, meta.type.shared_structure);
@@ -2852,7 +2866,9 @@ private:
         // 검사기는 대여한 패턴이 묶은 복사 스칼라에만 `*`를 허용한다. 그 바인딩의 슬롯이 이미 사본이다.
         if (e.kind == K::Unary && e.text == "*") return expression(e.args.front(), scope);
         if (e.kind == K::Unary && (e.text == "&" || e.text == "&mut")) {
-            if (meta.type.kind == detail::Kind::Slice) return lower_slice_borrow(e, scope, meta);
+            if (meta.type.kind == detail::Kind::Slice ||
+                meta.slice_source != detail::ExprInfo::SliceSource::None)
+                return lower_slice_borrow(e, scope, meta);
             if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
                 return expression(e.args.front(), scope, true);
             const Index local = *scope.find(e.args.front().text);

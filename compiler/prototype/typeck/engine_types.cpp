@@ -547,7 +547,11 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::RawPtr:
         return a.mutable_ptr == b.mutable_ptr && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::Slice:
-        return a.mutable_slice == b.mutable_slice && a.element && b.element && same_type(*a.element, *b.element);
+        return a.mutable_slice == b.mutable_slice && a.element && b.element &&
+            same_type(*a.element, *b.element) &&
+            leaf_type(*a.element).quantity == leaf_type(*b.element).quantity &&
+            leaf_type(*a.element).owned_text == leaf_type(*b.element).owned_text &&
+            leaf_type(*a.element).text_view == leaf_type(*b.element).text_view;
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:

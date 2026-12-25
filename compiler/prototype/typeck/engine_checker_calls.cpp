@@ -528,6 +528,8 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             Type target = resolve_type({e.pos, params[0]});
             if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            if (target.kind == Kind::Slice || target.shared_structure || target.exclusive_structure)
+                fail(e.pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
             check_protect_constructor(e, path, scope, &target);
             info.builtin = Builtin::PhiNew;
             info.type = phi_type(std::move(target));
@@ -914,6 +916,19 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         if (expected.exclusive_structure && !(i == 0 && checked_receiver)) {
             info.exclusive_structure_args.resize(e.args.size());
             info.exclusive_structure_args[i] = true;
+            if (in_contract_) {
+                const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+                    ? e.args[i].args.front() : e.args[i];
+                const Expr& base = (stripped.kind == Expr::Kind::Index && stripped.args.size() == 2 &&
+                                    stripped.args[1].kind == Expr::Kind::Range)
+                    ? stripped.args[0] : stripped;
+                const Expr& root = place_root(base);
+                const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+                if (!binding || (predicate_outer_ && predicate_outer_->find(root.text) == binding)) {
+                    fail(e.args[i].pos, "E_TYPE",
+                         "a contract or assert predicate cannot pass a mutable borrow of an enclosing binding");
+                }
+            }
         }
         if (expected.shared_structure && !(i == 0 && checked_receiver)) {
             const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
@@ -1312,6 +1327,10 @@ Type Checker::check_protect_constructor(const Expr& e, const std::string& path, 
     }
     if (t.kind == Kind::Never) return t;
     require_value(t, e.args[0].pos, "`" + path + "`");
+    if (t.kind == Kind::Slice || t.shared_structure || t.exclusive_structure) {
+        fail(e.args[0].pos, "E_TYPE",
+             "`" + path + "` cannot wrap a borrowed or slice type `" + type_text(t) + "`");
+    }
     if (expected) {
         require_assignable(*expected, t, e.args[0].pos, "`" + path + "`");
         return *expected;

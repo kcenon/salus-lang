@@ -794,11 +794,14 @@ const StructInfo* Checker::explicit_tuple(std::string_view args, Position pos) c
 }
 
 const StructInfo* Checker::explicit_result(const Type& success, const Type& error, Position pos) const {
-    if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->vector_element ||
+    if (error.kind != Kind::Struct || error.shared_structure || error.exclusive_structure ||
+        is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->vector_element ||
         error.structure->tuple)
         fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
     const auto& leaf = leaf_type(success);
-    if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope)
+    if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure ||
+        leaf.kind == Kind::TaskScope || leaf.kind == Kind::Slice ||
+        leaf.shared_structure || leaf.exclusive_structure)
         fail(pos, "E_TYPE", "a Result success type must be a storable value or void");
     const bool builtin = error.structure == checked_error_type().structure;
     if (builtin && (success.kind == Kind::Void || success.kind == Kind::UInt8))
@@ -2930,7 +2933,9 @@ bool Checker::needs_result_context(const Expr& expression, ResultShadowing shado
 void Checker::finish_result(const Type& success, Position pos) {
     auto& result = analysis_.inferred_results.at(current_function_);
     const auto& leaf = leaf_type(success);
-    if (success.kind == Kind::CellRef || success.kind == Kind::Closure || success.kind == Kind::TaskScope)
+    if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure ||
+        leaf.kind == Kind::TaskScope || leaf.kind == Kind::Slice ||
+        leaf.shared_structure || leaf.exclusive_structure)
         fail(pos, "E_TYPE", "cannot return " + type_text(success) + " as a Result success value");
     if (success.kind != Kind::Void) {
         const int depth = success.rank + 2 + (leaf.kind == Kind::Struct ? leaf.structure->depth : 0);
@@ -4468,6 +4473,10 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             checked_signature.result = resolve_type(e.closure_result);
             if (leaf_type(checked_signature.result).kind == Kind::Closure)
                 fail(e.closure_result.pos, "E_TYPE", "a Fn callback cannot be returned from a closure");
+            if (checked_signature.result.kind == Kind::Slice || checked_signature.result.shared_structure)
+                fail(e.closure_result.pos, "E_BORROW",
+                     "a closure cannot return a borrowed reference or slice `" +
+                         type_text(checked_signature.result) + "`; use a named function instead");
         }
         const Type result = check_statements(fn.body, scope,
                                              annotated && checked_signature.result.kind == Kind::Int32, annotated,
@@ -4479,6 +4488,10 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
                      "the closure can reach its end without a result");
         } else {
             checked_signature.result = result;
+            if (result.kind == Kind::Slice || result.shared_structure)
+                fail(e.pos, "E_BORROW",
+                     "a closure cannot return a borrowed reference or slice `" +
+                         type_text(result) + "`; use a named function instead");
             reject_local_text_escape(result, 0, e.pos);
         }
         if (uses_owned_ || !analysis_.structures.empty() || !closure.captures.empty()) {
@@ -4651,6 +4664,8 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
                                       : check_expr(*sample_arg, scope);
             if (borrowed_param) inferred.shared_structure = false;
         }
+        if (inferred.kind != Kind::Void && !storable_option_payload(inferred))
+            fail(sample_arg->pos, "E_TYPE", "a generic type argument must be a storable value type or void");
         require_type_bound(declaration, k, inferred, sample_arg->pos);
         inferred_args.push_back(std::move(inferred));
     }
@@ -4718,10 +4733,24 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         require_signature_type(resolve_type(st.annotation), bound, value.pos, "let " + st.name);
     } else if (is_shared_structure_parameter(st.annotation.name) ||
                ((is_mut_borrow(value) || cell_address(value)) &&
-                field_root(value.args.front()).kind == Expr::Kind::Name &&
-                scope.find(field_root(value.args.front()).text) &&
-                scope.find(field_root(value.args.front()).text)->kind == Kind::Struct &&
-                !is_enum(*scope.find(field_root(value.args.front()).text)))) {
+                [&]() -> bool {
+                    std::vector<std::string> fields;
+                    const Expr* cur = &value.args.front();
+                    while (cur->kind == Expr::Kind::Field && !cur->args.empty()) {
+                        fields.push_back(cur->text);
+                        cur = &cur->args.front();
+                    }
+                    if (cur->kind != Expr::Kind::Name) return false;
+                    const Type* t = scope.find(cur->text);
+                    if (!t || t->kind != Kind::Struct || is_enum(*t)) return false;
+                    for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
+                        if (t->kind != Kind::Struct || !t->structure || is_enum(*t)) return false;
+                        const auto fi = t->structure->field_indices.find(field_key(*it));
+                        if (fi == t->structure->field_indices.end()) return false;
+                        t = &t->structure->fields[fi->second];
+                    }
+                    return t->kind == Kind::Struct && !is_enum(*t);
+                }())) {
         require_reference_binding();
         const bool expect_mut = is_mut_borrow(value) || st.annotation.name.starts_with("&mut ");
         if (!is_mut_borrow(value) && !cell_address(value) && value.kind != Expr::Kind::Name) {
@@ -4855,15 +4884,35 @@ void Checker::require_assignable(const Type& expected, const Type& actual, Posit
             }
             break;
         case Kind::Slice:
-            if (expected.mutable_slice && !actual.mutable_slice) {
-                if (expected.element && actual.element && same_type(*expected.element, *actual.element)) {
-                    fail(pos, "E_BORROW",
-                         what + " expects `" + type_text(expected) + "` but receives `" + type_text(actual) +
-                             "`; cannot coerce shared slice to mutable slice");
+            if (expected.element && actual.element) {
+                const Type& ew = leaf_type(*expected.element);
+                const Type& aw = leaf_type(*actual.element);
+                const bool exact_elem = same_type(*expected.element, *actual.element) &&
+                                        ew.quantity == aw.quantity &&
+                                        ew.owned_text == aw.owned_text &&
+                                        ew.text_view == aw.text_view;
+                if (expected.mutable_slice && !actual.mutable_slice) {
+                    if (exact_elem) {
+                        fail(pos, "E_BORROW",
+                             what + " expects `" + type_text(expected) + "` but receives `" + type_text(actual) +
+                                 "`; cannot coerce shared slice to mutable slice");
+                    }
+                } else if (exact_elem) {
+                    return;
+                } else if (same_type(*expected.element, *actual.element)) {
+                    if (ew.quantity != aw.quantity) {
+                        fail(pos, "E_UNIT",
+                             what + " expects `" + type_text(expected) + "` but receives `" + type_text(actual) +
+                                 "`; slice element dimensionless units must match exactly");
+                    }
+                    if (ew.owned_text != aw.owned_text || ew.text_view != aw.text_view) {
+                        fail(pos, "E_TYPE",
+                             what + " expects `" + type_text(expected) + "` but receives `" + type_text(actual) +
+                                 "`; slice element text types must match exactly (String vs str)");
+                    }
+                } else {
+                    require_assignable(*expected.element, *actual.element, pos, what + " element");
                 }
-            } else if (expected.element && actual.element) {
-                require_assignable(*expected.element, *actual.element, pos, what + " element");
-                return;
             }
             break;
         default:
@@ -4930,6 +4979,11 @@ void Checker::require_displayable(const Type& t, Position pos, const std::string
         fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
     }
     if (t.kind == Kind::Array) {
+        fail(pos, "E_TYPE",
+             what + " cannot display " + type_text(t) +
+                 " directly; display an element such as `values[0]` or the length `values.len()`");
+    }
+    if (t.kind == Kind::Slice) {
         fail(pos, "E_TYPE",
              what + " cannot display " + type_text(t) +
                  " directly; display an element such as `values[0]` or the length `values.len()`");

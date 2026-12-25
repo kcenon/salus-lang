@@ -1244,7 +1244,8 @@ private:
         }
         case Expr::Kind::Unary: {
             if (e.text == "&" || e.text == "&mut") {
-                if (meta.type.kind == Kind::Slice) co_return co_await eval_slice_borrow(e, meta, env);
+                if (meta.type.kind == Kind::Slice || meta.slice_source != ExprInfo::SliceSource::None)
+                    co_return co_await eval_slice_borrow(e, meta, env);
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -1328,17 +1329,27 @@ private:
                 writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 co_return Value{};
             }
-            Value next;
-            if (e.text == "=") next = co_await eval(e.args[1], env);
-            else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = co_await borrow(target.args.front(), env);
                 auto& parent = *receiver.object;
+                const std::size_t field_idx = info(target).field_index;
+                Value next;
+                if (e.text == "=") {
+                    next = co_await eval(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots.at(field_idx);
+                    const Value rhs_val = co_await eval(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
                 if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                const Value old = std::exchange(parent.slots.at(field_idx), std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
+            Value next;
+            if (e.text == "=") next = co_await eval(e.args[1], env);
+            else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
             if (next.object) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
@@ -2991,7 +3002,8 @@ private:
                 meta.builtin == Builtin::RwLockNew ||
                 (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
             if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
-                meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice)
+                meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
+                meta.slice_source != ExprInfo::SliceSource::None)
                 return false;
             switch (meta.method) {
             case Method::Spawn:
@@ -3660,17 +3672,27 @@ private:
                 writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 return Value{};
             }
-            Value next;
-            if (e.text == "=") next = eval_sync(e.args[1], env);
-            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = borrow_sync(target.args.front(), env);
                 auto& parent = *receiver.object;
+                const std::size_t field_idx = info(target).field_index;
+                Value next;
+                if (e.text == "=") {
+                    next = eval_sync(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots.at(field_idx);
+                    const Value rhs_val = eval_sync(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
                 if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                const Value old = std::exchange(parent.slots.at(field_idx), std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }
+            Value next;
+            if (e.text == "=") next = eval_sync(e.args[1], env);
+            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
             if (next.object) {
                 release(std::exchange(owned_.at(local.owner_slot), Owned{}));

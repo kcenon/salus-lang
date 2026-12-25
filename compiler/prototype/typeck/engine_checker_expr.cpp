@@ -949,7 +949,8 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             }
             if (second.kind == Kind::Slice && first.kind == Kind::Slice &&
                 (!expect || !expect->mutable_slice) && first.mutable_slice && !second.mutable_slice &&
-                first.element && second.element && same_type(*first.element, *second.element)) {
+                first.element && second.element &&
+                same_type(slice_type(*first.element, false), slice_type(*second.element, false))) {
                 first.mutable_slice = false;
                 first.exclusive_structure = false;
             }
@@ -1776,7 +1777,8 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
                                                "all match arms must keep patient data protected");
         if (result.kind == Kind::Slice && value.kind == Kind::Slice &&
             (!expect || !expect->mutable_slice) && result.mutable_slice && !value.mutable_slice &&
-            result.element && value.element && same_type(*result.element, *value.element)) {
+            result.element && value.element &&
+            same_type(slice_type(*result.element, false), slice_type(*value.element, false))) {
             result.mutable_slice = false;
             result.exclusive_structure = false;
         }
@@ -2327,7 +2329,14 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
         range_info.type = simple_type(Kind::Range);
         record(range, std::move(range_info));
     }
-    if (any_never) return record(e, simple_type(Kind::Never));
+    if (any_never) {
+        ExprInfo info;
+        info.type = simple_type(Kind::Never);
+        info.slice_source = is_array ? ExprInfo::SliceSource::Array
+                                     : (is_vec ? ExprInfo::SliceSource::Vec : ExprInfo::SliceSource::Slice);
+        info.slice_coercion = !has_range;
+        return record(e, std::move(info));
+    }
     const Type elem = is_vec ? *base_type.structure->vector_element : *base_type.element;
     Type result = slice_type(elem, is_mut);
     if (has_range) {

@@ -3477,7 +3477,7 @@ private:
             const std::string shifted = temp();
             const std::string is_empty = temp();
             data = temp();
-            line(lo64 + " = sext i32 " + lo + " to i64");
+            line(lo64 + " = zext i32 " + lo + " to i64");
             line(stride64 + " = zext i32 " + stride + " to i64");
             line(off + " = mul i64 " + lo64 + ", " + stride64);
             line(shifted + " = getelementptr i8, ptr " + parent_data + ", i64 " + off);
@@ -3499,7 +3499,7 @@ private:
             line(sp + " = getelementptr " + elem_ty + ", ptr null, i32 1");
             line(stride64 + " = ptrtoint ptr " + sp + " to i64");
             line(stride + " = trunc i64 " + stride64 + " to i32");
-            line(lo64 + " = sext i32 " + lo + " to i64");
+            line(lo64 + " = zext i32 " + lo + " to i64");
             line(off + " = mul i64 " + lo64 + ", " + stride64);
             line(shifted + " = getelementptr i8, ptr " + base_ptr + ", i64 " + off);
             line(is_empty + " = icmp eq i32 " + new_len + ", 0");

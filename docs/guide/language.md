@@ -287,9 +287,9 @@ fn main() {
 0 40
 ```
 
-- Borrow a full array or vector via `&a`, `&mut a`, `&v`, or `&mut v`, or select a subrange with `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, or `&a[..]`.
-- Read `.len()`, `.is_empty()`, `.get(i)`, `.first()`, and `.last()` (`Option<T>` for Copy elements), iterate with `for x in s`, index `s[i]`, or mutate in place via `m[i] = x` and `m[i].field = x` on `&mut [T]`. Out-of-bounds slice indices or ranges halt at runtime with `E_RUNTIME`.
-- Return borrows are checked for parameter provenance (`E_BORROW`), and slices cannot be stored in structs, enums, tuples, arrays, `Vec<T>`, `Phi<T>`, or `extern "C"` signatures (`E_TYPE`). Slicing `Phi<T>` directly produces `E_PHI`.
+- Borrow a full array or vector via `&a`, `&mut a`, `&v`, or `&mut v` (including array fields such as `&w.arr`), or select a subrange with `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, or `&a[..]`.
+- Read `.len()`, `.is_empty()`, `.get(i)`, `.first()`, and `.last()` (`Option<T>` for Copy elements), iterate with `for x in s`, index `s[i]`, or mutate in place via `m[i] = x` and `m[i].field = x` on `&mut [T]`. Out-of-bounds slice indices or ranges halt at runtime with `E_RUNTIME`, and slices cannot be formatted or printed directly (`E_TYPE`).
+- Return borrows are checked for parameter provenance (`E_BORROW`), slice elements are invariant, closures cannot return slices (`E_BORROW`), and slices cannot be stored in structs, enums, tuples, arrays, `Vec<T>`, `Result<T, E>`, `Phi<T>`, or `extern "C"` signatures (`E_TYPE`). Slicing `Phi<T>` directly produces `E_PHI`.
 
 ## Tuples
 

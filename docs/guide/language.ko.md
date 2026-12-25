@@ -287,9 +287,9 @@ fn main() {
 0 40
 ```
 
-- 배열이나 `Vec` 전체를 `&a`·`&mut a`·`&v`·`&mut v`로 borrow하거나 `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, `&a[..]`로 부분 구간을 잘라 봅니다.
-- `.len()`, `.is_empty()`, Copy 원소 대상 `.get(i)`·`.first()`·`.last()`(`Option<T>`), `for x in s` 순회, `s[i]` 인덱스 읽기, `&mut [T]`의 제자리 쓰기(`m[i] = x`, `m[i].field = x`)를 지원합니다. 범위를 벗어난 슬라이스 인덱스나 구간은 런타임에 `E_RUNTIME`으로 중단됩니다.
-- 반환 슬라이스는 매개변수 borrow 기원을 검사하며(`E_BORROW`), 구조체·열거형·튜플·배열·`Vec<T>`·`Phi<T>` 및 `extern "C"` 시그니처에는 저장할 수 없습니다(`E_TYPE`). `Phi<T>`를 슬라이스하면 `E_PHI`가 발생합니다.
+- 배열이나 `Vec` 전체를 `&a`·`&mut a`·`&v`·`&mut v`(구조체 배열 필드 `&w.arr` 포함)로 borrow하거나 `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, `&a[..]`로 부분 구간을 잘라 봅니다.
+- `.len()`, `.is_empty()`, Copy 원소 대상 `.get(i)`·`.first()`·`.last()`(`Option<T>`), `for x in s` 순회, `s[i]` 인덱스 읽기, `&mut [T]`의 제자리 쓰기(`m[i] = x`, `m[i].field = x`)를 지원합니다. 범위를 벗어난 슬라이스 인덱스나 구간은 런타임에 `E_RUNTIME`으로 중단되며, 슬라이스 자체를 직접 출력하거나 포맷할 수 없습니다(`E_TYPE`).
+- 반환 슬라이스는 매개변수 borrow 기원을 검사하고(`E_BORROW`), 원소 타입은 불변(invariant)이며, 클로저는 슬라이스를 반환할 수 없고(`E_BORROW`), 구조체·열거형·튜플·배열·`Vec<T>`·`Result<T, E>`·`Phi<T>` 및 `extern "C"` 시그니처에는 저장할 수 없습니다(`E_TYPE`). `Phi<T>`를 슬라이스하면 `E_PHI`가 발생합니다.
 
 ## 튜플
 
