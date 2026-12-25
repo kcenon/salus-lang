@@ -71,3 +71,5 @@ extern "C" void salus_vector_swap_erase(salus::native::Object* object, std::int3
 extern "C" void salus_vector_retain_keep(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_reject(salus::native::Object* object, std::int32_t index);
 extern "C" void salus_vector_retain_finish(salus::native::Object* object);
+extern "C" void* salus_object_slice_data(salus::native::Object* object, std::int32_t offset, std::int32_t length);
+extern "C" std::int32_t salus_object_slice_stride();

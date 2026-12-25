@@ -201,10 +201,16 @@ void RuntimeUse::emit(std::ostream& out) const {
         {array_retain, "declare void @salus_array_retain(ptr)"},
         {array_release, "declare void @salus_array_release(ptr)"},
         {array_for_write, "declare ptr @salus_array_for_write(ptr, i32, i32)"},
+        {array_slice,
+         "declare ptr @salus_array_slice_data(ptr, i32, i32)\n"
+         "declare i32 @salus_array_slice_stride(ptr)"},
         {owned_new, "declare ptr @salus_owned_new(i32, ptr, ptr, i32, i32)"},
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
         {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+        {object_slice,
+         "declare ptr @salus_object_slice_data(ptr, i32, i32)\n"
+         "declare i32 @salus_object_slice_stride()"},
         {arc, "declare ptr @salus_arc_wrap(ptr)"},
         {arc, "declare ptr @salus_arc_clone(ptr)"},
         {arc, "declare ptr @salus_arc_borrow(ptr)"},

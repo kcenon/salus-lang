@@ -93,10 +93,12 @@ struct RuntimeUse {
     bool array_retain = false;
     bool array_release = false;
     bool array_for_write = false;
+    bool array_slice = false;
     bool owned_new = false;
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool object_slice = false;
     bool arc = false;
     bool vector_len = false;
     bool vector_append = false;

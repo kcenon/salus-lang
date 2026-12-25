@@ -529,6 +529,14 @@ private:
         return index;
     }
 
+    Index place_ref_slot(Type t) {
+        const Index index = slot(t, true);
+        if (index != none && t.kind == Type::Array && !types_.owns(t)) {
+            fn_.place_refs.push_back(index);
+        }
+        return index;
+    }
+
     Index append(Op op, Position pos, Index dst = none, std::vector<Index> args = {}) {
         Instruction i{};
         i.op = op;
@@ -1562,8 +1570,7 @@ private:
                 append(Op::ArrayDetach, base.pos, local, {local});
             }
             base_slot = local;
-        } else if (is_mut && base_detail.kind == detail::Kind::Array && !types_.owns(base_mir) &&
-                   (base.kind == Expr::Kind::Field || base.kind == Expr::Kind::Index)) {
+        } else if (base.kind == Expr::Kind::Field || base.kind == Expr::Kind::Index) {
             std::vector<const Expr*> steps;
             const Expr* root_expr = &base;
             while (root_expr->kind == Expr::Kind::Field || root_expr->kind == Expr::Kind::Index) {
@@ -1579,7 +1586,7 @@ private:
                 const Expr& step = *steps[k];
                 const auto& step_info = analysis_.exprs.at(&step);
                 const Type step_type = types_.lower(step_info.type, step.pos);
-                const Index next_slot = slot(step_type, true);
+                const Index next_slot = place_ref_slot(step_type);
                 if (step.kind == Expr::Kind::Field) {
                     fn_.code[append(Op::Field, step.pos, next_slot, {containers[k]})].target = step_info.field_index;
                 } else {
@@ -1594,54 +1601,58 @@ private:
                 }
                 containers[k + 1] = next_slot;
             }
-            Index written = slot(base_mir);
-            append(Op::ArrayDetach, base.pos, written, {containers.back()});
-            for (std::size_t k = steps.size(); k-- > 0; ) {
-                const Expr& step = *steps[k];
-                if (step.kind == Expr::Kind::Field) {
-                    const auto& step_info = analysis_.exprs.at(&step);
-                    fn_.code[append(Op::StoreField, step.pos, none, {containers[k], written})].target =
-                        step_info.field_index;
-                    break;
-                }
-                const auto& seq = analysis_.exprs.at(&step.args.front()).type;
-                if (seq.kind == detail::Kind::Slice) {
-                    append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
-                    break;
-                }
-                if (seq.kind == detail::Kind::Struct && seq.structure->vector_element) {
-                    append(Op::VecSet, step.pos, none, {containers[k], indices[k], written});
-                    break;
-                }
-                const Type arr_type = fn_.slots.at(containers[k]);
-                if (types_.owns(arr_type)) {
-                    append(Op::ArraySet, step.pos, none, {containers[k], indices[k], written});
-                    break;
-                }
-                const Index dst = (k == 0) ? root_slot : slot(arr_type);
-                append(Op::ArraySet, step.pos, dst, {containers[k], indices[k], written});
-                if (k == 0) break;
-                written = dst;
-            }
-            Index cur = root_slot;
-            for (std::size_t k = 0; k < steps.size(); ++k) {
-                const Expr& step = *steps[k];
-                const auto& step_info = analysis_.exprs.at(&step);
-                const Type step_type = types_.lower(step_info.type, step.pos);
-                const Index next_slot = slot(step_type, true);
-                if (step.kind == Expr::Kind::Field) {
-                    fn_.code[append(Op::Field, step.pos, next_slot, {cur})].target = step_info.field_index;
-                } else {
+            if (is_mut && base_detail.kind == detail::Kind::Array && !types_.owns(base_mir)) {
+                Index written = slot(base_mir);
+                append(Op::ArrayDetach, base.pos, written, {containers.back()});
+                for (std::size_t k = steps.size(); k-- > 0; ) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        const auto& step_info = analysis_.exprs.at(&step);
+                        fn_.code[append(Op::StoreField, step.pos, none, {containers[k], written})].target =
+                            step_info.field_index;
+                        break;
+                    }
                     const auto& seq = analysis_.exprs.at(&step.args.front()).type;
-                    const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
-                                    : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
-                                           ? Op::VecIndex
-                                           : Op::IndexArray);
-                    append(get_op, step.pos, next_slot, {cur, indices[k]});
+                    if (seq.kind == detail::Kind::Slice) {
+                        append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
+                        break;
+                    }
+                    if (seq.kind == detail::Kind::Struct && seq.structure->vector_element) {
+                        append(Op::VecSet, step.pos, none, {containers[k], indices[k], written});
+                        break;
+                    }
+                    const Type arr_type = fn_.slots.at(containers[k]);
+                    if (types_.owns(arr_type)) {
+                        append(Op::ArraySet, step.pos, none, {containers[k], indices[k], written});
+                        break;
+                    }
+                    const Index dst = (k == 0) ? root_slot : slot(arr_type);
+                    append(Op::ArraySet, step.pos, dst, {containers[k], indices[k], written});
+                    if (k == 0) break;
+                    written = dst;
                 }
-                cur = next_slot;
+                Index cur = root_slot;
+                for (std::size_t k = 0; k < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    const auto& step_info = analysis_.exprs.at(&step);
+                    const Type step_type = types_.lower(step_info.type, step.pos);
+                    const Index next_slot = place_ref_slot(step_type);
+                    if (step.kind == Expr::Kind::Field) {
+                        fn_.code[append(Op::Field, step.pos, next_slot, {cur})].target = step_info.field_index;
+                    } else {
+                        const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                        const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
+                                        : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
+                                               ? Op::VecIndex
+                                               : Op::IndexArray);
+                        append(get_op, step.pos, next_slot, {cur, indices[k]});
+                    }
+                    cur = next_slot;
+                }
+                base_slot = cur;
+            } else {
+                base_slot = containers.back();
             }
-            base_slot = cur;
         } else {
             base_slot = expression(base, scope, true);
             if (!live_) return none;

@@ -25,6 +25,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Other primitive types | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | Conversions | `n as i64` when lossless; `u8::try_from(n)` (`Result`) when lossy |
 | Arrays | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
+| Slices | `&[T]` / `&mut [T]` · `&a[lo..hi]`, `&a[..=end]`, `&a[..]`, `&a`, `&mut v` · `len()`, `is_empty()`, `get(i)`, `first()`, `last()` |
 | Remainder | `a % b` · `n %= 10` (unitless `i32`, `i64`, `u32`, or `u64` of matching type; sign follows the left operand: `-7 % 3` is `-1`) |
 | Tuples | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read/write via `var`/`&mut`), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |

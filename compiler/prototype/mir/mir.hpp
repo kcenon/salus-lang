@@ -253,6 +253,7 @@ struct Function {
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
     std::vector<IntRangeHint> param_ranges{};
+    std::vector<Index> place_refs{}; // 언박싱된 복사 배열을 LLVM에서 포인터로 제자리 대여하는 슬롯이다.
     bool block_local = false;
     bool method_specialization = false;
     bool phi_map_body = false;
