@@ -1355,9 +1355,41 @@ private:
                 break;
             }
             if (e.text != "=") expr(target, Mode::Borrow);
-            expr(e.args[1], Mode::Move);
             if (!state_.live) return;
             const Place place = *place_of(target);
+            const bool field_target = !place.path.empty();
+            const auto struct_base = structure_call_loans_.size();
+            const auto excl_base = exclusive_call_loans_.size();
+            if (field_target) {
+                indexed_.push_back(place);
+                std::vector<Scope::LocalBorrow> loans;
+                resolve_place_borrows(place, true, loans);
+                for (const auto& loan : loans) {
+                    if (loan.var != place.var) {
+                        structure_call_loans_.push_back({loan.var, loan.path, true});
+                        if (loan.exclusive) {
+                            exclusive_call_loans_.push_back(
+                                Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
+                        }
+                    }
+                    for (const auto& parent : loan.parents) {
+                        if (parent.var != place.var) {
+                            structure_call_loans_.push_back({parent.var, parent.path, true});
+                            if (parent.exclusive) {
+                                exclusive_call_loans_.push_back(
+                                    Place{parent.var, std::string(bindings_.at(parent.var).name), parent.path, {}});
+                            }
+                        }
+                    }
+                }
+            }
+            expr(e.args[1], Mode::Move);
+            if (field_target) {
+                exclusive_call_loans_.resize(excl_base);
+                structure_call_loans_.resize(struct_base);
+                indexed_.pop_back();
+            }
+            if (!state_.live) return;
             require_writable(place, target.pos);
             observe_parameter(place, CaptureAccess::Mutate);
             if (const auto* ll = lock_loans_of(e.args[1])) {
@@ -2234,14 +2266,17 @@ private:
         expr(*receiver, Mode::Borrow);
         const auto base = structure_call_loans_.size();
         std::optional<Place> held;
-        if (hold_any_place || facts_(*receiver).owned) {
-            const Expr* cur = receiver;
-            while (!(held = place_of(*cur)) &&
-                   (cur->kind == Expr::Kind::Field || cur->kind == Expr::Kind::Index))
-                cur = &cur->args.front();
+        bool hold_place = hold_any_place;
+        const Expr* cur = receiver;
+        for (;;) {
+            hold_returned_borrows(*cur, true);
+            hold_place = hold_place || facts_(*cur).owned;
+            if (!held) held = place_of(*cur);
+            if (cur->kind != Expr::Kind::Field && cur->kind != Expr::Kind::Index) break;
+            cur = &cur->args.front();
         }
+        if (!hold_place) held.reset();
         if (held) indexed_.push_back(*held);
-        hold_returned_borrows(*receiver, true);
         expr(e.args[1], Mode::Move);
         if (held) indexed_.pop_back();
         structure_call_loans_.resize(base);

@@ -2029,6 +2029,11 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         }
         ExprInfo info;
         info.type = *type;
+        if (in_contract_ && predicate_outer_ && info.type.exclusive_structure &&
+            predicate_outer_->find(e.text) == type) {
+            info.type.exclusive_structure = false;
+            if (info.type.kind == Kind::Slice) info.type.mutable_slice = false;
+        }
         info.param_borrow = type->param_borrow;
         info.mutable_binding = type->is_mutable;
         info.i8_literal = type->constant_i8;

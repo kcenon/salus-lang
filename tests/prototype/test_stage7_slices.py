@@ -680,6 +680,13 @@ class Stage7SlicesTests(unittest.TestCase):
             io::println(f"{j}:{ms[0].x}:{ms[0].label}:{ms[1].x}:{ms[1].label}");
         }
 
+        fn bump_checked(m: &mut [i32])
+            pre(m.len() > 0)
+            post(m[0] > 0)
+        {
+            m[0] += 1;
+        }
+
         fn main() {
             var v = Vec::<i32>::new();
             v.push(2);
@@ -712,6 +719,12 @@ class Stage7SlicesTests(unittest.TestCase):
             let wm = &mut w.arr;
             wm[1] += 5;
             io::println(f"{w.arr[0]}:{w.arr[1]}:{w.arr[2]}");
+
+            let rm = &mut a[..];
+            assert(rm[0] == 77 && rm.len() == 3);
+            assert({ var loc: [i32; 1] = [1]; let n = &mut loc[..]; n[0] = 2; n[0] == 2 });
+            bump_checked(&mut a[..]);
+            io::println(a[0]);
         }
         """
         expected = (
@@ -722,6 +735,7 @@ class Stage7SlicesTests(unittest.TestCase):
             "1:21:one-1:2:two-2\n"
             "3:4\n"
             "4:10:6\n"
+            "78\n"
         )
         with tempfile.TemporaryDirectory() as td:
             self.assert_three_engines(Path(td), "edge_cases.sal", code, expected)
@@ -770,6 +784,19 @@ class Stage7SlicesTests(unittest.TestCase):
             ("generic_id_mut_slice", "fn id<T>(v: T) -> T { v }\nfn f() { var a: [i32; 2] = [1, 2]; let m = &mut a[..]; let _p = id(m); }", "[E_TYPE]"),
             # Bug J: passing mutable borrow alias into call inside assert/contract
             ("assert_mut_slice_alias", "fn touch(s: &mut [i32]) -> bool { s[0] = 4; true }\nfn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[..]; assert(touch(m)); }", "[E_TYPE]"),
+            # Bug K: inner rebind inside assert/contract must not restore mutability
+            ("assert_inner_rebind_call", "fn touch(s: &mut [i32]) -> bool { s[0] = 4; true }\nfn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[..]; assert({ let n = m; touch(n) }); }", "[E_BORROW]"),
+            ("assert_inner_rebind_write", "fn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[..]; assert({ let n = m; n[0] = 19; true }); }", "[E_BORROW]"),
+            ("assert_inner_rebind_reslice", "fn touch(s: &mut [i32]) -> bool { s[0] = 4; true }\nfn f() { var a: [i32; 2] = [10, 20]; let m = &mut a[..]; assert({ let n = m; let o = &mut n[..]; touch(o) }); }", "[E_BORROW]"),
+            ("assert_inner_rebind_struct_ref", "struct C { x: i32; }\nfn f() { var c = C { x: 1 }; let r = &mut c; assert({ let n = r; n.x = 99; true }); }", "[E_BORROW]"),
+            # Bug L: holding underlying borrows along the full projection chain in index()/slice ranges
+            ("range_nested_field_in_slice_clear", "struct R { arr: [i32; 2]; }\nfn f() { var v = Vec::<R>::new(); v.push(R { arr: [1, 2] }); let m = &mut v[..]; let s = &m[0].arr[{v.clear(); 0}..]; io::println(s[0]); }", "[E_"),
+            ("index_nested_field_in_slice_clear", "struct R { arr: [i32; 2]; }\nfn f() { var v = Vec::<R>::new(); v.push(R { arr: [1, 2] }); let m = &mut v[..]; io::println(m[0].arr[{v.clear(); 0}]); }", "[E_"),
+            ("range_nested_field_in_slice_reassign", "struct R { arr: [i32; 2]; }\nfn f() { var v = Vec::<R>::new(); v.push(R { arr: [1, 2] }); let m = &mut v[..]; let s = &mut m[0].arr[{v = Vec::<R>::new(); 0}..]; s[0] = 9; }", "[E_"),
+            # Bug M: field assignment protects target place & underlying borrows during RHS
+            ("field_assign_replaces_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x = { w = W { x: 2, t: String::from(\"new\") }; 9 }; }", "[E_"),
+            ("field_compound_assign_replaces_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x += { w = W { x: 2, t: String::from(\"new\") }; 9 }; }", "[E_"),
+            ("field_assign_moves_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x = { let old = w; 9 }; }", "[E_"),
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
