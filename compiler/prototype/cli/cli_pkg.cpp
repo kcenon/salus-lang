@@ -961,9 +961,9 @@ int bindgen_command(int argc, char** argv) {
     if (!text) return usage_error("cannot read C header '" + path + "'");
 
     auto trim_sv = [](std::string_view s) -> std::string {
-        const auto a = s.find_first_not_of(" \t\r\n");
+        const auto a = s.find_first_not_of(" \t\r\n\f\v");
         if (a == std::string_view::npos) return {};
-        const auto b = s.find_last_not_of(" \t\r\n");
+        const auto b = s.find_last_not_of(" \t\r\n\f\v");
         return std::string(s.substr(a, b - a + 1));
     };
 
@@ -1227,7 +1227,54 @@ int bindgen_command(int argc, char** argv) {
     std::vector<Decl> decls;
     std::set<std::string> opaque_structs;
     std::set<std::string> file_scope_structs;
+    std::set<std::string> defined_structs;
+    std::unordered_map<std::string, std::size_t> proto_scoped_structs;
     std::size_t proto_seq = 0;
+    int struct_brace_depth = 0;
+    bool pending_struct_kw = false;
+    std::optional<std::string> pending_struct_tag;
+
+    auto is_valid_tag = [&](std::string_view s) {
+        return is_valid_c_ident(s) && !is_c_keyword(s) &&
+               !salus::is_reserved_keyword_or_unsupported_primitive(s) &&
+               !salus::is_reserved_builtin_type_name(s);
+    };
+    auto update_braces = [&](std::string_view sv) {
+        for (char c : sv) {
+            if (c == '{') ++struct_brace_depth;
+            else if (c == '}' && struct_brace_depth > 0) --struct_brace_depth;
+        }
+    };
+    auto register_file_scope_tag = [&](const std::string& tag, bool is_def, bool add_opaque, int ln) -> bool {
+        if (proto_scoped_structs.contains(tag)) {
+            report(path, {{ln, 1}, "E_SYNTAX",
+                          "C struct tag '" + tag + "' is used in both prototype scope and file scope "
+                          "(incompatible C types); forward-declare 'struct " + tag +
+                              ";' before using it in parameters"});
+            return false;
+        }
+        if (is_def && !defined_structs.insert(tag).second) {
+            report(path, {{ln, 1}, "E_SYNTAX", "duplicate C struct definition 'struct " + tag + "' in bindgen"});
+            return false;
+        }
+        file_scope_structs.insert(tag);
+        if (add_opaque) opaque_structs.insert(tag);
+        return true;
+    };
+    auto register_param_tag = [&](const std::string& tag, std::size_t decl_proto_id, int ln) -> bool {
+        if (!file_scope_structs.contains(tag)) {
+            if (const auto it = proto_scoped_structs.find(tag);
+                it != proto_scoped_structs.end() && it->second != decl_proto_id) {
+                report(path, {{ln, 1}, "E_SYNTAX",
+                              "C struct tag '" + tag + "' appears in multiple function prototype scopes "
+                              "without a file-scope 'struct " + tag + ";' declaration (incompatible C types)"});
+                return false;
+            }
+            proto_scoped_structs.emplace(tag, decl_proto_id);
+        }
+        opaque_structs.insert(tag);
+        return true;
+    };
 
     std::istringstream in(*text);
     std::string raw_line;
@@ -1248,26 +1295,67 @@ int bindgen_command(int argc, char** argv) {
             report(path, {{line_no, 1}, "E_SYNTAX", "C function pointer declarations are not representable in Salus FFI"});
             return exit_diagnosed;
         }
-        if (line.starts_with("struct ") && line.find('(') == std::string::npos) {
-            if (const auto brace = line.find('{'); brace != std::string::npos) {
-                std::string sname = trim_sv(line.substr(7, brace - 7));
-                if (is_valid_c_ident(sname) && !is_c_keyword(sname) &&
-                    !salus::is_reserved_keyword_or_unsupported_primitive(sname) &&
-                    !salus::is_reserved_builtin_type_name(sname)) {
-                    file_scope_structs.insert(sname);
-                }
+        if (struct_brace_depth > 0) {
+            update_braces(line);
+            continue;
+        }
+        if (pending_struct_kw) {
+            line = "struct " + line;
+            pending_struct_kw = false;
+        }
+        if (pending_struct_tag) {
+            if (!line.empty() && line[0] == '{') {
+                if (!register_file_scope_tag(*pending_struct_tag, true, false, line_no)) return exit_diagnosed;
+                pending_struct_tag.reset();
+                update_braces(line);
                 continue;
             }
-            if (line.ends_with(';')) {
-                std::string sname = trim_sv(line.substr(7, line.size() - 8));
-                if (!is_valid_c_ident(sname) || is_c_keyword(sname) ||
-                    salus::is_reserved_keyword_or_unsupported_primitive(sname) ||
-                    salus::is_reserved_builtin_type_name(sname)) {
-                    report(path, {{line_no, 1}, "E_SYNTAX", "invalid C opaque struct declaration '" + line + "' in bindgen"});
+            if (!line.empty() && line[0] == ';') {
+                if (!register_file_scope_tag(*pending_struct_tag, false, true, line_no)) return exit_diagnosed;
+                pending_struct_tag.reset();
+                continue;
+            }
+            line = "struct " + *pending_struct_tag + " " + line;
+            pending_struct_tag.reset();
+        }
+        const bool starts_struct_kw =
+            line == "struct" ||
+            (line.size() > 6 && line.starts_with("struct") &&
+             std::isspace(static_cast<unsigned char>(line[6])));
+        if (starts_struct_kw && line.find('(') == std::string::npos) {
+            std::string rest = trim_sv(line.substr(6));
+            if (const auto cpos = rest.find("//"); cpos != std::string::npos) {
+                rest = trim_sv(rest.substr(0, cpos));
+            }
+            if (rest.empty()) {
+                pending_struct_kw = true;
+                continue;
+            }
+            if (const auto brace = rest.find('{'); brace != std::string::npos) {
+                std::string sname = trim_sv(rest.substr(0, brace));
+                if (!sname.empty()) {
+                    if (!is_valid_tag(sname)) {
+                        report(path, {{line_no, 1}, "E_SYNTAX",
+                                      "invalid C struct declaration '" + line + "' in bindgen"});
+                        return exit_diagnosed;
+                    }
+                    if (!register_file_scope_tag(sname, true, false, line_no)) return exit_diagnosed;
+                }
+                update_braces(std::string_view(rest).substr(brace));
+                continue;
+            }
+            if (rest.ends_with(';')) {
+                std::string sname = trim_sv(rest.substr(0, rest.size() - 1));
+                if (!is_valid_tag(sname)) {
+                    report(path, {{line_no, 1}, "E_SYNTAX",
+                                  "invalid C opaque struct declaration '" + line + "' in bindgen"});
                     return exit_diagnosed;
                 }
-                opaque_structs.insert(sname);
-                file_scope_structs.insert(sname);
+                if (!register_file_scope_tag(sname, false, true, line_no)) return exit_diagnosed;
+                continue;
+            }
+            if (is_valid_tag(rest)) {
+                pending_struct_tag = rest;
                 continue;
             }
         }
@@ -1288,8 +1376,7 @@ int bindgen_command(int argc, char** argv) {
         const auto ret_mapped = map_c_type(ret_raw, line_no);
         if (!ret_mapped.mapped) return exit_diagnosed;
         if (ret_mapped.struct_tag) {
-            opaque_structs.insert(*ret_mapped.struct_tag);
-            file_scope_structs.insert(*ret_mapped.struct_tag);
+            if (!register_file_scope_tag(*ret_mapped.struct_tag, false, true, line_no)) return exit_diagnosed;
         }
 
         const std::size_t decl_proto_id = ++proto_seq;
@@ -1331,7 +1418,9 @@ int bindgen_command(int argc, char** argv) {
                         report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter in bindgen; only a lone '(void)' parameter list is allowed"});
                         return exit_diagnosed;
                     }
-                    if (bare.struct_tag) opaque_structs.insert(*bare.struct_tag);
+                    if (bare.struct_tag) {
+                        if (!register_param_tag(*bare.struct_tag, decl_proto_id, line_no)) return exit_diagnosed;
+                    }
                     raw_params.emplace_back("", *bare.mapped);
                     d.param_c_compat.push_back(scoped_param_compat(bare));
                 } else if (bare.known_unsupported) {
@@ -1360,7 +1449,9 @@ int bindgen_command(int argc, char** argv) {
                                       "duplicate C parameter name '" + pname + "' in bindgen"});
                         return exit_diagnosed;
                     }
-                    if (ptype.struct_tag) opaque_structs.insert(*ptype.struct_tag);
+                    if (ptype.struct_tag) {
+                        if (!register_param_tag(*ptype.struct_tag, decl_proto_id, line_no)) return exit_diagnosed;
+                    }
                     if (!salus::is_reserved_keyword_or_unsupported_primitive(pname)) used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
                     d.param_c_compat.push_back(scoped_param_compat(ptype));

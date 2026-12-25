@@ -964,7 +964,44 @@ bool loop_has_break(const Expr& loop_expr) {
             for (const Expr& v : st.values) self(self, v);
         }
     };
-    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.front());
+    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.back());
+    return found;
+}
+
+bool loop_has_non_diverging_break(const Expr& loop_expr) {
+    bool found = false;
+    auto visit = [&](auto& self, const Expr& node) -> void {
+        if (found) return;
+        switch (node.kind) {
+        case Expr::Kind::Loop:
+        case Expr::Kind::While:
+        case Expr::Kind::WhileLet:
+        case Expr::Kind::Closure:
+        case Expr::Kind::MoveClosure:
+        case Expr::Kind::AsyncMove:
+        case Expr::Kind::Scope:
+            return;
+        case Expr::Kind::For:
+        case Expr::Kind::Timeout:
+            if (!node.args.empty()) self(self, node.args.front());
+            return;
+        case Expr::Kind::Break:
+            if (node.args.empty() || !is_diverging_expr(node.args.front())) {
+                found = true;
+                return;
+            }
+            for (const Expr& arg : node.args) self(self, arg);
+            return;
+        default:
+            break;
+        }
+        for (const Expr& arg : node.args) self(self, arg);
+        for (const Statement& st : node.body) {
+            if (st.kind == Statement::Kind::LocalFunction) continue;
+            for (const Expr& v : st.values) self(self, v);
+        }
+    };
+    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.back());
     return found;
 }
 
@@ -984,15 +1021,43 @@ bool is_diverging_expr(const Expr& e) {
                      st.kind == Statement::Kind::Let || st.kind == Statement::Kind::LetElse) &&
                     !st.values.empty() && is_diverging_expr(st.values.front()));
         });
+    case K::Call:
+        return (e.text == "assert" && e.args.size() == 1 &&
+                e.args.front().kind == K::Boolean && e.args.front().text == "false") ||
+               std::ranges::any_of(e.args, is_diverging_expr);
     case K::If:
-        return e.args.size() == 3 && is_diverging_expr(e.args[1]) && is_diverging_expr(e.args[2]);
+        return (!e.args.empty() && is_diverging_expr(e.args[0])) ||
+               (e.args.size() == 3 && is_diverging_expr(e.args[1]) && is_diverging_expr(e.args[2]));
     case K::Match:
     case K::IfLet:
-        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-            return arm.value < e.args.size() && is_diverging_expr(e.args[arm.value]);
-        });
+        return (!e.args.empty() && is_diverging_expr(e.args.front())) ||
+               (!e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+                   return arm.value < e.args.size() && is_diverging_expr(e.args[arm.value]);
+               }));
     case K::Loop:
-        return !e.args.empty() && !loop_has_break(e);
+        return !e.args.empty() && !loop_has_non_diverging_break(e);
+    case K::While:
+        return e.args.size() == 2 &&
+               ((e.args.front().kind == K::Boolean && e.args.front().text == "true") ||
+                is_diverging_expr(e.args.front())) &&
+               !loop_has_break(e);
+    case K::For:
+        return !e.args.empty() && is_diverging_expr(e.args.front());
+    case K::Binary:
+        return !e.args.empty() &&
+               (is_diverging_expr(e.args.front()) ||
+                (!is_short_circuit(e.text) && e.args.size() >= 2 && is_diverging_expr(e.args[1])));
+    case K::Unary:
+    case K::Cast:
+    case K::Field:
+    case K::Index:
+    case K::Method:
+    case K::Format:
+    case K::Construct:
+    case K::Tuple:
+    case K::Array:
+    case K::Repeat:
+        return std::ranges::any_of(e.args, is_diverging_expr);
     default:
         return false;
     }

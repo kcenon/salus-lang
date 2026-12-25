@@ -2791,6 +2791,179 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 rc = self.run_salus("check", "--library", str(gs))
                 self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
 
+    def test_stage7a_r13_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. M1 (symmetric diverging-call / loop / while-let literal inference)
+            #    and m1 (unannotated local compound break deferral with assert(false) / while true {})
+            r13_src = (
+                "module r13_regressions;\n"
+                "fn m1_exact_1(b: bool, c: bool, v: i32) -> i32 {\n"
+                "    let x = (if b { 5 % 2 } else { return v; }) + (if c { 1 } else { assert(false) });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_exact_1_rev(b: bool, c: bool, v: i32) -> i32 {\n"
+                "    let x = (if c { 1 } else { assert(false) }) + (if b { 5 % 2 } else { return v; });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_i8_assert(b: bool, v: i8) -> i8 {\n"
+                "    let x = (if b { 5 % 2 } else { assert(false) }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn m1_i8_assert_rev(b: bool, v: i8) -> i8 {\n"
+                "    let x = v + (if b { 5 % 2 } else { assert(false) });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_usize_while_true(b: bool, v: usize) -> usize {\n"
+                "    let x = (if b { 5 % 2 } else { while true {} }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn m1_match_assert(b: bool, v: i16) -> i16 {\n"
+                "    let x = (match b { true => 5 % 2, false => assert(false) }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn m1_f32_if_arms(b: bool, c: bool, v: f32) -> f32 {\n"
+                "    if b { if c { 1.5 } else { assert(false) } } else { v }\n"
+                "}\n"
+                "fn m1_nonsyn_lhs(b: bool, v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if b { 5 % 2 } else { while let _ = y {} }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn m1_nonsyn_rhs(b: bool, c: bool, v: i32) -> i32 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if b { 5 % 2 } else { return v; }) + (if c { 1 } else { while let _ = y {} });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_nonsyn_if_branch(b: bool, c: bool, v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    if b { if c { 5 % 2 } else { while let _ = y {} } } else { v }\n"
+                "}\n"
+                "fn m1_nonsyn_match_arm(b: bool, c: bool, v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    match b { true => if c { 5 % 2 } else { while let _ = y {} }, false => v }\n"
+                "}\n"
+                "fn r12_m1_if_unannot(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break if b { 4294967296 % 3 } else { assert(false) }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn r12_m1_if_rev(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break u; }\n"
+                "        break if b { 4294967296 % 3 } else { assert(false) };\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn r12_m1_match_unannot(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break match b { true => 4294967296 % 3, false => assert(false) }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn r12_m1_block_unannot(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break { let k = 1; if b { 4294967296 % 3 } else { assert(false) } }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn r12_m1_nested_loop_unannot(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break loop { if b { break 4294967296 % 3; } else { break assert(false); } }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn r12_m1_while_true_unannot(a: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if a { break if b { 4294967296 % 3 } else { while true {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(m1_exact_1(true, true, 9));\n"
+                "    io::println(m1_exact_1_rev(true, true, 9));\n"
+                "    io::println(m1_i8_assert(true, 4));\n"
+                "    io::println(m1_i8_assert_rev(true, 5));\n"
+                "    io::println(m1_usize_while_true(true, 6));\n"
+                "    io::println(m1_match_assert(true, 7));\n"
+                "    io::println(m1_f32_if_arms(true, true, 2.0));\n"
+                "    io::println(m1_nonsyn_lhs(true, 8));\n"
+                "    io::println(m1_nonsyn_rhs(true, true, 9));\n"
+                "    io::println(m1_nonsyn_if_branch(true, true, 10));\n"
+                "    io::println(m1_nonsyn_match_arm(true, true, 11));\n"
+                "    io::println(r12_m1_if_unannot(true, true, 99));\n"
+                "    io::println(r12_m1_if_rev(false, true, 99));\n"
+                "    io::println(r12_m1_match_unannot(true, true, 99));\n"
+                "    io::println(r12_m1_block_unannot(true, true, 99));\n"
+                "    io::println(r12_m1_nested_loop_unannot(true, true, 99));\n"
+                "    io::println(r12_m1_while_true_unannot(true, true, 99));\n"
+                "}\n"
+            )
+            r13_file = self.write_case(root, "r13_regressions.sal", r13_src)
+            self.assert_three_engines(r13_file, "2\n2\n5\n6\n7\n8\n1.5\n9\n2\n1\n1\n1\n1\n1\n1\n1\n1\n")
+            ll_res = self.run_salus("emit-llvm", str(r13_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "bad_i32_cast_mismatch.sal",
+                    "module m;\nfn main() { let v: i8 = 2; let bad: i32 = (if true { 5 % 2 } else { assert(false) }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "bad_unannot_loop_oob.sal",
+                    "module m;\nfn f(a: bool, b: bool) -> i32 { let x = loop { if a { break if b { 4294967296 % 3 } else { assert(false) }; } break 1; }; x }\nfn main() { io::println(f(true, true)); }\n",
+                    "[E_TYPE] i32 literal is out of range",
+                ),
+                (
+                    "bad_phi_assert_defer.sal",
+                    "module m;\nfn main() {\n    let p: Phi<usize> = Phi::new(4);\n    let _ = p.map(|v| (loop { break if v == v { 4294967296 % 3 } else { assert(false) }; }) as usize);\n}\n",
+                    "Phi.map closure must be pure and cannot invoke `assert`",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, bad_name)
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            # 2. M2, m2, m3: C11 struct-tag scoping, formatting/multiline, and redefinition rejection in bindgen
+            for idx, bad_hdr in enumerate((
+                "int take(struct S *p);\nstruct S { int x; };\nstruct S *make(void);\n",
+                "int take(struct S *p);\nstruct S *make(void);\n",
+                "int f1(struct S *p);\nint f2(struct S *p);\n",
+                "struct S { int x; };\nstruct S { int y; };\nint f(struct S *p);\n",
+                "struct S\n{\n    int x;\n};\nstruct S\n{\n    int y;\n};\nint f(struct S *p);\n",
+            )):
+                hp = self.write_case(root, f"bg_r13_bad_{idx}.h", bad_hdr)
+                rb = self.run_salus("bindgen", str(hp))
+                self.assertNotEqual(rb.returncode, 0, bad_hdr)
+                self.assertIn("E_SYNTAX", rb.stderr, bad_hdr)
+
+            for idx, (ok_hdr, expected_decl) in enumerate((
+                ("struct\tS;\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct S\n{\n    int x;\n};\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct\nS;\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct S;\nstruct S { int x; };\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct S { int x; };\nstruct S;\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("int take(struct S *a, struct S *b);\n", "fn take(a: *mut S, b: *mut S) -> i32;"),
+            )):
+                hp = self.write_case(root, f"bg_r13_ok_{idx}.h", ok_hdr)
+                ro = self.run_salus("bindgen", str(hp))
+                self.assertEqual(ro.returncode, 0, f"{ok_hdr}\n{ro.stderr}")
+                self.assertIn("struct S;", ro.stdout, ok_hdr)
+                self.assertIn(expected_decl, ro.stdout, ok_hdr)
+                gs = self.write_case(root, f"bg_r13_ok_{idx}.sal", ro.stdout)
+                rc = self.run_salus("check", "--library", str(gs))
+                self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)
