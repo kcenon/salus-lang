@@ -35,6 +35,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <future>
 #include <memory>
@@ -52,11 +53,18 @@ constexpr std::size_t kMaxPools = 64;
 constexpr int32_t kMaxWorkers = 64;
 constexpr std::size_t kMaxQueued = 256;
 constexpr int32_t kMaxWorkIters = 1000000;
+std::atomic<bool> g_kcenon_pool_registry_destroyed{false};
+std::atomic<bool> g_kcenon_pool_admission_closed{false};
+
+void stop_all_pools_atexit() noexcept;
+
+struct KcenonPoolSlot;
 
 struct WorkerBinding {
     std::uint32_t worker_index = 0;
     std::vector<kcenon::thread::job_types> order;
     bool custom_order = false;
+    const KcenonPoolSlot* owner = nullptr;
 };
 
 thread_local const WorkerBinding* g_worker_binding = nullptr;
@@ -73,11 +81,28 @@ kcenon::thread::job_types to_kcenon_job_type(int32_t priority) noexcept {
     return kcenon::thread::job_types::Batch;
 }
 
+const std::exception_ptr& cancelled_job_exception() {
+    alignas(std::exception_ptr) static unsigned char buf[sizeof(std::exception_ptr)];
+    static const std::exception_ptr* ptr = ::new (buf) std::exception_ptr(
+        std::make_exception_ptr(std::runtime_error("salus pool job cancelled")));
+    return *ptr;
+}
+
 struct JobState {
     int64_t job_id = 0;
+    std::atomic<bool> settled{false};
     std::promise<int32_t> promise;
     std::uint32_t worker_index = 0;
     std::uint64_t claim_order = 0;
+
+    void abandon_noalloc() noexcept {
+        if (!settled.exchange(true, std::memory_order_acq_rel)) {
+            try {
+                promise.set_exception(cancelled_job_exception());
+            } catch (...) {
+            }
+        }
+    }
 };
 
 class SalusPrioritizedJob final : public kcenon::thread::callback_job {
@@ -107,6 +132,10 @@ public:
             state_->worker_index = worker;
             state_->claim_order = order;
         }
+    }
+
+    void abandon_state_noalloc() noexcept {
+        if (state_) state_->abandon_noalloc();
     }
 
 private:
@@ -156,7 +185,7 @@ public:
         }
         {
             std::scoped_lock<std::mutex> lock(mutex_);
-            if (stop_.load()) {
+            if (stop_.load() || admission_closed_) {
                 return kcenon::common::error_info{
                     static_cast<int>(kcenon::thread::error_code::queue_stopped),
                     "Job queue is stopped",
@@ -205,7 +234,7 @@ public:
         }
         {
             std::scoped_lock<std::mutex> lock(mutex_);
-            if (stop_.load()) {
+            if (stop_.load() || admission_closed_) {
                 return kcenon::common::error_info{
                     static_cast<int>(kcenon::thread::error_code::queue_stopped),
                     "Job queue is stopped",
@@ -276,17 +305,11 @@ public:
     }
 
     auto clear(void) -> void override {
-        std::vector<std::unique_ptr<SalusPrioritizedJob>> discarded;
-        {
-            std::scoped_lock<std::mutex> lock(mutex_);
-            discarded.reserve(queued_count_locked());
-            for (auto& lane : lanes_) {
-                for (auto& item : lane) discarded.push_back(std::move(item));
-                lane.clear();
-            }
-            condition_.notify_all();
-        }
-        discarded.clear();
+        drain_lanes_noexcept(false);
+    }
+
+    void close_and_clear() noexcept {
+        drain_lanes_noexcept(true);
     }
 
     bool cancel_job(int64_t job_id) {
@@ -306,6 +329,7 @@ public:
                 if (removed) break;
             }
         }
+        if (discarded) discarded->abandon_state_noalloc();
         discarded.reset();
         return removed;
     }
@@ -381,18 +405,48 @@ private:
         return popped;
     }
 
+    void drain_lanes_noexcept(bool close_admission) noexcept {
+        for (;;) {
+            std::array<std::unique_ptr<SalusPrioritizedJob>, kMaxQueued> batch{};
+            std::size_t count = 0;
+            bool more = false;
+            {
+                std::scoped_lock<std::mutex> lock(mutex_);
+                if (close_admission) admission_closed_ = true;
+                for (auto& lane : lanes_) {
+                    while (!lane.empty()) {
+                        if (count == batch.size()) {
+                            more = true;
+                            break;
+                        }
+                        batch[count++] = std::move(lane.front());
+                        lane.pop_front();
+                    }
+                    if (more) break;
+                }
+                if (!more) condition_.notify_all();
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if (batch[i]) batch[i]->abandon_state_noalloc();
+            }
+            if (!more) break;
+        }
+    }
+
     const bool custom_order_ = false;
     const std::array<bool, 3> eligible_{true, true, true};
     std::atomic<int64_t>& claims_counter_;
     std::array<std::deque<std::unique_ptr<SalusPrioritizedJob>>, 3> lanes_;
     std::uint64_t next_seq_ = 0;
     std::uint64_t dispatches_ = 0;
+    bool admission_closed_ = false;
 };
 
 class SalusPriorityWorker final : public kcenon::thread::thread_worker {
 public:
-    SalusPriorityWorker(std::uint32_t index, std::vector<kcenon::thread::job_types> order, bool custom_order)
-        : thread_worker(true), binding_{index, std::move(order), custom_order} {}
+    SalusPriorityWorker(std::uint32_t index, std::vector<kcenon::thread::job_types> order,
+                        bool custom_order, const KcenonPoolSlot* owner)
+        : thread_worker(true), binding_{index, std::move(order), custom_order, owner} {}
 
 protected:
     auto before_start(void) -> kcenon::common::VoidResult override {
@@ -432,20 +486,96 @@ struct ActiveScope {
     ~ActiveScope() { slot.active.fetch_sub(1, std::memory_order_relaxed); }
 };
 
+void stop_and_drain_slots(std::array<std::shared_ptr<KcenonPoolSlot>, kMaxPools>& remaining) noexcept {
+    for (auto& slot : remaining) {
+        if (!slot) continue;
+        slot->closed.store(true, std::memory_order_release);
+        slot->cancel_token.cancel();
+    }
+    for (auto& slot : remaining) {
+        if (slot && slot->pool) slot->pool->stop(true);
+    }
+    for (auto& slot : remaining) {
+        if (!slot) continue;
+        {
+            std::lock_guard<std::mutex> jlock(slot->jobs_mu);
+            slot->futures.clear();
+        }
+        slot.reset();
+    }
+}
+
 struct KcenonPoolRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<KcenonPoolSlot>, kMaxPools> table;
+    struct Inner {
+        std::mutex mu;
+        bool admission_closed = false;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<KcenonPoolSlot>, kMaxPools> table;
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu() noexcept { return storage.inner.mu; }
+    bool& admission_closed() noexcept { return storage.inner.admission_closed; }
+    auto& table() noexcept { return storage.inner.table; }
+
+    ~KcenonPoolRegistry() {
+        salus::rt::exit_quiesce_registry().unregister_pool_quiesce(stop_all_pools_atexit);
+        g_kcenon_pool_admission_closed.store(true, std::memory_order_release);
+        if (g_kcenon_pool_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+        if (g_worker_binding != nullptr ||
+            salus::rt::exit_quiesce_registry().is_any_pool_worker()) {
+            // Worker-initiated std::exit (e.g., double panic on a pool worker):
+            // admission/destroyed flags are published above, while stop() and Inner
+            // destruction are skipped so ~thread_pool cannot self-join the exiting worker thread.
+            return;
+        }
+        std::array<std::shared_ptr<KcenonPoolSlot>, kMaxPools> remaining{};
+        {
+            std::lock_guard<std::mutex> lock(storage.inner.mu);
+            storage.inner.admission_closed = true;
+            remaining = storage.inner.table.drain_locked();
+        }
+        stop_and_drain_slots(remaining);
+        storage.inner.~Inner();
+    }
 };
 
 KcenonPoolRegistry& registry() noexcept {
-    static auto* const state = new KcenonPoolRegistry();
-    return *state;
+    static KcenonPoolRegistry state;
+    return state;
+}
+
+bool is_kcenon_pool_worker() noexcept {
+    return g_worker_binding != nullptr;
+}
+
+void stop_all_pools_atexit() noexcept {
+    if (g_kcenon_pool_registry_destroyed.load(std::memory_order_acquire) ||
+        g_worker_binding != nullptr ||
+        salus::rt::exit_quiesce_registry().is_any_pool_worker()) {
+        return;
+    }
+    g_kcenon_pool_admission_closed.store(true, std::memory_order_release);
+    std::array<std::shared_ptr<KcenonPoolSlot>, kMaxPools> remaining{};
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu());
+        reg.admission_closed() = true;
+        remaining = reg.table().drain_locked();
+    }
+    stop_and_drain_slots(remaining);
 }
 
 std::shared_ptr<KcenonPoolSlot> lookup_slot(int32_t handle) noexcept {
+    if (g_kcenon_pool_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.table.get_locked(handle);
+    std::lock_guard<std::mutex> lock(reg.mu());
+    return reg.table().get_locked(handle);
 }
 
 int32_t create_pool_impl(
@@ -453,7 +583,12 @@ int32_t create_pool_impl(
     std::vector<std::vector<kcenon::thread::job_types>> orders,
     bool custom_order,
     std::array<bool, 3> eligible) noexcept {
+    if (g_kcenon_pool_registry_destroyed.load(std::memory_order_acquire) ||
+        g_kcenon_pool_admission_closed.load(std::memory_order_acquire)) {
+        return SALUS_RT_ERR_CLOSED;
+    }
     try {
+        (void)cancelled_job_exception();
         auto slot = std::make_shared<KcenonPoolSlot>();
         slot->queue = std::make_shared<SalusPrioritizedQueue>(custom_order, eligible, slot->claims);
         slot->pool = std::make_shared<kcenon::thread::thread_pool>("salus_rt_pool", slot->queue);
@@ -461,7 +596,8 @@ int32_t create_pool_impl(
             auto worker = std::make_unique<SalusPriorityWorker>(
                 static_cast<std::uint32_t>(i),
                 std::move(orders[static_cast<std::size_t>(i)]),
-                custom_order);
+                custom_order,
+                slot.get());
             auto add_res = slot->pool->enqueue(std::move(worker));
             if (add_res.is_err()) return SALUS_RT_ERR_PANIC;
         }
@@ -469,8 +605,30 @@ int32_t create_pool_impl(
         if (start_res.is_err()) return SALUS_RT_ERR_PANIC;
 
         auto& reg = registry();
-        std::lock_guard<std::mutex> lock(reg.mu);
-        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+        int32_t handle = 0;
+        {
+            std::lock_guard<std::mutex> lock(reg.mu());
+            if (reg.admission_closed()) {
+                handle = SALUS_RT_ERR_CLOSED;
+            } else {
+                handle = reg.table().alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+            }
+        }
+        if (handle <= 0) {
+            if (slot) {
+                slot->closed.store(true, std::memory_order_release);
+                slot->cancel_token.cancel();
+                if (slot->pool) slot->pool->stop(true);
+            }
+            return handle;
+        }
+        static std::once_flag s_pool_atexit_once;
+        std::call_once(s_pool_atexit_once, []() noexcept {
+            salus::rt::exit_quiesce_registry().register_worker_check(is_kcenon_pool_worker);
+            salus::rt::exit_quiesce_registry().register_pool_quiesce(stop_all_pools_atexit);
+            (void)std::atexit(stop_all_pools_atexit);
+        });
+        return handle;
     } catch (...) {
         return SALUS_RT_ERR_PANIC;
     }
@@ -488,16 +646,30 @@ int32_t submit_impl(
     if (!slot->queue->is_grade_eligible(priority)) return SALUS_RT_ERR_INVALID;
     if (slot->closed.load(std::memory_order_acquire)) return SALUS_RT_ERR_CLOSED;
 
+    struct FutureEraseGuard {
+        std::shared_ptr<KcenonPoolSlot> slot;
+        int64_t job_id = 0;
+        bool armed = false;
+        ~FutureEraseGuard() noexcept {
+            if (!armed || !slot) return;
+            std::lock_guard<std::mutex> lock(slot->jobs_mu);
+            slot->futures.erase(job_id);
+        }
+    };
+
     try {
         auto state = std::make_shared<JobState>();
         auto fut = state->promise.get_future();
         int64_t job_id = 0;
+        FutureEraseGuard future_guard{slot, 0, false};
         {
             std::lock_guard<std::mutex> lock(slot->jobs_mu);
             if (slot->closed.load(std::memory_order_acquire)) return SALUS_RT_ERR_CLOSED;
             job_id = slot->next_job_id++;
             state->job_id = job_id;
             slot->futures.emplace(job_id, std::move(fut));
+            future_guard.job_id = job_id;
+            future_guard.armed = true;
         }
 
         const auto cancel_tok = slot->cancel_token;
@@ -505,18 +677,18 @@ int32_t submit_impl(
             [slot, state, cancel_tok, invoke_fn]() -> kcenon::common::VoidResult {
                 ActiveScope active_guard(*slot);
                 if (cancel_tok.is_cancelled()) {
-                    try {
-                        throw std::runtime_error("salus pool job cancelled");
-                    } catch (...) {
-                        state->promise.set_exception(std::current_exception());
-                    }
+                    state->abandon_noalloc();
                     return kcenon::common::ok();
                 }
                 try {
                     const int32_t value = invoke_fn(state->worker_index, state->claim_order);
-                    state->promise.set_value(value);
+                    if (!state->settled.exchange(true, std::memory_order_acq_rel)) {
+                        state->promise.set_value(value);
+                    }
                 } catch (...) {
-                    state->promise.set_exception(std::current_exception());
+                    if (!state->settled.exchange(true, std::memory_order_acq_rel)) {
+                        state->promise.set_exception(std::current_exception());
+                    }
                 }
                 return kcenon::common::ok();
             },
@@ -526,15 +698,12 @@ int32_t submit_impl(
 
         auto enqueue_res = slot->pool->enqueue(std::move(job));
         if (enqueue_res.is_err()) {
-            {
-                std::lock_guard<std::mutex> lock(slot->jobs_mu);
-                slot->futures.erase(job_id);
-            }
             const int code = enqueue_res.error().code;
             if (code == static_cast<int>(kcenon::thread::error_code::queue_stopped)) return SALUS_RT_ERR_CLOSED;
             if (code == static_cast<int>(kcenon::thread::error_code::invalid_argument)) return SALUS_RT_ERR_INVALID;
             return SALUS_RT_ERR_FULL;
         }
+        future_guard.armed = false;
         *out_job_id = job_id;
         return SALUS_RT_OK;
     } catch (...) {
@@ -699,12 +868,15 @@ int32_t salus_rt_pool_run_i32(
 }
 
 int32_t salus_rt_pool_cancel_pending(int32_t handle) {
-    auto slot = lookup_slot(handle);
-    if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
-    slot->closed.store(true, std::memory_order_release);
-    slot->cancel_token.cancel();
-    slot->pool->stop(true);
-    return SALUS_RT_OK;
+    try {
+        auto slot = lookup_slot(handle);
+        if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
+        slot->closed.store(true, std::memory_order_release);
+        if (slot->queue) slot->queue->close_and_clear();
+        return SALUS_RT_OK;
+    } catch (...) {
+        return SALUS_RT_ERR_PANIC;
+    }
 }
 
 int32_t salus_rt_pool_peak_active(int32_t handle) {
@@ -726,16 +898,26 @@ int32_t salus_rt_pool_queued_count(int32_t handle) {
 }
 
 int32_t salus_rt_pool_destroy(int32_t handle) {
+    if (g_kcenon_pool_registry_destroyed.load(std::memory_order_acquire)) {
+        return SALUS_RT_ERR_NOT_FOUND;
+    }
     std::shared_ptr<KcenonPoolSlot> removed;
     {
         auto& reg = registry();
-        std::lock_guard<std::mutex> lock(reg.mu);
-        if (!reg.table.take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
+        std::lock_guard<std::mutex> lock(reg.mu());
+        auto slot = reg.table().get_locked(handle);
+        if (!slot) return SALUS_RT_ERR_NOT_FOUND;
+        if (g_worker_binding != nullptr && g_worker_binding->owner == slot.get()) {
+            return SALUS_RT_ERR_INVALID;
+        }
+        if (!reg.table().take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
     }
-    if (removed && removed->pool) {
+    if (removed) {
         removed->closed.store(true, std::memory_order_release);
         removed->cancel_token.cancel();
-        removed->pool->stop(true);
+        if (removed->pool) removed->pool->stop(true);
+        std::lock_guard<std::mutex> lock(removed->jobs_mu);
+        removed->futures.clear();
     }
     return SALUS_RT_OK;
 }

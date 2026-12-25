@@ -2004,6 +2004,25 @@ private:
         case Op::ExternCall: {
             const auto& ext = ctx_.module.externs.at(ins.target);
             if (ins.args.size() != ext.params.size()) invalid("extern call arity mismatch");
+            bool any_borrowed = false;
+            for (const bool b : ext.param_borrowed) {
+                if (b) {
+                    any_borrowed = true;
+                    break;
+                }
+            }
+            const bool is_aead_n =
+                !any_borrowed &&
+                (ext.name == "salus_rt_crypto_aead_seal_hex_n" ||
+                 ext.name == "salus_rt_crypto_aead_open_str_n" ||
+                 ext.name == "salus_rt_crypto_aead_seal_bytes_hex_n" ||
+                 ext.name == "salus_rt_crypto_aead_open_bytes_hex_n") &&
+                ext.params.size() == 8 &&
+                ext.params[0] == Type::Text && ext.params[1] == Type::I64 &&
+                ext.params[2] == Type::Text && ext.params[3] == Type::I64 &&
+                ext.params[4] == Type::Text && ext.params[5] == Type::I64 &&
+                ext.params[6] == Type::Text && ext.params[7] == Type::I64;
+            std::string aead_text_len[4];
             struct BorrowedMarshal {
                 Index slot = none;
                 Type type{};
@@ -2036,11 +2055,20 @@ private:
                     std::string val = load(arg(ins, i));
                     if (pt == Type::Text) {
                         forbid_class_c_alloc(ins.pos, "FFI C string conversion");
+                        if (is_aead_n && (i % 2 == 0)) {
+                            aead_text_len[i / 2] = text_parts(val).second;
+                        }
                         ctx_.runtime.text_cstr = true;
                         const std::string cptr = temp();
                         line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
                         allocated_cstrs.push_back(cptr);
                         args += "ptr " + cptr;
+                    } else if (is_aead_n && (i % 2 == 1)) {
+                        const std::string oob = temp();
+                        const std::string safe_len = temp();
+                        line(oob + " = icmp sgt i64 " + val + ", " + aead_text_len[i / 2]);
+                        line(safe_len + " = select i1 " + oob + ", i64 -1, i64 " + val);
+                        args += "i64 " + safe_len;
                     } else {
                         args += llvm_type(pt) + ' ' + val;
                     }
@@ -5137,7 +5165,11 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
         const std::string fingerprint = options.choices && options.fingerprint
             ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
-        runtime.tasks_main_result_release = true;
+        if (ctx.release) {
+            runtime.tasks_main_result_release = true;
+        } else {
+            runtime.tasks_main_result = true;
+        }
         runtime.coro_core = true;
         out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
         if (module.live_io) {
@@ -5149,7 +5181,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
         }
         out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
             << ", ptr @salus.entry.coro_result)\n";
-        out << "  %status = call i32 @salus_tasks_main_result_release(i32 %argc, ptr %argv, ptr " << kEntryThunk
+        out << "  %status = call i32 "
+            << (ctx.release ? "@salus_tasks_main_result_release" : "@salus_tasks_main_result")
+            << "(i32 %argc, ptr %argv, ptr " << kEntryThunk
             << ", " << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
             << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
             << result_hook << ", " << path << ", " << fingerprint << ")\n";

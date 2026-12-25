@@ -296,6 +296,13 @@ export fn apply_decision(
             reason: "decision reference mismatch (job_id, job_version, or order_version)",
         });
     }
+    if from_c == 2 {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "PendingAudit requires emergency decision path (PendingDecisionRef)",
+        });
+    }
     let is_auto_link = from_c == 0 && to_c == 3;
     if !is_auto_link && !workflow::gateway_can_transition_by_code(from_c, workflow::GatewayEvent::HumanDecision, to_c) {
         return Err(workflow::TransitionError {
@@ -304,11 +311,25 @@ export fn apply_decision(
             reason: "disallowed decision state transition",
         });
     }
+    if to_c == 12 && from_c != 9 && from_c != 10 && from_c != 11 && job.has_initiation_marker {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "initiated job cannot discard directly to Done without withdrawal",
+        });
+    }
+    if to_c == 12 && decision.target_patient != job.patient_id {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "discard transition cannot change patient_id",
+        });
+    }
     match workflow::gateway_state_from_code(to_c) {
         Some(ns) => return Ok(workflow::GatewayJob {
             job_id: job.job_id,
             study_uid: job.study_uid,
-            patient_id: decision.target_patient,
+            patient_id: if to_c == 12 { job.patient_id } else { decision.target_patient },
             order_version: job.order_version,
             job_version: job.job_version + 1,
             state: ns,
@@ -355,11 +376,25 @@ export fn apply_emergency_decision(
             reason: "disallowed emergency decision state transition",
         });
     }
+    if to_c == 12 && job.has_initiation_marker {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "initiated job cannot discard directly to Done without withdrawal",
+        });
+    }
+    if to_c == 12 && pending.target_patient != job.patient_id {
+        return Err(workflow::TransitionError {
+            from_name: from_name,
+            to_name: to_name,
+            reason: "discard transition cannot change patient_id",
+        });
+    }
     match workflow::gateway_state_from_code(to_c) {
         Some(ns) => return Ok(workflow::GatewayJob {
             job_id: job.job_id,
             study_uid: job.study_uid,
-            patient_id: pending.target_patient,
+            patient_id: if to_c == 12 { job.patient_id } else { pending.target_patient },
             order_version: job.order_version,
             job_version: job.job_version + 1,
             state: ns,

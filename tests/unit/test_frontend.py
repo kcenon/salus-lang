@@ -69,7 +69,7 @@ EXPECTED_STDOUT = (
     "derive_clone: 3 passed\n"
     "intrusive_arc_and_array_release: 4 passed\n"
     "test_only_and_type_aliases: 8 passed\n"
-    "stage4_ucum_and_release_hardening: 4 passed\n"
+    "stage4_ucum_and_release_hardening: 5 passed\n"
     "OK\n"
 )
 

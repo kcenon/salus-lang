@@ -40,16 +40,50 @@ struct ContainerFrameSlot {
 };
 
 struct ContainerRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<ContainerFrameSlot>, kMaxSlots> table;
+    struct Inner {
+        std::mutex mu;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<ContainerFrameSlot>, kMaxSlots> table;
+
+        ~Inner() {
+            std::array<std::shared_ptr<ContainerFrameSlot>, kMaxSlots> remaining{};
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                remaining = table.drain_locked();
+            }
+            remaining.fill({});
+        }
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu = storage.inner.mu;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<ContainerFrameSlot>, kMaxSlots>& table =
+        storage.inner.table;
+
+    ~ContainerRegistry();
 };
 
+std::atomic<bool> g_container_registry_destroyed{false};
+
+ContainerRegistry::~ContainerRegistry() {
+    const bool quiesced = salus::rt::exit_quiesce_registry().quiesce_all_pools();
+    if (g_container_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+    if (!quiesced) return;
+    storage.inner.~Inner();
+}
+
 ContainerRegistry& registry() noexcept {
-    static auto* const state = new ContainerRegistry();
-    return *state;
+    static ContainerRegistry state;
+    return state;
 }
 
 std::shared_ptr<ContainerFrameSlot> lookup_slot(int32_t handle) noexcept {
+    if (g_container_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.table.get_locked(handle);
@@ -126,6 +160,7 @@ const char* salus_rt_bytes_backend_name(void) {
 }
 
 int32_t salus_rt_bytes_new(int32_t max_bytes) {
+    if (g_container_registry_destroyed.load(std::memory_order_acquire)) return SALUS_BYTES_ERR_FULL;
     if (max_bytes < 1 || max_bytes > kMaxFrameCap) return SALUS_BYTES_ERR_INVALID;
     try {
         auto slot = std::make_shared<ContainerFrameSlot>();
@@ -134,6 +169,7 @@ int32_t salus_rt_bytes_new(int32_t max_bytes) {
         slot->cap = static_cast<std::size_t>(max_bytes);
         slot->len = 0;
 
+        if (g_container_registry_destroyed.load(std::memory_order_acquire)) return SALUS_BYTES_ERR_FULL;
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
         return reg.table.alloc_locked(std::move(slot), SALUS_BYTES_ERR_FULL);
@@ -150,6 +186,7 @@ int32_t salus_rt_bytes_len(int32_t handle) {
 }
 
 int32_t salus_rt_bytes_free(int32_t handle) {
+    if (g_container_registry_destroyed.load(std::memory_order_acquire)) return SALUS_BYTES_ERR_NOT_FOUND;
     std::shared_ptr<ContainerFrameSlot> removed;
     {
         auto& reg = registry();

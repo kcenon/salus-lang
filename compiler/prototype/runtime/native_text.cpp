@@ -432,29 +432,58 @@ static bool aead_decode_key_nonce(
     const char* key_hex, std::int64_t key_len,
     const char* nonce_hex, std::int64_t nonce_len,
     std::uint8_t key[32], std::uint8_t nonce[24]) {
-    const std::size_t kl = key_len > 0 ? static_cast<std::size_t>(key_len) : 0u;
-    const std::size_t nl = nonce_len > 0 ? static_cast<std::size_t>(nonce_len) : 0u;
+    if (key_len < 0 || nonce_len < 0) return false;
+    const std::size_t kl = static_cast<std::size_t>(key_len);
+    const std::size_t nl = static_cast<std::size_t>(nonce_len);
     return key_hex && nonce_hex &&
            salus_sha256_from_hex(key_hex, kl, key, 32u) != 0 &&
            salus_sha256_from_hex(nonce_hex, nl, nonce, 24u) != 0;
 }
+
+static void wipe_and_clear_string(std::string& s) noexcept {
+    if (!s.empty()) {
+        crypto_wipe(s.data(), s.size());
+        s.clear();
+    }
+}
+
+struct WipeBufGuard {
+    void* ptr = nullptr;
+    std::size_t len = 0;
+    ~WipeBufGuard() noexcept {
+        if (ptr && len > 0u) crypto_wipe(ptr, len);
+    }
+};
+
+struct WipeStrGuard {
+    std::string& s;
+    bool active = true;
+    ~WipeStrGuard() noexcept {
+        if (active) wipe_and_clear_string(s);
+    }
+};
 
 static void aead_seal_into(
     const std::uint8_t key[32], const std::uint8_t nonce[24],
     const char* ad, std::size_t al,
     const std::uint8_t* pt, std::size_t plen,
     std::string& out_hex) {
+    if ((al > 0u && !ad) || (plen > 0u && !pt)) {
+        wipe_and_clear_string(out_hex);
+        return;
+    }
     std::string raw(16u + plen, '\0');
-    std::uint8_t dummy = 0u;
-    const std::uint8_t* ad_ptr = (al > 0u && ad) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
-    const std::uint8_t* pt_ptr = (plen > 0u && pt) ? pt : &dummy;
-    std::uint8_t* ct_ptr = plen > 0u ? reinterpret_cast<std::uint8_t*>(raw.data() + 16u) : &dummy;
+    WipeStrGuard raw_guard{raw};
     std::uint8_t mac[16]{};
+    WipeBufGuard mac_guard{mac, sizeof(mac)};
+    std::uint8_t dummy = 0u;
+    const std::uint8_t* ad_ptr = (al > 0u) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
+    const std::uint8_t* pt_ptr = (plen > 0u) ? pt : &dummy;
+    std::uint8_t* ct_ptr = plen > 0u ? reinterpret_cast<std::uint8_t*>(raw.data() + 16u) : &dummy;
     crypto_aead_lock(ct_ptr, mac, key, nonce, ad_ptr, al, pt_ptr, plen);
     std::memcpy(raw.data(), mac, 16u);
     out_hex.assign((16u + plen) * 2u, '\0');
     salus_sha256_to_hex(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size(), out_hex.data());
-    crypto_wipe(mac, sizeof(mac));
 }
 
 static const char* aead_open_into(
@@ -465,37 +494,38 @@ static const char* aead_open_into(
     std::string& pt_out) {
     constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
     std::uint8_t key[32]{};
+    WipeBufGuard key_guard{key, sizeof(key)};
     std::uint8_t nonce[24]{};
-    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
-    const std::size_t sl = sealed_len > 0 ? static_cast<std::size_t>(sealed_len) : 0u;
-    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+    WipeBufGuard nonce_guard{nonce, sizeof(nonce)};
+    WipeStrGuard pt_guard{pt_out};
+    if (ad_len < 0 || sealed_len < 32) {
+        return "invalid_input";
+    }
+    const std::size_t al = static_cast<std::size_t>(ad_len);
+    const std::size_t sl = static_cast<std::size_t>(sealed_len);
+    if (al > kMaxBytes || (al > 0u && !ad) ||
+        !aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
         !sealed_hex || sl < 32u || (sl % 2u != 0u) || (sl / 2u) > 16u + kMaxBytes) {
-        crypto_wipe(key, sizeof(key));
-        crypto_wipe(nonce, sizeof(nonce));
         return "invalid_input";
     }
     const std::size_t raw_len = sl / 2u;
     std::string raw(raw_len, '\0');
+    WipeStrGuard raw_guard{raw};
     if (salus_sha256_from_hex(sealed_hex, sl, reinterpret_cast<std::uint8_t*>(raw.data()), raw_len) == 0) {
-        crypto_wipe(key, sizeof(key));
-        crypto_wipe(nonce, sizeof(nonce));
         return "invalid_input";
     }
     const std::size_t plen = raw_len - 16u;
     pt_out.assign(plen, '\0');
     std::uint8_t dummy = 0u;
-    const std::uint8_t* ad_ptr = (al > 0u && ad) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
+    const std::uint8_t* ad_ptr = (al > 0u) ? reinterpret_cast<const std::uint8_t*>(ad) : &dummy;
     const std::uint8_t* ct_ptr = plen > 0u ? reinterpret_cast<const std::uint8_t*>(raw.data() + 16u) : &dummy;
     std::uint8_t* pt_ptr = plen > 0u ? reinterpret_cast<std::uint8_t*>(pt_out.data()) : &dummy;
     const int ok = crypto_aead_unlock(
         pt_ptr, reinterpret_cast<const std::uint8_t*>(raw.data()), key, nonce, ad_ptr, al, ct_ptr, plen);
-    crypto_wipe(key, sizeof(key));
-    crypto_wipe(nonce, sizeof(nonce));
     if (ok != 0) {
-        if (!pt_out.empty()) crypto_wipe(pt_out.data(), pt_out.size());
-        pt_out.clear();
         return "auth_failed";
     }
+    pt_guard.active = false;
     return nullptr;
 }
 
@@ -505,32 +535,34 @@ const char* salus_rt_crypto_aead_seal_bytes_hex_n(
     const char* ad, std::int64_t ad_len,
     const char* pt_hex, std::int64_t pt_hex_len) {
     static thread_local std::string result;
+    wipe_and_clear_string(result);
     constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
     std::uint8_t key[32]{};
+    WipeBufGuard key_guard{key, sizeof(key)};
     std::uint8_t nonce[24]{};
-    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
-    const std::size_t phl = pt_hex_len > 0 ? static_cast<std::size_t>(pt_hex_len) : 0u;
-    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
-        (phl > 0u && !pt_hex) || (phl % 2u != 0u) || (phl / 2u) > kMaxBytes) {
-        crypto_wipe(key, sizeof(key));
-        crypto_wipe(nonce, sizeof(nonce));
-        result.clear();
+    WipeBufGuard nonce_guard{nonce, sizeof(nonce)};
+    std::string pt;
+    WipeStrGuard pt_guard{pt};
+    try {
+        if (ad_len < 0 || pt_hex_len < 0) return "";
+        const std::size_t al = static_cast<std::size_t>(ad_len);
+        const std::size_t phl = static_cast<std::size_t>(pt_hex_len);
+        if (al > kMaxBytes || (al > 0u && !ad) ||
+            !aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+            (phl > 0u && !pt_hex) || (phl % 2u != 0u) || (phl / 2u) > kMaxBytes) {
+            return "";
+        }
+        const std::size_t plen = phl / 2u;
+        pt.assign(plen, '\0');
+        if (plen > 0u && salus_sha256_from_hex(pt_hex, phl, reinterpret_cast<std::uint8_t*>(pt.data()), plen) == 0) {
+            return "";
+        }
+        aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt.data()), plen, result);
         return result.c_str();
+    } catch (...) {
+        wipe_and_clear_string(result);
+        return "";
     }
-    const std::size_t plen = phl / 2u;
-    std::string pt(plen, '\0');
-    if (plen > 0u && salus_sha256_from_hex(pt_hex, phl, reinterpret_cast<std::uint8_t*>(pt.data()), plen) == 0) {
-        crypto_wipe(key, sizeof(key));
-        crypto_wipe(nonce, sizeof(nonce));
-        crypto_wipe(pt.data(), pt.size());
-        result.clear();
-        return result.c_str();
-    }
-    aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt.data()), plen, result);
-    crypto_wipe(key, sizeof(key));
-    crypto_wipe(nonce, sizeof(nonce));
-    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
-    return result.c_str();
 }
 
 const char* salus_rt_crypto_aead_seal_hex_n(
@@ -539,22 +571,27 @@ const char* salus_rt_crypto_aead_seal_hex_n(
     const char* ad, std::int64_t ad_len,
     const char* pt, std::int64_t pt_len) {
     static thread_local std::string result;
+    wipe_and_clear_string(result);
     constexpr std::size_t kMaxBytes = 16u * 1024u * 1024u;
     std::uint8_t key[32]{};
+    WipeBufGuard key_guard{key, sizeof(key)};
     std::uint8_t nonce[24]{};
-    const std::size_t al = ad_len > 0 ? static_cast<std::size_t>(ad_len) : 0u;
-    const std::size_t plen = pt_len > 0 ? static_cast<std::size_t>(pt_len) : 0u;
-    if (!aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
-        plen > kMaxBytes || (plen > 0u && !pt)) {
-        crypto_wipe(key, sizeof(key));
-        crypto_wipe(nonce, sizeof(nonce));
-        result.clear();
+    WipeBufGuard nonce_guard{nonce, sizeof(nonce)};
+    try {
+        if (ad_len < 0 || pt_len < 0) return "";
+        const std::size_t al = static_cast<std::size_t>(ad_len);
+        const std::size_t plen = static_cast<std::size_t>(pt_len);
+        if (al > kMaxBytes || (al > 0u && !ad) ||
+            !aead_decode_key_nonce(key_hex, key_len, nonce_hex, nonce_len, key, nonce) ||
+            plen > kMaxBytes || (plen > 0u && !pt)) {
+            return "";
+        }
+        aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt), plen, result);
         return result.c_str();
+    } catch (...) {
+        wipe_and_clear_string(result);
+        return "";
     }
-    aead_seal_into(key, nonce, ad, al, reinterpret_cast<const std::uint8_t*>(pt), plen, result);
-    crypto_wipe(key, sizeof(key));
-    crypto_wipe(nonce, sizeof(nonce));
-    return result.c_str();
 }
 
 const char* salus_rt_crypto_aead_open_bytes_hex_n(
@@ -563,18 +600,24 @@ const char* salus_rt_crypto_aead_open_bytes_hex_n(
     const char* ad, std::int64_t ad_len,
     const char* sealed_hex, std::int64_t sealed_len) {
     static thread_local std::string result;
+    wipe_and_clear_string(result);
     std::string pt;
-    if (const char* err = aead_open_into(
-            key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
-        result = std::string("0:") + err;
+    WipeStrGuard pt_guard{pt};
+    try {
+        if (const char* err = aead_open_into(
+                key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
+            result = std::string("0:") + err;
+            return result.c_str();
+        }
+        result.resize(2u + pt.size() * 2u);
+        result[0] = '1';
+        result[1] = ':';
+        salus_sha256_to_hex(reinterpret_cast<const std::uint8_t*>(pt.data()), pt.size(), result.data() + 2u);
         return result.c_str();
+    } catch (...) {
+        wipe_and_clear_string(result);
+        return "0:oom";
     }
-    result.resize(2u + pt.size() * 2u);
-    result[0] = '1';
-    result[1] = ':';
-    salus_sha256_to_hex(reinterpret_cast<const std::uint8_t*>(pt.data()), pt.size(), result.data() + 2u);
-    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
-    return result.c_str();
 }
 
 const char* salus_rt_crypto_aead_open_str_n(
@@ -583,22 +626,27 @@ const char* salus_rt_crypto_aead_open_str_n(
     const char* ad, std::int64_t ad_len,
     const char* sealed_hex, std::int64_t sealed_len) {
     static thread_local std::string result;
+    wipe_and_clear_string(result);
     std::string pt;
-    if (const char* err = aead_open_into(
-            key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
-        result = std::string("0:") + err;
+    WipeStrGuard pt_guard{pt};
+    try {
+        if (const char* err = aead_open_into(
+                key_hex, key_len, nonce_hex, nonce_len, ad, ad_len, sealed_hex, sealed_len, pt)) {
+            result = std::string("0:") + err;
+            return result.c_str();
+        }
+        const bool has_nul = (!pt.empty() && std::memchr(pt.data(), '\0', pt.size()) != nullptr);
+        if (has_nul || !salus::valid_utf8(pt)) {
+            result = "0:invalid_utf8";
+            return result.c_str();
+        }
+        result = "1:";
+        result.append(pt);
         return result.c_str();
+    } catch (...) {
+        wipe_and_clear_string(result);
+        return "0:oom";
     }
-    const bool has_nul = (!pt.empty() && std::memchr(pt.data(), '\0', pt.size()) != nullptr);
-    if (has_nul || !salus::valid_utf8(pt)) {
-        if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
-        result = "0:invalid_utf8";
-        return result.c_str();
-    }
-    result = "1:";
-    result.append(pt);
-    if (!pt.empty()) crypto_wipe(pt.data(), pt.size());
-    return result.c_str();
 }
 
 } // extern "C"
@@ -778,10 +826,20 @@ bool try_call_builtin_crypto_extern(std::string_view name,
         const std::string& n = *args[2].text;
         const std::string& ad = *args[4].text;
         const std::string& p = *args[6].text;
-        const auto kl = clamp_crypto_len(k, args[1].i64);
-        const auto nl = clamp_crypto_len(n, args[3].i64);
-        const auto al = clamp_crypto_len(ad, args[5].i64);
-        const auto pl = clamp_crypto_len(p, args[7].i64);
+        const auto valid_aead_len = [](const std::string& s, std::int64_t len) -> bool {
+            return len >= 0 && static_cast<std::uint64_t>(len) <= static_cast<std::uint64_t>(s.size());
+        };
+        if (!valid_aead_len(k, args[1].i64) || !valid_aead_len(n, args[3].i64) ||
+            !valid_aead_len(ad, args[5].i64) || !valid_aead_len(p, args[7].i64)) {
+            const bool is_open = (name == "salus_rt_crypto_aead_open_str_n" ||
+                                  name == "salus_rt_crypto_aead_open_bytes_hex_n");
+            set_crypto_text(out, is_open ? "0:invalid_input" : "");
+            return true;
+        }
+        const auto kl = args[1].i64;
+        const auto nl = args[3].i64;
+        const auto al = args[5].i64;
+        const auto pl = args[7].i64;
         if (name == "salus_rt_crypto_aead_seal_hex_n") {
             set_crypto_text(out, salus_rt_crypto_aead_seal_hex_n(
                 k.data(), kl, n.data(), nl, ad.data(), al, p.data(), pl));

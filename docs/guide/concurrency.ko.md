@@ -134,7 +134,7 @@ audit:drop-config
 
 `second`는 `async move` 블록이 소유권을 가져갔고, `first`는 `main`이 반환될 때 해제됩니다. 두 핸들이 모두 사라진 뒤에 `Config`의 소멸자가 한 번 실행됩니다.
 
-태스크 제출은 `T`가 `Send`를 만족할 때(예: `Arc<Mutex<T>>`) `Arc<T>` 핸들과 `Arc`를 포함한 복합 타입을 `s.spawn`으로 전달할 수 있으며, `Send`가 아닌 페이로드는 컴파일 타임에 `E_TYPE`으로 거부됩니다. [소유권·스레드 경계와 원문 대조](../prereg/p1a-doc-typecheck.ko.md#arc의-공유-소유권)
+태스크 제출(`s.spawn`·`s.spawn_parallel`·`task::supervise`)은 `T`가 `Send`와 `Sync`를 모두 만족할 때(예: `Arc<Mutex<T>>`) `Arc<T>` 핸들을 전달할 수 있습니다. `Send`를 만족하는 이동 전용(move-only) 값(이동 전용 구조체·`Vec`·락·`Cell<T>` 및 `Arc`를 필드로 포함한 비-`Arc` 구조체 포함)은 세 경로 모두에서 `E_MOVE`로, 소유권이 없거나 복사 가능한 비-`Send` 타입(예: 직접 원시 포인터, 포인터를 담은 `Channel`/배열, `Send` 또는 `Sync`를 만족하지 않는 `Arc<T>` 페이로드, `&str`)은 컴파일 타임에 `E_TYPE`으로 거부됩니다. 비-`Arc` 이동 전용이면서 동시에 비-`Send`인 값(락 가드인 `MutexGuard`·`RwLockReadGuard`·`RwLockWriteGuard`뿐 아니라 `Cell<*const T>`·원시 포인터 등 비-`Send` 필드를 포함한 이동 전용 구조체 포함)은 `s.spawn_parallel`이 `Send`를 먼저 검사해 `E_TYPE`으로 거부하고, `s.spawn`과 `task::supervise`는 이동 전용 소유권을 먼저 검사해 `E_MOVE`로 거부합니다. [소유권·스레드 경계와 원문 대조](../prereg/p1a-doc-typecheck.ko.md#arc의-공유-소유권)
 
 ## CPU job
 
@@ -280,7 +280,7 @@ salus debug --schedule-path "$path" examples/lost_update.sal                # �
 ## 지금의 한계
 
 - 채널은 제네릭(`Channel<T>`: `i32`, `f64`, `str` 등)을 지원합니다.
-- `Arc<T>` 핸들은 `T`가 `Send`를 만족하는 경우(예: `Arc<Mutex<T>>`) 태스크(`s.spawn`)로 전달할 수 있으며, 비-`Send` 페이로드는 `E_TYPE`으로 거부됩니다.
+- `Arc<T>` 핸들은 `T`가 `Send`와 `Sync`를 모두 만족하는 경우(예: `Arc<Mutex<T>>`) 태스크(`s.spawn`·`s.spawn_parallel`·`task::supervise`)로 전달할 수 있습니다. `Send` 이동 전용 인자(`Arc`를 포함한 비-`Arc` 복합 타입 포함)는 세 경로 모두에서 `E_MOVE`로, 소유권이 없거나 복사 가능한 비-`Send`/`Sync` 타입(직접 원시 포인터, 포인터를 담은 채널/배열, 비-`Send`/`Sync` `Arc` 페이로드, `&str`)은 세 경로 모두에서 `E_TYPE`으로 거부되며, 비-`Arc` 이동 전용이자 비-`Send`인 값(락 가드뿐 아니라 `Cell<*const T>`·원시 포인터 등 비-`Send` 필드를 포함한 이동 전용 구조체 포함)은 `s.spawn_parallel`에서 `E_TYPE`, `s.spawn`·`task::supervise`에서 `E_MOVE`로 거부됩니다.
 - 비동기 함수를 호출하고 `await`하지 않으면 `E_TYPE` 오류가 발생합니다. 바로 `.await`하거나 스코프 내에서 `spawn`해야 합니다. 의도적으로 폐기할 때는 `let _ = f(…);`로 작성하며, 이 경우 함수 본문은 실행되지 않습니다. owned Future를 변수에 바인딩해 두고 `await`하지 않는 경우에도 `E_TYPE` 오류가 발생합니다.
 - 결정론적 시뮬레이션 시간은 가상 시계 틱(tick) 기반입니다. `LiveIo` / 스케줄러를 통한 프로토타입 비동기 소켓 폴링(`salus.net`)은 구현되어 있으나, 고수준 비동기 파일 스트림과 P3 임상 네트워크 스택은 아직 구현되지 않았습니다.
 - 태스크에 참조(`&`)를 전달할 수 없습니다. 값이나 채널·`AtomicI32` 같은 공유 핸들을 전달해야 합니다.

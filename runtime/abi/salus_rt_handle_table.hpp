@@ -1,10 +1,11 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace salus::rt {
 
@@ -71,17 +72,100 @@ struct GenSlotTable {
         return true;
     }
 
-    std::vector<SlotT> drain_locked() {
-        std::vector<SlotT> out;
+    std::array<SlotT, kMaxSlots> drain_locked() noexcept(
+        std::is_nothrow_default_constructible_v<SlotT> &&
+        std::is_nothrow_move_constructible_v<SlotT> &&
+        std::is_nothrow_move_assignable_v<SlotT> &&
+        noexcept(static_cast<bool>(std::declval<SlotT&>()))) {
+        std::array<SlotT, kMaxSlots> out{};
+        std::size_t out_idx = 0;
         for (std::size_t i = 0; i < kMaxSlots; ++i) {
             if (slots[i]) {
-                out.push_back(std::move(slots[i]));
+                out[out_idx++] = std::move(slots[i]);
                 slots[i] = SlotT{};
             }
         }
         return out;
     }
 };
+
+struct ExitQuiesceRegistry {
+    using QuiesceFn = void (*)() noexcept;
+    using WorkerCheckFn = bool (*)() noexcept;
+    static constexpr std::size_t kMaxHooks = 8;
+
+    std::array<std::atomic<QuiesceFn>, kMaxHooks> quiesce_fns{};
+    std::array<std::atomic<WorkerCheckFn>, kMaxHooks> worker_checks{};
+
+    void register_pool_quiesce(QuiesceFn fn) noexcept {
+        if (!fn) return;
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            QuiesceFn cur = quiesce_fns[i].load(std::memory_order_acquire);
+            if (cur == fn) return;
+            if (cur == nullptr) {
+                if (quiesce_fns[i].compare_exchange_strong(cur, fn, std::memory_order_acq_rel) ||
+                    cur == fn) {
+                    return;
+                }
+            }
+        }
+    }
+
+    void unregister_pool_quiesce(QuiesceFn fn) noexcept {
+        if (!fn) return;
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            QuiesceFn expected = fn;
+            (void)quiesce_fns[i].compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+        }
+    }
+
+    void register_worker_check(WorkerCheckFn fn) noexcept {
+        if (!fn) return;
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            WorkerCheckFn cur = worker_checks[i].load(std::memory_order_acquire);
+            if (cur == fn) return;
+            if (cur == nullptr) {
+                if (worker_checks[i].compare_exchange_strong(cur, fn, std::memory_order_acq_rel) ||
+                    cur == fn) {
+                    return;
+                }
+            }
+        }
+    }
+
+    bool is_any_pool_worker() const noexcept {
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            if (const auto fn = worker_checks[i].load(std::memory_order_acquire)) {
+                if (fn()) return true;
+            }
+        }
+        return false;
+    }
+
+    bool quiesce_all_pools() noexcept {
+        if (is_any_pool_worker()) return false;
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            if (const auto fn = quiesce_fns[i].load(std::memory_order_acquire)) {
+                fn();
+            }
+        }
+        return true;
+    }
+
+    std::size_t active_pool_quiesce_count() const noexcept {
+        std::size_t cnt = 0;
+        for (std::size_t i = 0; i < kMaxHooks; ++i) {
+            if (quiesce_fns[i].load(std::memory_order_acquire) != nullptr) ++cnt;
+        }
+        return cnt;
+    }
+};
+static_assert(std::is_trivially_destructible_v<ExitQuiesceRegistry>);
+
+inline ExitQuiesceRegistry& exit_quiesce_registry() noexcept {
+    static ExitQuiesceRegistry reg;
+    return reg;
+}
 
 } // namespace salus::rt
 

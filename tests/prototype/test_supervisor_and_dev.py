@@ -611,6 +611,135 @@ fn main() {
             self.assertEqual(run_async.returncode, 0, run_async.stderr)
             self.assertEqual(run_async.stdout, "ASYNC_REL_OK:42\n")
 
+    def test_spawn_and_supervise_reject_non_arc_non_send_handles(self):
+        reject_cases = [
+            (
+                "spawn_raw_ptr",
+                "module ns_ptr;\n"
+                "async fn w(_p: *const i32) {}\n"
+                "async fn run_it(p: *const i32) {\n"
+                "    task::scope(async |s| { s.spawn(w(p)); }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "spawn_channel_raw_ptr",
+                "module ns_ch_ptr;\n"
+                "async fn w(_ch: Channel<*mut i32>) {}\n"
+                "async fn run_it(ch: Channel<*mut i32>) {\n"
+                "    task::scope(async |s| { s.spawn(w(ch)); }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "supervise_raw_ptr",
+                "module ns_sup_ptr;\n"
+                "fn on_fail(_attempt: i32) {}\n"
+                "async fn child(_p: *mut i32) {}\n"
+                "async fn run_it(p: *mut i32) {\n"
+                "    let _ = task::supervise(1, 10, child(p), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "supervise_channel_raw_ptr",
+                "module ns_sup_ch_ptr;\n"
+                "fn on_fail(_attempt: i32) {}\n"
+                "async fn child(_ch: Channel<*const i32>) {}\n"
+                "async fn run_it(ch: Channel<*const i32>) {\n"
+                "    let _ = task::supervise(1, 10, child(ch), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "spawn_arc_struct_raw_ptr",
+                "module ns_arc_struct_ptr;\n"
+                "struct PtrBox { p: *mut i32; }\n"
+                "async fn w(_b: Arc<PtrBox>) {}\n"
+                "async fn run_it(b: Arc<PtrBox>) {\n"
+                "    task::scope(async |s| { s.spawn(w(b)); }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "supervise_channel_option_raw_ptr",
+                "module ns_sup_ch_opt_ptr;\n"
+                "fn on_fail(_attempt: i32) {}\n"
+                "async fn child(_ch: Channel<Option<*mut i32>>) {}\n"
+                "async fn run_it(ch: Channel<Option<*mut i32>>) {\n"
+                "    let _ = task::supervise(1, 10, child(ch), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "supervise_array_raw_ptr",
+                "module ns_sup_arr_ptr;\n"
+                "fn on_fail(_attempt: i32) {}\n"
+                "async fn child(_arr: [*mut i32; 2]) {}\n"
+                "async fn run_it(arr: [*mut i32; 2]) {\n"
+                "    let _ = task::supervise(1, 10, child(arr), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "spawn_borrowed_str",
+                "module ns_spawn_ref_str;\n"
+                "async fn w(_s: &str) {}\n"
+                "async fn run_it() {\n"
+                "    task::scope(async |s| { s.spawn(w(\"lit\")); }).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+            (
+                "supervise_borrowed_str",
+                "module ns_sup_ref_str;\n"
+                "fn on_fail(_attempt: i32) {}\n"
+                "async fn child(_s: &str) {}\n"
+                "async fn run_it() {\n"
+                "    let _ = task::supervise(1, 10, child(\"lit\"), on_fail).await;\n"
+                "}\n"
+                "fn main() {}\n",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            for label, code in reject_cases:
+                with self.subTest(case=label):
+                    p = tdp / f"{label}.sal"
+                    p.write_text(code, encoding="utf-8")
+                    res = subprocess.run([str(SALUS), "check", str(p)], capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(res.returncode, 0, label)
+                    self.assertIn("E_TYPE", res.stderr, f"{label}: {res.stderr}")
+                    self.assertIn("non-Send", res.stderr, f"{label}: {res.stderr}")
+                    if label.endswith("borrowed_str"):
+                        self.assertIn("&str", res.stderr, f"{label}: {res.stderr}")
+
+            # Cooperative captures (str + AtomicI32) on s.spawn and local &Cell<i32> succeed across all 3 engines.
+            ok_code = """module coop_local_cell_and_atomic_spawn;
+fn bump_local(cell: &Cell<i32>) -> i32 {
+    cell.set(cell.get() + 2);
+    cell.get()
+}
+async fn read_coop(label: str, ctr: AtomicI32) {
+    ctr.store(ctr.load() + 1);
+    io::println(f"{label}:{ctr.load()}");
+}
+async fn main() {
+    let cell = Cell::new(40);
+    let ctr = AtomicI32::new(9);
+    let total = bump_local(&cell);
+    task::scope(async |s| {
+        s.spawn(read_coop("ok", ctr));
+    }).await;
+    io::println(f"cell={total},ctr={ctr.load()}");
+}
+"""
+            ok_res = run_three_engines(ok_code, "coop_local_cell_and_atomic_spawn.sal")
+            self.assertEqual(ok_res["check"].returncode, 0, ok_res["check"].stderr)
+            for eng in ("ast", "mir", "native"):
+                self.assertEqual(ok_res[eng].returncode, 0, f"{eng}: {ok_res[eng].stderr}")
+                self.assertEqual(ok_res[eng].stdout, "ok:10\ncell=42,ctr=10\n", f"{eng} mismatch")
+
 
 if __name__ == "__main__":
     unittest.main()

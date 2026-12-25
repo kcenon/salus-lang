@@ -393,6 +393,7 @@
   "Run Test": "Run Test",
   "3-Engine Compare": "3-Engine Compare",
   "Debug": "Debug",
+  "Debug main()": "Debug main()",
   "Run MIR": "Run MIR",
   "Salus DX": "Salus DX",
   "Select Project Template": "Select Project Template",

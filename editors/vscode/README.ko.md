@@ -139,7 +139,7 @@ Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.2.0.vsix`를 설치합�
 2. 9행에서 **F11**을 누르면 `total` 함수로 진입합니다. **실행 및 디버그 → 변수**에서 `first = 250 mg`와 `second = 750 mg`를 확인하고 **호출 스택**에서 `main`을 선택하면 호출 위치를 볼 수 있습니다.
 3. **Shift+F11**로 호출자로 돌아오면 변수 창에 `mass = 1 g`이 표시됩니다. **F10**은 다음 문장으로, **F5**는 다음 중단점까지 진행합니다. **Shift+F5**로 종료합니다.
 
-디버거는 MIR 인터프리터를 사용합니다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시됩니다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있습니다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시합니다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있습니다. `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춥니다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
+디버거는 MIR 인터프리터를 사용합니다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시됩니다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있습니다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시합니다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있으며(MIR 디버거를 연결하지 않고 실행하려면 `noDebug`를 `true`로 설정), `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춥니다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
 
 ### 특정 값이나 적중 횟수에서 멈추기
 
@@ -393,7 +393,7 @@ F5 기록 세션(`recordFile`)을 끝나기 전에 **중지**했다면(단일 �
 
 직접 import한 모듈의 공개 함수 호출, 타입 표기의 공개 구조체·열거형(enum) 이름, 구조체 리터럴의 타입 이름과 접근 가능한 구조체 필드에서 **F12**를 누르면 해당 모듈의 선언 이름으로 이동합니다. `import ward.rate as dosing;`처럼 모듈 별칭(alias)을 써도 같은 선언으로 이동합니다. `rate::Mode::Ready`처럼 열거형 variant를 가리키는 식이나 패턴의 모듈 간 정의 이동은 지원 범위 밖입니다. 재수출한 함수나 타입이면 직접 import한 모듈의 공개 이름으로 이동합니다. 그 위치에서 **F12**로 다음 선언을 따라갑니다. 원래 선언의 모듈도 직접 import했으면 함수·타입과 접근 가능한 필드의 원래 선언으로 이동합니다. 대상 편집 버퍼가 검사에 사용한 저장본과 다르면 해당 위치로 이동하지 않습니다. `native` `salus.lsp.mode`(`salus lsp`)에서는 참조 찾기가 현재 문서와 작업 공간 내 import 모듈을 함께 검색하며, `legacy` JS 서버 모드에서는 개요와 참조 찾기가 현재 문서의 선언과 사용 위치를 표시합니다.
 
-다른 LSP 편집기에서는 내장 네이티브 서버 `salus lsp`(참조 찾기·인레이 힌트·의미 토큰·이름 변경 지원)를 직접 실행하거나, 대체용 JS 서버를 `node 경로/src/language-server.cjs --stdio`로 실행하고 초기화 옵션 `compilerPath`에 Salus를 지정하거나 `salus`를 `PATH`에 둘 수 있습니다. 두 서버 모두 열린 문서의 UTF-16 위치를 사용합니다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+다른 LSP 편집기에서는 내장 네이티브 서버 `salus lsp --stdio`(참조 찾기·인레이 힌트·의미 토큰·이름 변경 지원)를 직접 실행하거나, 대체용 JS 서버를 `node 경로/src/language-server.cjs --stdio`로 실행하고 초기화 옵션 `compilerPath`에 Salus를 지정하거나 `salus`를 `PATH`에 둘 수 있습니다. 두 서버 모두 열린 문서의 UTF-16 위치를 사용합니다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 ## Salus 문서 포매팅
 
@@ -458,7 +458,7 @@ Salus 파일을 저장할 때마다 자동으로 포매팅(formatting)하려면 
 
 최신 확장에는 프로젝트 매니페스트 지원, 임상 정적 거버넌스, 네이티브 LSP 의미 분석, 선언적 작업 자동화 기능이 포함됩니다.
 
-- **`.salproj` 언어 지원 및 오프라인 보고서**: `.salproj` 파일을 열면 구문 강조, 지시어/경로 자동 완성(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), 스니펫(`salproj-basic`, `salproj-full`), **Cmd+Click**/**F12** 이동을 제공합니다. **Salus: 프로젝트 빌드 (릴리스 및 보고서)** 및 **Salus: 프로젝트 검증 및 보고서 열기** 명령은 오프라인 JSON/Markdown/HTML 보고서를 생성하고 스크립트가 제거된 보안 HTML 뷰어로 엽니다(**Salus: 오프라인 보고서 열기**).
+- **`.salproj` 언어 지원 및 오프라인 보고서**: `.salproj` 파일을 열면 구문 강조, 지시어/경로 자동 완성(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), 스니펫(`salproj-basic`, `salproj-full`), **Cmd+Click**/**F12** 이동을 제공합니다. **Salus: 프로젝트 빌드 및 보고서**(`salus.build.profile` 따름, 기본 `debug`) 및 **Salus: 프로젝트 검증 및 보고서 열기** 명령은 오프라인 JSON/Markdown/HTML 보고서를 생성하고 스크립트가 제거된 보안 HTML 뷰어로 엽니다(**Salus: 오프라인 보고서 열기**).
 - **테스트 ID 및 임상 스니펫**: `#[test("UT-*")]`로 테스트를 식별하고 **Salus: 테스트 ID(UT-\*)로 실행**으로 원하는 항목만 실행할 수 있습니다. `snippets/salus.json`은 `sal-req`, `sal-rc`, `sal-test-id`, `sal-unsafe`, `sal-allow-plaintext`, `sal-safety-class` 스니펫을 제공합니다.
 - **임상 안전 린트 및 안전성 뷰**: `.sal` 또는 `.salproj` 저장 시 `salus lint --json`으로 `W_MED_*` 경고를 표시하며, `#[allow(plaintext)]`에 임상 사유를 채우는 빠른 수정을 제공합니다. **Salus 안전 및 추적성** 활동 표시줄에서 **요구사항 추적 매트릭스**와 **정적 안전 감사**를 확인할 수 있으며, `unsafe` 블록과 `#[allow(plaintext)]` 여백 강조, CodeLens 실행, SBOM(`salus sbom`)·출처 증명(`salus provenance`)·바이너리 검증(`salus verify-binary`)·진단 번들 봉인/개봉(`salus seal`/`salus unseal`) 명령을 지원합니다.
 - **네이티브 LSP 및 개발자 도구**: `native` LSP 모드(`salus lsp`)에서 추론 타입 인레이 힌트, 의미 토큰 수정자(`phi`, `unit`, `unsafe`), `#[req("...")]`/`#[verifies("...")]` 추적 ID 자동 완성을 제공합니다. **새 Salus 프로젝트 만들기...**(`salus new`), **패키지 관리자 실행(`salus pkg`)...**, **생성된 Markdown 문서 미리 보기**(`salus doc`), **임상 단위 검사 / 서식 지정**(`salus units`) 명령도 사용할 수 있습니다.

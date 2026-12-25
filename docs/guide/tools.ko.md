@@ -31,7 +31,7 @@
 | `salus replay REC.salrec` | 기록된 실행 재현(replay) |
 | `salus sources DIR --keep REC.salrec` | 리플레이용 소스 저장소(source store)에서 어떤 기록에도 필요하지 않은 소스 탐색 (`--prune` 지정 시에만 삭제) |
 | `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
-| `salus lsp` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
+| `salus lsp [--stdio]` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
 | `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
 | `salus sbom FILE` | CycloneDX 1.5 또는 SPDX 2.3 SBOM 생성(`--format`, `--kcenon-lock`) |
 | `salus provenance -b BIN FILE` | 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |

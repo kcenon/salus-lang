@@ -132,19 +132,58 @@ void tighten_db_permissions(const char* path) noexcept {
 }
 
 struct DbRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<DbSlot>, kMaxDbSlots> table;
+    struct Inner {
+        std::mutex mu;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<DbSlot>, kMaxDbSlots> table;
 #if defined(__unix__) || defined(__APPLE__)
-    std::vector<std::pair<dev_t, ino_t>> held_locks;
+        std::vector<std::pair<dev_t, ino_t>> held_locks;
 #endif
+
+        ~Inner() {
+            std::array<std::shared_ptr<DbSlot>, kMaxDbSlots> remaining{};
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                remaining = table.drain_locked();
+#if defined(__unix__) || defined(__APPLE__)
+                held_locks.clear();
+#endif
+            }
+            remaining.fill({});
+        }
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu = storage.inner.mu;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<DbSlot>, kMaxDbSlots>& table = storage.inner.table;
+#if defined(__unix__) || defined(__APPLE__)
+    std::vector<std::pair<dev_t, ino_t>>& held_locks = storage.inner.held_locks;
+#endif
+
+    ~DbRegistry();
 };
 
+std::atomic<bool> g_db_registry_destroyed{false};
+
+DbRegistry::~DbRegistry() {
+    const bool quiesced = salus::rt::exit_quiesce_registry().quiesce_all_pools();
+    if (g_db_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+    if (!quiesced) return;
+    storage.inner.~Inner();
+}
+
 DbRegistry& registry() noexcept {
-    static auto* const state = new DbRegistry();
-    return *state;
+    static DbRegistry state;
+    return state;
 }
 
 std::shared_ptr<DbSlot> lookup_slot(int32_t handle) noexcept {
+    if (g_db_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.table.get_locked(handle);
@@ -297,12 +336,20 @@ const char* salus_sqlite_version(void) {
 }
 
 int32_t salus_sqlite_open_wal(const char* path) {
+    if (g_db_registry_destroyed.load(std::memory_order_acquire)) return SALUS_DB_ERR_OPEN;
     if (!path || !*path) return SALUS_DB_ERR_INVALID;
     try {
         int32_t open_err = SALUS_DB_OK;
         auto slot = open_wal_slot_internal(path, open_err);
         if (!slot) return open_err;
 
+        if (g_db_registry_destroyed.load(std::memory_order_acquire)) {
+            if (slot->backend) {
+                (void)slot->backend->shutdown();
+                slot->backend.reset();
+            }
+            return SALUS_DB_ERR_OPEN;
+        }
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
         return reg.table.alloc_locked(std::move(slot), SALUS_DB_ERR_FULL);
@@ -312,10 +359,12 @@ int32_t salus_sqlite_open_wal(const char* path) {
 }
 
 int32_t salus_rt_db_open_wal_exclusive(const char* path) {
+    if (g_db_registry_destroyed.load(std::memory_order_acquire)) return SALUS_DB_ERR_OPEN;
     if (!path || !*path || std::strcmp(path, ":memory:") == 0) return SALUS_DB_ERR_INVALID;
 #if defined(__unix__) || defined(__APPLE__)
     try {
         const std::string lock_path = std::string(path) + ".lock";
+        if (g_db_registry_destroyed.load(std::memory_order_acquire)) return SALUS_DB_ERR_OPEN;
         auto& reg = registry();
         int lfd = -1;
         dev_t ldev = 0;
@@ -361,6 +410,7 @@ int32_t salus_rt_db_open_wal_exclusive(const char* path) {
         }
 
         auto release_held = [&]() noexcept {
+            if (g_db_registry_destroyed.load(std::memory_order_acquire)) return;
             std::lock_guard<std::mutex> lock(reg.mu);
             const auto needle = std::make_pair(ldev, lino);
             auto it = std::find(reg.held_locks.begin(), reg.held_locks.end(), needle);
@@ -387,7 +437,9 @@ int32_t salus_rt_db_open_wal_exclusive(const char* path) {
         slot->has_lock = true;
 
         int32_t handle = SALUS_DB_ERR_FULL;
-        {
+        if (g_db_registry_destroyed.load(std::memory_order_acquire)) {
+            handle = SALUS_DB_ERR_OPEN;
+        } else {
             std::lock_guard<std::mutex> lock(reg.mu);
             handle = reg.table.alloc_locked(std::move(slot), SALUS_DB_ERR_FULL);
         }
@@ -484,6 +536,7 @@ int32_t salus_sqlite_count(int32_t handle) {
 }
 
 int32_t salus_sqlite_close(int32_t handle) {
+    if (g_db_registry_destroyed.load(std::memory_order_acquire)) return SALUS_DB_ERR_NOT_FOUND;
     std::shared_ptr<DbSlot> removed;
     auto& reg = registry();
     {
@@ -500,10 +553,12 @@ int32_t salus_sqlite_close(int32_t handle) {
             ::close(removed->lock_fd);
             removed->lock_fd = -1;
             removed->has_lock = false;
-            std::lock_guard<std::mutex> rlock(reg.mu);
-            const auto needle = std::make_pair(removed->lock_dev, removed->lock_ino);
-            auto it = std::find(reg.held_locks.begin(), reg.held_locks.end(), needle);
-            if (it != reg.held_locks.end()) reg.held_locks.erase(it);
+            if (!g_db_registry_destroyed.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> rlock(reg.mu);
+                const auto needle = std::make_pair(removed->lock_dev, removed->lock_ino);
+                auto it = std::find(reg.held_locks.begin(), reg.held_locks.end(), needle);
+                if (it != reg.held_locks.end()) reg.held_locks.erase(it);
+            }
         }
 #endif
     }

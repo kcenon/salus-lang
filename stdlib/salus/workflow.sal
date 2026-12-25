@@ -122,7 +122,7 @@ export fn idempotency_key(source: str, msg_control_id: str, event_type: str) -> 
     f"{slen}:{source}|{elen}:{event_type}|{clen}:{msg_control_id}"
 }
 
-/// 12-state imaging gateway job FSM aligned with `spec/gateway-transitions.md` §2.
+/// Imaging gateway job FSM aligned with `spec/gateway-transitions.md` §2 (12 original states plus absorbing `Done`).
 export enum GatewayState {
     PendingReceipt,
     Quarantined,
@@ -136,6 +136,7 @@ export enum GatewayState {
     Withdrawn,
     DeadLetterQueue,
     Unarchivable,
+    Done,
 }
 
 /// Events E1..E10 driving `GatewayState` transitions in `spec/gateway-transitions.md`.
@@ -178,6 +179,7 @@ export fn gateway_state_code(s: GatewayState) -> i32 {
         GatewayState::Withdrawn => 9,
         GatewayState::DeadLetterQueue => 10,
         GatewayState::Unarchivable => 11,
+        GatewayState::Done => 12,
     }
 }
 
@@ -195,6 +197,7 @@ export fn gateway_state_name_by_code(code: i32) -> str {
     if code == 9 { return "Withdrawn"; }
     if code == 10 { return "DeadLetterQueue"; }
     if code == 11 { return "Unarchivable"; }
+    if code == 12 { return "Done"; }
     return "Unknown";
 }
 
@@ -217,13 +220,14 @@ export fn gateway_state_from_code(code: i32) -> GatewayState? {
     if code == 9 { return Some(GatewayState::Withdrawn); }
     if code == 10 { return Some(GatewayState::DeadLetterQueue); }
     if code == 11 { return Some(GatewayState::Unarchivable); }
+    if code == 12 { return Some(GatewayState::Done); }
     return None;
 }
 
 #[req("REQ-STD-WORKFLOW")]
 export fn is_gateway_terminal(s: GatewayState) -> bool {
     let c = gateway_state_code(s);
-    c == 9 || c == 11
+    c == 9 || c == 11 || c == 12
 }
 
 fn gateway_event_code(ev: GatewayEvent) -> i32 {
@@ -244,74 +248,81 @@ fn gateway_event_code(ev: GatewayEvent) -> i32 {
 fn gateway_can_transition_codes(f: i32, e: i32, t: i32) -> bool {
     if f == 0 {
         if e == 1 { return t == 3 || t == 2 || t == 1 || t == 8; }
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
-        if e == 5 || e == 6 || e == 10 { return t == 0; }
+        if e == 8 { return t == 3 || t == 5 || t == 11 || t == 12; }
+        if e == 5 || e == 6 || e == 7 || e == 10 { return t == 0; }
         return false;
     }
     if f == 1 {
-        if e == 5 || e == 10 { return t == 0; }
-        if e == 8 { return t == 3 || t == 8 || t == 9 || t == 11; }
-        if e == 6 { return t == 1; }
+        if e == 5 || e == 10 { return t == 0 || t == 1; }
+        if e == 8 { return t == 3 || t == 5 || t == 8 || t == 11 || t == 12; }
+        if e == 6 || e == 7 { return t == 1; }
         return false;
     }
     if f == 2 {
         if e == 7 { return t == 0; }
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
+        if e == 8 { return t == 3 || t == 5 || t == 11 || t == 12; }
         if e == 5 || e == 6 || e == 10 { return t == 2; }
         return false;
     }
     if f == 3 {
-        if e == 1 { return t == 4 || t == 0 || t == 1 || t == 8 || t == 11; }
+        if e == 1 { return t == 4 || t == 0 || t == 1 || t == 8 || t == 3; }
         if e == 5 { return t == 0; }
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
-        if e == 6 || e == 10 { return t == 3; }
+        if e == 8 { return t == 3 || t == 5 || t == 11 || t == 12; }
+        if e == 6 || e == 7 || e == 10 { return t == 3; }
         return false;
     }
     if f == 4 {
+        if e == 1 { return t == 4; }
         if e == 2 { return t == 5 || t == 0; }
         if e == 3 { return t == 3 || t == 8 || t == 0; }
         if e == 4 || e == 6 { return t == 3 || t == 0; }
-        if e == 5 { return t == 4; }
+        if e == 5 || e == 7 || e == 10 { return t == 4; }
         if e == 9 { return t == 10 || t == 0; }
         return false;
     }
     if f == 5 {
-        if e == 1 { return t == 6 || t == 0 || t == 8; }
+        if e == 1 { return t == 6 || t == 5 || t == 0 || t == 8; }
         if e == 5 { return t == 0; }
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
-        if e == 6 || e == 10 { return t == 5; }
+        if e == 8 { return t == 3 || t == 5 || t == 11; }
+        if e == 6 || e == 7 || e == 10 { return t == 5; }
         return false;
     }
     if f == 6 {
-        if e == 2 { return t == 7 || t == 9 || t == 0; }
+        if e == 1 { return t == 6; }
+        if e == 2 { return t == 7 || t == 9 || t == 12 || t == 0; }
         if e == 3 { return t == 5 || t == 10 || t == 0; }
         if e == 4 || e == 6 { return t == 5 || t == 0; }
-        if e == 5 { return t == 6; }
+        if e == 5 || e == 7 || e == 10 { return t == 6; }
         if e == 9 { return t == 10 || t == 0; }
         return false;
     }
     if f == 7 {
         if e == 5 { return t == 0; }
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
-        if e == 6 || e == 10 { return t == 7; }
+        if e == 8 { return t == 3 || t == 5 || t == 11; }
+        if e == 6 || e == 7 || e == 10 { return t == 7; }
         return false;
     }
     if f == 8 {
-        if e == 8 { return t == 3 || t == 5 || t == 9 || t == 11; }
-        if e == 5 || e == 6 { return t == 8; }
+        if e == 8 { return t == 3 || t == 5 || t == 11 || t == 12; }
+        if e == 5 || e == 6 || e == 7 { return t == 8; }
         return false;
     }
     if f == 9 {
-        if e == 5 || e == 6 || e == 10 { return t == 9; }
+        if e == 8 { return t == 12; }
+        if e == 5 || e == 6 || e == 7 || e == 10 { return t == 9; }
         return false;
     }
     if f == 10 {
-        if e == 8 { return t == 3 || t == 5 || t == 0 || t == 9 || t == 11; }
-        if e == 5 || e == 6 || e == 10 { return t == 10; }
+        if e == 8 { return t == 3 || t == 5 || t == 0 || t == 11 || t == 12; }
+        if e == 5 || e == 6 || e == 7 || e == 10 { return t == 10; }
         return false;
     }
     if f == 11 {
-        if e == 5 || e == 6 || e == 10 { return t == 11; }
+        if e == 8 { return t == 12; }
+        if e == 5 || e == 6 || e == 7 || e == 10 { return t == 11; }
+        return false;
+    }
+    if f == 12 {
         return false;
     }
     return false;
@@ -347,11 +358,53 @@ export fn gateway_step(job: GatewayJob, ev: GatewayEvent, next_state: GatewaySta
             reason: "disallowed gateway state transition",
         });
     }
+    if fc == 2 && ec == 8 {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "PendingAudit HumanDecision requires emergency decision path (salus.audit::apply_emergency_decision with PendingDecisionRef)",
+        });
+    }
+    if ec == 1 && tc == 1 && job.has_initiation_marker {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "initiated job must transition to NeedsCorrection instead of Quarantined",
+        });
+    }
+    if (fc == 0 || fc == 3) && ec == 1 && tc == 8 && !job.has_initiation_marker {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "uninitiated job must transition to Quarantined instead of NeedsCorrection",
+        });
+    }
+    if ec == 8 && tc == 12 && fc != 9 && fc != 10 && fc != 11 && job.has_initiation_marker {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "initiated job cannot discard directly to Done without withdrawal",
+        });
+    }
+    if fc == 6 && ec == 2 && tc == 12 {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "Sending ResultSuccess -> Done requires withdrawal discard evidence via gateway_step_withdrawal_success",
+        });
+    }
     if job.redecide_flagged && (ec == 2 || ec == 3 || ec == 4 || ec == 6 || ec == 9) && tc != 0 {
         return Err(TransitionError {
             from_name: gateway_state_name_by_code(fc),
             to_name: gateway_state_name_by_code(tc),
             reason: "redecide flag requires routing to PendingReceipt",
+        });
+    }
+    if !job.redecide_flagged && (fc == 4 || fc == 6) && (ec == 2 || ec == 3 || ec == 4 || ec == 6 || ec == 9) && tc == 0 {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: gateway_state_name_by_code(tc),
+            reason: "cannot route to PendingReceipt without redecide flag",
         });
     }
     let next_redecide: bool = if (fc == 4 || fc == 6) && ec == 5 {
@@ -380,4 +433,47 @@ export fn gateway_step(job: GatewayJob, ev: GatewayEvent, next_state: GatewaySta
             reason: "unknown target gateway state",
         }),
     }
+}
+
+/// Completes a validated withdrawal discard (`Sending` + `ResultSuccess -> Done`) only when the job carries
+/// an active withdrawal decision (`is_withdrawal_decision`) with confirmed archive absence (`archive_confirmed_none`)
+/// per `spec/gateway-transitions.md` Notes 7, 11, and 17 and `review/gateway-model/gwmodel.py`.
+#[req("REQ-STD-WORKFLOW")]
+export fn gateway_step_withdrawal_success(
+    job: GatewayJob,
+    is_withdrawal_decision: bool,
+    archive_confirmed_none: bool,
+) -> Result<GatewayJob, TransitionError> {
+    let fc = gateway_state_code(job.state);
+    if fc != 6 {
+        return Err(TransitionError {
+            from_name: gateway_state_name_by_code(fc),
+            to_name: "Done",
+            reason: "withdrawal ResultSuccess -> Done requires Sending state",
+        });
+    }
+    if job.redecide_flagged {
+        return Err(TransitionError {
+            from_name: "Sending",
+            to_name: "Done",
+            reason: "redecide flag requires routing to PendingReceipt",
+        });
+    }
+    if !is_withdrawal_decision || !archive_confirmed_none {
+        return Err(TransitionError {
+            from_name: "Sending",
+            to_name: "Done",
+            reason: "ordinary or potentially archived Sending ResultSuccess cannot discard directly to Done",
+        });
+    }
+    return Ok(GatewayJob {
+        job_id: job.job_id,
+        study_uid: job.study_uid,
+        patient_id: job.patient_id,
+        order_version: job.order_version,
+        job_version: job.job_version + 1,
+        state: GatewayState::Done,
+        redecide_flagged: false,
+        has_initiation_marker: true,
+    });
 }

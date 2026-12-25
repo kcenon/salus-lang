@@ -40,6 +40,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -238,23 +239,82 @@ std::string encode_hex_str(const uint8_t* data, std::size_t len) {
 }
 
 struct NetRegistry {
-    std::mutex mu;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<TlsSlot>, kMaxSlots> tls_slots;
-    salus::kcenon_rt::GenSlotTable<std::shared_ptr<HttpRespSlot>, kMaxSlots> resp_slots;
+    struct Inner {
+        std::mutex mu;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<TlsSlot>, kMaxSlots> tls_slots;
+        salus::kcenon_rt::GenSlotTable<std::shared_ptr<HttpRespSlot>, kMaxSlots> resp_slots;
+
+        ~Inner() {
+            std::array<std::shared_ptr<TlsSlot>, kMaxSlots> rem_tls{};
+            std::array<std::shared_ptr<HttpRespSlot>, kMaxSlots> rem_resp{};
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                rem_tls = tls_slots.drain_locked();
+                rem_resp = resp_slots.drain_locked();
+            }
+            rem_tls.fill({});
+            rem_resp.fill({});
+        }
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu = storage.inner.mu;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<TlsSlot>, kMaxSlots>& tls_slots =
+        storage.inner.tls_slots;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<HttpRespSlot>, kMaxSlots>& resp_slots =
+        storage.inner.resp_slots;
+
+    ~NetRegistry();
 };
 
+std::atomic<bool> g_net_registry_destroyed{false};
+
+NetRegistry::~NetRegistry() {
+    const bool quiesced = salus::rt::exit_quiesce_registry().quiesce_all_pools();
+    if (g_net_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+    if (!quiesced) return;
+    storage.inner.~Inner();
+}
+
 NetRegistry& registry() noexcept {
-    static auto* const state = new NetRegistry();
-    return *state;
+    static NetRegistry state;
+    return state;
+}
+
+void close_all_tls_atexit() noexcept {
+    if (!salus::rt::exit_quiesce_registry().quiesce_all_pools()) return;
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return;
+    std::array<std::shared_ptr<TlsSlot>, kMaxSlots> rem_tls{};
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        rem_tls = reg.tls_slots.drain_locked();
+    }
+    rem_tls.fill({});
+}
+
+void ensure_tls_atexit_registered() noexcept {
+    static std::once_flag s_tls_atexit_once;
+    std::call_once(s_tls_atexit_once, []() noexcept {
+        (void)std::atexit(close_all_tls_atexit);
+    });
 }
 
 std::shared_ptr<TlsSlot> lookup_tls(int32_t handle) noexcept {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.tls_slots.get_locked(handle);
 }
 
 std::shared_ptr<HttpRespSlot> lookup_resp(int32_t handle) noexcept {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
     return reg.resp_slots.get_locked(handle);
@@ -265,6 +325,7 @@ int32_t alloc_resp_ex(
     std::vector<uint8_t> body_bytes,
     bool body_is_utf8,
     std::vector<std::pair<std::string, std::string>> headers) {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_IO;
     auto slot = std::make_shared<HttpRespSlot>();
     slot->status = status;
     slot->body_is_utf8 = body_is_utf8;
@@ -692,6 +753,7 @@ int32_t salus_rt_tls_listen(
     if (!host || !*host || port < 0 || port > 65535 || !cert_pem || !*cert_pem || !key_pem || !*key_pem) {
         return SALUS_NET_ERR_INVALID;
     }
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_IO;
     try {
         const auto parsed = parse_host_target(host);
         if (!parsed) return SALUS_NET_ERR_INVALID;
@@ -773,7 +835,9 @@ int32_t salus_rt_tls_listen(
         slot->port = actual_port;
         slot->ctx = ctx;
 
+        if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_IO;
         auto& reg = registry();
+        ensure_tls_atexit_registered();
         std::lock_guard<std::mutex> lock(reg.mu);
         return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
@@ -827,7 +891,9 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
         const char* ver = SSL_get_version(ssl);
         slot->version_buf = ver ? ver : "";
 
+        if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_IO;
         auto& reg = registry();
+        ensure_tls_atexit_registered();
         std::lock_guard<std::mutex> lock(reg.mu);
         return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
@@ -843,6 +909,7 @@ int32_t salus_rt_tls_connect(
     const char* client_key_pem,
     int32_t tls_profile,
     int32_t timeout_ms) {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_CONNECT;
     if (!host || !*host || !ca_pem || !*ca_pem || port <= 0 || port > 65535 ||
         timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
@@ -852,6 +919,7 @@ int32_t salus_rt_tls_connect(
     if (has_cert != has_key) {
         return SALUS_NET_ERR_INVALID;
     }
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_IO;
     try {
         const auto parsed = parse_host_target(host);
         if (!parsed) return SALUS_NET_ERR_INVALID;
@@ -991,7 +1059,9 @@ int32_t salus_rt_tls_connect(
         const char* ver = SSL_get_version(ssl);
         slot->version_buf = ver ? ver : "";
 
+        if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_CONNECT;
         auto& reg = registry();
+        ensure_tls_atexit_registered();
         std::lock_guard<std::mutex> lock(reg.mu);
         return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
@@ -1198,6 +1268,7 @@ const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
 }
 
 int32_t salus_rt_tls_close(int32_t handle) {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_NOT_FOUND;
     std::shared_ptr<TlsSlot> removed;
     {
         auto& reg = registry();
@@ -1462,6 +1533,7 @@ const char* salus_rt_http_response_body_hex(int32_t resp_handle) {
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {
+    if (g_net_registry_destroyed.load(std::memory_order_acquire)) return SALUS_NET_ERR_NOT_FOUND;
     std::shared_ptr<HttpRespSlot> removed;
     {
         auto& reg = registry();

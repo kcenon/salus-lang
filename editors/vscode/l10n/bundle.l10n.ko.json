@@ -393,6 +393,7 @@
   "Run Test": "테스트 실행",
   "3-Engine Compare": "3-엔진 비교",
   "Debug": "디버그",
+  "Debug main()": "main() 디버그",
   "Run MIR": "MIR 실행",
   "Salus DX": "Salus DX",
   "Select Project Template": "프로젝트 템플릿 선택",

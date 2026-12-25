@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,6 +68,11 @@ fn main() -> i32 {
                 Ok(pt) => { if pt != "PID|9001|KIM" { return 16; } },
                 Err(_) => { return 17; },
             }
+            if crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", "deadbeef").is_ok() { return 28; }
+            match crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", sealed) {
+                Ok(pt2) => { if pt2 != "PID|9001|KIM" { return 16; } },
+                Err(_) => { return 17; },
+            }
             if crypto::aead_open_str(key_hex, nonce_hex, "wrong-ad", sealed).is_ok() { return 18; }
             let tampered: str = f"{text::slice(sealed, 0, text::byte_len(sealed) - 2)}ff";
             if tampered == sealed {
@@ -96,6 +103,9 @@ fn main() -> i32 {
         Err(_) => { return 26; },
     }
     if crypto::aead_seal_hex("short", nonce_hex, "", "x").is_ok() { return 27; }
+    // Subsequent AEAD open failure after plaintext open must fail cleanly without leaking prior buffer
+    if crypto::aead_open_str(key_hex, nonce_hex, "hdr-v1", "deadbeef").is_ok() { return 28; }
+    if crypto::aead_open_bytes_hex(key_hex, nonce_hex, "bin", "deadbeef").is_ok() { return 29; }
 
     io::println("ok");
     return 0;
@@ -410,6 +420,161 @@ fn main() -> i32 {
             for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
                 self.assertEqual(res.returncode, 0, f"{label} failed:\n{res.stderr}")
                 self.assertEqual(res.stdout, expected, f"{label} stdout mismatch: {res.stdout!r}")
+
+    def test_aead_c_abi_invalid_ad_and_null_inputs(self) -> None:
+        cxx = next(
+            (shutil.which(n) for n in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++") if n and shutil.which(n)),
+            None,
+        )
+        rt_lib = SALUS.parent / "libsalus_rt.a"
+        abi_dir = ROOT / "runtime/abi"
+        if not cxx or not rt_lib.is_file():
+            self.skipTest("no C++ compiler or libsalus_rt.a found")
+        harness = r"""
+#include "salus_rt_crypto.h"
+#include <cstring>
+#include <string>
+
+int main() {
+    const char* key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const char* nonce = "000102030405060708090a0b0c0d0e0f1011121314151617";
+
+    // (nullptr, 0) empty AD must succeed and round-trip.
+    const char* s1 = salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, nullptr, 0, "hello", 5);
+    if (!s1 || s1[0] == '\0') return 1;
+    std::string sealed1(s1);
+    const char* o1 = salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, nullptr, 0, sealed1.c_str(), static_cast<int64_t>(sealed1.size()));
+    if (!o1 || std::strcmp(o1, "1:hello") != 0) return 2;
+
+    const char* s2 = salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, nullptr, 0, "6869", 4);
+    if (!s2 || s2[0] == '\0') return 3;
+    std::string sealed2(s2);
+    const char* o2 = salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, nullptr, 0, sealed2.c_str(), static_cast<int64_t>(sealed2.size()));
+    if (!o2 || std::strcmp(o2, "1:6869") != 0) return 4;
+
+    // Invalid (nullptr, ad_len > 0) and negative ad_len must fail closed across all 4 helpers.
+    if (std::strcmp(salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, nullptr, 8, "hello", 5), "") != 0) return 5;
+    if (std::strcmp(salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, nullptr, -1, "hello", 5), "") != 0) return 6;
+    if (std::strcmp(salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, "ad", -1, "hello", 5), "") != 0) return 7;
+    if (std::strcmp(salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, "ad", 2, nullptr, 5), "") != 0) return 8;
+    if (std::strcmp(salus_rt_crypto_aead_seal_hex_n(key, 64, nonce, 48, "ad", 2, "hello", -1), "") != 0) return 9;
+
+    if (std::strcmp(salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, nullptr, 8, "6869", 4), "") != 0) return 10;
+    if (std::strcmp(salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, nullptr, -1, "6869", 4), "") != 0) return 11;
+    if (std::strcmp(salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, "ad", -1, "6869", 4), "") != 0) return 12;
+    if (std::strcmp(salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, "ad", 2, nullptr, 4), "") != 0) return 13;
+    if (std::strcmp(salus_rt_crypto_aead_seal_bytes_hex_n(key, 64, nonce, 48, "ad", 2, "6869", -1), "") != 0) return 14;
+
+    if (std::strcmp(salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, nullptr, 8, sealed1.c_str(), static_cast<int64_t>(sealed1.size())), "0:invalid_input") != 0) return 15;
+    if (std::strcmp(salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, nullptr, -1, sealed1.c_str(), static_cast<int64_t>(sealed1.size())), "0:invalid_input") != 0) return 16;
+    if (std::strcmp(salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, "ad", -1, sealed1.c_str(), static_cast<int64_t>(sealed1.size())), "0:invalid_input") != 0) return 17;
+    if (std::strcmp(salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, "ad", 2, nullptr, 64), "0:invalid_input") != 0) return 18;
+    if (std::strcmp(salus_rt_crypto_aead_open_str_n(key, 64, nonce, 48, "ad", 2, sealed1.c_str(), -1), "0:invalid_input") != 0) return 19;
+
+    if (std::strcmp(salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, nullptr, 8, sealed2.c_str(), static_cast<int64_t>(sealed2.size())), "0:invalid_input") != 0) return 20;
+    if (std::strcmp(salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, nullptr, -1, sealed2.c_str(), static_cast<int64_t>(sealed2.size())), "0:invalid_input") != 0) return 21;
+    if (std::strcmp(salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, "ad", -1, sealed2.c_str(), static_cast<int64_t>(sealed2.size())), "0:invalid_input") != 0) return 22;
+    if (std::strcmp(salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, "ad", 2, nullptr, 64), "0:invalid_input") != 0) return 23;
+    if (std::strcmp(salus_rt_crypto_aead_open_bytes_hex_n(key, 64, nonce, 48, "ad", 2, sealed2.c_str(), -1), "0:invalid_input") != 0) return 24;
+
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cpp = Path(tmp) / "aead_null_ad.cpp"
+            exe = Path(tmp) / "aead_null_ad"
+            cpp.write_text(harness, encoding="utf-8")
+            comp = subprocess.run(
+                [cxx, "-std=c++20", "-pthread", "-O2", f"-I{abi_dir}", str(cpp), str(rt_lib), "-o", str(exe)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"AEAD invalid AD check failed rc={run.returncode} stderr={run.stderr}")
+
+    def test_aead_negative_length_three_engine_parity(self) -> None:
+        src = """module aead_neg_len_3e;
+
+extern "C" {
+    fn salus_rt_crypto_aead_seal_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt: str, pt_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_str_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+    fn salus_rt_crypto_aead_seal_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, pt_hex: str, pt_hex_len: i64) -> str;
+    fn salus_rt_crypto_aead_open_bytes_hex_n(key_hex: str, key_len: i64, nonce_hex: str, nonce_len: i64, ad: str, ad_len: i64, sealed_hex: str, sealed_len: i64) -> str;
+}
+
+fn main() -> i32 {
+    let k: str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let n: str = "000102030405060708090a0b0c0d0e0f1011121314151617";
+    #[safety("all AEAD helpers reject negative and out-of-bounds byte lengths with identical empty/invalid_input results across engines")]
+    unsafe {
+        let sealed: str = salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "hi", 2 as i64);
+        let bsealed: str = salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "6869", 4 as i64);
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", -1 as i64, "hi", 2 as i64) != "" { return 1; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "hi", -1 as i64) != "" { return 2; }
+        if salus_rt_crypto_aead_seal_hex_n(k, -1 as i64, n, 48 as i64, "ad", 2 as i64, "hi", 2 as i64) != "" { return 3; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, -1 as i64, "ad", 2 as i64, "hi", 2 as i64) != "" { return 4; }
+
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", -1 as i64, "6869", 4 as i64) != "" { return 5; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "6869", -1 as i64) != "" { return 6; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, -1 as i64, n, 48 as i64, "ad", 2 as i64, "6869", 4 as i64) != "" { return 7; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, -1 as i64, "ad", 2 as i64, "6869", 4 as i64) != "" { return 8; }
+
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", -1 as i64, sealed, text::byte_len(sealed) as i64) != "0:invalid_input" { return 9; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, sealed, -1 as i64) != "0:invalid_input" { return 10; }
+        if salus_rt_crypto_aead_open_str_n(k, -1 as i64, n, 48 as i64, "ad", 2 as i64, sealed, text::byte_len(sealed) as i64) != "0:invalid_input" { return 11; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, -1 as i64, "ad", 2 as i64, sealed, text::byte_len(sealed) as i64) != "0:invalid_input" { return 12; }
+
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", -1 as i64, bsealed, text::byte_len(bsealed) as i64) != "0:invalid_input" { return 13; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, -1 as i64) != "0:invalid_input" { return 14; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, -1 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, text::byte_len(bsealed) as i64) != "0:invalid_input" { return 15; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, -1 as i64, "ad", 2 as i64, bsealed, text::byte_len(bsealed) as i64) != "0:invalid_input" { return 16; }
+
+        let slen: i64 = text::byte_len(sealed) as i64;
+        let bslen: i64 = text::byte_len(bsealed) as i64;
+        if salus_rt_crypto_aead_seal_hex_n(k, 65 as i64, n, 48 as i64, "ad", 2 as i64, "hi", 2 as i64) != "" { return 19; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 49 as i64, "ad", 2 as i64, "hi", 2 as i64) != "" { return 20; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", 3 as i64, "hi", 2 as i64) != "" { return 21; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "hi", 3 as i64) != "" { return 22; }
+        if salus_rt_crypto_aead_seal_hex_n(k, 64 as i64, n, 48 as i64, "ad", 102 as i64, "hi", 2 as i64) != "" { return 23; }
+
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 65 as i64, n, 48 as i64, "ad", 2 as i64, "6869", 4 as i64) != "" { return 24; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 49 as i64, "ad", 2 as i64, "6869", 4 as i64) != "" { return 25; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 3 as i64, "6869", 4 as i64) != "" { return 26; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "6869", 5 as i64) != "" { return 27; }
+        if salus_rt_crypto_aead_seal_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, "6869", 104 as i64) != "" { return 28; }
+
+        if salus_rt_crypto_aead_open_str_n(k, 65 as i64, n, 48 as i64, "ad", 2 as i64, sealed, slen) != "0:invalid_input" { return 29; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 49 as i64, "ad", 2 as i64, sealed, slen) != "0:invalid_input" { return 30; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", 3 as i64, sealed, slen) != "0:invalid_input" { return 31; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, sealed, slen + 1 as i64) != "0:invalid_input" { return 32; }
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, sealed, slen + 100 as i64) != "0:invalid_input" { return 33; }
+
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 65 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, bslen) != "0:invalid_input" { return 34; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 49 as i64, "ad", 2 as i64, bsealed, bslen) != "0:invalid_input" { return 35; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 3 as i64, bsealed, bslen) != "0:invalid_input" { return 36; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, bslen + 1 as i64) != "0:invalid_input" { return 37; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, bslen + 100 as i64) != "0:invalid_input" { return 38; }
+
+        if salus_rt_crypto_aead_open_str_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, sealed, slen) != "1:hi" { return 17; }
+        if salus_rt_crypto_aead_open_bytes_hex_n(k, 64 as i64, n, 48 as i64, "ad", 2 as i64, bsealed, bslen) != "1:6869" { return 18; }
+    }
+    io::println("ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "aead_neg.sal"
+            exe = tmp_path / "aead_neg"
+            prog.write_text(src, encoding="utf-8")
+            ast = subprocess.run([str(SALUS), "run", "--engine", "ast", str(prog)], capture_output=True, text=True)
+            mir = subprocess.run([str(SALUS), "run", "--engine", "mir", str(prog)], capture_output=True, text=True)
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+                self.assertEqual(res.returncode, 0, f"{label} failed (rc={res.returncode}):\n{res.stderr}")
+                self.assertEqual(res.stdout.strip(), "ok", f"{label} stdout mismatch: {res.stdout!r}")
 
 
 if __name__ == "__main__":

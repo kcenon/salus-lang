@@ -322,6 +322,6 @@ test("codelens.cjs finds trace attributes, requirements lines, and test CodeLens
   assert.deepEqual(findRequirementLine(reqText, "REQ-10"), { line: 1, startCol: 0, endCol: 6 });
   const lenses = buildCodeLenses(src, id => id === "REQ-10" ? { tests: [{ name: "test_req10" }] } : undefined);
   assert.ok(lenses.some(l => l.kind === "run-test" && l.title === "Run Test" && l.line === 3));
-  assert.ok(lenses.some(l => l.kind === "debug-test" && l.title === "Debug" && l.line === 3));
+  assert.ok(lenses.some(l => l.kind === "debug-test" && l.title === "Debug main()" && l.line === 3));
   assert.ok(lenses.some(l => l.kind === "trace-id" && l.title === "Traced: 1 test(s)" && l.line === 1));
 });

@@ -2965,6 +2965,25 @@ void test_stage4_features() {
     table.check("codegen/async-release-hardening-call",
                 "release emit_llvm emits @salus_release_harden() in async @main and omits it in dev IR",
                 "true", yes(async_ok));
+
+    const auto async_res_mir = salus::mir::lower(salus::parse(
+        "module u_async_res;\n"
+        "async fn main() -> Result<void> {\n"
+        "    if env::arg_count() < 0 { return Err(Error::OutOfRange(0, 0, 1)); }\n"
+        "    return Ok(());\n"
+        "}\n"));
+    std::ostringstream async_res_dev, async_res_rel;
+    salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_dev, false, salus::RunOptions{}, false, nullptr, {}, false);
+    salus::mir::emit_llvm(async_res_mir, "async_res.sal", async_res_rel, false, salus::RunOptions{}, false, nullptr, {}, true);
+    const bool async_res_ok =
+        async_res_dev.str().find("call i32 @salus_tasks_main_result(") != std::string::npos &&
+        async_res_dev.str().find("call i32 @salus_tasks_main_result_release(") == std::string::npos &&
+        async_res_dev.str().find("salus_release_harden") == std::string::npos &&
+        async_res_rel.str().find("call i32 @salus_tasks_main_result_release(") != std::string::npos &&
+        async_res_rel.str().find("call i32 @salus_tasks_main_result(") == std::string::npos;
+    table.check("codegen/async-result-dev-vs-release-hardening",
+                "dev emit_llvm calls @salus_tasks_main_result without hardening; release calls @salus_tasks_main_result_release",
+                "true", yes(async_res_ok));
 }
 
 } // namespace

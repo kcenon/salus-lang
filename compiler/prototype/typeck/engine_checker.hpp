@@ -1807,19 +1807,10 @@ private:
     // CL-07: 네이티브 워커 스레드 경계에서의 Sync/Send 정적 판정이다.
     // Sync: 여러 스레드에서 공유 참조(&T)로 안전하게 읽을 수 있는 타입. Cell<i32>와 이를 포함한 복합 타입은 !Sync다.
     // Send: 소유권을 다른 스레드로 옮길 수 있는 타입. 참조/스코프/클로저와 !Sync를 감싼 Arc<T>는 !Send다.
-    static bool is_sync_type(const Type& t, std::unordered_set<const StructInfo*>& seen);
-
-    static bool is_send_type(const Type& t, std::unordered_set<const StructInfo*>& seen);
-
-    static bool is_sync_type(const Type& t) {
-        std::unordered_set<const StructInfo*> seen;
-        return is_sync_type(t, seen);
-    }
-
-    static bool is_send_type(const Type& t) {
-        std::unordered_set<const StructInfo*> seen;
-        return is_send_type(t, seen);
-    }
+    struct SendSyncMemo;
+    static bool eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo);
+    static bool is_sync_type(const Type& t);
+    static bool is_send_type(const Type& t);
 
     // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라
     // (bool, i32, i64, f32, f64와 단위 수량)만 받는다. 범위 타입과 그 밖의 값은 아직 받지 않는다.

@@ -31,7 +31,7 @@ A single `salus` command handles checking, running, testing, traceability, forma
 | `salus replay REC.salrec` | Replays a recorded execution |
 | `salus sources DIR --keep REC.salrec` | Finds source files in a replay source store not needed by any recording (deletes only when `--prune` is passed) |
 | `salus inspect FILE` | Emits symbol, type, and reference information as JSON for editors |
-| `salus lsp` | Starts the Language Server Protocol (LSP) stdio server for editors |
+| `salus lsp [--stdio]` | Starts the Language Server Protocol (LSP) stdio server for editors |
 | `salus project FILE.salproj` | Emits resolved entry source, check scope, and requirements paths as JSON |
 | `salus sbom FILE` | Generates CycloneDX 1.5 or SPDX 2.3 SBOM (`--format`, `--kcenon-lock`) |
 | `salus provenance -b BIN FILE` | Generates `salus.provenance.v1` JSON binding source, MIR, and binary digests |

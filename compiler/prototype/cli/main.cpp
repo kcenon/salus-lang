@@ -1791,7 +1791,12 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "pkg") return salus::cli_sub::pkg_command(argc, argv);
-    if (argc == 2 && std::string_view(argv[1]) == "lsp") return salus::cli::run_lsp(std::cin, std::cout);
+    if (argc >= 2 && std::string_view(argv[1]) == "lsp") {
+        if (argc == 2 || (argc == 3 && std::string_view(argv[2]) == "--stdio")) {
+            return salus::cli::run_lsp(std::cin, std::cout);
+        }
+        return usage_error("usage: salus lsp [--stdio]");
+    }
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return salus::cli_sub::bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return salus::cli_sub::sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return salus::cli_sub::provenance_command(argc, argv);

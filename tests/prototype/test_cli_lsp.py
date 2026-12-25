@@ -1023,7 +1023,9 @@ class NativeLspTests(unittest.TestCase):
             self.assertNotIn("sleep_ms", time_labels)
 
             builtin_env_labels = {x["label"] for x in by_id[10]}
-            self.assertTrue({"arg_count", "arg_at", "var_get"}.issubset(builtin_env_labels))
+            self.assertTrue({"arg_count", "arg", "has", "get"}.issubset(builtin_env_labels))
+            self.assertNotIn("arg_at", builtin_env_labels)
+            self.assertNotIn("var_get", builtin_env_labels)
 
             general_labels = {x["label"] for x in by_id[11]}
             self.assertNotIn("Map", general_labels)
@@ -1370,6 +1372,744 @@ class NativeLspTests(unittest.TestCase):
             self.assertNotIn("RC-LIMIT-02", req_labels)
             rc_labels = [item["label"] for item in by_id[5]]
             self.assertIn("RC-LIMIT-02", rc_labels)
+
+    def test_lsp_stdio_flag_method_not_found_completions_and_array_modifier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            app = root / "lsp_stage5.sal"
+            src = "\n".join([
+                "module lsp_stage5;",
+                "async fn check_scope_and_builtins() {",
+                "    let arr = [1, 2, 3, 4];",
+                "    let dose = 5.0[mg];",
+                "    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);",
+                "    task::scope(async |s| {",
+                "        s.",
+                "    }).await;",
+                "    json::",
+                "    p.",
+                "}",
+            ]) + "\n"
+            app.write_text(src, encoding="utf-8")
+            uri = app.as_uri()
+
+            # Fix syntax to parse surrounding statements cleanly per request variant.
+            base_src = src.replace("        s.\n", "        s.join_next().await;\n").replace("    json::\n", "").replace("    p.\n", "")
+            scope_src = src.replace("    task::scope(async |s| {\n", "    task::scope(async |s| {\n        /* outer /* } */ */\n").replace("    json::\n", "").replace("    p.\n", "")
+            json_src = src.replace("        s.\n", "").replace("    p.\n", "")
+            point_src = src.replace("        s.\n", "").replace("    json::\n", "")
+
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": scope_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 10}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": json_src}]}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 10}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": point_src}]}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 6}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": base_src}]}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": uri}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "salus/nonexistentMethod", "params": {}},
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=b"".join(_frame(m) for m in reqs), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id_msg = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+
+            scope_items = {x["label"]: x for x in by_id_msg[2]["result"]}
+            scope_labels = set(scope_items.keys())
+            self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(scope_labels))
+            self.assertIn("job: i32", scope_items["spawn_parallel"].get("detail", ""))
+            self.assertIn("-> i32", scope_items["join_next"].get("detail", ""))
+            self.assertNotIn("spawn_job", scope_labels)
+            self.assertNotIn("next_job", scope_labels)
+
+            json_labels = {x["label"] for x in by_id_msg[3]["result"]}
+            self.assertTrue({"valid", "get_str", "get_i64"}.issubset(json_labels))
+            self.assertNotIn("parse", json_labels)
+
+            point_items = {x["label"]: x for x in by_id_msg[4]["result"]}
+            self.assertIn("distance", point_items)
+            self.assertIn("f64[mm]", point_items["distance"].get("detail", ""))
+
+            data = by_id_msg[5]["result"]["data"]
+            decoded = []
+            cur_line, cur_start = 0, 0
+            for idx in range(0, len(data), 5):
+                dl, ds, ln, tt, mods = data[idx:idx + 5]
+                cur_line += dl
+                cur_start = (cur_start + ds) if dl == 0 else ds
+                decoded.append((cur_line, cur_start, ln, tt, mods))
+            # Line 2 has `arr: [i32; 4]` (must NOT get unit bit 1<<4); line 3 has `dose: f64[mg]` (MUST get unit bit 1<<4).
+            self.assertFalse(any(ln == 2 and (m & (1 << 4)) for ln, _, _, _, m in decoded), decoded)
+            self.assertTrue(any(ln == 3 and (m & (1 << 4)) for ln, _, _, _, m in decoded), decoded)
+
+            self.assertIn("error", by_id_msg[6])
+            self.assertEqual(by_id_msg[6]["error"]["code"], -32601)
+
+            bad_cli = subprocess.run([str(SALUS), "lsp", "--bogus"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(bad_cli.returncode, 2)
+
+    def test_completion_shadowing_for_if_let_and_closure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_path = Path(tmpdir) / "shadow_scope.sal"
+            uri = app_path.as_uri()
+            def _after(src_text: str, line_idx: int, needle: str = "s.") -> int:
+                return src_text.splitlines()[line_idx].index(needle) + len(needle)
+
+            raw_cases = [
+                ("for", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        for s in [1, 2] {",
+                    "            s.",
+                    "        }",
+                    "    }).await;",
+                    "}",
+                ]), 4),
+                ("if let", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        if let Some(s) = Some(1) {",
+                    "            s.",
+                    "        }",
+                    "    }).await;",
+                    "}",
+                ]), 4),
+                ("closure", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| {",
+                    "            s.",
+                    "        };",
+                    "    }).await;",
+                    "}",
+                ]), 4),
+                ("positive", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        for s in [1, 2] { let _a = 1; }",
+                    "        let _g = |x: i32| { let s = 1; };",
+                    "        s.",
+                    "    }).await;",
+                    "}",
+                ]), 5),
+                ("self_init", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let s = s.",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("async_move", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _a = async move { let s = 1; s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("self_init_array", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let s: [i32; 2] = s.",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("async_move_comment", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _a = async move /* { } */ { let s = 1; s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_comment_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match /* { */ 1 { _ => 0, s => s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_comment_outer", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match /* { */ 1 { s => 0, _ => s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_nested_scrutinee_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match (match 1 { _ => 2 }) { s => s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_nested_scrutinee_outer", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match (match 1 { _ => 2 }) { _ => s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_binary_arm_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match 1 { s => s. + 1 };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("match_binary_guard_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _m = match 1 { s if s. + 1 == 2 => 0, _ => 1 };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("closure_if_branch_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| if true { 0 } else { s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("closure_if_branch_after_semi_outer", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| if true { 0 } else { 1 };",
+                    "        s.",
+                    "    }).await;",
+                    "}",
+                ]), 4),
+                ("closure_explicit_ret_block_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| -> i32 { s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+                ("closure_explicit_ret_block_after_outer", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| -> i32 { 1 };",
+                    "        s.",
+                    "    }).await;",
+                    "}",
+                ]), 4),
+                ("closure_generic_ret_block_shadow", "\n".join([
+                    "module shadow_scope;",
+                    "async fn main() {",
+                    "    task::scope(async |s| {",
+                    "        let _f = |s: i32| -> Result<i32, str> { s. };",
+                    "    }).await;",
+                    "}",
+                ]), 3),
+            ]
+            cases = [(k, s, lno, _after(s, lno)) for (k, s, lno) in raw_cases]
+            self.assertEqual(cases[7][3], 53)
+            reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}]
+            for idx, (_kind, src, line_no, col_no) in enumerate(cases):
+                if idx == 0:
+                    reqs.append({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src}}})
+                else:
+                    reqs.append({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": idx + 1}, "contentChanges": [{"text": src}]}})
+                reqs.append({"jsonrpc": "2.0", "id": idx + 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": line_no, "character": col_no}}})
+            reqs.extend([
+                {"jsonrpc": "2.0", "id": 21, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=b"".join(_frame(m) for m in reqs), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id_msg = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+            for req_id, kind in (
+                (2, "for"), (3, "if let"), (4, "closure"), (7, "async move"),
+                (9, "async move comment"), (10, "match comment shadow"),
+                (12, "match nested scrutinee shadow"), (14, "match binary arm shadow"),
+                (15, "match binary guard shadow"),
+                (16, "closure if branch shadow"), (18, "closure explicit ret shadow"),
+                (20, "closure generic ret shadow"),
+            ):
+                labels = {x["label"] for x in by_id_msg[req_id]["result"]}
+                self.assertNotIn("spawn", labels, f"{kind} shadow leaked TaskScope completions: {labels}")
+                self.assertNotIn("join_next", labels, f"{kind} shadow leaked TaskScope completions: {labels}")
+            for req_id in (5, 6, 8, 11, 13, 17, 19):
+                ok_labels = {x["label"] for x in by_id_msg[req_id]["result"]}
+                self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(ok_labels), ok_labels)
+
+    def test_cached_shadow_and_task_priority_qualifier(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_path = Path(tmpdir) / "qual_shadow.sal"
+            uri = app_path.as_uri()
+
+            def _after(src_text: str, line_idx: int, needle: str) -> int:
+                return src_text.splitlines()[line_idx].index(needle) + len(needle)
+
+            good_src = "\n".join([
+                "module qual_shadow;",
+                "async fn worker() {}",
+                "async fn run_scope() {",
+                "    task::scope(async |s| {",
+                "        s.spawn(worker());",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ])
+            shadow_edit_src = "\n".join([
+                "module qual_shadow;",
+                "async fn worker() {}",
+                "async fn run_scope() {",
+                "    task::scope(async |s| {",
+                "        let s = unknown_broken_expr;",
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ])
+            prio_src = "\n".join([
+                "module qual_shadow;",
+                "enum Priority { Urgent, Routine }",
+                "struct Job { prio: i32 }",
+                "fn main() {",
+                "    let _a = task::Priority::",
+                "    let _b = Priority::",
+                "    let _c = JobPriority::",
+                "    let _d = Job { prio:Priority::",
+                "    let _e = Job { prio:task::Priority::",
+                "}",
+            ])
+            bare_prio_src = "\n".join([
+                "module qual_shadow;",
+                "fn main() {",
+                "    let _b = Priority::",
+                "    let _c = JobPriority::",
+                "}",
+            ])
+            broken_shadow_src = "\n".join([
+                "module qual_shadow;",
+                "async fn worker() {}",
+                "async fn run_scope() {",
+                "    task::scope(async |s| {",
+                "        let s = 1;",
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn broken( {",
+            ])
+
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": good_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": shadow_edit_src}]}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": _after(shadow_edit_src, 5, "s.")}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": prio_src}]}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 4, "character": _after(prio_src, 4, "task::Priority::")}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": _after(prio_src, 5, "Priority::")}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 6, "character": _after(prio_src, 6, "JobPriority::")}}},
+                {"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": _after(prio_src, 7, "prio:Priority::")}}},
+                {"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": _after(prio_src, 8, "prio:task::Priority::")}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": bare_prio_src}]}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 2, "character": _after(bare_prio_src, 2, "Priority::")}}},
+                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": _after(bare_prio_src, 3, "JobPriority::")}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": broken_shadow_src}]}},
+                {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": _after(broken_shadow_src, 5, "s.")}}},
+                {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=b"".join(_frame(m) for m in reqs), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            msgs = _read_messages(proc.stdout)
+            diag_notifs = [m["params"]["diagnostics"] for m in msgs if m.get("method") == "textDocument/publishDiagnostics"]
+            self.assertGreaterEqual(len(diag_notifs), 1)
+            self.assertEqual(diag_notifs[0], [], f"good_src didOpen must populate cache with 0 diagnostics: {diag_notifs[0]}")
+            by_id_msg = {m["id"]: m for m in msgs if "id" in m}
+
+            for shadow_id in (2, 11):
+                shadow_labels = {x["label"] for x in by_id_msg[shadow_id]["result"]}
+                self.assertNotIn("spawn", shadow_labels, f"id={shadow_id} cached AST leaked TaskScope over shadow: {shadow_labels}")
+                self.assertNotIn("join_next", shadow_labels, f"id={shadow_id} cached AST leaked TaskScope over shadow: {shadow_labels}")
+
+            for req_id in (3, 10):
+                task_prio_labels = {x["label"] for x in by_id_msg[req_id]["result"]}
+                self.assertTrue({"Low", "Normal", "High"}.issubset(task_prio_labels), task_prio_labels)
+                self.assertNotIn("Urgent", task_prio_labels, task_prio_labels)
+
+            for req_id in (4, 9):
+                local_prio_labels = {x["label"] for x in by_id_msg[req_id]["result"]}
+                self.assertEqual(local_prio_labels & {"Urgent", "Routine"}, {"Urgent", "Routine"}, local_prio_labels)
+                self.assertTrue(local_prio_labels.isdisjoint({"Low", "Normal", "High"}), local_prio_labels)
+
+            for req_id in (5, 6, 7):
+                unsupported = {x["label"] for x in by_id_msg[req_id]["result"]}
+                self.assertTrue(unsupported.isdisjoint({"Low", "Normal", "High"}), f"id={req_id} leaked built-in Priority variants: {unsupported}")
+
+    def test_large_file_task_scope_completion_linear_latency(self) -> None:
+        import time
+
+        def run_case(active_src: str, active_pos: tuple[int, int], shadow_src: str, shadow_pos: tuple[int, int]) -> float:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                app_path = Path(tmpdir) / "large_scope.sal"
+                uri = app_path.as_uri()
+                reqs = [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+                    {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": active_src}}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": active_pos[0], "character": active_pos[1]}}},
+                    {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": shadow_src}]}},
+                    {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": shadow_pos[0], "character": shadow_pos[1]}}},
+                    {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                    {"jsonrpc": "2.0", "method": "exit", "params": None},
+                ]
+                t0 = time.monotonic()
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=b"".join(_frame(m) for m in reqs), capture_output=True, timeout=15)
+                elapsed = time.monotonic() - t0
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+                by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+                active_labels = {x["label"] for x in by_id[2]["result"]}
+                shadow_labels = {x["label"] for x in by_id[3]["result"]}
+                self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(active_labels), active_labels)
+                self.assertNotIn("spawn", shadow_labels, shadow_labels)
+                self.assertNotIn("join_next", shadow_labels, shadow_labels)
+                return elapsed
+
+        # 1. Expression-bodied closures across two sizes (N=400 vs N=1600)
+        clos_times = {}
+        for n in (400, 1600):
+            filler = [f"        let f_{k} = |x: i32| x;" for k in range(n)]
+            active_lines = [
+                "module large_scope;",
+                "async fn worker() {}",
+                "async fn run_large() {",
+                "    task::scope(async |s| {",
+            ] + filler + [
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ]
+            shadow_lines = [
+                "module large_scope;",
+                "async fn worker() {}",
+                "async fn run_large() {",
+                "    task::scope(async |s| {",
+            ] + filler + [
+                "        let s: i32 = 1;",
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ]
+            clos_times[n] = run_case(
+                "\n".join(active_lines), (4 + n, len("        s.")),
+                "\n".join(shadow_lines), (5 + n, len("        s.")),
+            )
+        self.assertLess(clos_times[1600], 5.0, f"closure task-scope completion too slow: {clos_times}")
+        self.assertLessEqual(clos_times[1600], max(clos_times[400] * 8.0, 0.5), f"superlinear closure scaling: {clos_times}")
+
+        # 2. Single-line non-ASCII + expression-bodied closures across two sizes (N=400 vs N=1600)
+        single_times = {}
+        for n in (400, 1600):
+            clos = " ".join(f"let f_{k} = |x: i32| x;" for k in range(n))
+            prefix = "/* 한글주석 */ module single_scope; async fn worker() {} async fn run_large() { task::scope(async |s| { " + clos + " "
+            active_line = prefix + "s. }).await; } fn main() {}"
+            shadow_line = prefix + "let s: i32 = 1; s. }).await; } fn main() {}"
+            single_times[n] = run_case(
+                active_line, (0, len(prefix + "s.")),
+                shadow_line, (0, len(prefix + "let s: i32 = 1; s.")),
+            )
+        self.assertLess(single_times[1600], 5.0, f"single-line task-scope completion too slow: {single_times}")
+        self.assertLessEqual(single_times[1600], max(single_times[400] * 8.0, 0.5), f"superlinear single-line scaling: {single_times}")
+
+        # 3. Format-interpolation closures containing quoted block-comment tokens (N=400 vs N=1600)
+        interp_times = {}
+        for n in (400, 1600):
+            filler = [f'        let f_{k} = |x: i32| f"{{text::byte_len("/*")}}";' for k in range(n)]
+            active_lines = [
+                "module interp_scope;",
+                "async fn worker() {}",
+                "async fn run_large() {",
+                "    task::scope(async |s| {",
+            ] + filler + [
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ]
+            shadow_lines = [
+                "module interp_scope;",
+                "async fn worker() {}",
+                "async fn run_large() {",
+                "    task::scope(async |s| {",
+            ] + filler + [
+                "        let s: i32 = 1;",
+                "        s.",
+                "    }).await;",
+                "}",
+                "fn main() {}",
+            ]
+            interp_times[n] = run_case(
+                "\n".join(active_lines), (4 + n, len("        s.")),
+                "\n".join(shadow_lines), (5 + n, len("        s.")),
+            )
+        self.assertLess(interp_times[1600], 5.0, f"interp closure completion too slow: {interp_times}")
+        self.assertLessEqual(interp_times[1600], max(interp_times[400] * 8.0, 0.5), f"superlinear interp closure scaling: {interp_times}")
+
+        # 4. Valid-AST nested + sibling brace blocks within parser kMaxNesting=200 (N=400 vs N=1600)
+        nested_times = {}
+        for n in (400, 1600):
+            depth = 80
+            opens = "{ " * depth
+            closes = " }" * depth
+            siblings = " ".join("{ let v = 1; }" for _ in range(n))
+            active_src = (
+                "module nested_scope;\n"
+                "async fn worker() {}\n"
+                "async fn run_nested() {\n"
+                "    task::scope(async |s| {\n"
+                f"        {siblings}\n"
+                f"        {opens}\n"
+                "        s.\n"
+                f"        {closes}\n"
+                "    }).await;\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            shadow_src = (
+                "module nested_scope;\n"
+                "async fn worker() {}\n"
+                "async fn run_nested() {\n"
+                "    task::scope(async |s| {\n"
+                f"        {siblings}\n"
+                "        let s: i32 = 1;\n"
+                f"        {opens}\n"
+                "        s.\n"
+                f"        {closes}\n"
+                "    }).await;\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            clean_src = active_src.replace("        s.\n", "        s.spawn(worker());\n")
+            if n == 400:
+                with tempfile.TemporaryDirectory() as td_chk:
+                    p_chk = Path(td_chk) / "clean_nested.sal"
+                    p_chk.write_text(clean_src, encoding="utf-8")
+                    chk_res = subprocess.run([str(SALUS), "check", str(p_chk)], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(chk_res.returncode, 0, f"clean nested fixture failed check:\n{chk_res.stderr}")
+            nested_times[n] = run_case(
+                active_src, (6, len("        s.")),
+                shadow_src, (7, len("        s.")),
+            )
+        self.assertLess(nested_times[1600], 5.0, f"nested brace task-scope completion too slow: {nested_times}")
+        self.assertLessEqual(nested_times[1600], max(nested_times[400] * 8.0, 0.5), f"superlinear nested brace scaling: {nested_times}")
+
+    def test_didchange_rename_scope_binder_and_deep_fstring_lexer(self) -> None:
+        if not SALUS.exists():
+            self.skipTest("salus binary not built")
+        doc_v1 = (
+            "module rename_scope;\n"
+            "async fn worker() {}\n"
+            "async fn run_edit() {\n"
+            "    task::scope(async |s| {\n"
+            "        s.spawn(worker());\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        doc_v2 = (
+            "module rename_scope;\n"
+            "async fn worker() {}\n"
+            "async fn run_edit() {\n"
+            "    task::scope(async |t| {\n"
+            "        s.\n"
+            "        t.\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        # Moving s. to a top-level const on line 4 (matching s.spawn(worker()) in doc_v1) BEFORE the first function
+        # after a clean parse must fail closed via ConfirmedAbsent rather than reusing staleTaskScope.
+        doc_top_v2 = (
+            "module rename_scope;\n"
+            "// pad 1\n"
+            "// pad 2\n"
+            "// pad 3\n"
+            "const BAD: i32 = s.\n"
+            "async fn worker() {}\n"
+            "async fn run_edit() {\n"
+            "    task::scope(async |s| {\n"
+            "        s.spawn(worker());\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        # Local function shadowing inside task::scope:
+        # 1) param shadowing, 2) separate fn lexical boundary, 3) fn name shadowing, 4) inner scope wins.
+        doc_local_fn_param = (
+            "module local_fn_param;\n"
+            "async fn worker() {}\n"
+            "async fn run_fn() {\n"
+            "    task::scope(async |s| {\n"
+            "        fn inner(s: i32) {\n"
+            "            s.\n"
+            "        }\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        doc_local_fn_boundary = (
+            "module local_fn_boundary;\n"
+            "async fn worker() {}\n"
+            "async fn run_fn() {\n"
+            "    task::scope(async |s| {\n"
+            "        fn inner() {\n"
+            "            s.\n"
+            "        }\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        doc_local_fn_name = (
+            "module local_fn_name;\n"
+            "async fn worker() {}\n"
+            "async fn run_fn() {\n"
+            "    task::scope(async |s| {\n"
+            "        fn s() {}\n"
+            "        s.\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        doc_local_fn_inner_scope = (
+            "module local_fn_inner;\n"
+            "async fn worker() {}\n"
+            "async fn run_fn() {\n"
+            "    task::scope(async |s| {\n"
+            "        async fn inner() {\n"
+            "            task::scope(async |s| {\n"
+            "                s.\n"
+            "            }).await;\n"
+            "        }\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        # 66-deep nested f-string where interp holds '{ { "ok" } }' before a trailing shadowed binder.
+        deep_f_open = 'f"{' * 66
+        deep_f_close = '}"' * 66
+        doc_deep = (
+            "module deep_fstr_scope;\n"
+            "async fn worker() {}\n"
+            "async fn run_deep() {\n"
+            "    task::scope(async |s| {\n"
+            f'        let x = {deep_f_open} "k" {deep_f_close};\n'
+            "        let s: i32 = 1;\n"
+            "        s.\n"
+            "    }).await;\n"
+            "}\n"
+            "fn main() {}\n"
+        )
+        # 33 and 65 nested f-strings containing quoted "/*" inside a finished shadowing block before valid s.
+        def build_comment_token_fstr_doc(depth: int) -> str:
+            f_open = 'f"{' * depth
+            f_close = '}"' * depth
+            return (
+                f"module fstr_comment_{depth};\n"
+                "async fn worker() {}\n"
+                "async fn run_deep() {\n"
+                "    task::scope(async |s| {\n"
+                "        {\n"
+                "            let s: i32 = 1;\n"
+                f'            let x = {f_open} "/*" {f_close};\n'
+                "        }\n"
+                "        s.\n"
+                "    }).await;\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+        uri = "file:///tmp/rename_scope_r25.sal"
+        top_uri = "file:///tmp/rename_top_r26.sal"
+        deep_uri = "file:///tmp/deep_fstr_r25.sal"
+        f33_uri = "file:///tmp/deep_fstr_33_r26.sal"
+        f65_uri = "file:///tmp/deep_fstr_65_r26.sal"
+        lfn1_uri = "file:///tmp/local_fn_param_r27.sal"
+        lfn2_uri = "file:///tmp/local_fn_boundary_r27.sal"
+        lfn3_uri = "file:///tmp/local_fn_name_r27.sal"
+        lfn4_uri = "file:///tmp/local_fn_inner_r27.sal"
+        msgs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": doc_v1}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": doc_v2}]}},
+            {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 4, "character": len("        s.")}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 5, "character": len("        t.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": deep_uri, "languageId": "salus", "version": 1, "text": doc_deep}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": deep_uri}, "position": {"line": 6, "character": len("        s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": f33_uri, "languageId": "salus", "version": 1, "text": build_comment_token_fstr_doc(33)}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": f33_uri}, "position": {"line": 8, "character": len("        s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": f65_uri, "languageId": "salus", "version": 1, "text": build_comment_token_fstr_doc(65)}}},
+            {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": f65_uri}, "position": {"line": 8, "character": len("        s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": top_uri, "languageId": "salus", "version": 1, "text": doc_v1}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": top_uri, "version": 2}, "contentChanges": [{"text": doc_top_v2}]}},
+            {"jsonrpc": "2.0", "id": 8, "method": "textDocument/completion", "params": {"textDocument": {"uri": top_uri}, "position": {"line": 4, "character": len("const BAD: i32 = s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": lfn1_uri, "languageId": "salus", "version": 1, "text": doc_local_fn_param}}},
+            {"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": lfn1_uri}, "position": {"line": 5, "character": len("            s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": lfn2_uri, "languageId": "salus", "version": 1, "text": doc_local_fn_boundary}}},
+            {"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": lfn2_uri}, "position": {"line": 5, "character": len("            s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": lfn3_uri, "languageId": "salus", "version": 1, "text": doc_local_fn_name}}},
+            {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": lfn3_uri}, "position": {"line": 5, "character": len("        s.")}}},
+            {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": lfn4_uri, "languageId": "salus", "version": 1, "text": doc_local_fn_inner_scope}}},
+            {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion", "params": {"textDocument": {"uri": lfn4_uri}, "position": {"line": 6, "character": len("                s.")}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None},
+            {"jsonrpc": "2.0", "method": "exit"},
+        ]
+        proc = subprocess.run(
+            [str(SALUS), "lsp", "--stdio"],
+            input=b"".join(_frame(m) for m in msgs),
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+        stale_labels = {x["label"] for x in by_id[2]["result"]}
+        new_labels = {x["label"] for x in by_id[3]["result"]}
+        deep_labels = {x["label"] for x in by_id[4]["result"]}
+        f33_labels = {x["label"] for x in by_id[6]["result"]}
+        f65_labels = {x["label"] for x in by_id[7]["result"]}
+        top_labels = {x["label"] for x in by_id[8]["result"]}
+        lfn1_labels = {x["label"] for x in by_id[9]["result"]}
+        lfn2_labels = {x["label"] for x in by_id[10]["result"]}
+        lfn3_labels = {x["label"] for x in by_id[11]["result"]}
+        lfn4_labels = {x["label"] for x in by_id[12]["result"]}
+        self.assertNotIn("spawn", stale_labels, stale_labels)
+        self.assertNotIn("spawn_parallel", stale_labels, stale_labels)
+        self.assertNotIn("join_next", stale_labels, stale_labels)
+        self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(new_labels), new_labels)
+        self.assertNotIn("spawn", deep_labels, deep_labels)
+        self.assertNotIn("join_next", deep_labels, deep_labels)
+        self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(f33_labels), f33_labels)
+        self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(f65_labels), f65_labels)
+        self.assertNotIn("spawn", top_labels, top_labels)
+        self.assertNotIn("spawn_parallel", top_labels, top_labels)
+        self.assertNotIn("join_next", top_labels, top_labels)
+        for lbls in (lfn1_labels, lfn2_labels, lfn3_labels):
+            self.assertNotIn("spawn", lbls, lbls)
+            self.assertNotIn("spawn_parallel", lbls, lbls)
+            self.assertNotIn("join_next", lbls, lbls)
+        self.assertTrue({"spawn", "spawn_parallel", "join_next"}.issubset(lfn4_labels), lfn4_labels)
 
 
 if __name__ == "__main__":
