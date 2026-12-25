@@ -63,6 +63,7 @@ struct RuntimeUse {
     bool write_i32_quantity = false;
     bool write_u32 = false;
     bool write_u64 = false;
+    bool write_char = false;
     bool write_i64 = false;
     bool write_i64_quantity = false;
     bool duration_from_seconds = false;

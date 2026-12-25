@@ -380,18 +380,53 @@ private:
         return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
     }
 
+    bool is_constexpr_cast_target(const Type& target, const Expr& operand) const {
+        if (target.shared_structure || target.exclusive_structure || target.kind == Kind::Phi) return false;
+        switch (target.kind) {
+        case Kind::Int8:
+        case Kind::Int16:
+        case Kind::UInt8:
+        case Kind::UInt16:
+        case Kind::UInt32:
+        case Kind::UInt64:
+        case Kind::USize:
+        case Kind::Char:
+            return !target.quantity;
+        case Kind::Int32:
+        case Kind::Int64:
+        case Kind::Float32:
+            return true;
+        case Kind::Number:
+            return !target.quantity || explicit_f64_nonfinite(operand).has_value();
+        default:
+            return false;
+        }
+    }
+
+    bool is_bound_type_parameter(std::string_view name) const {
+        const auto* binding = type_binding_;
+        if (!binding) return false;
+        if (local_types_ && local_types_->find(binding->parameter)) return false;
+        return binding->find(compact(name)) != nullptr;
+    }
+
     bool constexpr_cast(const Expr& e) const {
-        return e.kind == Expr::Kind::Cast &&
-            (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration" ||
-             e.text == "f32" || e.text.starts_with("f32[") || e.text == "f64" ||
-             (e.text.starts_with("f64[") && explicit_f64_nonfinite(e.args.front())));
+        if (e.kind != Expr::Kind::Cast || e.args.size() != 1) return false;
+        if (is_bound_type_parameter(e.text)) return false;
+        try {
+            return is_constexpr_cast_target(scoped_type(e.text, e.pos), e.args.front());
+        } catch (const Diagnostic&) {
+            return false;
+        }
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const;
 
     static bool constexpr_scalar(const Type& type) {
-        return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
-               type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
+        return type.kind == Kind::Int8 || type.kind == Kind::Int16 ||
+               type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
+               type.kind == Kind::Bool || type.kind == Kind::Char ||
+               type.kind == Kind::Number || type.kind == Kind::Float32 ||
                type.kind == Kind::RangeValue || is_terminology_code(type.kind) ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
@@ -467,8 +502,11 @@ private:
     }
 
     static bool constant_compare(std::string_view op, const ExprInfo& left, const ExprInfo& right) {
+        if (left.i8_literal) return compare_numbers(op, *left.i8_literal, *right.i8_literal);
+        if (left.i16_literal) return compare_numbers(op, *left.i16_literal, *right.i16_literal);
         if (left.i32_literal) return compare_numbers(op, *left.i32_literal, *right.i32_literal);
         if (left.i64_literal) return compare_numbers(op, *left.i64_literal, *right.i64_literal);
+        if (left.char_literal) return compare_numbers(op, *left.char_literal, *right.char_literal);
         if (left.f32_literal) return compare_numbers(op, *left.f32_literal, *right.f32_literal);
         if (left.unsigned_literal) return compare_numbers(op, *left.unsigned_literal, *right.unsigned_literal);
         if (const auto* number = std::get_if<float>(&left.constant_scalar))
@@ -615,13 +653,41 @@ private:
         }
     }
 
-    static void require_user_structure_name(const std::string& name, Position pos) {
-        static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+    template<class Pred>
+    static bool type_contains_matching(const Type& t, const Pred& pred, std::unordered_set<const StructInfo*>& seen) {
+        if (pred(t)) return true;
+        if (t.element && type_contains_matching(*t.element, pred, seen)) return true;
+        if (!t.structure || !seen.insert(t.structure).second) return false;
+        if (t.structure->vector_element && type_contains_matching(*t.structure->vector_element, pred, seen))
+            return true;
+        if (t.structure->sync_payload && type_contains_matching(*t.structure->sync_payload, pred, seen))
+            return true;
+        if (t.structure->aliased_type && type_contains_matching(*t.structure->aliased_type, pred, seen))
+            return true;
+        if (t.structure->bounded_range && type_contains_matching(t.structure->bounded_range->base, pred, seen))
+            return true;
+        for (const Type& f : t.structure->fields)
+            if (type_contains_matching(f, pred, seen)) return true;
+        for (const Type& a : t.structure->all_type_arguments())
+            if (type_contains_matching(a, pred, seen)) return true;
+        for (const VariantInfo& v : t.structure->variants)
+            for (const Type& f : v.fields)
+                if (type_contains_matching(f, pred, seen)) return true;
+        return false;
+    }
+
+    static bool is_reserved_primitive_or_builtin(std::string_view name) {
+        static const std::unordered_set<std::string_view> builtin_names = {
+            "void", "f64", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+            "bool", "char", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode",
             "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"
         };
-        if (builtin_names.contains(name))
+        return builtin_names.contains(name);
+    }
+
+    static void require_user_structure_name(const std::string& name, Position pos) {
+        if (is_reserved_primitive_or_builtin(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
     }
 
@@ -1316,6 +1382,8 @@ private:
 
     std::optional<Type> check_i64_literal(const Expr& e, const Type& expected, bool contextual_duration = true);
 
+    std::optional<Type> check_narrow_signed_literal(const Expr& e, const Type& expected);
+
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
 
     // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 같은 오류 값을 현재 함수의
@@ -1383,8 +1451,13 @@ private:
             if (kind == Kind::Bool) return {0, 1};
             if (kind == Kind::JobPriority) return {0, static_cast<std::int32_t>(JobPriority::High)};
             if (kind == Kind::RoundingMode) return {0, static_cast<std::int32_t>(RoundingMode::HalfEven)};
+            if (kind == Kind::Int8) return {std::numeric_limits<std::int8_t>::min(),
+                                           std::numeric_limits<std::int8_t>::max()};
+            if (kind == Kind::Int16) return {std::numeric_limits<std::int16_t>::min(),
+                                            std::numeric_limits<std::int16_t>::max()};
             if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
                                             std::numeric_limits<std::int32_t>::max()};
+            if (kind == Kind::Char) return {0, 0x10FFFF};
             return {0, 0};
         }
 
@@ -1392,6 +1465,7 @@ private:
             : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
             else std::tie(low, high) = scalar_bounds(type.kind);
+            if (type.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
         }
 
         Row row(const Pattern* p, const VariantInfo& v) const {
@@ -1464,12 +1538,17 @@ private:
             std::vector<std::int32_t> boundaries{lo};
             for (const Row& r : prior) if (const Pattern* p = r[col]) {
                 if (lo < p->lo && p->lo <= hi) boundaries.push_back(p->lo);
-                if (lo <= p->hi && p->hi < hi) boundaries.push_back(p->hi + 1);
+                if (lo <= p->hi && p->hi < hi) {
+                    std::int32_t next = p->hi + 1;
+                    if (subject.kind == Kind::Char && next >= 0xD800 && next <= 0xDFFF) next = 0xE000;
+                    if (next <= hi) boundaries.push_back(next);
+                }
             }
             // 두 경계 사이에서는 각 구간의 포함 여부가 바뀌지 않는다.
             std::ranges::sort(boundaries);
             boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
             for (const auto value : boundaries) {
+                if (subject.kind == Kind::Char && value >= 0xD800 && value <= 0xDFFF) continue;
                 const auto result = specialize([&](const Pattern& p) { return p.lo <= value && value <= p.hi; });
                 if (result != Coverage::Covered) return result;
             }
@@ -1537,6 +1616,20 @@ private:
                 return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
             }
             if (type.kind == Kind::Bool) return value ? "true" : "false";
+            if (type.kind == Kind::Char) {
+                const auto cp = static_cast<std::uint32_t>(value);
+                if (cp >= 0x20 && cp <= 0x7E) {
+                    if (cp == '\'' || cp == '\\') return std::string("'\\") + static_cast<char>(cp) + "'";
+                    return std::string("'") + static_cast<char>(cp) + "'";
+                }
+                static constexpr char kHex[] = "0123456789ABCDEF";
+                std::string hex;
+                for (int shift = 20; shift >= 0; shift -= 4) {
+                    const auto nib = (cp >> shift) & 0xFu;
+                    if (nib != 0 || !hex.empty() || shift == 0) hex.push_back(kHex[nib]);
+                }
+                return "'\\u{" + hex + "}'";
+            }
             if (type.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
             if (type.kind == Kind::RoundingMode)
@@ -1560,6 +1653,7 @@ private:
     void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::Char) type = simple_type(Kind::Char);
             if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
             if (p.kind == Pattern::Kind::RoundingMode) type = simple_type(Kind::RoundingMode);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);

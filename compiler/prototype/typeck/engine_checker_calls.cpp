@@ -744,11 +744,16 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
     } else {
         const auto& integers = std::get<RangeBounds<std::int64_t>>(range.bounded_range->bounds);
         const auto bounded = value.unsigned_literal ? static_cast<std::int64_t>(*value.unsigned_literal) :
-            value.i64_literal ? *value.i64_literal : static_cast<std::int64_t>(*value.i32_literal);
+            value.i64_literal ? *value.i64_literal :
+            value.i16_literal ? static_cast<std::int64_t>(*value.i16_literal) :
+            value.i8_literal ? static_cast<std::int64_t>(*value.i8_literal) :
+            static_cast<std::int64_t>(*value.i32_literal);
         if (!integers.contains(bounded))
             reject(std::to_string(integers.lower), std::to_string(integers.upper), integers.inclusive);
     }
     result.type = struct_type(range);
+    result.i8_literal = value.i8_literal;
+    result.i16_literal = value.i16_literal;
     result.i32_literal = value.i32_literal;
     result.i64_literal = value.i64_literal;
     result.unsigned_literal = value.unsigned_literal;

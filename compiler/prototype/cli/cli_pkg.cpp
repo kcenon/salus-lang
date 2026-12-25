@@ -981,9 +981,17 @@ int bindgen_command(int argc, char** argv) {
         std::string base;
         if (raw == "void") base = is_ptr ? "u8" : "void";
         else if (raw == "int" || raw == "int32_t") base = "i32";
-        else if (raw == "long" || raw == "int64_t" || raw == "size_t") base = "i64";
-        else if (raw == "uint8_t" || raw == "unsigned char" || raw == "char") base = "u8";
-        else if (raw == "uint16_t") base = "u16";
+        else if (raw == "long" || raw == "int64_t") base = "i64";
+        else if (raw == "size_t") base = "usize";
+        else if (raw == "int8_t" || raw == "signed char") base = "i8";
+        else if (raw == "int16_t" || raw == "short" || raw == "short int") base = "i16";
+        else if (raw == "uint8_t" || raw == "unsigned char" || (raw == "char" && is_ptr)) base = "u8";
+        else if (raw == "char") {
+            report(path, {{line, 1}, "E_SYNTAX",
+                          "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
+            return std::nullopt;
+        }
+        else if (raw == "uint16_t" || raw == "unsigned short" || raw == "unsigned short int") base = "u16";
         else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
         else if (raw == "uint64_t" || raw == "unsigned long" || raw == "unsigned long long") base = "u64";
         else if (raw == "double") base = "f64";

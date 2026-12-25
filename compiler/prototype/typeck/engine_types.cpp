@@ -443,11 +443,17 @@ Type array_type(Type element, std::int32_t length, Position pos) {
 }
 
 bool is_unsigned_integer(Kind kind) {
-    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32 || kind == Kind::UInt64;
+    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32 || kind == Kind::UInt64 ||
+        kind == Kind::USize;
+}
+
+bool is_signed_integer(Kind kind) {
+    return kind == Kind::Int8 || kind == Kind::Int16 || kind == Kind::Int32 || kind == Kind::Int64;
 }
 
 bool ordered_scalar(Kind kind) {
-    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::Number || kind == Kind::Float32 || is_unsigned_integer(kind);
+    return is_signed_integer(kind) || kind == Kind::Number || kind == Kind::Float32 ||
+        is_unsigned_integer(kind) || kind == Kind::Char;
 }
 
 bool equatable(const Type& type) {
@@ -464,7 +470,8 @@ bool equatable(const Type& type) {
 }
 
 bool widens_to_i64(Kind kind) {
-    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
+    return kind == Kind::Int8 || kind == Kind::Int16 || kind == Kind::Int32 || kind == Kind::Int64 ||
+        kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
 }
 
 bool is_i32_quantity(const Type& type) {
@@ -485,7 +492,8 @@ const Type& duration_type() {
 }
 
 const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
+    return t.kind == Kind::Array || t.kind == Kind::Int8 || t.kind == Kind::Int16 ||
+        t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
         is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
         t.kind == Kind::Channel || t.kind == Kind::Cell || is_mutex(t) || is_rwlock(t) ||
@@ -618,10 +626,14 @@ std::string type_text(const Type& t) {
     case Kind::Int32:
         return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
     case Kind::Int64: return t.quantity ? "i64[" + unit_text(t.unit) + "]" : "i64";
+    case Kind::Int8: return "i8";
+    case Kind::Int16: return "i16";
     case Kind::UInt8: return "u8";
     case Kind::UInt16: return "u16";
     case Kind::UInt32: return "u32";
     case Kind::UInt64: return "u64";
+    case Kind::USize: return "usize";
+    case Kind::Char: return "char";
     case Kind::Cell: return "Cell<" + payload_spelling(cell_element(t)) + ">";
     case Kind::CellRef: return "&Cell<" + payload_spelling(cell_element(t)) + ">";
     case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
@@ -826,10 +838,14 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
     if (s == "Code" || s.starts_with("Code<"))
         fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>, Code<Snomed>, Code<Kcd<8>> and Code<Kcd<9>>");
+    if (s == "i8") return simple_type(Kind::Int8);
+    if (s == "i16") return simple_type(Kind::Int16);
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
     if (s == "u64") return simple_type(Kind::UInt64);
+    if (s == "usize") return simple_type(Kind::USize);
+    if (s == "char") return simple_type(Kind::Char);
     if (s.starts_with("Cell<") && s.ends_with('>')) {
         const auto open = raw.find('<');
         const auto close = raw.rfind('>');
@@ -907,7 +923,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-         "`; supported types are f64, f64[unit], i32, i32[unit], i64, u8, u16, u32, u64, bool, str, &str, String, void, "
+         "`; supported types are f64, f64[unit], i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, bool, char, str, &str, String, void, "
              "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 

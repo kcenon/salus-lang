@@ -1,0 +1,638 @@
+"""Stage 7A tests for scalar primitives: i8, i16, usize, and UTF-8 scalar char."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+    SALUS = Path(sys.argv[1])
+    UNITTEST_ARGV = [sys.argv[0], *sys.argv[2:]]
+else:
+    SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
+    UNITTEST_ARGV = sys.argv
+ENGINES = ("ast", "mir", "native")
+
+
+class Stage7PrimitivesTests(unittest.TestCase):
+    def run_salus(self, *args, cwd=None, input_text=None):
+        return subprocess.run(
+            [str(SALUS), *args],
+            cwd=cwd,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def write_case(self, tmp: Path, rel: str, code: str) -> Path:
+        path = tmp / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code, encoding="utf-8")
+        return path
+
+    def assert_three_engines(self, path: Path, expected_out: str):
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                res = self.run_salus("run", "--engine", engine, str(path))
+                self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+                self.assertEqual(res.stdout, expected_out, f"{engine}: {res.stdout!r}")
+
+    def test_arithmetic_bitwise_unary_and_utf8_char_three_engines(self):
+        code = (
+            "module demo.primitives;\n"
+            "fn main() {\n"
+            "    let a8: i8 = -128;\n"
+            "    let b8: i8 = 127;\n"
+            "    let c8: i8 = (a8 + 100) * -1;\n"
+            "    let r8: i8 = (-24 / 5) + (-24 % 5) + ((b8 & 15) | 16) ^ 3;\n"
+            "    let s8: i8 = (~(0 as i8) << 2) >> 1;\n"
+            "\n"
+            "    let a16: i16 = -32768;\n"
+            "    let b16: i16 = 32767;\n"
+            "    let c16: i16 = (a16 + 32700) * 2;\n"
+            "    let s16: i16 = ((b16 & 255) >> 4) | (-16 << 1);\n"
+            "\n"
+            "    let u0: usize = 0;\n"
+            "    let umax: usize = 18446744073709551615;\n"
+            "    let ures: usize = ((umax - 25) / 2) + (u0 ^ 10) + ((1 as usize) << 63);\n"
+            "\n"
+            "    let ch_ascii: char = 'A';\n"
+            "    let ch_nl: char = '\\n';\n"
+            "    let ch_esc: char = '\\'';\n"
+            "    let ch_kr: char = '한';\n"
+            "    let ch_emoji: char = '\\u{1F3E5}';\n"
+            "\n"
+            "    io::println(c8);\n"
+            "    io::println(r8);\n"
+            "    io::println(s8);\n"
+            "    io::println(c16);\n"
+            "    io::println(s16);\n"
+            "    io::println(ures);\n"
+            "    io::println(ch_ascii);\n"
+            "    io::println(ch_kr);\n"
+            "    io::println(ch_emoji);\n"
+            "    io::println(ch_ascii < ch_kr && ch_kr < ch_emoji && ch_esc == '\\'');\n"
+            "    io::println(f\"{c8}:{c16}:{ch_ascii}{ch_nl}{ch_emoji}\");\n"
+            "}\n"
+        )
+        expected = (
+            "28\n"
+            "20\n"
+            "-2\n"
+            "-136\n"
+            "-17\n"
+            "18446744073709551613\n"
+            "A\n"
+            "한\n"
+            "🏥\n"
+            "true\n"
+            "28:-136:A\n🏥\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(Path(td), "prim.sal", code)
+            self.assert_three_engines(src, expected)
+
+    def test_runtime_overflow_div_zero_and_shift_panics_three_engines(self):
+        cases = [
+            ("i8_add_overflow", "fn main() { let x: i8 = 127; let y: i8 = 1; io::println(x + y); }", "i8 overflow"),
+            ("i8_neg_min", "fn main() { let x: i8 = -128; io::println(-x); }", "i8 overflow"),
+            ("i8_div_min", "fn main() { let x: i8 = -128; let y: i8 = -1; io::println(x / y); }", "i8 overflow"),
+            ("i8_div_zero", "fn main() { let x: i8 = 5; let y: i8 = 0; io::println(x / y); }", "i8 division by zero"),
+            ("i8_shift_oob", "fn main() { let x: i8 = 1; let s: i8 = 8; io::println(x << s); }", "i8 shift count out of range"),
+            ("i16_overflow", "fn main() { let x: i16 = 32767; let y: i16 = 1; io::println(x + y); }", "i16 overflow"),
+            ("i16_neg_min", "fn main() { let x: i16 = -32768; io::println(-x); }", "i16 overflow"),
+            ("i16_shift_oob", "fn main() { let x: i16 = 1; let s: i16 = 16; io::println(x >> s); }", "i16 shift count out of range"),
+            ("usize_underflow", "fn main() { let x: usize = 0; let y: usize = 1; io::println(x - y); }", "usize overflow"),
+            ("usize_overflow", "fn main() { let x: usize = 18446744073709551615; let y: usize = 1; io::println(x + y); }", "usize overflow"),
+            ("usize_div_zero", "fn main() { let x: usize = 7; let y: usize = 0; io::println(x % y); }", "usize division by zero"),
+            ("usize_shift_oob", "fn main() { let x: usize = 1; let s: usize = 64; io::println(x << s); }", "usize shift count out of range"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for label, body, needle in cases:
+                src = self.write_case(tmp, f"{label}.sal", f"module m;\n{body}\n")
+                for engine in ENGINES:
+                    with self.subTest(case=label, engine=engine):
+                        res = self.run_salus("run", "--engine", engine, str(src))
+                        self.assertNotEqual(res.returncode, 0, f"{label}/{engine} unexpectedly succeeded")
+                        self.assertIn(needle, res.stderr, f"{label}/{engine}: {res.stderr}")
+
+    def test_lossless_casts_and_rejections(self):
+        ok_code = (
+            "module demo.casts;\n"
+            "fn main() {\n"
+            "    let x8: i8 = -42;\n"
+            "    let x16: i16 = x8 as i16;\n"
+            "    let x32: i32 = x16 as i32;\n"
+            "    let x64: i64 = x8 as i64;\n"
+            "    let w16_64: i64 = (-32768 as i16) as i64;\n"
+            "    assert(x64 == -42 && w16_64 == -32768);\n"
+            "    let xf32: f32 = x8 as f32;\n"
+            "    let xf64: f64 = x16 as f64;\n"
+            "    let u: u8 = 65;\n"
+            "    let u_to_i16: i16 = u as i16;\n"
+            "    let u_to_us: usize = u as usize;\n"
+            "    let u16_v: u16 = 1000;\n"
+            "    let u32_v: u32 = 70000;\n"
+            "    let us: usize = (u16_v as usize) + (u32_v as usize) + u_to_us;\n"
+            "    let us_to_u64: u64 = us as u64;\n"
+            "    let c: char = u as char;\n"
+            "    let cu32: u32 = c as u32;\n"
+            "    let cu64: u64 = '🏥' as u64;\n"
+            "    let cus: usize = '🏥' as usize;\n"
+            "    io::println(f\"{x32}:{x64}:{xf32 as f64}:{xf64}:{u_to_i16}:{us_to_u64}:{c}:{cu32}:{cu64}:{cus}\");\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = self.write_case(tmp, "casts_ok.sal", ok_code)
+            self.assert_three_engines(src, "-42:-42:-42:-42:65:71065:A:65:127973:127973\n")
+
+            bad_cases = [
+                ("u16_to_char", "fn main() { let x: u16 = 65; let _c: char = x as char; }"),
+                ("u32_to_char", "fn main() { let x: u32 = 65; let _c: char = x as char; }"),
+                ("i32_to_char", "fn main() { let x: i32 = 65; let _c: char = x as char; }"),
+                ("i8_to_u8", "fn main() { let x: i8 = 1; let _y: u8 = x as u8; }"),
+                ("i16_to_i8", "fn main() { let x: i16 = 1; let _y: i8 = x as i8; }"),
+                ("usize_to_i64", "fn main() { let x: usize = 1; let _y: i64 = x as i64; }"),
+                ("u64_to_usize", "fn main() { let x: u64 = 1; let _y: usize = x as usize; }"),
+                ("usize_to_f64", "fn main() { let x: usize = 1; let _y: f64 = x as f64; }"),
+                ("char_to_i32", "fn main() { let c: char = 'A'; let _x: i32 = c as i32; }"),
+                ("neg_char", "fn main() { let c: char = 'A'; let _x = -c; }"),
+                ("add_chars", "fn main() { let _x = 'a' + 'b'; }"),
+                ("bit_chars", "fn main() { let _x = 'a' & 'b'; }"),
+            ]
+            for label, body in bad_cases:
+                bad = self.write_case(tmp, f"{label}.sal", f"module m;\n{body}\n")
+                r = self.run_salus("check", str(bad))
+                self.assertNotEqual(r.returncode, 0, f"{label} unexpectedly passed check")
+
+    def test_const_constexpr_ranges_match_and_ucum_regression(self):
+        code = (
+            "module demo.const_match;\n"
+            "type SmallBand = i8 in -10..=10;\n"
+            "type WideBand = i16 in -100..=100;\n"
+            "const C8: i8 = -100 + 25;\n"
+            "const C16: i16 = -300 * 2;\n"
+            "const CUS: usize = (100 as usize) + 23;\n"
+            "const CCH: char = '한';\n"
+            "\n"
+            "constexpr fn add_i8(a: i8, b: i8) -> i8 { a + b }\n"
+            "constexpr fn codepoint(c: char) -> u32 { c as u32 }\n"
+            "const CFOLD: i8 = add_i8(C8, 5);\n"
+            "const CP_VAL: u32 = codepoint(CCH);\n"
+            "\n"
+            "fn classify_char(c: char) -> i32 {\n"
+            "    match c {\n"
+            "        'a'..='z' => 1,\n"
+            "        '\\u{0}'..='\\u{D7FF}' => 2,\n"
+            "        '\\u{E000}'..='\\u{10FFFF}' => 3,\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn classify_opt_char(opt: Option<char>) -> i32 {\n"
+            "    match opt {\n"
+            "        Some('a'..='z') => 10,\n"
+            "        Some('\\u{0}'..='\\u{D7FF}') => 20,\n"
+            "        Some('\\u{E000}'..='\\u{10FFFF}') => 30,\n"
+            "        None => 0,\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "fn main() {\n"
+            "    const B8: i8 = C8 + 1;\n"
+            "    const BU: usize = CUS * 2;\n"
+            "    const BCH: char = CCH;\n"
+            "    let sb = SmallBand::of(-5);\n"
+            "    let wb = WideBand::from_str(\"-42\");\n"
+            "    let wb_oob = WideBand::from_str(\"150\");\n"
+            "    let dose: f64[[hnsf'U]] = 40.0[[hnsf'U]];\n"
+            "    let u: char = 'U';\n"
+            "    let m8 = match B8 { -128..=-1 => -1, 0 => 0, 1..=127 => 1 };\n"
+            "    let ok_wb = match wb { Ok(v) => v, Err(_) => WideBand::of(0) };\n"
+            "    let oob_tag = match wb_oob { Ok(_) => 0, Err(ParseError::InvalidScalar) => 1, Err(ParseError::OutOfRange) => 2 };\n"
+            "    io::println(f\"{CFOLD}:{B8}:{C16}:{BU}:{BCH}:{CP_VAL}\");\n"
+            "    io::println(f\"{sb}:{ok_wb}:{oob_tag}:{m8}\");\n"
+            "    io::println(f\"{classify_char('m')}:{classify_char('한')}:{classify_opt_char(Some('🏥'))}:{classify_opt_char(None)}\");\n"
+            "    io::println(f\"{dose}:{u}\");\n"
+            "}\n"
+        )
+        expected = (
+            "-70:-74:-600:246:한:54620\n"
+            "-5:-42:2:-1\n"
+            "1:2:30:0\n"
+            "40 HU:U\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = self.write_case(tmp, "const_match.sal", code)
+            self.assert_three_engines(src, expected)
+
+            # Non-exhaustive char match must report formatted char witnesses
+            bad_match = self.write_case(
+                tmp,
+                "bad_char_match.sal",
+                "module m;\nfn f(c: char) -> i32 { match c { 'a'..='z' => 1 } }\nfn main() {}\n",
+            )
+            rm = self.run_salus("check", str(bad_match))
+            self.assertNotEqual(rm.returncode, 0)
+            self.assertIn("non-exhaustive match", rm.stderr)
+            self.assertIn("'\\u{0}'", rm.stderr)
+
+            bad_match_zero = self.write_case(
+                tmp,
+                "bad_char_zero.sal",
+                "module m;\nfn f(c: char) -> i32 { match c { '\\u{1}'..='\\u{10FFFF}' => 1 } }\nfn main() {}\n",
+            )
+            rm0 = self.run_salus("check", str(bad_match_zero))
+            self.assertNotEqual(rm0.returncode, 0)
+            self.assertIn("'\\u{0}'", rm0.stderr)
+
+            bad_match_gap = self.write_case(
+                tmp,
+                "bad_char_gap.sal",
+                "module m;\nfn f(c: char) -> i32 { match c { '\\u{0}'..='\\u{D7FF}' | '\\u{E001}'..='\\u{10FFFF}' => 1 } }\nfn main() {}\n",
+            )
+            rmg = self.run_salus("check", str(bad_match_gap))
+            self.assertNotEqual(rmg.returncode, 0)
+            self.assertIn("'\\u{E000}'", rmg.stderr)
+
+            # Disallowed range base types
+            for base in ("usize", "char"):
+                bad_rng = self.write_case(tmp, f"bad_rng_{base}.sal", f"module m;\ntype R = {base} in 0..=1;\nfn main() {{}}\n")
+                rr = self.run_salus("check", str(bad_rng))
+                self.assertNotEqual(rr.returncode, 0, f"{base} range should fail")
+
+    def test_containers_repr_c_and_live_c_abi_ffi(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            containers = self.write_case(
+                tmp,
+                "containers.sal",
+                "module demo.containers;\n"
+                "struct Frame { tag: i8; code: i16; len: usize; ch: char; }\n"
+                "fn main() {\n"
+                "    var v8: Vec<i8> = Vec::<i8>::new();\n"
+                "    v8.push(-12); v8.push(34);\n"
+                "    var v16: Vec<i16> = Vec::<i16>::new();\n"
+                "    v16.push(-300);\n"
+                "    var vu: Vec<usize> = Vec::<usize>::new();\n"
+                "    vu.push(1024);\n"
+                "    var vc: Vec<char> = Vec::<char>::new();\n"
+                "    vc.push('a'); vc.push('🏥');\n"
+                "    let f = Frame { tag: -3, code: 1024, len: 64, ch: '한' };\n"
+                "    io::println(f\"{v8.len()}:{v8[0]}:{v16[0]}:{vu[0]}:{vc[1]}:{f.tag}:{f.code}:{f.len}:{f.ch}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(containers, "2:-12:-300:1024:🏥:-3:1024:64:한\n")
+
+            # Reject char in #[repr(C)] and extern "C"
+            for label, code_str in [
+                ("repr_char", "#[repr(C)]\nstruct S { c: char; }\nfn main() {}"),
+                ("repr_ptr_char", "#[repr(C)]\nstruct S { p: *const char; }\nfn main() {}"),
+                ("extern_char_arg", 'extern "C" { fn take(c: char); }\nfn main() {}'),
+                ("extern_char_ret", 'extern "C" { fn make() -> char; }\nfn main() {}'),
+            ]:
+                bad = self.write_case(tmp, f"{label}.sal", f"module m;\n{code_str}\n")
+                r = self.run_salus("check", str(bad))
+                self.assertNotEqual(r.returncode, 0, f"{label} should fail")
+                self.assertIn("char", r.stderr)
+
+            # Live native build & execute against C ABI with int8_t, int16_t, size_t
+            cc = shutil.which("clang") or shutil.which("cc")
+            if cc:
+                c_src = tmp / "shim.c"
+                c_obj = tmp / "shim.o"
+                c_src.write_text(
+                    "#include <stdint.h>\n"
+                    "#include <stddef.h>\n"
+                    "typedef struct Header { int8_t tag; int16_t delta; size_t len; } Header;\n"
+                    "int8_t c_neg8(int8_t x) { return (int8_t)(-x); }\n"
+                    "int16_t c_add16(int16_t a, int16_t b) { return (int16_t)(a + b); }\n"
+                    "size_t c_bump_hdr(Header* h, size_t extra) {\n"
+                    "    h->tag = (int8_t)(h->tag - 1);\n"
+                    "    h->delta = (int16_t)(h->delta + 10);\n"
+                    "    h->len += extra;\n"
+                    "    return h->len;\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                rc = subprocess.run([cc, "-c", "-std=c99", str(c_src), "-o", str(c_obj)], capture_output=True, text=True)
+                self.assertEqual(rc.returncode, 0, rc.stderr)
+                sal_ffi = self.write_case(
+                    tmp,
+                    "ffi.sal",
+                    "module demo.ffi;\n"
+                    "#[repr(C)]\n"
+                    "struct Header { tag: i8; delta: i16; len: usize; }\n"
+                    "extern \"C\" {\n"
+                    "    fn c_neg8(x: i8) -> i8;\n"
+                    "    fn c_add16(a: i16, b: i16) -> i16;\n"
+                    "    fn c_bump_hdr(h: &mut Header, extra: usize) -> usize;\n"
+                    "}\n"
+                    "fn main() {\n"
+                    "    var h = Header { tag: -5, delta: -300, len: 100 };\n"
+                    "    let r = #[safety(\"test\")] unsafe {\n"
+                    "        let n8 = c_neg8(-42);\n"
+                    "        let s16 = c_add16(-500, 125);\n"
+                    "        let total = c_bump_hdr(&mut h, 23);\n"
+                    "        io::println(f\"{n8}:{s16}:{total}:{h.tag}:{h.delta}:{h.len}\");\n"
+                    "        0\n"
+                    "    };\n"
+                    "    if r != 0 { io::println(\"err\"); }\n"
+                    "}\n",
+                )
+                exe = tmp / "ffi_bin"
+                rb = self.run_salus("build", "--link-arg", str(c_obj), "-o", str(exe), str(sal_ffi))
+                self.assertEqual(rb.returncode, 0, rb.stderr)
+                rexe = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(rexe.returncode, 0, rexe.stderr)
+                self.assertEqual(rexe.stdout, "42:-375:123:-6:-290:123\n")
+
+    def test_fmt_repl_safety_class_and_lsp(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = self.write_case(
+                tmp,
+                "class_c.sal",
+                "#![safety_class(C)]\n"
+                "module demo.cls_c;\n"
+                "fn check_scalar(x: i8, y: i16, z: usize, c: char) -> i32 {\n"
+                "    let m: i32 = match c {\n"
+                "        'a'..='z' => 1,\n"
+                "        _ => 0,\n"
+                "    };\n"
+                "    let ubit: i32 = if (z & (7 as usize)) > (0 as usize) { 1 } else { 0 };\n"
+                "    (x as i32) + (y as i32) + ubit + m\n"
+                "}\n"
+                "fn main() {\n"
+                "    let d: f64[[hnsf'U]] = 10.0[[hnsf'U]];\n"
+                "    io::println(check_scalar(-5, 300, 9, 'k'));\n"
+                "    io::println(d);\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "297\n10 HU\n")
+
+            rf_out = self.run_salus("fmt", str(src))
+            self.assertEqual(rf_out.returncode, 0, rf_out.stderr)
+            self.assertIn("'k'", rf_out.stdout)
+            self.assertIn("[[hnsf'U]]", rf_out.stdout)
+            formatted = self.write_case(tmp, "class_c_fmt.sal", rf_out.stdout)
+            rf = self.run_salus("fmt", "--check", str(formatted))
+            self.assertEqual(rf.returncode, 0, rf.stderr)
+
+            # Invalid char / literal bounds
+            for bad_src in [
+                "module m;\nfn main() { let _c: char = ''; }\n",
+                "module m;\nfn main() { let _c: char = 'ab'; }\n",
+                "module m;\nfn main() { let _c: char = '\\u{D800}'; }\n",
+                "module m;\nfn main() { let _c: char = '\\u{DFFF}'; }\n",
+                "module m;\nfn main() { let _c: char = '\\u{110000}'; }\n",
+                "module m;\nfn main() { let _x: i8 = -129; }\n",
+                "module m;\nfn main() { let _x: i8 = 128; }\n",
+                "module m;\nfn main() { let _x: i16 = 32768; }\n",
+                "module m;\nstruct usize { x: i32; }\nfn main() {}\n",
+                "module m;\nstruct char { x: i32; }\nfn main() {}\n",
+            ]:
+                bf = self.write_case(tmp, "bad.sal", bad_src)
+                rb = self.run_salus("check", str(bf))
+                self.assertNotEqual(rb.returncode, 0, bad_src)
+
+            # Empty char literal recovery must preserve subsequent diagnostics on the same line
+            rec = self.write_case(
+                tmp,
+                "empty_char_recover.sal",
+                "module m;\nfn main() { let a = ''; let b = ; }\nfn other() { let c = ; }\n",
+            )
+            r_rec = self.run_salus("check", "--max-errors", "8", str(rec))
+            self.assertEqual(r_rec.returncode, 1, r_rec.stderr)
+            self.assertIn("empty character literal", r_rec.stderr)
+            self.assertIn(":2:21:", r_rec.stderr)
+            self.assertIn(":2:33:", r_rec.stderr)
+            self.assertIn(":3:22:", r_rec.stderr)
+
+            # Byte-level malformed UTF-8 sequences inside character literals
+            for bad_name, seq in [
+                ("overlong2", b"\xC0\xAF"),
+                ("overlong3", b"\xE0\x80\xAF"),
+                ("surr_hi", b"\xED\xA0\x80"),
+                ("surr_lo", b"\xED\xBF\xBF"),
+                ("above_max", b"\xF4\x90\x80\x80"),
+                ("truncated", b"\xE2\x82"),
+            ]:
+                bp = tmp / f"utf8_{bad_name}.sal"
+                bp.write_bytes(b"module m;\nfn main() { let _c: char = '" + seq + b"'; }\n")
+                r_u8 = self.run_salus("check", str(bp))
+                self.assertEqual(r_u8.returncode, 1, f"{bad_name}: {r_u8.stderr}")
+                self.assertIn("[E_SYNTAX]", r_u8.stderr, f"{bad_name}: {r_u8.stderr}")
+
+            # AST REPL round-trip (escaped char inspection for control chars and scalar literal rendering)
+            repl_in = (
+                "let x: i8 = -7\n"
+                "let c: char = '한'\n"
+                "let c_nl: char = '\\n'\n"
+                "let c_nul: char = '\\0'\n"
+                "let u: usize = 42\n"
+                "x\nc\nc_nl\nc_nul\nu\n:quit\n"
+            )
+            rr = self.run_salus("repl", input_text=repl_in)
+            self.assertEqual(rr.returncode, 0, rr.stderr)
+            self.assertIn("x : i8", rr.stdout)
+            self.assertIn("-7", rr.stdout)
+            self.assertIn("'한'", rr.stdout)
+            self.assertIn("'\\n'", rr.stdout)
+            self.assertIn("'\\0'", rr.stdout)
+            self.assertIn("42", rr.stdout)
+
+            # Debugger local variable inspection escapes control characters
+            dbg_src = self.write_case(
+                tmp,
+                "dbg_char.sal",
+                "module m;\nfn main() {\n    let nl: char = '\\n';\n    let ko: char = '한';\n    io::println(ko);\n}\n",
+            )
+            dbg = self.run_salus("debug", str(dbg_src), input_text="b 5\nc\nlocals\nc\n")
+            self.assertEqual(dbg.returncode, 0, dbg.stderr)
+            self.assertEqual(dbg.stdout, "한\n")
+            self.assertIn("nl: char = '\\n'", dbg.stderr)
+            self.assertIn("ko: char = '한'", dbg.stderr)
+
+            # LSP completions include i8, i16, usize, char
+            uri = "file://" + str(src)
+            init_msg = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            open_msg = json.dumps({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": "module m;\nfn f(x: \n"}},
+            })
+            comp_msg = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 8}},
+            })
+            shut_msg = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
+            exit_msg = json.dumps({"jsonrpc": "2.0", "method": "exit"})
+            payload = "".join(f"Content-Length: {len(m.encode('utf-8'))}\r\n\r\n{m}" for m in (init_msg, open_msg, comp_msg, shut_msg, exit_msg))
+            lsp = self.run_salus("lsp", "--stdio", input_text=payload)
+            self.assertEqual(lsp.returncode, 0, lsp.stderr)
+            for kw in ('"i8"', '"i16"', '"usize"', '"char"'):
+                self.assertIn(kw, lsp.stdout)
+
+    def test_cross_target_c_abi_nested_ffi_and_typeck_fixes(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # 1. Cross-target C ABI signext/zeroext attributes & Clang -O3 compilation
+            abi_src = self.write_case(
+                tmp,
+                "abi.sal",
+                "module demo.abi;\n"
+                "extern \"C\" {\n"
+                "    fn pass_i8(x: i8) -> i8;\n"
+                "    fn pass_u8(x: u8) -> u8;\n"
+                "    fn pass_i16(x: i16) -> i16;\n"
+                "    fn pass_u16(x: u16) -> u16;\n"
+                "    fn pass_bool(x: bool) -> bool;\n"
+                "}\n"
+                "fn main() {\n"
+                "    let r = #[safety(\"test\")] unsafe {\n"
+                "        (pass_i8(-1) as i32) + (pass_u8(255) as i32) + (pass_i16(-2) as i32) + (pass_u16(65535) as i32) +\n"
+                "            (if pass_bool(true) { 1 } else { 0 })\n"
+                "    };\n"
+                "    io::println(r);\n"
+                "}\n",
+            )
+            darwin_ir = self.run_salus("emit-llvm", "--target", "aarch64-apple-darwin", str(abi_src))
+            self.assertEqual(darwin_ir.returncode, 0, darwin_ir.stderr)
+            self.assertIn("declare signext i8 @pass_i8(i8 signext)", darwin_ir.stdout)
+            self.assertIn("declare zeroext i8 @pass_u8(i8 zeroext)", darwin_ir.stdout)
+            self.assertIn("declare signext i16 @pass_i16(i16 signext)", darwin_ir.stdout)
+            self.assertIn("declare zeroext i16 @pass_u16(i16 zeroext)", darwin_ir.stdout)
+            self.assertIn("declare zeroext i1 @pass_bool(i1 zeroext)", darwin_ir.stdout)
+            self.assertIn("call signext i8 @pass_i8(i8 signext ", darwin_ir.stdout)
+            self.assertIn("call zeroext i1 @pass_bool(i1 zeroext ", darwin_ir.stdout)
+
+            x86_ir = self.run_salus("emit-llvm", "--target", "x86_64-unknown-linux-gnu", str(abi_src))
+            self.assertEqual(x86_ir.returncode, 0, x86_ir.stderr)
+            self.assertIn("declare signext i8 @pass_i8(i8 signext)", x86_ir.stdout)
+
+            linux_arm_ir = self.run_salus("emit-llvm", "--target", "aarch64-unknown-linux-gnu", str(abi_src))
+            self.assertEqual(linux_arm_ir.returncode, 0, linux_arm_ir.stderr)
+            self.assertNotIn("signext", linux_arm_ir.stdout)
+            self.assertNotIn("zeroext", linux_arm_ir.stdout)
+            self.assertIn("declare i8 @pass_i8(i8)", linux_arm_ir.stdout)
+            self.assertIn("declare i1 @pass_bool(i1)", linux_arm_ir.stdout)
+
+            clang = shutil.which("clang")
+            if clang:
+                for triple, ir_text in (
+                    ("aarch64-apple-darwin", darwin_ir.stdout),
+                    ("x86_64-unknown-linux-gnu", x86_ir.stdout),
+                    ("aarch64-unknown-linux-gnu", linux_arm_ir.stdout),
+                ):
+                    asm = subprocess.run(
+                        [clang, "-target", triple, "-O3", "-S", "-x", "ir", "-", "-o", "-"],
+                        input=ir_text,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(asm.returncode, 0, f"{triple}: {asm.stderr}")
+                    if triple == "aarch64-unknown-linux-gnu":
+                        self.assertIn("sxtb", asm.stdout)
+                        self.assertIn("#0xff", asm.stdout)
+                        self.assertIn("sxth", asm.stdout)
+                        self.assertIn("uxth", asm.stdout)
+                        self.assertIn("#0x1", asm.stdout)
+
+                # Native -O3 shim + --release ABI round-trip for negative/high-bit values
+                c_src = tmp / "abi_shim.c"
+                c_obj = tmp / "abi_shim.o"
+                c_src.write_text(
+                    "#include <stdint.h>\n"
+                    "#include <stdbool.h>\n"
+                    "int8_t pass_i8(int8_t x) { return x; }\n"
+                    "uint8_t pass_u8(uint8_t x) { return x; }\n"
+                    "int16_t pass_i16(int16_t x) { return x; }\n"
+                    "uint16_t pass_u16(uint16_t x) { return x; }\n"
+                    "bool pass_bool(bool x) { return x; }\n",
+                    encoding="utf-8",
+                )
+                rc = subprocess.run([clang, "-O3", "-c", str(c_src), "-o", str(c_obj)], capture_output=True, text=True)
+                self.assertEqual(rc.returncode, 0, rc.stderr)
+                abi_exe = tmp / "abi_bin"
+                rb = self.run_salus("build", "--release", "--link-arg", str(c_obj), "-o", str(abi_exe), str(abi_src))
+                self.assertEqual(rb.returncode, 0, rb.stderr)
+                ra = subprocess.run([str(abi_exe)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(ra.returncode, 0, ra.stderr)
+                self.assertEqual(ra.stdout, "65788\n")
+
+            # 2. Nested FFI & #[repr(C)] container/enum rejections
+            for label, code_str in [
+                ("ffi_cell_char", 'extern "C" { fn f() -> Cell<char>; }\nfn main() {}'),
+                ("ffi_channel_char", 'extern "C" { fn f(c: Channel<char>); }\nfn main() {}'),
+                ("ffi_arc_char", 'extern "C" { fn f(a: Arc<char>); }\nfn main() {}'),
+                ("ffi_opt_char", 'extern "C" { fn f() -> Option<char>; }\nfn main() {}'),
+                ("ffi_vec_char", 'extern "C" { fn f(v: Vec<char>); }\nfn main() {}'),
+                ("ffi_ptr_cell_char", 'extern "C" { fn f(p: *const Cell<char>); }\nfn main() {}'),
+                ("ffi_enum_char", 'enum E { C(char), N }\nextern "C" { fn f(p: *const E); }\nfn main() {}'),
+                ("ffi_cell_range", 'type B = i8 in -1..=1;\nextern "C" { fn f() -> Cell<B>; }\nfn main() {}'),
+                ("repr_enum_char", 'enum E { C(char), N }\n#[repr(C)]\nstruct S { p: *const E; }\nfn main() {}'),
+                ("repr_vec_char", '#[repr(C)]\nstruct S { p: *const Vec<char>; }\nfn main() {}'),
+                ("repr_cell_char", '#[repr(C)]\nstruct S { p: *const Cell<char>; }\nfn main() {}'),
+            ]:
+                bf = self.write_case(tmp, f"{label}.sal", f"module m;\n{code_str}\n")
+                rb = self.run_salus("check", str(bf))
+                self.assertNotEqual(rb.returncode, 0, f"{label} should fail")
+
+            # 3. Generic parameter shadowing & char literal in generic definition-site check
+            for tp in ("i8", "i16", "usize", "char"):
+                gf = self.write_case(tmp, f"shadow_fn_{tp}.sal", f"module m;\nfn id<{tp}>(x: {tp}) -> {tp} {{ x }}\nfn main() {{}}\n")
+                rg = self.run_salus("check", str(gf))
+                self.assertNotEqual(rg.returncode, 0, f"fn id<{tp}> should fail")
+            sf = self.write_case(tmp, "shadow_struct_char.sal", "module m;\nstruct S<char> { v: i32; }\nfn main() {}\n")
+            self.assertNotEqual(self.run_salus("check", str(sf)).returncode, 0)
+
+            lit_t = self.write_case(
+                tmp,
+                "generic_char_T.sal",
+                "module m;\nfn id<T>(x: T) -> T { let bad: i32 = 'T'; x }\nfn main() {}\n",
+            )
+            rlt = self.run_salus("check", str(lit_t))
+            self.assertNotEqual(rlt.returncode, 0)
+            self.assertIn("[E_TYPE]", rlt.stderr)
+
+            # 4. Transparent type aliases in const / constexpr & symmetric literal inference
+            alias_sym = self.write_case(
+                tmp,
+                "alias_sym.sal",
+                "module demo.alias_sym;\n"
+                "type Small16 = i16;\n"
+                "type UniCh = char;\n"
+                "const X8: i8 = -2;\n"
+                "const Y16: Small16 = X8 as Small16;\n"
+                "const MCH: UniCh = (65 as u8) as UniCh;\n"
+                "constexpr fn to_s16(v: i8) -> Small16 { v as Small16 }\n"
+                "const Z16: Small16 = to_s16(-5);\n"
+                "fn main() {\n"
+                "    let x8: i8 = 2;\n"
+                "    let s8: i8 = 1;\n"
+                "    let x16: i16 = 3;\n"
+                "    let u: usize = 3;\n"
+                "    let a = 4 & x8;\n"
+                "    let b = (4 | x8) + (5 ^ x8) + (1 << s8) + (8 >> s8) + (7 % x8) + ((-7) % x8) + ((~0) & x8) + ((1 + 2) & x8);\n"
+                "    let c = (4 & x16) + (7 % x16);\n"
+                "    let d = (4 & u) + (1 << u);\n"
+                "    io::println(f\"{Y16}:{MCH}:{Z16}:{a}:{b}:{c}:{d}\");\n"
+                "}\n",
+            )
+            self.assert_three_engines(alias_sym, "-2:A:-5:0:23:1:8\n")
+
+
+if __name__ == "__main__":
+    unittest.main(argv=UNITTEST_ARGV)

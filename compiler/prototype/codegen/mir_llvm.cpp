@@ -150,6 +150,7 @@ struct Context {
     bool skip_identity_finite_check = false;
     bool release = false;
     DwarfBuilder* dwarf = nullptr;
+    bool c_abi_ext = true;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -440,17 +441,17 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
 
     auto leaf_layout = [&](Type t, bool bool_as_i8, std::size_t& sz, std::size_t& al, std::string& ty) -> bool {
         switch (t.kind) {
-        case Type::U8:
+        case Type::I8: case Type::U8:
             sz = 1; al = 1; ty = "i8"; return true;
         case Type::Bool:
             sz = 1; al = 1; ty = bool_as_i8 ? "i8" : "i1"; return true;
-        case Type::U16:
+        case Type::I16: case Type::U16:
             sz = 2; al = 2; ty = "i16"; return true;
-        case Type::I32: case Type::U32: case Type::Channel: case Type::TaskScope: case Type::Atomic:
+        case Type::I32: case Type::U32: case Type::Char: case Type::Channel: case Type::TaskScope: case Type::Atomic:
             sz = 4; al = 4; ty = "i32"; return true;
         case Type::F32:
             sz = 4; al = 4; ty = "float"; return true;
-        case Type::I64: case Type::U64: case Type::CellRef: case Type::RawPtr:
+        case Type::I64: case Type::U64: case Type::USize: case Type::CellRef: case Type::RawPtr:
             sz = 8; al = 8; ty = "i64";
             if (t.kind == Type::CellRef || t.kind == Type::RawPtr) ty = "ptr";
             return true;
@@ -721,6 +722,40 @@ bool repl_widen_bit(Type type) {
 
 std::string repl_value_type(Type type) {
     return repl_widen_bit(type) ? "i32" : llvm_type(type);
+}
+
+bool target_uses_c_abi_ext(std::string_view target_triple) {
+    if (target_triple.empty()) {
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(__APPLE__)
+        return false;
+#else
+        return true;
+#endif
+    }
+    std::string lower;
+    lower.reserve(target_triple.size());
+    for (unsigned char c : target_triple) {
+        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    const bool aarch64 = lower.starts_with("aarch64") || lower.starts_with("arm64");
+    if (aarch64 && lower.find("apple") == std::string::npos && lower.find("darwin") == std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
+std::string c_abi_ret_prefix(Type t, bool ext) {
+    if (!ext) return "";
+    if (t == Type::I8 || t == Type::I16) return "signext ";
+    if (t == Type::U8 || t == Type::U16 || t == Type::Bool) return "zeroext ";
+    return "";
+}
+
+std::string c_abi_param_suffix(Type t, bool ext) {
+    if (!ext) return "";
+    if (t == Type::I8 || t == Type::I16) return " signext";
+    if (t == Type::U8 || t == Type::U16 || t == Type::Bool) return " zeroext";
+    return "";
 }
 
 class FunctionEmitter {
@@ -1437,14 +1472,27 @@ private:
 
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
-        const bool widens = target == Type::I64 || target == Type::U64 ||
-            (source != Type::U32 && source != Type::U64 && (target == Type::I32 || target == Type::U32)) ||
-            (source == Type::U8 && target == Type::U16);
-        if (!is_unsigned_integer(source) || source == Type::U64 || !widens)
+        const bool unsigned_like = is_unsigned_integer(source) || source == Type::Char;
+        const bool widens =
+            (source == Type::U8 &&
+             (target == Type::U16 || target == Type::U32 || target == Type::U64 || target == Type::USize ||
+              target == Type::I16 || target == Type::I32 || target == Type::I64 || target == Type::Char)) ||
+            (source == Type::U16 &&
+             (target == Type::U32 || target == Type::U64 || target == Type::USize ||
+              target == Type::I32 || target == Type::I64)) ||
+            (source == Type::U32 &&
+             (target == Type::U64 || target == Type::USize || target == Type::I64)) ||
+            (source == Type::USize && target == Type::U64) ||
+            (source == Type::Char &&
+             (target == Type::U32 || target == Type::U64 || target == Type::USize));
+        if (!unsigned_like || source == Type::U64 || !widens)
             invalid("expected lossless unsigned integer widening");
         const std::string value = load(src);
+        const std::string src_ll = llvm_type(source);
+        const std::string dst_ll = llvm_type(target);
+        if (src_ll == dst_ll) return value;
         const std::string result = temp();
-        line(result + " = zext " + llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+        line(result + " = zext " + src_ll + ' ' + value + " to " + dst_ll);
         return result;
     }
 
@@ -1648,15 +1696,18 @@ private:
             const Type source = slot_type(src);
             const Type target = slot_type(ins.dst);
             if (target == Type::F32) {
-                if (source != Type::U8 && source != Type::U16)
-                    invalid("ToFloat to f32 requires u8 or u16");
+                if (source != Type::I8 && source != Type::I16 && source != Type::U8 && source != Type::U16)
+                    invalid("ToFloat to f32 requires i8, i16, u8 or u16");
             } else if (target != Type::F64 ||
-                       (source != Type::I32 && (!is_unsigned_integer(source) || source == Type::U64) && source != Type::F32)) {
+                       ((!is_signed_integer(source) || source == Type::I64) &&
+                        (!is_unsigned_integer(source) || source == Type::U64 || source == Type::USize) &&
+                        source != Type::F32)) {
                 invalid("ToFloat requires an integer or f32 operand");
             }
             const std::string value = load(src);
             const std::string result = temp();
-            const std::string opcode = source == Type::F32 ? "fpext" : source == Type::I32 ? "sitofp" : "uitofp";
+            const std::string opcode = source == Type::F32 ? "fpext"
+                                     : is_signed_integer(source) ? "sitofp" : "uitofp";
             line(result + " = " + opcode + " " +
                  llvm_type(source) + ' ' + value + " to " + llvm_type(target));
             store(ins.dst, target, result);
@@ -1664,12 +1715,18 @@ private:
         }
         case Op::WidenSigned: {
             const Index src = arg(ins, 0);
-            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I64)
+            const Type source = slot_type(src);
+            const Type target = slot_type(ins.dst);
+            const bool valid =
+                (source == Type::I8 && (target == Type::I16 || target == Type::I32 || target == Type::I64)) ||
+                (source == Type::I16 && (target == Type::I32 || target == Type::I64)) ||
+                (source == Type::I32 && target == Type::I64);
+            if (!valid)
                 invalid("expected lossless signed integer widening");
             const std::string value = load(src);
             const std::string result = temp();
-            line(result + " = sext i32 " + value + " to i64");
-            store(ins.dst, Type::I64, result);
+            line(result + " = sext " + llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+            store(ins.dst, target, result);
             return;
         }
         case Op::WidenUnsigned: {
@@ -2070,7 +2127,7 @@ private:
                         line(safe_len + " = select i1 " + oob + ", i64 -1, i64 " + val);
                         args += "i64 " + safe_len;
                     } else {
-                        args += llvm_type(pt) + ' ' + val;
+                        args += llvm_type(pt) + c_abi_param_suffix(pt, ctx_.c_abi_ext) + ' ' + val;
                     }
                 }
             }
@@ -2116,7 +2173,8 @@ private:
             } else {
                 const std::string res = temp();
                 save_fenv();
-                line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
+                line(res + " = call " + c_abi_ret_prefix(ext.result, ctx_.c_abi_ext) + llvm_type(ext.result) + " @" +
+                     ext.name + "(" + args + ")");
                 restore_fenv();
                 free_cstrs();
                 write_back_marshals();
@@ -2238,8 +2296,22 @@ private:
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
         const std::string value = load(src);
-        if (ins.text == "+" && (type == Type::I32 || type == Type::I64 || type == Type::F64 || type == Type::F32)) {
+        if (ins.text == "+" && (is_signed_integer(type) || type == Type::F64 || type == Type::F32)) {
             store(ins.dst, type, value);
+        } else if (ins.text == "-" && type == Type::I8) {
+            const std::string ok = temp();
+            line(ok + " = icmp ne i8 " + value + ", -128");
+            check(ok, ins.pos, "panic.integer-overflow", "i8 overflow in `-`");
+            const std::string result = temp();
+            line(result + " = sub i8 0, " + value);
+            store(ins.dst, type, result);
+        } else if (ins.text == "-" && type == Type::I16) {
+            const std::string ok = temp();
+            line(ok + " = icmp ne i16 " + value + ", -32768");
+            check(ok, ins.pos, "panic.integer-overflow", "i16 overflow in `-`");
+            const std::string result = temp();
+            line(result + " = sub i16 0, " + value);
+            store(ins.dst, type, result);
         } else if (ins.text == "-" && type == Type::I32) {
             const std::string ok = temp();
             line(ok + " = icmp ne i32 " + value + ", -2147483648");
@@ -2262,9 +2334,7 @@ private:
             const std::string result = temp();
             line(result + " = xor i1 " + value + ", true");
             store(ins.dst, type, result);
-        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 ||
-                                         type == Type::U8 || type == Type::U16 ||
-                                         type == Type::U32 || type == Type::U64)) {
+        } else if (ins.text == "~" && (is_signed_integer(type) || is_unsigned_integer(type))) {
             const std::string result = temp();
             line(result + " = xor " + llvm_type(type) + " " + value + ", -1");
             store(ins.dst, type, result);
@@ -2284,7 +2354,11 @@ private:
         const std::string b = load(right);
         if (is_arithmetic(ins.text)) {
             hit("mir.arithmetic", ins.pos);
-            if (type == Type::I32) {
+            if (type == Type::I8) {
+                i8_arithmetic(ins, a, b);
+            } else if (type == Type::I16) {
+                i16_arithmetic(ins, a, b);
+            } else if (type == Type::I32) {
                 i32_arithmetic(ins, a, b);
             } else if (type == Type::I64) {
                 i64_arithmetic(ins, a, b);
@@ -2292,6 +2366,8 @@ private:
                 u32_arithmetic(ins, a, b);
             } else if (type == Type::U64) {
                 u64_arithmetic(ins, a, b);
+            } else if (type == Type::USize) {
+                usize_arithmetic(ins, a, b);
             } else if (type == Type::F64 || type == Type::F32) {
                 float_arithmetic(ins, type, a, b);
             } else {
@@ -2315,6 +2391,82 @@ private:
         line(ok + " = icmp eq i64 " + back + ", " + wide);
         check(ok, pos, "panic.integer-overflow", overflow);
         return result;
+    }
+
+    void i8_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "i8 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i8 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "i8 division by zero");
+            const std::string is_min = temp();
+            const std::string is_neg_one = temp();
+            const std::string both = temp();
+            const std::string ok = temp();
+            line(is_min + " = icmp eq i8 " + a + ", -128");
+            line(is_neg_one + " = icmp eq i8 " + b + ", -1");
+            line(both + " = and i1 " + is_min + ", " + is_neg_one);
+            line(ok + " = xor i1 " + both + ", true");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + (ins.text == "/" ? " = sdiv i8 " : " = srem i8 ") + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string narrow = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide_a + " = sext i8 " + a + " to i32");
+            line(wide_b + " = sext i8 " + b + " to i32");
+            line(wide + " = " + opcode + " nsw i32 " + wide_a + ", " + wide_b);
+            line(narrow + " = trunc i32 " + wide + " to i8");
+            line(back + " = sext i8 " + narrow + " to i32");
+            line(ok + " = icmp eq i32 " + back + ", " + wide);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = narrow;
+        }
+        store(ins.dst, Type::I8, result);
+    }
+
+    void i16_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "i16 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i16 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "i16 division by zero");
+            const std::string is_min = temp();
+            const std::string is_neg_one = temp();
+            const std::string both = temp();
+            const std::string ok = temp();
+            line(is_min + " = icmp eq i16 " + a + ", -32768");
+            line(is_neg_one + " = icmp eq i16 " + b + ", -1");
+            line(both + " = and i1 " + is_min + ", " + is_neg_one);
+            line(ok + " = xor i1 " + both + ", true");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + (ins.text == "/" ? " = sdiv i16 " : " = srem i16 ") + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string narrow = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide_a + " = sext i16 " + a + " to i32");
+            line(wide_b + " = sext i16 " + b + " to i32");
+            line(wide + " = " + opcode + " nsw i32 " + wide_a + ", " + wide_b);
+            line(narrow + " = trunc i32 " + wide + " to i16");
+            line(back + " = sext i16 " + narrow + " to i32");
+            line(ok + " = icmp eq i32 " + back + ", " + wide);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = narrow;
+        }
+        store(ins.dst, Type::I16, result);
     }
 
     // LLVM의 부호 있는 나눗셈과 나머지를 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
@@ -2452,8 +2604,40 @@ private:
         store(ins.dst, Type::U64, result);
     }
 
+    void usize_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "usize overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i64 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "usize division by zero");
+            result = temp();
+            line(result + (ins.text == "/" ? " = udiv i64 " : " = urem i64 ") + a + ", " + b);
+        } else if (ins.text == "-") {
+            const std::string ok = temp();
+            line(ok + " = icmp uge i64 " + a + ", " + b);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = sub i64 " + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string ok = temp();
+            line(wide_a + " = zext i64 " + a + " to i128");
+            line(wide_b + " = zext i64 " + b + " to i128");
+            line(wide + " = " + opcode + " nuw i128 " + wide_a + ", " + wide_b);
+            line(ok + " = icmp ule i128 " + wide + ", 18446744073709551615");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = trunc i128 " + wide + " to i64");
+        }
+        store(ins.dst, Type::USize, result);
+    }
+
     void bitwise_op(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
-        if (type != Type::I32 && type != Type::I64 && !is_unsigned_integer(type)) {
+        if (!is_signed_integer(type) && !is_unsigned_integer(type)) {
             invalid("bitwise operator on unsupported operand type");
         }
         const std::string ty = llvm_type(type);
@@ -2463,15 +2647,18 @@ private:
             result = temp();
             line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
         } else {
-            const std::string limit = (type == Type::I64 || type == Type::U64) ? "64"
-                                    : type == Type::U8 ? "8"
-                                    : type == Type::U16 ? "16" : "32";
-            const std::string msg = type == Type::I32 ? "i32 shift count out of range [0, 31]"
+            const std::string limit = (type == Type::I64 || type == Type::U64 || type == Type::USize) ? "64"
+                                    : (type == Type::I8 || type == Type::U8) ? "8"
+                                    : (type == Type::I16 || type == Type::U16) ? "16" : "32";
+            const std::string msg = type == Type::I8  ? "i8 shift count out of range [0, 7]"
+                                  : type == Type::I16 ? "i16 shift count out of range [0, 15]"
+                                  : type == Type::I32 ? "i32 shift count out of range [0, 31]"
                                   : type == Type::I64 ? "i64 shift count out of range [0, 63]"
                                   : type == Type::U8  ? "u8 shift count out of range [0, 7]"
                                   : type == Type::U16 ? "u16 shift count out of range [0, 15]"
                                   : type == Type::U32 ? "u32 shift count out of range [0, 31]"
-                                                      : "u64 shift count out of range [0, 63]";
+                                  : type == Type::USize ? "usize shift count out of range [0, 63]"
+                                                        : "u64 shift count out of range [0, 63]";
             const std::string ok = temp();
             line(ok + " = icmp ult " + ty + " " + b + ", " + limit);
             check(ok, ins.pos, "panic.integer-overflow", msg);
@@ -2566,10 +2753,12 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: case Type::U64: {
+        case Type::I8: case Type::I16: case Type::I32: case Type::I64:
+        case Type::U8: case Type::U16: case Type::U32: case Type::U64:
+        case Type::USize: case Type::Char: {
             std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                              : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
-            if (is_unsigned_integer(type) && !equality) pred.front() = 'u';
+            if ((is_unsigned_integer(type) || type == Type::Char) && !equality) pred.front() = 'u';
             line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
@@ -3934,10 +4123,21 @@ private:
             ctx_.runtime.write_u32 = true;
             print_call("@salus_write_u32", "i32 " + load(src));
             return;
-        case Type::U64:
+        case Type::U64: case Type::USize:
             ctx_.runtime.write_u64 = true;
             print_call("@salus_write_u64", "i64 " + load(src));
             return;
+        case Type::Char:
+            ctx_.runtime.write_char = true;
+            print_call("@salus_write_char", "i32 " + load(src));
+            return;
+        case Type::I8: case Type::I16: {
+            const std::string ext = temp();
+            line(ext + " = sext " + llvm_type(type) + " " + load(src) + " to i32");
+            ctx_.runtime.write_i32 = true;
+            print_call("@salus_write_i32", "i32 " + ext);
+            return;
+        }
         case Type::I32: case Type::U8: case Type::U16: {
             const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
             if (ins.text.empty()) {
@@ -4052,11 +4252,14 @@ private:
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
+            case Type::I8: kind = FormatKind::I8; break;
+            case Type::I16: kind = FormatKind::I16; break;
             case Type::I32: kind = FormatKind::I32; break;
+            case Type::Char: kind = FormatKind::Char; break;
             case Type::U8: kind = FormatKind::U8; break;
             case Type::U16: kind = FormatKind::U16; break;
             case Type::U32: kind = FormatKind::U32; break;
-            case Type::U64: kind = FormatKind::U64; break;
+            case Type::U64: case Type::USize: kind = FormatKind::U64; break;
             case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
@@ -5376,9 +5579,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     std::optional<DwarfBuilder> dwarf;
     if (!release) dwarf.emplace(source);
+    const bool use_c_abi_ext = target_uses_c_abi_ext(target_triple);
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, suspendable, unboxed,
                           sanitize_native ? " sanitize_address" : "", false,
-                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr};
+                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr,
+                          use_c_abi_ext};
 
     std::ostringstream frame_types;
     std::ostringstream body;
@@ -5438,12 +5643,17 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     pool.emit(ir);
     runtime.emit(ir);
     for (const auto& ext : module.externs) {
-        ir << "declare " << (ext.result == Type::Unit ? "void" : ext.result == Type::Text ? "ptr" : llvm_type(ext.result))
+        ir << "declare "
+           << (ext.result == Type::Unit ? std::string("void")
+               : ext.result == Type::Text ? std::string("ptr")
+               : (c_abi_ret_prefix(ext.result, use_c_abi_ext) + llvm_type(ext.result)))
            << " @" << ext.name << '(';
         for (std::size_t i = 0; i < ext.params.size(); ++i) {
             if (i > 0) ir << ", ";
             const bool borrowed = i < ext.param_borrowed.size() && ext.param_borrowed[i];
-            ir << ((ext.params[i] == Type::Text || borrowed) ? "ptr" : llvm_type(ext.params[i]));
+            ir << ((ext.params[i] == Type::Text || borrowed)
+                       ? std::string("ptr")
+                       : (llvm_type(ext.params[i]) + c_abi_param_suffix(ext.params[i], use_c_abi_ext)));
         }
         ir << ")\n";
     }
@@ -5532,7 +5742,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const UnboxedInfo unboxed = compute_unboxed_info(module, true, true);
     const Context context{module, entry, false, true, true, pool, runtime, ahead, suspendable, unboxed,
-                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
+                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false, nullptr,
+                          target_uses_c_abi_ext("")};
     std::ostringstream body;
     const auto value_type = [&](Type type) {
         while (is_array(type)) type = shape_of(module, type).element;

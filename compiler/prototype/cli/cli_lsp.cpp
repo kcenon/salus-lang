@@ -2726,7 +2726,7 @@ std::string build_completions(LspSession& session, const std::string& uri, const
         };
         for (const char* kw : kKeywords) push(kw, 14, "keyword");
         static const char* kTypes[] = {
-            "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "String",
+            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64", "bool", "char", "str", "String",
             "void", "Vec", "Option", "Result", "Phi", "Arc", "Cell", "Mutex", "RwLock", "MutexGuard",
             "RwLockReadGuard", "RwLockWriteGuard", "LockError", "AtomicI32", "Bytes",
             "TcpListener", "TcpStream", "Terminal", "StrMap", "Duration",

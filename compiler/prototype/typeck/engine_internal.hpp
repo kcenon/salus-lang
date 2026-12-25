@@ -78,6 +78,7 @@ Type point_type(Frame frame);
 Type affine_type(Frame from, Frame to);
 Type array_type(Type element, std::int32_t length, Position pos);
 bool is_unsigned_integer(Kind kind);
+bool is_signed_integer(Kind kind);
 bool ordered_scalar(Kind kind);
 bool equatable(const Type& type);
 bool widens_to_i64(Kind kind);

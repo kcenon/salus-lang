@@ -51,12 +51,16 @@ public:
             return lower(type.element ? *type.element : i32_type, pos);
         }
         case Kind::CellRef: return Type::CellRef;
+        case Kind::Int8: return Type::I8;
+        case Kind::Int16: return Type::I16;
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
         case Kind::UInt64: return Type::U64;
+        case Kind::USize: return Type::USize;
         case Kind::RawPtr: return Type::RawPtr;
         case Kind::Int64: return Type::I64;
+        case Kind::Char: return Type::Char;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {
             auto underlying = type;
@@ -1670,7 +1674,8 @@ private:
 
     Index pattern_branch(Index subject, const Pattern& p, std::int32_t bound, const char* op) {
         const bool boolean = p.kind == Pattern::Kind::Boolean;
-        const Index literal = slot(boolean ? Type::Bool : Type::I32);
+        const Type subject_type = fn_.slots.at(subject);
+        const Index literal = slot(boolean ? Type::Bool : subject_type);
         fn_.code[append(boolean ? Op::Boolean : Op::Integer, p.pos, literal)].integer = bound;
         return compare_branch(subject, literal, p.pos, op);
     }
@@ -2015,6 +2020,8 @@ private:
         case detail::Kind::Int32: scalar_kind = 3; break;
         case detail::Kind::Int64: scalar_kind = 4; break;
         case detail::Kind::Float32: scalar_kind = 5; break;
+        case detail::Kind::Int8: scalar_kind = 6; break;
+        case detail::Kind::Int16: scalar_kind = 7; break;
         default: unsupported(e.pos, "range deserialization");
         }
         const Index result = slot(type);
@@ -2374,6 +2381,14 @@ private:
             if (meta.variant) fn_.code[at].integer = meta.variant->tag;
             return dst;
         }
+        if (meta.i8_literal || meta.i16_literal || meta.char_literal) {
+            const Index dst = slot(type);
+            fn_.code[append(Op::Integer, e.pos, dst)].integer =
+                meta.i8_literal ? static_cast<std::int64_t>(*meta.i8_literal) :
+                meta.i16_literal ? static_cast<std::int64_t>(*meta.i16_literal) :
+                static_cast<std::int64_t>(*meta.char_literal);
+            return dst;
+        }
         if (meta.i64_literal) {
             const Index dst = slot(type);
             fn_.code[append(Op::Integer, e.pos, dst)].integer = *meta.i64_literal;
@@ -2535,6 +2550,11 @@ private:
         case K::CodeLiteral: {
             const Index dst = slot(type);
             fn_.code[append(Op::String, e.pos, dst)].text = e.args.front().text;
+            return dst;
+        }
+        case K::Char: {
+            const Index dst = slot(type);
+            fn_.code[append(Op::Integer, e.pos, dst)].integer = static_cast<std::int64_t>(e.char_value);
             return dst;
         }
         case K::Number: case K::String: case K::Boolean: {
@@ -2804,7 +2824,7 @@ private:
             } else {
                 const Type source = fn_.slots.at(args.front());
                 op = type == Type::F32 || type == Type::F64 ? Op::ToFloat :
-                    source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
+                    is_signed_integer(source) ? Op::WidenSigned : Op::WidenUnsigned;
             }
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
@@ -2847,7 +2867,7 @@ private:
             case detail::Method::Into: {
                 const Type source = fn_.slots.at(args.front());
                 if (source == type) return args.front();
-                op = source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
+                op = is_signed_integer(source) ? Op::WidenSigned : Op::WidenUnsigned;
                 break;
             }
             case detail::Method::ChannelSend: op = Op::Send; break;
@@ -3036,6 +3056,8 @@ void collect_param_ranges(const detail::Signature& sig, Function& fn) {
             case detail::Kind::UInt16: bits = 16; is_signed = false; break;
             case detail::Kind::UInt32: bits = 32; is_signed = false; break;
             case detail::Kind::UInt64: bits = 64; is_signed = false; break;
+            case detail::Kind::Int8: bits = 8; is_signed = true; break;
+            case detail::Kind::Int16: bits = 16; is_signed = true; break;
             case detail::Kind::Int64: bits = 64; is_signed = true; break;
             case detail::Kind::Int32: bits = 32; is_signed = true; break;
             default: break;

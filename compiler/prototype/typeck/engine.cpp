@@ -496,11 +496,14 @@ private:
 
     Layout classify_leaf_kind(Kind k, const detail::Type& raw) {
         switch (k) {
+        case Kind::Int8:
         case Kind::UInt8:
         case Kind::Bool:
             return {false, 1, 1};
+        case Kind::Int16:
         case Kind::UInt16:
             return {false, 2, 2};
+        case Kind::Char:
         case Kind::Int32:
         case Kind::UInt32:
         case Kind::Float32:
@@ -510,6 +513,7 @@ private:
         case Kind::TaskScope:
         case Kind::Atomic:
             return {false, 4, 4};
+        case Kind::USize:
         case Kind::Int64:
         case Kind::UInt64:
         case Kind::Number:

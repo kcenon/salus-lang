@@ -102,6 +102,15 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
         result += std::to_string(read_slot<std::int32_t>(source_slot));
         if (!name.empty()) { result += ' '; result += name; }
         break;
+    case FormatKind::I8:
+        result += std::to_string(read_slot<std::int8_t>(source_slot));
+        break;
+    case FormatKind::I16:
+        result += std::to_string(read_slot<std::int16_t>(source_slot));
+        break;
+    case FormatKind::Char:
+        result += salus::encode_utf8_scalar(read_slot<std::uint32_t>(source_slot));
+        break;
     case FormatKind::U8:
         result += std::to_string(read_slot<std::uint8_t>(source_slot));
         break;

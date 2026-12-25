@@ -15,11 +15,13 @@ namespace salus::mir::llvm_detail {
 std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
-    case Type::I32: case Type::U32: return "i32";
-    case Type::I64: case Type::U64: return "i64";
-    case Type::RawPtr: return "ptr";
+    case Type::I8:
     case Type::U8: return "i8";
+    case Type::I16:
     case Type::U16: return "i16";
+    case Type::I32: case Type::U32: case Type::Char: return "i32";
+    case Type::I64: case Type::U64: case Type::USize: return "i64";
+    case Type::RawPtr: return "ptr";
     case Type::Range: return "[3 x i64]";
     case Type::F64: return "double";
     case Type::F32: return "float";
@@ -166,6 +168,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
         {write_u32, "declare void @salus_write_u32(i32)"},
         {write_u64, "declare void @salus_write_u64(i64)"},
+        {write_char, "declare void @salus_write_char(i32)"},
         {write_i64, "declare void @salus_write_i64(i64)"},
         {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
         {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},

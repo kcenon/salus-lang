@@ -74,7 +74,7 @@ enum class VariantForm { Unit, Tuple, Record };
 struct PatternField;
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, RoundingMode, Tuple };
+    enum class Kind { Wildcard, Boolean, Integer, Char, Variant, Binding, String, JobPriority, RoundingMode, Tuple };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
@@ -110,7 +110,7 @@ struct Parameter {
 
 struct Expr {
     enum class Kind {
-        Number, String, CodeLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
+        Number, String, Char, CodeLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
         If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
         Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.
@@ -174,6 +174,7 @@ struct Expr {
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
     std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
+    std::uint32_t char_value = 0; // Char 리터럴의 유니코드 스칼라 값이다.
 };
 
 struct PlaintextAllow {

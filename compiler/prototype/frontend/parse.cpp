@@ -1145,7 +1145,7 @@ private:
             cur_ = lexer_.next(pieces_, split_digits, allow_unit_quote);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
-                    cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
+                    (cur_.kind == Tok::String || cur_.kind == Tok::Char) ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
         try { cur_ = lexer_.next(nullptr, split_digits, allow_unit_quote); }
@@ -1279,7 +1279,8 @@ private:
         Structure declaration;
         declaration.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text)))
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
@@ -1307,7 +1308,8 @@ private:
         Structure structure;
         structure.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
@@ -1455,7 +1457,8 @@ private:
         Structure enumeration;
         enumeration.pos = cur_.pos;
         if (cur_.kind == Tok::Ident &&
-            (cur_.text == "i64" || cur_.text == "u64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
+            (cur_.text == "i8" || cur_.text == "i16" || cur_.text == "i64" || cur_.text == "u64" ||
+             cur_.text == "usize" || cur_.text == "f32" || cur_.text == "char" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -2147,7 +2150,7 @@ private:
         if ((first.text == "f64" || first.text == "f32" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
             int brackets = 1;
             while (brackets && after.kind != Tok::End) {
-                after = probe.next(nullptr, true);
+                after = probe.next(nullptr, true, true);
                 if (after.kind == Tok::Punct && after.text == "[") ++brackets;
                 if (after.kind == Tok::Punct && after.text == "]") --brackets;
             }
@@ -2275,11 +2278,13 @@ private:
             advance();
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "str" || name == "String" ||
-                   name == "void" || name == "PatientId" || name == "bool" || name == "RoundingMode") {
+        } else if (name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
+                   name == "u64" || name == "usize" || name == "str" || name == "String" || name == "void" ||
+                   name == "PatientId" || name == "bool" || name == "char" || name == "RoundingMode") {
             advance();
             type.name = name;
-            if ((name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "bool" ||
+            if ((name == "i8" || name == "i16" || name == "u8" || name == "u16" || name == "u32" ||
+                 name == "u64" || name == "usize" || name == "bool" || name == "char" ||
                  name == "RoundingMode") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
@@ -2355,8 +2360,8 @@ private:
             advance();
             type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, "
-                                   "f64[unit], &str, str, String, void, bool, PatientId, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, f64, "
+                                   "f64[unit], &str, str, String, void, bool, char, PatientId, "
                                    "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
@@ -2883,6 +2888,7 @@ private:
         switch (cur_.kind) {
             case Tok::Number:
             case Tok::String:
+            case Tok::Char:
             case Tok::FormatStart:
                 return true;
             case Tok::Ident:
@@ -2968,6 +2974,20 @@ private:
             if (is_range_op()) syntax_error(cur_.pos, string_range);
             return pattern;
         }
+        if (cur_.kind == Tok::Char) {
+            const auto lo_cp = static_cast<std::int32_t>(decode_single_utf8_scalar(cur_.text));
+            advance();
+            if (!is_range_op()) return {.kind = Pattern::Kind::Char, .pos = pos, .lo = lo_cp, .hi = lo_cp, .fields = {}};
+            const bool inclusive = is_punct("..=");
+            mark(formatting::Role::Range);
+            advance();
+            if (cur_.kind != Tok::Char) syntax_error(cur_.pos, "expected a character literal on the right of a char range pattern");
+            const auto hi_cp = static_cast<std::int32_t>(decode_single_utf8_scalar(cur_.text));
+            advance();
+            if (hi_cp < lo_cp || (!inclusive && hi_cp == lo_cp))
+                throw Diagnostic{pos, "E_MATCH", "match range contains no char value"};
+            return {.kind = Pattern::Kind::Char, .pos = pos, .lo = lo_cp, .hi = inclusive ? hi_cp : hi_cp - 1, .fields = {}};
+        }
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
         if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(depth);
@@ -2985,6 +3005,27 @@ private:
         if (end < lo || (!inclusive && end == lo))
             throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};
         return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = inclusive ? end : end - 1, .fields = {}};
+    }
+
+    static std::uint32_t decode_single_utf8_scalar(std::string_view utf8) {
+        if (utf8.empty()) return 0;
+        const auto b0 = static_cast<unsigned char>(utf8[0]);
+        if (b0 < 0x80) return utf8.size() == 1 ? b0 : 0;
+        std::size_t expected = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((b0 & 0xE0) == 0xC0) { expected = 2; cp = b0 & 0x1Fu; min_cp = 0x80u; }
+        else if ((b0 & 0xF0) == 0xE0) { expected = 3; cp = b0 & 0x0Fu; min_cp = 0x800u; }
+        else if ((b0 & 0xF8) == 0xF0) { expected = 4; cp = b0 & 0x07u; min_cp = 0x10000u; }
+        else return 0;
+        if (utf8.size() != expected) return 0;
+        for (std::size_t i = 1; i < expected; ++i) {
+            const auto bi = static_cast<unsigned char>(utf8[i]);
+            if ((bi & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (bi & 0x3Fu);
+        }
+        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0;
+        return cp;
     }
 
     // `Type::Variant`, `Type::Variant(a, _)` 또는
@@ -3497,6 +3538,12 @@ private:
                 Expr string = make_node(Expr::Kind::String, pos, cur_.text);
                 advance();
                 return string;
+            }
+            case Tok::Char: {
+                Expr ch = make_node(Expr::Kind::Char, pos, cur_.text);
+                ch.char_value = decode_single_utf8_scalar(ch.text);
+                advance();
+                return ch;
             }
             case Tok::FormatStart:
                 return parse_format();

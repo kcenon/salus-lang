@@ -77,6 +77,10 @@ struct CodecHandle;
 struct CodecHandle* codec_open(const uint8_t* path, size_t len);
 void codec_close(struct CodecHandle* h);
 int32_t codec_version(void);
+int16_t codec_sample(int8_t bias, short scale);
+int8_t codec_schar(signed char v);
+uint8_t codec_uchar(unsigned char v);
+void codec_cstr(const char* in_buf, char* out_buf);
 """
         with tempfile.TemporaryDirectory() as td_str:
             td = Path(td_str)
@@ -86,9 +90,13 @@ int32_t codec_version(void);
             r_sal = run_salus("bindgen", str(h_file))
             self.assertEqual(r_sal.returncode, 0, r_sal.stderr)
             self.assertIn('extern "C"', r_sal.stdout)
-            self.assertIn("fn codec_open(path: *const u8, len: i64) -> *mut CodecHandle;", r_sal.stdout)
+            self.assertIn("fn codec_open(path: *const u8, len: usize) -> *mut CodecHandle;", r_sal.stdout)
             self.assertIn("fn codec_close(h: *mut CodecHandle);", r_sal.stdout)
             self.assertIn("fn codec_version() -> i32;", r_sal.stdout)
+            self.assertIn("fn codec_sample(bias: i8, scale: i16) -> i16;", r_sal.stdout)
+            self.assertIn("fn codec_schar(v: i8) -> i8;", r_sal.stdout)
+            self.assertIn("fn codec_uchar(v: u8) -> u8;", r_sal.stdout)
+            self.assertIn("fn codec_cstr(in_buf: *const u8, out_buf: *mut u8);", r_sal.stdout)
 
             # Generated bindings + wrapper must pass `salus check --library`!
             gen_sal = td / "codec_bindings.sal"
@@ -104,13 +112,26 @@ int32_t codec_version(void);
             self.assertEqual(r_json.returncode, 0, r_json.stderr)
             data = json.loads(r_json.stdout)
             self.assertEqual(data["opaque_structs"], ["CodecHandle"])
-            self.assertEqual([f["name"] for f in data["functions"]], ["codec_open", "codec_close", "codec_version"])
+            self.assertEqual(
+                [f["name"] for f in data["functions"]],
+                [
+                    "codec_open",
+                    "codec_close",
+                    "codec_version",
+                    "codec_sample",
+                    "codec_schar",
+                    "codec_uchar",
+                    "codec_cstr",
+                ],
+            )
 
     def test_bindgen_rejects_unrepresentable_c_constructs_with_location(self) -> None:
         cases = [
             ("variadic", "int log_msg(const char* fmt, ...);\n", "variadic"),
             ("union", "union RawPixel { int32_t i; float f; };\n", "union"),
             ("fn_ptr", "void set_cb(void (*cb)(int));\n", "function pointer"),
+            ("plain_char_param", "void log_ch(char c);\n", "plain C 'char' by value"),
+            ("plain_char_ret", "char next_ch(void);\n", "plain C 'char' by value"),
         ]
         for label, content, needle in cases:
             with self.subTest(label):
