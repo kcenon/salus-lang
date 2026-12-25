@@ -933,12 +933,12 @@ bool is_bare_integer(const Expr& e) {
     return e.kind == Expr::Kind::Number && e.unit.empty() && is_integer_literal(e.text);
 }
 
-template <typename Pred>
-bool loop_breaks_match(const Expr& loop_expr, Pred&& pred) {
-    bool saw_valued_break = false;
-    bool all_ok = true;
+namespace {
+
+bool loop_has_break(const Expr& loop_expr) {
+    bool found = false;
     auto visit = [&](auto& self, const Expr& node) -> void {
-        if (!all_ok) return;
+        if (found) return;
         switch (node.kind) {
         case Expr::Kind::Loop:
         case Expr::Kind::While:
@@ -953,12 +953,7 @@ bool loop_breaks_match(const Expr& loop_expr, Pred&& pred) {
             if (!node.args.empty()) self(self, node.args.front());
             return;
         case Expr::Kind::Break:
-            if (node.args.empty() || !pred(node.args.front())) {
-                all_ok = false;
-                return;
-            }
-            saw_valued_break = true;
-            for (const Expr& arg : node.args) self(self, arg);
+            found = true;
             return;
         default:
             break;
@@ -969,9 +964,38 @@ bool loop_breaks_match(const Expr& loop_expr, Pred&& pred) {
             for (const Expr& v : st.values) self(self, v);
         }
     };
-    if (loop_expr.args.empty()) return false;
-    visit(visit, loop_expr.args.front());
-    return all_ok && saw_valued_break;
+    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.front());
+    return found;
+}
+
+} // namespace
+
+bool is_diverging_expr(const Expr& e) {
+    using K = Expr::Kind;
+    switch (e.kind) {
+    case K::Return:
+    case K::Break:
+    case K::Continue:
+        return true;
+    case K::Block:
+        return std::ranges::any_of(e.body, [](const Statement& st) {
+            return st.kind == Statement::Kind::Return ||
+                   ((st.kind == Statement::Kind::Expression || st.kind == Statement::Kind::Tail ||
+                     st.kind == Statement::Kind::Let || st.kind == Statement::Kind::LetElse) &&
+                    !st.values.empty() && is_diverging_expr(st.values.front()));
+        });
+    case K::If:
+        return e.args.size() == 3 && is_diverging_expr(e.args[1]) && is_diverging_expr(e.args[2]);
+    case K::Match:
+    case K::IfLet:
+        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return arm.value < e.args.size() && is_diverging_expr(e.args[arm.value]);
+        });
+    case K::Loop:
+        return !e.args.empty() && !loop_has_break(e);
+    default:
+        return false;
+    }
 }
 
 // 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
@@ -988,15 +1012,25 @@ bool is_integer_literal_tree(const Expr& e) {
         return !e.body.back().values.empty() && is_integer_literal_tree(e.body.back().values.front());
     }
     if (e.kind == Expr::Kind::Loop) {
-        return loop_breaks_match(e, [](const Expr& v) { return is_integer_literal_tree(v); });
+        return loop_breaks_match(
+            e, [](const Expr& v) { return is_integer_literal_tree(v); },
+            [](const Expr& v) { return is_diverging_expr(v); });
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
+        const bool a = is_integer_literal_tree(e.args[1]);
+        const bool b = is_integer_literal_tree(e.args[2]);
+        return (a && b) || (a && is_diverging_expr(e.args[2])) || (is_diverging_expr(e.args[1]) && b);
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-            return arm.value < e.args.size() && is_integer_literal_tree(e.args[arm.value]);
-        });
+        if (e.implicit_else || e.arms.empty()) return false;
+        bool any_lit = false;
+        for (const MatchArm& arm : e.arms) {
+            if (arm.value >= e.args.size()) return false;
+            const Expr& val = e.args[arm.value];
+            if (is_integer_literal_tree(val)) any_lit = true;
+            else if (!is_diverging_expr(val)) return false;
+        }
+        return any_lit;
     }
     return is_bare_integer(e);
 }
@@ -1014,15 +1048,25 @@ bool is_float_literal_tree(const Expr& e) {
         return !e.body.back().values.empty() && is_float_literal_tree(e.body.back().values.front());
     }
     if (e.kind == Expr::Kind::Loop) {
-        return loop_breaks_match(e, [](const Expr& v) { return is_float_literal_tree(v); });
+        return loop_breaks_match(
+            e, [](const Expr& v) { return is_float_literal_tree(v); },
+            [](const Expr& v) { return is_diverging_expr(v); });
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        return is_float_literal_tree(e.args[1]) && is_float_literal_tree(e.args[2]);
+        const bool a = is_float_literal_tree(e.args[1]);
+        const bool b = is_float_literal_tree(e.args[2]);
+        return (a && b) || (a && is_diverging_expr(e.args[2])) || (is_diverging_expr(e.args[1]) && b);
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-            return arm.value < e.args.size() && is_float_literal_tree(e.args[arm.value]);
-        });
+        if (e.implicit_else || e.arms.empty()) return false;
+        bool any_lit = false;
+        for (const MatchArm& arm : e.arms) {
+            if (arm.value >= e.args.size()) return false;
+            const Expr& val = e.args[arm.value];
+            if (is_float_literal_tree(val)) any_lit = true;
+            else if (!is_diverging_expr(val)) return false;
+        }
+        return any_lit;
     }
     return e.kind == Expr::Kind::Number;
 }

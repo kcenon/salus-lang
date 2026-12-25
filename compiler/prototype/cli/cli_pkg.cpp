@@ -1226,6 +1226,8 @@ int bindgen_command(int argc, char** argv) {
     };
     std::vector<Decl> decls;
     std::set<std::string> opaque_structs;
+    std::set<std::string> file_scope_structs;
+    std::size_t proto_seq = 0;
 
     std::istringstream in(*text);
     std::string raw_line;
@@ -1246,16 +1248,28 @@ int bindgen_command(int argc, char** argv) {
             report(path, {{line_no, 1}, "E_SYNTAX", "C function pointer declarations are not representable in Salus FFI"});
             return exit_diagnosed;
         }
-        if (line.starts_with("struct ") && line.ends_with(';') && line.find('(') == std::string::npos) {
-            std::string sname = trim_sv(line.substr(7, line.size() - 8));
-            if (!is_valid_c_ident(sname) || is_c_keyword(sname) ||
-                salus::is_reserved_keyword_or_unsupported_primitive(sname) ||
-                salus::is_reserved_builtin_type_name(sname)) {
-                report(path, {{line_no, 1}, "E_SYNTAX", "invalid C opaque struct declaration '" + line + "' in bindgen"});
-                return exit_diagnosed;
+        if (line.starts_with("struct ") && line.find('(') == std::string::npos) {
+            if (const auto brace = line.find('{'); brace != std::string::npos) {
+                std::string sname = trim_sv(line.substr(7, brace - 7));
+                if (is_valid_c_ident(sname) && !is_c_keyword(sname) &&
+                    !salus::is_reserved_keyword_or_unsupported_primitive(sname) &&
+                    !salus::is_reserved_builtin_type_name(sname)) {
+                    file_scope_structs.insert(sname);
+                }
+                continue;
             }
-            opaque_structs.insert(sname);
-            continue;
+            if (line.ends_with(';')) {
+                std::string sname = trim_sv(line.substr(7, line.size() - 8));
+                if (!is_valid_c_ident(sname) || is_c_keyword(sname) ||
+                    salus::is_reserved_keyword_or_unsupported_primitive(sname) ||
+                    salus::is_reserved_builtin_type_name(sname)) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "invalid C opaque struct declaration '" + line + "' in bindgen"});
+                    return exit_diagnosed;
+                }
+                opaque_structs.insert(sname);
+                file_scope_structs.insert(sname);
+                continue;
+            }
         }
         const auto open = line.find('(');
         const auto close = line.rfind(')');
@@ -1273,7 +1287,24 @@ int bindgen_command(int argc, char** argv) {
         }
         const auto ret_mapped = map_c_type(ret_raw, line_no);
         if (!ret_mapped.mapped) return exit_diagnosed;
-        if (ret_mapped.struct_tag) opaque_structs.insert(*ret_mapped.struct_tag);
+        if (ret_mapped.struct_tag) {
+            opaque_structs.insert(*ret_mapped.struct_tag);
+            file_scope_structs.insert(*ret_mapped.struct_tag);
+        }
+
+        const std::size_t decl_proto_id = ++proto_seq;
+        auto scoped_param_compat = [&](const CTypeMap& tm) -> std::string {
+            if (tm.struct_tag && !file_scope_structs.contains(*tm.struct_tag)) {
+                const std::string needle = "struct:" + *tm.struct_tag;
+                std::string out = tm.c_compat;
+                if (const auto pos = out.rfind(needle); pos != std::string::npos) {
+                    out.replace(pos, needle.size(),
+                                "proto#" + std::to_string(decl_proto_id) + ":" + *tm.struct_tag);
+                }
+                return out;
+            }
+            return tm.c_compat;
+        };
 
         Decl d{fn_name, line_no, {}, *ret_mapped.mapped, {}, ret_mapped.ret_c_compat};
         const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
@@ -1302,7 +1333,7 @@ int bindgen_command(int argc, char** argv) {
                     }
                     if (bare.struct_tag) opaque_structs.insert(*bare.struct_tag);
                     raw_params.emplace_back("", *bare.mapped);
-                    d.param_c_compat.push_back(bare.c_compat);
+                    d.param_c_compat.push_back(scoped_param_compat(bare));
                 } else if (bare.known_unsupported) {
                     (void)map_c_type(p, line_no, true);
                     return exit_diagnosed;
@@ -1332,7 +1363,7 @@ int bindgen_command(int argc, char** argv) {
                     if (ptype.struct_tag) opaque_structs.insert(*ptype.struct_tag);
                     if (!salus::is_reserved_keyword_or_unsupported_primitive(pname)) used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
-                    d.param_c_compat.push_back(ptype.c_compat);
+                    d.param_c_compat.push_back(scoped_param_compat(ptype));
                 }
                 if (comma == std::string::npos) break;
                 pos = comma + 1;

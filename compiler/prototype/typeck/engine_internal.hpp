@@ -174,7 +174,54 @@ inline bool compare_numbers(std::string_view op, T left, T right) {
     return left >= right;
 }
 
+template <typename Pred, typename DivPred>
+bool loop_breaks_match(const Expr& loop_expr, Pred&& pred, DivPred&& div_pred) {
+    bool saw_valued_break = false;
+    bool all_ok = true;
+    auto visit = [&](auto& self, const Expr& node) -> void {
+        if (!all_ok) return;
+        switch (node.kind) {
+        case Expr::Kind::Loop:
+        case Expr::Kind::While:
+        case Expr::Kind::WhileLet:
+        case Expr::Kind::Closure:
+        case Expr::Kind::MoveClosure:
+        case Expr::Kind::AsyncMove:
+        case Expr::Kind::Scope:
+            return;
+        case Expr::Kind::For:
+        case Expr::Kind::Timeout:
+            if (!node.args.empty()) self(self, node.args.front());
+            return;
+        case Expr::Kind::Break:
+            if (node.args.empty()) {
+                all_ok = false;
+                return;
+            }
+            if (pred(node.args.front())) {
+                saw_valued_break = true;
+            } else if (!div_pred(node.args.front())) {
+                all_ok = false;
+                return;
+            }
+            for (const Expr& arg : node.args) self(self, arg);
+            return;
+        default:
+            break;
+        }
+        for (const Expr& arg : node.args) self(self, arg);
+        for (const Statement& st : node.body) {
+            if (st.kind == Statement::Kind::LocalFunction) continue;
+            for (const Expr& v : st.values) self(self, v);
+        }
+    };
+    if (loop_expr.args.empty()) return false;
+    visit(visit, loop_expr.args.front());
+    return all_ok && saw_valued_break;
+}
+
 bool is_bare_integer(const Expr& e);
+bool is_diverging_expr(const Expr& e);
 bool is_integer_literal_tree(const Expr& e);
 bool is_float_literal_tree(const Expr& e);
 bool is_pure_integer_literal_tree(const Expr& e);

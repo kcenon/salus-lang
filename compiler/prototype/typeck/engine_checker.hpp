@@ -1381,6 +1381,12 @@ private:
 
     Type prelim_check_literal_tree(const Expr& e, const Scope& scope);
 
+    bool is_checked_diverging(const Expr& e) const;
+
+    bool is_retypable_integer_literal_tree(const Expr& e) const;
+
+    bool is_retypable_float_literal_tree(const Expr& e) const;
+
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
         return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }

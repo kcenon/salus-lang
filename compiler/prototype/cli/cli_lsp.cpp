@@ -1032,11 +1032,11 @@ std::string resolve_open_or_file_uri(const LspSession& session, const std::files
     return path_to_uri(p, false);
 }
 
-std::optional<ResolvedModuleView> resolve_imported_module(
-    LspSession& session, const std::string& mod_name, const std::optional<std::filesystem::path>& root,
-    bool allow_workspace_fallback = true, const std::string* pinned_uri = nullptr) {
-    if (mod_name.empty()) return std::nullopt;
+std::vector<std::filesystem::path> module_candidate_paths(
+    const LspSession& session, const std::string& mod_name,
+    const std::optional<std::filesystem::path>& root, bool allow_workspace_fallback = true) {
     std::vector<std::filesystem::path> candidates;
+    if (mod_name.empty()) return candidates;
     if (mod_name.starts_with("salus.")) {
         if (const auto p = salus::modules::find_stdlib_file(mod_name, root ? root : session.workspace_root)) {
             candidates.push_back(*p);
@@ -1048,6 +1048,27 @@ std::optional<ResolvedModuleView> resolve_imported_module(
             candidates.push_back(*session.workspace_root / rel);
         }
     }
+    return candidates;
+}
+
+bool module_file_exists(
+    const LspSession& session, const std::string& mod_name,
+    const std::optional<std::filesystem::path>& root,
+    bool allow_workspace_fallback = true, const std::string* pinned_uri = nullptr) {
+    for (const auto& cand : module_candidate_paths(session, mod_name, root, allow_workspace_fallback)) {
+        const std::string key = normalize_path_key(cand);
+        if (find_canonical_open_doc(session, key, pinned_uri) != nullptr) return true;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cand, ec) && !ec) return true;
+    }
+    return false;
+}
+
+std::optional<ResolvedModuleView> resolve_imported_module(
+    LspSession& session, const std::string& mod_name, const std::optional<std::filesystem::path>& root,
+    bool allow_workspace_fallback = true, const std::string* pinned_uri = nullptr) {
+    if (mod_name.empty()) return std::nullopt;
+    const auto candidates = module_candidate_paths(session, mod_name, root, allow_workspace_fallback);
 
     for (const auto& cand : candidates) {
         const std::string key = normalize_path_key(cand);
@@ -1108,13 +1129,12 @@ ParsedImports parse_import_info(LspSession& session, const std::string& uri, con
                 if (dot != std::string::npos) {
                     const std::string parent = imp.name.substr(0, dot);
                     const std::string member = imp.name.substr(dot + 1);
-                    const bool local_mod =
-                        resolve_imported_module(session, imp.name, root, false, active_pin).has_value();
+                    const bool local_mod = module_file_exists(session, imp.name, root, false, active_pin);
                     const bool local_parent =
-                        !local_mod && resolve_imported_module(session, parent, root, false, active_pin).has_value();
+                        !local_mod && module_file_exists(session, parent, root, false, active_pin);
                     if (local_parent ||
-                        (!local_mod && !resolve_imported_module(session, imp.name, root, true, active_pin) &&
-                         resolve_imported_module(session, parent, root, true, active_pin))) {
+                        (!local_mod && !module_file_exists(session, imp.name, root, true, active_pin) &&
+                         module_file_exists(session, parent, root, true, active_pin))) {
                         info.selections.push_back(
                             {parent, member, imp.alias.empty() ? member : imp.alias,
                              false, !imp.alias.empty(), imp.member_pos, imp.alias_pos});

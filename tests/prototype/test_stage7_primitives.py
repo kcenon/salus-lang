@@ -2599,6 +2599,198 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 rc = self.run_salus("check", "--library", str(gs))
                 self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
 
+    def test_stage7a_r12_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. M1 (diverging arm + integer/float literal binary & match inference),
+            #    m1 (compound break peer inference under outer `as f64`),
+            #    m2 (compound break deferral with genuinely diverging return/assert arms)
+            r12_src = (
+                "module r12_regressions;\n"
+                "enum E { A, B }\n"
+                "fn sample_i8(b: bool, v: i8) -> i8 {\n"
+                "    let x = (if b { 1 } else { return v; }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn sample_i8_rev(b: bool, v: i8) -> i8 {\n"
+                "    let x = (if b { return v; } else { 1 }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn sample_match(b: bool, v: i8) -> i8 {\n"
+                "    let x = (match b { true => 1, false => return v }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn sample_assert(b: bool, v: i8) -> i8 {\n"
+                "    let x = (if b { 1 } else { assert(false) }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn sample_f32(b: bool, v: f32) -> f32 {\n"
+                "    let x = (if b { 1.5 } else { return v; }) + v;\n"
+                "    x\n"
+                "}\n"
+                "fn sample_match_assert(b: bool, v: i8) -> i8 {\n"
+                "    match b { true => if b { 1 } else { assert(false) }, false => v }\n"
+                "}\n"
+                "fn m1_fwd(a: bool, b: bool) -> f64 {\n"
+                "    loop { if a { break if b { 5 % 2 } else { 4 }; } break 1; } as f64\n"
+                "}\n"
+                "fn m1_rev(a: bool, b: bool) -> f64 {\n"
+                "    loop { if a { break 1; } break if b { 5 % 2 } else { 4 }; } as f64\n"
+                "}\n"
+                "fn m2_if(a: bool, b: bool, u: usize) -> usize {\n"
+                "    loop { if a { break if b { 4294967296 % 3 } else { return u; }; } break u; }\n"
+                "}\n"
+                "fn m2_match(a: bool, b: bool, u: usize) -> usize {\n"
+                "    loop { if a { break match b { true => 4294967296 % 3, false => return u }; } break u; }\n"
+                "}\n"
+                "fn main() {\n"
+                "    var xs: Vec<E> = Vec::<E>::new();\n"
+                "    xs.push(E::A);\n"
+                "    var shadowed_i8: i8 = 0;\n"
+                "    for v in &xs {\n"
+                "        shadowed_i8 = (if true { let v = true; match v { _ => 1 } } else { return; }) + (2 as i8);\n"
+                "    }\n"
+                "    io::println(sample_i8(true, 3));\n"
+                "    io::println(sample_i8_rev(false, 4));\n"
+                "    io::println(sample_match(true, 5));\n"
+                "    io::println(sample_assert(true, 6));\n"
+                "    io::println(sample_f32(true, 2.0));\n"
+                "    io::println(sample_match_assert(true, 7));\n"
+                "    io::println(m1_fwd(true, true));\n"
+                "    io::println(m1_rev(false, false));\n"
+                "    io::println(m2_if(true, true, 9));\n"
+                "    io::println(m2_match(true, true, 11));\n"
+                "    io::println(shadowed_i8);\n"
+                "}\n"
+            )
+            r12_file = self.write_case(root, "r12_regressions.sal", r12_src)
+            self.assert_three_engines(r12_file, "4\n5\n6\n7\n3.5\n1\n1\n4\n1\n1\n3\n")
+            ll_res = self.run_salus("emit-llvm", str(r12_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
+            # Negative M1/m1/m2 checks
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "m1_hard_f64_reject.sal",
+                    "module m;\nfn main() { let x: f64 = loop { if true { break if true { 5 % 2 } else { 4 }; } break 1; }; io::println(x); }\n",
+                    "[E_TYPE] `break` value",
+                ),
+                (
+                    "m1_mixed_float_reject.sal",
+                    "module m;\nfn main() { let x = loop { if true { break 5 % 2; } break 1.5; } as f64; io::println(x); }\n",
+                    "[E_TYPE] `break` value",
+                ),
+                (
+                    "m2_wrong_ret_reject.sal",
+                    "module m;\nfn f(a: bool, b: bool, u: usize) -> usize { loop { if a { break if b { 4294967296 % 3 } else { return false; }; } break u; } }\nfn main() { io::println(f(true, true, 1)); }\n",
+                    "[E_TYPE] return value",
+                ),
+                (
+                    "m2_no_usize_peer_reject.sal",
+                    "module m;\nfn f(a: bool, b: bool) -> i32 { loop { if a { break if b { 4294967296 % 3 } else { return 0; }; } break 1; } }\nfn main() { io::println(f(true, true)); }\n",
+                    "[E_TYPE] i32 literal is out of range",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, bad_name)
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            # 2. m3: Existing-but-unparseable dotted submodule must not fall back to parent-member import
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            m3_ws = root / "lsp_r12_m3"
+            (m3_ws / "ward" / "bed").mkdir(parents=True)
+            w_bed = m3_ws / "ward" / "bed.sal"
+            w_sub = m3_ws / "ward" / "bed" / "make.sal"
+            w_main = m3_ws / "main.sal"
+            w_bed_src = "module ward.bed;\nexport fn make() -> i32 { 1 }\n"
+            w_sub_bad = "module ward.bed.make;\nexport fn triage(\n"
+            w_sub_ok = "module ward.bed.make;\nexport fn triage() -> i32 { 2 }\n"
+            w_main_src = "module main;\nimport ward.bed.make;\nfn main() { io::println(make::triage()); }\n"
+            w_bed.write_text(w_bed_src, encoding="utf-8")
+            w_sub.write_text(w_sub_bad, encoding="utf-8")
+            w_main.write_text(w_main_src, encoding="utf-8")
+
+            res_bad = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_bed.as_uri(), "languageId": "salus", "version": 1, "text": w_bed_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_sub.as_uri(), "languageId": "salus", "version": 1, "text": w_sub_bad}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_main.as_uri(), "languageId": "salus", "version": 1, "text": w_main_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": w_bed.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "create"}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": w_sub.as_uri(), "version": 2}, "contentChanges": [{"text": w_sub_ok}]}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": w_bed.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "create"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertEqual(set(res_bad[2]["result"]["changes"].keys()), {w_bed.as_uri()}, res_bad[2])
+            self.assertEqual(set(res_bad[3]["result"]["changes"].keys()), {w_bed.as_uri()}, res_bad[3])
+
+            # Confirm deleting the submodule restores parent-member resolution to ward.bed
+            w_sub.unlink()
+            w_main_member_src = "module main;\nimport ward.bed.make;\nfn main() { io::println(make()); }\n"
+            w_main.write_text(w_main_member_src, encoding="utf-8")
+            res_absent = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_bed.as_uri(), "languageId": "salus", "version": 1, "text": w_bed_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_main.as_uri(), "languageId": "salus", "version": 1, "text": w_main_member_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": w_bed.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "create"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertEqual(set(res_absent[2]["result"]["changes"].keys()), {w_bed.as_uri(), w_main.as_uri()}, res_absent[2])
+
+            # 3. m4: C11 prototype-scope vs file-scope struct tag rules in bindgen
+            for idx, bad_hdr in enumerate((
+                "int f(struct S * restrict p);\nint f(struct S * p);\n",
+                "int f(struct S * p);\nint f(struct S * p);\n",
+                "int f(struct S * p);\nstruct S;\nint f(struct S * p);\n",
+            )):
+                hp = self.write_case(root, f"bg_r12_bad_{idx}.h", bad_hdr)
+                rb = self.run_salus("bindgen", str(hp))
+                self.assertNotEqual(rb.returncode, 0, bad_hdr)
+                self.assertIn("E_SYNTAX", rb.stderr, bad_hdr)
+
+            for idx, (ok_hdr, expected_decl) in enumerate((
+                ("struct S;\nint f(struct S * restrict p);\nint f(struct S * p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct S *f(void);\nstruct S *f(void);\n", "fn f() -> *mut S;"),
+                ("struct S *g(void);\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+                ("struct S *f(struct S *p);\nstruct S *f(struct S *p);\n", "fn f(p: *mut S) -> *mut S;"),
+                ("struct S { int x; };\nint f(struct S *p);\nint f(struct S *p);\n", "fn f(p: *mut S) -> i32;"),
+            )):
+                hp = self.write_case(root, f"bg_r12_ok_{idx}.h", ok_hdr)
+                ro = self.run_salus("bindgen", str(hp))
+                self.assertEqual(ro.returncode, 0, f"{ok_hdr}\n{ro.stderr}")
+                self.assertEqual(ro.stdout.count("fn f("), 1, ro.stdout)
+                self.assertIn(expected_decl, ro.stdout, ok_hdr)
+                gs = self.write_case(root, f"bg_r12_ok_{idx}.sal", ro.stdout)
+                rc = self.run_salus("check", "--library", str(gs))
+                self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)
