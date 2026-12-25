@@ -247,6 +247,50 @@ Use `var` for indexed writes such as `a[i] = x` and `a[i] += 1`. Earlier copies 
 
 For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, overwrite elements with `values[i] = x` (on `var` or `&mut` `Vec<T>`), remove an element with `remove(index)` or `pop()`, clear with `clear()`, or transform with `retain`, `map`, `filter`, `fold`, `any`, and `all` (`map`/`filter`/`fold`/`any`/`all` currently require Copy element types). Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). See [Types for Safety](safety.md#owned-collection-vec) for an example.
 
+## Slices (`&[T]`, `&mut [T]`)
+
+Slices provide borrowed, zero-copy views (`&[T]` shared, `&mut [T]` mutable) into `[T; N]` arrays, `Vec<T>`, or existing slices without allocating a new container.
+
+```salus
+module slices;
+
+fn sum(items: &[i32]) -> i32 {
+    var acc: i32 = 0;
+    for x in items {
+        acc += x;
+    }
+    acc
+}
+
+fn zero_first(items: &mut [i32]) {
+    if !items.is_empty() {
+        items[0] = 0;
+    }
+}
+
+fn main() {
+    var a: [i32; 4] = [10, 20, 30, 40];
+    let head = &a[..2];
+    let mid = &a[1..=2];
+    io::println(sum(head));
+    io::println(mid.len());
+    io::println(mid.first() ?? -1);
+    zero_first(&mut a[2..]);
+    io::println(f"{a[2]} {a[3]}");
+}
+```
+
+```text
+30
+2
+20
+0 40
+```
+
+- Borrow a full array or vector via `&a`, `&mut a`, `&v`, or `&mut v` (including array fields such as `&w.arr`), or select a subrange with `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, or `&a[..]`.
+- Read `.len()`, `.is_empty()`, `.get(i)`, `.first()`, and `.last()` (`Option<T>` for Copy elements), iterate with `for x in s`, index `s[i]`, or mutate in place via `m[i] = x` and `m[i].field = x` on `&mut [T]`. Out-of-bounds slice indices or ranges halt at runtime with `E_RUNTIME`, and slices cannot be formatted or printed directly (`E_TYPE`).
+- Return borrows are checked for parameter provenance (`E_BORROW`), slice elements are invariant, closures cannot return slices (`E_BORROW`), and slices cannot be stored in structs, enums, tuples, arrays, `Vec<T>`, `Result<T, E>`, `Phi<T>`, or `extern "C"` signatures (`E_TYPE`). Slicing `Phi<T>` directly produces `E_PHI`.
+
 ## Tuples
 
 Use tuples to group a few values without naming a struct, such as returning two values from a function.

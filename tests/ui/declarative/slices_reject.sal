@@ -1,0 +1,49 @@
+module slices_reject;
+
+fn c01() {
+    var a: [i32; 3] = [1, 2, 3];
+    let s = &a[..];
+    let _m = &mut a[..]; // expect-error: E_BORROW cannot borrow 'a' while it is already borrowed
+    io::println(s.len());
+}
+
+fn c02() {
+    let a: [i32; 2] = [1, 2];
+    let _m = &mut a[..]; // expect-error: E_BORROW cannot mutably borrow immutable binding
+}
+
+fn c03(s: &[i32]) {
+    s[0] = 9; // expect-error: E_BORROW cannot change a shared structure parameter
+}
+
+fn c05(_other: &[i32]) -> &[i32] {
+    let a: [i32; 2] = [1, 2];
+    &a[..] // expect-error: E_BORROW cannot return a slice borrowing local variable
+}
+
+fn c08(p: Phi<i32>) {
+    let _ = &p[..]; // expect-error: E_PHI protected Phi<i32> cannot be sliced
+}
+
+fn c09(s: &[String]) {
+    let _x = s[0]; // expect-error: E_MOVE cannot move a non-Copy element out of an indexed slice
+}
+
+fn c10(s: &[String]) {
+    let _x = s.get(0); // expect-error: E_TYPE slice
+}
+
+fn c11(x: i32) {
+    let _ = &x[..]; // expect-error: E_TYPE cannot take a slice of
+}
+
+async fn worker(s: &[i32]) {}
+
+async fn c12() {
+    let a: [i32; 2] = [1, 2];
+    task::scope(async |sc| {
+        sc.spawn(worker(&a)); // expect-error: E_BORROW a child task cannot capture a shared structure reference
+    }).await;
+}
+
+fn main() {}

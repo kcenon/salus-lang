@@ -50,7 +50,7 @@ CLANG_STAGES = (
     "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
     "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
     "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
-    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
     "stdlib-path-cli", "sync-collections", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
     "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
 )
@@ -73,6 +73,7 @@ STAGE_TOOLS = {
 STAGE_PREREQUISITES = {
     "native-lifecycle-asan": ("native-runtime",),
     "array-assign-and-float-range": ("native-runtime",),
+    "stage7-slices": ("native-runtime",),
     **{sid: ("sanitizer-build",) for sid in
        ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
 }
@@ -444,6 +445,7 @@ STAGE_INPUTS = {
     "cli-lsp": (PROCESSOR, "tests/prototype/test_cli_lsp.py"),
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
     "stage7-primitives": (PROCESSOR, "tests/prototype/test_stage7_primitives.py"),
+    "stage7-slices": (PROCESSOR, "tests/prototype/test_stage7_slices.py"),
     "stdlib-codec-datetime": (PROCESSOR, "stdlib/", "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (
         PROCESSOR,
@@ -527,7 +529,7 @@ CI_PROFILES = {
         "sqlite-and-gateway-live", "rt-pool-abi", "rt-exec-abi", "rt-tls-http-abi", "rt-framing-abi",
         "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi",
         "build-autolink", "i64-arithmetic", "pkg-lock-imports",
-        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+        "cli-lsp", "u32-and-bitwise", "stage7-primitives", "stage7-slices", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
         "stdlib-path-cli", "array-assign-and-float-range", "boundary-guardrails",
         "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner",
         "generic-enums-and-impls", "integer-unit-convert", "lang-core-completeness",
@@ -1351,6 +1353,7 @@ def full_stages(binary):
     yield "cli-lsp", "unittest", py + ["tests/prototype/test_cli_lsp.py", str(binary)], None
     yield "u32-and-bitwise", "unittest", py + ["tests/prototype/test_u32_and_bitwise.py", str(binary)], None
     yield "stage7-primitives", "unittest", py + ["tests/prototype/test_stage7_primitives.py", str(binary)], None
+    yield "stage7-slices", "unittest", py + ["tests/prototype/test_stage7_slices.py", str(binary)], None
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None

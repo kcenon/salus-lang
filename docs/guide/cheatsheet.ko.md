@@ -25,6 +25,7 @@
 | 기타 기본 타입 | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | 타입 변환 | 손실 없을 때 `n as i64`, 손실 가능 시 `u8::try_from(n)` (`Result`) |
 | 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
+| 슬라이스 | `&[T]` / `&mut [T]` · `&a[lo..hi]`, `&a[..=end]`, `&a[..]`, `&a`, `&mut v` · `len()`, `is_empty()`, `get(i)`, `first()`, `last()` |
 | 나머지 연산 | `a % b` · `n %= 10` (같은 타입의 단위 없는 `i32`·`i64`·`u32`·`u64`, 부호는 왼쪽 피연산자 기준: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(`var`/`&mut` 읽기·쓰기), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |

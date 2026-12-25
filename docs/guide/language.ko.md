@@ -247,6 +247,50 @@ fn main() {
 
 길이가 런타임에 결정되는 동적 컬렉션은 `Vec<T>`입니다. `Vec::<T>::new()`로 생성하고 `push`로 원소를 추가하며 `len()`으로 길이를 확인합니다. 원소는 공유 순회나 인덱스 `values[i]`로 읽고, `var` 또는 `&mut` `Vec<T>`에서는 `values[i] = x`로 덮어쓸 수 있습니다. 또한 `remove(index)`나 `pop()`으로 원소를 꺼내고 `clear()`로 비우며, `retain`, `map`, `filter`, `fold`, `any`, `all` 메서드로 변환 및 집계를 수행할 수 있습니다(`map`/`filter`/`fold`/`any`/`all`은 현재 Copy 원소 타입을 요구합니다). 인덱스 접근은 배열과 마찬가지로 원소를 borrow하여 읽습니다. 복사되는 원소(`i32` 등)는 값으로 읽어 오고, 구조체·`String` 같은 이동 전용 원소는 `values[i].field`, `values[i].read()`, `io::println(values[i])`처럼 제자리에서만 사용할 수 있습니다(원소를 꺼내려면 `remove(i)`를 사용합니다). 범위를 벗어난 인덱스는 `E_RUNTIME`(`Vec index out of bounds`)으로 중단됩니다. 자세한 예제는 [안전을 위한 타입](safety.ko.md#소유하는-컬렉션-vec)에 있습니다.
 
+## 슬라이스 (`&[T]`, `&mut [T]`)
+
+슬라이스(slice)는 새 컨테이너를 할당하지 않고 `[T; N]` 배열, `Vec<T>`, 또는 기존 슬라이스의 일부를 빌려 보는 무복사 뷰(공유 `&[T]`, 가변 `&mut [T]`)입니다.
+
+```salus
+module slices;
+
+fn sum(items: &[i32]) -> i32 {
+    var acc: i32 = 0;
+    for x in items {
+        acc += x;
+    }
+    acc
+}
+
+fn zero_first(items: &mut [i32]) {
+    if !items.is_empty() {
+        items[0] = 0;
+    }
+}
+
+fn main() {
+    var a: [i32; 4] = [10, 20, 30, 40];
+    let head = &a[..2];
+    let mid = &a[1..=2];
+    io::println(sum(head));
+    io::println(mid.len());
+    io::println(mid.first() ?? -1);
+    zero_first(&mut a[2..]);
+    io::println(f"{a[2]} {a[3]}");
+}
+```
+
+```text
+30
+2
+20
+0 40
+```
+
+- 배열이나 `Vec` 전체를 `&a`·`&mut a`·`&v`·`&mut v`(구조체 배열 필드 `&w.arr` 포함)로 borrow하거나 `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, `&a[..]`로 부분 구간을 잘라 봅니다.
+- `.len()`, `.is_empty()`, Copy 원소 대상 `.get(i)`·`.first()`·`.last()`(`Option<T>`), `for x in s` 순회, `s[i]` 인덱스 읽기, `&mut [T]`의 제자리 쓰기(`m[i] = x`, `m[i].field = x`)를 지원합니다. 범위를 벗어난 슬라이스 인덱스나 구간은 런타임에 `E_RUNTIME`으로 중단되며, 슬라이스 자체를 직접 출력하거나 포맷할 수 없습니다(`E_TYPE`).
+- 반환 슬라이스는 매개변수 borrow 기원을 검사하고(`E_BORROW`), 원소 타입은 불변(invariant)이며, 클로저는 슬라이스를 반환할 수 없고(`E_BORROW`), 구조체·열거형·튜플·배열·`Vec<T>`·`Result<T, E>`·`Phi<T>` 및 `extern "C"` 시그니처에는 저장할 수 없습니다(`E_TYPE`). `Phi<T>`를 슬라이스하면 `E_PHI`가 발생합니다.
+
 ## 튜플
 
 별도의 구조체 이름을 붙이기보다 몇 개의 값을 간단히 묶을 때 튜플을 사용합니다. 함수에서 두 개 이상의 값을 반환할 때 자주 쓰입니다.

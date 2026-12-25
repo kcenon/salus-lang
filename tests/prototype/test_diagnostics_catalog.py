@@ -421,9 +421,9 @@ TYPE_CASES = (
     Case("E_TYPE-pattern-literal-kind", "bool 대상에 정수 패턴",
          "compiler/prototype/engine.cpp:1489", in_main("let b = true; match b { 1 => {}, _ => {} }"),
          (1, "", "$SRC:3:25: [E_TYPE] expected a bool pattern\n")),
-    Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32> 또는 공유 대여한 Vec를 순회한다",
+    Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32>, 슬라이스 또는 공유 대여한 Vec를 순회한다",
          "examples/cpu_jobs.sal (5:18 주석); compiler/prototype/engine.cpp:1544", in_main("for x in 5 {}"),
-         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32> or shared Vec (`&values`), found f64\n")),
+         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32>, slice (&[T]/&mut [T]), or shared Vec (`&values`), found f64\n")),
     Case("E_TYPE-match-subject", "match 대상 타입은 bool, i8, i16, i32, char, str, 열거형이다",
          "compiler/prototype/engine.cpp:1597", in_main("let x = 1.5; match x { _ => {} }"),
          (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i8, i16, i32, char, str or an enum, got f64\n")),
@@ -518,7 +518,7 @@ TYPE_CASES = (
                  "`let values: [f64;0] = [];`\n")),
     Case("E_TYPE-index-scalar", "배열이 아닌 값에 첨자를 쓴다",
          "compiler/prototype/engine.cpp:2861", in_main("let x: i32 = 1; let y = x[0];"),
-         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]` and `Vec<T>` can be indexed\n")),
+         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]`, `Vec<T>`, and slices can be indexed\n")),
     Case("E_TYPE-index-type", "배열 첨자의 타입은 i32다",
          "spec/diagnostics.md:26; compiler/prototype/engine.cpp:1123", in_main("let xs = [1, 2]; let y = xs[1.5];"),
          (1, "", "$SRC:3:29: [E_TYPE] array index expects i32 but receives f64\n")),
@@ -2025,6 +2025,21 @@ MIR_CASES = (
          "}\n",
          (0, "-5:300:42:한\n", ""), RUNTIME,
          mir=(("type.kind", "Int8 Int16 USize Char"), ("e.kind", "Char"))),
+    Case("OK-mir-stage7-slices", "공유 및 가변 슬라이스와 슬라이스 메서드를 세 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_stage7_slices.py",
+         "module m;\n"
+         "fn opt_or(o: Option<i32>) -> i32 { match o { Some(v) => v, None => -1 } }\n"
+         "fn main() {\n"
+         "    var a: [i32; 3] = [10, 20, 30];\n"
+         "    let s: &[i32] = &a[1..];\n"
+         "    let out = f\"{s.len()}:{s.is_empty()}:{opt_or(s.get(0))}:{opt_or(s.first())}:{opt_or(s.last())}\";\n"
+         "    let m: &mut [i32] = &mut a[..2];\n"
+         "    m[0] = 99;\n"
+         "    io::println(f\"{out}:{a[0]}\");\n"
+         "}\n",
+         (0, "2:false:20:20:30:99\n", ""), RUNTIME,
+         mir=(("type.kind", "Slice"),
+              ("meta.method", "SliceLen SliceIsEmpty SliceGet SliceFirst SliceLast"))),
 )
 
 DOCUMENTATION_CASES = (

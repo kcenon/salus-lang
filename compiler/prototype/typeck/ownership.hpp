@@ -59,6 +59,7 @@ struct MoveFacts {
     bool acquires_lock_guard = false;
     bool returns_sync_guard = false;
     bool err_variant_lock_free = false;
+    bool is_slice = false;
 };
 
 struct MoveQueries {

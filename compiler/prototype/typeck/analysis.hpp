@@ -51,7 +51,7 @@ struct Frame {
 // task::scope 바인더의 타입이며, 이를 명명하는 타입 표기는 없다.
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Slice, Struct,
                   Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int64, Char, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code, RawPtr };
 
 inline bool is_terminology_code(Kind kind) {
@@ -83,6 +83,7 @@ struct Type {
     bool shared_structure = false; // 구조체의 소유권을 넘기지 않는 동기 매개변수다.
     bool exclusive_structure = false; // 호출하는 동안 배타 대여한 메서드 수신자다.
     bool mutable_ptr = false; // RawPtr 전용: true면 *mut T, false면 *const T다.
+    bool mutable_slice = false; // Slice 전용: true면 &mut [T], false면 &[T]다.
 };
 
 struct FieldLayout {
@@ -224,6 +225,7 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
                     VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll, VecClone, OptionClone,
+                    SliceLen, SliceIsEmpty, SliceGet, SliceFirst, SliceLast,
                     CheckedConvert, RoundConvert,
                     MutexLock, MutexTryLock, MutexIsPoisoned, MutexClearPoison, MutexIntoInner,
                     RwLockRead, RwLockTryRead, RwLockWrite, RwLockTryWrite,
@@ -272,6 +274,9 @@ struct ExprInfo {
     bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
+    enum class SliceSource : std::uint8_t { None, Array, Vec, Slice } slice_source = SliceSource::None;
+    bool slice_coercion = false;
+    bool param_borrow = false;
     std::size_t field_index = 0;      // 필드 투영이다.
     std::vector<std::size_t> inherited_fields; // 구조체 갱신에서 기반 값으로부터 읽는 선언 순서의 필드다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.

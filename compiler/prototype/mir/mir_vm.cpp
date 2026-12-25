@@ -60,8 +60,15 @@ using ArrayHandle = std::shared_ptr<ArrayValue>;
 struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
+struct SliceValue {
+    ArrayHandle array;
+    ObjectHandle object;
+    std::int32_t offset = 0;
+    std::int32_t length = 0;
+};
+
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, void*,
+                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, void*,
                            std::int8_t, std::int16_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
@@ -760,6 +767,12 @@ private:
             return "[" + debug_type_name(module, arr.element, arr.element_unit, arr.element_protected) + "; " +
                    std::to_string(arr.length) + "]";
         }
+        case Type::Slice: {
+            if (type.shape >= module.slices.size()) return "&[?]";
+            const SliceShape& sl = module.slices[type.shape];
+            return std::string(sl.is_mut ? "&mut [" : "&[") +
+                   debug_type_name(module, sl.element, sl.element_unit, sl.element_protected) + "]";
+        }
         case Type::Struct: {
             if (type.shape >= module.structures.size()) return "struct";
             const StructShape& sh = module.structures[type.shape];
@@ -855,6 +868,53 @@ private:
                     elem_val ? render_value(module, *elem_val, shape.element, shape.element_unit,
                                             shape.element_protected, depth + 1)
                              : RenderedValue{"<uninitialized>"};
+                if (i < kMaxSummaryItems) {
+                    if (i > 0) summary += ", ";
+                    summary += rv.text;
+                }
+                DebugLocal child;
+                child.name = "[" + std::to_string(i) + "]";
+                child.type = elem_type;
+                child.value = rv.text;
+                child.children = std::move(rv.children);
+                children.push_back(std::move(child));
+            }
+            if (len > kMaxSummaryItems) summary += ", ... (+" + std::to_string(len - kMaxSummaryItems) + " more)";
+            summary += "]";
+            if (len > kMaxCollectionItems) {
+                DebugLocal trunc;
+                trunc.name = "...";
+                trunc.value = "<truncated " + std::to_string(len - kMaxCollectionItems) + " more>";
+                children.push_back(std::move(trunc));
+            }
+            return {std::move(summary), std::move(children)};
+        }
+        case Type::Slice: {
+            if (type.shape >= module.slices.size()) return {"<opaque>"};
+            const SliceShape& sl = module.slices[type.shape];
+            const auto* slice_ptr = std::get_if<SliceValue>(&value);
+            if (!slice_ptr) return {"<opaque>"};
+            if (slice_ptr->object && slice_ptr->object->released) return {"<moved>"};
+            const std::size_t len = slice_ptr->length > 0 ? static_cast<std::size_t>(slice_ptr->length) : 0;
+            if (depth >= kMaxRenderDepth) return {"[... (" + std::to_string(len) + ")]"};
+            const std::string elem_type = debug_type_name(module, sl.element, sl.element_unit, sl.element_protected);
+            std::string summary = "[";
+            std::vector<DebugLocal> children;
+            const std::size_t shown = std::min(len, kMaxCollectionItems);
+            children.reserve(shown + (len > kMaxCollectionItems ? 1 : 0));
+            for (std::size_t i = 0; i < shown; ++i) {
+                const std::size_t pos_idx = static_cast<std::size_t>(slice_ptr->offset) + i;
+                const Value* elem_val = nullptr;
+                if (slice_ptr->object) {
+                    if (pos_idx < slice_ptr->object->children.size()) elem_val = &slice_ptr->object->children[pos_idx];
+                } else if (slice_ptr->array) {
+                    const auto& els = slice_ptr->array->elements;
+                    if (els.size() == 1) elem_val = &els[0];
+                    else if (pos_idx < els.size()) elem_val = &els[pos_idx];
+                }
+                RenderedValue rv = elem_val
+                    ? render_value(module, *elem_val, sl.element, sl.element_unit, sl.element_protected, depth + 1)
+                    : RenderedValue{"<uninitialized>"};
                 if (i < kMaxSummaryItems) {
                     if (i > 0) summary += ", ";
                     summary += rv.text;
@@ -2401,6 +2461,101 @@ void Machine::step() {
     case Op::ArraySet:
         array_set(frame, inst);
         break;
+    case Op::ArrayDetach: {
+        const Value& receiver = arg(frame, inst, 0);
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (std::holds_alternative<ObjectHandle>(receiver)) {
+            if (inst.dst != inst.args[0]) store(frame, inst.dst, receiver);
+            break;
+        }
+        const auto& src = as<ArrayHandle>(receiver);
+        const auto length = static_cast<std::size_t>(shape.length);
+        if (src.use_count() == 1 && src->elements.size() == length) {
+            if (inst.dst != inst.args[0]) store(frame, inst.dst, src);
+            break;
+        }
+        auto cloned = std::make_shared<ArrayValue>();
+        if (src->elements.size() == 1) cloned->elements.assign(length, src->elements.front());
+        else cloned->elements = src->elements;
+        store(frame, inst.dst, std::move(cloned));
+        break;
+    }
+    case Op::MakeSlice: {
+        const Value& base = arg(frame, inst, 0);
+        const std::int32_t lo = as<std::int32_t>(arg(frame, inst, 1));
+        const std::int32_t hi = as<std::int32_t>(arg(frame, inst, 2));
+        const bool inclusive = (inst.integer & 1) != 0;
+        ArrayHandle arr;
+        ObjectHandle obj;
+        std::int32_t base_offset = 0;
+        std::int32_t base_len = 0;
+        if (const auto* slice_ptr = std::get_if<SliceValue>(&base)) {
+            arr = slice_ptr->array;
+            obj = slice_ptr->object;
+            if (obj) obj->retain_gap.finish(obj->children);
+            base_offset = slice_ptr->offset;
+            base_len = slice_ptr->length;
+        } else if (const auto* obj_ptr = std::get_if<ObjectHandle>(&base)) {
+            obj = *obj_ptr;
+            const Type base_t = frame.function->slots.at(inst.args[0]);
+            if (base_t.kind == Type::Array) {
+                base_len = frame.image->arrays.at(base_t.shape).length;
+            } else {
+                obj->retain_gap.finish(obj->children);
+                base_len = static_cast<std::int32_t>(obj->children.size());
+            }
+        } else {
+            arr = as<ArrayHandle>(base);
+            base_len = array_shape(frame, inst.args[0]).length;
+        }
+        const bool ok = inclusive ? (lo >= 0 && hi >= lo && hi < base_len)
+                                  : (lo >= 0 && hi >= lo && hi <= base_len);
+        if (!ok) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice range out of bounds");
+        }
+        const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
+        store(frame, inst.dst, SliceValue{std::move(arr), std::move(obj), base_offset + lo, new_len});
+        break;
+    }
+    case Op::SliceLen:
+        store(frame, inst.dst, as<SliceValue>(arg(frame, inst, 0)).length);
+        break;
+    case Op::SliceIndex: {
+        const SliceValue s = as<SliceValue>(arg(frame, inst, 0));
+        const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        if (idx < 0 || idx >= s.length) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice index out of bounds");
+        }
+        const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
+        if (s.object) {
+            s.object->retain_gap.finish(s.object->children);
+            store(frame, inst.dst, s.object->children.at(pos_idx));
+        } else {
+            const auto& elems = s.array->elements;
+            store(frame, inst.dst, elems.at(elems.size() == 1 ? 0 : pos_idx));
+        }
+        break;
+    }
+    case Op::SliceSet: {
+        const SliceValue s = as<SliceValue>(arg(frame, inst, 0));
+        const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        if (idx < 0 || idx >= s.length) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice index out of bounds");
+        }
+        Value val = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
+        if (s.object) {
+            s.object->retain_gap.finish(s.object->children);
+            drop_value(std::exchange(s.object->children.at(pos_idx), std::move(val)));
+        } else {
+            s.array->elements.at(pos_idx) = std::move(val);
+        }
+        break;
+    }
     case Op::MakeStruct:
         make_struct(frame, inst);
         break;

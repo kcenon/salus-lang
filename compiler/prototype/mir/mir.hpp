@@ -32,7 +32,7 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I8, I16, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
+    enum Kind { Unit, I8, I16, I32, F64, Bool, Text, Phi, PatientId, Array, Slice, Struct, Channel, TaskScope, Atomic,
                 PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, USize, I64, Char, RawPtr, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
@@ -66,6 +66,13 @@ struct ArrayShape {
     std::int32_t length;
     std::string element_unit{};
     bool element_protected = false;
+};
+
+struct SliceShape {
+    Type element;
+    std::string element_unit{};
+    bool element_protected = false;
+    bool is_mut = false;
 };
 
 struct StructShape {
@@ -106,7 +113,7 @@ struct StructShape {
 enum class Op {
     Integer, Float, ExplicitNonfinite, FloatMin, FloatMax, FloatIsNan, FloatIsFinite, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, ScaleI32, ScaleI64, DurationFromSeconds, Protect, Reveal, MakePoint, AffineFlip, ApplyAffine, Distance,
-    MakeArray, RepeatArray, IndexArray, TakeElement, ArraySet, MakeStruct, Field, TakeField, StoreField, Drop,
+    MakeArray, RepeatArray, IndexArray, TakeElement, ArraySet, ArrayDetach, MakeSlice, SliceLen, SliceIndex, SliceSet, MakeStruct, Field, TakeField, StoreField, Drop,
     ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
@@ -246,6 +253,7 @@ struct Function {
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
     std::vector<IntRangeHint> param_ranges{};
+    std::vector<Index> place_refs{}; // 언박싱된 복사 배열을 LLVM에서 포인터로 제자리 대여하는 슬롯이다.
     bool block_local = false;
     bool method_specialization = false;
     bool phi_map_body = false;
@@ -339,6 +347,7 @@ struct Module {
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
     bool result_main = false; // `main -> Result<void>`는 호스트 끝에서 태그만 관찰한다.
     std::vector<ArrayShape> arrays;
+    std::vector<SliceShape> slices;
     std::vector<StructShape> structures;
     std::vector<std::string> point_spaces{};
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.

@@ -1,5 +1,6 @@
 #include "native_object.hpp"
 
+#include <cstddef>
 #include <limits>
 #include <new>
 
@@ -73,6 +74,19 @@ void salus_vector_retain_reject(Object* object, std::int32_t index) {
 
 void salus_vector_retain_finish(Object* object) {
     object->retain_gap.finish(object->members);
+}
+
+static_assert(offsetof(salus::native::Member, cell) == 0,
+              "Member::cell must be at offset 0 for slice striding");
+
+void* salus_object_slice_data(Object* object, std::int32_t offset, std::int32_t length) {
+    if (!object || length <= 0) return nullptr;
+    object->retain_gap.finish(object->members);
+    return &object->members.at(static_cast<std::size_t>(offset)).cell;
+}
+
+std::int32_t salus_object_slice_stride() {
+    return static_cast<std::int32_t>(sizeof(salus::native::Member));
 }
 
 } // extern "C"

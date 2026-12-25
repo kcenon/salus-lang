@@ -39,6 +39,11 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `IndexArray` | Direct | `panic.index` | Only the failing `i32` read in `out-of-bounds` is registered. Valid reads, negative/empty arrays, and the shared check ID in `TakeElement` are separate. |
 | `TakeElement` | None | — | Successful owned-element move is not registered. Shares its bounds-check ID with `IndexArray`. |
 | `ArraySet` | None | — | The registered `panic.index` and `mir.bind` hits come from an array read and a local binding. Writes to Copy and owned arrays use the same IDs and are exercised separately in [array assignment tests](../../tests/prototype/test_array_assign_and_float_range.py). |
+| `ArrayDetach` | None | — | Ensures unique backing storage for copy-on-write Copy arrays before mutable slicing (`&mut a[..]`). Outside the registered set; verified in `test_stage7_slices.py`. |
+| `MakeSlice` | None | — | Bounds-checked zero-copy slice creation from arrays, `Vec<T>`, or slices; emits `panic.index` on invalid bounds. Outside the registered set; verified in `test_stage7_slices.py` and `test_diagnostics_catalog.py`. |
+| `SliceLen` | None | — | Returns the element length of a `&[T]` or `&mut [T]` slice. Outside the registered set; verified in `test_stage7_slices.py` and `test_diagnostics_catalog.py`. |
+| `SliceIndex` | None | — | Bounds-checked slice element read (`s[i]`), emitting `panic.index` when out of bounds. Outside the registered set; verified in `test_stage7_slices.py` and `test_diagnostics_catalog.py`. |
+| `SliceSet` | None | — | Bounds-checked mutable slice element write (`s[i] = v`), emitting `panic.index` on out-of-bounds and `mir.bind` on assignment while dropping any replaced owned element. Outside the registered set; verified in `test_stage7_slices.py` and `test_diagnostics_catalog.py`. |
 | `MakeStruct` | Indirect | — | Field values of `Guard` constructed in `drop-normal` appear in the destructor audit. Partial construction and enum layouts are separate. |
 | `Field` | Indirect | — | Destructors in `drop-normal` and `unwind-assert` read `self.label` for auditing. |
 | `TakeField` | None | — | Owned field moves and partial moves are outside the registered set. |

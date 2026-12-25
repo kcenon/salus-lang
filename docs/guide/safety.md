@@ -429,7 +429,7 @@ Shared struct parameters (`async fn fetch(client: &Client, n: i32)`) and `&Patie
 | Synchronous `move \|...\|` closures | **Supported** | Captures owned values explicitly by move (`move`). |
 | Scalar `&mut T` (e.g. `&mut i32`) | **Unsupported** | Rejected at `check` (`E_TYPE`: mutable `&mut` reference needs a named struct owner). |
 | Struct interior references | **Unsupported** | Storing `&T` or `&mut T` inside struct fields is not supported (`E_TYPE` / `E_BORROW`). |
-| Slices (`&[T]`, `&mut [T]`) | **Unsupported** | Deferred primitive before v1 (`P1` planned). |
+| Slices (`&[T]`, `&mut [T]`) | **Supported** | Borrowed zero-copy array/`Vec`/sub-slice views (`&a[lo..hi]`, `..=`, open bounds, coercion from `&a`/`&v`/`&mut a`/`&mut v`); non-Copy slices use in-place reads/writes (`s[i].field`, `m[i] = x`), return borrows preserve parameter origin (`E_BORROW`), and mutable slices disallow aliasing (`E_BORROW`). |
 | Borrowing / non-`move` capturing closures & task-spanning borrows | **Unsupported** | Non-`move` closures cannot capture bindings, and `&T` / `&str` borrows cannot be passed into `async move` or `s.spawn(...)` (`E_BORROW`). |
 
 ## Owned Collection: Vec

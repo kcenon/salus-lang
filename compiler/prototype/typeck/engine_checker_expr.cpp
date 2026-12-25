@@ -309,7 +309,8 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
                     const Type* expect) {
     using K = Expr::Kind;
     if (expect && e.kind != K::Coalesce && e.kind != K::OptionalChain && e.kind != K::If && e.kind != K::Match &&
-        e.kind != K::IfLet && e.kind != K::Block && e.kind != K::Loop)
+        e.kind != K::IfLet && e.kind != K::Block && e.kind != K::Loop &&
+        !(e.kind == K::Unary && expect->kind == Kind::Slice))
         expect = literal_context(*expect);
     // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
     // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
@@ -624,6 +625,7 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                     }
                     ExprInfo info;
                     info.type = prefix_exits ? simple_type(Kind::Never) : std::move(type);
+                    if (!prefix_exits) info.param_borrow = analysis_.exprs.at(&single_value(e.body.back())).param_borrow;
                     info.prelim_statements_exit = prefix_exits;
                     info.prelim_scope_level = block_level;
                     return record(e, std::move(info));
@@ -661,6 +663,10 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
         }
         ExprInfo info;
         info.type = std::move(type);
+        if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail && !e.body.back().values.empty()) {
+            const auto tail_it = analysis_.exprs.find(&e.body.back().values.front());
+            if (tail_it != analysis_.exprs.end()) info.param_borrow = tail_it->second.param_borrow;
+        }
         info.prelim_statements_exit = prefix_exits;
         info.prelim_scope_level = scope_level(local);
         return record(e, std::move(info));
@@ -941,11 +947,26 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             if (second.kind != Kind::Never && is_protected(first) != is_protected(second)) {
                 fail(else_arm.pos, "E_PHI", "both branches of an `if` must keep patient data protected");
             }
+            if (second.kind == Kind::Slice && first.kind == Kind::Slice &&
+                (!expect || !expect->mutable_slice) && first.mutable_slice && !second.mutable_slice &&
+                first.element && second.element &&
+                same_type(slice_type(*first.element, false), slice_type(*second.element, false))) {
+                first.mutable_slice = false;
+                first.exclusive_structure = false;
+            }
             require_assignable(first, second, else_arm.pos, "`else` branch");
             result = join_types(first, second);
         }
     }
-    return record(e, condition.kind == Kind::Never ? condition : result);
+    ExprInfo if_info;
+    if_info.type = condition.kind == Kind::Never ? condition : result;
+    if (if_info.type.kind == Kind::Slice && e.args.size() == 3) {
+        const auto& ti = analysis_.exprs.at(&e.args[1]);
+        const auto& ei = analysis_.exprs.at(&e.args[2]);
+        if_info.param_borrow = (ti.type.kind == Kind::Never || ti.param_borrow) &&
+                               (ei.type.kind == Kind::Never || ei.param_borrow);
+    }
+    return record(e, std::move(if_info));
 }
 
 void Checker::check_scalar_pattern(const Pattern& p, const Type& t) {
@@ -1394,7 +1415,9 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
     Type sequence;
     std::optional<VectorLoan> loan;
     if (e.for_await) require_task_context(*e.for_await, "`for await`");
-    if (!e.for_await && cell_address(iterable)) {
+    if (!e.for_await && cell_address(iterable) &&
+        !(iterable.args.front().kind == Expr::Kind::Index && iterable.args.front().args.size() == 2 &&
+          iterable.args.front().args[1].kind == Expr::Kind::Range)) {
         const Expr& owner = iterable.args.front();
         const Type source = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
         if (source.kind == Kind::Struct && source.structure->vector_element) {
@@ -1421,6 +1444,24 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         element = *sequence.structure->vector_element;
     } else if (sequence.kind == Kind::Array) {
         element = *sequence.element;
+    } else if (sequence.kind == Kind::Slice) {
+        element = *sequence.element;
+        const Expr* target = &iterable;
+        while (target->kind == Expr::Kind::Unary && (target->text == "&" || target->text == "&mut")) {
+            target = &target->args.front();
+        }
+        if (target->kind == Expr::Kind::Index && target->args.size() == 2 &&
+            target->args[1].kind == Expr::Kind::Range) {
+            target = &target->args.front();
+        }
+        const Expr& root_expr = place_root(*target);
+        if (root_expr.kind == Expr::Kind::Name) {
+            if (const Type* base_t = analysis_.exprs.contains(target) ? &analysis_.exprs.at(target).type : nullptr;
+                base_t && base_t->kind == Kind::Struct && base_t->structure && base_t->structure->vector_element) {
+                VectorLoan candidate = vector_place(*target, scope);
+                if (candidate.root) loan = std::move(candidate);
+            }
+        }
     } else if (sequence.kind == Kind::Range) {
         element = simple_type(Kind::Int32);
     } else if (sequence.kind == Kind::Never) {
@@ -1428,11 +1469,13 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         infer_pattern_type(element, patterns);
     } else {
         fail(iterable.pos, is_protected(sequence) ? "E_PHI" : "E_TYPE",
-             "`for` expects a fixed array [T; N], Range<i32> or shared Vec (`&values`), found " + type_text(sequence));
+             "`for` expects a fixed array [T; N], Range<i32>, slice (&[T]/&mut [T]), or shared Vec (`&values`), found " +
+                 type_text(sequence));
     }
     PatternDomain domain = domain_for(element, iterable.pos);
     bool reachable = false;
-    const Scope body = check_alternatives(patterns, domain, scope, false, reachable, loan.has_value());
+    const Scope body = check_alternatives(patterns, domain, scope, false, reachable,
+                                          loan.has_value() || sequence.kind == Kind::Slice);
     if (const auto missing = domain.missing()) {
         fail(patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove for pattern covers " :
              "refutable for pattern: missing ") + domain.witness(*missing) +
@@ -1695,7 +1738,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             is_retypable_integer_literal_tree(expression);
         if (provisional_int) seen_provisional_i32 = true;
         else integer |= value.kind == Kind::Int32;
-        if ((!context || context == cast_expect_) && value.kind == Kind::Array) {
+        if ((!context || context == cast_expect_) && (value.kind == Kind::Array || value.kind == Kind::Slice)) {
             context = &analysis_.exprs.at(&expression).type;
         } else if ((!context || context == cast_expect_) && !e.implicit_else &&
                    (value.kind == Kind::Int8 || value.kind == Kind::Int16 || value.kind == Kind::Int32 ||
@@ -1732,11 +1775,24 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         if (is_protected(result) != is_protected(value))
             fail(arm.pos, "E_PHI", conditional ? "both branches of an `if let` must keep patient data protected" :
                                                "all match arms must keep patient data protected");
+        if (result.kind == Kind::Slice && value.kind == Kind::Slice &&
+            (!expect || !expect->mutable_slice) && result.mutable_slice && !value.mutable_slice &&
+            result.element && value.element &&
+            same_type(slice_type(*result.element, false), slice_type(*value.element, false))) {
+            result.mutable_slice = false;
+            result.exclusive_structure = false;
+        }
         require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
         result = join_types(result, value);
     }
     ExprInfo info;
     info.type = subject.kind == Kind::Never ? subject : result;
+    if (info.type.kind == Kind::Slice) {
+        info.param_borrow = !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            const auto& ai = analysis_.exprs.at(&e.args[arm.value]);
+            return ai.type.kind == Kind::Never || ai.param_borrow;
+        });
+    }
     info.prelim_scope_level = scope_level(scope) + 1;
     return record(e, std::move(info));
 }
@@ -1957,7 +2013,7 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         if (read) read_binding(*type);
         if (type->kind == Kind::Closure && type->shared_structure)
             fail(e.pos, "E_BORROW", "a Fn callback can only be called or passed to a scoped Fn parameter");
-        if (type->shared_structure && !shared_observation) {
+        if (type->shared_structure && type->kind != Kind::Slice && !shared_observation) {
             if (type->kind == Kind::PatientId)
                 fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
             fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
@@ -1973,6 +2029,12 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         }
         ExprInfo info;
         info.type = *type;
+        if (in_contract_ && predicate_outer_ && info.type.exclusive_structure &&
+            predicate_outer_->find(e.text) == type) {
+            info.type.exclusive_structure = false;
+            if (info.type.kind == Kind::Slice) info.type.mutable_slice = false;
+        }
+        info.param_borrow = type->param_borrow;
         info.mutable_binding = type->is_mutable;
         info.i8_literal = type->constant_i8;
         info.i16_literal = type->constant_i16;
@@ -2218,12 +2280,120 @@ Type Checker::check_dereference(const Expr& e, const Scope& scope) {
          " binding of a pattern on a borrowed value");
 }
 
+Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut, const Type* expect) {
+    (void)expect;
+    const Expr& operand = e.args.front();
+    const bool has_range = operand.kind == Expr::Kind::Index && operand.args.size() == 2 &&
+                           operand.args[1].kind == Expr::Kind::Range;
+    const Expr& base = has_range ? operand.args[0] : operand;
+    const Expr& root = place_root(base);
+    const Type base_type = base.kind == Expr::Kind::Name && shared_structure_place(base, scope)
+        ? check_name(base, scope, true)
+        : check_expr(base, scope);
+    if (base_type.kind == Kind::Phi) {
+        fail(e.pos, "E_PHI",
+             "protected " + type_text(base_type) +
+                 " cannot be sliced; patient data cannot be extracted or inspected");
+    }
+    const bool is_array = base_type.kind == Kind::Array;
+    const bool is_vec = base_type.kind == Kind::Struct && base_type.structure && base_type.structure->vector_element;
+    const bool is_slice = base_type.kind == Kind::Slice;
+    if (base_type.kind != Kind::Never && !is_array && !is_vec && !is_slice) {
+        fail(e.pos, "E_TYPE",
+             "cannot take a slice of `" + type_text(base_type) +
+                 "`; only arrays `[T; N]`, `Vec<T>`, and slices can be sliced");
+    }
+    const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+    if (root.kind != Expr::Kind::Name || !binding) {
+        fail(e.pos, "E_BORROW", "cannot take a slice of a temporary value");
+    }
+    if (is_mut) {
+        if (is_slice && !base_type.mutable_slice) {
+            fail(e.pos, "E_BORROW",
+                 "cannot mutably borrow shared slice `" + type_text(base_type) + "`");
+        }
+        if (!is_slice && !binding->is_mutable && !binding->exclusive_structure) {
+            fail(e.pos, "E_BORROW",
+                 "cannot mutably borrow immutable binding `" + root.text + "`; declare it with `var`");
+        }
+        if (in_contract_ && predicate_outer_->find(root.text) == binding) {
+            fail(e.pos, "E_TYPE",
+                 "a contract or assert predicate cannot mutably borrow an enclosing binding");
+        }
+    }
+    bool any_never = base_type.kind == Kind::Never;
+    if (has_range) {
+        const Expr& range = operand.args[1];
+        const Type i32 = simple_type(Kind::Int32);
+        for (const Expr& bound : range.args) {
+            const Type bt = check_expected(bound, scope, i32);
+            require_assignable(i32, bt, bound.pos, "slice range bound");
+            if (bt.kind == Kind::Never) any_never = true;
+        }
+        ExprInfo range_info;
+        range_info.type = simple_type(Kind::Range);
+        record(range, std::move(range_info));
+    }
+    if (any_never) {
+        ExprInfo info;
+        info.type = simple_type(Kind::Never);
+        info.slice_source = is_array ? ExprInfo::SliceSource::Array
+                                     : (is_vec ? ExprInfo::SliceSource::Vec : ExprInfo::SliceSource::Slice);
+        info.slice_coercion = !has_range;
+        return record(e, std::move(info));
+    }
+    const Type elem = is_vec ? *base_type.structure->vector_element : *base_type.element;
+    Type result = slice_type(elem, is_mut);
+    if (has_range) {
+        ExprInfo idx_info;
+        idx_info.type = result;
+        record(operand, std::move(idx_info));
+    }
+    ExprInfo info;
+    info.type = std::move(result);
+    info.slice_source = is_array ? ExprInfo::SliceSource::Array
+                                 : (is_vec ? ExprInfo::SliceSource::Vec : ExprInfo::SliceSource::Slice);
+    info.slice_coercion = !has_range;
+    info.param_borrow = binding->param_borrow;
+    return record(e, std::move(info));
+}
+
 Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
     const std::string op = compact(e.text);
     if (op == "*") return check_dereference(e, scope);
-    if (op == "&") {
+    if (op == "&" || op == "&mut") {
+        const bool is_mut = op == "&mut";
         const Expr& operand = e.args.front();
-        const Type value = check_expr(operand, scope);
+        if (operand.kind == Expr::Kind::Index && operand.args.size() == 2 &&
+            operand.args[1].kind == Expr::Kind::Range) {
+            return check_slice_borrow(e, scope, is_mut, expect);
+        }
+        if (is_mut) {
+            const Type target_t = operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
+                ? check_name(operand, scope, true)
+                : check_expr(operand, scope);
+            if (target_t.kind == Kind::Array || target_t.kind == Kind::Slice ||
+                (expect && expect->kind == Kind::Slice &&
+                 target_t.kind == Kind::Struct && target_t.structure && target_t.structure->vector_element)) {
+                return check_slice_borrow(e, scope, true, expect);
+            }
+            if (target_t.kind == Kind::Struct && !is_enum(target_t)) {
+                fail(e.pos, "E_BORROW", "a mutable &mut reference is only allowed as an argument or local reference binding");
+            }
+            if (expect && expect->kind == Kind::Slice) {
+                return check_slice_borrow(e, scope, true, expect);
+            }
+            fail(e.pos, "E_TYPE", "unsupported unary operator `&mut`");
+        }
+        const Type value = expect && expect->kind == Kind::Slice &&
+                operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
+            ? check_name(operand, scope, true)
+            : check_expr(operand, scope);
+        if (value.kind == Kind::Array || value.kind == Kind::Slice ||
+            (expect && expect->kind == Kind::Slice &&
+             value.kind == Kind::Struct && value.structure && value.structure->vector_element)) {
+            return check_slice_borrow(e, scope, false, expect);
+        }
         if (value.kind == Kind::PatientId)
             fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as an argument for a shared parameter");
         if (value.kind == Kind::Struct)
@@ -2317,7 +2487,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const Expr& target = e.args.front();
     const bool field = target.kind == Expr::Kind::Field;
     const bool indexed = target.kind == Expr::Kind::Index;
-    const Expr& root = indexed ? place_root(target.args.front()) : field_root(target);
+    const Expr& root = (field || indexed) ? place_root(target) : field_root(target);
     if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
@@ -2340,8 +2510,11 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
             ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
         const bool is_vec = seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element;
         const bool is_array = seq_type.kind == Kind::Array;
-        if (!is_vec && !is_array)
-            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable array `[T; N]` or `Vec<T>`");
+        const bool is_slice = seq_type.kind == Kind::Slice;
+        if (!is_vec && !is_array && !is_slice)
+            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable array `[T; N]`, `Vec<T>`, or `&mut [T]`");
+        if (is_slice && !seq_type.mutable_slice)
+            fail(target.pos, "E_BORROW", "cannot assign to element of shared slice `&[T]`; use `&mut [T]`");
         if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
             fail(target.pos, "E_TYPE",
                  is_array ? "cannot assign to element of immutable array; declare it with `var`"
@@ -2526,6 +2699,9 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (left.kind == Kind::Never || right.kind == Kind::Never) return record(e, simple_type(Kind::Never));
 
     if (comparison) {
+        if (left.kind == Kind::Slice || right.kind == Kind::Slice) {
+            fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
+        }
         if (equality &&
             ((is_option(left) && is_option(right)) ||
              (is_checked_result(left) && is_checked_result(right)) ||
@@ -2837,6 +3013,9 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
     if (e.args.size() != 2) {
         fail(e.pos, "E_TYPE", "malformed index expression");
     }
+    if (e.args[1].kind == Expr::Kind::Range) {
+        fail(e.pos, "E_TYPE", "a slice range requires a borrow; write `&a[...]` or `&mut a[...]`");
+    }
     // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다. 공유 매개변수로 받은 Vec도 첨자로 읽을 수 있다.
     const Expr& target = e.args[0];
     const Type receiver = target.kind == Expr::Kind::Name && shared_structure_place(target, scope)
@@ -2844,16 +3023,18 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
     const Type index = check_expr(e.args[1], scope, true);
     require_value(receiver, e.args[0].pos, "indexing");
     const bool vector = receiver.kind == Kind::Struct && receiver.structure->vector_element;
-    if (receiver.kind != Kind::Never && receiver.kind != Kind::Array && !vector) {
+    const bool slice = receiver.kind == Kind::Slice;
+    if (receiver.kind != Kind::Never && receiver.kind != Kind::Array && !vector && !slice) {
         if (is_protected(receiver)) {
             fail(e.pos, "E_PHI",
                  "protected " + type_text(receiver) +
                      " cannot be indexed; patient data cannot be extracted or inspected");
         }
         fail(e.pos, "E_TYPE",
-             "cannot index " + type_text(receiver) + "; only arrays `[T;N]` and `Vec<T>` can be indexed");
+             "cannot index " + type_text(receiver) + "; only arrays `[T;N]`, `Vec<T>`, and slices can be indexed");
     }
-    require_assignable(simple_type(Kind::Int32), index, e.args[1].pos, vector ? "Vec index" : "array index");
+    require_assignable(simple_type(Kind::Int32), index, e.args[1].pos,
+                       vector ? "Vec index" : (slice ? "slice index" : "array index"));
     if (receiver.kind == Kind::Never || index.kind == Kind::Never) {
         return record(e, simple_type(Kind::Never));
     }
@@ -2998,6 +3179,9 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     if (source.kind == Kind::Cell || target.kind == Kind::Cell) {
         require_assignable(target, source, e.pos, "Cell cast");
         return record(e, std::move(info));
+    }
+    if (source.kind == Kind::Slice || target.kind == Kind::Slice) {
+        fail(e.pos, "E_TYPE", "cannot cast slice type `" + type_text(source) + "`");
     }
     if (source.kind == Kind::Range || target.kind == Kind::Range ||
         source.kind == Kind::Array || target.kind == Kind::Array ||

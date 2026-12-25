@@ -113,4 +113,15 @@ Array* salus_array_for_write(Array* array, std::int32_t logical_length, std::int
     return salus_array_clone(array, logical_length);
 }
 
+void* salus_array_slice_data(Array* array, std::int32_t offset, std::int32_t length) {
+    if (!array || length <= 0 || array->cells.empty()) return nullptr;
+    const std::size_t idx = array->cells.size() == 1 ? 0 : static_cast<std::size_t>(offset);
+    return &array->cells.at(idx);
+}
+
+std::int32_t salus_array_slice_stride(Array* array) {
+    if (!array || array->cells.size() <= 1) return 0;
+    return static_cast<std::int32_t>(sizeof(salus::native::Cell));
+}
+
 } // extern "C"
