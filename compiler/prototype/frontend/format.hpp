@@ -40,6 +40,7 @@ struct ConcreteSyntax {
 };
 
 Pieces parse_pieces(std::string_view source);
+std::string mask_non_code(std::string_view source);
 ConcreteSyntax parse_concrete(std::string_view source);
 std::string format(std::string_view source, std::string_view indent);
 

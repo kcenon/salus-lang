@@ -906,6 +906,12 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 berry_edits,
             )
             self.assertTrue(all(ed["newText"] == "Berry" for ed in berry_edits))
+            shadow_berry_edits = fruit_res[38]["result"]["changes"].get(shadow_uri, [])
+            self.assertEqual(
+                [(ed["range"]["start"]["line"], ed["range"]["start"]["character"], ed["range"]["end"]["character"]) for ed in shadow_berry_edits],
+                [(1, 14, 19)],
+                shadow_berry_edits,
+            )
             for rid in (50, 51):
                 changes = fruit_res[rid]["result"]["changes"]
                 self.assertEqual(set(changes.keys()), {shadow_uri}, fruit_res[rid])
@@ -941,6 +947,297 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertTrue(len(edits) >= 2 and all(ed["newText"] == new_id for ed in edits))
             self.assertIn("error", local_res[15])
             self.assertEqual(local_res[15]["error"]["code"], -32602)
+
+    def test_stage7a_r6_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Contextual aggregate & unit arithmetic casts + nested/mixed widening (M1, M2, m1)
+            cast_src = (
+                "module r6_casts;\n"
+                "fn make_ok() -> Result<i32> {\n"
+                "    (Ok(()) as Result<void>)?;\n"
+                "    Ok(1)\n"
+                "}\n"
+                "fn main() {\n"
+                "    let okv = make_ok();\n"
+                "    match okv {\n"
+                "        Ok(v) => io::println(v),\n"
+                "        Err(_) => io::println(0),\n"
+                "    }\n"
+                "    let opt = Some([10, 20]) as Option<[i32; 2]>;\n"
+                "    match opt {\n"
+                "        Some(a) => io::println(a[0] + a[1]),\n"
+                "        None => io::println(0),\n"
+                "    }\n"
+                "    let nonev = None as Option<i32>;\n"
+                "    io::println(nonev.is_none());\n"
+                "    let tup = (4, 5) as (i32, i32);\n"
+                "    io::println(tup.0 + tup.1);\n"
+                "    let ms_val: i32[ms] = (1[s] + 2[s]) as i32[ms];\n"
+                "    io::println(ms_val == 3000[ms]);\n"
+                "    let f32_u: f32[mg] = (1.5[mg] + 2.0[mg]) as f32[mg];\n"
+                "    io::println(f32_u == 3.5[mg]);\n"
+                "    let n: i32 = 12;\n"
+                "    let w64: i64 = (4 & n.into()) as i64;\n"
+                "    io::println(w64);\n"
+                "    let f: f32 = 2.5;\n"
+                "    let c32: f32 = (if true { 1 } else { f }) as f32;\n"
+                "    io::println(c32 == 1.0);\n"
+                "    let c64: f64 = ((1 + 2) + f) as f64;\n"
+                "    io::println(c64 == 5.5);\n"
+                "    let s: i8 = 3;\n"
+                "    let i_a: i16 = (if true { 1 } else { s }) as i16;\n"
+                "    let i_b: i16 = (if false { s } else { 4 }) as i16;\n"
+                "    let i_c: i32 = (if true { s } else { 5 }) as i32;\n"
+                "    let l_a: i16 = (7 % loop { break s; }) as i16;\n"
+                "    let l_b: i64 = (1 + loop { break s; }) as i64;\n"
+                "    let l_c: f64 = (1 + loop { break s; }) as f64;\n"
+                "    let m_a: i16 = (match true { true => 1, false => s }) as i16;\n"
+                "    io::println(i_a + i_b + l_a);\n"
+                "    io::println(i_c);\n"
+                "    io::println(l_b);\n"
+                "    io::println(l_c == 4.0);\n"
+                "    io::println(m_a);\n"
+                "}\n"
+            )
+            cast_file = self.write_case(root, "r6_casts.sal", cast_src)
+            self.assert_three_engines(
+                cast_file,
+                "1\n30\ntrue\n9\ntrue\ntrue\n4\ntrue\ntrue\n6\n3\n4\ntrue\n1\n",
+            )
+
+            # Consolidated struct/impl type-parameter validation error ordering (N1)
+            for name, code, msg in (
+                ("bad_struct_tp.sal", "module bad_struct_tp;\nstruct S<Option> { x: Option; }\nfn main() {}\n",
+                 "choose a struct type parameter distinct from built-in types"),
+                ("bad_struct_prim.sal", "module bad_struct_prim;\nstruct S<i32> { x: i32; }\nfn main() {}\n",
+                 "conflicts with a built-in type"),
+                ("bad_impl_tp.sal", "module bad_impl_tp;\nconcept C { fn g(self); }\nstruct S { x: i32; }\nimpl<Option> C for S { fn g(self) {} }\nfn main() {}\n",
+                 "choose an impl type parameter distinct from built-in types"),
+            ):
+                p = self.write_case(root, name, code)
+                r = self.run_salus("check", str(p))
+                self.assertNotEqual(r.returncode, 0, name)
+                self.assertIn(msg, r.stderr, name)
+
+            # 2. LSP parser-derived masking, shadowing, export refs, explicit alias, fn<T> binders (M3, m2-m7)
+            lsp_dir = root / "lsp_r6"
+            lsp_dir.mkdir()
+
+            def utf16_col(line_text: str, marker: str, occurrence: int = 0) -> int:
+                idx = -1
+                start = 0
+                for _ in range(occurrence + 1):
+                    idx = line_text.index(marker, start)
+                    start = idx + 1
+                return len(line_text[:idx].encode("utf-16-le")) // 2
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # M3 + m2 + m7
+            mod_m = lsp_dir / "m.sal"
+            mod_m_src = (
+                "module m;\n"
+                "export fn mg() -> i32 { 1 }\n"
+                "export fn U() -> i32 { 2 }\n"
+                "export fn abc() -> i32 { 3 }\n"
+            )
+            mod_m.write_text(mod_m_src, encoding="utf-8")
+            mod_m_uri = mod_m.as_uri()
+
+            app_m = lsp_dir / "app_m.sal"
+            app_m_src = (
+                "module app_m;\n"
+                "import m.{mg, U, abc};\n"
+                "type Dose = f64[mg];\n"
+                "fn main() {\n"
+                "    let n: Dose = 10.0 [mg];\n"
+                "    let f64 = [10, 20, 30];\n"
+                "    io::println(mg());\n"
+                "    io::println(f\"1[{U()}] {U()}\");\n"
+                "    io::println(f64[U()-3]);\n"
+                "    let ch: char = 'U';\n"
+                "    let unit_uc = 1.0 [[hnsf'U]];\n"
+                "    let esc = \"\\u{abc}\";\n"
+                "    io::println(n);\n"
+                "    io::println(ch);\n"
+                "    io::println(unit_uc);\n"
+                "    io::println(esc);\n"
+                "    io::println(abc());\n"
+                "}\n"
+            )
+            app_m.write_text(app_m_src, encoding="utf-8")
+            app_m_uri = app_m.as_uri()
+            app_lines = app_m_src.splitlines()
+
+            res_m = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": lsp_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": mod_m_uri, "languageId": "salus", "version": 1, "text": mod_m_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_m_uri, "languageId": "salus", "version": 1, "text": app_m_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": mod_m_uri}, "position": {"line": 1, "character": 10}, "newName": "g"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": mod_m_uri}, "position": {"line": 2, "character": 10}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": app_m_uri}, "position": {"line": 9, "character": utf16_col(app_lines[9], "U'")}, "newName": "W"}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": app_m_uri}, "position": {"line": 10, "character": utf16_col(app_lines[10], "U]]")}, "newName": "W"}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": app_m_uri}, "position": {"line": 11, "character": utf16_col(app_lines[11], "abc}")}, "newName": "xyz"}},
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+
+            mg_app_edits = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in res_m[2]["result"]["changes"][app_m_uri])
+            self.assertEqual(
+                mg_app_edits,
+                [(1, 10, 12), (6, utf16_col(app_lines[6], "mg()"), utf16_col(app_lines[6], "mg()") + 2)],
+                mg_app_edits,
+            )
+            u_app_edits = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in res_m[3]["result"]["changes"][app_m_uri])
+            u_l7_a = utf16_col(app_lines[7], "U()", 0)
+            u_l7_b = utf16_col(app_lines[7], "U()", 1)
+            u_l8 = utf16_col(app_lines[8], "U()-3")
+            self.assertEqual(
+                u_app_edits,
+                [(1, 14, 15), (7, u_l7_a, u_l7_a + 1), (7, u_l7_b, u_l7_b + 1), (8, u_l8, u_l8 + 1)],
+                u_app_edits,
+            )
+            for rid in (4, 5, 6):
+                self.assertIsNone(res_m[rid]["result"], f"cursor inside literal/unit/escape id={rid}: {res_m[rid]}")
+
+            # m3 wildcard shadowing + unshadowed call in same file
+            wild_dir = root / "lsp_wild"
+            wild_dir.mkdir()
+            w_exp = wild_dir / "fruit_w.sal"
+            w_exp_src = "module fruit_w;\nexport fn Fruit() -> i32 { 7 }\n"
+            w_exp.write_text(w_exp_src, encoding="utf-8")
+            w_exp_uri = w_exp.as_uri()
+            w_imp = wild_dir / "app_w.sal"
+            w_imp_src = (
+                "module app_w;\n"
+                "import fruit_w.*;\n"
+                "fn f(Fruit: i32) -> i32 { Fruit }\n"
+                "fn g() -> i32 { Fruit() }\n"
+            )
+            w_imp.write_text(w_imp_src, encoding="utf-8")
+            w_imp_uri = w_imp.as_uri()
+            res_w = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": wild_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_exp_uri, "languageId": "salus", "version": 1, "text": w_exp_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_imp_uri, "languageId": "salus", "version": 1, "text": w_imp_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": w_exp_uri}, "position": {"line": 1, "character": 10}, "newName": "Berry"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            w_imp_edits = [(e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in res_w[2]["result"]["changes"][w_imp_uri]]
+            self.assertEqual(w_imp_edits, [(3, 16, 21)], w_imp_edits)
+
+            # m4 same-module export ref rename + m5 `import h.{foo as foo};` + m6 `fn id<T>` with `import h.{T};`
+            rel_dir = root / "lsp_rel"
+            rel_dir.mkdir()
+            h_rel = rel_dir / "h.sal"
+            h_rel_src = (
+                "module h;\n"
+                "export fn U() -> i32 { 1 }\n"
+                "fn helper() -> i32 { U() }\n"
+                "export fn foo() -> i32 { 2 }\n"
+                "export struct T { v: i32; }\n"
+            )
+            h_rel.write_text(h_rel_src, encoding="utf-8")
+            h_rel_uri = h_rel.as_uri()
+            imp_w = rel_dir / "imp_w.sal"
+            imp_w_src = "module imp_w;\nimport h.*;\nfn main() { io::println(U()); }\n"
+            imp_w.write_text(imp_w_src, encoding="utf-8")
+            imp_w_uri = imp_w.as_uri()
+            res_rel1 = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": rel_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_rel_uri, "languageId": "salus", "version": 1, "text": h_rel_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": imp_w_uri, "languageId": "salus", "version": 1, "text": imp_w_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_rel_uri}, "position": {"line": 2, "character": 21}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_rel_uri}, "position": {"line": 2, "character": 21}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertIn("error", res_rel1[2], res_rel1[2])
+            self.assertEqual(res_rel1[2]["error"]["code"], -32602)
+            self.assertIn(imp_w_uri, res_rel1[3]["result"]["changes"], res_rel1[3])
+
+            # Replace imp_w with `foo as foo` and `fn id<T>` files for clean isolated checks (m5, m6)
+            imp_w.unlink()
+            al_p = rel_dir / "aliased.sal"
+            al_src = (
+                "module aliased;\n"
+                "import h.{foo as foo, T};\n"
+                "fn id<T>(x: T) -> T { x }\n"
+                "fn main() { io::println(foo()); }\n"
+            )
+            al_p.write_text(al_src, encoding="utf-8")
+            al_uri = al_p.as_uri()
+            res_rel2 = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": rel_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_rel_uri, "languageId": "salus", "version": 1, "text": h_rel_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": al_uri, "languageId": "salus", "version": 1, "text": al_src}}},
+                # m5: rename foo -> baz, foo -> i8 (legal since alias is preserved)
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_rel_uri}, "position": {"line": 3, "character": 10}, "newName": "baz"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_rel_uri}, "position": {"line": 3, "character": 10}, "newName": "i8"}},
+                # m5 cursor on `as foo` and `foo()` in body
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": al_uri}, "position": {"line": 1, "character": 17}, "newName": "qux"}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": al_uri}, "position": {"line": 3, "character": 25}, "newName": "qux"}},
+                # m6: rename fn id<T> binder `T` -> Option (reject) and `T` -> `U` (local fn only, not h.sal)
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": al_uri}, "position": {"line": 2, "character": 6}, "newName": "Option"}},
+                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/rename", "params": {"textDocument": {"uri": al_uri}, "position": {"line": 2, "character": 6}, "newName": "U"}},
+                {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            al_baz_edits = [(e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in res_rel2[2]["result"]["changes"][al_uri]]
+            self.assertEqual(al_baz_edits, [(1, 10, 13)], al_baz_edits)
+            self.assertIn("result", res_rel2[3], res_rel2[3])
+            self.assertEqual(res_rel2[3]["result"]["changes"][al_uri][0]["newText"], "i8")
+            self.assertIsNone(res_rel2[4]["result"], res_rel2[4])
+            self.assertIsNone(res_rel2[5]["result"], res_rel2[5])
+            self.assertIn("error", res_rel2[6], res_rel2[6])
+            self.assertEqual(res_rel2[6]["error"]["code"], -32602)
+            self.assertEqual(set(res_rel2[7]["result"]["changes"].keys()), {al_uri}, res_rel2[7])
+            fn_t_edits = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in res_rel2[7]["result"]["changes"][al_uri])
+            self.assertEqual(fn_t_edits, [(2, 6, 7), (2, 12, 13), (2, 18, 19)], fn_t_edits)
+
+            # 3. bindgen m8, m9, m10
+            bg_ok = root / "ok.h"
+            bg_ok.write_text("void f(int size_t);\nvoid g(int *int32_t);\n", encoding="utf-8")
+            r_bg_ok = self.run_salus("bindgen", str(bg_ok))
+            self.assertEqual(r_bg_ok.returncode, 0, r_bg_ok.stderr)
+            self.assertIn("fn f(size_t: i32);", r_bg_ok.stdout)
+            self.assertIn("fn g(int32_t: *mut i32);", r_bg_ok.stdout)
+
+            for bad_h_name, bad_h_text in (
+                ("arr.h", "void f(short unsigned xs[4]);\n"),
+                ("void2.h", "void f(int x, void);\n"),
+                ("void_param.h", "void f(void x);\n"),
+            ):
+                bp = root / bad_h_name
+                bp.write_text(bad_h_text, encoding="utf-8")
+                rb = self.run_salus("bindgen", str(bp))
+                self.assertNotEqual(rb.returncode, 0, f"{bad_h_name} unexpectedly succeeded:\n{rb.stdout}")
+                self.assertIn("E_SYNTAX", rb.stderr, bad_h_name)
 
 
 if __name__ == "__main__":

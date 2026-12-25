@@ -308,6 +308,13 @@ private:
         symbols[id].test_id = fn.trace.test_id;
         function_ids_.emplace(&fn, id);
         if (parent < 0) declare(functions_, fn.name, id);
+        if (fn.type_parameter && !fn.uses_receiver_type_parameter) {
+            for (const auto& binder : fn.all_type_parameters()) {
+                const int symbol = add(binder.name, "type parameter " + binder.name, TypeParameter, binder.pos, id);
+                marker_symbols_[binder.name].emplace_back(
+                    Span{symbols[symbol].selection.end, symbols[id].range.end}, symbol);
+            }
+        }
     }
     void local(Scope& scope, const std::string& name, const std::string& description, Position anchor, int parent) {
         const int id = add(name, description, Variable, anchor, parent);

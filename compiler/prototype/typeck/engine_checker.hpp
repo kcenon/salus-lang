@@ -145,6 +145,7 @@ private:
         bool any = false;                 // 이 반복문을 끝내는 break가 있다.
         bool takes_value = false;         // `loop`이다.
         bool want_i32 = false;            // 값 문맥이 정수다.
+        bool expect_is_cast_hint = false; // 캐스트 목표가 전달한 암시적 기대 타입이다.
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
@@ -165,6 +166,7 @@ private:
         const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
         LoopBreaks* loop;
+        const Type* cast_expect;
         int depth;
         bool contract;
         bool phi_map;
@@ -178,7 +180,8 @@ private:
               local_types(c.local_types_), local_functions(c.local_functions_),
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
-              loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
+              loop(std::exchange(c.loop_break_, nullptr)), cast_expect(std::exchange(c.cast_expect_, nullptr)),
+              depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
               owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
@@ -197,6 +200,7 @@ private:
             checker.type_binding_ = type_binding;
             checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
+            checker.cast_expect_ = cast_expect;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
             checker.in_phi_map_ = phi_map;
@@ -2055,6 +2059,7 @@ private:
     bool in_closure_ = false;
     mutable bool checking_test_only_decl_ = false;
     FunctionSet test_only_locals_;
+    const Type* cast_expect_ = nullptr;
     Unit mm_;
 };
 

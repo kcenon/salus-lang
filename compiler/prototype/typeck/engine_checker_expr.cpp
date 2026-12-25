@@ -470,9 +470,10 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             if (expect) infer_result_from(*expect, type, arm.pos);
             return type;
         };
+        const bool soft_expect = !expect || expect == cast_expect_;
         const auto shadows = expect && unresolved_result(*expect) ?
             result_shadowing(scope, e.pos) : ResultShadowing{};
-        const bool literal_else_first = !expect &&
+        const bool literal_else_first = soft_expect &&
             is_integer_literal_tree(then_arm) && !is_integer_literal_tree(else_arm);
         const bool else_first = (expect && unresolved_result(*expect) &&
             needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows)) ||
@@ -482,6 +483,7 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         Type first;
         if (literal_else_first &&
             (second.kind == Kind::Int8 || second.kind == Kind::Int16 || second.kind == Kind::Int64 ||
+             (second.kind == Kind::Float32 && !second.quantity) ||
              is_unsigned_integer(second.kind) || is_i32_quantity(second))) {
             first = check_expected(then_arm, scope, second);
         } else if (literal_else_first && second.kind == Kind::Int32 && !second.quantity) {
@@ -489,15 +491,22 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         } else {
             first = check_arm(then_arm, want_i32, expect);
         }
-        // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
-        if (!else_first) second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32,
-                                           expect ? expect : &first);
-        if (!expect && (first.kind == Kind::Number || (want_i32 && first.kind == Kind::Int32)) &&
+        // 바깥 문맥이 없으면 배열·비리터럴 타입인 첫 분기가 둘째 분기를 안내한다.
+        if (!else_first) {
+            const Type* else_expect =
+                (expect && (!soft_expect || first.kind == Kind::Number || first.kind == Kind::Never ||
+                            (want_i32 && is_integer_literal_tree(then_arm))))
+                    ? expect
+                    : &first;
+            second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32, else_expect);
+        }
+        if (soft_expect && (first.kind == Kind::Number || (want_i32 && first.kind == Kind::Int32)) &&
             !first.quantity && is_integer_literal_tree(then_arm)) {
             if (!want_i32 && second.kind == Kind::Int32 && !second.quantity) {
                 first = check_expr(then_arm, scope, true);
             } else if (second.kind == Kind::Int8 || second.kind == Kind::Int16 ||
-                       second.kind == Kind::Int64 || is_unsigned_integer(second.kind)) {
+                       second.kind == Kind::Int64 || (second.kind == Kind::Float32 && !second.quantity) ||
+                       is_unsigned_integer(second.kind)) {
                 first = check_expected(then_arm, scope, second);
             }
         }
@@ -751,10 +760,13 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
     // 값 식 안의 값 없는 break(`break { if c { break; } 5 }`, `break break;`)도 같은 loop를 끝내므로,
     // 값 식을 검사하기 전에 이 break를 기록해야 그 break가 혼용 검사에 걸린다.
     if (!target.valued) target.valued = e.pos;
-    const Type* context = target.expect ? target.expect : target.value ? &*target.value : nullptr;
+    const Type* context = (target.expect && !target.expect_is_cast_hint)
+        ? target.expect
+        : target.value ? &*target.value : target.expect;
     const Type type = context ? check_expected(value, scope, *context) : check_expr(value, scope, target.want_i32);
     require_value(type, value.pos, "`break`");
-    if (target.expect && type.kind != Kind::Never) require_assignable(*target.expect, type, value.pos, "`break` value");
+    if (target.expect && !target.expect_is_cast_hint && type.kind != Kind::Never)
+        require_assignable(*target.expect, type, value.pos, "`break` value");
     reject_local_text_escape(type, target.level, value.pos);
     if (type.kind == Kind::Never) return;
     if (target.value) {
@@ -770,6 +782,7 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
     breaks.takes_value = true;
     breaks.want_i32 = want_i32;
     breaks.expect = expect && expect->kind != Kind::Void ? expect : nullptr;
+    breaks.expect_is_cast_hint = breaks.expect && expect == cast_expect_;
     breaks.level = scope_level(scope) + 1;
     const LoopTarget target(loop_break_, &breaks);
     const Expr& block = e.args.front();
@@ -977,9 +990,14 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     std::vector<Type> values(e.arms.size());
     std::vector<std::size_t> order;
     for (std::size_t i = 0; i < e.arms.size(); ++i) order.push_back(i);
+    const bool soft_expect = !expect || expect == cast_expect_;
     if (expect && unresolved_result(*expect) && !e.implicit_else) {
         std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
             return !needs_result_context(e.args[e.arms[i].value], result_shadowing(scopes[i], e.pos));
+        });
+    } else if (soft_expect && !e.implicit_else) {
+        std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
+            return !is_integer_literal_tree(e.args[e.arms[i].value]);
         });
     }
     const Type* context = expect;
@@ -996,7 +1014,15 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         reject_local_text_escape(value, scope_level(local), expression.pos);
         if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
         integer |= value.kind == Kind::Int32;
-        if (!context && value.kind == Kind::Array) context = &analysis_.exprs.at(&expression).type;
+        if ((!context || context == cast_expect_) && value.kind == Kind::Array) {
+            context = &analysis_.exprs.at(&expression).type;
+        } else if ((!context || context == cast_expect_) && !e.implicit_else &&
+                   (value.kind == Kind::Int8 || value.kind == Kind::Int16 || value.kind == Kind::Int32 ||
+                    value.kind == Kind::Int64 || (value.kind == Kind::Float32 && !value.quantity) ||
+                    is_unsigned_integer(value.kind) || is_i32_quantity(value)) &&
+                   !is_integer_literal_tree(expression)) {
+            context = &analysis_.exprs.at(&expression).type;
+        }
     }
     Type result = simple_type(Kind::Never);
     if (e.implicit_else)
@@ -1675,7 +1701,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const bool arithmetic_lit_right = (op == "+" || op == "-" || op == "*" || op == "/") &&
                                       is_integer_literal_tree(lhs) &&
                                       !is_integer_literal_tree(rhs) &&
-                                      (!expect || expect->kind == Kind::Float32 ||
+                                      (!expect || expect == cast_expect_ || expect->kind == Kind::Float32 ||
                                        (!expect->quantity &&
                                         (expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
                                          expect->kind == Kind::Int32 || expect->kind == Kind::Int64 ||
@@ -1714,6 +1740,8 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
         left = check_expected(lhs, scope, strip_borrow(right));
     } else if (literal_right_first && right.kind == Kind::Int32 && !right.quantity) {
         left = check_expr(lhs, scope, true);
+    } else if (literal_right_first && right.kind == Kind::Float32 && !right.quantity) {
+        left = check_expected(lhs, scope, strip_borrow(right));
     } else {
         left = check_expr(lhs, scope, integer_context, quantity_context);
     }
@@ -2102,42 +2130,19 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
         (is_bound_type_parameter(e.text) || !is_constexpr_cast_target(target, operand)))
         fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and supported floating-point casts");
-    const auto is_numeric_literal_tree = [](auto& self, const Expr& node) -> bool {
-        if (node.kind == Expr::Kind::Unary) {
-            return (node.text == "-" || node.text == "+") && !node.args.empty() &&
-                   self(self, node.args.front());
-        }
-        if (node.kind == Expr::Kind::Binary && !is_comparison(node.text)) {
-            return node.args.size() == 2 && self(self, node.args[0]) && self(self, node.args[1]);
-        }
-        if (node.kind == Expr::Kind::Block && !node.body.empty() && node.body.back().kind == Statement::Kind::Tail) {
-            return !node.body.back().values.empty() && self(self, node.body.back().values.front());
-        }
-        if (node.kind == Expr::Kind::If && node.args.size() == 3) {
-            return self(self, node.args[1]) && self(self, node.args[2]);
-        }
-        if (node.kind == Expr::Kind::Match || node.kind == Expr::Kind::IfLet) {
-            return !node.arms.empty() && std::ranges::all_of(node.arms, [&](const MatchArm& arm) {
-                return arm.value < node.args.size() && self(self, node.args[arm.value]);
-            });
-        }
-        return node.kind == Expr::Kind::Number && node.unit.empty();
+    struct CastExpectGuard {
+        const Type*& slot;
+        const Type* previous;
+        CastExpectGuard(const Type*& s, const Type* next) : slot(s), previous(std::exchange(s, next)) {}
+        ~CastExpectGuard() { slot = previous; }
     };
-    const bool forward_cast_target =
-        target.kind == Kind::RangeValue ||
-        operand.kind == Expr::Kind::Number ||
-        operand.kind == Expr::Kind::Array ||
-        operand.kind == Expr::Kind::Repeat ||
-        is_integer_literal_tree(operand) ||
-        (target.kind == Kind::Float32 && is_numeric_literal_tree(is_numeric_literal_tree, operand)) ||
-        (operand.kind == Expr::Kind::Unary && (operand.text == "+" || operand.text == "-") &&
-         !operand.args.empty() && operand.args.front().kind == Expr::Kind::Number) ||
-        (operand.kind == Expr::Kind::Method && operand.text == "into") ||
-        special.has_value();
-    const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
-        ? *check_i64_literal(operand, target, false)
-        : forward_cast_target ? check_expected(operand, scope, target)
-                              : check_expr(operand, scope);
+    Type source;
+    if (is_i64_quantity(target) && integer_quantity_literal(operand)) {
+        source = *check_i64_literal(operand, target, false);
+    } else {
+        const CastExpectGuard cast_guard(cast_expect_, &target);
+        source = check_expected(operand, scope, target);
+    }
     if (target.kind == Kind::Void) {
         fail(e.pos, "E_TYPE", "cannot cast to void");
     }

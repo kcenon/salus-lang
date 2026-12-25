@@ -963,14 +963,25 @@ int bindgen_command(int argc, char** argv) {
         return std::string(s.substr(a, b - a + 1));
     };
 
-    auto is_c_type_keyword = [](std::string_view t) {
-        return t == "void" || t == "char" || t == "short" || t == "int" || t == "long" ||
-               t == "signed" || t == "unsigned" || t == "float" || t == "double" ||
-               t == "bool" || t == "_Bool" || t == "const" || t == "volatile" ||
-               t == "restrict" || t == "struct" || t == "union" || t == "enum" ||
-               t == "int8_t" || t == "int16_t" || t == "int32_t" || t == "int64_t" ||
-               t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t" ||
-               t == "size_t";
+    auto is_c_keyword = [](std::string_view t) {
+        return t == "auto" || t == "break" || t == "case" || t == "char" || t == "const" ||
+               t == "continue" || t == "default" || t == "do" || t == "double" || t == "else" ||
+               t == "enum" || t == "extern" || t == "float" || t == "for" || t == "goto" ||
+               t == "if" || t == "inline" || t == "int" || t == "long" || t == "register" ||
+               t == "restrict" || t == "return" || t == "short" || t == "signed" ||
+               t == "sizeof" || t == "static" || t == "struct" || t == "switch" ||
+               t == "typedef" || t == "union" || t == "unsigned" || t == "void" ||
+               t == "volatile" || t == "while" || t == "bool" || t == "_Alignas" ||
+               t == "_Alignof" || t == "_Atomic" || t == "_Bool" || t == "_Complex" ||
+               t == "_Generic" || t == "_Imaginary" || t == "_Noreturn" ||
+               t == "_Static_assert" || t == "_Thread_local";
+    };
+
+    auto is_valid_c_ident = [](std::string_view s) {
+        if (s.empty()) return false;
+        const unsigned char first = static_cast<unsigned char>(s[0]);
+        if (!std::isalpha(first) && s[0] != '_') return false;
+        return std::ranges::all_of(s, [](unsigned char c) { return std::isalnum(c) || c == '_'; });
     };
 
     struct CTypeMap {
@@ -1052,10 +1063,10 @@ int bindgen_command(int argc, char** argv) {
             else if (bk == "bool" || bk == "_Bool") base = "bool";
             else {
                 if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
-                return {std::nullopt, is_c_type_keyword(bk)};
+                return {std::nullopt, is_c_keyword(bk)};
             }
         } else if (base_tokens.size() == 2 && base_tokens[0] == "struct") {
-            if (is_c_type_keyword(base_tokens[1])) {
+            if (is_c_keyword(base_tokens[1])) {
                 if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
                 return {std::nullopt, true};
             }
@@ -1101,7 +1112,7 @@ int bindgen_command(int argc, char** argv) {
                 base = n_unsigned ? "u32" : "i32";
             }
         } else {
-            const bool all_kw = !base_tokens.empty() && std::ranges::all_of(base_tokens, is_c_type_keyword);
+            const bool all_kw = !base_tokens.empty() && std::ranges::all_of(base_tokens, is_c_keyword);
             if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
             return {std::nullopt, all_kw};
         }
@@ -1163,8 +1174,20 @@ int bindgen_command(int argc, char** argv) {
                 const auto comma = params_raw.find(',', pos);
                 std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
                                                                    : params_raw.substr(pos, comma - pos));
+                if (p.empty()) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "malformed empty C parameter in bindgen"});
+                    return exit_diagnosed;
+                }
+                if (p.find('[') != std::string::npos || p.find(']') != std::string::npos) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "unsupported C array declarator '" + p + "' in bindgen; pass a pointer instead"});
+                    return exit_diagnosed;
+                }
                 const auto bare = map_c_type(p, line_no, false);
                 if (bare.mapped) {
+                    if (*bare.mapped == "void") {
+                        report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter in bindgen; only a lone '(void)' parameter list is allowed"});
+                        return exit_diagnosed;
+                    }
                     raw_params.emplace_back("", *bare.mapped);
                 } else if (bare.known_unsupported) {
                     (void)map_c_type(p, line_no, true);
@@ -1177,13 +1200,17 @@ int bindgen_command(int argc, char** argv) {
                     }
                     std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
                     std::string pname = trim_sv(p.substr(psplit + 1));
-                    if (!pname.empty() && is_c_type_keyword(pname)) {
+                    if (!is_valid_c_ident(pname) || is_c_keyword(pname)) {
                         report(path, {{line_no, 1}, "E_SYNTAX", "unsupported C parameter '" + p + "' in bindgen"});
                         return exit_diagnosed;
                     }
                     const auto ptype = map_c_type(ptype_raw, line_no, true);
                     if (!ptype.mapped) return exit_diagnosed;
-                    if (!pname.empty()) used_names.insert(pname);
+                    if (*ptype.mapped == "void") {
+                        report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter '" + p + "' in bindgen"});
+                        return exit_diagnosed;
+                    }
+                    used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
                 }
                 if (comma == std::string::npos) break;

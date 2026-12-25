@@ -162,17 +162,18 @@ public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
                     std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false,
-                    const DocModules* doc_modules = nullptr, bool doc_constants = false)
+                    const DocModules* doc_modules = nullptr, bool doc_constants = false,
+                    bool split_format_pieces = false)
         : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions),
-          doc_modules_(doc_modules), doc_constants_(doc_constants) {
+          doc_modules_(doc_modules), doc_constants_(doc_constants), split_format_pieces_(split_format_pieces) {
         advance();
     }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions,
-           const DocModules* doc_modules)
-        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit),
-          doc_omissions_(doc_omissions), doc_modules_(doc_modules) {}
+           const DocModules* doc_modules, formatting::Pieces* pieces = nullptr, bool split_format_pieces = false)
+        : lexer_(source), locations_(nullptr), pieces_(pieces), diagnostics_(&diagnostics), limit_(limit),
+          doc_omissions_(doc_omissions), doc_modules_(doc_modules), split_format_pieces_(split_format_pieces) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -942,8 +943,13 @@ private:
 
     void report(const Diagnostic& d) {
         record(d);
-        if (lexer_.fault() != Lexer::Fault::None) {  // d는 어휘 진단이다: 잘못된 텍스트를 지나간다
+        const auto fault = lexer_.fault();
+        if (fault != Lexer::Fault::None) {  // d는 어휘 진단이다: 잘못된 텍스트를 지나간다
+            const std::size_t err_begin = lexer_.token_begin();
             if (!lexer_.resume()) throw Stop{};
+            if (pieces_ && (fault == Lexer::Fault::String || fault == Lexer::Fault::Char)) {
+                pieces_->push_back({err_begin, lexer_.offset(), formatting::Role::String});
+            }
             skip_advance();
         }
         if (cur_.kind == Tok::End) throw Stop{};  // 이후 오류는 끝에 관한 것뿐일 것이다
@@ -1136,7 +1142,10 @@ private:
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next(nullptr, split_digits, allow_unit_quote);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(pieces_, split_digits, allow_unit_quote);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            if (pieces_ && next.kind != Tok::End)
+                pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
+                    (next.kind == Tok::String || next.kind == Tok::Char) ? formatting::Role::String : formatting::Role::Ordinary});
             track_group();
             cur_ = std::move(next);
             return;
@@ -3906,16 +3915,45 @@ private:
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         Expr format = make_node(Expr::Kind::Format, pos, {});
+        bool first_piece = true;
 
         for (;;) {
-            FormatPiece piece = lexer_.scan_format_piece(pos);
+            const std::size_t seg_begin = first_piece && pieces_ && !pieces_->empty()
+                ? pieces_->back().begin
+                : lexer_.offset();
+            FormatPiece piece;
+            try {
+                piece = lexer_.scan_format_piece(pos);
+            } catch (const Diagnostic&) {
+                if (split_format_pieces_ && pieces_) {
+                    const std::size_t fail_end = lexer_.offset();
+                    if (first_piece && !pieces_->empty()) {
+                        pieces_->back().end = fail_end;
+                        pieces_->back().role = formatting::Role::String;
+                    } else if (fail_end > seg_begin) {
+                        pieces_->push_back({seg_begin, fail_end, formatting::Role::String});
+                    }
+                }
+                throw;
+            }
+            const std::size_t seg_end = lexer_.offset();
+            if (split_format_pieces_ && pieces_) {
+                const std::size_t mask_end = piece.hole && seg_end > seg_begin ? seg_end - 1 : seg_end;
+                if (first_piece && !pieces_->empty()) {
+                    pieces_->back().end = mask_end;
+                    pieces_->back().role = formatting::Role::String;
+                } else if (mask_end > seg_begin) {
+                    pieces_->push_back({seg_begin, mask_end, formatting::Role::String});
+                }
+            }
+            first_piece = false;
             if (!piece.text.empty()) {
                 format.args.push_back(
                     make_node(Expr::Kind::String, piece.text_pos, std::move(piece.text)));
             }
             if (!piece.hole) {
                 seal(format);
-                finish_raw(count, formatting::Role::String);
+                if (!split_format_pieces_) finish_raw(count, formatting::Role::String);
                 return format;
             }
 
@@ -3966,6 +4004,7 @@ private:
     bool doc_omissions_ = false;
     const DocModules* doc_modules_ = nullptr;
     bool doc_constants_ = false;
+    bool split_format_pieces_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -4069,6 +4108,101 @@ formatting::Pieces formatting::parse_pieces(std::string_view source) {
     Pieces pieces;
     Parser(source, nullptr, &pieces).parse_program(program);
     return pieces;
+}
+
+std::string formatting::mask_non_code(std::string_view source) {
+    std::string masked(source);
+    Pieces pieces;
+    Program program;
+    std::vector<Diagnostic> diagnostics;
+    Parser parser(source, diagnostics, 100000, false, nullptr, &pieces, true);
+    try { parser.check_program(program); }
+    catch (const Stop&) {}
+
+    std::size_t max_covered = 0;
+    auto blank_range = [&](std::size_t lo, std::size_t hi) {
+        lo = std::min(lo, masked.size());
+        hi = std::min(hi, masked.size());
+        for (std::size_t i = lo; i < hi; ++i) {
+            if (masked[i] != '\n' && masked[i] != '\r') masked[i] = ' ';
+        }
+    };
+    for (const Piece& p : pieces) {
+        if (p.end > max_covered && p.end <= masked.size()) max_covered = p.end;
+        if (p.role == Role::LineComment || p.role == Role::BlockComment ||
+            p.role == Role::String || p.role == Role::Unit) {
+            blank_range(p.begin, p.end);
+        }
+    }
+
+    if (max_covered < masked.size()) {
+        enum class TailState { Code, LineComment, BlockComment, StringLit, CharLit };
+        TailState tst = TailState::Code;
+        int tail_depth = 0;
+        for (std::size_t i = max_covered; i < masked.size(); ++i) {
+            const char c = masked[i];
+            const char next = (i + 1 < masked.size()) ? masked[i + 1] : '\0';
+            switch (tst) {
+            case TailState::LineComment:
+                if (c == '\n') tst = TailState::Code;
+                else if (c != '\r') masked[i] = ' ';
+                break;
+            case TailState::BlockComment:
+                if (c == '/' && next == '*') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    ++tail_depth;
+                } else if (c == '*' && next == '/') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    if (--tail_depth == 0) tst = TailState::Code;
+                } else if (c != '\n' && c != '\r') {
+                    masked[i] = ' ';
+                }
+                break;
+            case TailState::StringLit:
+                if (c != '\n' && c != '\r') masked[i] = ' ';
+                if (c == '\\' && i + 1 < masked.size()) {
+                    ++i;
+                    if (masked[i] != '\n' && masked[i] != '\r') masked[i] = ' ';
+                } else if (c == '"') {
+                    tst = TailState::Code;
+                }
+                break;
+            case TailState::CharLit:
+                if (c == '\n' || c == '\r') {
+                    tst = TailState::Code;
+                    break;
+                }
+                masked[i] = ' ';
+                if (c == '\\' && i + 1 < masked.size() && next != '\n' && next != '\r') {
+                    masked[++i] = ' ';
+                } else if (c == '\'') {
+                    tst = TailState::Code;
+                }
+                break;
+            case TailState::Code:
+                if (c == '/' && next == '/') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    tst = TailState::LineComment;
+                } else if (c == '/' && next == '*') {
+                    blank_range(i, i + 2);
+                    ++i;
+                    tail_depth = 1;
+                    tst = TailState::BlockComment;
+                } else if (c == '"') {
+                    masked[i] = ' ';
+                    tst = TailState::StringLit;
+                } else if (c == '\'') {
+                    masked[i] = ' ';
+                    tst = TailState::CharLit;
+                }
+                break;
+            }
+        }
+    }
+    return masked;
 }
 
 formatting::ConcreteSyntax formatting::parse_concrete(std::string_view source) {

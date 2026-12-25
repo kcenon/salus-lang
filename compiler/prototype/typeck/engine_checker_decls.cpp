@@ -1641,13 +1641,9 @@ void Checker::collect_structures() {
         if (decl.type_parameter) {
             if (decl.repr_c)
                 fail(decl.repr_pos.value_or(decl.pos), "E_TYPE", "#[repr(C)] does not support generic type parameters");
-            static const std::unordered_set<std::string_view> reserved = {
-                "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error",
-                "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
             for (const auto& tp : decl.all_type_parameters()) {
                 require_user_structure_name(tp.name, tp.pos);
-                if (reserved.contains(tp.name))
-                    fail(tp.pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+                check_reserved_type_parameter_name(tp, "struct");
             }
             continue;
         }
@@ -1986,7 +1982,6 @@ void Checker::collect_signatures() {
                  "generic type `" + impl_decl.target_type + "` requires type arguments in impl");
         }
         for (const FieldName& tp : impl_decl.type_parameters) {
-            check_reserved_type_parameter_name(tp, "impl");
             const bool constrained = std::ranges::any_of(impl_decl.target_type_args, [&](const TypeRef& ref) {
                 return mentions_tp_token(ref.name, tp.name);
             });

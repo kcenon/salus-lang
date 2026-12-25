@@ -23,6 +23,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
@@ -968,6 +969,7 @@ struct ParsedImports {
         std::string orig_name;
         std::string local_name;
         bool reexported = false;
+        bool has_alias = false;
     };
     std::vector<Selected> selections;
     std::vector<std::string> wildcards;
@@ -983,10 +985,12 @@ ParsedImports parse_import_info(LspSession& session, const std::string& uri, con
                 info.aliases[imp.alias] = imp.name;
             }
             for (const auto& sel : imp.selections) {
-                info.selections.push_back({imp.name, sel.member.name, sel.binding().name, false});
+                info.selections.push_back(
+                    {imp.name, sel.member.name, sel.binding().name, false, !sel.alias.name.empty()});
             }
             for (const auto& rx : imp.reexports) {
-                info.selections.push_back({imp.name, rx.member.name, rx.binding().name, true});
+                info.selections.push_back(
+                    {imp.name, rx.member.name, rx.binding().name, true, !rx.alias.name.empty()});
             }
             if (imp.wildcard) info.wildcards.push_back(imp.name);
         }
@@ -1033,18 +1037,25 @@ std::unordered_map<std::string, std::string> parse_import_aliases(
     return parse_import_info(session, uri, text).aliases;
 }
 
-std::optional<std::pair<std::string, std::string>> qualified_ident_at(const std::string& text,
-                                                                      std::int64_t line_idx,
-                                                                      std::int64_t ch_idx) {
+std::optional<std::pair<std::string, std::string>> qualified_ident_at(
+    const std::string& text, std::int64_t line_idx, std::int64_t ch_idx, const std::string* masked_text = nullptr) {
     const std::string line = line_at(text, line_idx);
     if (line.empty() || ch_idx < 0) return std::nullopt;
+    const std::string owned_masked = masked_text ? std::string{} : salus::formatting::mask_non_code(text);
+    const std::string& masked = masked_text ? *masked_text : owned_masked;
+    const std::string mline = line_at(masked, line_idx);
+    if (mline.size() != line.size()) return std::nullopt;
     std::size_t col = std::min<std::size_t>(utf16_to_utf8_byte(line, ch_idx), line.size());
     if (col == line.size() && col > 0) --col;
+    if (!is_ident_or_utf8(mline[col]) && mline[col] != ':') {
+        if (col > 0 && (is_ident_or_utf8(mline[col - 1]) || mline[col - 1] == ':')) --col;
+        else return std::nullopt;
+    }
     std::size_t start = col;
-    while (start > 0 && (is_ident_or_utf8(line[start - 1]) || line[start - 1] == ':')) --start;
+    while (start > 0 && (is_ident_or_utf8(mline[start - 1]) || mline[start - 1] == ':')) --start;
     std::size_t end = col;
-    while (end < line.size() && (is_ident_or_utf8(line[end]) || line[end] == ':')) ++end;
-    const std::string token = line.substr(start, end - start);
+    while (end < mline.size() && (is_ident_or_utf8(mline[end]) || mline[end] == ':')) ++end;
+    const std::string token = mline.substr(start, end - start);
     const auto sep = token.find("::");
     if (sep == std::string::npos || sep == 0 || sep + 2 >= token.size()) return std::nullopt;
     return std::make_pair(token.substr(0, sep), token.substr(sep + 2));
@@ -2855,282 +2866,7 @@ std::optional<std::string> find_ident_range_on_line(const std::string& text, int
 }
 
 std::string mask_salus_comments_and_strings(std::string_view text) {
-    std::string masked(text);
-    enum class State { Code, LineComment, BlockComment, StringLit, FormatLit };
-    State st = State::Code;
-    int block_depth = 0;
-    std::vector<int> fmt_brace_depths;
-    for (std::size_t i = 0; i < masked.size(); ++i) {
-        const char c = masked[i];
-        const char next = (i + 1 < masked.size()) ? masked[i + 1] : '\0';
-        switch (st) {
-        case State::LineComment:
-            if (c == '\n') st = State::Code;
-            else masked[i] = ' ';
-            break;
-        case State::BlockComment:
-            if (c == '/' && next == '*') {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-                ++block_depth;
-            } else if (c == '*' && next == '/') {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-                if (--block_depth == 0) st = State::Code;
-            } else if (c != '\n') {
-                masked[i] = ' ';
-            }
-            break;
-        case State::StringLit:
-            if (c == '\\' && i + 1 < masked.size()) {
-                if (c != '\n') masked[i] = ' ';
-                if (masked[i + 1] != '\n') masked[++i] = ' ';
-                else ++i;
-            } else if (c == '"') {
-                masked[i] = ' ';
-                st = State::Code;
-            } else if (c != '\n') {
-                masked[i] = ' ';
-            }
-            break;
-        case State::FormatLit:
-            if (c == '\\' && i + 1 < masked.size()) {
-                if (next == 'u' && i + 2 < masked.size() && masked[i + 2] == '{') {
-                    std::size_t k = i + 3;
-                    while (k < masked.size() && masked[k] != '}' && masked[k] != '\n' && masked[k] != '"') ++k;
-                    if (k < masked.size() && masked[k] == '}') {
-                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
-                        i = k;
-                        break;
-                    }
-                }
-                if (c != '\n') masked[i] = ' ';
-                if (masked[i + 1] != '\n') masked[++i] = ' ';
-                else ++i;
-            } else if ((c == '{' && next == '{') || (c == '}' && next == '}')) {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-            } else if (c == '[') {
-                bool is_unit_start = false;
-                if (i > 0) {
-                    const char prev = text[i - 1];
-                    if ((prev >= '0' && prev <= '9') || (prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F') ||
-                        prev == '_' || prev == '.') {
-                        std::size_t s = i;
-                        int dots = 0;
-                        while (s > 0) {
-                            const char ch = text[s - 1];
-                            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
-                                (ch >= 'A' && ch <= 'F') || ch == 'x' || ch == 'X' ||
-                                ch == 'b' || ch == 'B' || ch == 'o' || ch == 'O' || ch == '_') {
-                                --s;
-                            } else if (ch == '.') {
-                                if (++dots > 1) break;
-                                --s;
-                            } else if ((ch == '+' || ch == '-') && s >= 2 &&
-                                       (text[s - 2] == 'e' || text[s - 2] == 'E') && s >= 3 &&
-                                       ((text[s - 3] >= '0' && text[s - 3] <= '9') || text[s - 3] == '.' ||
-                                        text[s - 3] == '_')) {
-                                s -= 2;
-                            } else {
-                                break;
-                            }
-                        }
-                        if (s < i && dots <= 1 && text[s] >= '0' && text[s] <= '9' &&
-                            (s == 0 || (!is_ident_char(text[s - 1]) && text[s - 1] != '.'))) {
-                            is_unit_start = true;
-                        }
-                    }
-                    if (!is_unit_start && is_ident_char(prev)) {
-                        std::size_t ts = i;
-                        while (ts > 0 && is_ident_char(text[ts - 1])) --ts;
-                        const std::string_view tok = text.substr(ts, i - ts);
-                        if (tok == "f64" || tok == "f32" || tok == "i32" || tok == "i64") {
-                            std::size_t bs = ts;
-                            while (bs > 0 && (text[bs - 1] == ' ' || text[bs - 1] == '\t')) --bs;
-                            if (bs > 0) {
-                                const char p = text[bs - 1];
-                                if (p == ':' || p == '>' || p == '<' || p == ',' || p == '(' || p == '[') {
-                                    is_unit_start = true;
-                                } else if (bs >= 2 && text.substr(bs - 2, 2) == "as" &&
-                                           (bs == 2 || !is_ident_char(text[bs - 3]))) {
-                                    is_unit_start = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (is_unit_start) {
-                    int udepth = 1;
-                    std::size_t k = i + 1;
-                    while (k < masked.size() && masked[k] != '\n' && masked[k] != '"') {
-                        if (masked[k] == '[') ++udepth;
-                        else if (masked[k] == ']') {
-                            if (--udepth == 0) break;
-                        }
-                        ++k;
-                    }
-                    if (udepth == 0 && k < masked.size()) {
-                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
-                        i = k;
-                    }
-                }
-            } else if (c == '{') {
-                masked[i] = ' ';
-                fmt_brace_depths.push_back(0);
-                st = State::Code;
-            } else if (c == '"') {
-                masked[i] = ' ';
-                st = State::Code;
-            } else if (c != '\n') {
-                masked[i] = ' ';
-            }
-            break;
-        case State::Code:
-            if (c == '/' && next == '/') {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-                st = State::LineComment;
-            } else if (c == '/' && next == '*') {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-                block_depth = 1;
-                st = State::BlockComment;
-            } else if (c == 'f' && next == '"' && (i == 0 || !is_ident_char(text[i - 1]))) {
-                masked[i] = ' ';
-                masked[++i] = ' ';
-                st = State::FormatLit;
-            } else if (c == '"') {
-                masked[i] = ' ';
-                st = State::StringLit;
-            } else if (c == '\'') {
-                const std::size_t n = masked.size();
-                std::size_t end = 0;
-                if (i + 1 < n && masked[i + 1] == '\\') {
-                    if (i + 2 < n) {
-                        const char esc = masked[i + 2];
-                        if ((esc == 'n' || esc == 'r' || esc == 't' || esc == '\\' || esc == '\'' ||
-                             esc == '"' || esc == '0') &&
-                            i + 3 < n && masked[i + 3] == '\'') {
-                            end = i + 3;
-                        } else if (esc == 'x' && i + 5 < n &&
-                                   std::isxdigit(static_cast<unsigned char>(masked[i + 3])) &&
-                                   std::isxdigit(static_cast<unsigned char>(masked[i + 4])) &&
-                                   masked[i + 5] == '\'') {
-                            end = i + 5;
-                        } else if (esc == 'u' && i + 4 < n && masked[i + 3] == '{') {
-                            std::size_t k = i + 4;
-                            while (k < n && (std::isxdigit(static_cast<unsigned char>(masked[k])) || masked[k] == '_'))
-                                ++k;
-                            if (k > i + 4 && k + 1 < n && masked[k] == '}' && masked[k + 1] == '\'') {
-                                end = k + 1;
-                            }
-                        }
-                    }
-                } else if (i + 1 < n && masked[i + 1] != '\n' && masked[i + 1] != '\r' && masked[i + 1] != '\'') {
-                    const unsigned char u = static_cast<unsigned char>(masked[i + 1]);
-                    std::size_t len = 0;
-                    if (u < 0x80) len = 1;
-                    else if ((u & 0xE0) == 0xC0) len = 2;
-                    else if ((u & 0xF0) == 0xE0) len = 3;
-                    else if ((u & 0xF8) == 0xF0) len = 4;
-                    if (len > 0 && i + 1 + len < n && masked[i + 1 + len] == '\'') {
-                        bool ok = true;
-                        for (std::size_t b = 1; b < len; ++b) {
-                            if ((static_cast<unsigned char>(masked[i + 1 + b]) & 0xC0) != 0x80) {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        if (ok) end = i + 1 + len;
-                    }
-                }
-                if (end > i) {
-                    for (std::size_t j = i; j <= end; ++j) masked[j] = ' ';
-                    i = end;
-                }
-            } else if (c == '[') {
-                bool is_unit_start = false;
-                if (i > 0) {
-                    const char prev = text[i - 1];
-                    if ((prev >= '0' && prev <= '9') || (prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F') ||
-                        prev == '_' || prev == '.') {
-                        std::size_t s = i;
-                        int dots = 0;
-                        while (s > 0) {
-                            const char ch = text[s - 1];
-                            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
-                                (ch >= 'A' && ch <= 'F') || ch == 'x' || ch == 'X' ||
-                                ch == 'b' || ch == 'B' || ch == 'o' || ch == 'O' || ch == '_') {
-                                --s;
-                            } else if (ch == '.') {
-                                if (++dots > 1) break;
-                                --s;
-                            } else if ((ch == '+' || ch == '-') && s >= 2 &&
-                                       (text[s - 2] == 'e' || text[s - 2] == 'E') && s >= 3 &&
-                                       ((text[s - 3] >= '0' && text[s - 3] <= '9') || text[s - 3] == '.' ||
-                                        text[s - 3] == '_')) {
-                                s -= 2;
-                            } else {
-                                break;
-                            }
-                        }
-                        if (s < i && dots <= 1 && text[s] >= '0' && text[s] <= '9' &&
-                            (s == 0 || (!is_ident_char(text[s - 1]) && text[s - 1] != '.'))) {
-                            is_unit_start = true;
-                        }
-                    }
-                    if (!is_unit_start && is_ident_char(prev)) {
-                        std::size_t ts = i;
-                        while (ts > 0 && is_ident_char(text[ts - 1])) --ts;
-                        const std::string_view tok = text.substr(ts, i - ts);
-                        if (tok == "f64" || tok == "f32" || tok == "i32" || tok == "i64") {
-                            std::size_t bs = ts;
-                            while (bs > 0 && (text[bs - 1] == ' ' || text[bs - 1] == '\t')) --bs;
-                            if (bs > 0) {
-                                const char p = text[bs - 1];
-                                if (p == ':' || p == '>' || p == '<' || p == ',' || p == '(' || p == '[') {
-                                    is_unit_start = true;
-                                } else if (bs >= 2 && text.substr(bs - 2, 2) == "as" &&
-                                           (bs == 2 || !is_ident_char(text[bs - 3]))) {
-                                    is_unit_start = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (is_unit_start) {
-                    int udepth = 1;
-                    std::size_t k = i + 1;
-                    while (k < masked.size() && masked[k] != '\n' && masked[k] != '"') {
-                        if (masked[k] == '[') ++udepth;
-                        else if (masked[k] == ']') {
-                            if (--udepth == 0) break;
-                        }
-                        ++k;
-                    }
-                    if (udepth == 0 && k < masked.size()) {
-                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
-                        i = k;
-                    }
-                }
-            } else if (c == '{') {
-                if (!fmt_brace_depths.empty()) ++fmt_brace_depths.back();
-            } else if (c == '}') {
-                if (!fmt_brace_depths.empty()) {
-                    if (fmt_brace_depths.back() == 0) {
-                        fmt_brace_depths.pop_back();
-                        masked[i] = ' ';
-                        st = State::FormatLit;
-                    } else {
-                        --fmt_brace_depths.back();
-                    }
-                }
-            }
-            break;
-        }
-    }
-    return masked;
+    return salus::formatting::mask_non_code(text);
 }
 
 template <class Callback>
@@ -3175,7 +2911,9 @@ std::vector<std::string> find_qualified_member_ranges(const std::string& text, c
 }
 
 std::vector<std::string> find_imported_member_ranges(const std::string& text, const ParsedImports& imports,
-                                                     const std::string& module_name, const std::string& member) {
+                                                     const std::string& module_name, const std::string& member,
+                                                     LspSession* session = nullptr,
+                                                     const std::string* file_uri = nullptr) {
     std::vector<std::string> ranges;
     for (const auto& [alias, mod] : imports.aliases) {
         if (mod == module_name) {
@@ -3188,7 +2926,7 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
     for (const auto& sel : imports.selections) {
         if (sel.module_name == module_name && sel.orig_name == member) {
             has_selective = true;
-            if (sel.local_name == member) match_bare = true;
+            if (!sel.has_alias) match_bare = true;
         }
     }
     if (!has_selective && !match_bare) return ranges;
@@ -3226,6 +2964,25 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
     }
 
     if (match_bare) {
+        std::set<std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>> local_occ_ranges;
+        if (session && file_uri) {
+            if (const auto inspected = JsonParser(inspect_document_json(*session, *file_uri, text)).parse();
+                inspected && inspected->get("occurrences")) {
+                for (const auto& occ : inspected->get("occurrences")->as_array()) {
+                    if (!occ.get("symbol") || !occ.get("symbol")->is_int() || occ.get("symbol")->as_int() < 0)
+                        continue;
+                    const auto* rng = occ.get("range");
+                    const auto* st = rng ? rng->get("start") : nullptr;
+                    const auto* en = rng ? rng->get("end") : nullptr;
+                    if (!st || !en || !st->get("line") || !st->get("character") ||
+                        !en->get("line") || !en->get("character"))
+                        continue;
+                    local_occ_ranges.emplace(
+                        st->get("line")->as_int(), st->get("character")->as_int(),
+                        en->get("line")->as_int(), en->get("character")->as_int());
+                }
+            }
+        }
         scan_masked_occurrences(text, masked, member,
             [&](int line_no, std::size_t line_start, std::string_view line, std::string_view code_line, std::size_t pos) {
                 const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
@@ -3244,8 +3001,10 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
                 if (after < code_line.size() && code_line[after] == ':' &&
                     (after + 1 >= code_line.size() || code_line[after + 1] != ':'))
                     return;
-                ranges.push_back(make_range_json(line_no, utf8_byte_to_utf16(line, pos),
-                                                 utf8_byte_to_utf16(line, pos + member.size())));
+                const int sc = utf8_byte_to_utf16(line, pos);
+                const int ec = utf8_byte_to_utf16(line, pos + member.size());
+                if (local_occ_ranges.contains({line_no, sc, line_no, ec})) return;
+                ranges.push_back(make_range_json(line_no, sc, ec));
             });
     }
     return ranges;
@@ -3712,23 +3471,60 @@ struct CrossFileSymbol {
     bool is_generic_type = false;
 };
 
-std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx, std::int64_t ch_idx) {
+std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx,
+                                          std::int64_t ch_idx, const std::string* masked_text = nullptr,
+                                          bool* is_import_alias_target = nullptr,
+                                          bool* in_import_brace = nullptr) {
+    if (is_import_alias_target) *is_import_alias_target = false;
+    if (in_import_brace) *in_import_brace = false;
     const std::string line = line_at(text, line_idx);
     if (line.empty() || ch_idx < 0) return std::nullopt;
+    const std::string owned_masked = masked_text ? std::string{} : mask_salus_comments_and_strings(text);
+    const std::string& masked = masked_text ? *masked_text : owned_masked;
+    const std::string mline = line_at(masked, line_idx);
+    if (mline.size() != line.size()) return std::nullopt;
     std::size_t col = std::min<std::size_t>(utf16_to_utf8_byte(line, ch_idx), line.size());
     if (col == line.size() && col > 0) --col;
-    if (!is_ident_char(line[col])) {
-        if (col > 0 && is_ident_char(line[col - 1])) --col;
+    if (!is_ident_char(mline[col])) {
+        if (col > 0 && is_ident_char(mline[col - 1])) --col;
         else return std::nullopt;
     }
     std::size_t start = col;
-    while (start > 0 && is_ident_char(line[start - 1])) --start;
+    while (start > 0 && is_ident_char(mline[start - 1])) --start;
     std::size_t end = col;
-    while (end < line.size() && is_ident_char(line[end])) ++end;
+    while (end < mline.size() && is_ident_char(mline[end])) ++end;
     if (end <= start) return std::nullopt;
-    if (start >= 2 && line[start - 1] == ':' && line[start - 2] == ':') return std::nullopt;
-    if (start > 0 && line[start - 1] == '.') return std::nullopt;
-    return line.substr(start, end - start);
+    if (start >= 2 && mline[start - 1] == ':' && mline[start - 2] == ':') return std::nullopt;
+    if (start > 0 && mline[start - 1] == '.') return std::nullopt;
+    if (is_import_alias_target || in_import_brace) {
+        std::size_t line_abs = 0;
+        for (std::int64_t l = 0; l < line_idx && line_abs < masked.size(); ++l) {
+            const auto nl = masked.find('\n', line_abs);
+            if (nl == std::string::npos) {
+                line_abs = masked.size();
+                break;
+            }
+            line_abs = nl + 1;
+        }
+        const std::size_t abs_start = std::min(line_abs + start, masked.size());
+        const auto imp_kw = masked.rfind("import", abs_start);
+        const auto semi = masked.rfind(';', abs_start);
+        if (imp_kw != std::string::npos && (semi == std::string::npos || imp_kw > semi)) {
+            const auto open_b = masked.find('{', imp_kw);
+            if (open_b != std::string::npos && open_b < abs_start) {
+                if (in_import_brace) *in_import_brace = true;
+                std::size_t prev = abs_start;
+                while (prev > open_b && (masked[prev - 1] == ' ' || masked[prev - 1] == '\t' ||
+                                         masked[prev - 1] == '\n' || masked[prev - 1] == '\r'))
+                    --prev;
+                if (is_import_alias_target && prev >= open_b + 2 && masked.compare(prev - 2, 2, "as") == 0 &&
+                    (prev == 2 || !is_ident_char(masked[prev - 3]))) {
+                    *is_import_alias_target = true;
+                }
+            }
+        }
+    }
+    return mline.substr(start, end - start);
 }
 
 std::optional<CrossFileSymbol> resolve_cross_file_symbol(
@@ -3736,6 +3532,7 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
     std::int64_t line_idx, std::int64_t ch_idx) {
     const auto root = module_root_for(session, uri, session.workspace_root);
     const auto imports = parse_import_info(session, uri, text);
+    const std::string masked = mask_salus_comments_and_strings(text);
     auto match_exported = [&](const std::string& mod_name, const std::string& member_name)
         -> std::optional<CrossFileSymbol> {
         const auto mod = resolve_imported_module(session, mod_name, root);
@@ -3753,22 +3550,28 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
     };
 
     // Case 1: cursor on qualified `<alias>::<member>`
-    if (const auto qual = qualified_ident_at(text, line_idx, ch_idx)) {
+    if (const auto qual = qualified_ident_at(text, line_idx, ch_idx, &masked)) {
         if (const auto it = imports.aliases.find(qual->first); it != imports.aliases.end()) {
             if (auto sym = match_exported(it->second, qual->second)) return sym;
         }
     }
     // Case 1b: cursor on a selectively imported / re-exported / wildcard identifier
-    if (const auto ident = bare_ident_at(text, line_idx, ch_idx)) {
-        const std::string line = line_at(text, line_idx);
-        const bool on_import_line = line.find("import") != std::string::npos && line.find('{') != std::string::npos;
-        for (const auto& sel : imports.selections) {
-            const bool match = on_import_line ? (sel.orig_name == *ident) : (sel.local_name == *ident);
-            if (!match) continue;
-            if (auto sym = match_exported(sel.module_name, sel.orig_name)) return sym;
-        }
-        for (const auto& wmod : imports.wildcards) {
-            if (auto sym = match_exported(wmod, *ident)) return sym;
+    bool is_alias_target = false;
+    bool in_import_brace = false;
+    if (const auto ident = bare_ident_at(text, line_idx, ch_idx, &masked, &is_alias_target, &in_import_brace)) {
+        if (!is_alias_target) {
+            for (const auto& sel : imports.selections) {
+                const bool match = in_import_brace
+                    ? (sel.orig_name == *ident)
+                    : (!sel.has_alias && sel.local_name == *ident);
+                if (!match) continue;
+                if (auto sym = match_exported(sel.module_name, sel.orig_name)) return sym;
+            }
+            if (!in_import_brace) {
+                for (const auto& wmod : imports.wildcards) {
+                    if (auto sym = match_exported(wmod, *ident)) return sym;
+                }
+            }
         }
     }
     // Case 2: cursor on an exported declaration in the current file
@@ -4494,23 +4297,37 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         }
                     };
                     const auto inspected = JsonParser(inspect_document_json(session, uri, it->second.text)).parse();
+                    std::optional<std::int64_t> target_sym;
+                    bool is_top_level_decl = false;
+                    std::int64_t xsym_line = line;
+                    std::int64_t xsym_ch = ch;
                     if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                         const auto& occs = inspected->get("occurrences")->as_array();
                         const auto& syms = inspected->get("symbols")->as_array();
-                        std::optional<std::int64_t> target_sym;
                         for (const auto& occ : occs) {
                             const auto* rng = occ.get("range");
                             if (!rng || !pos_in_range(line, ch, *rng)) continue;
-                            if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                            if (occ.get("symbol") && occ.get("symbol")->is_int() &&
+                                occ.get("symbol")->as_int() >= 0) {
                                 target_sym = occ.get("symbol")->as_int();
                                 break;
                             }
                         }
-                        if (target_sym) {
+                        if (target_sym && static_cast<std::size_t>(*target_sym) < syms.size()) {
+                            const auto& sym = syms[static_cast<std::size_t>(*target_sym)];
+                            const auto kind = sym.get("kind") && sym.get("kind")->is_int()
+                                ? sym.get("kind")->as_int() : -1;
+                            const bool has_parent = (sym.get("parent") != nullptr);
+                            is_top_level_decl = !has_parent &&
+                                (kind == 10 || kind == 12 || kind == 14 || kind == 23);
+                            if (is_top_level_decl && sym.get("selectionRange") && sym.get("selectionRange")->get("start")) {
+                                const auto* st = sym.get("selectionRange")->get("start");
+                                xsym_line = st->get("line") ? st->get("line")->as_int(line) : line;
+                                xsym_ch = st->get("character") ? st->get("character")->as_int(ch) : ch;
+                            }
                             const std::string decl_range =
-                                (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
-                                 syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
-                                    ? json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
+                                sym.get("selectionRange")
+                                    ? json_serialize(*sym.get("selectionRange"))
                                     : std::string{};
                             if (include_decl) add_loc(uri, decl_range);
                             for (const auto& occ : occs) {
@@ -4525,14 +4342,19 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             }
                         }
                     }
-                    if (const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch)) {
-                        if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
-                        const auto root = workspace_scan_root(session, uri);
-                        for (const auto& [f_uri, f_text] : collect_workspace_files(root, session.docs)) {
-                            const auto imports = parse_import_info(session, f_uri, f_text);
-                            for (const auto& r :
-                                 find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name)) {
-                                add_loc(f_uri, r);
+                    if (!target_sym || is_top_level_decl) {
+                        auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, xsym_line, xsym_ch);
+                        if (target_sym && xsym && xsym->decl_uri != uri) xsym.reset();
+                        if (xsym) {
+                            if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
+                            const auto root = workspace_scan_root(session, uri);
+                            for (const auto& [f_uri, f_text] : collect_workspace_files(root, session.docs)) {
+                                const auto imports = parse_import_info(session, f_uri, f_text);
+                                for (const auto& r :
+                                     find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,
+                                                                 &session, &f_uri)) {
+                                    add_loc(f_uri, r);
+                                }
                             }
                         }
                     }
@@ -4563,14 +4385,15 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         for (const auto& occ : inspected->get("occurrences")->as_array()) {
                             const auto* rng = occ.get("range");
                             if (!rng || !pos_in_range(line, ch, *rng)) continue;
-                            if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                            if (occ.get("symbol") && occ.get("symbol")->is_int() &&
+                                occ.get("symbol")->as_int() >= 0) {
                                 const auto idx = static_cast<std::size_t>(occ.get("symbol")->as_int());
                                 if (idx < syms.size() && syms[idx].get("name")) {
                                     result = "{\"range\":" + json_serialize(*rng) +
                                              ",\"placeholder\":" + salus::editor::json_quoted(syms[idx].get("name")->as_string()) + "}";
                                 }
+                                break;
                             }
-                            break;
                         }
                     }
                     if (result == "null") {
@@ -4578,7 +4401,8 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             std::string matched_range;
                             const auto imports = parse_import_info(session, uri, it->second.text);
                             for (const auto& r : find_imported_member_ranges(it->second.text, imports,
-                                                                             xsym->module_name, xsym->member_name)) {
+                                                                             xsym->module_name, xsym->member_name,
+                                                                             &session, &uri)) {
                                 if (const auto parsed_rng = JsonParser(r).parse();
                                     parsed_rng && pos_in_range(line, ch, *parsed_rng)) {
                                     matched_range = r;
@@ -4655,25 +4479,32 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         std::int64_t target_kind = -1;
                         bool is_top_level_decl = false;
                         bool target_generic_type = false;
+                        std::int64_t xsym_line = line;
+                        std::int64_t xsym_ch = ch;
                         if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                             const auto& occs = inspected->get("occurrences")->as_array();
                             const auto& syms = inspected->get("symbols")->as_array();
                             for (const auto& occ : occs) {
                                 const auto* rng = occ.get("range");
                                 if (!rng || !pos_in_range(line, ch, *rng)) continue;
-                                if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                                if (occ.get("symbol") && occ.get("symbol")->is_int() &&
+                                    occ.get("symbol")->as_int() >= 0) {
                                     target_sym = occ.get("symbol")->as_int();
                                     break;
                                 }
                             }
-                            if (target_sym && *target_sym >= 0 &&
-                                static_cast<std::size_t>(*target_sym) < syms.size()) {
+                            if (target_sym && static_cast<std::size_t>(*target_sym) < syms.size()) {
                                 const auto& sym = syms[static_cast<std::size_t>(*target_sym)];
                                 const auto* kind_val = sym.get("kind");
                                 if (kind_val && kind_val->is_int()) target_kind = kind_val->as_int();
                                 const bool has_parent = (sym.get("parent") != nullptr);
                                 is_top_level_decl = !has_parent &&
                                     (target_kind == 10 || target_kind == 12 || target_kind == 14 || target_kind == 23);
+                                if (is_top_level_decl && sym.get("selectionRange") && sym.get("selectionRange")->get("start")) {
+                                    const auto* st = sym.get("selectionRange")->get("start");
+                                    xsym_line = st->get("line") ? st->get("line")->as_int(line) : line;
+                                    xsym_ch = st->get("character") ? st->get("character")->as_int(ch) : ch;
+                                }
                                 if (sym.get("detail") && sym.get("detail")->is_string()) {
                                     const std::string& det = sym.get("detail")->as_string();
                                     if ((det.starts_with("struct ") || det.starts_with("enum ")) &&
@@ -4685,7 +4516,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         }
                         std::optional<CrossFileSymbol> xsym;
                         if (!target_sym || is_top_level_decl) {
-                            xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch);
+                            xsym = resolve_cross_file_symbol(session, uri, it->second.text, xsym_line, xsym_ch);
                             if (target_sym && xsym && xsym->decl_uri != uri) xsym.reset();
                         }
                         if (target_sym && target_kind == 26) {
@@ -4723,7 +4554,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 for (const auto& sel : imports.selections) {
                                     if (sel.module_name == xsym->module_name &&
                                         sel.orig_name == xsym->member_name &&
-                                        sel.local_name == sel.orig_name) {
+                                        !sel.has_alias) {
                                         illegal_import = true;
                                         break;
                                     }
@@ -4760,7 +4591,8 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             for (const auto& [f_uri, f_text] : get_ws_files()) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
-                                     find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name)) {
+                                     find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,
+                                                                 &session, &f_uri)) {
                                     push_edit(f_uri, r);
                                 }
                             }
