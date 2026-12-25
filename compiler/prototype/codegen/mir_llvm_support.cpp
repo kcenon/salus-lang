@@ -31,6 +31,7 @@ std::string llvm_type(Type type) {
     case Type::PatientId: return "ptr";
     case Type::CellRef: return "ptr";
     case Type::Array: return "ptr";
+    case Type::Slice: return "{ ptr, i32, i32 }";
     case Type::Struct: return "ptr";
     case Type::Channel:
     case Type::TaskScope:

@@ -2473,7 +2473,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const Expr& target = e.args.front();
     const bool field = target.kind == Expr::Kind::Field;
     const bool indexed = target.kind == Expr::Kind::Index;
-    const Expr& root = indexed ? place_root(target.args.front()) : field_root(target);
+    const Expr& root = (field || indexed) ? place_root(target) : field_root(target);
     if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))

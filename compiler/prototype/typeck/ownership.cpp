@@ -1311,14 +1311,15 @@ private:
             break;
         case K::Assign: {
             const Expr& target = e.args.front();
-            if (target.kind == K::Index) {
-                const Expr* base = &target.args[0];
+            const bool field_over_index = target.kind == K::Field && !place_of(target);
+            if (target.kind == K::Index || field_over_index) {
+                const Expr* base = target.kind == K::Index ? &target.args[0] : &target.args.front();
                 std::optional<Place> place;
                 while (!(place = place_of(*base)) && (base->kind == K::Field || base->kind == K::Index))
                     base = &base->args.front();
                 if (place) indexed_.push_back(*place);
-                expr(target.args[0], Mode::Borrow);
-                expr(target.args[1], Mode::Borrow);
+                expr(target.kind == K::Index ? target.args[0] : target.args.front(), Mode::Borrow);
+                if (target.kind == K::Index) expr(target.args[1], Mode::Borrow);
                 expr(e.args[1], Mode::Move);
                 if (place) indexed_.pop_back();
                 if (!state_.live) return;

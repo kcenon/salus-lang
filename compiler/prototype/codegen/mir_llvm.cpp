@@ -466,6 +466,8 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
             sz = 1; al = 1; ty = bool_as_i8 ? "i8" : "i1"; return true;
         case Type::Range:
             sz = 24; al = 8; ty = "[3 x i64]"; return true;
+        case Type::Slice:
+            sz = 16; al = 8; ty = "{ ptr, i32, i32 }"; return true;
         default:
             return false;
         }
@@ -1823,6 +1825,12 @@ private:
         case Op::ArraySet:
             array_set(ins);
             return;
+        case Op::ArrayDetach:
+        case Op::MakeSlice:
+        case Op::SliceLen:
+        case Op::SliceIndex:
+        case Op::SliceSet:
+            invalid("slice LLVM codegen is implemented in Stage 7B Checkpoint 2B");
         case Op::MakeStruct:
             make_struct(ins);
             return;
@@ -2796,6 +2804,7 @@ private:
         case Type::Phi:
         case Type::PatientId:
         case Type::Array:
+        case Type::Slice:
         case Type::Struct:
         case Type::Range:
         case Type::CellRef:
@@ -4195,6 +4204,8 @@ private:
             invalid("print of protected value");
         case Type::Array:
             invalid("print of array value");
+        case Type::Slice:
+            invalid("print of slice value");
         case Type::Struct:
             invalid("print of struct value");
         case Type::CellRef:

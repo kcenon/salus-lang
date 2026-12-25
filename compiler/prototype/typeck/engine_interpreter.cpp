@@ -59,6 +59,13 @@ struct Value {
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
     std::array<double, 3> xyz{};
+    struct SliceData {
+        std::shared_ptr<std::vector<Value>> items;
+        std::shared_ptr<Object> object;
+        std::int32_t offset = 0;
+        std::int32_t length = 0;
+    };
+    std::optional<SliceData> slice;
     // 소유 원소가 없는 배열은 공유 중에 불변이다.
     // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
     // 논리적 길이는 타입에 있다.
@@ -951,6 +958,7 @@ private:
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
         const Type& type = info(iterable).type;
+        const bool is_slice = type.kind == Kind::Slice;
         const bool shared = type.shared_structure;
         Value sequence = co_await eval(iterable, env);
         if (!shared) adopt_at(base, sequence);
@@ -958,15 +966,26 @@ private:
         drain(iteration);
         const auto& patterns = e.arms.front().patterns;
         const bool range = type.kind == Kind::Range;
-        if (shared) sequence.object->retain_gap.finish(sequence.object->slots);
-        const std::int64_t past = range ? sequence.range.past : shared ?
-            static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
+        if (is_slice) {
+            if (sequence.slice->object) sequence.slice->object->retain_gap.finish(sequence.slice->object->slots);
+        } else if (shared) {
+            sequence.object->retain_gap.finish(sequence.object->slots);
+        }
+        const std::int64_t past = range ? sequence.range.past
+            : is_slice ? static_cast<std::int64_t>(sequence.slice->length)
+            : shared ? static_cast<std::int64_t>(sequence.object->slots.size())
+                     : type.length;
         std::int64_t iter = 0;
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
             check_loop_bound(e, iter, base);
             Value item;
             if (range) {
                 item.integer = static_cast<std::int32_t>(i);
+            } else if (is_slice) {
+                const auto& sl = *sequence.slice;
+                const std::size_t idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(i);
+                if (sl.object) item = sl.object->slots.at(idx);
+                else item = sl.items->at(sl.items->size() == 1 ? 0 : idx);
             } else if (shared) {
                 item = sequence.object->slots.at(i);
             } else if (sequence.object) {
@@ -978,7 +997,7 @@ private:
             Env local{&env, {}};
             const Pattern* pattern = selected(patterns, item);
             if (!pattern) throw std::logic_error("checked for pattern did not match");
-            drain(project(*pattern, item, local, iteration, shared));
+            drain(project(*pattern, item, local, iteration, shared || is_slice));
             try {
                 co_await eval(e.args.back(), local);
             } catch (LoopJump jump) {
@@ -1225,6 +1244,7 @@ private:
         }
         case Expr::Kind::Unary: {
             if (e.text == "&" || e.text == "&mut") {
+                if (meta.type.kind == Kind::Slice) co_return co_await eval_slice_borrow(e, meta, env);
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -1473,8 +1493,23 @@ private:
         co_return Value{};
     }
 
+    Value read_slice_element(const Expr& e, const Value::SliceData& slice, std::int32_t index) {
+        if (index < 0 || index >= slice.length) {
+            fail(e.pos, "E_RUNTIME", "slice index out of bounds");
+        }
+        const std::size_t idx = static_cast<std::size_t>(slice.offset) + static_cast<std::size_t>(index);
+        if (slice.object) {
+            slice.object->retain_gap.finish(slice.object->slots);
+            return slice.object->slots.at(idx);
+        }
+        return slice.items->at(slice.items->size() == 1 ? 0 : idx);
+    }
+
     Value read_indexed_element(const Expr& e, const Value& receiver, std::int32_t index) {
         const Type& sequence = info(e.args[0]).type;
+        if (sequence.kind == Kind::Slice) {
+            return read_slice_element(e, *receiver.slice, index);
+        }
         if (sequence.kind == Kind::Struct) {
             // Vec: retain이 남긴 빈 구간을 먼저 정리하고, 원소를 옮기지 않고 빌린다.
             auto& entries = receiver.object->slots;
@@ -1521,6 +1556,23 @@ private:
             }
             const std::int32_t idx = indices[k];
             const Type& seq_type = info(step.args.front()).type;
+            if (seq_type.kind == Kind::Slice) {
+                const auto& sl = *containers[k].slice;
+                if (idx < 0 || idx >= sl.length) {
+                    fail(step.pos, "E_RUNTIME", "slice index out of bounds");
+                }
+                const std::size_t pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
+                if (sl.object) {
+                    auto& parent = *sl.object;
+                    parent.retain_gap.finish(parent.slots);
+                    if (written.object) written.object->owner = parent.children;
+                    const Value old = std::exchange(parent.slots.at(pos_idx), std::move(written));
+                    if (old.object) release(Owned{old.object, parent.children});
+                    return;
+                }
+                sl.items->at(pos_idx) = std::move(written);
+                return;
+            }
             if (seq_type.kind == Kind::Struct) {
                 auto& parent = *containers[k].object;
                 parent.retain_gap.finish(parent.slots);
@@ -1568,6 +1620,95 @@ private:
         const Value receiver = co_await borrow(e.args[0], env);
         const Value index = co_await eval(e.args[1], env);
         co_return read_indexed_element(e, receiver, index.integer);
+    }
+
+    coop::Routine<Value> eval_slice_borrow(const Expr& e, const ExprInfo&, Env& env) {
+        const Expr& operand = e.args.front();
+        const bool has_range = operand.kind == Expr::Kind::Index && operand.args.size() == 2 &&
+                               operand.args[1].kind == Expr::Kind::Range;
+        const Expr& base = has_range ? operand.args[0] : operand;
+        const bool is_mut = e.text == "&mut";
+        const Type& base_type = info(base).type;
+        Value base_val;
+        if (is_mut && base_type.kind == Kind::Array && !is_owned(base_type)) {
+            const Expr* root_expr = nullptr;
+            const auto steps = index_assign_steps(base, root_expr);
+            const std::size_t len = static_cast<std::size_t>(base_type.length);
+            if (steps.empty()) {
+                Local* local = env.find(root_expr->text);
+                if (local->value.items->size() != len || local->value.items.use_count() > 1) {
+                    local->value.items = local->value.items->size() == 1
+                        ? std::make_shared<std::vector<Value>>(len, local->value.items->front())
+                        : std::make_shared<std::vector<Value>>(*local->value.items);
+                }
+                base_val = local->value;
+            } else {
+                std::vector<Value> containers(steps.size() + 1);
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = co_await borrow(*root_expr, env);
+                for (std::size_t k = 0; k < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        const Value idx_val = co_await eval(step.args[1], env);
+                        indices[k] = idx_val.integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const Value& leaf = containers.back();
+                Value updated;
+                updated.items = leaf.items->size() == 1
+                    ? std::make_shared<std::vector<Value>>(len, leaf.items->front())
+                    : std::make_shared<std::vector<Value>>(*leaf.items);
+                Value holder = updated;
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(holder));
+                base_val = std::move(updated);
+            }
+        } else {
+            base_val = co_await borrow(base, env);
+        }
+        std::shared_ptr<std::vector<Value>> items;
+        std::shared_ptr<Object> object;
+        std::int32_t base_offset = 0;
+        std::int32_t base_len = 0;
+        if (base_type.kind == Kind::Array) {
+            base_len = base_type.length;
+            object = base_val.object;
+            items = base_val.items;
+        } else if (base_type.kind == Kind::Struct && base_type.structure && base_type.structure->vector_element) {
+            object = base_val.object;
+            object->retain_gap.finish(object->slots);
+            base_len = static_cast<std::int32_t>(object->slots.size());
+        } else {
+            const auto& parent = *base_val.slice;
+            items = parent.items;
+            object = parent.object;
+            if (object) object->retain_gap.finish(object->slots);
+            base_offset = parent.offset;
+            base_len = parent.length;
+        }
+        std::int32_t lo = 0;
+        std::int32_t hi = base_len;
+        bool inclusive = false;
+        if (has_range) {
+            const Expr& range = operand.args[1];
+            inclusive = is_inclusive_range(range.text);
+            std::size_t arg_idx = 0;
+            if (!range.range_open_start) {
+                lo = (co_await eval(range.args[arg_idx++], env)).integer;
+            }
+            if (!range.range_open_end) {
+                hi = (co_await eval(range.args[arg_idx++], env)).integer;
+            }
+        }
+        const bool ok = inclusive ? (lo >= 0 && hi >= lo && hi < base_len)
+                                  : (lo >= 0 && hi >= lo && hi <= base_len);
+        if (!ok) fail(e.pos, "E_RUNTIME", "slice range out of bounds");
+        const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
+        Value out;
+        out.slice = Value::SliceData{std::move(items), std::move(object), base_offset + lo, new_len};
+        co_return out;
     }
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -2630,9 +2771,37 @@ private:
         case Method::VecAny: case Method::VecAll: case Method::OptionClone:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
-        case Method::SliceLen: case Method::SliceIsEmpty: case Method::SliceGet:
-        case Method::SliceFirst: case Method::SliceLast:
-            fail(e.pos, "E_RUNTIME", "slice runtime execution is implemented in Stage 7B Checkpoint 2");
+        case Method::SliceLen: {
+            Value len;
+            len.integer = receiver.slice->length;
+            co_return len;
+        }
+        case Method::SliceIsEmpty: {
+            Value empty;
+            empty.boolean = receiver.slice->length == 0;
+            co_return empty;
+        }
+        case Method::SliceGet: {
+            const std::int32_t idx = args.front().integer;
+            const auto& sl = *receiver.slice;
+            if (idx < 0 || idx >= sl.length) {
+                co_return make_variant(meta.type.structure, 1, {});
+            }
+            Value elem = read_slice_element(e, sl, idx);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
+        case Method::SliceFirst: {
+            const auto& sl = *receiver.slice;
+            if (sl.length == 0) co_return make_variant(meta.type.structure, 1, {});
+            Value elem = read_slice_element(e, sl, 0);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
+        case Method::SliceLast: {
+            const auto& sl = *receiver.slice;
+            if (sl.length == 0) co_return make_variant(meta.type.structure, 1, {});
+            Value elem = read_slice_element(e, sl, sl.length - 1);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
         case Method::CheckedConvert:
         case Method::RoundConvert: {
             const bool round = meta.method == Method::RoundConvert;
@@ -2821,7 +2990,8 @@ private:
                 meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
                 meta.builtin == Builtin::RwLockNew ||
                 (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
-            if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef || meta.type.kind == Kind::Channel)
+            if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
+                meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice)
                 return false;
             switch (meta.method) {
             case Method::Spawn:
@@ -2909,6 +3079,13 @@ private:
         if (fn.is_async) return false;
         const auto cached = sync_fn_cache_.find(&fn);
         if (cached != sync_fn_cache_.end()) return cached->second;
+        if (const auto sig_it = analysis_.signatures.find(&fn); sig_it != analysis_.signatures.end()) {
+            if (sig_it->second.result.kind == Kind::Slice ||
+                std::ranges::any_of(sig_it->second.params, [](const Type& p) { return p.kind == Kind::Slice; })) {
+                sync_fn_cache_.emplace(&fn, false);
+                return false;
+            }
+        }
         visiting.insert(&fn);
         bool ok = true;
         for (const Statement& st : fn.body) {
