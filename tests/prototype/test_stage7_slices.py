@@ -645,6 +645,11 @@ class Stage7SlicesTests(unittest.TestCase):
             arr: [i32; 3];
         }
 
+        struct Disjoint {
+            arr: [i32; 2];
+            other: i32;
+        }
+
         fn touch_conditional_mut(m: &mut [i32], s: &[i32]) -> i32 {
             m[0] = 77;
             s[0]
@@ -725,6 +730,11 @@ class Stage7SlicesTests(unittest.TestCase):
             assert({ var loc: [i32; 1] = [1]; let n = &mut loc[..]; n[0] = 2; n[0] == 2 });
             bump_checked(&mut a[..]);
             io::println(a[0]);
+
+            var d = Disjoint { arr: [5, 6], other: 1 };
+            let dr = &mut d.arr;
+            let ds = &dr[..{ d.other = 9; 2 }];
+            io::println(f"{ds[0]}:{ds[1]}:{d.other}");
         }
         """
         expected = (
@@ -736,6 +746,7 @@ class Stage7SlicesTests(unittest.TestCase):
             "3:4\n"
             "4:10:6\n"
             "78\n"
+            "5:6:9\n"
         )
         with tempfile.TemporaryDirectory() as td:
             self.assert_three_engines(Path(td), "edge_cases.sal", code, expected)
@@ -797,6 +808,12 @@ class Stage7SlicesTests(unittest.TestCase):
             ("field_assign_replaces_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x = { w = W { x: 2, t: String::from(\"new\") }; 9 }; }", "[E_"),
             ("field_compound_assign_replaces_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x += { w = W { x: 2, t: String::from(\"new\") }; 9 }; }", "[E_"),
             ("field_assign_moves_owner", "struct W { x: i32; t: String; }\nfn f() { var w = W { x: 1, t: String::from(\"old\") }; w.x = { let old = w; 9 }; }", "[E_"),
+            # Bug N: projected field places hold underlying local borrows from reference chains
+            ("ref_field_vec_range_replaces_owner", "struct W { v: Vec<i32>; }\nfn f() { var w = W { v: Vec::<i32>::new() }; w.v.push(3); let r = &mut w; let s = &r.v[{ w = W { v: Vec::<i32>::new() }; 0 }..]; io::println(s[0]); }", "[E_"),
+            ("ref_field_arr_range_replaces_owner", "struct W { arr: [i32; 2]; }\nfn f() { var w = W { arr: [1, 2] }; let r = &mut w; let s = &r.arr[{ w = W { arr: [3, 4] }; 0 }..]; io::println(s[0]); }", "[E_"),
+            ("ref_field_vec_index_replaces_owner", "struct W { v: Vec<i32>; }\nfn f() { var w = W { v: Vec::<i32>::new() }; w.v.push(3); let r = &mut w; io::println(r.v[{ w = W { v: Vec::<i32>::new() }; 0 }]); }", "[E_"),
+            ("ref_field_vec_assign_replaces_owner", "struct W { v: Vec<i32>; }\nfn f() { var w = W { v: Vec::<i32>::new() }; w.v.push(3); let r = &mut w; r.v[0] = { w = W { v: Vec::<i32>::new() }; 9 }; }", "[E_"),
+            ("ref_field_vec_push_replaces_owner", "struct W { v: Vec<i32>; }\nfn f() { var w = W { v: Vec::<i32>::new() }; w.v.push(3); let r = &mut w; r.v.push({ w = W { v: Vec::<i32>::new() }; 9 }); }", "[E_"),
         ]
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
