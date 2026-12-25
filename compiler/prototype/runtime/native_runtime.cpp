@@ -206,7 +206,7 @@ void salus_release_harden() {
 #if defined(__linux__)
     (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #elif defined(__APPLE__) && defined(PT_DENY_ATTACH)
-    (void)::ptrace(PT_DENY_ATTACH, 0, 0, 0);
+    (void)::ptrace(PT_DENY_ATTACH, 0, nullptr, 0);
 #endif
 #endif
 }

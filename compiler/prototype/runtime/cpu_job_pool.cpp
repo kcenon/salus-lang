@@ -1462,7 +1462,7 @@ void retain_unquiesced_impl(std::shared_ptr<void> impl) noexcept {
     try {
         auto& r = retained_impls();
         std::lock_guard<std::mutex> lock(r.mu);
-        r.items.push_back(std::move(impl));
+        r.items.push_back(impl);
     } catch (...) {
         (void)new (std::nothrow) std::shared_ptr<void>(std::move(impl));
     }

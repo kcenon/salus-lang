@@ -2974,7 +2974,7 @@ static int parse_assoc_ac(const uint8_t* body, size_t body_len, uint8_t expected
             size_t spos = 4u;
             size_t ts_count = 0u;
             int ts_valid = 1;
-            char item_ts[80];
+            char item_ts[65];
             item_ts[0] = '\0';
             while (spos + 4u <= (size_t)ilen) {
                 uint8_t stype = item[spos];
@@ -2999,7 +2999,9 @@ static int parse_assoc_ac(const uint8_t* body, size_t body_len, uint8_t expected
                      strcmp(item_ts, kDicomTsImplicitLe) != 0)) {
                     return -1;
                 }
-                snprintf(out_ts, 65u, "%s", item_ts);
+                const char* accepted_ts =
+                    (strcmp(item_ts, kDicomTsExplicitLe) == 0) ? kDicomTsExplicitLe : kDicomTsImplicitLe;
+                snprintf(out_ts, 65u, "%s", accepted_ts);
                 accepted = 1;
             }
         } else if (itype == 0x50u) {

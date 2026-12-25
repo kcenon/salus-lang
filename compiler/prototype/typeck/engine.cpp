@@ -471,7 +471,8 @@ public:
             }
         }
         for (const auto& [_, instances] : analysis.structure_instances) {
-            for (const auto& [__, info] : instances) {
+            for (const auto& entry : instances) {
+                const auto& info = entry.second;
                 if (info.repr_c) {
                     for (const auto& f : info.fields) mark_repr_c(mark_repr_c, f);
                 }
@@ -1265,7 +1266,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     };
     for (auto& [_, info] : s.analysis.structures) saved_structs.emplace(&info, info);
     for (auto& [_, instances] : s.analysis.structure_instances) {
-        for (auto& [__, info] : instances) saved_structs.emplace(&info, info);
+        for (auto& entry : instances) saved_structs.emplace(&entry.second, entry.second);
     }
     snapshot_table(s.analysis.explicit_results);
     snapshot_table(s.analysis.options);

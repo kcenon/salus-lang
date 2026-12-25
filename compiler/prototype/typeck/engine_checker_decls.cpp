@@ -1493,7 +1493,7 @@ void Checker::finalize_deferred_destructors() {
     };
     for (auto& [_, info] : analysis_.structures) mutable_layouts.insert(&info);
     for (auto& [_, instances] : analysis_.structure_instances) {
-        for (auto& [__, info] : instances) mutable_layouts.insert(&info);
+        for (auto& entry : instances) mutable_layouts.insert(&entry.second);
     }
     collect_table(analysis_.explicit_results);
     collect_table(analysis_.options);
@@ -1542,7 +1542,7 @@ void Checker::finalize_deferred_destructors() {
     };
     for (auto& [_, info] : analysis_.structures) refresh(refresh, info);
     for (auto& [_, instances] : analysis_.structure_instances) {
-        for (auto& [__, info] : instances) refresh(refresh, info);
+        for (auto& entry : instances) refresh(refresh, entry.second);
     }
     refresh_table(analysis_.explicit_results);
     refresh_table(analysis_.options);

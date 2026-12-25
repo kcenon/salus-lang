@@ -75,7 +75,10 @@ struct ThreadWaitBackend {
     }
 };
 
-thread_local ThreadWaitBackend tls_wait_backend{};
+ThreadWaitBackend& tls_wait_backend() noexcept {
+    thread_local ThreadWaitBackend backend{};
+    return backend;
+}
 #endif
 
 #if defined(SALUS_REACTOR_KQUEUE)
@@ -84,7 +87,7 @@ std::int16_t kqueue_filter(IoInterest interest) noexcept {
 }
 
 std::int32_t wait_fd_kqueue(int fd, IoInterest interest, IoReactor::TimePoint deadline) noexcept {
-    const int kq = tls_wait_backend.acquire();
+    const int kq = tls_wait_backend().acquire();
     if (kq < 0) {
         if (errno == EMFILE || errno == ENFILE) return wait_fd_poll(fd, interest, deadline);
         return kIoError;
@@ -138,7 +141,7 @@ std::uint32_t epoll_mask(IoInterest interest) noexcept {
 }
 
 std::int32_t wait_fd_epoll(int fd, IoInterest interest, IoReactor::TimePoint deadline) noexcept {
-    const int ep = tls_wait_backend.acquire();
+    const int ep = tls_wait_backend().acquire();
     if (ep < 0) {
         if (errno == EMFILE || errno == ENFILE || errno == ENOSYS) return wait_fd_poll(fd, interest, deadline);
         return kIoError;
