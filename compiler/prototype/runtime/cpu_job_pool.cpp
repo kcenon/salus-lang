@@ -612,9 +612,9 @@ struct CpuJobPool::Impl : public std::enable_shared_from_this<Impl> {
                         if (rc == SALUS_RT_OK) {
                             item->ext_job_id = jid;
                             push_inflight_locked(std::move(item));
-                        } else {
-                            fail_rc = rc;
+                            return result;
                         }
+                        fail_rc = rc;
                     }
                 }
             }
@@ -1732,6 +1732,7 @@ std::int32_t CpuJobPool::external_trampoline(void* ctx, std::uint32_t worker, st
                     if (still_inflight) (void)pool->erase_inflight_at_locked(inf_idx);
                     pool->push_deferred_locked(std::move(self));
                     pool->record_external_completed_locked(done_yield_jid);
+                    return 0;
                 } else {
                     const std::int32_t h = pool->ext_handle_.load(std::memory_order_acquire);
                     self->queued = true;

@@ -1414,6 +1414,8 @@ class StageInputsCoverReads(unittest.TestCase):
            )},
         **{("verify-tests", path): "ChangeSelection이 select_for_changes·path_matches에 넘기는 가상의 경로다(읽지 않는다)"
            for path in ("docs/usage.md", "docs/07-regulatory.md", "docs/guide")},
+        **{(sid, "tests/prototype"): "문자열 리터럴 '.'(구두점 접미사 또는 DICOM OID 바이트)이 here='tests/prototype'와 합쳐진 것이며 디렉터리를 읽지 않는다"
+           for sid in ("kcenon-live-link", "rt-observability-abi", "rt-pacs-bridge-abi")},
     }
 
     @classmethod

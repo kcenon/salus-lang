@@ -445,7 +445,12 @@ STAGE_INPUTS = {
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
     "stage7-primitives": (PROCESSOR, "tests/prototype/test_stage7_primitives.py"),
     "stdlib-codec-datetime": (PROCESSOR, "stdlib/", "tests/prototype/test_stdlib_codec_datetime_worker.py"),
-    "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
+    "stdlib-crypto-and-doc": (
+        PROCESSOR,
+        "tests/prototype/test_stdlib_crypto_and_doc.py",
+        "stdlib/salus/",
+        "runtime/abi/",
+    ),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
     **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "stdlib/", "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),

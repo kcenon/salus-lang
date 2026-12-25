@@ -238,13 +238,15 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
             if (reg.admission_closed()) {
                 handle = SALUS_RT_ERR_CLOSED;
             } else {
-                handle = reg.table().alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+                auto slot_for_table = slot;
+                handle = reg.table().alloc_locked(std::move(slot_for_table), SALUS_RT_ERR_FULL);
             }
         }
         if (handle <= 0) {
             if (slot && slot->pool) (void)slot->pool->try_shut_down();
             return handle;
         }
+        slot.reset();
         register_native_pool_atexit();
         return handle;
     } catch (const std::invalid_argument&) {
@@ -297,13 +299,15 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create_ordered(
             if (reg.admission_closed()) {
                 handle = SALUS_RT_ERR_CLOSED;
             } else {
-                handle = reg.table().alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+                auto slot_for_table = slot;
+                handle = reg.table().alloc_locked(std::move(slot_for_table), SALUS_RT_ERR_FULL);
             }
         }
         if (handle <= 0) {
             if (slot && slot->pool) (void)slot->pool->try_shut_down();
             return handle;
         }
+        slot.reset();
         register_native_pool_atexit();
         return handle;
     } catch (const std::invalid_argument&) {

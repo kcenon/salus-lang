@@ -3339,10 +3339,16 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         rq_malformed = 1;
     }
 
-    ScpContextInfo pc_map[256];
+    ScpContextInfo* pc_map = (ScpContextInfo*)calloc(256u, sizeof(ScpContextInfo));
+    if (!pc_map) {
+        uint8_t ab[4] = {0u, 0u, 2u, 0u};
+        (void)send_simple_pdu(&t, 0x07u, ab, deadline);
+        free(rq_body.data);
+        transport_close(&t);
+        return;
+    }
     uint8_t seen_pc[256];
     uint8_t allowed_pc[256];
-    memset(pc_map, 0, sizeof(pc_map));
     memset(seen_pc, 0, sizeof(seen_pc));
     memset(allowed_pc, 0, sizeof(allowed_pc));
     uint32_t peer_max_pdu = DEFAULT_MAX_PDU_SIZE;
@@ -3514,6 +3520,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         uint8_t ab[4] = {0u, 0u, 2u, 6u};
         (void)send_simple_pdu(&t, 0x07u, ab, deadline);
         free(ac_var.data);
+        free(pc_map);
         transport_close(&t);
         return;
     }
@@ -3522,6 +3529,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         uint8_t rj[4] = {0u, 1u, 1u, 2u};
         (void)send_simple_pdu(&t, 0x03u, rj, deadline);
         free(ac_var.data);
+        free(pc_map);
         transport_close(&t);
         return;
     }
@@ -3530,6 +3538,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         uint8_t rj[4] = {0u, 1u, 1u, 7u};
         (void)send_simple_pdu(&t, 0x03u, rj, deadline);
         free(ac_var.data);
+        free(pc_map);
         transport_close(&t);
         return;
     }
@@ -3538,6 +3547,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         uint8_t rj[4] = {0u, 1u, 1u, 1u};
         (void)send_simple_pdu(&t, 0x03u, rj, deadline);
         free(ac_var.data);
+        free(pc_map);
         transport_close(&t);
         return;
     }
@@ -3576,6 +3586,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         transport_write_all(&t, ac_pdu.data, ac_pdu.len, deadline) != 0) {
         free(ac_var.data);
         free(ac_pdu.data);
+        free(pc_map);
         transport_close(&t);
         return;
     }
@@ -3796,6 +3807,7 @@ static void scp_handle_connection(DimseServerSlot* srv, int cfd) {
         free_dataset_tags_locked(&cmd);
         free(ds_bytes.data);
     }
+    free(pc_map);
     transport_close(&t);
 }
 
