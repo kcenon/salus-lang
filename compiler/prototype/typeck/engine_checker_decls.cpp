@@ -531,8 +531,9 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
     } else if (e.kind == K::Return) {
         throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
     } else if (e.kind == K::Cast && e.args.size() == 1 &&
-               is_constexpr_cast_target(info.type, e.args.front())) {
+               (info.type.kind == Kind::Never || is_constexpr_cast_target(info.type, e.args.front()))) {
         const auto input = fold_constant(e.args.front(), scope, remaining);
+        if (info.type.kind == Kind::Never) return input;
         if (info.type.kind == Kind::Float32) {
             if (input.unsigned_literal) info.constant_scalar = static_cast<float>(*input.unsigned_literal);
             else if (input.i8_literal) info.constant_scalar = static_cast<float>(*input.i8_literal);
@@ -1890,7 +1891,7 @@ void Checker::collect_signatures() {
             const auto tps = fn.all_type_parameters();
             const auto bounds = fn.all_type_bounds();
             for (const auto& tp : tps) {
-                check_reserved_type_parameter_name(tp, "method");
+                check_reserved_type_parameter_name(tp, fn.associated_type.empty() ? "function" : "method");
             }
             if (fn.associated_type.empty()) {
                 for (std::size_t idx = 0; idx < tps.size(); ++idx) {
@@ -2574,7 +2575,7 @@ void Checker::collect_signature(const Function& fn) {
         fail(fn.pos, "E_TYPE", "#[test] functions cannot declare type parameters");
     if (fn.type_parameter) {
         for (const auto& tp : fn.all_type_parameters())
-            check_reserved_type_parameter_name(tp, "method");
+            check_reserved_type_parameter_name(tp, fn.associated_type.empty() ? "function" : "method");
     }
     Signature sig;
     std::map<std::string, Position> seen;

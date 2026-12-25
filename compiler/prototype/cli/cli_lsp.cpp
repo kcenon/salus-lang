@@ -455,6 +455,22 @@ bool is_reserved_or_unsupported_ident(std::string_view word) {
     return false;
 }
 
+bool is_reserved_type_name(std::string_view word) {
+    static constexpr std::string_view kReservedTypeNames[] = {
+        "void",      "f64",        "f32",          "i8",          "i16",           "i32",
+        "i64",       "u8",         "u16",          "u32",         "u64",           "usize",
+        "bool",      "char",       "str",          "String",      "PatientId",     "Point3",
+        "Affine",    "Phi",        "AtomicI32",    "Bytes",       "TcpListener",   "TcpStream",
+        "Terminal",  "StrMap",     "RoundingMode", "LockError",   "Mutex",         "MutexGuard",
+        "RwLock",    "RwLockReadGuard", "RwLockWriteGuard", "Range", "Cell",      "Channel",
+        "Vec",       "Arc",        "Result",       "Option",      "Error",
+    };
+    for (const std::string_view w : kReservedTypeNames) {
+        if (w == word) return true;
+    }
+    return false;
+}
+
 bool is_ident_or_utf8(char c) {
     const unsigned char u = static_cast<unsigned char>(c);
     return is_ident_char(c) || u >= 0x80u;
@@ -2852,8 +2868,10 @@ std::optional<std::string> find_ident_range_on_line(const std::string& text, int
 
 std::string mask_salus_comments_and_strings(std::string_view text) {
     std::string masked(text);
-    enum class State { Code, LineComment, BlockComment, StringLit };
+    enum class State { Code, LineComment, BlockComment, StringLit, FormatLit };
     State st = State::Code;
+    int block_depth = 0;
+    std::vector<int> fmt_brace_depths;
     for (std::size_t i = 0; i < masked.size(); ++i) {
         const char c = masked[i];
         const char next = (i + 1 < masked.size()) ? masked[i + 1] : '\0';
@@ -2863,10 +2881,14 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
             else masked[i] = ' ';
             break;
         case State::BlockComment:
-            if (c == '*' && next == '/') {
+            if (c == '/' && next == '*') {
                 masked[i] = ' ';
                 masked[++i] = ' ';
-                st = State::Code;
+                ++block_depth;
+            } else if (c == '*' && next == '/') {
+                masked[i] = ' ';
+                masked[++i] = ' ';
+                if (--block_depth == 0) st = State::Code;
             } else if (c != '\n') {
                 masked[i] = ' ';
             }
@@ -2883,6 +2905,25 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
                 masked[i] = ' ';
             }
             break;
+        case State::FormatLit:
+            if (c == '\\' && i + 1 < masked.size()) {
+                if (c != '\n') masked[i] = ' ';
+                if (masked[i + 1] != '\n') masked[++i] = ' ';
+                else ++i;
+            } else if ((c == '{' && next == '{') || (c == '}' && next == '}')) {
+                masked[i] = ' ';
+                masked[++i] = ' ';
+            } else if (c == '{') {
+                masked[i] = ' ';
+                fmt_brace_depths.push_back(0);
+                st = State::Code;
+            } else if (c == '"') {
+                masked[i] = ' ';
+                st = State::Code;
+            } else if (c != '\n') {
+                masked[i] = ' ';
+            }
+            break;
         case State::Code:
             if (c == '/' && next == '/') {
                 masked[i] = ' ';
@@ -2891,7 +2932,12 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
             } else if (c == '/' && next == '*') {
                 masked[i] = ' ';
                 masked[++i] = ' ';
+                block_depth = 1;
                 st = State::BlockComment;
+            } else if (c == 'f' && next == '"' && (i == 0 || !is_ident_char(text[i - 1]))) {
+                masked[i] = ' ';
+                masked[++i] = ' ';
+                st = State::FormatLit;
             } else if (c == '"') {
                 masked[i] = ' ';
                 st = State::StringLit;
@@ -2940,6 +2986,18 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
                 if (end > i) {
                     for (std::size_t j = i; j <= end; ++j) masked[j] = ' ';
                     i = end;
+                }
+            } else if (c == '{') {
+                if (!fmt_brace_depths.empty()) ++fmt_brace_depths.back();
+            } else if (c == '}') {
+                if (!fmt_brace_depths.empty()) {
+                    if (fmt_brace_depths.back() == 0) {
+                        fmt_brace_depths.pop_back();
+                        masked[i] = ' ';
+                        st = State::FormatLit;
+                    } else {
+                        --fmt_brace_depths.back();
+                    }
                 }
             }
             break;
@@ -3523,6 +3581,7 @@ struct CrossFileSymbol {
     std::string member_name;
     std::string decl_uri;
     std::string decl_range;
+    bool is_type = false;
 };
 
 std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx, std::int64_t ch_idx) {
@@ -3554,13 +3613,14 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
         const auto mod = resolve_imported_module(session, mod_name, root);
         if (!mod || !mod->program || mod->uri.empty()) return std::nullopt;
         std::optional<salus::Position> found;
+        bool is_type = false;
         for (const auto& fn : mod->program->functions) if (fn.exported && fn.name == member_name) { found = fn.pos; break; }
-        if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; break; }
+        if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; is_type = true; break; }
         if (!found) for (const auto& c : mod->program->constants) if (c.exported && c.name == member_name) { found = c.pos; break; }
         if (!found) return std::nullopt;
         const auto rng = find_ident_range_on_line(mod->text, found->line, member_name);
         if (!rng) return std::nullopt;
-        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng};
+        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type};
     };
 
     // Case 1: cursor on qualified `<alias>::<member>`
@@ -3586,23 +3646,24 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
     if (const auto prog = get_parsed_program(session, uri, text)) {
         if (prog->module_name.empty()) return std::nullopt;
         const int target_line = static_cast<int>(line_idx) + 1;
-        auto match_decl = [&](const std::string& name, salus::Position pos) -> std::optional<CrossFileSymbol> {
+        auto match_decl = [&](const std::string& name, salus::Position pos,
+                              bool is_type) -> std::optional<CrossFileSymbol> {
             if (pos.line != target_line) return std::nullopt;
             const auto rng = find_ident_range_on_line(text, pos.line, name);
             if (!rng) return std::nullopt;
             // Require cursor column to actually fall within the declaration identifier, not a parameter on the same line.
             const auto parsed_rng = JsonParser(*rng).parse();
             if (!parsed_rng || !pos_in_range(line_idx, ch_idx, *parsed_rng)) return std::nullopt;
-            return CrossFileSymbol{prog->module_name, name, uri, *rng};
+            return CrossFileSymbol{prog->module_name, name, uri, *rng, is_type};
         };
         for (const auto& fn : prog->functions) {
-            if (fn.exported) if (auto r = match_decl(fn.name, fn.pos)) return r;
+            if (fn.exported) if (auto r = match_decl(fn.name, fn.pos, false)) return r;
         }
         for (const auto& st : prog->structures) {
-            if (st.exported) if (auto r = match_decl(st.name, st.pos)) return r;
+            if (st.exported) if (auto r = match_decl(st.name, st.pos, true)) return r;
         }
         for (const auto& c : prog->constants) {
-            if (c.exported) if (auto r = match_decl(c.name, c.pos)) return r;
+            if (c.exported) if (auto r = match_decl(c.name, c.pos, false)) return r;
         }
     }
     return std::nullopt;
@@ -4441,10 +4502,11 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             }
                         };
                         const auto inspected = JsonParser(inspect_document_json(session, uri, it->second.text)).parse();
+                        std::optional<std::int64_t> target_sym;
+                        bool renaming_type = false;
                         if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                             const auto& occs = inspected->get("occurrences")->as_array();
                             const auto& syms = inspected->get("symbols")->as_array();
-                            std::optional<std::int64_t> target_sym;
                             for (const auto& occ : occs) {
                                 const auto* rng = occ.get("range");
                                 if (!rng || !pos_in_range(line, ch, *rng)) continue;
@@ -4453,20 +4515,37 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                     break;
                                 }
                             }
-                            if (target_sym) {
-                                if (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
-                                    syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")) {
-                                    push_edit(uri, json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")));
-                                }
-                                for (const auto& occ : occs) {
-                                    if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
-                                        occ.get("symbol")->as_int() != *target_sym)
-                                        continue;
-                                    if (const auto* rng = occ.get("range")) push_edit(uri, json_serialize(*rng));
+                            if (target_sym && *target_sym >= 0 &&
+                                static_cast<std::size_t>(*target_sym) < syms.size()) {
+                                const auto* kind_val = syms[static_cast<std::size_t>(*target_sym)].get("kind");
+                                if (kind_val && kind_val->is_int()) {
+                                    const auto k = kind_val->as_int();
+                                    if (k == 10 || k == 23 || k == 26) renaming_type = true;
                                 }
                             }
                         }
-                        if (const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch)) {
+                        const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch);
+                        if (xsym && xsym->is_type) renaming_type = true;
+                        if (renaming_type && is_reserved_type_name(new_name)) {
+                            send_error(out, *id, -32602,
+                                       "reserved built-in type name cannot be used for a type declaration: " + new_name);
+                            continue;
+                        }
+                        if (target_sym && inspected && inspected->get("occurrences") && inspected->get("symbols")) {
+                            const auto& occs = inspected->get("occurrences")->as_array();
+                            const auto& syms = inspected->get("symbols")->as_array();
+                            if (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
+                                syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")) {
+                                push_edit(uri, json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")));
+                            }
+                            for (const auto& occ : occs) {
+                                if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
+                                    occ.get("symbol")->as_int() != *target_sym)
+                                    continue;
+                                if (const auto* rng = occ.get("range")) push_edit(uri, json_serialize(*rng));
+                            }
+                        }
+                        if (xsym) {
                             push_edit(xsym->decl_uri, xsym->decl_range);
                             const auto root = workspace_scan_root(session, uri);
                             for (const auto& [f_uri, f_text] : collect_workspace_files(root, session.docs)) {

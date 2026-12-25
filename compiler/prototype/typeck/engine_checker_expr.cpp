@@ -480,9 +480,14 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
         if (!else_first) second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32,
                                            expect ? expect : &first);
-        if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
-            is_integer_literal_tree(then_arm)) {
-            first = check_expr(then_arm, scope, true);
+        if (!expect && (first.kind == Kind::Number || (want_i32 && first.kind == Kind::Int32)) &&
+            !first.quantity && is_integer_literal_tree(then_arm)) {
+            if (!want_i32 && second.kind == Kind::Int32 && !second.quantity) {
+                first = check_expr(then_arm, scope, true);
+            } else if (second.kind == Kind::Int8 || second.kind == Kind::Int16 ||
+                       second.kind == Kind::Int64 || is_unsigned_integer(second.kind)) {
+                first = check_expected(then_arm, scope, second);
+            }
         }
         if (first.kind == Kind::Never) {
             result = second;
@@ -1655,9 +1660,18 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const auto eq_context = [&](const Expr& operand) {
         return std::max(option_literal_context(operand, scope), result_literal_context(operand, scope));
     };
-    const bool literal_right_first = (op == "%" || bitwise) &&
-                                     is_integer_literal_tree(lhs) &&
-                                     !is_integer_literal_tree(rhs);
+    const bool arithmetic_lit_right = (op == "+" || op == "-" || op == "*" || op == "/") &&
+                                      is_integer_literal_tree(lhs) &&
+                                      !is_integer_literal_tree(rhs) &&
+                                      (!expect || expect->kind == Kind::Float32 ||
+                                       (!expect->quantity &&
+                                        (expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
+                                         expect->kind == Kind::Int32 || expect->kind == Kind::Int64 ||
+                                         is_unsigned_integer(expect->kind))));
+    const bool literal_right_first = ((op == "%" || bitwise) &&
+                                      is_integer_literal_tree(lhs) &&
+                                      !is_integer_literal_tree(rhs)) ||
+                                     arithmetic_lit_right;
     const bool right_first = (equality && eq_context(lhs) > eq_context(rhs)) || literal_right_first;
     const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
                                               expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
@@ -1666,11 +1680,9 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                                               (bitwise && is_unsigned_integer(expect->kind))) ? expect : nullptr;
     Type right;
     if (right_first) {
-        right = check_expr(rhs, scope);
-        if (literal_right_first && right.kind == Kind::Number && !right.quantity) {
-            if (quantity_context) right = check_expected(rhs, scope, *quantity_context);
-            else if (integer_context) right = check_expr(rhs, scope, true);
-        }
+        right = literal_right_first
+            ? check_expr(rhs, scope, integer_context, quantity_context)
+            : check_expr(rhs, scope);
     }
     Type expected_carrier;
     const auto strip_borrow = [&](const Type& value) -> const Type& {

@@ -963,55 +963,104 @@ int bindgen_command(int argc, char** argv) {
         return std::string(s.substr(a, b - a + 1));
     };
 
-    auto map_c_type = [&](std::string raw, int line, bool emit_diag = true) -> std::optional<std::string> {
+    struct CTypeMap {
+        std::optional<std::string> mapped;
+        bool known_unsupported = false;
+    };
+
+    auto map_c_type = [&](std::string raw, int line, bool emit_diag = true) -> CTypeMap {
         raw = trim_sv(raw);
-        bool is_const = false;
-        if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
-        bool is_ptr = false;
-        if (!raw.empty() && raw.back() == '*') {
-            is_ptr = true;
-            raw.pop_back();
-            raw = trim_sv(raw);
-            if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        std::vector<std::string> tokens;
+        for (std::size_t k = 0; k < raw.size();) {
+            if (std::isspace(static_cast<unsigned char>(raw[k]))) {
+                ++k;
+                continue;
+            }
+            if (raw[k] == '*') {
+                tokens.emplace_back("*");
+                ++k;
+                continue;
+            }
+            std::size_t end = k;
+            while (end < raw.size() && !std::isspace(static_cast<unsigned char>(raw[end])) && raw[end] != '*') ++end;
+            tokens.push_back(raw.substr(k, end - k));
+            k = end;
         }
-        if (raw.find('*') != std::string::npos) {
+        std::size_t stars = 0;
+        std::size_t star_pos = tokens.size();
+        for (std::size_t k = 0; k < tokens.size(); ++k) {
+            if (tokens[k] == "*") {
+                ++stars;
+                if (star_pos == tokens.size()) star_pos = k;
+            }
+        }
+        if (stars > 1) {
             if (emit_diag)
                 report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
-            return std::nullopt;
+            return {std::nullopt, true};
+        }
+        auto is_qualifier = [](std::string_view t) {
+            return t == "const" || t == "volatile" || t == "restrict";
+        };
+        bool is_ptr = (stars == 1);
+        bool is_const = false;
+        std::vector<std::string> base_tokens;
+        if (is_ptr) {
+            for (std::size_t k = star_pos + 1; k < tokens.size(); ++k) {
+                if (!is_qualifier(tokens[k])) {
+                    if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+                    return {std::nullopt, false};
+                }
+            }
+            for (std::size_t k = 0; k < star_pos; ++k) {
+                if (tokens[k] == "const") is_const = true;
+                else if (!is_qualifier(tokens[k])) base_tokens.push_back(tokens[k]);
+            }
+        } else {
+            for (const auto& t : tokens) {
+                if (!is_qualifier(t)) base_tokens.push_back(t);
+            }
+        }
+        std::string base_key;
+        for (std::size_t k = 0; k < base_tokens.size(); ++k) {
+            if (k) base_key.push_back(' ');
+            base_key += base_tokens[k];
         }
         std::string base;
-        if (raw == "void") base = is_ptr ? "u8" : "void";
-        else if (raw == "int" || raw == "int32_t") base = "i32";
-        else if (raw == "long" || raw == "int64_t") base = "i64";
-        else if (raw == "size_t") base = "usize";
-        else if (raw == "int8_t" || raw == "signed char") base = "i8";
-        else if (raw == "int16_t" || raw == "short" || raw == "short int") base = "i16";
-        else if (raw == "uint8_t" || raw == "unsigned char" || (raw == "char" && is_ptr)) base = "u8";
-        else if (raw == "char") {
+        if (base_key == "void") base = is_ptr ? "u8" : "void";
+        else if (base_key == "int" || base_key == "int32_t") base = "i32";
+        else if (base_key == "long" || base_key == "int64_t") base = "i64";
+        else if (base_key == "size_t") base = "usize";
+        else if (base_key == "int8_t" || base_key == "signed char") base = "i8";
+        else if (base_key == "int16_t" || base_key == "short" || base_key == "short int") base = "i16";
+        else if (base_key == "uint8_t" || base_key == "unsigned char" || (base_key == "char" && is_ptr)) base = "u8";
+        else if (base_key == "char") {
             if (emit_diag)
                 report(path, {{line, 1}, "E_SYNTAX",
                               "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
-            return std::nullopt;
+            return {std::nullopt, true};
         }
-        else if (raw == "uint16_t" || raw == "unsigned short" || raw == "unsigned short int") base = "u16";
-        else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
-        else if (raw == "uint64_t" || raw == "unsigned long" || raw == "unsigned long long") base = "u64";
-        else if (raw == "double") base = "f64";
-        else if (raw == "float") base = "f32";
-        else if (raw == "bool" || raw == "_Bool") base = "bool";
-        else if (raw.starts_with("struct ")) {
-            std::string tag = trim_sv(raw.substr(7));
-            if (tag.empty() || tag.find_first_of(" \t\r\n") != std::string::npos) {
-                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
-                return std::nullopt;
+        else if (base_key == "uint16_t" || base_key == "unsigned short" || base_key == "unsigned short int") base = "u16";
+        else if (base_key == "uint32_t" || base_key == "unsigned int") base = "u32";
+        else if (base_key == "uint64_t" || base_key == "unsigned long" || base_key == "unsigned long long") base = "u64";
+        else if (base_key == "double") base = "f64";
+        else if (base_key == "float") base = "f32";
+        else if (base_key == "bool" || base_key == "_Bool") base = "bool";
+        else if (base_tokens.size() == 2 && base_tokens[0] == "struct") {
+            if (!is_ptr) {
+                if (emit_diag)
+                    report(path, {{line, 1}, "E_SYNTAX",
+                                  "C struct '" + base_tokens[1] + "' by value is not representable in Salus FFI; pass by pointer ('struct " +
+                                      base_tokens[1] + "*')"});
+                return {std::nullopt, true};
             }
-            base = std::move(tag);
+            base = base_tokens[1];
         } else {
             if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
-            return std::nullopt;
+            return {std::nullopt, false};
         }
-        if (is_ptr) return (is_const ? "*const " : "*mut ") + base;
-        return base;
+        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false};
+        return {base, false};
     };
 
     struct Decl {
@@ -1056,39 +1105,49 @@ int bindgen_command(int argc, char** argv) {
         const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
         const std::string fn_name = trim_sv(header.substr(split + 1));
         const auto ret_mapped = map_c_type(ret_raw, line_no);
-        if (!ret_mapped) return exit_diagnosed;
+        if (!ret_mapped.mapped) return exit_diagnosed;
 
-        Decl d{fn_name, line_no, {}, *ret_mapped};
+        Decl d{fn_name, line_no, {}, *ret_mapped.mapped};
         const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
         if (!params_raw.empty() && params_raw != "void") {
+            std::vector<std::pair<std::string, std::string>> raw_params;
+            std::set<std::string> used_names;
             std::size_t pos = 0;
-            int idx = 0;
             while (pos <= params_raw.size()) {
                 const auto comma = params_raw.find(',', pos);
                 std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
                                                                    : params_raw.substr(pos, comma - pos));
-                if (const auto bare = map_c_type(p, line_no, false); bare) {
-                    d.params.emplace_back("arg" + std::to_string(idx), *bare);
+                const auto bare = map_c_type(p, line_no, false);
+                if (bare.mapped) {
+                    raw_params.emplace_back("", *bare.mapped);
+                } else if (bare.known_unsupported) {
+                    (void)map_c_type(p, line_no, true);
+                    return exit_diagnosed;
                 } else {
                     const auto psplit = p.find_last_of(" \t*");
                     if (psplit == std::string::npos) {
-                        if (p == "char") {
-                            (void)map_c_type(p, line_no, true);
-                        } else {
-                            report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
-                        }
+                        report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
                         return exit_diagnosed;
                     }
                     std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
                     std::string pname = trim_sv(p.substr(psplit + 1));
-                    if (pname.empty()) pname = "arg" + std::to_string(idx);
                     const auto ptype = map_c_type(ptype_raw, line_no, true);
-                    if (!ptype) return exit_diagnosed;
-                    d.params.emplace_back(pname, *ptype);
+                    if (!ptype.mapped) return exit_diagnosed;
+                    if (!pname.empty()) used_names.insert(pname);
+                    raw_params.emplace_back(pname, *ptype.mapped);
                 }
-                ++idx;
                 if (comma == std::string::npos) break;
                 pos = comma + 1;
+            }
+            for (std::size_t idx = 0; idx < raw_params.size(); ++idx) {
+                auto& [pname, ptype] = raw_params[idx];
+                if (pname.empty()) {
+                    std::size_t n = idx;
+                    while (used_names.contains("arg" + std::to_string(n))) ++n;
+                    pname = "arg" + std::to_string(n);
+                    used_names.insert(pname);
+                }
+                d.params.emplace_back(pname, ptype);
             }
         }
         decls.push_back(std::move(d));

@@ -608,12 +608,12 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 gf = self.write_case(tmp, f"shadow_fn_{tp}.sal", f"module m;\nfn id<{tp}>(x: {tp}) -> {tp} {{ x }}\nfn main() {{}}\n")
                 rg = self.run_salus("check", str(gf))
                 self.assertNotEqual(rg.returncode, 0, f"fn id<{tp}> should fail")
-                self.assertIn("[E_NAME]", rg.stderr)
+                self.assertIn("choose a function type parameter", rg.stderr)
 
                 lf = self.write_case(tmp, f"shadow_local_fn_{tp}.sal", f"module m;\nfn main() {{ fn f<{tp}>(x: {tp}) -> {tp} {{ x }} }}\n")
                 rlf = self.run_salus("check", str(lf))
                 self.assertNotEqual(rlf.returncode, 0, f"local fn f<{tp}> should fail")
-                self.assertIn("[E_NAME]", rlf.stderr)
+                self.assertIn("choose a function type parameter", rlf.stderr)
 
                 imf = self.write_case(
                     tmp,
@@ -622,7 +622,7 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 )
                 rim = self.run_salus("check", str(imf))
                 self.assertNotEqual(rim.returncode, 0, f"impl<{tp}> should fail")
-                self.assertIn("[E_NAME]", rim.stderr)
+                self.assertIn("choose an impl type parameter", rim.stderr)
 
             sf = self.write_case(tmp, "shadow_struct_char.sal", "module m;\nstruct S<char> { v: i32; }\nfn main() {}\n")
             self.assertNotEqual(self.run_salus("check", str(sf)).returncode, 0)
@@ -649,15 +649,20 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 "const MCH: UniCh = (65 as u8) as UniCh;\n"
                 "constexpr fn to_s16(v: i8) -> Small16 { v as Small16 }\n"
                 "constexpr fn widen(v: i8) -> i16 { v as A }\n"
+                "constexpr fn div_cast() -> i32 { (return 42) as f64 }\n"
                 "const Z16: Small16 = to_s16(-5);\n"
+                "const DC: i32 = div_cast();\n"
                 "fn main() {\n"
                 "    type A = bool;\n"
                 "    const V: i16 = widen(-1);\n"
+                "    const V2: i16 = widen_after(-3);\n"
                 "    let x8: i8 = 2;\n"
+                "    let s: i8 = 5;\n"
                 "    let s8: i8 = 1;\n"
                 "    let u8v: u8 = 6;\n"
                 "    let x16: i16 = 3;\n"
                 "    let us: usize = 3;\n"
+                "    let n32: i32 = 5;\n"
                 "    let a = 4 & x8;\n"
                 "    let b = (4 | x8) + (5 ^ x8) + (1 << s8) + (8 >> s8) + (7 % x8) + ((-7) % x8) + ((~0) & x8) + ((1 + 2) & x8);\n"
                 "    let c = (4 & x16) + (7 % x16);\n"
@@ -665,29 +670,48 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 "    let blk = 1 << { 3 };\n"
                 "    let blk_stmt = 1 << { let k = 1.0; 3 };\n"
                 "    let cond = 7 % (if true { 3 } else { 4 });\n"
+                "    let cond_mix: i8 = 7 % (if true { 3 } else { s });\n"
+                "    let cond_unann = 7 % (if true { 3 } else { s });\n"
+                "    let into_bit: i64 = 4 & n32.into();\n"
+                "    let lp1: i32 = 1 << loop { break 3; };\n"
+                "    let lp2: i8 = 7 % loop { break 3; };\n"
                 "    let mexpr = 7 % (match true { true => 3, false => 4 });\n"
                 "    let w1: i32 = (4 & u8v) as i32;\n"
                 "    let w2: i32 = ((4 & x8) as i32) + ((x8 & 4) as i32) + ((7 % x8) as i32) + ((1 << s8) as i32);\n"
                 "    let w3: i16 = (4 & x8) as i16;\n"
                 "    let w4: i64 = (4 & x8) as i64;\n"
                 "    let w5: u64 = (4 & us) as u64;\n"
+                "    let aw1: i32 = ((1 + x8) as i32) + ((x8 + 1) as i32) + (((1 + 2) + x8) as i32) +\n"
+                "                   ((1 + (if true { 3 } else { x8 })) as i32) + ((1 + loop { break x8; }) as i32);\n"
+                "    let aw2: i16 = (1 + x8) as i16;\n"
+                "    let aw3: i64 = (1 + x8) as i64;\n"
+                "    let aw4: f32 = (1 + x8) as f32;\n"
                 "    let msubj: i32 = match (4 & x8) { 0 => 42, _ => 99 };\n"
-                "    io::println(f\"{Y16}:{MCH}:{Z16}:{V}:{a}:{b}:{c}:{d}:{blk}:{blk_stmt}:{cond}:{mexpr}:{w1}:{w2}:{w3}:{w4}:{w5}:{msubj}\");\n"
-                "}\n",
+                "    io::println(f\"{Y16}:{MCH}:{Z16}:{DC}:{V}:{V2}:{a}:{b}:{c}:{d}:{blk}:{blk_stmt}:{cond}:{cond_mix}:{cond_unann}:{into_bit}:{lp1}:{lp2}:{mexpr}:{w1}:{w2}:{w3}:{w4}:{w5}:{aw1}:{aw2}:{aw3}:{aw4}:{msubj}\");\n"
+                "}\n"
+                "constexpr fn widen_after(v: i8) -> i16 { v as A }\n",
             )
-            self.assert_three_engines(alias_sym, "-2:A:-5:-1:0:23:1:8:8:8:1:1:4:3:0:0:0:42\n")
+            self.assert_three_engines(alias_sym, "-2:A:-5:42:-1:-3:0:23:1:8:8:8:1:1:1:4:8:1:1:4:3:0:0:0:18:3:3:3:42\n")
 
             bad_sym = self.write_case(tmp, "bad_sym_narrow.sal", "module m;\nfn main() { let s: i8 = 2; let bad: i32 = 4 & s; }\n")
             rb_sym = self.run_salus("check", str(bad_sym))
             self.assertNotEqual(rb_sym.returncode, 0)
             self.assertIn("[E_TYPE]", rb_sym.stderr)
 
-            # 5. Bindgen unnamed C scalar/pointer/struct parameters
+            bad_arith = self.write_case(tmp, "bad_arith_narrow.sal", "module m;\nfn main() { let s: i8 = 2; let bad: i32 = 1 + s; }\n")
+            rba = self.run_salus("check", str(bad_arith))
+            self.assertNotEqual(rba.returncode, 0)
+            self.assertIn("[E_TYPE]", rba.stderr)
+
+            # 5. Bindgen unnamed/qualified C scalar/pointer/struct parameters & collision safety
             hdr = tmp / "unnamed_scalars.h"
             hdr.write_text(
                 "struct Handle;\n"
                 "int8_t f_unnamed(signed char, int8_t, unsigned char, short int, unsigned short int, size_t, const uint8_t*, struct Handle*);\n"
-                "void f_named(struct Handle* h, signed char x);\n",
+                "void f_named(struct Handle* h, signed char x);\n"
+                "void f_qual(signed char const, const int8_t, uint8_t const*, const uint8_t* const, struct Handle const*);\n"
+                "void f_qnamed(signed char const x, const uint8_t* const buf);\n"
+                "void f_collide(int8_t arg1, signed char);\n",
                 encoding="utf-8",
             )
             rbg = self.run_salus("bindgen", str(hdr))
@@ -697,20 +721,40 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 rbg.stdout,
             )
             self.assertIn("fn f_named(h: *mut Handle, x: i8);", rbg.stdout)
+            self.assertIn(
+                "fn f_qual(arg0: i8, arg1: i8, arg2: *const u8, arg3: *const u8, arg4: *const Handle);",
+                rbg.stdout,
+            )
+            self.assertIn("fn f_qnamed(x: i8, buf: *const u8);", rbg.stdout)
+            self.assertIn("fn f_collide(arg1: i8, arg2: i8);", rbg.stdout)
+            gen_chk = tmp / "generated_bindgen.sal"
+            gen_chk.write_text(rbg.stdout, encoding="utf-8")
+            rgc = self.run_salus("check", "--library", str(gen_chk))
+            self.assertEqual(rgc.returncode, 0, rgc.stderr)
 
-            bad_hdr = tmp / "unnamed_plain_char.h"
-            bad_hdr.write_text("int f_bad(char);\n", encoding="utf-8")
-            rbg_bad = self.run_salus("bindgen", str(bad_hdr))
-            self.assertNotEqual(rbg_bad.returncode, 0)
-            self.assertIn("plain C 'char' by value", rbg_bad.stderr)
+            for bname, htxt, msg in [
+                ("unnamed_plain_char.h", "int f_bad(char);\n", "plain C 'char' by value"),
+                ("unnamed_const_char.h", "int f_bad(const char);\n", "plain C 'char' by value"),
+                ("unnamed_char_const.h", "int f_bad(char const);\n", "plain C 'char' by value"),
+                ("unnamed_byval_struct.h", "struct Handle;\nvoid f_bad(struct Handle);\n", "by value is not representable"),
+                ("named_byval_struct.h", "struct Handle;\nvoid f_bad(struct Handle h);\n", "by value is not representable"),
+            ]:
+                bh = tmp / bname
+                bh.write_text(htxt, encoding="utf-8")
+                rbh = self.run_salus("bindgen", str(bh))
+                self.assertNotEqual(rbh.returncode, 0, f"{bname} should fail")
+                self.assertIn(msg, rbh.stderr, f"{bname}: {rbh.stderr}")
 
-            # 6. LSP cross-file rename with char literals, UCUM apostrophe, quotes, UTF-16 & narrow scalar renames
+            # 6. LSP cross-file rename with char literals, format interpolation, UCUM, UTF-16 & type/scalar renames
             lsp_dir = (tmp / "lsp_rename_ws").resolve()
             lsp_dir.mkdir(exist_ok=True)
             h_path = lsp_dir / "h.sal"
             app_path = lsp_dir / "app.sal"
             h_src = "module h;\nexport fn x() -> i32 { 7 }\n"
-            line_call = "    let e: char = '🏥'; io::println(x());"
+            line6 = "    let e: char = '🏥'; io::println(x());"
+            line7 = "    io::println(f\"{'\"'} x\");"
+            line8 = "    io::println(f\"nested={x()} x\");"
+            line9 = "    io::println(x());"
             app_src = (
                 "module app;\n"
                 "import h.{x};\n"
@@ -718,7 +762,10 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 "    let hu: f64[[hnsf'U]] = 10.0[[hnsf'U]];\n"
                 "    let c: char = 'x';\n"
                 "    let q: char = '\"';\n"
-                f"{line_call}\n"
+                f"{line6}\n"
+                f"{line7}\n"
+                f"{line8}\n"
+                f"{line9}\n"
                 "}\n"
             )
             h_path.write_text(h_src, encoding="utf-8")
@@ -750,7 +797,9 @@ class Stage7PrimitivesTests(unittest.TestCase):
                     idx = start + clen
                 return {m["id"]: m for m in parsed if "id" in m}
 
-            x_col_utf16 = len(line_call[:line_call.index("x()")].encode("utf-16-le")) // 2
+            x_col6 = len(line6[:line6.index("x()")].encode("utf-16-le")) // 2
+            x_col8 = len(line8[:line8.index("x()")].encode("utf-16-le")) // 2
+            x_col9 = len(line9[:line9.index("x()")].encode("utf-16-le")) // 2
             x_msgs = run_lsp_msgs([
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": lsp_dir.as_uri(), "capabilities": {}}},
                 {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_uri, "languageId": "salus", "version": 1, "text": h_src}}},
@@ -761,8 +810,42 @@ class Stage7PrimitivesTests(unittest.TestCase):
             ])
             app_edits = x_msgs[2]["result"]["changes"][app_uri]
             app_lines_edited = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in app_edits)
-            self.assertEqual(app_lines_edited, [(1, 10, 11), (6, x_col_utf16, x_col_utf16 + 1)], app_edits)
-            self.assertNotIn(4, [e["range"]["start"]["line"] for e in app_edits])
+            self.assertEqual(
+                app_lines_edited,
+                [
+                    (1, 10, 11),
+                    (6, x_col6, x_col6 + 1),
+                    (8, x_col8, x_col8 + 1),
+                    (9, x_col9, x_col9 + 1),
+                ],
+                app_edits,
+            )
+
+            fruit_p = lsp_dir / "fruit.sal"
+            fruit_src = "module fruit;\nexport struct Fruit { x: i32; }\nfn main() { let f = Fruit { x: 1 }; }\n"
+            fruit_p.write_text(fruit_src, encoding="utf-8")
+            fruit_uri = fruit_p.as_uri()
+            fruit_reqs = [
+                {"jsonrpc": "2.0", "id": 30, "method": "initialize", "params": {"rootUri": lsp_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": fruit_uri, "languageId": "salus", "version": 1, "text": fruit_src}}},
+            ]
+            for rid, new_id in enumerate(("i8", "i16", "usize", "char", "i32", "Berry"), start=31):
+                fruit_reqs.append({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "method": "textDocument/rename",
+                    "params": {"textDocument": {"uri": fruit_uri}, "position": {"line": 1, "character": 15}, "newName": new_id},
+                })
+            fruit_reqs.extend([
+                {"jsonrpc": "2.0", "id": 40, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            fruit_res = run_lsp_msgs(fruit_reqs)
+            for rid in (31, 32, 33, 34, 35):
+                self.assertIn("error", fruit_res[rid], f"struct rename id={rid}: {fruit_res[rid]}")
+                self.assertEqual(fruit_res[rid]["error"]["code"], -32602)
+            self.assertIn("result", fruit_res[36])
+            self.assertTrue(all(ed["newText"] == "Berry" for ed in fruit_res[36]["result"]["changes"][fruit_uri]))
 
             local_r = lsp_dir / "local_r.sal"
             local_src = "module local_r;\nfn main() {\n    let old_name: i32 = 1;\n    io::println(old_name);\n}\n"
