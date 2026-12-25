@@ -3044,7 +3044,7 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
 Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body,
                           const Type* expect, std::size_t* checked_prefix,
-                          bool defer_tail_literal) {
+                          bool defer_tail_literal, bool* statements_exited) {
     LocalDeclarations type_scope(local_types_);
     LocalDeclarations function_scope(local_functions_);
     const Function& fn = *current_function_;
@@ -3122,6 +3122,7 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
         if (checked_prefix) ++*checked_prefix;
     }
     for (const Statement& st : statements) check_binding_use(st, scope);
+    if (statements_exited) *statements_exited = exits;
     return exits ? simple_type(Kind::Never) : tail;
 }
 

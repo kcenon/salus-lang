@@ -1095,7 +1095,7 @@ bool is_integer_literal_tree(const Expr& e) {
         return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
                is_integer_literal_tree(e.args.front());
     }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
         return e.args.size() == 2 && is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
     }
     if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
@@ -1166,7 +1166,7 @@ bool may_be_retypable_literal_tree(const Expr& e) {
         return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
                may_be_retypable_literal_tree(e.args.front());
     }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
         return e.args.size() == 2 && may_be_retypable_literal_tree(e.args[0]) &&
                may_be_retypable_literal_tree(e.args[1]);
     }
@@ -1230,7 +1230,7 @@ bool is_pure_integer_literal_tree(const Expr& e) {
         return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
                is_pure_integer_literal_tree(e.args.front());
     }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
         return e.args.size() == 2 && is_pure_integer_literal_tree(e.args[0]) &&
                is_pure_integer_literal_tree(e.args[1]);
     }

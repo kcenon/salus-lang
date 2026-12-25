@@ -21,6 +21,7 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
             ? simple_type(Kind::Never)
             : number_type(Unit{}, false);
     case K::Binary: {
+        if (is_short_circuit(e.text) || is_comparison(e.text)) break;
         const Type lhs = prelim_check_literal_tree(e.args[0], scope);
         const Type rhs = prelim_check_literal_tree(e.args[1], scope);
         return (lhs.kind == Kind::Never || rhs.kind == Kind::Never)
@@ -38,16 +39,27 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
             fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
         if (e.is_unsafe && current_function_) unsafe_block_effects_.insert(current_function_);
         Scope local{&scope, {}};
+        bool prefix_exits = false;
         if (e.is_unsafe) ++unsafe_depth_;
         Type type;
         try {
-            type = check_statements(e.body, local, false, false, nullptr, nullptr, true);
+            type = check_statements(e.body, local, false, false, nullptr, nullptr, true, &prefix_exits);
         } catch (...) {
             if (e.is_unsafe) --unsafe_depth_;
             throw;
         }
         if (e.is_unsafe) --unsafe_depth_;
-        return record_prelim(e, std::move(type));
+        const std::size_t block_level = scope_level(local);
+        if (!prefix_exits && !type.text_loans.empty()) {
+            const Position tail = e.body.empty() ? e.pos : single_value(e.body.back()).pos;
+            reject_local_text_escape(type, block_level, tail);
+        }
+        ExprInfo info;
+        info.type = std::move(type);
+        info.prelim_deferred = true;
+        info.prelim_statements_exit = prefix_exits;
+        info.prelim_scope_level = block_level;
+        return record(e, std::move(info));
     }
     case K::If:
         if (e.args.size() == 3) {
@@ -55,11 +67,15 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
             require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
             const Type t1 = prelim_check_literal_tree(e.args[1], scope);
             const Type t2 = prelim_check_literal_tree(e.args[2], scope);
-            const Type res = (condition.kind == Kind::Never ||
-                              (t1.kind == Kind::Never && t2.kind == Kind::Never))
+            Type res = (condition.kind == Kind::Never ||
+                        (t1.kind == Kind::Never && t2.kind == Kind::Never))
                 ? simple_type(Kind::Never)
                 : number_type(Unit{}, false);
-            return record_prelim(e, res);
+            if (res.kind != Kind::Never) {
+                if (t1.kind != Kind::Never) merge_text_loans(res.text_loans, t1.text_loans);
+                if (t2.kind != Kind::Never) merge_text_loans(res.text_loans, t2.text_loans);
+            }
+            return record_prelim(e, std::move(res));
         }
         break;
     case K::Match:
@@ -73,10 +89,16 @@ Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
         const LoopTarget target(loop_break_, &inner);
         const Expr& block = e.args.front();
         require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
-        const Type res = (!inner.any || (inner.valued && !inner.value))
-            ? simple_type(Kind::Never)
-            : number_type(Unit{}, false);
-        return record_prelim(e, res);
+        ExprInfo info;
+        if (!inner.any || (inner.valued && !inner.value)) {
+            info.type = simple_type(Kind::Never);
+        } else {
+            info.type = number_type(Unit{}, false);
+            if (inner.value) merge_text_loans(info.type.text_loans, inner.value->text_loans);
+        }
+        info.prelim_deferred = true;
+        info.prelim_scope_level = inner.level;
+        return record(e, std::move(info));
     }
     default:
         break;
@@ -95,7 +117,7 @@ bool Checker::is_retypable_integer_literal_tree(const Expr& e) const {
         return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
                is_retypable_integer_literal_tree(e.args.front());
     }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
         return e.args.size() == 2 && is_retypable_integer_literal_tree(e.args[0]) &&
                is_retypable_integer_literal_tree(e.args[1]);
     }
@@ -458,7 +480,8 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                 prev != analysis_.exprs.end() &&
                 (prev->second.prelim_deferred ||
                  is_retypable_integer_literal_tree(e) || is_retypable_float_literal_tree(e))) {
-                const bool diverged = prev->second.type.kind == Kind::Never;
+                const bool prefix_exits = prev->second.prelim_statements_exit;
+                const std::size_t block_level = prev->second.prelim_scope_level;
                 if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
                     if (e.is_unsafe) ++unsafe_depth_;
                     Type type;
@@ -469,9 +492,16 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                         throw;
                     }
                     if (e.is_unsafe) --unsafe_depth_;
-                    return record(e, diverged ? simple_type(Kind::Never) : std::move(type));
+                    if (!prefix_exits && !type.text_loans.empty() && block_level > 0) {
+                        reject_local_text_escape(type, block_level, single_value(e.body.back()).pos);
+                    }
+                    ExprInfo info;
+                    info.type = prefix_exits ? simple_type(Kind::Never) : std::move(type);
+                    info.prelim_statements_exit = prefix_exits;
+                    info.prelim_scope_level = block_level;
+                    return record(e, std::move(info));
                 }
-                if (diverged) return prev->second.type;
+                if (prefix_exits) return prev->second.type;
             }
         }
         if (e.is_unsafe && in_phi_map_)
@@ -482,10 +512,11 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
             fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
         if (e.is_unsafe && current_function_) unsafe_block_effects_.insert(current_function_);
         Scope local{&scope, {}};
+        bool prefix_exits = false;
         if (e.is_unsafe) ++unsafe_depth_;
         Type type;
         try {
-            type = check_statements(e.body, local, want_i32, false, expect);
+            type = check_statements(e.body, local, want_i32, false, expect, nullptr, false, &prefix_exits);
         } catch (...) {
             if (e.is_unsafe) --unsafe_depth_;
             throw;
@@ -495,7 +526,11 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
             const Position tail = e.body.empty() ? e.pos : single_value(e.body.back()).pos;
             reject_local_text_escape(type, scope_level(local), tail);
         }
-        return record(e, std::move(type));
+        ExprInfo info;
+        info.type = std::move(type);
+        info.prelim_statements_exit = prefix_exits;
+        info.prelim_scope_level = scope_level(local);
+        return record(e, std::move(info));
     }
     case Expr::Kind::Array:
     case Expr::Kind::Repeat:
@@ -1021,7 +1056,10 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
         const Type prelim = prelim_check_literal_tree(value, scope);
         require_value(prelim, value.pos, "`break`");
         reject_local_text_escape(prelim, target.level, value.pos);
-        if (prelim.kind != Kind::Never && !target.value) target.value = number_type(Unit{}, false);
+        if (prelim.kind != Kind::Never) {
+            if (!target.value) target.value = number_type(Unit{}, false);
+            merge_text_loans(target.value->text_loans, prelim.text_loans);
+        }
         return;
     }
     bool prelim_ran = false;
@@ -1088,12 +1126,17 @@ void Checker::recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBrea
 }
 
 Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+    const auto prev_loop = analysis_.exprs.find(&e);
+    const std::size_t loop_level =
+        (prev_loop != analysis_.exprs.end() && prev_loop->second.prelim_scope_level > 0)
+            ? prev_loop->second.prelim_scope_level
+            : scope_level(scope) + 1;
     LoopBreaks breaks;
     breaks.takes_value = true;
     breaks.want_i32 = want_i32;
     breaks.expect = expect && expect->kind != Kind::Void && expect->kind != Kind::Never ? expect : nullptr;
     breaks.expect_is_cast_hint = breaks.expect && expect == cast_expect_;
-    breaks.level = scope_level(scope) + 1;
+    breaks.level = loop_level;
     const LoopTarget target(loop_break_, &breaks);
     const Expr& block = e.args.front();
     if (analysis_.exprs.contains(&block)) {
@@ -1153,8 +1196,12 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
         }
     }
     // break가 없거나 모든 break 값이 발산하면(`break return 1;`) loop도 발산한다.
-    if (!breaks.any || (breaks.valued && !breaks.value)) return record(e, simple_type(Kind::Never));
-    return record(e, breaks.value ? *breaks.value : void_type());
+    ExprInfo info;
+    info.type = (!breaks.any || (breaks.valued && !breaks.value))
+        ? simple_type(Kind::Never)
+        : (breaks.value ? *breaks.value : void_type());
+    info.prelim_scope_level = loop_level;
+    return record(e, std::move(info));
 }
 
 Type Checker::check_while(const Expr& e, const Scope& scope) {
@@ -1318,7 +1365,13 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     const bool conditional = e.kind == Expr::Kind::IfLet;
     if (retyping_literal_tree_ && analysis_.exprs.contains(&e)) {
         const Type subject = analysis_.exprs.at(&e.args.front()).type;
-        if (e.arms.empty()) return record(e, subject);
+        const std::size_t arm_scope_level = analysis_.exprs.at(&e).prelim_scope_level;
+        if (e.arms.empty()) {
+            ExprInfo info;
+            info.type = subject;
+            info.prelim_scope_level = arm_scope_level;
+            return record(e, std::move(info));
+        }
         std::vector<Type> values(e.arms.size());
         std::vector<std::size_t> order;
         for (std::size_t i = 0; i < e.arms.size(); ++i) order.push_back(i);
@@ -1336,6 +1389,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         for (const std::size_t i : order) {
             const Expr& expression = e.args[e.arms[i].value];
             const Type& value = values[i] = check_expr(expression, Scope{}, integer, context);
+            if (arm_scope_level > 0) reject_local_text_escape(value, arm_scope_level, expression.pos);
             if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
             const bool provisional_int =
                 soft_expect && value.kind == Kind::Int32 && !value.quantity &&
@@ -1382,7 +1436,10 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
             result = join_types(result, value);
         }
-        return record(e, subject.kind == Kind::Never ? subject : result);
+        ExprInfo info;
+        info.type = subject.kind == Kind::Never ? subject : result;
+        info.prelim_scope_level = arm_scope_level;
+        return record(e, std::move(info));
     }
     const Expr& input = e.args.front();
     const auto* bound = input.kind == Expr::Kind::Name ? scope.find(input.text) : nullptr;
@@ -1422,6 +1479,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     }
     if (defer_arms) {
         bool any_value = false;
+        Type merged_loans = number_type(Unit{}, false);
         for (std::size_t i = 0; i < e.arms.size(); ++i) {
             const MatchArm& arm = e.arms[i];
             const Scope& local = scopes[i];
@@ -1432,13 +1490,17 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             const Expr& expression = e.args[arm.value];
             const Type value = prelim_check_literal_tree(expression, local);
             reject_local_text_escape(value, scope_level(local), expression.pos);
-            if (value.kind != Kind::Never) any_value = true;
+            if (value.kind != Kind::Never) {
+                any_value = true;
+                merge_text_loans(merged_loans.text_loans, value.text_loans);
+            }
         }
         ExprInfo info;
         info.type = (subject.kind == Kind::Never || !any_value)
             ? simple_type(Kind::Never)
-            : number_type(Unit{}, false);
+            : std::move(merged_loans);
         info.prelim_deferred = true;
+        info.prelim_scope_level = scope_level(scope) + 1;
         return record(e, std::move(info));
     }
 
@@ -1539,7 +1601,10 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
         result = join_types(result, value);
     }
-    return record(e, subject.kind == Kind::Never ? subject : result);
+    ExprInfo info;
+    info.type = subject.kind == Kind::Never ? subject : result;
+    info.prelim_scope_level = scope_level(scope) + 1;
+    return record(e, std::move(info));
 }
 
 Type Checker::check_number(const Expr& e, bool want_i32, bool want_f32) {

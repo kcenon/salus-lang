@@ -3252,6 +3252,188 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertNotEqual(rb.returncode, 0, bad_hdr)
                 self.assertIn("E_SYNTAX", rb.stderr, bad_hdr)
 
+    def test_stage7a_r15_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. Negative soundness & lifetime regressions caught in R14 audit
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "and_bug.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let x = loop {\n"
+                    "        break if false { 1 } else {\n"
+                    "            { (if false { assert(false); 1 } else { false }) && (if true { assert(false); 1 } else { assert(false); 1 }) }\n"
+                    "        };\n"
+                    "    };\n"
+                    "    io::println(x);\n"
+                    "}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "or_bug.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let x = loop {\n"
+                    "        break if false { 1 } else {\n"
+                    "            { (if false { assert(false); 1 } else { true }) || (if true { assert(false); 1 } else { assert(false); 1 }) }\n"
+                    "        };\n"
+                    "    };\n"
+                    "    io::println(x);\n"
+                    "}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "and_no_block_bug.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let x = loop {\n"
+                    "        break if false { 1 } else {\n"
+                    "            (if false { assert(false); 1 } else { false }) && (if true { assert(false); 1 } else { assert(false); 1 })\n"
+                    "        };\n"
+                    "    };\n"
+                    "    io::println(x);\n"
+                    "}\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "life_outer_if.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let r = if true {\n"
+                    "        let s = String::from(\"abc\");\n"
+                    "        if true { &s } else { return; 1 }\n"
+                    "    } else {\n"
+                    "        \"ok\"\n"
+                    "    };\n"
+                    "    io::println(r);\n"
+                    "}\n",
+                    "[E_LIFETIME]",
+                ),
+                (
+                    "life_match_nested.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let opt: Option<String> = Some(String::from(\"abc\"));\n"
+                    "    let r = if true {\n"
+                    "        match opt {\n"
+                    "            Some(s) => if true { &s } else { assert(false); 1 },\n"
+                    "            None => \"ok\",\n"
+                    "        }\n"
+                    "    } else {\n"
+                    "        \"ok\"\n"
+                    "    };\n"
+                    "    io::println(r);\n"
+                    "}\n",
+                    "[E_LIFETIME]",
+                ),
+                (
+                    "if_let_nested_escape.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let opt: Option<String> = Some(String::from(\"abc\"));\n"
+                    "    let r = if true {\n"
+                    "        if let Some(s) = opt { if true { &s } else { assert(false); 1 } } else { \"ok\" }\n"
+                    "    } else { \"ok\" };\n"
+                    "    io::println(r);\n"
+                    "}\n",
+                    "[E_LIFETIME]",
+                ),
+                (
+                    "binary_lhs_block_escape.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let b = ({\n"
+                    "        let s = String::from(\"abc\");\n"
+                    "        if true { &s } else { assert(false); 1 }\n"
+                    "    }) == \"ok\";\n"
+                    "    io::println(b);\n"
+                    "}\n",
+                    "[E_LIFETIME]",
+                ),
+                (
+                    "life_loop_local_escape.sal",
+                    "module m;\n"
+                    "fn main() {\n"
+                    "    let r = if true {\n"
+                    "        loop {\n"
+                    "            let s = String::from(\"abc\");\n"
+                    "            break if true { &s } else { assert(false); 1 };\n"
+                    "        }\n"
+                    "    } else { \"ok\" };\n"
+                    "    io::println(r);\n"
+                    "}\n",
+                    "[E_LIFETIME]",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, bad_name)
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            # 2. Positive valid outer-borrow lifetime & short-circuit bool inference cases across all 3 engines
+            r15_src = (
+                "module r15_regressions;\n"
+                "fn life_loop_nested_outer_valid() -> String {\n"
+                "    let outer = String::from(\"abc\");\n"
+                "    let r = if true {\n"
+                "        loop {\n"
+                "            break if true { &outer } else { assert(false); 1 };\n"
+                "        }\n"
+                "    } else {\n"
+                "        \"ok\"\n"
+                "    };\n"
+                "    String::from(r)\n"
+                "}\n"
+                "fn outer_borrow_in_inner_block() -> String {\n"
+                "    let outer = String::from(\"xyz\");\n"
+                "    let r = if true {\n"
+                "        let inner = String::from(\"tmp\");\n"
+                "        let _ = inner;\n"
+                "        if true { &outer } else { assert(false); 1 }\n"
+                "    } else {\n"
+                "        \"ok\"\n"
+                "    };\n"
+                "    String::from(r)\n"
+                "}\n"
+                "fn outer_borrow_in_match() -> String {\n"
+                "    let outer = String::from(\"m1\");\n"
+                "    let opt: Option<i32> = Some(1);\n"
+                "    let r = if true {\n"
+                "        match opt {\n"
+                "            Some(_) => if true { &outer } else { assert(false); 1 },\n"
+                "            None => \"ok\",\n"
+                "        }\n"
+                "    } else {\n"
+                "        \"ok\"\n"
+                "    };\n"
+                "    String::from(r)\n"
+                "}\n"
+                "fn main() {\n"
+                "    let b_and = loop {\n"
+                "        break if false { true } else {\n"
+                "            { (if false { assert(false); 1 } else { false }) && (if true { assert(false); 1 } else { assert(false); 1 }) }\n"
+                "        };\n"
+                "    };\n"
+                "    let b_or = loop {\n"
+                "        break if false { false } else {\n"
+                "            { (if false { assert(false); 1 } else { true }) || (if true { assert(false); 1 } else { assert(false); 1 }) }\n"
+                "        };\n"
+                "    };\n"
+                "    io::println(life_loop_nested_outer_valid());\n"
+                "    io::println(outer_borrow_in_inner_block());\n"
+                "    io::println(outer_borrow_in_match());\n"
+                "    io::println(b_and);\n"
+                "    io::println(b_or);\n"
+                "}\n"
+            )
+            r15_file = self.write_case(root, "r15_regressions.sal", r15_src)
+            self.assert_three_engines(r15_file, "abc\nxyz\nm1\nfalse\ntrue\n")
+            ll_res = self.run_salus("emit-llvm", str(r15_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

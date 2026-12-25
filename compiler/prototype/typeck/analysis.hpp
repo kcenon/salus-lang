@@ -237,6 +237,8 @@ struct ExprInfo {
     bool i32_context = false;
     bool had_literal_context = false;
     bool prelim_deferred = false;
+    bool prelim_statements_exit = false;
+    std::size_t prelim_scope_level = 0;
     bool parameter_default = false;
     bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.

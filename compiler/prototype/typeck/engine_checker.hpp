@@ -874,7 +874,7 @@ private:
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
-                          bool defer_tail_literal = false);
+                          bool defer_tail_literal = false, bool* statements_exited = nullptr);
 
     static bool is_owned_future(const Type& type) {
         return type.kind == Kind::Struct && type.structure->owned_future;
