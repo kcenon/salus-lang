@@ -4,7 +4,7 @@ namespace salus::engine_detail {
 
 Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
     using K = Expr::Kind;
-    if (!is_integer_literal_tree(e) && !is_float_literal_tree(e)) {
+    if (!may_be_retypable_literal_tree(e)) {
         return check_expr(e, scope, false, nullptr);
     }
     const auto record_prelim = [&](const Expr& node, Type t) -> Type {
@@ -190,8 +190,9 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
     // 특히 조건과 지역 let 초기화식은 확정된 상태로 유지된다.
     const auto known = analysis_.exprs.find(&e);
     if (known != analysis_.exprs.end()) {
-        if (retyping_literal_tree_ && known->second.type.kind == Kind::Never &&
-            !is_retypable_integer_literal_tree(e) && !is_retypable_float_literal_tree(e)) {
+        if (retyping_literal_tree_ && !known->second.prelim_deferred &&
+            !is_retypable_integer_literal_tree(e) && !is_retypable_float_literal_tree(e) &&
+            !integer_quantity_literal(e)) {
             return known->second.type;
         }
         if (!retyping_literal_tree_ && !known->second.prelim_deferred) {
@@ -455,7 +456,8 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
         if (retyping_literal_tree_) {
             if (const auto prev = analysis_.exprs.find(&e);
                 prev != analysis_.exprs.end() &&
-                (is_retypable_integer_literal_tree(e) || is_retypable_float_literal_tree(e))) {
+                (prev->second.prelim_deferred ||
+                 is_retypable_integer_literal_tree(e) || is_retypable_float_literal_tree(e))) {
                 const bool diverged = prev->second.type.kind == Kind::Never;
                 if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
                     if (e.is_unsafe) ++unsafe_depth_;
@@ -682,39 +684,60 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         const bool soft_expect = !expect || expect == cast_expect_;
         const auto shadows = expect && unresolved_result(*expect) ?
             result_shadowing(scope, e.pos) : ResultShadowing{};
+        bool then_prelim_ran = false;
+        if (soft_expect && !retyping_literal_tree_ &&
+            !is_integer_literal_tree(then_arm) && !is_float_literal_tree(then_arm) &&
+            may_be_retypable_literal_tree(then_arm) && !analysis_.exprs.contains(&then_arm)) {
+            prelim_check_literal_tree(then_arm, scope);
+            then_prelim_ran = true;
+        }
+        const bool then_is_int_lit = is_retypable_integer_literal_tree(then_arm);
+        const bool then_is_flt_lit = is_retypable_float_literal_tree(then_arm);
         const bool literal_else_first = soft_expect &&
-            is_integer_literal_tree(then_arm) && !is_integer_literal_tree(else_arm);
+            then_is_int_lit && !is_retypable_integer_literal_tree(else_arm);
         const bool float_else_first = !literal_else_first && soft_expect &&
-            is_float_literal_tree(then_arm) && !is_float_literal_tree(else_arm);
+            then_is_flt_lit && !is_retypable_float_literal_tree(else_arm);
         const bool else_first = (expect && unresolved_result(*expect) &&
             needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows)) ||
             literal_else_first || float_else_first;
         Type second;
         if (else_first) second = check_arm(else_arm, want_i32, expect);
+        const auto finalize_then = [&](bool integer, const Type* context) {
+            Type type = then_prelim_ran
+                ? retype_literal_expr(then_arm, integer, context)
+                : check_expr(then_arm, scope, integer, context);
+            if (expect) infer_result_from(*expect, type, then_arm.pos);
+            return type;
+        };
         Type first;
         if (literal_else_first &&
             (second.kind == Kind::Int8 || second.kind == Kind::Int16 || second.kind == Kind::Int64 ||
              (second.kind == Kind::Float32 && !second.quantity) ||
              is_unsigned_integer(second.kind) || is_i32_quantity(second))) {
-            first = check_expected(then_arm, scope, second);
+            first = finalize_then(second.kind == Kind::Int32, &second);
         } else if (literal_else_first && second.kind == Kind::Int32 && !second.quantity) {
-            first = check_expr(then_arm, scope, true);
+            first = finalize_then(true, nullptr);
         } else if (float_else_first &&
                    (second.kind == Kind::Float32 || is_i32_quantity(second) || is_i64_quantity(second))) {
-            first = check_expected(then_arm, scope, second);
+            first = finalize_then(second.kind == Kind::Int32, &second);
         } else {
-            first = check_arm(then_arm, want_i32, expect);
+            first = finalize_then(want_i32, expect);
         }
         // 바깥 문맥이 없으면 배열·비리터럴 타입인 첫 분기가 둘째 분기를 안내한다.
         if (!else_first) {
+            const bool provisional_first_int =
+                soft_expect && first.kind == Kind::Int32 && !first.quantity &&
+                is_retypable_integer_literal_tree(then_arm);
             const Type* else_expect =
-                (first.kind == Kind::Never || first.kind == Kind::Void)
+                (first.kind == Kind::Never || first.kind == Kind::Void || provisional_first_int)
                     ? expect
                     : ((expect && (!soft_expect || first.kind == Kind::Number ||
                                    (want_i32 && is_retypable_integer_literal_tree(then_arm))))
                            ? expect
                            : &first);
-            second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32, else_expect);
+            second = check_arm(else_arm,
+                               want_i32 || (!provisional_first_int && first.kind == Kind::Int32),
+                               else_expect);
         }
         if (soft_expect && (first.kind == Kind::Number || first.kind == Kind::Int32) &&
             !first.quantity && is_retypable_integer_literal_tree(then_arm)) {
@@ -997,24 +1020,32 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
     if (target.defer_only) {
         const Type prelim = prelim_check_literal_tree(value, scope);
         require_value(prelim, value.pos, "`break`");
+        reject_local_text_escape(prelim, target.level, value.pos);
         if (prelim.kind != Kind::Never && !target.value) target.value = number_type(Unit{}, false);
         return;
     }
+    bool prelim_ran = false;
     if ((!target.expect || target.expect_is_cast_hint) && !target.value &&
-        (is_integer_literal_tree(value) || is_float_literal_tree(value))) {
+        (is_retypable_integer_literal_tree(value) || is_retypable_float_literal_tree(value) ||
+         (!retyping_literal_tree_ && may_be_retypable_literal_tree(value)))) {
         if (!retyping_literal_tree_ &&
             !is_pure_integer_literal_tree(value) && !is_pure_float_literal_tree(value) &&
             !analysis_.exprs.contains(&value)) {
             const Type prelim = prelim_check_literal_tree(value, scope);
             require_value(prelim, value.pos, "`break`");
+            prelim_ran = true;
         }
-        target.pending_literals.push_back(&value);
-        return;
+        if (is_retypable_integer_literal_tree(value) || is_retypable_float_literal_tree(value)) {
+            target.pending_literals.push_back(&value);
+            return;
+        }
     }
     const Type* context = (target.expect && !target.expect_is_cast_hint)
         ? target.expect
         : target.value ? &*target.value : target.expect;
-    const Type type = context ? check_expected(value, scope, *context) : check_expr(value, scope, target.want_i32);
+    const Type type = prelim_ran
+        ? retype_literal_expr(value, context ? context->kind == Kind::Int32 : target.want_i32, context)
+        : (context ? check_expected(value, scope, *context) : check_expr(value, scope, target.want_i32));
     require_value(type, value.pos, "`break`");
     if (target.expect && !target.expect_is_cast_hint && type.kind != Kind::Never)
         require_assignable(*target.expect, type, value.pos, "`break` value");
@@ -1295,16 +1326,22 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         if (soft_expect && !e.implicit_else) {
             std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
                 const Expr& arm_expr = e.args[e.arms[i].value];
-                return !is_integer_literal_tree(arm_expr) && !is_float_literal_tree(arm_expr);
+                return !is_retypable_integer_literal_tree(arm_expr) &&
+                       !is_retypable_float_literal_tree(arm_expr);
             });
         }
         const Type* context = expect;
         bool integer = want_i32;
+        bool seen_provisional_i32 = false;
         for (const std::size_t i : order) {
             const Expr& expression = e.args[e.arms[i].value];
             const Type& value = values[i] = check_expr(expression, Scope{}, integer, context);
             if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
-            integer |= value.kind == Kind::Int32;
+            const bool provisional_int =
+                soft_expect && value.kind == Kind::Int32 && !value.quantity &&
+                is_retypable_integer_literal_tree(expression);
+            if (provisional_int) seen_provisional_i32 = true;
+            else integer |= value.kind == Kind::Int32;
             if ((!context || context == cast_expect_) && value.kind == Kind::Array) {
                 context = &analysis_.exprs.at(&expression).type;
             } else if ((!context || context == cast_expect_) && !e.implicit_else &&
@@ -1322,16 +1359,20 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         for (std::size_t i = 0; i < e.arms.size(); ++i) {
             const Expr& arm = e.args[e.arms[i].value];
             Type value = values[i];
-            if (integer && value.kind == Kind::Number && !value.quantity && is_retypable_integer_literal_tree(arm)) {
-                value = check_expr(arm, Scope{}, true);
-            } else if (soft_expect && context && context != expect &&
-                       (value.kind == Kind::Number || value.kind == Kind::Int32) && !value.quantity &&
-                       ((value.kind == Kind::Number && context->kind == Kind::Float32 &&
-                         is_retypable_float_literal_tree(arm)) ||
-                        ((context->kind == Kind::Int8 || context->kind == Kind::Int16 ||
-                          context->kind == Kind::Int64 || is_unsigned_integer(context->kind)) &&
-                         is_retypable_integer_literal_tree(arm)))) {
+            if (soft_expect && context && context != expect &&
+                (value.kind == Kind::Number || value.kind == Kind::Int32) && !value.quantity &&
+                ((value.kind == Kind::Number &&
+                  (context->kind == Kind::Float32 || is_i32_quantity(*context) || is_i64_quantity(*context)) &&
+                  is_retypable_float_literal_tree(arm)) ||
+                 ((context->kind == Kind::Int8 || context->kind == Kind::Int16 ||
+                   context->kind == Kind::Int64 ||
+                   (context->kind == Kind::Float32 && !context->quantity) ||
+                   is_unsigned_integer(context->kind)) &&
+                  is_retypable_integer_literal_tree(arm)))) {
                 value = check_expr(arm, Scope{}, context->kind == Kind::Int32, context);
+            } else if ((integer || seen_provisional_i32) && value.kind == Kind::Number && !value.quantity &&
+                       is_retypable_integer_literal_tree(arm)) {
+                value = check_expr(arm, Scope{}, true);
             }
             if (value.kind == Kind::Never) continue;
             if (result.kind == Kind::Never) { result = value; continue; }
@@ -1390,6 +1431,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             }
             const Expr& expression = e.args[arm.value];
             const Type value = prelim_check_literal_tree(expression, local);
+            reject_local_text_escape(value, scope_level(local), expression.pos);
             if (value.kind != Kind::Never) any_value = true;
         }
         ExprInfo info;
@@ -1403,7 +1445,28 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     std::vector<Type> values(e.arms.size());
     std::vector<std::size_t> order;
     for (std::size_t i = 0; i < e.arms.size(); ++i) order.push_back(i);
+    std::vector<bool> guard_checked(e.arms.size(), false);
+    std::vector<bool> arm_prelim_ran(e.arms.size(), false);
     const bool soft_expect = !expect || expect == cast_expect_;
+    if (soft_expect && !retyping_literal_tree_ && !e.implicit_else &&
+        !(expect && unresolved_result(*expect))) {
+        for (std::size_t i = 0; i < e.arms.size(); ++i) {
+            const MatchArm& arm = e.arms[i];
+            const Expr& arm_expr = e.args[arm.value];
+            if (!is_integer_literal_tree(arm_expr) && !is_float_literal_tree(arm_expr) &&
+                may_be_retypable_literal_tree(arm_expr) && !analysis_.exprs.contains(&arm_expr)) {
+                if (arm.guard) {
+                    const Expr& guard = e.args[*arm.guard];
+                    require_assignable(simple_type(Kind::Bool), check_expr(guard, scopes[i]),
+                                       guard.pos, "match guard");
+                    guard_checked[i] = true;
+                }
+                const Type prelim = prelim_check_literal_tree(arm_expr, scopes[i]);
+                reject_local_text_escape(prelim, scope_level(scopes[i]), arm_expr.pos);
+                arm_prelim_ran[i] = true;
+            }
+        }
+    }
     if (expect && unresolved_result(*expect) && !e.implicit_else) {
         std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
             return !needs_result_context(e.args[e.arms[i].value], result_shadowing(scopes[i], e.pos));
@@ -1411,23 +1474,31 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     } else if (soft_expect && !e.implicit_else) {
         std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
             const Expr& arm_expr = e.args[e.arms[i].value];
-            return !is_integer_literal_tree(arm_expr) && !is_float_literal_tree(arm_expr);
+            return !is_retypable_integer_literal_tree(arm_expr) &&
+                   !is_retypable_float_literal_tree(arm_expr);
         });
     }
     const Type* context = expect;
     bool integer = want_i32;
+    bool seen_provisional_i32 = false;
     for (const std::size_t i : order) {
         const MatchArm& arm = e.arms[i];
         const Scope& local = scopes[i];
-        if (arm.guard) {
+        if (arm.guard && !guard_checked[i]) {
             const Expr& guard = e.args[*arm.guard];
             require_assignable(simple_type(Kind::Bool), check_expr(guard, local), guard.pos, "match guard");
         }
         const Expr& expression = e.args[arm.value];
-        const Type& value = values[i] = check_expr(expression, local, integer, context);
+        const Type& value = values[i] = arm_prelim_ran[i]
+            ? retype_literal_expr(expression, integer, context)
+            : check_expr(expression, local, integer, context);
         reject_local_text_escape(value, scope_level(local), expression.pos);
         if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
-        integer |= value.kind == Kind::Int32;
+        const bool provisional_int =
+            soft_expect && value.kind == Kind::Int32 && !value.quantity &&
+            is_retypable_integer_literal_tree(expression);
+        if (provisional_int) seen_provisional_i32 = true;
+        else integer |= value.kind == Kind::Int32;
         if ((!context || context == cast_expect_) && value.kind == Kind::Array) {
             context = &analysis_.exprs.at(&expression).type;
         } else if ((!context || context == cast_expect_) && !e.implicit_else &&
@@ -1445,16 +1516,20 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     for (std::size_t i = 0; i < e.arms.size(); ++i) {
         const Expr& arm = e.args[e.arms[i].value];
         Type value = values[i];
-        if (integer && value.kind == Kind::Number && !value.quantity && is_retypable_integer_literal_tree(arm)) {
-            value = retype_literal_expr(arm, true, nullptr);
-        } else if (soft_expect && context && context != expect &&
-                   (value.kind == Kind::Number || value.kind == Kind::Int32) && !value.quantity &&
-                   ((value.kind == Kind::Number && context->kind == Kind::Float32 &&
-                     is_retypable_float_literal_tree(arm)) ||
-                    ((context->kind == Kind::Int8 || context->kind == Kind::Int16 ||
-                      context->kind == Kind::Int64 || is_unsigned_integer(context->kind)) &&
-                     is_retypable_integer_literal_tree(arm)))) {
+        if (soft_expect && context && context != expect &&
+            (value.kind == Kind::Number || value.kind == Kind::Int32) && !value.quantity &&
+            ((value.kind == Kind::Number &&
+              (context->kind == Kind::Float32 || is_i32_quantity(*context) || is_i64_quantity(*context)) &&
+              is_retypable_float_literal_tree(arm)) ||
+             ((context->kind == Kind::Int8 || context->kind == Kind::Int16 ||
+               context->kind == Kind::Int64 ||
+               (context->kind == Kind::Float32 && !context->quantity) ||
+               is_unsigned_integer(context->kind)) &&
+              is_retypable_integer_literal_tree(arm)))) {
             value = retype_literal_expr(arm, context->kind == Kind::Int32, context);
+        } else if ((integer || seen_provisional_i32) && value.kind == Kind::Number && !value.quantity &&
+                   is_retypable_integer_literal_tree(arm)) {
+            value = retype_literal_expr(arm, true, nullptr);
         }
         if (value.kind == Kind::Never) continue;
         if (result.kind == Kind::Never) { result = value; continue; }
@@ -2122,24 +2197,35 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const auto eq_context = [&](const Expr& operand) {
         return std::max(option_literal_context(operand, scope), result_literal_context(operand, scope));
     };
+    const bool soft_expect = !expect || expect == cast_expect_;
+    const bool eq_rhs_first = equality && eq_context(lhs) > eq_context(rhs);
+    bool lhs_prelim_ran = false;
+    if (soft_expect && !retyping_literal_tree_ && !eq_rhs_first &&
+        !is_integer_literal_tree(lhs) && !is_float_literal_tree(lhs) &&
+        may_be_retypable_literal_tree(lhs) && !analysis_.exprs.contains(&lhs)) {
+        prelim_check_literal_tree(lhs, scope);
+        lhs_prelim_ran = true;
+    }
+    const bool lhs_is_int_lit = is_retypable_integer_literal_tree(lhs);
+    const bool lhs_is_flt_lit = is_retypable_float_literal_tree(lhs);
     const bool arithmetic_lit_right = (op == "+" || op == "-" || op == "*" || op == "/") &&
-                                      is_integer_literal_tree(lhs) &&
-                                      !is_integer_literal_tree(rhs) &&
+                                      lhs_is_int_lit &&
+                                      !is_retypable_integer_literal_tree(rhs) &&
                                       (!expect || expect == cast_expect_ || expect->kind == Kind::Float32 ||
                                        (!expect->quantity &&
                                         (expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
                                          expect->kind == Kind::Int32 || expect->kind == Kind::Int64 ||
                                          is_unsigned_integer(expect->kind))));
     const bool float_lit_right = (comparison || op == "+" || op == "-" || op == "*" || op == "/") &&
-                                 is_float_literal_tree(lhs) &&
-                                 !is_float_literal_tree(rhs) &&
+                                 lhs_is_flt_lit &&
+                                 !is_retypable_float_literal_tree(rhs) &&
                                  (comparison || !expect || expect == cast_expect_ ||
                                   expect->kind == Kind::Float32 || expect->kind == Kind::Number);
     const bool literal_right_first = ((op == "%" || bitwise || comparison) &&
-                                      is_integer_literal_tree(lhs) &&
-                                      !is_integer_literal_tree(rhs)) ||
+                                      lhs_is_int_lit &&
+                                      !is_retypable_integer_literal_tree(rhs)) ||
                                      arithmetic_lit_right || float_lit_right;
-    const bool right_first = (equality && eq_context(lhs) > eq_context(rhs)) || literal_right_first;
+    const bool right_first = eq_rhs_first || literal_right_first;
     const Type* quantity_context = !comparison && expect &&
                                    (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
                                     expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
@@ -2163,24 +2249,37 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                t.kind == Kind::Int64 || t.kind == Kind::UInt32 || t.kind == Kind::UInt64 || t.kind == Kind::USize ||
                ((comparison || bitwise) && is_unsigned_integer(t.kind));
     };
+    const auto check_lhs = [&](bool int_ctx, const Type* ctx) {
+        return lhs_prelim_ran
+            ? retype_literal_expr(lhs, int_ctx, ctx)
+            : check_expr(lhs, scope, int_ctx, ctx);
+    };
     Type left;
     if (right_first && equality && (is_option(right) || is_checked_result(right))) {
-        left = check_expected(lhs, scope, strip_borrow(right));
+        const Type& exp = strip_borrow(right);
+        left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else if (literal_right_first && integer_side_context(right) &&
-               (is_integer_literal_tree(lhs) || is_i32_quantity(right) || is_i64_quantity(right))) {
-        left = check_expected(lhs, scope, strip_borrow(right));
+               (lhs_is_int_lit || is_i32_quantity(right) || is_i64_quantity(right))) {
+        const Type& exp = strip_borrow(right);
+        left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else if (literal_right_first && right.kind == Kind::Float32 &&
-               (is_float_literal_tree(lhs) || is_integer_literal_tree(lhs))) {
-        left = check_expected(lhs, scope, strip_borrow(right));
+               (lhs_is_flt_lit || lhs_is_int_lit)) {
+        const Type& exp = strip_borrow(right);
+        left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else {
-        left = check_expr(lhs, scope, integer_context, quantity_context);
+        left = check_lhs(integer_context, quantity_context);
     }
-    if (!right_first)
-        right = integer_side_context(left) || left.kind == Kind::Float32 ||
-                (equality && (is_option(left) || is_checked_result(left)))
+    if (!right_first) {
+        const bool provisional_left_int =
+            soft_expect && left.kind == Kind::Int32 && !left.quantity &&
+            is_retypable_integer_literal_tree(lhs);
+        right = (!provisional_left_int &&
+                 (integer_side_context(left) || left.kind == Kind::Float32 ||
+                  (equality && (is_option(left) || is_checked_result(left)))))
             ? check_expected(rhs, scope, strip_borrow(left))
-            : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
-    const bool soft_expect = !expect || expect == cast_expect_;
+            : check_expr(rhs, scope, integer_context || (!provisional_left_int && left.kind == Kind::Int32),
+                         quantity_context);
+    }
     auto reconcile_side = [&](const Expr& side_expr, Type& side, const Type& peer) {
         if (peer.kind == Kind::Float32 && side.kind == Kind::Number && !side.quantity &&
             is_retypable_float_literal_tree(side_expr)) {

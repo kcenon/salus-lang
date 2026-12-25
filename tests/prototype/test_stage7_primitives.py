@@ -2964,6 +2964,294 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 rc = self.run_salus("check", "--library", str(gs))
                 self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
 
+    def test_stage7a_r14_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. C1, M1, M2, m1: condition-level breaks, order-independent binary/if/match inference,
+            #    syntactic & non-syntactic WhileLet divergence, Range endpoint divergence
+            r14_src = (
+                "module r14_regressions;\n"
+                "enum Color { A, B }\n"
+                "fn c1_while_break() -> i8 {\n"
+                "    let x = loop {\n"
+                "        break if false { 1 } else { while break {} 7 as i8 };\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn c1_while_cond_branch_break(flag: bool) -> i8 {\n"
+                "    let x = loop {\n"
+                "        break if false { 1 } else { while if flag { break; } else { true } {} 9 as i8 };\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn c1_while_let_cond_break() -> i8 {\n"
+                "    let x = loop {\n"
+                "        break if false { 1 } else { while let _ = (break) {} 11 as i8 };\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_i8(v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if true { 5 % 2 } else { while let _ = y {} }) + (if true { v } else { 1 });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_i8_rev(v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if true { v } else { 1 }) + (if true { 5 % 2 } else { while let _ = y {} });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_i16(v: i16) -> i16 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if true { 5 % 2 } else { while let _ = y {} }) + (if true { v } else { 1 });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_i64(v: i64) -> i64 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if true { 5 % 2 } else { while let _ = y {} }) + (if true { v } else { 1 });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_usize(u: usize) -> usize {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = (if true { 4294967296 % 3 } else { while let _ = y {} }) + (if true { u } else { 1 });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_bin_nonsyn_usize(b: bool, u: usize) -> usize {\n"
+                "    let x = (if true { 4294967296 % 3 } else { while let true | false = b {} }) + (if true { u } else { 1 });\n"
+                "    x\n"
+                "}\n"
+                "fn m1_if_enclosing_i8(c: bool, v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = if c { if true { 5 % 2 } else { while let _ = y {} } } else { if true { v } else { 1 } };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_if_enclosing_usize(c: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = if c { if true { 4294967296 % 3 } else { while let true | false = b {} } } else { if true { u } else { 1 } };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_if_enclosing_usize_rev(c: bool, b: bool, u: usize) -> usize {\n"
+                "    let x = if c { if true { u } else { 1 } } else { if true { 4294967296 % 3 } else { while let true | false = b {} } };\n"
+                "    x\n"
+                "}\n"
+                "fn m2_match_i8(v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = match y {\n"
+                "        1 => if true { 1 } else { while let _ = y {} },\n"
+                "        2 => if true { 5 % 2 } else { while let _ = y {} },\n"
+                "        _ => v,\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m2_match_i8_rev(v: i8) -> i8 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = match y {\n"
+                "        1 => v,\n"
+                "        2 => if true { 5 % 2 } else { while let _ = y {} },\n"
+                "        _ => if true { 1 } else { while let _ = y {} },\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m2_match_i16(v: i16) -> i16 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = match y {\n"
+                "        1 => if true { 1 } else { while let _ = y {} },\n"
+                "        2 => if true { 5 % 2 } else { while let _ = y {} },\n"
+                "        _ => v,\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m2_match_i64(v: i64) -> i64 {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = match y {\n"
+                "        1 => if true { 1 } else { while let _ = y {} },\n"
+                "        2 => if true { 5 % 2 } else { while let _ = y {} },\n"
+                "        _ => v,\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m2_match_usize(b: bool, u: usize) -> usize {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = match y {\n"
+                "        1 => if true { 1 } else { while let true | false = b {} },\n"
+                "        2 => if true { 4294967296 % 3 } else { while let _ = y {} },\n"
+                "        _ => u,\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_while_let_wild(u: usize) -> usize {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = loop {\n"
+                "        if true { break if true { 4294967296 % 3 } else { while let _ = y {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_while_let_wild_rev(u: usize) -> usize {\n"
+                "    let y: i32 = 1;\n"
+                "    let x = loop {\n"
+                "        if false { break u; }\n"
+                "        break if true { 4294967296 % 3 } else { while let _ = y {} };\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_nonsyn_bool(b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if true { break if true { 4294967296 % 3 } else { while let true | false = b {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn mk_color() -> Color { Color::A }\n"
+                "fn m1_loop_nonsyn_enum(c: Color, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if true { break match c { Color::A => 4294967296 % 3, Color::B => while let Color::A | Color::B = mk_color() {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_nonsyn_iflet(b: bool, u: usize) -> usize {\n"
+                "    let opt: Option<i32> = Some(1);\n"
+                "    let x = loop {\n"
+                "        if true { break if let Some(_) = opt { 4294967296 % 3 } else { while let true | false = b {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_nonsyn_block(b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if true { break { let k = 1; if true { 4294967296 % 3 } else { while let true | false = b {} } }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_nonsyn_nested(b: bool, u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if true { break loop { if true { break 4294967296 % 3; } else { break while let true | false = b {}; } }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn m1_loop_range_assert(u: usize) -> usize {\n"
+                "    let x = loop {\n"
+                "        if true { break if true { 4294967296 % 3 } else { for n in 0..assert(false) {} }; }\n"
+                "        break u;\n"
+                "    };\n"
+                "    x\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(c1_while_break());\n"
+                "    io::println(c1_while_cond_branch_break(true));\n"
+                "    io::println(c1_while_let_cond_break());\n"
+                "    io::println(m1_bin_i8(3));\n"
+                "    io::println(m1_bin_i8_rev(3));\n"
+                "    io::println(m1_bin_i16(3));\n"
+                "    io::println(m1_bin_i64(3));\n"
+                "    io::println(m1_bin_usize(3));\n"
+                "    io::println(m1_bin_nonsyn_usize(true, 3));\n"
+                "    io::println(m1_if_enclosing_i8(true, 3));\n"
+                "    io::println(m1_if_enclosing_usize(true, true, 3));\n"
+                "    io::println(m1_if_enclosing_usize_rev(false, true, 3));\n"
+                "    io::println(m2_match_i8(3));\n"
+                "    io::println(m2_match_i8_rev(3));\n"
+                "    io::println(m2_match_i16(3));\n"
+                "    io::println(m2_match_i64(3));\n"
+                "    io::println(m2_match_usize(true, 3));\n"
+                "    io::println(m1_loop_while_let_wild(9));\n"
+                "    io::println(m1_loop_while_let_wild_rev(9));\n"
+                "    io::println(m1_loop_nonsyn_bool(true, 9));\n"
+                "    io::println(m1_loop_nonsyn_enum(Color::A, 9));\n"
+                "    io::println(m1_loop_nonsyn_iflet(true, 9));\n"
+                "    io::println(m1_loop_nonsyn_block(true, 9));\n"
+                "    io::println(m1_loop_nonsyn_nested(true, 9));\n"
+                "    io::println(m1_loop_range_assert(9));\n"
+                "}\n"
+            )
+            r14_file = self.write_case(root, "r14_regressions.sal", r14_src)
+            self.assert_three_engines(
+                r14_file,
+                "7\n9\n11\n4\n4\n4\n4\n4\n4\n1\n1\n1\n1\n3\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n",
+            )
+            ll_res = self.run_salus("emit-llvm", str(r14_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "c1_bad_bool.sal",
+                    "module m;\nfn main() { let x = loop { break if false { 1 } else { while break {} true }; }; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "c1_bad_result.sal",
+                    "module m;\nenum MyErr { Bad }\nfn mk() -> Result<i8, MyErr> { Ok(1) }\nfn main() -> Result<i8, MyErr> { let x = loop { break if false { 1 } else { while break {} mk() }; }; let _ = x; Ok(0) }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "c1_bad_phi.sal",
+                    "module m;\nfn main() { let x = loop { break if false { 1 } else { while break {} Phi::new(5 as i8) }; }; let _ = x; }\n",
+                    "[E_PHI]",
+                ),
+                (
+                    "m1_bad_hard_i32.sal",
+                    "module m;\nfn main() { let y: i32 = 1; let v: i8 = 3; let _: i32 = (if true { 5 % 2 } else { while let _ = y {} }) + (if true { v } else { 1 }); }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m2_bad_hard_i32.sal",
+                    "module m;\nfn main() { let y: i32 = 1; let v: i8 = 3; let _: i32 = match y { 1 => if true { 1 } else { while let _ = y {} }, 2 => if true { 5 % 2 } else { while let _ = y {} }, _ => v }; }\n",
+                    "[E_TYPE]",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, bad_name)
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            # 2. M3, m2, m3: bindgen comments with braces, EOF brace/semicolon validation,
+            #    nested file-scope struct tags, and same-line struct declarations
+            for idx, (ok_hdr, expected_decls) in enumerate((
+                ("struct S {\n    int x; // {\n};\nint f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("struct S {\n    int x; /* { */\n};\nint f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("struct Outer {\n    struct S { int x; } inner;\n};\nint f(struct S *p);\nint g(struct S *p);\n",
+                 ["struct S;", "fn f(p: *mut S) -> i32;", "fn g(p: *mut S) -> i32;"]),
+                ("struct Outer { struct Inner *next; };\nint f(struct Inner *p);\nint g(struct Inner *p);\nstruct Inner { int v; };\n",
+                 ["struct Inner;", "fn f(p: *mut Inner) -> i32;", "fn g(p: *mut Inner) -> i32;"]),
+                ("struct S { struct S *next; };\nint f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("struct S; struct S { int x; };\nint f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("struct S { int x; }; struct S;\nint f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("struct S { int x; }; int f(struct S *p);\n", ["struct S;", "fn f(p: *mut S) -> i32;"]),
+                ("/* union ... (* */\nint f(int a /* , ... */);\n", ["fn f(a: i32) -> i32;"]),
+                ("struct Outer { struct Inner { int x; } inner; };\n", ["extern \"C\""]),
+            )):
+                hp = self.write_case(root, f"bg_r14_ok_{idx}.h", ok_hdr)
+                ro = self.run_salus("bindgen", str(hp))
+                self.assertEqual(ro.returncode, 0, f"{ok_hdr}\n{ro.stderr}")
+                for exp in expected_decls:
+                    self.assertIn(exp, ro.stdout, ok_hdr)
+                if "struct Outer" in ok_hdr and "struct S" in ok_hdr:
+                    self.assertNotIn("struct Outer;", ro.stdout, ok_hdr)
+                gs = self.write_case(root, f"bg_r14_ok_{idx}.sal", ro.stdout)
+                rc = self.run_salus("check", "--library", str(gs))
+                self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
+
+            for idx, bad_hdr in enumerate((
+                "struct S { int x; // {\n};\nint f(struct S *p);\nint f(int x);\n",
+                "struct S {\n    int x;\n",
+                "struct S { int x; }\n",
+                "struct S { int x; }; }\n",
+                "struct S { /* unterminated\n",
+                "struct Outer { struct S { int x; } inner; };\nstruct S { int y; };\nint f(struct S *p);\n",
+                "struct Outer { struct S { int x; } a; struct S { int y; } b; };\n",
+                "struct S { struct S { int x; } inner; };\n",
+                "struct S { int x; }; struct S { int y; };\n",
+                "int f(struct S *p);\nstruct Outer { struct S { int x; } inner; };\n",
+                "struct S { union { int a; float b; } u; };\n",
+            )):
+                hp = self.write_case(root, f"bg_r14_bad_{idx}.h", bad_hdr)
+                rb = self.run_salus("bindgen", str(hp))
+                self.assertNotEqual(rb.returncode, 0, bad_hdr)
+                self.assertIn("E_SYNTAX", rb.stderr, bad_hdr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

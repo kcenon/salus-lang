@@ -224,6 +224,7 @@ bool is_bare_integer(const Expr& e);
 bool is_diverging_expr(const Expr& e);
 bool is_integer_literal_tree(const Expr& e);
 bool is_float_literal_tree(const Expr& e);
+bool may_be_retypable_literal_tree(const Expr& e);
 bool is_pure_integer_literal_tree(const Expr& e);
 bool is_pure_float_literal_tree(const Expr& e);
 

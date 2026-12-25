@@ -964,7 +964,7 @@ bool loop_has_break(const Expr& loop_expr) {
             for (const Expr& v : st.values) self(self, v);
         }
     };
-    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.back());
+    for (const Expr& arg : loop_expr.args) visit(visit, arg);
     return found;
 }
 
@@ -1001,8 +1001,19 @@ bool loop_has_non_diverging_break(const Expr& loop_expr) {
             for (const Expr& v : st.values) self(self, v);
         }
     };
-    if (!loop_expr.args.empty()) visit(visit, loop_expr.args.back());
+    for (const Expr& arg : loop_expr.args) visit(visit, arg);
     return found;
+}
+
+bool is_irrefutable_pattern(const Pattern& p) {
+    if (p.kind == Pattern::Kind::Wildcard) return true;
+    if (p.kind == Pattern::Kind::Binding && !p.contextual_none) return true;
+    if (p.kind == Pattern::Kind::Tuple) {
+        return std::ranges::all_of(p.fields, [](const PatternField& f) {
+            return is_irrefutable_pattern(f.pattern);
+        });
+    }
+    return false;
 }
 
 } // namespace
@@ -1041,8 +1052,19 @@ bool is_diverging_expr(const Expr& e) {
                ((e.args.front().kind == K::Boolean && e.args.front().text == "true") ||
                 is_diverging_expr(e.args.front())) &&
                !loop_has_break(e);
+    case K::WhileLet:
+        return e.args.size() == 2 &&
+               (is_diverging_expr(e.args.front()) ||
+                (!e.arms.empty() &&
+                 std::ranges::any_of(e.arms.front().patterns, is_irrefutable_pattern))) &&
+               !loop_has_break(e);
     case K::For:
+    case K::Timeout:
+    case K::Coalesce:
+    case K::OptionalChain:
         return !e.args.empty() && is_diverging_expr(e.args.front());
+    case K::Assign:
+        return e.args.size() >= 2 && is_diverging_expr(e.args[1]);
     case K::Binary:
         return !e.args.empty() &&
                (is_diverging_expr(e.args.front()) ||
@@ -1057,6 +1079,9 @@ bool is_diverging_expr(const Expr& e) {
     case K::Tuple:
     case K::Array:
     case K::Repeat:
+    case K::Range:
+    case K::Await:
+    case K::Propagate:
         return std::ranges::any_of(e.args, is_diverging_expr);
     default:
         return false;
@@ -1132,6 +1157,70 @@ bool is_float_literal_tree(const Expr& e) {
             else if (!is_diverging_expr(val)) return false;
         }
         return any_lit;
+    }
+    return e.kind == Expr::Kind::Number;
+}
+
+bool may_be_retypable_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
+               may_be_retypable_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+        return e.args.size() == 2 && may_be_retypable_literal_tree(e.args[0]) &&
+               may_be_retypable_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+        return !e.body.back().values.empty() &&
+               may_be_retypable_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::Loop) {
+        bool has_bare = false;
+        bool any_lit = false;
+        auto visit = [&](auto& self, const Expr& node) -> void {
+            if (has_bare) return;
+            switch (node.kind) {
+            case Expr::Kind::Loop:
+            case Expr::Kind::While:
+            case Expr::Kind::WhileLet:
+            case Expr::Kind::Closure:
+            case Expr::Kind::MoveClosure:
+            case Expr::Kind::AsyncMove:
+            case Expr::Kind::Scope:
+                return;
+            case Expr::Kind::For:
+            case Expr::Kind::Timeout:
+                if (!node.args.empty()) self(self, node.args.front());
+                return;
+            case Expr::Kind::Break:
+                if (node.args.empty()) {
+                    has_bare = true;
+                    return;
+                }
+                if (may_be_retypable_literal_tree(node.args.front())) any_lit = true;
+                for (const Expr& arg : node.args) self(self, arg);
+                return;
+            default:
+                break;
+            }
+            for (const Expr& arg : node.args) self(self, arg);
+            for (const Statement& st : node.body) {
+                if (st.kind == Statement::Kind::LocalFunction) continue;
+                for (const Expr& v : st.values) self(self, v);
+            }
+        };
+        if (!e.args.empty()) visit(visit, e.args.front());
+        return !has_bare && any_lit;
+    }
+    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
+        return may_be_retypable_literal_tree(e.args[1]) ||
+               may_be_retypable_literal_tree(e.args[2]);
+    }
+    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
+        if (e.implicit_else || e.arms.empty()) return false;
+        return std::ranges::any_of(e.arms, [&](const MatchArm& arm) {
+            return arm.value < e.args.size() && may_be_retypable_literal_tree(e.args[arm.value]);
+        });
     }
     return e.kind == Expr::Kind::Number;
 }
