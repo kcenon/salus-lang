@@ -1267,44 +1267,68 @@ int bindgen_command(int argc, char** argv) {
         return true;
     };
 
-    auto consume_newline = [](std::string_view src, std::size_t& idx, int& ln, std::string* out) -> bool {
-        if (src[idx] == '\r') {
-            if (out) out->push_back('\n');
-            ++ln;
-            idx += (idx + 1 < src.size() && src[idx + 1] == '\n') ? 2 : 1;
-            return true;
-        }
-        if (src[idx] == '\n') {
-            if (out) out->push_back('\n');
-            ++ln;
+    // Pass 0: apply C11 translation-phase backslash-newline line splicing and normalize CRLF/CR,
+    // retaining a byte-level mapping back to 1-based physical lines.
+    std::string spliced;
+    std::vector<int> spliced_lines;
+    spliced.reserve(text->size());
+    spliced_lines.reserve(text->size());
+    int eof_line = 1;
+    {
+        const std::string_view raw = *text;
+        int phys_line = 1;
+        for (std::size_t idx = 0; idx < raw.size();) {
+            if (raw[idx] == '\\' && idx + 1 < raw.size() &&
+                (raw[idx + 1] == '\n' || raw[idx + 1] == '\r')) {
+                const bool crlf = (raw[idx + 1] == '\r' && idx + 2 < raw.size() && raw[idx + 2] == '\n');
+                idx += crlf ? 3 : 2;
+                ++phys_line;
+                continue;
+            }
+            if (raw[idx] == '\r') {
+                spliced.push_back('\n');
+                spliced_lines.push_back(phys_line);
+                ++phys_line;
+                idx += (idx + 1 < raw.size() && raw[idx + 1] == '\n') ? 2 : 1;
+                continue;
+            }
+            if (raw[idx] == '\n') {
+                spliced.push_back('\n');
+                spliced_lines.push_back(phys_line);
+                ++phys_line;
+                ++idx;
+                continue;
+            }
+            spliced.push_back(raw[idx]);
+            spliced_lines.push_back(phys_line);
             ++idx;
-            return true;
         }
-        return false;
+        eof_line = phys_line;
+    }
+
+    auto line_of = [&](const std::vector<int>& lines, std::size_t idx) -> int {
+        return idx < lines.size() ? lines[idx] : eof_line;
     };
-    auto advance_quoted = [&](std::string_view src, std::size_t& idx, int& ln,
-                              std::string* out, bool report_unterminated) -> bool {
+    auto advance_quoted = [&](std::string_view src, const std::vector<int>* in_lines,
+                              std::size_t& idx, std::string* out, std::vector<int>* out_lines,
+                              bool report_unterminated) -> bool {
         const char quote = src[idx];
-        const int start_line = ln;
-        if (out) out->push_back(quote);
-        ++idx;
+        const int start_line = in_lines ? line_of(*in_lines, idx) : 1;
+        auto emit = [&](std::size_t pos) {
+            if (out) out->push_back(src[pos]);
+            if (out_lines) out_lines->push_back(in_lines ? line_of(*in_lines, pos) : 1);
+        };
+        emit(idx++);
         while (idx < src.size()) {
             const char p = src[idx];
             if (p == '\\' && idx + 1 < src.size()) {
-                const char next = src[idx + 1];
-                if (next == '\n' || next == '\r') {
-                    if (out) out->push_back('\n');
-                    ++ln;
-                    idx += (next == '\r' && idx + 2 < src.size() && src[idx + 2] == '\n') ? 3 : 2;
-                    continue;
-                }
-                if (out) { out->push_back(p); out->push_back(next); }
-                idx += 2;
+                if (src[idx + 1] == '\n') break;
+                emit(idx++);
+                emit(idx++);
                 continue;
             }
-            if (p == '\n' || p == '\r') break;
-            if (out) out->push_back(p);
-            ++idx;
+            if (p == '\n') break;
+            emit(idx++);
             if (p == quote) return true;
         }
         if (report_unterminated) {
@@ -1312,70 +1336,57 @@ int bindgen_command(int argc, char** argv) {
         }
         return false;
     };
-    auto advance_line_comment = [&](std::string_view src, std::size_t& idx, int& ln, std::string* out) {
+    auto advance_line_comment = [](std::string_view src, std::size_t& idx) {
         idx += 2;
-        while (idx < src.size()) {
-            const char p = src[idx];
-            if (p == '\n' || p == '\r') break;
-            if (p == '\\' && idx + 1 < src.size() &&
-                (src[idx + 1] == '\n' || src[idx + 1] == '\r')) {
-                ++idx;
-                (void)consume_newline(src, idx, ln, out);
-                continue;
-            }
-            ++idx;
-        }
+        while (idx < src.size() && src[idx] != '\n') ++idx;
     };
-    auto advance_block_comment = [&](std::string_view src, std::size_t& idx, int& ln,
-                                     std::string* out, bool report_unterminated) -> bool {
-        const int start_line = ln;
+    auto advance_block_comment = [&](std::string_view src, const std::vector<int>& in_lines,
+                                     std::size_t& idx, bool& crossed_newline) -> bool {
+        const int start_line = line_of(in_lines, idx);
         idx += 2;
         while (idx < src.size()) {
             if (src[idx] == '*' && idx + 1 < src.size() && src[idx + 1] == '/') {
                 idx += 2;
                 return true;
             }
-            if (!consume_newline(src, idx, ln, out)) ++idx;
+            if (src[idx] == '\n') crossed_newline = true;
+            ++idx;
         }
-        if (report_unterminated) {
-            report(path, {{start_line, 1}, "E_SYNTAX", "unterminated C block comment in bindgen"});
-        }
+        report(path, {{start_line, 1}, "E_SYNTAX", "unterminated C block comment in bindgen"});
         return false;
     };
 
-    // Pass 1: strip preprocessor lines and C comments while preserving 1-based line numbers.
+    // Pass 1: strip preprocessor lines and C comments while preserving physical line numbers.
     std::string stripped;
-    stripped.reserve(text->size());
+    std::vector<int> stripped_lines;
+    stripped.reserve(spliced.size());
+    stripped_lines.reserve(spliced.size());
     {
-        const std::string_view src = *text;
-        int cur_line = 1;
+        const std::string_view src = spliced;
         bool at_line_start = true;
         for (std::size_t idx = 0; idx < src.size();) {
-            if (consume_newline(src, idx, cur_line, &stripped)) {
+            const char ch = src[idx];
+            if (ch == '\n') {
+                stripped.push_back('\n');
+                stripped_lines.push_back(spliced_lines[idx]);
                 at_line_start = true;
+                ++idx;
                 continue;
             }
-            const char ch = src[idx];
             if (at_line_start && ch == '#') {
-                while (idx < src.size()) {
+                while (idx < src.size() && src[idx] != '\n') {
                     const char p = src[idx];
-                    if (p == '\n' || p == '\r') break;
-                    if (p == '\\' && idx + 1 < src.size() &&
-                        (src[idx + 1] == '\n' || src[idx + 1] == '\r')) {
-                        ++idx;
-                        (void)consume_newline(src, idx, cur_line, &stripped);
-                        continue;
-                    }
                     if (p == '/' && idx + 1 < src.size() && src[idx + 1] == '/') {
-                        advance_line_comment(src, idx, cur_line, &stripped);
+                        advance_line_comment(src, idx);
                         continue;
                     }
                     if (p == '/' && idx + 1 < src.size() && src[idx + 1] == '*') {
-                        if (!advance_block_comment(src, idx, cur_line, &stripped, true)) return exit_diagnosed;
+                        bool dummy_nl = false;
+                        if (!advance_block_comment(src, spliced_lines, idx, dummy_nl)) return exit_diagnosed;
                         continue;
                     }
                     if (p == '"' || p == '\'') {
-                        (void)advance_quoted(src, idx, cur_line, nullptr, false);
+                        (void)advance_quoted(src, &spliced_lines, idx, nullptr, nullptr, false);
                         continue;
                     }
                     ++idx;
@@ -1385,28 +1396,32 @@ int bindgen_command(int argc, char** argv) {
             }
             if (ch == '/' && idx + 1 < src.size() && src[idx + 1] == '/') {
                 stripped.push_back(' ');
-                advance_line_comment(src, idx, cur_line, &stripped);
+                stripped_lines.push_back(spliced_lines[idx]);
+                advance_line_comment(src, idx);
                 at_line_start = false;
                 continue;
             }
             if (ch == '/' && idx + 1 < src.size() && src[idx + 1] == '*') {
                 stripped.push_back(' ');
-                const int before_line = cur_line;
-                if (!advance_block_comment(src, idx, cur_line, &stripped, true)) return exit_diagnosed;
-                if (cur_line != before_line) at_line_start = true;
+                stripped_lines.push_back(spliced_lines[idx]);
+                bool crossed_nl = false;
+                if (!advance_block_comment(src, spliced_lines, idx, crossed_nl)) return exit_diagnosed;
+                if (crossed_nl) at_line_start = true;
                 continue;
             }
             if (ch == '"' || ch == '\'') {
-                if (!advance_quoted(src, idx, cur_line, &stripped, true)) return exit_diagnosed;
+                if (!advance_quoted(src, &spliced_lines, idx, &stripped, &stripped_lines, true)) return exit_diagnosed;
                 at_line_start = false;
                 continue;
             }
             if (ch == ' ' || ch == '\t' || ch == '\f' || ch == '\v') {
                 stripped.push_back(' ');
+                stripped_lines.push_back(spliced_lines[idx]);
                 ++idx;
                 continue;
             }
             stripped.push_back(ch);
+            stripped_lines.push_back(spliced_lines[idx]);
             at_line_start = false;
             ++idx;
         }
@@ -1419,8 +1434,7 @@ int bindgen_command(int argc, char** argv) {
             if (std::isspace(ch)) { ++idx; continue; }
             if (sv[idx] == '"' || sv[idx] == '\'') {
                 std::string lit;
-                int dummy = 1;
-                (void)advance_quoted(sv, idx, dummy, &lit, false);
+                (void)advance_quoted(sv, nullptr, idx, &lit, nullptr, false);
                 toks.push_back(std::move(lit));
                 continue;
             }
@@ -1479,8 +1493,7 @@ int bindgen_command(int argc, char** argv) {
         int depth = 0;
         for (std::size_t idx = open_pos; idx < sv.size();) {
             if (sv[idx] == '"' || sv[idx] == '\'') {
-                int dummy = 1;
-                (void)advance_quoted(sv, idx, dummy, nullptr, false);
+                (void)advance_quoted(sv, nullptr, idx, nullptr, nullptr, false);
                 continue;
             }
             if (sv[idx] == '{') ++depth;
@@ -1490,59 +1503,127 @@ int bindgen_command(int argc, char** argv) {
         return std::string_view::npos;
     };
 
-    // Pass 2: split top-level C declarations by ';' while tracking brace depth.
+    // Pass 2: split top-level C declarations by ';' and finalize top-level C function definitions at closing '}'.
     struct RawDecl {
         int line;
         std::string text;
+        bool is_fn_def = false;
     };
     std::vector<RawDecl> raw_decls;
     {
-        int cur_line = 1;
         int brace_depth = 0;
         int open_brace_line = 1;
+        int paren_depth = 0;
+        int bkt_depth = 0;
         int decl_line = 0;
+        bool has_top_eq = false;
+        bool saw_top_tok = false;
+        bool saw_top_fn_parens = false;
+        bool cur_block_is_fn_body = false;
+        char last_top_non_ws = '\0';
         std::string cur;
+        auto reset_decl_state = [&]() {
+            cur.clear();
+            decl_line = 0;
+            paren_depth = 0;
+            bkt_depth = 0;
+            has_top_eq = false;
+            saw_top_tok = false;
+            saw_top_fn_parens = false;
+            cur_block_is_fn_body = false;
+            last_top_non_ws = '\0';
+        };
         for (std::size_t idx = 0; idx < stripped.size();) {
+            const int line_now = line_of(stripped_lines, idx);
             if (stripped[idx] == '\n') {
-                ++cur_line;
                 if (!cur.empty() && cur.back() != ' ') cur.push_back(' ');
                 ++idx;
                 continue;
             }
             const char ch = stripped[idx];
             if (ch == '"' || ch == '\'') {
-                if (decl_line == 0) decl_line = cur_line;
-                int dummy = 1;
-                (void)advance_quoted(stripped, idx, dummy, &cur, false);
+                if (decl_line == 0) decl_line = line_now;
+                if (brace_depth == 0) {
+                    if (paren_depth == 0) saw_top_tok = true;
+                    last_top_non_ws = ch;
+                }
+                (void)advance_quoted(stripped, nullptr, idx, &cur, nullptr, false);
                 continue;
             }
             if (ch == ' ' && cur.empty()) { ++idx; continue; }
-            if (decl_line == 0) decl_line = cur_line;
+            if (decl_line == 0) decl_line = line_now;
+            if (brace_depth == 0) {
+                if (ch == '{') {
+                    open_brace_line = line_now;
+                    cur_block_is_fn_body =
+                        (paren_depth == 0 && bkt_depth == 0 && !has_top_eq &&
+                         saw_top_fn_parens && last_top_non_ws == ')');
+                    brace_depth = 1;
+                    cur.push_back(ch);
+                    ++idx;
+                    continue;
+                }
+                if (ch == '}') {
+                    report(path, {{line_now, 1}, "E_SYNTAX", "unmatched '}' in C header in bindgen"});
+                    return exit_diagnosed;
+                }
+                if (ch == ';') {
+                    cur.push_back(';');
+                    std::string trimmed = trim_sv(cur);
+                    if (!trimmed.empty() && trimmed != ";") {
+                        raw_decls.push_back({decl_line, std::move(trimmed), false});
+                    }
+                    reset_decl_state();
+                    ++idx;
+                    continue;
+                }
+                if (ch == '=') {
+                    if (paren_depth == 0 && bkt_depth == 0) has_top_eq = true;
+                    last_top_non_ws = '=';
+                } else if (ch == '[') {
+                    ++bkt_depth;
+                    last_top_non_ws = '[';
+                } else if (ch == ']') {
+                    if (bkt_depth > 0) --bkt_depth;
+                    last_top_non_ws = ']';
+                } else if (ch == '(') {
+                    if (paren_depth == 0 && bkt_depth == 0 && saw_top_tok) saw_top_fn_parens = true;
+                    ++paren_depth;
+                    last_top_non_ws = '(';
+                } else if (ch == ')') {
+                    if (paren_depth > 0) --paren_depth;
+                    last_top_non_ws = ')';
+                } else if (ch != ' ') {
+                    if (paren_depth == 0 && bkt_depth == 0) saw_top_tok = true;
+                    last_top_non_ws = ch;
+                }
+                cur.push_back(ch);
+                ++idx;
+                continue;
+            }
             if (ch == '{') {
-                if (brace_depth == 0) open_brace_line = cur_line;
                 ++brace_depth;
                 cur.push_back(ch);
                 ++idx;
                 continue;
             }
             if (ch == '}') {
-                if (brace_depth == 0) {
-                    report(path, {{cur_line, 1}, "E_SYNTAX", "unmatched '}' in C header in bindgen"});
-                    return exit_diagnosed;
-                }
                 --brace_depth;
                 cur.push_back(ch);
-                ++idx;
-                continue;
-            }
-            if (ch == ';' && brace_depth == 0) {
-                cur.push_back(';');
-                std::string trimmed = trim_sv(cur);
-                if (!trimmed.empty() && trimmed != ";") {
-                    raw_decls.push_back({decl_line, std::move(trimmed)});
+                if (brace_depth == 0) {
+                    if (cur_block_is_fn_body) {
+                        std::string trimmed = trim_sv(cur);
+                        if (!trimmed.empty()) {
+                            raw_decls.push_back({decl_line, std::move(trimmed), true});
+                        }
+                        reset_decl_state();
+                    } else {
+                        saw_top_tok = true;
+                        saw_top_fn_parens = false;
+                        paren_depth = 0;
+                        last_top_non_ws = '}';
+                    }
                 }
-                cur.clear();
-                decl_line = 0;
                 ++idx;
                 continue;
             }
@@ -1552,7 +1633,7 @@ int bindgen_command(int argc, char** argv) {
         const std::string trailing = trim_sv(cur);
         if (!trailing.empty()) {
             const auto trailing_toks = tokenize_c(trailing);
-            if (reject_unrepresentable(trailing_toks, decl_line ? decl_line : cur_line)) {
+            if (reject_unrepresentable(trailing_toks, decl_line ? decl_line : eof_line)) {
                 return exit_diagnosed;
             }
         }
@@ -1561,45 +1642,149 @@ int bindgen_command(int argc, char** argv) {
             return exit_diagnosed;
         }
         if (!trailing.empty()) {
-            const auto op = trailing.find('(');
-            const auto ob = trailing.find('{');
-            const bool is_fn_def = (trailing.back() == '}' && op != std::string::npos &&
-                                    ob != std::string::npos && op < ob);
-            if (!is_fn_def) {
-                report(path, {{decl_line ? decl_line : cur_line, 1}, "E_SYNTAX",
-                              "unterminated C declaration missing ';' in bindgen"});
-                return exit_diagnosed;
-            }
+            report(path, {{decl_line ? decl_line : eof_line, 1}, "E_SYNTAX",
+                          "unterminated C declaration missing ';' in bindgen"});
+            return exit_diagnosed;
         }
     }
 
     // Pass 3: classify each declaration, register C11 file-scope struct tags, and parse prototypes.
-    for (auto& [line_no, line] : raw_decls) {
+    auto is_decl_qualifier = [](std::string_view t) {
+        return t == "const" || t == "volatile" || t == "restrict" || t == "_Atomic";
+    };
+    auto is_storage_or_spec = [&](std::string_view t) {
+        return is_decl_qualifier(t) || t == "static" || t == "extern" || t == "inline" ||
+               t == "_Noreturn";
+    };
+    auto is_non_decl_ident_kw = [&](std::string_view t) {
+        return is_c_keyword(t) || is_storage_or_spec(t) || t == "struct" || t == "union" ||
+               t == "enum" || t == "typedef" || t == "void" || t == "char" || t == "short" ||
+               t == "int" || t == "long" || t == "float" || t == "double" || t == "signed" ||
+               t == "unsigned" || t == "_Bool" || t == "_Complex" || t == "_Imaginary" ||
+               t == "auto" || t == "register" || t == "_Alignas" || t == "_Static_assert" ||
+               t == "_Thread_local";
+    };
+    auto is_valid_decl_suffix = [&](const std::vector<std::string>& suf_toks) -> bool {
+        if (suf_toks.empty() || suf_toks.back() != ";") return false;
+        if (suf_toks.size() == 1) return true;
+        std::size_t k = 0;
+        const std::size_t n = suf_toks.size() - 1;
+        while (k < n) {
+            while (k < n && (suf_toks[k] == "*" || is_decl_qualifier(suf_toks[k]))) ++k;
+            if (k >= n || !is_valid_c_ident(suf_toks[k]) || is_non_decl_ident_kw(suf_toks[k])) return false;
+            ++k;
+            while (k < n && suf_toks[k] == "[") {
+                int bkt = 1;
+                ++k;
+                while (k < n && bkt > 0) {
+                    if (suf_toks[k] == "[") ++bkt;
+                    else if (suf_toks[k] == "]") --bkt;
+                    else if (suf_toks[k] == ";" || suf_toks[k] == "{" || suf_toks[k] == "}") return false;
+                    ++k;
+                }
+                if (bkt != 0) return false;
+            }
+            if (k < n && suf_toks[k] == "=") {
+                ++k;
+                int bdepth = 0;
+                int pdepth = 0;
+                int sdepth = 0;
+                const std::size_t init_start = k;
+                while (k < n) {
+                    const std::string& t = suf_toks[k];
+                    if (t == ";") return false;
+                    if (t == "," && bdepth == 0 && pdepth == 0 && sdepth == 0) break;
+                    if (t == "{") ++bdepth;
+                    else if (t == "}") { if (--bdepth < 0) return false; }
+                    else if (t == "(") ++pdepth;
+                    else if (t == ")") { if (--pdepth < 0) return false; }
+                    else if (t == "[") ++sdepth;
+                    else if (t == "]") { if (--sdepth < 0) return false; }
+                    ++k;
+                }
+                if (k == init_start || bdepth != 0 || pdepth != 0 || sdepth != 0) return false;
+            }
+            if (k < n) {
+                if (suf_toks[k] != "," || k + 1 >= n) return false;
+                ++k;
+            }
+        }
+        return true;
+    };
+    auto find_trailing_brace_open = [&](std::string_view sv) -> std::size_t {
+        if (sv.empty() || sv.back() != '}') return std::string_view::npos;
+        int depth = 0;
+        std::size_t last_open = std::string_view::npos;
+        for (std::size_t idx = 0; idx < sv.size();) {
+            if (sv[idx] == '"' || sv[idx] == '\'') {
+                (void)advance_quoted(sv, nullptr, idx, nullptr, nullptr, false);
+                continue;
+            }
+            if (sv[idx] == '{') {
+                if (depth == 0) last_open = idx;
+                ++depth;
+            } else if (sv[idx] == '}') {
+                if (depth > 0) --depth;
+            }
+            ++idx;
+        }
+        return depth == 0 ? last_open : std::string_view::npos;
+    };
+
+    for (auto& [line_no, raw_line, is_fn_def] : raw_decls) {
+        std::string line = raw_line;
+        if (is_fn_def) {
+            const auto body_open = find_trailing_brace_open(line);
+            if (body_open == std::string_view::npos) {
+                report(path, {{line_no, 1}, "E_SYNTAX", "unmatched '{' in C header in bindgen"});
+                return exit_diagnosed;
+            }
+            line = trim_sv(line.substr(0, body_open));
+        }
         const auto toks = tokenize_c(line);
         if (toks.empty()) continue;
         if (reject_unrepresentable(toks, line_no)) return exit_diagnosed;
 
         std::size_t brace_tok = toks.size();
         std::size_t paren_tok = toks.size();
+        int tok_bdepth = 0;
+        int tok_bkt_depth = 0;
+        int tok_pdepth = 0;
         for (std::size_t k = 0; k < toks.size(); ++k) {
-            if (brace_tok == toks.size() && toks[k] == "{") brace_tok = k;
-            if (paren_tok == toks.size() && toks[k] == "(") paren_tok = k;
+            if (toks[k] == "{") {
+                if (tok_bdepth == 0 && brace_tok == toks.size()) brace_tok = k;
+                ++tok_bdepth;
+            } else if (toks[k] == "}") {
+                if (tok_bdepth > 0) --tok_bdepth;
+            } else if (tok_bdepth == 0) {
+                if (toks[k] == "[") ++tok_bkt_depth;
+                else if (toks[k] == "]") { if (tok_bkt_depth > 0) --tok_bkt_depth; }
+                else if (toks[k] == "(") {
+                    if (tok_bkt_depth == 0 && tok_pdepth == 0 && paren_tok == toks.size()) paren_tok = k;
+                    ++tok_pdepth;
+                } else if (toks[k] == ")") {
+                    if (tok_pdepth > 0) --tok_pdepth;
+                }
+            }
         }
 
-        if (toks[0] == "struct" && (paren_tok == toks.size() || brace_tok < paren_tok)) {
+        std::size_t spec_start = 0;
+        while (spec_start < toks.size() && is_storage_or_spec(toks[spec_start])) ++spec_start;
+        if (spec_start < toks.size() && toks[spec_start] == "struct" &&
+            (paren_tok == toks.size() || brace_tok < paren_tok)) {
             if (brace_tok < toks.size()) {
                 std::optional<std::string> outer_tag;
-                if (brace_tok == 2) {
-                    if (!is_valid_tag(toks[1])) {
+                if (brace_tok == spec_start + 2) {
+                    if (!is_valid_tag(toks[spec_start + 1])) {
                         report(path, {{line_no, 1}, "E_SYNTAX",
-                                      "invalid C struct declaration '" + line + "' in bindgen"});
+                                      "invalid C struct declaration '" + raw_line + "' in bindgen"});
                         return exit_diagnosed;
                     }
-                    outer_tag = toks[1];
+                    outer_tag = toks[spec_start + 1];
                     if (!register_file_scope_tag(*outer_tag, true, false, line_no)) return exit_diagnosed;
-                } else if (brace_tok != 1) {
+                } else if (brace_tok != spec_start + 1) {
                     report(path, {{line_no, 1}, "E_SYNTAX",
-                                  "invalid C struct declaration '" + line + "' in bindgen"});
+                                  "invalid C struct declaration '" + raw_line + "' in bindgen"});
                     return exit_diagnosed;
                 }
 
@@ -1607,7 +1792,7 @@ int bindgen_command(int argc, char** argv) {
                 const auto close_brace = find_matching_brace_pos(line, open_brace);
                 if (close_brace == std::string::npos) {
                     report(path, {{line_no, 1}, "E_SYNTAX",
-                                  "invalid C struct declaration '" + line + "' in bindgen"});
+                                  "invalid C struct declaration '" + raw_line + "' in bindgen"});
                     return exit_diagnosed;
                 }
                 const auto body_toks = tokenize_c(std::string_view(line).substr(
@@ -1615,24 +1800,61 @@ int bindgen_command(int argc, char** argv) {
                 if (!scan_struct_tags_in_tokens(body_toks, line_no)) return exit_diagnosed;
 
                 const std::string suffix = trim_sv(line.substr(close_brace + 1));
-                if (suffix.find('(') == std::string::npos) continue;
+                if (paren_tok == toks.size()) {
+                    const auto suf_toks = tokenize_c(suffix);
+                    if (!is_valid_decl_suffix(suf_toks)) {
+                        report(path, {{line_no, 1}, "E_SYNTAX",
+                                      "invalid C declaration after struct definition '" + raw_line + "' in bindgen"});
+                        return exit_diagnosed;
+                    }
+                    continue;
+                }
+                if (is_fn_def) continue;
                 if (!outer_tag) {
                     report(path, {{line_no, 1}, "E_SYNTAX",
                                   "unsupported anonymous C struct return type in bindgen"});
                     return exit_diagnosed;
                 }
-                line = "struct " + *outer_tag + " " + suffix;
+                std::string qual_prefix;
+                for (std::size_t q = 0; q < spec_start; ++q) {
+                    qual_prefix += toks[q];
+                    qual_prefix.push_back(' ');
+                }
+                line = qual_prefix + "struct " + *outer_tag + " " + suffix;
             } else {
-                if (toks.size() != 3 || toks[2] != ";" || !is_valid_tag(toks[1])) {
+                if (toks.size() != spec_start + 3 || toks[spec_start + 2] != ";" ||
+                    !is_valid_tag(toks[spec_start + 1])) {
                     report(path, {{line_no, 1}, "E_SYNTAX",
-                                  "invalid C opaque struct declaration '" + line + "' in bindgen"});
+                                  "invalid C opaque struct declaration '" + raw_line + "' in bindgen"});
                     return exit_diagnosed;
                 }
-                if (!register_file_scope_tag(toks[1], false, true, line_no)) return exit_diagnosed;
+                if (!register_file_scope_tag(toks[spec_start + 1], false, true, line_no)) return exit_diagnosed;
                 continue;
             }
         } else if (brace_tok < toks.size() && paren_tok == toks.size()) {
             if (!scan_struct_tags_in_tokens(toks, line_no)) return exit_diagnosed;
+            const auto open_brace = line.find('{');
+            const auto close_brace = find_matching_brace_pos(line, open_brace);
+            if (close_brace == std::string::npos) {
+                report(path, {{line_no, 1}, "E_SYNTAX",
+                              "invalid C brace declaration '" + raw_line + "' in bindgen"});
+                return exit_diagnosed;
+            }
+            const auto suf_toks = tokenize_c(trim_sv(line.substr(close_brace + 1)));
+            if (!is_valid_decl_suffix(suf_toks)) {
+                report(path, {{line_no, 1}, "E_SYNTAX",
+                              "invalid C declaration after brace block '" + raw_line + "' in bindgen"});
+                return exit_diagnosed;
+            }
+            continue;
+        }
+
+        if (is_fn_def) {
+            const auto open = line.find('(');
+            if (open != std::string::npos) {
+                const std::string header = trim_sv(line.substr(0, open));
+                if (!scan_struct_tags_in_tokens(tokenize_c(header), line_no)) return exit_diagnosed;
+            }
             continue;
         }
 

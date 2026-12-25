@@ -968,7 +968,11 @@ bool loop_has_break(const Expr& loop_expr) {
     return found;
 }
 
-bool loop_has_non_diverging_break(const Expr& loop_expr) {
+template <bool MayMode>
+bool diverges_expr_impl(const Expr& e);
+
+template <bool MayMode>
+bool loop_has_non_diverging_break_impl(const Expr& loop_expr) {
     bool found = false;
     auto visit = [&](auto& self, const Expr& node) -> void {
         if (found) return;
@@ -986,7 +990,7 @@ bool loop_has_non_diverging_break(const Expr& loop_expr) {
             if (!node.args.empty()) self(self, node.args.front());
             return;
         case Expr::Kind::Break:
-            if (node.args.empty() || !is_diverging_expr(node.args.front())) {
+            if (node.args.empty() || !diverges_expr_impl<MayMode>(node.args.front())) {
                 found = true;
                 return;
             }
@@ -1016,9 +1020,8 @@ bool is_irrefutable_pattern(const Pattern& p) {
     return false;
 }
 
-} // namespace
-
-bool is_diverging_expr(const Expr& e) {
+template <bool MayMode>
+bool diverges_expr_impl(const Expr& e) {
     using K = Expr::Kind;
     switch (e.kind) {
     case K::Return:
@@ -1030,31 +1033,34 @@ bool is_diverging_expr(const Expr& e) {
             return st.kind == Statement::Kind::Return ||
                    ((st.kind == Statement::Kind::Expression || st.kind == Statement::Kind::Tail ||
                      st.kind == Statement::Kind::Let || st.kind == Statement::Kind::LetElse) &&
-                    !st.values.empty() && is_diverging_expr(st.values.front()));
+                    !st.values.empty() && diverges_expr_impl<MayMode>(st.values.front()));
         });
     case K::Call:
         return (e.text == "assert" && e.args.size() == 1 &&
                 e.args.front().kind == K::Boolean && e.args.front().text == "false") ||
-               std::ranges::any_of(e.args, is_diverging_expr);
+               std::ranges::any_of(e.args, diverges_expr_impl<MayMode>);
     case K::If:
-        return (!e.args.empty() && is_diverging_expr(e.args[0])) ||
-               (e.args.size() == 3 && is_diverging_expr(e.args[1]) && is_diverging_expr(e.args[2]));
+        return (!e.args.empty() && diverges_expr_impl<MayMode>(e.args[0])) ||
+               (e.args.size() == 3 && diverges_expr_impl<MayMode>(e.args[1]) &&
+                diverges_expr_impl<MayMode>(e.args[2]));
     case K::Match:
     case K::IfLet:
-        return (!e.args.empty() && is_diverging_expr(e.args.front())) ||
-               (!e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-                   return arm.value < e.args.size() && is_diverging_expr(e.args[arm.value]);
-               }));
+        return (!e.args.empty() && diverges_expr_impl<MayMode>(e.args.front())) ||
+               (!e.implicit_else && !e.arms.empty() &&
+                std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+                    return arm.value < e.args.size() &&
+                           diverges_expr_impl<MayMode>(e.args[arm.value]);
+                }));
     case K::Loop:
-        return !e.args.empty() && !loop_has_non_diverging_break(e);
+        return !e.args.empty() && !loop_has_non_diverging_break_impl<MayMode>(e);
     case K::While:
         return e.args.size() == 2 &&
                ((e.args.front().kind == K::Boolean && e.args.front().text == "true") ||
-                is_diverging_expr(e.args.front())) &&
+                diverges_expr_impl<MayMode>(e.args.front())) &&
                !loop_has_break(e);
     case K::WhileLet:
         return e.args.size() == 2 &&
-               (is_diverging_expr(e.args.front()) ||
+               (MayMode || diverges_expr_impl<MayMode>(e.args.front()) ||
                 (!e.arms.empty() &&
                  std::ranges::any_of(e.arms.front().patterns, is_irrefutable_pattern))) &&
                !loop_has_break(e);
@@ -1062,13 +1068,14 @@ bool is_diverging_expr(const Expr& e) {
     case K::Timeout:
     case K::Coalesce:
     case K::OptionalChain:
-        return !e.args.empty() && is_diverging_expr(e.args.front());
+        return !e.args.empty() && diverges_expr_impl<MayMode>(e.args.front());
     case K::Assign:
-        return e.args.size() >= 2 && is_diverging_expr(e.args[1]);
+        return e.args.size() >= 2 && diverges_expr_impl<MayMode>(e.args[1]);
     case K::Binary:
         return !e.args.empty() &&
-               (is_diverging_expr(e.args.front()) ||
-                (!is_short_circuit(e.text) && e.args.size() >= 2 && is_diverging_expr(e.args[1])));
+               (diverges_expr_impl<MayMode>(e.args.front()) ||
+                (!is_short_circuit(e.text) && e.args.size() >= 2 &&
+                 diverges_expr_impl<MayMode>(e.args[1])));
     case K::Unary:
     case K::Cast:
     case K::Field:
@@ -1082,10 +1089,20 @@ bool is_diverging_expr(const Expr& e) {
     case K::Range:
     case K::Await:
     case K::Propagate:
-        return std::ranges::any_of(e.args, is_diverging_expr);
+        return std::ranges::any_of(e.args, diverges_expr_impl<MayMode>);
     default:
         return false;
     }
+}
+
+bool may_diverge_expr(const Expr& e) {
+    return diverges_expr_impl<true>(e);
+}
+
+} // namespace
+
+bool is_diverging_expr(const Expr& e) {
+    return diverges_expr_impl<false>(e);
 }
 
 // 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
@@ -1175,10 +1192,10 @@ bool may_be_retypable_literal_tree(const Expr& e) {
                may_be_retypable_literal_tree(e.body.back().values.front());
     }
     if (e.kind == Expr::Kind::Loop) {
-        bool has_bare = false;
+        bool has_bad = false;
         bool any_lit = false;
         auto visit = [&](auto& self, const Expr& node) -> void {
-            if (has_bare) return;
+            if (has_bad) return;
             switch (node.kind) {
             case Expr::Kind::Loop:
             case Expr::Kind::While:
@@ -1194,10 +1211,15 @@ bool may_be_retypable_literal_tree(const Expr& e) {
                 return;
             case Expr::Kind::Break:
                 if (node.args.empty()) {
-                    has_bare = true;
+                    has_bad = true;
                     return;
                 }
-                if (may_be_retypable_literal_tree(node.args.front())) any_lit = true;
+                if (may_be_retypable_literal_tree(node.args.front())) {
+                    any_lit = true;
+                } else if (!may_diverge_expr(node.args.front())) {
+                    has_bad = true;
+                    return;
+                }
                 for (const Expr& arg : node.args) self(self, arg);
                 return;
             default:
@@ -1210,17 +1232,27 @@ bool may_be_retypable_literal_tree(const Expr& e) {
             }
         };
         if (!e.args.empty()) visit(visit, e.args.front());
-        return !has_bare && any_lit;
+        return !has_bad && any_lit;
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        return may_be_retypable_literal_tree(e.args[1]) ||
-               may_be_retypable_literal_tree(e.args[2]);
+        const bool then_lit = may_be_retypable_literal_tree(e.args[1]);
+        const bool else_lit = may_be_retypable_literal_tree(e.args[2]);
+        if (!then_lit && !else_lit) return false;
+        return (then_lit || may_diverge_expr(e.args[1])) &&
+               (else_lit || may_diverge_expr(e.args[2]));
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
         if (e.implicit_else || e.arms.empty()) return false;
-        return std::ranges::any_of(e.arms, [&](const MatchArm& arm) {
-            return arm.value < e.args.size() && may_be_retypable_literal_tree(e.args[arm.value]);
+        bool any_lit = false;
+        const bool all_ok = std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            if (arm.value >= e.args.size()) return false;
+            if (may_be_retypable_literal_tree(e.args[arm.value])) {
+                any_lit = true;
+                return true;
+            }
+            return may_diverge_expr(e.args[arm.value]);
         });
+        return all_ok && any_lit;
     }
     return e.kind == Expr::Kind::Number;
 }

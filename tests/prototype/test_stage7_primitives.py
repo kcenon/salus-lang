@@ -3183,8 +3183,8 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 ),
                 (
                     "c1_bad_result.sal",
-                    "module m;\nenum MyErr { Bad }\nfn mk() -> Result<i8, MyErr> { Ok(1) }\nfn main() -> Result<i8, MyErr> { let x = loop { break if false { 1 } else { while break {} mk() }; }; let _ = x; Ok(0) }\n",
-                    "[E_TYPE]",
+                    "module m;\nenum MyErr { Bad }\nfn mk() -> Result<i8, MyErr> { Ok(1) }\nfn ok_helper() -> Result<i8, MyErr> { loop { break if false { mk() } else { while (return Ok(7)) {} }; } }\nfn bad_helper() -> Result<i8, MyErr> { let _ = ok_helper(); loop { break if false { mk() } else { while break {} }; } }\nfn main() -> i32 { 0 }\n",
+                    "[E_TYPE] `else` branch expects Result<i8, MyErr>",
                 ),
                 (
                     "c1_bad_phi.sal",
@@ -3433,6 +3433,194 @@ class Stage7PrimitivesTests(unittest.TestCase):
             ll_res = self.run_salus("emit-llvm", str(r15_file))
             self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
             self.assertIn("define i32 @main(", ll_res.stdout)
+
+    def test_stage7a_r16_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            c1_ok_src = (
+                "module m;\n"
+                "enum MyErr { Bad }\n"
+                "fn mk() -> Result<i8, MyErr> { Ok(1) }\n"
+                "fn ok_helper() -> Result<i8, MyErr> {\n"
+                "    loop {\n"
+                "        break if false { mk() } else { while (return Ok(7)) {} };\n"
+                "    }\n"
+                "}\n"
+                "fn main() {\n"
+                "    match ok_helper() {\n"
+                "        Ok(v) => io::println(v),\n"
+                "        Err(_) => io::println(-1),\n"
+                "    }\n"
+                "}\n"
+            )
+            c1_ok_file = self.write_case(root, "c1_ok_control.sal", c1_ok_src)
+            self.assert_three_engines(c1_ok_file, "7\n")
+            ll_ok = self.run_salus("emit-llvm", str(c1_ok_file))
+            self.assertEqual(ll_ok.returncode, 0, ll_ok.stderr)
+            self.assertIn("define i32 @main(", ll_ok.stdout)
+
+            m1_pos_src = (
+                "module m;\n"
+                "enum Single { Unit }\n"
+                "fn mk_single() -> Single { Single::Unit }\n"
+                "fn opt_i8(c: bool) -> Option<i8> { if c { None } else { Some(2) } }\n"
+                "fn arr_i16() -> [i16; 1] { [2] }\n"
+                "fn arr_u64() -> [usize; 1] { [2] }\n"
+                "fn coal_i64(c: bool) -> i64 { if c { 1 } else { None ?? 2 } }\n"
+                "fn if_div_i8(v: i8) -> i8 {\n"
+                "    let a = (if true { 1 } else { return 0; }) + v;\n"
+                "    let b = v + (if false { return 0; } else { 2 });\n"
+                "    let c = v + (if false { None ?? 2 } else { 3 });\n"
+                "    a + b + c\n"
+                "}\n"
+                "fn match_and_iflet_i16(v: i16) -> i16 {\n"
+                "    let a = (match true { true => 1, false => return 0 }) + v;\n"
+                "    let b = v + (match true { true => 2, false => None ?? 4 });\n"
+                "    let o1: Option<i8> = Some(1);\n"
+                "    let c = (if let Some(_) = o1 { 3 } else { return 0; }) + v;\n"
+                "    let o2: Option<i8> = Some(1);\n"
+                "    let d = v + (if let Some(_) = o2 { 4 } else { None ?? 5 });\n"
+                "    a + b + c + d\n"
+                "}\n"
+                "fn loop_and_wl_i64(v: i64) -> i64 {\n"
+                "    let a = (loop { if true { break 1; } else { break return 0; } }) + v;\n"
+                "    let b = v + (loop { break 4; });\n"
+                "    let c = (if true { 2 } else { while let Single::Unit = mk_single() {} }) + v;\n"
+                "    let d: i64 = (if false { None ?? 2 } else { 5 }) + v;\n"
+                "    a + b + c + d\n"
+                "}\n"
+                "fn bins_usize(v: usize) -> usize {\n"
+                "    let a = (if true { 1 } else { return 0; }) + v;\n"
+                "    let b = v + (if false { None ?? 2 } else { 3 });\n"
+                "    let c: usize = (match true { true => 2, false => None ?? 4 }) + v;\n"
+                "    let o: Option<usize> = Some(9);\n"
+                "    let d = (if let Some(_) = o { 4 } else { return 0; }) + v;\n"
+                "    let e = (loop { break 5; }) + v;\n"
+                "    a + b + c + d + e\n"
+                "}\n"
+                "fn main() {\n"
+                "    io::println(opt_i8(true) ?? 9);\n"
+                "    io::println(opt_i8(false) ?? 9);\n"
+                "    io::println(arr_i16()[0]);\n"
+                "    io::println(arr_u64()[0]);\n"
+                "    io::println(coal_i64(true));\n"
+                "    io::println(coal_i64(false));\n"
+                "    io::println(if_div_i8(2));\n"
+                "    io::println(match_and_iflet_i16(3));\n"
+                "    io::println(loop_and_wl_i64(5));\n"
+                "    io::println(bins_usize(4));\n"
+                "}\n"
+            )
+            m1_pos_file = self.write_case(root, "r16_m1_pos.sal", m1_pos_src)
+            self.assert_three_engines(m1_pos_file, "9\n2\n2\n2\n1\n2\n12\n22\n32\n35\n")
+            ll_m1 = self.run_salus("emit-llvm", str(m1_pos_file))
+            self.assertEqual(ll_m1.returncode, 0, ll_m1.stderr)
+            self.assertIn("define i32 @main(", ll_m1.stdout)
+
+            m1_neg_cases = [
+                (
+                    "m1_neg_if_none.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let _ = (if true { 1 } else { None }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m1_neg_if_some.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let _ = (if true { 1 } else { Some(2) }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m1_neg_if_arr.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let _ = (if true { 1 } else { [2] }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m1_neg_dead_lit_coal.sal",
+                    "module m;\nfn f() -> i32 { let v: i64 = 1; let _ = (if false { None ?? 2 } else if true { 1 } else { return 0; }) + v; 0 }\nfn main() {}\n",
+                    "got f64 and i64",
+                ),
+                (
+                    "m1_neg_match_some.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let _ = (match true { true => 1, false => Some(2) }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m1_neg_iflet_arr.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let o: Option<i8> = Some(1); let _ = (if let Some(_) = o { 1 } else { [2] }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+                (
+                    "m1_neg_loop_none.sal",
+                    "module m;\nfn main() { let v: i64 = 1; let _ = (loop { if true { break 1; } else { break None; } }) + v; }\n",
+                    "[E_TYPE]",
+                ),
+            ]
+            for name, src, needle in m1_neg_cases:
+                p = self.write_case(root, name, src)
+                for eng in ENGINES:
+                    with self.subTest(case=name, engine=eng):
+                        res = self.run_salus("run", "--engine", eng, str(p))
+                        self.assertNotEqual(res.returncode, 0, f"{name}/{eng} unexpectedly succeeded")
+                        self.assertIn(needle, res.stderr, f"{name}/{eng}: {res.stderr}")
+
+            # M2: C11 phase-2 backslash-newline splicing and physical --json line numbers.
+            m2_h = self.write_case(
+                root,
+                "m2_spliced.h",
+                "// ignored \\\nint poisoned(void);\n#def\\\nine X 1\nconst char *s = \"ab\\\ncd\";\nint a(void); /* c1 \\\nc2 */\nin\\\nt sp\\\nlit_api(int x);\n",
+            )
+            m2_res = self.run_salus("bindgen", "--json", str(m2_h))
+            self.assertEqual(m2_res.returncode, 0, m2_res.stderr)
+            m2_json = json.loads(m2_res.stdout)
+            self.assertEqual(
+                {f["name"]: f["line"] for f in m2_json["functions"]},
+                {"a": 7, "split_api": 9},
+            )
+
+            # M3: Inline C function definitions before/between/after prototypes + tag registration + strict EOF ';'.
+            m3_pos_h = self.write_case(
+                root,
+                "m3_inline.h",
+                "static inline int helper(int x) { if (x) { return 1; } return 0; }\n"
+                "int api_mid(int v);\n"
+                "struct Point { int x; } make_pt(int x) { struct Point p = {x}; return p; }\n"
+                "int api_end(struct Point *p);\n",
+            )
+            m3_res = self.run_salus("bindgen", "--json", str(m3_pos_h))
+            self.assertEqual(m3_res.returncode, 0, m3_res.stderr)
+            m3_json = json.loads(m3_res.stdout)
+            self.assertEqual(
+                {f["name"]: f["line"] for f in m3_json["functions"]},
+                {"api_mid": 2, "api_end": 4},
+            )
+
+            for bad_name, bad_src, needle in [
+                ("m3_eof_missing_semi.h", "void ok_fn(void) {}\nstruct Bad { int x; }\n", "missing ';'"),
+                ("m3_dup_struct_fn.h", "struct S { int a; } mk_s(void) { struct S r = {0}; return r; }\nstruct S { int b; };\n", "duplicate C struct definition"),
+                ("m1_m2_adjacent_struct.h", "struct S { int a; } struct S { int b; };\n", "[E_SYNTAX]"),
+                ("m2_adjacent_typedef_struct.h", "typedef struct A { int a; } struct B { int b; };\n", "[E_SYNTAX]"),
+            ]:
+                bp = self.write_case(root, bad_name, bad_src)
+                bres = self.run_salus("bindgen", str(bp))
+                self.assertNotEqual(bres.returncode, 0, f"{bad_name} unexpectedly succeeded")
+                self.assertIn(needle, bres.stderr, f"{bad_name}: {bres.stderr}")
+
+            # m1: sizeof(...) inside struct body and array declarator suffix.
+            m1_h = self.write_case(
+                root,
+                "m1_typedef_sizeof.h",
+                "struct S;\n"
+                "typedef struct Outer {\n"
+                "    struct S *p;\n"
+                "    int n[sizeof(int)];\n"
+                "} Outer;\n"
+                "struct Box { int x; } arr[sizeof(int)];\n"
+                "int api(struct Outer *o, struct S *s, struct Box *b);\n",
+            )
+            m1_bres = self.run_salus("bindgen", "--json", str(m1_h))
+            self.assertEqual(m1_bres.returncode, 0, m1_bres.stderr)
+            m1_bjson = json.loads(m1_bres.stdout)
+            self.assertEqual([f["name"] for f in m1_bjson["functions"]], ["api"])
 
 
 if __name__ == "__main__":
