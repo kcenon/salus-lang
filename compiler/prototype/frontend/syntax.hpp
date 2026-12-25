@@ -38,6 +38,7 @@ inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프�
 inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
 inline constexpr std::string_view vector_growth_error = "cannot grow Vec";
 inline constexpr std::string_view vector_index_error = "Vec index out of bounds";
+inline constexpr std::string_view slice_index_error = "slice index out of bounds";
 
 // 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
 // file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.
@@ -175,6 +176,8 @@ struct Expr {
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
     std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
     std::uint32_t char_value = 0; // Char 리터럴의 유니코드 스칼라 값이다.
+    bool range_open_start = false; // `..hi` 또는 `..` 슬라이스 범위에서 하한을 생략했다.
+    bool range_open_end = false;   // `lo..` 또는 `..` 슬라이스 범위에서 상한을 생략했다.
 };
 
 struct PlaintextAllow {
@@ -488,8 +491,21 @@ inline bool is_shared_cell_reference(std::string_view name) {
     return name.starts_with("&Cell<");
 }
 
+inline bool is_shared_slice_type(std::string_view name) {
+    return name.starts_with("&[") && name.ends_with(']');
+}
+
+inline bool is_mutable_slice_type(std::string_view name) {
+    return name.starts_with("&mut [") && name.ends_with(']');
+}
+
+inline bool is_slice_type(std::string_view name) {
+    return is_shared_slice_type(name) || is_mutable_slice_type(name);
+}
+
 inline bool is_shared_structure_parameter(std::string_view name) {
-    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) && !is_live_handle_borrow(name);
+    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) &&
+           !is_live_handle_borrow(name) && !is_slice_type(name);
 }
 
 inline bool is_builtin_namespace(std::string_view qualifier) {

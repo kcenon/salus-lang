@@ -59,6 +59,7 @@ public:
         case Kind::UInt64: return Type::U64;
         case Kind::USize: return Type::USize;
         case Kind::RawPtr: return Type::RawPtr;
+        case Kind::Slice: unsupported(pos, "slice MIR lowering");
         case Kind::Int64: return Type::I64;
         case Kind::Char: return Type::Char;
         case Kind::Range: return Type::Range;
@@ -2852,6 +2853,11 @@ private:
             case detail::Method::VecFold:
             case detail::Method::VecAny:
             case detail::Method::VecAll:
+            case detail::Method::SliceLen:
+            case detail::Method::SliceIsEmpty:
+            case detail::Method::SliceGet:
+            case detail::Method::SliceFirst:
+            case detail::Method::SliceLast:
             case detail::Method::CheckedConvert:
             case detail::Method::RoundConvert: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {

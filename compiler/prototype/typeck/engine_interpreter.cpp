@@ -2630,6 +2630,9 @@ private:
         case Method::VecAny: case Method::VecAll: case Method::OptionClone:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
+        case Method::SliceLen: case Method::SliceIsEmpty: case Method::SliceGet:
+        case Method::SliceFirst: case Method::SliceLast:
+            fail(e.pos, "E_RUNTIME", "slice runtime execution is implemented in Stage 7B Checkpoint 2");
         case Method::CheckedConvert:
         case Method::RoundConvert: {
             const bool round = meta.method == Method::RoundConvert;
@@ -2872,6 +2875,11 @@ private:
             case Method::VecAny:
             case Method::VecAll:
             case Method::OptionClone:
+            case Method::SliceLen:
+            case Method::SliceIsEmpty:
+            case Method::SliceGet:
+            case Method::SliceFirst:
+            case Method::SliceLast:
                 return false;
             default:
                 break;

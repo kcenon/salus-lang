@@ -521,6 +521,8 @@ private:
         case Kind::CellRef:
         case Kind::RawPtr:
             return {false, 8, 8};
+        case Kind::Slice:
+            return {false, 16, 8};
         case Kind::Text:
         case Kind::LoincCode:
         case Kind::SnomedCode:
@@ -1881,6 +1883,9 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::RawPtr)
         return std::string(type.mutable_ptr ? "*mut " : "*const ") +
             (type.element ? type_identity(*type.element) : std::string("void"));
+    if (type.kind == Kind::Slice)
+        return std::string(type.mutable_slice ? "&mut [" : "&[") +
+            (type.element ? type_identity(*type.element) : std::string("void")) + "]";
     if (type.kind == Kind::Channel)
         return "Channel<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.kind == Kind::Cell)

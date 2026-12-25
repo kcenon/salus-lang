@@ -2252,6 +2252,13 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         push("len", 2, "fn len(&self) -> i32");
         push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
         break;
+    case Kind::Slice:
+        push("len", 2, "fn len(&self) -> i32");
+        push("is_empty", 2, "fn is_empty(&self) -> bool");
+        push("get", 2, "fn get(&self, index: i32) -> Option");
+        push("first", 2, "fn first(&self) -> Option");
+        push("last", 2, "fn last(&self) -> Option");
+        break;
     case Kind::Point:
         push("distance", 2, "fn distance(self, other) -> f64[mm]");
         break;
@@ -2301,6 +2308,12 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             for (const char* m : {"len", "is_empty", "push", "pop", "clear", "remove", "retain",
                                   "map", "filter", "fold", "any", "all", "clone"}) {
                 push(m, 2, "Vec method");
+            }
+            return;
+        }
+        if (base.starts_with('[') && base.ends_with(']') && base.find(';') == std::string_view::npos) {
+            for (const char* m : {"len", "is_empty", "get", "first", "last"}) {
+                push(m, 2, "Slice method");
             }
             return;
         }

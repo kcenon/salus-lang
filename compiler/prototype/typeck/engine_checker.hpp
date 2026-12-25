@@ -655,6 +655,8 @@ private:
                 fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + name + "`");
             Type type = resolve_type(field.type);
             if (type.kind == Kind::Void) fail(field.pos, "E_TYPE", "a field cannot have type void");
+            if (type.kind == Kind::Slice)
+                fail(field.pos, "E_TYPE", "a field cannot have slice type `" + type_text(type) + "`");
             layout.fields.push_back(std::move(type));
         }
     }
@@ -1895,6 +1897,12 @@ private:
 
     Type check_vector_method(const Expr& e, const Scope& scope, const Type& vector);
 
+    Type check_slice_method(const Expr& e, const Scope& scope, const Type& slice);
+
+    static bool is_slice_method_name(std::string_view name) {
+        return name == "len" || name == "is_empty" || name == "get" || name == "first" || name == "last";
+    }
+
     // -- 태스크와 채널 ---------------------------------------------------
 
     // `.await`, task::scope 및 spawn은 async fn의 본문에서만 쓸 수 있으며,
@@ -1955,6 +1963,12 @@ private:
     Type check_dereference(const Expr& e, const Scope& scope);
 
     Type check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect = nullptr);
+
+    Type check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut, const Type* expect);
+
+    bool is_param_borrowed_slice_origin(const Expr& expr, const Scope& scope,
+                                        std::string* local_name = nullptr) const;
+    void check_slice_return_origin(const Expr& expr, const Scope& scope) const;
 
     Type check_assign(const Expr& e, const Scope& scope);
 

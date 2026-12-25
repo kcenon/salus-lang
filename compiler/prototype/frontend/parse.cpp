@@ -1116,6 +1116,21 @@ private:
         std::optional<Position>* previous_;
     };
 
+    class SliceIndexScope {
+    public:
+        SliceIndexScope(Parser& parser, bool in_slice)
+            : parser_(parser), saved_(parser.in_slice_index_) {
+            parser_.in_slice_index_ = in_slice;
+        }
+        ~SliceIndexScope() { parser_.in_slice_index_ = saved_; }
+        SliceIndexScope(const SliceIndexScope&) = delete;
+        SliceIndexScope& operator=(const SliceIndexScope&) = delete;
+
+    private:
+        Parser& parser_;
+        bool saved_;
+    };
+
     // 재귀적 표현식 생성 규칙을 위한 RAII 중첩 카운터이다.
     // 중첩 한도를 넘으면 생성자에서 올린 깊이를 직접 되돌린다. 생성 중 예외가 나면 이 보호 객체의 소멸자는 호출되지 않는다.
     class DepthGuard {
@@ -2235,6 +2250,18 @@ private:
             Lexer after_name = lexer_;
             if (is_word("mut")) {
                 advance();
+                if (is_punct("[")) {
+                    DepthGuard guard(*this, type.pos);
+                    advance();  // '['
+                    if (is_punct("]")) unexpected("an element type in the slice type &mut [T]");
+                    TypeRef element = parse_type();
+                    if (is_punct(";")) {
+                        syntax_error(cur_.pos, "write a slice type '&mut [T]' instead of a fixed-array reference '&mut [T; N]'");
+                    }
+                    expect_punct("]", "to close the slice type");
+                    type.name = "&mut [" + element.name + "]";
+                    return type;
+                }
                 if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text)) {
                     type.name = "&mut " + cur_.text;
                 } else {
@@ -2242,6 +2269,17 @@ private:
                     type.name = "&mut " + type.name;
                     return type;
                 }
+            } else if (is_punct("[")) {
+                DepthGuard guard(*this, type.pos);
+                advance();  // '['
+                if (is_punct("]")) unexpected("an element type in the slice type &[T]");
+                TypeRef element = parse_type();
+                if (is_punct(";")) {
+                    syntax_error(cur_.pos, "write a slice type '&[T]' instead of a fixed-array reference '&[T; N]'");
+                }
+                expect_punct("]", "to close the slice type");
+                type.name = "&[" + element.name + "]";
+                return type;
             } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;
                 DepthGuard guard(*this, type.pos);
@@ -2636,6 +2674,15 @@ private:
         Expr range = make_node(Expr::Kind::Range, cur_.pos, cur_.text);
         mark(formatting::Role::Range);
         advance();  // '..' 또는 '..='
+        if (in_slice_index_ && is_punct("]")) {
+            if (range.text == "..=") {
+                syntax_error(range.pos, "an inclusive slice range '..=' requires an upper bound");
+            }
+            range.range_open_end = true;
+            range.args.push_back(std::move(lower));
+            seal(range);
+            return range;
+        }
         if (!begins_operand() && !is_punct("{")) {
             unexpected("an upper bound after '" + range.text + "' (a range needs both bounds, "
                        "e.g. 0" + range.text + "n)");
@@ -2768,6 +2815,7 @@ private:
     // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.
     Expr parse_block_expr(std::string_view what) {
         DepthGuard guard(*this, cur_.pos);
+        SliceIndexScope slice_scope(*this, false);
         Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
         if (const auto omitted = omitted_block()) {
             block.omitted_block = omitted;
@@ -3342,7 +3390,31 @@ private:
                 index.args.push_back(std::move(receiver));
                 {
                     LiteralScope scope(*this, true);
-                    index.args.push_back(parse_expression());
+                    SliceIndexScope slice_scope(*this, true);
+                    if (is_range_op()) {
+                        Expr range = make_node(Expr::Kind::Range, cur_.pos, cur_.text);
+                        range.range_open_start = true;
+                        mark(formatting::Role::Range);
+                        advance();
+                        if (is_punct("]")) {
+                            if (range.text == "..=") {
+                                syntax_error(range.pos, "an inclusive slice range '..=' requires an upper bound");
+                            }
+                            range.range_open_end = true;
+                        } else {
+                            if (!begins_operand() && !is_punct("{")) {
+                                unexpected("an upper bound after '" + range.text + "'");
+                            }
+                            range.args.push_back(parse_disjunction());
+                            if (is_range_op()) {
+                                syntax_error(cur_.pos, "range operators cannot be chained; write a range with two i32 bounds");
+                            }
+                        }
+                        seal(range);
+                        index.args.push_back(std::move(range));
+                    } else {
+                        index.args.push_back(parse_expression());
+                    }
                     expect_punct("]", "to close the index");
                 }
                 seal(index);
@@ -3592,6 +3664,7 @@ private:
                 if (is_punct("|")) return parse_closure(false);
                 if (is_punct("(")) {
                     LiteralScope scope(*this, true);
+                    SliceIndexScope slice_scope(*this, false);
                     mark(formatting::Role::GroupOpen);
                     advance();
                     if (is_punct(")")) {
@@ -3636,6 +3709,7 @@ private:
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         LiteralScope scope(*this, true);
+        SliceIndexScope slice_scope(*this, false);
         advance();  // '['
         if (is_punct("]")) {
             advance();
@@ -3967,6 +4041,7 @@ private:
             }
             {
                 LiteralScope scope(*this, true);
+                SliceIndexScope slice_scope(*this, false);
                 format.args.push_back(parse_expression());
             }
             if (!is_punct("}")) {
@@ -3990,6 +4065,7 @@ private:
     bool last_closed_brace_ = false;  // 가장 최근에 소비한 토큰이 리터럴 '}'였다
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // 괄호로 감싸지 않은 if/match/while 머리에서만 false다
+    bool in_slice_index_ = false;
     std::optional<Position>* head_literal_ = nullptr;
     std::map<Position, bool> block_closures_;
     bool probe_ = false;

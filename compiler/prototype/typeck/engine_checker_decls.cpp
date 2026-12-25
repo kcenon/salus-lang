@@ -193,7 +193,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
     const auto& t = info.type;
     std::optional<std::int64_t> iterations;
     if (t.kind == Kind::Array) iterations = t.length;
-    if (t.kind == Kind::Range && expr.kind == Expr::Kind::Range) {
+    if (t.kind == Kind::Range && expr.kind == Expr::Kind::Range &&
+        !expr.range_open_start && !expr.range_open_end && expr.args.size() == 2) {
         const auto first = analysis_.exprs.at(&expr.args[0]).i32_literal;
         const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
         if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
@@ -255,7 +256,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.method == Method::CellIntoInner || info.method == Method::MutexIntoInner ||
                      info.method == Method::RwLockIntoInner,
                      info.forwards_mutable_borrow, t.exclusive_structure, &info.exclusive_structure_args,
-                     acquires_lock_guard, returns_sync_guard, err_variant_lock_free};
+                     acquires_lock_guard, returns_sync_guard, err_variant_lock_free,
+                     t.kind == Kind::Slice};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -1193,7 +1195,7 @@ std::string Checker::spelled(const StructInfo& info, std::uint32_t file) const {
 
 void Checker::require_visible(const Type& type, Position at, const std::string& what) const {
     const Type& leaf = leaf_type(type);
-    if (leaf.kind == Kind::RawPtr && leaf.element) {
+    if ((leaf.kind == Kind::RawPtr || leaf.kind == Kind::Slice) && leaf.element) {
         require_visible(*leaf.element, at, what);
         return;
     }
@@ -1243,7 +1245,7 @@ void Checker::require_visible(const Type& type, Position at, const std::string& 
 
 void Checker::require_exported_alias_target_visible(const Type& type, Position at, const std::string& alias_name) const {
     const Type& leaf = leaf_type(type);
-    if (leaf.kind == Kind::RawPtr && leaf.element) {
+    if ((leaf.kind == Kind::RawPtr || leaf.kind == Kind::Slice) && leaf.element) {
         require_exported_alias_target_visible(*leaf.element, at, alias_name);
         return;
     }
@@ -1353,6 +1355,8 @@ const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) cons
     Type resolved = scoped_type(info.decl->type_alias->name, info.decl->type_alias->pos);
     if (leaf_type(resolved).kind == Kind::Closure)
         fail(info.decl->type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+    if (leaf_type(resolved).kind == Kind::Slice)
+        fail(info.decl->type_alias->pos, "E_TYPE", "a type alias cannot refer to a slice type");
     if (info.decl->exported)
         require_exported_alias_target_visible(resolved, info.decl->type_alias->pos, info.decl->name);
     info.aliased_type = std::move(resolved);
@@ -1804,6 +1808,8 @@ void Checker::declare_local_structure(const Statement& statement, LocalTypes& sc
         Type resolved = resolve_type(*statement.type_alias);
         if (leaf_type(resolved).kind == Kind::Closure)
             fail(statement.type_alias->pos, "E_TYPE", "a type alias cannot refer to a closure type");
+        if (leaf_type(resolved).kind == Kind::Slice)
+            fail(statement.type_alias->pos, "E_TYPE", "a type alias cannot refer to a slice type");
         aliased = std::move(resolved);
     }
     const auto range = statement.range_type ?
@@ -2185,6 +2191,11 @@ void Checker::collect_signatures() {
         if (is_protected(t)) {
             fail(pos, "E_PHI",
                  "extern \"C\" signature cannot use protected type `" + type_text(t) + "`");
+        }
+        if (t.kind == Kind::Slice) {
+            fail(pos, "E_TYPE",
+                 "extern \"C\" signature cannot use slice type `" + type_text(t) +
+                     "`; pass `*const T` or `*mut T` with a `usize` length");
         }
         std::unordered_set<const StructInfo*> char_seen;
         if (type_contains_matching(t, [](const Type& ct) { return ct.kind == Kind::Char; }, char_seen)) {
@@ -2600,6 +2611,11 @@ void Checker::collect_signature(const Function& fn) {
         } else if (is_shared_cell_reference(type.name)) {
             if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
             t = cell_reference_type(type);
+        } else if (!receiver && is_slice_type(type.name)) {
+            const bool exclusive = is_mutable_slice_type(type.name);
+            if (fn.is_async && exclusive)
+                fail(type.pos, "E_BORROW", "a mutable `&mut [T]` slice parameter requires a synchronous function");
+            t = resolve_type(type);
         } else if (receiver || is_shared_structure_parameter(type.name)) {
             const bool exclusive = (receiver && fn.mutable_receiver()) || (!receiver && type.name.starts_with("&mut "));
             // 비동기 함수의 공유 구조체 매개변수는 호출한 자리에서 곧바로 기다리는 퓨처만 품을 수 있다(8.5의 1차).
@@ -2637,6 +2653,19 @@ void Checker::collect_signature(const Function& fn) {
         auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
                                                             StructInfo::ResultKind::Inferred).first;
         sig.result = struct_type(result->second.info);
+    } else if (is_slice_type(fn.result.name)) {
+        if (is_mutable_slice_type(fn.result.name)) {
+            fail(fn.result.pos, "E_BORROW",
+                 "returning a mutable slice `&mut [T]` is not supported; return `&[T]` or pass `&mut [T]` as a parameter");
+        }
+        if (fn.is_async) {
+            fail(fn.result.pos, "E_BORROW", "an async function cannot return a borrowed slice `&[T]`");
+        }
+        if (std::ranges::none_of(sig.params, [](const Type& p) { return p.shared_structure; })) {
+            fail(fn.result.pos, "E_BORROW",
+                 "returning a borrowed slice `&[T]` requires at least one borrowed parameter");
+        }
+        sig.result = resolve_type(fn.result);
     } else if (!fn.is_async && is_shared_structure_parameter(fn.result.name) &&
                !fn.result.name.starts_with("&mut ") &&
                std::ranges::any_of(sig.params, [](const Type& p) { return p.shared_structure; })) {
@@ -2998,6 +3027,34 @@ void Checker::check_effects(const Effects* loaded_effects) {
     }
 }
 
+bool Checker::is_param_borrowed_slice_origin(const Expr& expr, const Scope& scope,
+                                             std::string* local_name) const {
+    const auto it = analysis_.exprs.find(&expr);
+    if (it != analysis_.exprs.end() && it->second.param_borrow) return true;
+    const Expr* cur = &expr;
+    if (cur->kind == Expr::Kind::Unary && (cur->text == "&" || cur->text == "&mut") && !cur->args.empty()) {
+        const Expr& inner = cur->args.front();
+        cur = (inner.kind == Expr::Kind::Index && inner.args.size() == 2 &&
+               inner.args[1].kind == Expr::Kind::Range)
+            ? &inner.args[0] : &inner;
+    }
+    const Expr& root = place_root(*cur);
+    if (root.kind == Expr::Kind::Name) {
+        if (const auto* b = scope.find(root.text); b && b->param_borrow) return true;
+        if (local_name && local_name->empty()) *local_name = root.text;
+    }
+    return false;
+}
+
+void Checker::check_slice_return_origin(const Expr& expr, const Scope& scope) const {
+    std::string local_name;
+    if (!is_param_borrowed_slice_origin(expr, scope, &local_name)) {
+        fail(expr.pos, "E_BORROW",
+             "cannot return a slice borrowing local variable `" +
+                 (local_name.empty() ? std::string("value") : local_name) + "`");
+    }
+}
+
 void Checker::check_return(Position pos, const std::vector<Expr>& values, const Scope& scope) {
     const Function& fn = *current_function_;
     const Signature& sig = analysis_.signatures.at(&fn);
@@ -3024,7 +3081,10 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
     } else {
         const Expr& expr = values.front();
         Type returned;
-        if (sig.result.shared_structure && (cell_address(expr) || expr.kind == Expr::Kind::Name)) {
+        if (sig.result.kind == Kind::Slice) {
+            returned = check_expected(expr, scope, sig.result);
+            if (returned.kind != Kind::Never) check_slice_return_origin(expr, scope);
+        } else if (sig.result.shared_structure && (cell_address(expr) || expr.kind == Expr::Kind::Name)) {
             returned = check_shared_structure_argument(expr, scope);
             const Expr& place = cell_address(expr) ? expr.args.front() : expr;
             const Expr& root = field_root(place);
@@ -3107,6 +3167,12 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             }
             if (function_body && fn.owned_future_body) {
                 tail = check_future_return(expr, scope, true);
+                break;
+            }
+            if (function_body && sig.result.kind == Kind::Slice) {
+                tail = check_expected(expr, scope, sig.result);
+                if (tail.kind != Kind::Never) check_slice_return_origin(expr, scope);
+                require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
             if (function_body && sig.result.shared_structure && (cell_address(expr) || expr.kind == Expr::Kind::Name)) {
@@ -3314,6 +3380,12 @@ bool Checker::match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& 
             const bool is_mut = pat.starts_with("*mut ");
             if (actual.kind != Kind::RawPtr || actual.mutable_ptr != is_mut || !actual.element) return false;
             return self(self, pat.substr(is_mut ? 5 : 7), pat_pos, *actual.element);
+        }
+        if ((pat.starts_with("&mut [") || pat.starts_with("&[")) && pat.ends_with(']')) {
+            const bool is_mut = pat.starts_with("&mut [");
+            const std::size_t prefix = is_mut ? 6 : 2;
+            if (actual.kind != Kind::Slice || actual.mutable_slice != is_mut || !actual.element) return false;
+            return self(self, pat.substr(prefix, pat.size() - prefix - 1), pat_pos, *actual.element);
         }
         std::string base;
         std::string rest;
@@ -3967,7 +4039,7 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) &&
          (name == "get" || name == "set" || name == "replace" ||
           (receiver.kind == Kind::Cell && name == "into_inner"))) ||
-        (arc_receiver_type(receiver).kind == Kind::Struct &&
+        ((arc_receiver_type(receiver).kind == Kind::Struct &&
          ((arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::Mutex &&
            (name == "lock" || name == "try_lock" || name == "is_poisoned" || name == "clear_poison" ||
             (!is_arc(receiver) && name == "into_inner"))) ||
@@ -3979,6 +4051,7 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
            (name == "get" || name == "set" || name == "replace")) ||
           (arc_receiver_type(receiver).structure->sync_kind == StructInfo::SyncKind::RwLockReadGuard &&
            name == "get"))) ||
+         (receiver.kind == Kind::Slice && Checker::is_slice_method_name(name))) ||
         receiver.kind == Kind::CellRef)
         return std::nullopt;
     if (receiver.shared_structure)
@@ -4102,6 +4175,7 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                             (receiver->kind == Kind::Text && e.text == "clone") ||
                             (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                             (receiver->kind == Kind::Array && e.text == "len") ||
+                            (receiver->kind == Kind::Slice && Checker::is_slice_method_name(e.text)) ||
                             (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
                              (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain" ||
                               e.text == "map" || e.text == "filter" || e.text == "clone")) ||
@@ -4518,8 +4592,11 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
     inferred_args.reserve(tps.size());
     for (std::size_t k = 0; k < tps.size(); ++k) {
         const std::string& tp = tps[k].name;
+        const std::string shared_slice_pat = "&[" + tp + "]";
+        const std::string mut_slice_pat = "&mut [" + tp + "]";
         const auto param_it = std::ranges::find_if(declaration.params, [&](const Parameter& p) {
-            return p.type.name == tp || p.type.name == "&" + tp;
+            return p.type.name == tp || p.type.name == "&" + tp ||
+                   p.type.name == shared_slice_pat || p.type.name == mut_slice_pat;
         });
         if (param_it == declaration.params.end()) {
             fail(call.pos, "E_TYPE",
@@ -4528,6 +4605,7 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
         }
         const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
         const bool borrowed_param = param_it->type.name == "&" + tp;
+        const bool slice_param = param_it->type.name == shared_slice_pat || param_it->type.name == mut_slice_pat;
         const Expr* sample_arg = nullptr;
         for (std::size_t i = 0; i < call.args.size(); ++i) {
             if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
@@ -4542,8 +4620,37 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
         }
         if (!sample_arg)
             fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
-        Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
-        if (borrowed_param) inferred.shared_structure = false;
+        Type inferred;
+        if (slice_param) {
+            const bool want_mut = param_it->type.name == mut_slice_pat;
+            const Type expect_slice = slice_type(simple_type(Kind::Void), want_mut);
+            if ((sample_arg->kind == Expr::Kind::Unary &&
+                 (sample_arg->text == "&" || sample_arg->text == "&mut") && !sample_arg->args.empty())) {
+                const Expr& inner = sample_arg->args.front();
+                const Expr& base = (inner.kind == Expr::Kind::Index && inner.args.size() == 2 &&
+                                    inner.args[1].kind == Expr::Kind::Range)
+                    ? inner.args[0] : inner;
+                const Type raw = base.kind == Expr::Kind::Name && shared_structure_place(base, scope)
+                    ? check_name(base, scope, true) : check_expr(base, scope);
+                if (raw.kind == Kind::Array && raw.element) {
+                    inferred = *raw.element;
+                } else if (raw.kind == Kind::Slice && raw.element) {
+                    inferred = *raw.element;
+                } else if (raw.kind == Kind::Struct && raw.structure && raw.structure->vector_element) {
+                    inferred = *raw.structure->vector_element;
+                } else {
+                    inferred = check_expected(*sample_arg, scope, expect_slice);
+                    if (inferred.kind == Kind::Slice && inferred.element) inferred = *inferred.element;
+                }
+            } else {
+                const Type raw = check_expr(*sample_arg, scope);
+                inferred = (raw.kind == Kind::Slice && raw.element) ? *raw.element : raw;
+            }
+        } else {
+            inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope)
+                                      : check_expr(*sample_arg, scope);
+            if (borrowed_param) inferred.shared_structure = false;
+        }
         require_type_bound(declaration, k, inferred, sample_arg->pos);
         inferred_args.push_back(std::move(inferred));
     }
@@ -4605,6 +4712,10 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         if (!st.annotation.name.empty()) {
             require_signature_type(cell_reference_type(st.annotation), bound, st.pos, "Cell reference");
         }
+    } else if (is_slice_type(st.annotation.name)) {
+        require_reference_binding();
+        bound = binding_type(st, scope, false);
+        require_signature_type(resolve_type(st.annotation), bound, value.pos, "let " + st.name);
     } else if (is_shared_structure_parameter(st.annotation.name) ||
                ((is_mut_borrow(value) || cell_address(value)) &&
                 field_root(value.args.front()).kind == Expr::Kind::Name &&
@@ -4639,6 +4750,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     if (!bound.text_loans.empty()) bound.owned_text = false;
     const bool derived_param_borrow = [&]() -> bool {
         if (!bound.shared_structure) return false;
+        if (bound.kind == Kind::Slice) return is_param_borrowed_slice_origin(value, scope);
         if (value.kind == Expr::Kind::Unary && (value.text == "&" || value.text == "&mut")) {
             const Expr& root = field_root(value.args.front());
             const auto* b = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
@@ -4742,6 +4854,18 @@ void Checker::require_assignable(const Type& expected, const Type& actual, Posit
                 require_assignable(*expected.element, *actual.element, pos, what + " element");
             }
             break;
+        case Kind::Slice:
+            if (expected.mutable_slice && !actual.mutable_slice) {
+                if (expected.element && actual.element && same_type(*expected.element, *actual.element)) {
+                    fail(pos, "E_BORROW",
+                         what + " expects `" + type_text(expected) + "` but receives `" + type_text(actual) +
+                             "`; cannot coerce shared slice to mutable slice");
+                }
+            } else if (expected.element && actual.element) {
+                require_assignable(*expected.element, *actual.element, pos, what + " element");
+                return;
+            }
+            break;
         default:
             break;
         }
@@ -4777,12 +4901,13 @@ void Checker::require_signature_type(const Type& expected, const Type& actual, P
     const Type& want_text = leaf_type(expected);
     if (want_text.kind == Kind::Text && !want_text.owned_text && leaf_type(actual).owned_text)
         fail(pos, "E_TYPE", what + " would erase String ownership. Use the String type at this boundary");
-    if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
+    if ((expected.kind != Kind::Array || actual.kind != Kind::Array) &&
+        (expected.kind != Kind::Slice || actual.kind != Kind::Slice)) return;
     // 별도로 검사되는 함수는 선언된 원소 타입만 본다.
     // f64[1]과 태그 없는 f64의 구분을 유지해야 한다.
     const Type* want = &expected;
     const Type* have = &actual;
-    while (want->kind == Kind::Array) {
+    while (want->kind == Kind::Array || want->kind == Kind::Slice) {
         want = want->element.get();
         have = have->element.get();
     }

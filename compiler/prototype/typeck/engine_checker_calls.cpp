@@ -906,6 +906,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             ? analysis_.exprs.at(&e.args[i]).type
             : i == 0 && checked_receiver ? *checked_receiver :
             expected.kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
+            expected.kind == Kind::Slice ? check_expected(e.args[i], scope, expected) :
             expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
             expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
             expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
@@ -915,9 +916,13 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             info.exclusive_structure_args[i] = true;
         }
         if (expected.shared_structure && !(i == 0 && checked_receiver)) {
-            const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+            const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
                 : e.args[i];
+            const Expr& place = (stripped.kind == Expr::Kind::Index && stripped.args.size() == 2 &&
+                                 stripped.args[1].kind == Expr::Kind::Range)
+                ? stripped.args[0]
+                : stripped;
             const auto [root_ptr, field_path] = extract_field_path(place);
             if (root_ptr->kind == Expr::Kind::Name) {
                 if (const auto* root_binding = scope.find(root_ptr->text)) {
@@ -978,6 +983,21 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             }
         }
         if (!info.type.text_loans.empty()) info.type.owned_text = false;
+    }
+    if (info.type.kind == Kind::Slice && !closure) {
+        bool any_borrowed = false;
+        bool all_param = true;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const std::size_t param = hidden + info.argument_slot(i);
+            if (param < sig.params.size() && sig.params[param].shared_structure) {
+                any_borrowed = true;
+                const auto it = analysis_.exprs.find(&e.args[i]);
+                if (it == analysis_.exprs.end() || (!it->second.param_borrow && it->second.type.kind != Kind::Never)) {
+                    all_param = false;
+                }
+            }
+        }
+        info.param_borrow = any_borrowed && all_param;
     }
     return record(e, std::move(info));
 }
@@ -1355,6 +1375,8 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
     if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, receiver);
+    if (receiver.kind == Kind::Slice)
+        return check_slice_method(e, scope, receiver);
     if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
         (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
          name == "remove" || name == "swap_remove" || name == "retain" || name == "map" || name == "filter" ||
@@ -1818,6 +1840,46 @@ void Checker::check_cloneable_type(const Type& t, Position pos) {
         return;
     }
     fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+}
+
+Type Checker::check_slice_method(const Expr& e, const Scope& scope, const Type& slice) {
+    if (!slice.element) fail(e.pos, "E_TYPE", "malformed slice type");
+    const Type& element = *slice.element;
+    ExprInfo info;
+    if (e.text == "len") {
+        require_arity(e, ".len", 0, e.args.size() - 1);
+        info.method = Method::SliceLen;
+        info.type = simple_type(Kind::Int32);
+        return record(e, std::move(info));
+    }
+    if (e.text == "is_empty") {
+        require_arity(e, ".is_empty", 0, e.args.size() - 1);
+        info.method = Method::SliceIsEmpty;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (e.text == "get") {
+        require_arity(e, ".get", 1, e.args.size() - 1);
+        if (is_owned(element))
+            fail(e.pos, "E_TYPE", "slice `.get()` requires a Copy element type; use `slice[i]` for non-Copy elements");
+        const Type idx = check_expected(e.args[1], scope, simple_type(Kind::Int32));
+        require_assignable(simple_type(Kind::Int32), idx, e.args[1].pos, "slice index");
+        info.method = Method::SliceGet;
+        info.type = idx.kind == Kind::Never ? simple_type(Kind::Never)
+                                            : struct_type(option_type(element, e.pos));
+        return record(e, std::move(info));
+    }
+    if (e.text == "first" || e.text == "last") {
+        require_arity(e, "." + e.text, 0, e.args.size() - 1);
+        if (is_owned(element))
+            fail(e.pos, "E_TYPE", "slice `." + e.text + "()` requires a Copy element type; use `slice[i]` for non-Copy elements");
+        info.method = e.text == "first" ? Method::SliceFirst : Method::SliceLast;
+        info.type = struct_type(option_type(element, e.pos));
+        return record(e, std::move(info));
+    }
+    fail(e.pos, "E_NAME",
+         type_text(slice) + " has no method `." + e.text +
+             "()`; slice methods are .len(), .is_empty(), .get(index), .first(), and .last()");
 }
 
 Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type& vector) {
@@ -2328,8 +2390,8 @@ struct Checker::SendSyncMemo {
 bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) {
     if (want_sync) {
         if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope ||
-            t.kind == Kind::Closure || t.kind == Kind::RawPtr || is_live_handle(t.kind) ||
-            is_sync_guard(t)) {
+            t.kind == Kind::Closure || t.kind == Kind::RawPtr || t.kind == Kind::Slice ||
+            is_live_handle(t.kind) || is_sync_guard(t)) {
             return false;
         }
         if (t.kind == Kind::Channel) {
@@ -2341,7 +2403,7 @@ bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) 
     } else {
         if (t.shared_structure || t.exclusive_structure || t.text_view) return false;
         if (t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure ||
-            t.kind == Kind::RawPtr || is_sync_guard(t)) {
+            t.kind == Kind::RawPtr || t.kind == Kind::Slice || is_sync_guard(t)) {
             return false;
         }
         if (t.kind == Kind::Cell) {

@@ -325,7 +325,7 @@ bool is_storable_element(const Type& type) {
     const Type& leaf = leaf_type(type);
     if (leaf.kind == Kind::Void || leaf.kind == Kind::Never ||
         leaf.kind == Kind::TaskScope || leaf.kind == Kind::CellRef ||
-        leaf.kind == Kind::Closure || leaf.text_view ||
+        leaf.kind == Kind::Closure || leaf.kind == Kind::Slice || leaf.text_view ||
         leaf.shared_structure || leaf.exclusive_structure ||
         is_sync_guard(leaf)) {
         return false;
@@ -365,6 +365,16 @@ Type raw_ptr_type(Type pointee, bool is_mut) {
     t.kind = Kind::RawPtr;
     t.mutable_ptr = is_mut;
     t.element = std::make_shared<const Type>(std::move(pointee));
+    return t;
+}
+
+Type slice_type(Type element, bool is_mut) {
+    Type t;
+    t.kind = Kind::Slice;
+    t.mutable_slice = is_mut;
+    t.shared_structure = true;
+    t.exclusive_structure = is_mut;
+    t.element = std::make_shared<const Type>(std::move(element));
     return t;
 }
 
@@ -536,6 +546,8 @@ bool same_type(const Type& a, const Type& b) {
     }
     case Kind::RawPtr:
         return a.mutable_ptr == b.mutable_ptr && a.element && b.element && same_type(*a.element, *b.element);
+    case Kind::Slice:
+        return a.mutable_slice == b.mutable_slice && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:
@@ -580,12 +592,21 @@ Type join_types(Type a, const Type& b) {
     if (a.kind == Kind::Array && a.element != b.element) {
         a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
     }
+    if (a.kind == Kind::Slice) {
+        if (a.mutable_slice != b.mutable_slice) {
+            a.mutable_slice = false;
+            a.exclusive_structure = false;
+        }
+        if (a.element && b.element && a.element != b.element) {
+            a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+        }
+    }
     return a;
 }
 
 bool is_protected(const Type& t) {
     const Type& leaf = leaf_type(t);
-    if (leaf.kind == Kind::RawPtr && leaf.element) return is_protected(*leaf.element);
+    if ((leaf.kind == Kind::RawPtr || leaf.kind == Kind::Slice) && leaf.element) return is_protected(*leaf.element);
     if ((leaf.kind == Kind::Cell || leaf.kind == Kind::CellRef || leaf.kind == Kind::Channel) && leaf.element)
         return is_protected(*leaf.element);
     if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
@@ -673,6 +694,8 @@ std::string type_text(const Type& t) {
         return t.shared_structure ? "&PatientId" : "PatientId";
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
+    case Kind::Slice:
+        return std::string(t.mutable_slice ? "&mut [" : "&[") + type_text(*t.element) + "]";
     case Kind::Struct: {
         const std::string prefix = t.exclusive_structure ? "&mut " : t.shared_structure ? "&" : "";
         if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
@@ -763,6 +786,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         if (element.kind == Kind::Void) {
             fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
         }
+        if (leaf_type(element).kind == Kind::Slice) {
+            fail(pos, "E_TYPE", "an array cannot store slice references `" + type_text(element) + "`");
+        }
         const auto length = parse_i32_literal(raw.substr(semi + 1, raw.size() - semi - 2), false, pos);
         return array_type(std::move(element), length, pos);
     }
@@ -789,12 +815,24 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         const bool is_mut = raw.starts_with("*mut ");
         const std::size_t prefix = is_mut ? 5 : 7;
         Type pointee = parse_type(raw.substr(prefix), pos, named, binding, rank);
+        if (leaf_type(pointee).kind == Kind::Slice) {
+            fail(pos, "E_TYPE", "a raw pointer cannot point to a slice type `" + type_text(pointee) + "`");
+        }
         if (is_protected(pointee)) {
             fail(pos, "E_PHI", "protected type `" + type_text(pointee) + "` cannot be used behind a raw pointer");
         }
         return raw_ptr_type(std::move(pointee), is_mut);
     }
 
+    if (is_slice_type(raw)) {
+        const bool is_mut = is_mutable_slice_type(raw);
+        const std::size_t prefix = is_mut ? 6 : 2;
+        Type element = parse_type(raw.substr(prefix, raw.size() - prefix - 1), pos, named, binding, rank);
+        if (!is_storable_element(element)) {
+            fail(pos, "E_TYPE", "unsupported slice element type `" + type_text(element) + "`");
+        }
+        return slice_type(std::move(element), is_mut);
+    }
     if (is_shared_cell_reference(raw))
         fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
     if (is_live_handle_borrow(raw))
@@ -906,6 +944,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
             Type inner = parse_type(params[0], pos, named, binding, rank);
             if (inner.kind == Kind::Void) fail(pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (inner.kind == Kind::Phi) fail(pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            if (inner.kind == Kind::Slice || inner.shared_structure || inner.exclusive_structure) {
+                fail(pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
+            }
             return phi_type(std::move(inner));
         }
         if (base == "Affine" && params.size() == 2) {

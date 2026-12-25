@@ -745,7 +745,7 @@ public:
     explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
-        returns_ref_ = is_shared_structure_parameter(fn.result.name);
+        returns_ref_ = is_shared_structure_parameter(fn.result.name) || is_slice_type(fn.result.name);
         scopes_.push_back({});
         const std::span<const Statement> body(fn.body);
         if (!checked_prefix) liveness_.build(fn, body, facts_, queries_);
@@ -754,7 +754,8 @@ public:
             const Parameter& p = fn.params[pi];
             const int id = declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
                                             is_live_handle_borrow(p.type.name) ||
-                                            is_shared_structure_parameter(p.type.name), p.pos,
+                                            is_shared_structure_parameter(p.type.name) ||
+                                            is_slice_type(p.type.name), p.pos,
                                             (p.name == "self" && fn.mutable_receiver()) ||
                                             p.type.name.starts_with("&mut "),
                                             liveness_.var_of(&p));
@@ -784,7 +785,7 @@ public:
                 state_ = State{};
                 state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
             }
-            returns_ref_ = is_shared_structure_parameter(fn.result.name);
+            returns_ref_ = is_shared_structure_parameter(fn.result.name) || is_slice_type(fn.result.name);
             scopes_.push_back({});
             if (!c.binding.empty()) declare(c.binding, true);
             expr(c.predicate, Mode::Borrow);
@@ -1298,10 +1299,14 @@ private:
             }
             break;
         case K::Index:
-            if (mode == Mode::Move && facts_(e).owned)
-                fail(e.pos, facts_(e.args.front()).iterations
-                    ? "cannot move a non-Copy element out of an indexed array; move the whole array instead"
-                    : "cannot move a non-Copy element out of an indexed Vec; take it out with `.remove(i)`");
+            if (mode == Mode::Move && facts_(e).owned) {
+                const auto owner_facts = facts_(e.args.front());
+                fail(e.pos, owner_facts.is_slice
+                    ? "cannot move a non-Copy element out of an indexed slice"
+                    : (owner_facts.iterations
+                        ? "cannot move a non-Copy element out of an indexed array; move the whole array instead"
+                        : "cannot move a non-Copy element out of an indexed Vec; take it out with `.remove(i)`"));
+            }
             index(e);
             break;
         case K::Assign: {
@@ -1583,11 +1588,23 @@ private:
         case K::Unary:
             if (e.text == "&" || e.text == "&mut") {
                 const Expr& owner = e.args.front();
-                expr(owner, Mode::Borrow);
+                const bool range_slice = owner.kind == K::Index && owner.args.size() == 2 &&
+                                         owner.args[1].kind == K::Range;
+                if (range_slice) {
+                    index(owner);
+                } else {
+                    expr(owner, Mode::Borrow);
+                }
                 if (facts_(e).shared_cell_reference && bindings_.at(lookup(owner.text)).borrowed)
                     fail(owner.pos, "cannot take a shared Cell reference to '" + owner.text + "': it is only borrowed here");
                 if (!facts_(e).shared_cell_reference) {
-                    if (const auto place = place_of(owner); place && place->var >= 0) {
+                    const Expr* target = range_slice ? &owner.args[0] : &owner;
+                    std::optional<Place> place;
+                    while (!(place = place_of(*target)) &&
+                           (target->kind == K::Field || target->kind == K::Index)) {
+                        target = &target->args.front();
+                    }
+                    if (place && place->var >= 0) {
                         for (const Scope& scope : scopes_) {
                             for (const auto& b : scope.local_borrows) {
                                 if (is_borrow_live(b) && b.conflicts(*place, e.text == "&mut")) {
@@ -1595,6 +1612,13 @@ private:
                                                      "cannot borrow '" + describe(place->root, place->path) +
                                                          "' while it is already borrowed"};
                                 }
+                            }
+                        }
+                        for (const Place& held : exclusive_call_loans_) {
+                            if (held.var == place->var && overlaps(held.path, place->path)) {
+                                throw Diagnostic{e.pos, "E_BORROW",
+                                                 "cannot borrow '" + describe(place->root, place->path) +
+                                                     "' while it is mutably borrowed in the same call"};
                             }
                         }
                         if (e.text == "&mut") {
@@ -1722,25 +1746,78 @@ private:
             } else if (receiver || shared_structure) {
                 const Expr* projection = &argument;
                 if (projection->kind == Expr::Kind::Unary) projection = &projection->args.front();
+                if (projection->kind == Expr::Kind::Index && projection->args.size() == 2 &&
+                    projection->args[1].kind == Expr::Kind::Range) {
+                    projection = &projection->args.front();
+                }
                 std::optional<Place> place;
                 while (!(place = place_of(*projection)) &&
                        (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))
                     projection = &projection->args.front();
+                const auto push_borrow_loans = [&](auto& dst, const Expr& src, bool check_structure_conflict) {
+                    if (const auto* arg_borrows = borrows_of(src)) {
+                        for (const auto& loan : *arg_borrows) {
+                            auto check_loan = [&](int v, const Path& p) {
+                                if (check_structure_conflict) {
+                                    for (const auto& held : structure_call_loans_) {
+                                        if (held.var == v && overlaps(held.path, p)) {
+                                            throw Diagnostic{argument.pos, "E_BORROW",
+                                                             "cannot borrow '" + std::string(bindings_.at(v).name) +
+                                                                 "' while it is already borrowed in this call"};
+                                        }
+                                    }
+                                    for (const auto& held : exclusive_call_loans_) {
+                                        if (held.var == v && overlaps(held.path, p)) {
+                                            throw Diagnostic{argument.pos, "E_BORROW",
+                                                             "cannot borrow '" + std::string(bindings_.at(v).name) +
+                                                                 "' while it is already mutably borrowed in this call"};
+                                        }
+                                    }
+                                } else {
+                                    for (const auto& held : exclusive_call_loans_) {
+                                        if (held.var == v && overlaps(held.path, p)) {
+                                            throw Diagnostic{argument.pos, "E_BORROW",
+                                                             "cannot borrow '" + std::string(bindings_.at(v).name) +
+                                                                 "' while it is mutably borrowed in this call"};
+                                        }
+                                    }
+                                }
+                                if constexpr (std::is_same_v<std::decay_t<decltype(dst)>, std::vector<Place>>) {
+                                    dst.push_back(Place{v, std::string(bindings_.at(v).name), p, {}});
+                                } else {
+                                    dst.push_back({v, p, checked.awaited_async_call});
+                                }
+                            };
+                            check_loan(loan.var, loan.path);
+                            for (const auto& parent : loan.parents) check_loan(parent.var, parent.path);
+                        }
+                    }
+                };
                 // 직접 기다리는 비동기 호출(공유 수신자나 공유 구조체 인자)에서는 뒤 인자도
                 // 같은 태스크에서 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
                 if (place && exclusive_structure_arg) {
                     require_writable(*place, argument.pos, true);
                     observe_parameter(*place, CaptureAccess::Mutate);
+                    push_borrow_loans(exclusive_call_loans_, argument, true);
                     exclusive_call_loans_.push_back(*place);
                 } else {
                     if (place && facts_(argument).forwards_mutable_borrow) {
                         require_writable(*place, argument.pos, true);
                         observe_parameter(*place, CaptureAccess::Mutate);
                     }
-                    if (place)
+                    push_borrow_loans(structure_call_loans_, argument, false);
+                    if (place) {
+                        for (const auto& held : exclusive_call_loans_) {
+                            if (held.var == place->var && overlaps(held.path, place->path)) {
+                                throw Diagnostic{argument.pos, "E_BORROW",
+                                                 "cannot borrow '" + describe(place->root, place->path) +
+                                                     "' while it is mutably borrowed in this call"};
+                            }
+                        }
                         structure_call_loans_.push_back({place->var, std::move(place->path), checked.awaited_async_call});
-                    else
+                    } else if (projection != &argument) {
                         hold_returned_borrows(*projection, checked.awaited_async_call);
+                    }
                 }
             }
             if (exclusive) {
@@ -1874,10 +1951,37 @@ private:
     void for_loop(const Expr& e) {
         const Expr& iterable = e.args.front();
         const bool shared = facts_(iterable).shared_structure;
-        expr(iterable, Mode::Move);
+        expr(iterable, shared ? Mode::Borrow : Mode::Move);
         const auto length = facts_(iterable).iterations;
         if (!state_.live || length == 0) return;
-        if (shared) iterated_vectors_.push_back(*place_of(iterable.args.front()));
+        const std::size_t iter_base = iterated_vectors_.size();
+        if (shared) {
+            const Expr* target = &iterable;
+            while (target->kind == Expr::Kind::Unary && (target->text == "&" || target->text == "&mut") && !target->args.empty()) {
+                target = &target->args.front();
+            }
+            if (target->kind == Expr::Kind::Index && target->args.size() == 2 && target->args[1].kind == Expr::Kind::Range) {
+                target = &target->args.front();
+            }
+            std::optional<Place> place;
+            while (!(place = place_of(*target)) &&
+                   (target->kind == Expr::Kind::Field || target->kind == Expr::Kind::Index) && !target->args.empty()) {
+                target = &target->args.front();
+            }
+            if (place) iterated_vectors_.push_back(*place);
+            if (const auto* ib = borrows_of(iterable)) {
+                for (const auto& loan : *ib) {
+                    if (loan.var >= 0) {
+                        iterated_vectors_.push_back(Place{loan.var, std::string(bindings_.at(loan.var).name), loan.path, {}});
+                    }
+                    for (const auto& parent : loan.parents) {
+                        if (parent.var >= 0) {
+                            iterated_vectors_.push_back(Place{parent.var, std::string(bindings_.at(parent.var).name), parent.path, {}});
+                        }
+                    }
+                }
+            }
+        }
         // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
         const State skipped = length ? State{false, {}, {}, {}} : state_;
         analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
@@ -1890,7 +1994,7 @@ private:
             // 모든 정상 간선이나 continue 간선은 마지막 반복의 끝이 될 수 있다.
             flow.exits = merge(std::move(flow.exits), flow.repeats);
         });
-        if (shared) iterated_vectors_.pop_back();
+        iterated_vectors_.resize(iter_base);
         state_ = merge(std::move(state_), skipped);
     }
 
@@ -2095,7 +2199,10 @@ private:
         for (const Place& held : iterated_vectors_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot move or change '" + describe(place.root, place.path) +
-                                    "' while its Vec is borrowed for iteration"};
+                                    "' while it is borrowed for iteration"};
+        for (const auto& held : exclusive_call_loans_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                conflict("cannot move or change '" + describe(place.root, place.path) + "' while a mutable reference is live");
         for (const auto& held : structure_call_loans_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 conflict("cannot move or change '" + describe(place.root, place.path) + "' while a shared structure reference is live");
@@ -2165,7 +2272,8 @@ private:
                 fail(pos, "cannot move field '" + std::string(field) + "' out of a borrowed structure");
             if (cur->kind == Expr::Kind::Index)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed " +
-                              (facts_(cur->args.front()).iterations ? "array" : "Vec") + " element");
+                              (facts_(cur->args.front()).is_slice ? "slice" :
+                               (facts_(cur->args.front()).iterations ? "array" : "Vec")) + " element");
             if (facts_(*cur).has_destructor)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of a value whose type has a destructor");
             if (cur->kind != Expr::Kind::Field) break;
