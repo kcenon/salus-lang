@@ -988,6 +988,7 @@ int bindgen_command(int argc, char** argv) {
     struct CTypeMap {
         std::optional<std::string> mapped;
         bool known_unsupported = false;
+        std::optional<std::string> struct_tag{};
     };
 
     auto map_c_type = [&](std::string raw, int line, bool emit_diag = true) -> CTypeMap {
@@ -1047,6 +1048,7 @@ int bindgen_command(int argc, char** argv) {
             return t == "signed" || t == "unsigned" || t == "char" || t == "short" || t == "int" || t == "long";
         };
         std::string base;
+        std::optional<std::string> struct_tag;
         if (base_tokens.size() == 1 && !is_int_spec(base_tokens[0])) {
             const std::string& bk = base_tokens[0];
             if (bk == "void") base = is_ptr ? "u8" : "void";
@@ -1081,6 +1083,7 @@ int bindgen_command(int argc, char** argv) {
                 return {std::nullopt, true};
             }
             base = base_tokens[1];
+            struct_tag = base;
         } else if (!base_tokens.empty() && std::ranges::all_of(base_tokens, is_int_spec)) {
             int n_signed = 0, n_unsigned = 0, n_char = 0, n_short = 0, n_int = 0, n_long = 0;
             for (const auto& t : base_tokens) {
@@ -1119,8 +1122,8 @@ int bindgen_command(int argc, char** argv) {
             if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
             return {std::nullopt, all_kw};
         }
-        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false};
-        return {base, false};
+        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false, struct_tag};
+        return {base, false, struct_tag};
     };
 
     struct Decl {
@@ -1171,12 +1174,14 @@ int bindgen_command(int argc, char** argv) {
         const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
         const std::string fn_name = trim_sv(header.substr(split + 1));
         if (!is_valid_c_ident(fn_name) || is_c_keyword(fn_name) ||
-            salus::is_reserved_keyword_or_unsupported_primitive(fn_name)) {
+            salus::is_reserved_keyword_or_unsupported_primitive(fn_name) ||
+            salus::is_reserved_builtin_type_name(fn_name)) {
             report(path, {{line_no, 1}, "E_SYNTAX", "invalid C function identifier '" + fn_name + "' in bindgen"});
             return exit_diagnosed;
         }
         const auto ret_mapped = map_c_type(ret_raw, line_no);
         if (!ret_mapped.mapped) return exit_diagnosed;
+        if (ret_mapped.struct_tag) opaque_structs.insert(*ret_mapped.struct_tag);
 
         Decl d{fn_name, line_no, {}, *ret_mapped.mapped};
         const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
@@ -1202,6 +1207,7 @@ int bindgen_command(int argc, char** argv) {
                         report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter in bindgen; only a lone '(void)' parameter list is allowed"});
                         return exit_diagnosed;
                     }
+                    if (bare.struct_tag) opaque_structs.insert(*bare.struct_tag);
                     raw_params.emplace_back("", *bare.mapped);
                 } else if (bare.known_unsupported) {
                     (void)map_c_type(p, line_no, true);
@@ -1224,6 +1230,7 @@ int bindgen_command(int argc, char** argv) {
                         report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter '" + p + "' in bindgen"});
                         return exit_diagnosed;
                     }
+                    if (ptype.struct_tag) opaque_structs.insert(*ptype.struct_tag);
                     if (!salus::is_reserved_keyword_or_unsupported_primitive(pname)) used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
                 }

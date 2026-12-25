@@ -933,6 +933,47 @@ bool is_bare_integer(const Expr& e) {
     return e.kind == Expr::Kind::Number && e.unit.empty() && is_integer_literal(e.text);
 }
 
+template <typename Pred>
+bool loop_breaks_match(const Expr& loop_expr, Pred&& pred) {
+    bool saw_valued_break = false;
+    bool all_ok = true;
+    auto visit = [&](auto& self, const Expr& node) -> void {
+        if (!all_ok) return;
+        switch (node.kind) {
+        case Expr::Kind::Loop:
+        case Expr::Kind::While:
+        case Expr::Kind::WhileLet:
+        case Expr::Kind::Closure:
+        case Expr::Kind::MoveClosure:
+        case Expr::Kind::AsyncMove:
+        case Expr::Kind::Scope:
+            return;
+        case Expr::Kind::For:
+        case Expr::Kind::Timeout:
+            if (!node.args.empty()) self(self, node.args.front());
+            return;
+        case Expr::Kind::Break:
+            if (node.args.empty() || !pred(node.args.front())) {
+                all_ok = false;
+                return;
+            }
+            saw_valued_break = true;
+            for (const Expr& arg : node.args) self(self, arg);
+            return;
+        default:
+            break;
+        }
+        for (const Expr& arg : node.args) self(self, arg);
+        for (const Statement& st : node.body) {
+            if (st.kind == Statement::Kind::LocalFunction) continue;
+            for (const Expr& v : st.values) self(self, v);
+        }
+    };
+    if (loop_expr.args.empty()) return false;
+    visit(visit, loop_expr.args.front());
+    return all_ok && saw_valued_break;
+}
+
 // 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
 // 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
 bool is_integer_literal_tree(const Expr& e) {
@@ -945,6 +986,9 @@ bool is_integer_literal_tree(const Expr& e) {
     }
     if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
         return !e.body.back().values.empty() && is_integer_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::Loop) {
+        return loop_breaks_match(e, [](const Expr& v) { return is_integer_literal_tree(v); });
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
         return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
@@ -969,6 +1013,9 @@ bool is_float_literal_tree(const Expr& e) {
     if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
         return !e.body.back().values.empty() && is_float_literal_tree(e.body.back().values.front());
     }
+    if (e.kind == Expr::Kind::Loop) {
+        return loop_breaks_match(e, [](const Expr& v) { return is_float_literal_tree(v); });
+    }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
         return is_float_literal_tree(e.args[1]) && is_float_literal_tree(e.args[2]);
     }
@@ -989,6 +1036,11 @@ bool is_pure_integer_literal_tree(const Expr& e) {
         return e.args.size() == 2 && is_pure_integer_literal_tree(e.args[0]) &&
                is_pure_integer_literal_tree(e.args[1]);
     }
+    if (e.kind == Expr::Kind::Block && !e.is_unsafe && e.body.size() == 1 &&
+        e.body.back().kind == Statement::Kind::Tail) {
+        return e.body.back().values.size() == 1 &&
+               is_pure_integer_literal_tree(e.body.back().values.front());
+    }
     return is_bare_integer(e);
 }
 
@@ -1001,6 +1053,11 @@ bool is_pure_float_literal_tree(const Expr& e) {
         (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/")) {
         return e.args.size() == 2 && is_pure_float_literal_tree(e.args[0]) &&
                is_pure_float_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.is_unsafe && e.body.size() == 1 &&
+        e.body.back().kind == Statement::Kind::Tail) {
+        return e.body.back().values.size() == 1 &&
+               is_pure_float_literal_tree(e.body.back().values.front());
     }
     return e.kind == Expr::Kind::Number;
 }

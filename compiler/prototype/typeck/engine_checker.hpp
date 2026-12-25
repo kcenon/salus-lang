@@ -1974,6 +1974,8 @@ private:
 
     void forget_expr(const Expr& e);
 
+    void forget_compound_expr(const Expr& e);
+
     const Program& program_;
     mutable const MethodTypeBinding* type_binding_ = nullptr;
     bool structures_collected_ = false;
@@ -2067,6 +2069,14 @@ private:
 inline void Checker::forget_expr(const Expr& e) {
     for (const Expr& arg : e.args) forget_expr(arg);
     for (const Statement& st : e.body) forget_statement(st);
+}
+
+inline void Checker::forget_compound_expr(const Expr& e) {
+    if (e.kind == Expr::Kind::Block || e.kind == Expr::Kind::Loop ||
+        e.kind == Expr::Kind::If || e.kind == Expr::Kind::Match ||
+        e.kind == Expr::Kind::IfLet) {
+        forget_expr(e);
+    }
 }
 
 inline void Checker::forget_statement(const Statement& st) {

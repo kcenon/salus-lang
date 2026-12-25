@@ -490,7 +490,8 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             first = check_expected(then_arm, scope, second);
         } else if (literal_else_first && second.kind == Kind::Int32 && !second.quantity) {
             first = check_expr(then_arm, scope, true);
-        } else if (float_else_first && second.kind == Kind::Float32) {
+        } else if (float_else_first &&
+                   (second.kind == Kind::Float32 || is_i32_quantity(second) || is_i64_quantity(second))) {
             first = check_expected(then_arm, scope, second);
         } else {
             first = check_arm(then_arm, want_i32, expect);
@@ -507,14 +508,18 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         if (soft_expect && (first.kind == Kind::Number || (want_i32 && first.kind == Kind::Int32)) &&
             !first.quantity && is_integer_literal_tree(then_arm)) {
             if (!want_i32 && second.kind == Kind::Int32 && !second.quantity) {
+                forget_compound_expr(then_arm);
                 first = check_expr(then_arm, scope, true);
             } else if (second.kind == Kind::Int8 || second.kind == Kind::Int16 ||
                        second.kind == Kind::Int64 || (second.kind == Kind::Float32 && !second.quantity) ||
                        is_unsigned_integer(second.kind)) {
+                forget_compound_expr(then_arm);
                 first = check_expected(then_arm, scope, second);
             }
-        } else if (soft_expect && first.kind == Kind::Number && second.kind == Kind::Float32 &&
+        } else if (soft_expect && first.kind == Kind::Number &&
+                   (second.kind == Kind::Float32 || is_i32_quantity(second) || is_i64_quantity(second)) &&
                    is_float_literal_tree(then_arm)) {
+            forget_compound_expr(then_arm);
             first = check_expected(then_arm, scope, second);
         }
         if (first.kind == Kind::Never) {
@@ -1082,8 +1087,10 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     for (std::size_t i = 0; i < e.arms.size(); ++i) {
         const Expr& arm = e.args[e.arms[i].value];
         Type value = values[i];
-        if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm))
+        if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm)) {
+            forget_compound_expr(arm);
             value = check_expr(arm, scopes[i], true);
+        }
         if (value.kind == Kind::Never) continue;
         if (result.kind == Kind::Never) { result = value; continue; }
         if (is_protected(result) != is_protected(value))
@@ -1761,7 +1768,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     const bool float_lit_right = (comparison || op == "+" || op == "-" || op == "*" || op == "/") &&
                                  is_float_literal_tree(lhs) &&
                                  !is_float_literal_tree(rhs) &&
-                                 (!expect || expect == cast_expect_ ||
+                                 (comparison || !expect || expect == cast_expect_ ||
                                   expect->kind == Kind::Float32 || expect->kind == Kind::Number);
     const bool literal_right_first = ((op == "%" || bitwise || comparison) &&
                                       is_integer_literal_tree(lhs) &&
@@ -1795,7 +1802,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (right_first && equality && (is_option(right) || is_checked_result(right))) {
         left = check_expected(lhs, scope, strip_borrow(right));
     } else if (literal_right_first && integer_side_context(right) &&
-               (is_integer_literal_tree(lhs) || is_i32_quantity(right))) {
+               (is_integer_literal_tree(lhs) || is_i32_quantity(right) || is_i64_quantity(right))) {
         left = check_expected(lhs, scope, strip_borrow(right));
     } else if (literal_right_first && right.kind == Kind::Float32 &&
                (is_float_literal_tree(lhs) || is_integer_literal_tree(lhs))) {
@@ -1808,20 +1815,28 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                 (equality && (is_option(left) || is_checked_result(left)))
             ? check_expected(rhs, scope, strip_borrow(left))
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
-    if (right.kind == Kind::Float32 && left.kind == Kind::Number && is_float_literal_tree(lhs))
+    if (right.kind == Kind::Float32 && left.kind == Kind::Number && is_float_literal_tree(lhs)) {
+        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
-    if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
+    }
+    if ((is_i32_quantity(right) || is_i64_quantity(right)) && left.kind == Kind::Number &&
+        integer_quantity_literal(lhs)) {
+        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
+    }
     if ((right.kind == Kind::Int8 || right.kind == Kind::Int16 || right.kind == Kind::Int64 ||
          right.kind == Kind::UInt32 || right.kind == Kind::UInt64 || right.kind == Kind::USize ||
          ((comparison || bitwise) && is_unsigned_integer(right.kind))) &&
-        left.kind == Kind::Number)
+        left.kind == Kind::Number) {
+        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
+    }
     if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 && !right.quantity &&
         is_integer_literal_tree(lhs)) {
         // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
         // 이를 문맥 안에서 다시 검사하는 것은 선형이며 연쇄적으로 번지지 않는다.
         // 다시 하는 검사 자체가 정수 문맥이기 때문이다.
+        forget_compound_expr(lhs);
         left = check_expr(lhs, scope, true);
     }
     if (!comparison && !bitwise && op != "+" && op != "-" && op != "*" && op != "/" && op != "%") {

@@ -800,29 +800,6 @@ std::optional<LspSession::CachedManifest> resolve_project_for(
     return std::nullopt;
 }
 
-std::optional<std::filesystem::path> module_root_for(
-    LspSession& session, std::string_view uri,
-    const std::optional<std::filesystem::path>& fallback = std::nullopt) {
-    if (const auto p = uri_to_path(uri)) {
-        if (const auto proj = resolve_project_for(session, *p)) {
-            if (!proj->entry_dir.empty()) return proj->entry_dir;
-        }
-        if (p->has_parent_path()) return p->parent_path();
-    }
-    return fallback ? fallback : session.workspace_root;
-}
-
-std::optional<std::filesystem::path> workspace_scan_root(LspSession& session, std::string_view uri) {
-    if (session.workspace_root) return session.workspace_root;
-    if (const auto p = uri_to_path(uri)) {
-        if (const auto proj = resolve_project_for(session, *p)) {
-            if (!proj->project_dir.empty()) return proj->project_dir;
-        }
-        if (p->has_parent_path()) return p->parent_path();
-    }
-    return std::nullopt;
-}
-
 std::shared_ptr<const salus::Program> get_parsed_program(
     LspSession& session, const std::string& uri, const std::string& text) {
     const auto it = session.docs.find(uri);
@@ -839,6 +816,71 @@ std::shared_ptr<const salus::Program> get_parsed_program(
     } catch (...) {
         return nullptr;
     }
+}
+
+std::filesystem::path module_relative_file(std::string_view mod_name) {
+    std::filesystem::path rel;
+    std::size_t start = 0;
+    while (start <= mod_name.size()) {
+        const auto dot = mod_name.find('.', start);
+        const std::size_t len = dot == std::string_view::npos ? (mod_name.size() - start) : (dot - start);
+        if (len > 0) rel /= mod_name.substr(start, len);
+        if (dot == std::string_view::npos) break;
+        start = dot + 1;
+    }
+    rel += ".sal";
+    return rel;
+}
+
+std::optional<std::filesystem::path> module_root_for(
+    LspSession& session, std::string_view uri,
+    const std::optional<std::filesystem::path>& fallback = std::nullopt) {
+    if (const auto p = uri_to_path(uri)) {
+        if (const auto proj = resolve_project_for(session, *p)) {
+            if (!proj->entry_dir.empty()) return proj->entry_dir;
+        }
+        const std::string target_key = normalize_path_key(*p);
+        for (const auto& [doc_uri, doc] : session.docs) {
+            bool matches = (doc_uri == uri);
+            if (!matches) {
+                if (const auto dp = uri_to_path(doc_uri)) {
+                    matches = (normalize_path_key(*dp) == target_key);
+                }
+            }
+            if (!matches) continue;
+            if (const auto prog = get_parsed_program(session, doc_uri, doc.text);
+                prog && prog->module_name.find('.') != std::string::npos) {
+                const auto rel = module_relative_file(prog->module_name).lexically_normal();
+                const auto norm_p = p->lexically_normal();
+                std::vector<std::filesystem::path> r_parts;
+                for (const auto& c : rel) r_parts.push_back(c);
+                std::vector<std::filesystem::path> p_parts;
+                for (const auto& c : norm_p) p_parts.push_back(c);
+                if (!r_parts.empty() && r_parts.size() < p_parts.size() &&
+                    std::equal(r_parts.rbegin(), r_parts.rend(), p_parts.rbegin())) {
+                    std::filesystem::path stripped = norm_p;
+                    for (std::size_t i = 0; i < r_parts.size(); ++i) {
+                        stripped = stripped.parent_path();
+                    }
+                    if (!stripped.empty()) return stripped;
+                }
+            }
+            break;
+        }
+        if (p->has_parent_path()) return p->parent_path();
+    }
+    return fallback ? fallback : session.workspace_root;
+}
+
+std::optional<std::filesystem::path> workspace_scan_root(LspSession& session, std::string_view uri) {
+    if (session.workspace_root) return session.workspace_root;
+    if (const auto p = uri_to_path(uri)) {
+        if (const auto proj = resolve_project_for(session, *p)) {
+            if (!proj->project_dir.empty()) return proj->project_dir;
+        }
+        if (p->has_parent_path()) return p->parent_path();
+    }
+    return std::nullopt;
 }
 
 struct ResolvedModuleView {
@@ -885,20 +927,6 @@ std::string resolve_open_or_file_uri(const LspSession& session, const std::files
         }
     }
     return path_to_uri(p, false);
-}
-
-std::filesystem::path module_relative_file(std::string_view mod_name) {
-    std::filesystem::path rel;
-    std::size_t start = 0;
-    while (start <= mod_name.size()) {
-        const auto dot = mod_name.find('.', start);
-        const std::size_t len = dot == std::string_view::npos ? (mod_name.size() - start) : (dot - start);
-        if (len > 0) rel /= mod_name.substr(start, len);
-        if (dot == std::string_view::npos) break;
-        start = dot + 1;
-    }
-    rel += ".sal";
-    return rel;
 }
 
 std::optional<ResolvedModuleView> resolve_imported_module(
@@ -2916,21 +2944,133 @@ std::vector<std::string> find_qualified_member_ranges(const std::string& text, c
     return ranges;
 }
 
+std::string canonical_uri_key(const std::string& uri) {
+    if (const auto p = uri_to_path(uri)) return normalize_path_key(*p);
+    return uri;
+}
+
+bool is_inside_statement_keyword(const std::string& masked, std::size_t abs, std::string_view kw) {
+    if (masked.empty()) return false;
+    const std::size_t limit = std::min(abs, masked.size());
+    const auto semi = limit > 0 ? masked.rfind(';', limit - 1) : std::string::npos;
+    std::size_t pos = limit;
+    while (true) {
+        const std::size_t found = masked.rfind(kw, pos);
+        if (found == std::string::npos) return false;
+        if (semi != std::string::npos && found < semi) return false;
+        const bool left_ok = (found == 0) || !is_ident_char(masked[found - 1]);
+        const std::size_t after = found + kw.size();
+        const bool right_ok = (after >= masked.size()) || !is_ident_char(masked[after]);
+        if (left_ok && right_ok) return true;
+        if (found == 0) return false;
+        pos = found - 1;
+    }
+}
+
+struct CrossFileSymbol {
+    std::string module_name;
+    std::string member_name;
+    std::string decl_uri;
+    std::string decl_range;
+    bool is_type = false;
+    bool is_generic_type = false;
+};
+
+std::optional<CrossFileSymbol> resolve_linked_export_origin(
+    LspSession& session, const std::optional<std::filesystem::path>& root,
+    const std::string& mod_name, const std::string& member_name,
+    std::set<std::string>& visited) {
+    const auto mod = resolve_imported_module(session, mod_name, root);
+    if (!mod || !mod->program || mod->uri.empty()) return std::nullopt;
+    const std::string visit_key = canonical_uri_key(mod->uri) + "|" + member_name;
+    if (!visited.insert(visit_key).second) return std::nullopt;
+
+    std::optional<salus::Position> found;
+    bool is_type = false;
+    bool is_generic_type = false;
+    for (const auto& fn : mod->program->functions) {
+        if (fn.exported && fn.name == member_name) { found = fn.pos; break; }
+    }
+    if (!found) {
+        for (const auto& st : mod->program->structures) {
+            if (st.exported && st.name == member_name) {
+                found = st.pos;
+                is_type = true;
+                is_generic_type = st.type_parameter.has_value();
+                break;
+            }
+        }
+    }
+    if (!found) {
+        for (const auto& c : mod->program->constants) {
+            if (c.exported && c.name == member_name) { found = c.pos; break; }
+        }
+    }
+    if (found) {
+        const auto rng = ident_range_at_pos(mod->text, *found, member_name);
+        if (!rng) return std::nullopt;
+        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type, is_generic_type};
+    }
+
+    std::optional<std::filesystem::path> mod_root;
+    if (const auto mod_path = uri_to_path(mod->uri)) {
+        if (const auto proj = resolve_project_for(session, *mod_path); proj && !proj->entry_dir.empty()) {
+            mod_root = proj->entry_dir;
+        }
+    }
+    if (!mod_root && root &&
+        canonical_uri_key(mod->uri) == normalize_path_key(*root / module_relative_file(mod_name))) {
+        mod_root = root;
+    }
+    if (!mod_root && session.workspace_root &&
+        canonical_uri_key(mod->uri) == normalize_path_key(*session.workspace_root / module_relative_file(mod_name))) {
+        mod_root = session.workspace_root;
+    }
+    if (!mod_root) {
+        mod_root = module_root_for(session, mod->uri, root ? root : session.workspace_root);
+    }
+    for (const auto& imp : mod->program->imports) {
+        for (const auto& rx : imp.reexports) {
+            if (rx.binding().name == member_name) {
+                if (!rx.alias.name.empty()) return std::nullopt;
+                return resolve_linked_export_origin(session, mod_root, imp.name, rx.member.name, visited);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+bool import_resolves_to_symbol(LspSession& session, const std::string& file_uri,
+                                const std::string& mod_name, const std::string& exported_name,
+                                const CrossFileSymbol& xsym) {
+    if (exported_name != xsym.member_name) return false;
+    const auto root = module_root_for(session, file_uri, session.workspace_root);
+    std::set<std::string> visited;
+    const auto origin = resolve_linked_export_origin(session, root, mod_name, exported_name, visited);
+    return origin && origin->member_name == xsym.member_name &&
+           canonical_uri_key(origin->decl_uri) == canonical_uri_key(xsym.decl_uri);
+}
+
 std::vector<std::string> find_imported_member_ranges(const std::string& text, const ParsedImports& imports,
-                                                     const std::string& module_name, const std::string& member,
-                                                     LspSession* session = nullptr,
-                                                     const std::string* file_uri = nullptr) {
+                                                     const CrossFileSymbol& xsym, LspSession& session,
+                                                     const std::string& file_uri) {
     std::vector<std::string> ranges;
     for (const auto& [alias, mod] : imports.aliases) {
-        if (mod == module_name) {
-            auto r = find_qualified_member_ranges(text, alias, member);
+        if (import_resolves_to_symbol(session, file_uri, mod, xsym.member_name, xsym)) {
+            auto r = find_qualified_member_ranges(text, alias, xsym.member_name);
             ranges.insert(ranges.end(), std::make_move_iterator(r.begin()), std::make_move_iterator(r.end()));
         }
     }
-    bool match_bare = std::find(imports.wildcards.begin(), imports.wildcards.end(), module_name) != imports.wildcards.end();
+    bool match_bare = false;
+    for (const auto& wmod : imports.wildcards) {
+        if (import_resolves_to_symbol(session, file_uri, wmod, xsym.member_name, xsym)) {
+            match_bare = true;
+            break;
+        }
+    }
     bool has_selection_pos = false;
     for (const auto& sel : imports.selections) {
-        if (sel.module_name == module_name && sel.orig_name == member) {
+        if (import_resolves_to_symbol(session, file_uri, sel.module_name, sel.orig_name, xsym)) {
             if (sel.member_pos.line > 0) {
                 if (const auto r = ident_range_at_pos(text, sel.member_pos, sel.orig_name)) {
                     ranges.push_back(*r);
@@ -2946,44 +3086,43 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
 
     if (match_bare) {
         std::set<std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>> local_occ_ranges;
-        if (session && file_uri) {
-            if (const auto inspected = JsonParser(inspect_document_json(*session, *file_uri, text)).parse();
-                inspected && inspected->get("occurrences")) {
-                for (const auto& occ : inspected->get("occurrences")->as_array()) {
-                    if (!occ.get("symbol") || !occ.get("symbol")->is_int() || occ.get("symbol")->as_int() < 0)
-                        continue;
-                    const auto* rng = occ.get("range");
-                    const auto* st = rng ? rng->get("start") : nullptr;
-                    const auto* en = rng ? rng->get("end") : nullptr;
-                    if (!st || !en || !st->get("line") || !st->get("character") ||
-                        !en->get("line") || !en->get("character"))
-                        continue;
-                    local_occ_ranges.emplace(
-                        st->get("line")->as_int(), st->get("character")->as_int(),
-                        en->get("line")->as_int(), en->get("character")->as_int());
-                }
+        if (const auto inspected = JsonParser(inspect_document_json(session, file_uri, text)).parse();
+            inspected && inspected->get("occurrences")) {
+            for (const auto& occ : inspected->get("occurrences")->as_array()) {
+                if (!occ.get("symbol") || !occ.get("symbol")->is_int() || occ.get("symbol")->as_int() < 0)
+                    continue;
+                const auto* rng = occ.get("range");
+                const auto* st = rng ? rng->get("start") : nullptr;
+                const auto* en = rng ? rng->get("end") : nullptr;
+                if (!st || !en || !st->get("line") || !st->get("character") ||
+                    !en->get("line") || !en->get("character"))
+                    continue;
+                local_occ_ranges.emplace(
+                    st->get("line")->as_int(), st->get("character")->as_int(),
+                    en->get("line")->as_int(), en->get("character")->as_int());
             }
         }
-        scan_masked_occurrences(text, masked, member,
+        scan_masked_occurrences(text, masked, xsym.member_name,
             [&](int line_no, std::size_t line_start, std::string_view line, std::string_view code_line, std::size_t pos) {
                 const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
                 const bool right_ok =
-                    pos + member.size() == code_line.size() || !is_ident_char(code_line[pos + member.size()]);
+                    pos + xsym.member_name.size() == code_line.size() ||
+                    !is_ident_char(code_line[pos + xsym.member_name.size()]);
                 if (!left_ok || !right_ok) return;
                 if (pos > 0 && (code_line[pos - 1] == '.' ||
                                 (pos >= 2 && code_line[pos - 1] == ':' && code_line[pos - 2] == ':')))
                     return;
                 const std::size_t abs = line_start + pos;
-                const auto imp_kw = masked.rfind("import", abs);
-                const auto semi = masked.rfind(';', abs);
-                if (imp_kw != std::string::npos && (semi == std::string::npos || imp_kw > semi)) return;
-                std::size_t after = pos + member.size();
+                if (is_inside_statement_keyword(masked, abs, "import") ||
+                    is_inside_statement_keyword(masked, abs, "module"))
+                    return;
+                std::size_t after = pos + xsym.member_name.size();
                 while (after < code_line.size() && (code_line[after] == ' ' || code_line[after] == '\t')) ++after;
                 if (after < code_line.size() && code_line[after] == ':' &&
                     (after + 1 >= code_line.size() || code_line[after + 1] != ':'))
                     return;
                 const int sc = utf8_byte_to_utf16(line, pos);
-                const int ec = utf8_byte_to_utf16(line, pos + member.size());
+                const int ec = utf8_byte_to_utf16(line, pos + xsym.member_name.size());
                 if (local_occ_ranges.contains({line_no, sc, line_no, ec})) return;
                 ranges.push_back(make_range_json(line_no, sc, ec));
             });
@@ -3443,15 +3582,6 @@ std::string build_semantic_tokens(LspSession& session, const std::string& uri, c
     return os.str();
 }
 
-struct CrossFileSymbol {
-    std::string module_name;
-    std::string member_name;
-    std::string decl_uri;
-    std::string decl_range;
-    bool is_type = false;
-    bool is_generic_type = false;
-};
-
 std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx,
                                           std::int64_t ch_idx, const std::string* masked_text = nullptr,
                                           bool* in_import_stmt = nullptr) {
@@ -3486,10 +3616,8 @@ std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t l
             line_abs = nl + 1;
         }
         const std::size_t abs_start = std::min(line_abs + start, masked.size());
-        const auto imp_kw = masked.rfind("import", abs_start);
-        const auto semi = masked.rfind(';', abs_start);
-        if (imp_kw != std::string::npos && (imp_kw == 0 || !is_ident_char(masked[imp_kw - 1])) &&
-            (semi == std::string::npos || imp_kw > semi)) {
+        if (is_inside_statement_keyword(masked, abs_start, "import") ||
+            is_inside_statement_keyword(masked, abs_start, "module")) {
             *in_import_stmt = true;
         }
     }
@@ -3504,18 +3632,8 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
     const std::string masked = mask_salus_comments_and_strings(text);
     auto match_exported = [&](const std::string& mod_name, const std::string& member_name)
         -> std::optional<CrossFileSymbol> {
-        const auto mod = resolve_imported_module(session, mod_name, root);
-        if (!mod || !mod->program || mod->uri.empty()) return std::nullopt;
-        std::optional<salus::Position> found;
-        bool is_type = false;
-        bool is_generic_type = false;
-        for (const auto& fn : mod->program->functions) if (fn.exported && fn.name == member_name) { found = fn.pos; break; }
-        if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; is_type = true; is_generic_type = st.type_parameter.has_value(); break; }
-        if (!found) for (const auto& c : mod->program->constants) if (c.exported && c.name == member_name) { found = c.pos; break; }
-        if (!found) return std::nullopt;
-        const auto rng = ident_range_at_pos(mod->text, *found, member_name);
-        if (!rng) return std::nullopt;
-        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type, is_generic_type};
+        std::set<std::string> visited;
+        return resolve_linked_export_origin(session, root, mod_name, member_name, visited);
     };
 
     // Case 1: cursor on qualified `<alias>::<member>`
@@ -4394,7 +4512,9 @@ int run_lsp(std::istream& in, std::ostream& out) {
                     }
                     if (!target_sym || is_top_level_decl) {
                         auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, xsym_line, xsym_ch);
-                        if (target_sym && xsym && xsym->decl_uri != uri) xsym.reset();
+                        if (target_sym && xsym &&
+                            canonical_uri_key(xsym->decl_uri) != canonical_uri_key(uri))
+                            xsym.reset();
                         if (xsym) {
                             if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
                             const auto root = workspace_scan_root(session, uri);
@@ -4404,8 +4524,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             for (const auto& [f_uri, f_text] : ws_files) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
-                                     find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,
-                                                                 &session, &f_uri)) {
+                                     find_imported_member_ranges(f_text, imports, *xsym, session, f_uri)) {
                                     add_loc(f_uri, r);
                                 }
                             }
@@ -4453,16 +4572,16 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         if (const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch)) {
                             std::string matched_range;
                             const auto imports = parse_import_info(session, uri, it->second.text);
-                            for (const auto& r : find_imported_member_ranges(it->second.text, imports,
-                                                                             xsym->module_name, xsym->member_name,
-                                                                             &session, &uri)) {
+                            for (const auto& r : find_imported_member_ranges(it->second.text, imports, *xsym,
+                                                                             session, uri)) {
                                 if (const auto parsed_rng = JsonParser(r).parse();
                                     parsed_rng && pos_in_range(line, ch, *parsed_rng)) {
                                     matched_range = r;
                                     break;
                                 }
                             }
-                            if (matched_range.empty() && uri == xsym->decl_uri) {
+                            if (matched_range.empty() &&
+                                canonical_uri_key(uri) == canonical_uri_key(xsym->decl_uri)) {
                                 if (const auto parsed_rng = JsonParser(xsym->decl_range).parse();
                                     parsed_rng && pos_in_range(line, ch, *parsed_rng)) {
                                     matched_range = xsym->decl_range;
@@ -4597,8 +4716,8 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             for (const auto& [f_uri, f_text] : get_ws_files()) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& sel : imports.selections) {
-                                    if (sel.module_name == xsym->module_name &&
-                                        sel.orig_name == xsym->member_name &&
+                                    if (import_resolves_to_symbol(session, f_uri, sel.module_name, sel.orig_name,
+                                                                  *xsym) &&
                                         !sel.reexported &&
                                         !sel.has_alias) {
                                         illegal_import = true;
@@ -4606,11 +4725,13 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                     }
                                 }
                                 if (illegal_import) break;
-                                if (std::find(imports.wildcards.begin(), imports.wildcards.end(),
-                                              xsym->module_name) != imports.wildcards.end()) {
-                                    illegal_import = true;
-                                    break;
+                                for (const auto& wmod : imports.wildcards) {
+                                    if (import_resolves_to_symbol(session, f_uri, wmod, xsym->member_name, *xsym)) {
+                                        illegal_import = true;
+                                        break;
+                                    }
                                 }
+                                if (illegal_import) break;
                             }
                             if (illegal_import) {
                                 send_error(out, *id, -32602,
@@ -4640,8 +4761,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             for (const auto& [f_uri, f_text] : files) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
-                                     find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,
-                                                                 &session, &f_uri)) {
+                                     find_imported_member_ranges(f_text, imports, *xsym, session, f_uri)) {
                                     push_edit(f_uri, r);
                                 }
                             }

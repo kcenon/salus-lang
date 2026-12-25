@@ -1482,6 +1482,278 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertNotEqual(rb.returncode, 0, f"{bad_name} succeeded:\n{rb.stdout}")
                 self.assertIn("E_SYNTAX", rb.stderr, bad_name)
 
+    def test_stage7a_r8_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. m2 (literal-only block break), m3 (literal-valued loop ordering), m4 (quantity if asymmetry)
+            r8_src = (
+                "module r8_infer;\n"
+                "fn main() {\n"
+                "    let s: i8 = 3;\n"
+                "    let m2_a: i16 = (loop { if false { break { 1 }; } break s; }) as i16;\n"
+                "    let f: f32 = 2.5;\n"
+                "    let m2_b: f64 = (loop { if false { break { 1.5 }; } break f; }) as f64;\n"
+                "    let q: i32[mg] = 3[mg];\n"
+                "    let m2_c: i32[mg] = loop { if false { break { 1[mg] }; } break q; };\n"
+                "    let m2_d: f64[mg] = (loop { if false { break { 1[mg] }; } break q; }) as f64[mg];\n"
+                "    let n: i32 = 4;\n"
+                "    let m3_a: i64 = ((loop { break 1; }) + n) as i64;\n"
+                "    let m3_b: i64 = (n + (loop { break 1; })) as i64;\n"
+                "    let m3_c: f64 = ((loop { break 1.5; }) + f) as f64;\n"
+                "    let m3_d: bool = (loop { break 1; }) < n;\n"
+                "    let m3_e: bool = (loop { break 1[mg]; }) < q;\n"
+                "    let m4_a: f64[mg] = (if true { 1[mg] } else { q }) as f64[mg];\n"
+                "    let n64: i64[mg] = 4[mg];\n"
+                "    let m4_b = if true { 2[mg] } else { n64 };\n"
+                "    let m4_c = if false { 2[mg] } else { n64 };\n"
+                "    io::println(m2_a);\n"
+                "    io::println(m2_b == 2.5);\n"
+                "    io::println(m2_c == 3[mg]);\n"
+                "    io::println(m2_d == 3[mg]);\n"
+                "    io::println(m3_a);\n"
+                "    io::println(m3_b);\n"
+                "    io::println(m3_c == 4.0);\n"
+                "    io::println(m3_d);\n"
+                "    io::println(m3_e);\n"
+                "    io::println(m4_a == 1[mg]);\n"
+                "    io::println(m4_b == 2[mg]);\n"
+                "    io::println(m4_c == 4[mg]);\n"
+                "}\n"
+            )
+            r8_file = self.write_case(root, "r8_infer.sal", r8_src)
+            self.assert_three_engines(
+                r8_file,
+                "3\ntrue\ntrue\ntrue\n5\n5\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n",
+            )
+
+            bad_block_loop = self.write_case(
+                root,
+                "bad_block_loop_r8.sal",
+                "module bad_block_loop_r8;\nfn main() {\n    let s: i8 = 3;\n    let x: i16 = (loop { if false { break { 1000 }; } break s; }) as i16;\n}\n",
+            )
+            r_bad = self.run_salus("check", str(bad_block_loop))
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn("E_TYPE", r_bad.stderr)
+
+            def utf16_col(line_text: str, marker: str, occurrence: int = 0) -> int:
+                idx = -1
+                start = 0
+                for _ in range(occurrence + 1):
+                    idx = line_text.index(marker, start)
+                    start = idx + 1
+                return len(line_text[:idx].encode("utf-16-le")) // 2
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # 2. M1: independent subprojects sharing module names under one workspace root
+            m1_dir = root / "lsp_m1"
+            pa, pb = m1_dir / "proj_a", m1_dir / "proj_b"
+            (pa / "lib").mkdir(parents=True)
+            (pb / "lib").mkdir(parents=True)
+
+            pa_left = pa / "left.sal"
+            pa_caller = pa / "caller.sal"
+            pb_left = pb / "left.sal"
+            pb_caller = pb / "caller.sal"
+            pa_left_src = "module left;\nexport fn U() -> i32 { 1 }\n"
+            pa_caller_src = "module caller;\nimport left.U;\nfn main() { io::println(U()); }\n"
+            pb_left_src = "module left;\nexport fn U() -> i32 { 2 }\n"
+            pb_caller_src = "module caller;\nimport left.U;\nfn main() { io::println(U()); }\n"
+            pa_left.write_text(pa_left_src, encoding="utf-8")
+            pa_caller.write_text(pa_caller_src, encoding="utf-8")
+            pb_left.write_text(pb_left_src, encoding="utf-8")
+            pb_caller.write_text(pb_caller_src, encoding="utf-8")
+
+            pa_h = pa / "lib" / "h.sal"
+            pa_repo = pa / "lib" / "repo.sal"
+            pa_end = pa / "end.sal"
+            pb_h = pb / "lib" / "h.sal"
+            pb_repo = pb / "lib" / "repo.sal"
+            pb_end = pb / "end.sal"
+            for h_p, val in ((pa_h, 10), (pb_h, 20)):
+                h_p.write_text(f"module lib.h;\nexport fn K() -> i32 {{ {val} }}\n", encoding="utf-8")
+            for repo_p in (pa_repo, pb_repo):
+                repo_p.write_text("module lib.repo;\nexport import lib.h.{K};\n", encoding="utf-8")
+            for end_p in (pa_end, pb_end):
+                end_p.write_text("module end;\nimport lib.repo.{K};\nfn g() -> i32 { K() }\n", encoding="utf-8")
+
+            m1_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m1_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pa_left.as_uri(), "languageId": "salus", "version": 1, "text": pa_left_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pa_caller.as_uri(), "languageId": "salus", "version": 1, "text": pa_caller_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pb_left.as_uri(), "languageId": "salus", "version": 1, "text": pb_left_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pb_caller.as_uri(), "languageId": "salus", "version": 1, "text": pb_caller_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pa_h.as_uri(), "languageId": "salus", "version": 1, "text": pa_h.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pa_repo.as_uri(), "languageId": "salus", "version": 1, "text": pa_repo.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pa_end.as_uri(), "languageId": "salus", "version": 1, "text": pa_end.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pb_h.as_uri(), "languageId": "salus", "version": 1, "text": pb_h.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pb_repo.as_uri(), "languageId": "salus", "version": 1, "text": pb_repo.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": pb_end.as_uri(), "languageId": "salus", "version": 1, "text": pb_end.read_text()}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": pa_left.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": pa_repo.as_uri()}, "position": {"line": 1, "character": utf16_col("export import lib.h.{K};", "K")}, "newName": "K2"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            ch_m1 = m1_res[2]["result"]["changes"]
+            self.assertEqual(set(ch_m1.keys()), {pa_left.as_uri(), pa_caller.as_uri()}, ch_m1)
+            self.assertEqual(len(ch_m1[pa_caller.as_uri()]), 2, ch_m1)
+            ch_dotted = m1_res[3]["result"]["changes"]
+            self.assertEqual(set(ch_dotted.keys()), {pa_h.as_uri(), pa_repo.as_uri(), pa_end.as_uri()}, ch_dotted)
+
+            # Separate workspace check for reserved-name isolation across subprojects
+            iso_dir = root / "lsp_m1_iso"
+            ia, ib = iso_dir / "iso_a", iso_dir / "iso_b"
+            ia.mkdir(parents=True)
+            ib.mkdir(parents=True)
+            ia_left = ia / "left.sal"
+            ia_q = ia / "qcaller.sal"
+            ib_left = ib / "left.sal"
+            ib_s = ib / "scaller.sal"
+            ia_left.write_text("module left;\nexport fn U() -> i32 { 1 }\n", encoding="utf-8")
+            ia_q.write_text("module qcaller;\nimport left;\nfn main() { io::println(left::U()); }\n", encoding="utf-8")
+            ib_left.write_text("module left;\nexport fn U() -> i32 { 2 }\n", encoding="utf-8")
+            ib_s.write_text("module scaller;\nimport left.U;\nfn main() { io::println(U()); }\n", encoding="utf-8")
+            iso_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": iso_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ia_left.as_uri(), "languageId": "salus", "version": 1, "text": ia_left.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ia_q.as_uri(), "languageId": "salus", "version": 1, "text": ia_q.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ib_left.as_uri(), "languageId": "salus", "version": 1, "text": ib_left.read_text()}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ib_s.as_uri(), "languageId": "salus", "version": 1, "text": ib_s.read_text()}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": ia_left.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertIn("result", iso_res[2], iso_res[2])
+            self.assertEqual(set(iso_res[2]["result"]["changes"].keys()), {ia_left.as_uri(), ia_q.as_uri()}, iso_res[2])
+
+            # 3. M2: unaliased re-export chains + explicit alias preservation + downstream i8 guard
+            m2_dir = root / "lsp_m2_reex"
+            m2_dir.mkdir()
+            h_f = m2_dir / "h.sal"
+            repo_f = m2_dir / "repo.sal"
+            end_f = m2_dir / "end.sal"
+            repo_al_f = m2_dir / "repo_alias.sal"
+            end_al_f = m2_dir / "end_alias.sal"
+            h_src = "module h;\nexport fn U() -> i32 { 1 }\n"
+            repo_src = "module repo;\nexport import h.{U};\n"
+            end_src = "module end;\nimport repo.{U};\nfn main() { io::println(U()); }\n"
+            repo_al_src = "module repo_alias;\nexport import h.{U as U};\nexport import h.{U as W};\n"
+            end_al_src = "module end_alias;\nimport repo_alias.{U};\nimport repo_alias.{W};\nfn main() { io::println(U() + W()); }\n"
+            for fp, txt in ((h_f, h_src), (repo_f, repo_src), (end_f, end_src), (repo_al_f, repo_al_src), (end_al_f, end_al_src)):
+                fp.write_text(txt, encoding="utf-8")
+
+            m2_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m2_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_f.as_uri(), "languageId": "salus", "version": 1, "text": h_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": repo_f.as_uri(), "languageId": "salus", "version": 1, "text": repo_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": end_f.as_uri(), "languageId": "salus", "version": 1, "text": end_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": repo_al_f.as_uri(), "languageId": "salus", "version": 1, "text": repo_al_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": end_al_f.as_uri(), "languageId": "salus", "version": 1, "text": end_al_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_f.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_f.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": end_f.as_uri()}, "position": {"line": 2, "character": utf16_col(end_src.splitlines()[2], "U()")}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": end_f.as_uri()}, "position": {"line": 2, "character": utf16_col(end_src.splitlines()[2], "U()")}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            for rid in (2, 5):
+                ch2 = m2_res[rid]["result"]["changes"]
+                self.assertEqual(set(ch2.keys()), {h_f.as_uri(), repo_f.as_uri(), end_f.as_uri(), repo_al_f.as_uri()}, f"rid={rid}: {ch2}")
+                self.assertNotIn(end_al_f.as_uri(), ch2, ch2)
+                self.assertEqual(sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in ch2[repo_al_f.as_uri()]), [(1, 17), (2, 17)], ch2)
+                self.assertEqual(len(ch2[end_f.as_uri()]), 2, ch2)
+            self.assertEqual(m2_res[3]["error"]["code"], -32602, m2_res[3])
+            refs_end = m2_res[4]["result"]
+            self.assertEqual({r["uri"] for r in refs_end}, {h_f.as_uri(), repo_f.as_uri(), end_f.as_uri(), repo_al_f.as_uri()}, refs_end)
+
+            # 4. M3 (module header exclusion) & m1 (important/module_ver keyword boundaries)
+            m3_dir = root / "lsp_m3_m1"
+            m3_dir.mkdir()
+            left_m3 = m3_dir / "left.sal"
+            umod_m3 = m3_dir / "u_mod.sal"
+            h_imp = m3_dir / "h.sal"
+            app_imp = m3_dir / "app.sal"
+            left_m3_src = "module left;\nexport fn U() -> i32 { 1 }\n"
+            umod_m3_src = "module U;\nimport left.U;\nexport fn g() -> i32 { U() }\n"
+            h_imp_src = "module h;\nexport fn important() -> i32 { 1 }\n"
+            app_imp_src = "module app;\nimport h.{important};\nfn main() { io::println(important()); }\n"
+            for fp, txt in ((left_m3, left_m3_src), (umod_m3, umod_m3_src), (h_imp, h_imp_src), (app_imp, app_imp_src)):
+                fp.write_text(txt, encoding="utf-8")
+
+            m3_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": left_m3.as_uri(), "languageId": "salus", "version": 1, "text": left_m3_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": umod_m3.as_uri(), "languageId": "salus", "version": 1, "text": umod_m3_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_imp.as_uri(), "languageId": "salus", "version": 1, "text": h_imp_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": app_imp.as_uri(), "languageId": "salus", "version": 1, "text": app_imp_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": left_m3.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": umod_m3.as_uri()}, "position": {"line": 0, "character": 7}, "newName": "V"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": app_imp.as_uri()}, "position": {"line": 2, "character": utf16_col(app_imp_src.splitlines()[2], "important()")}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": app_imp.as_uri()}, "position": {"line": 2, "character": utf16_col(app_imp_src.splitlines()[2], "important()")}, "newName": "imp2"}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_imp.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "imp2"}},
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            umod_edits = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in m3_res[2]["result"]["changes"][umod_m3.as_uri()])
+            self.assertEqual(umod_edits, [(1, 12), (2, 23)], m3_res[2])
+            self.assertIsNone(m3_res[3]["result"], m3_res[3])
+            self.assertEqual(len(m3_res[4]["result"]), 3, m3_res[4])
+            for rid in (5, 6):
+                ch_imp = m3_res[rid]["result"]["changes"]
+                self.assertEqual(len(ch_imp[h_imp.as_uri()]), 1, ch_imp)
+                self.assertEqual(len(ch_imp[app_imp.as_uri()]), 2, ch_imp)
+
+            # 5. m5 (opaque struct pointer emission) & m6 (builtin type name rejection on C functions)
+            bg_h = root / "handles.h"
+            bg_h.write_text(
+                "struct Foo const *get_handle(void);\n"
+                "void take_handle(struct Bar const *p, struct Baz *);\n",
+                encoding="utf-8",
+            )
+            rb_sal = self.run_salus("bindgen", str(bg_h))
+            self.assertEqual(rb_sal.returncode, 0, rb_sal.stderr)
+            for tag in ("struct Foo;", "struct Bar;", "struct Baz;"):
+                self.assertIn(tag, rb_sal.stdout)
+            rb_json = self.run_salus("bindgen", "--json", str(bg_h))
+            self.assertEqual(rb_json.returncode, 0, rb_json.stderr)
+            self.assertEqual(json.loads(rb_json.stdout)["opaque_structs"], ["Bar", "Baz", "Foo"])
+            gen_h = self.write_case(root, "gen_handles.sal", rb_sal.stdout)
+            r_chk_h = self.run_salus("check", "--library", str(gen_h))
+            self.assertEqual(r_chk_h.returncode, 0, r_chk_h.stderr)
+
+            for bad_fn_name, bad_fn_src in (
+                ("bi_i8.h", "short i8(void);\n"),
+                ("bi_usize.h", "short usize(void);\n"),
+                ("bi_str.h", "void String(void);\n"),
+            ):
+                p = self.write_case(root, bad_fn_name, bad_fn_src)
+                rb = self.run_salus("bindgen", str(p))
+                self.assertNotEqual(rb.returncode, 0, f"{bad_fn_name} succeeded:\n{rb.stdout}")
+                self.assertIn("E_SYNTAX", rb.stderr, bad_fn_name)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)
