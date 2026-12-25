@@ -677,13 +677,7 @@ private:
     }
 
     static bool is_reserved_primitive_or_builtin(std::string_view name) {
-        static const std::unordered_set<std::string_view> builtin_names = {
-            "void", "f64", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
-            "bool", "char", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode",
-            "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"
-        };
-        return builtin_names.contains(name);
+        return is_reserved_builtin_type_name(name);
     }
 
     static void require_user_structure_name(const std::string& name, Position pos) {
@@ -692,11 +686,7 @@ private:
     }
 
     static void check_reserved_type_parameter_name(const FieldName& tp, std::string_view kind_label) {
-        static const std::unordered_set<std::string_view> reserved = {
-            "_", "Range", "Cell", "Channel", "Vec", "Arc", "Result", "Option", "Error",
-            "LockError", "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
-        if (is_reserved_primitive_or_builtin(tp.name) || reserved.contains(tp.name) ||
-            is_live_handle_name(tp.name)) {
+        if (is_reserved_type_parameter_name(tp.name)) {
             const char first = kind_label.empty()
                 ? 't' : static_cast<char>(std::tolower(static_cast<unsigned char>(kind_label.front())));
             const std::string_view article =

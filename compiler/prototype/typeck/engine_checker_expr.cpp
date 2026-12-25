@@ -472,11 +472,23 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         };
         const auto shadows = expect && unresolved_result(*expect) ?
             result_shadowing(scope, e.pos) : ResultShadowing{};
-        const bool else_first = expect && unresolved_result(*expect) &&
-            needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows);
+        const bool literal_else_first = !expect &&
+            is_integer_literal_tree(then_arm) && !is_integer_literal_tree(else_arm);
+        const bool else_first = (expect && unresolved_result(*expect) &&
+            needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows)) ||
+            literal_else_first;
         Type second;
         if (else_first) second = check_arm(else_arm, want_i32, expect);
-        Type first = check_arm(then_arm, want_i32, expect);
+        Type first;
+        if (literal_else_first &&
+            (second.kind == Kind::Int8 || second.kind == Kind::Int16 || second.kind == Kind::Int64 ||
+             is_unsigned_integer(second.kind) || is_i32_quantity(second))) {
+            first = check_expected(then_arm, scope, second);
+        } else if (literal_else_first && second.kind == Kind::Int32 && !second.quantity) {
+            first = check_expr(then_arm, scope, true);
+        } else {
+            first = check_arm(then_arm, want_i32, expect);
+        }
         // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
         if (!else_first) second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32,
                                            expect ? expect : &first);
@@ -2090,8 +2102,42 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
         (is_bound_type_parameter(e.text) || !is_constexpr_cast_target(target, operand)))
         fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and supported floating-point casts");
+    const auto is_numeric_literal_tree = [](auto& self, const Expr& node) -> bool {
+        if (node.kind == Expr::Kind::Unary) {
+            return (node.text == "-" || node.text == "+") && !node.args.empty() &&
+                   self(self, node.args.front());
+        }
+        if (node.kind == Expr::Kind::Binary && !is_comparison(node.text)) {
+            return node.args.size() == 2 && self(self, node.args[0]) && self(self, node.args[1]);
+        }
+        if (node.kind == Expr::Kind::Block && !node.body.empty() && node.body.back().kind == Statement::Kind::Tail) {
+            return !node.body.back().values.empty() && self(self, node.body.back().values.front());
+        }
+        if (node.kind == Expr::Kind::If && node.args.size() == 3) {
+            return self(self, node.args[1]) && self(self, node.args[2]);
+        }
+        if (node.kind == Expr::Kind::Match || node.kind == Expr::Kind::IfLet) {
+            return !node.arms.empty() && std::ranges::all_of(node.arms, [&](const MatchArm& arm) {
+                return arm.value < node.args.size() && self(self, node.args[arm.value]);
+            });
+        }
+        return node.kind == Expr::Kind::Number && node.unit.empty();
+    };
+    const bool forward_cast_target =
+        target.kind == Kind::RangeValue ||
+        operand.kind == Expr::Kind::Number ||
+        operand.kind == Expr::Kind::Array ||
+        operand.kind == Expr::Kind::Repeat ||
+        is_integer_literal_tree(operand) ||
+        (target.kind == Kind::Float32 && is_numeric_literal_tree(is_numeric_literal_tree, operand)) ||
+        (operand.kind == Expr::Kind::Unary && (operand.text == "+" || operand.text == "-") &&
+         !operand.args.empty() && operand.args.front().kind == Expr::Kind::Number) ||
+        (operand.kind == Expr::Kind::Method && operand.text == "into") ||
+        special.has_value();
     const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
-        ? *check_i64_literal(operand, target, false) : check_expected(operand, scope, target);
+        ? *check_i64_literal(operand, target, false)
+        : forward_cast_target ? check_expected(operand, scope, target)
+                              : check_expr(operand, scope);
     if (target.kind == Kind::Void) {
         fail(e.pos, "E_TYPE", "cannot cast to void");
     }

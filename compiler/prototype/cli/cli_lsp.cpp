@@ -455,22 +455,6 @@ bool is_reserved_or_unsupported_ident(std::string_view word) {
     return false;
 }
 
-bool is_reserved_type_name(std::string_view word) {
-    static constexpr std::string_view kReservedTypeNames[] = {
-        "void",      "f64",        "f32",          "i8",          "i16",           "i32",
-        "i64",       "u8",         "u16",          "u32",         "u64",           "usize",
-        "bool",      "char",       "str",          "String",      "PatientId",     "Point3",
-        "Affine",    "Phi",        "AtomicI32",    "Bytes",       "TcpListener",   "TcpStream",
-        "Terminal",  "StrMap",     "RoundingMode", "LockError",   "Mutex",         "MutexGuard",
-        "RwLock",    "RwLockReadGuard", "RwLockWriteGuard", "Range", "Cell",      "Channel",
-        "Vec",       "Arc",        "Result",       "Option",      "Error",
-    };
-    for (const std::string_view w : kReservedTypeNames) {
-        if (w == word) return true;
-    }
-    return false;
-}
-
 bool is_ident_or_utf8(char c) {
     const unsigned char u = static_cast<unsigned char>(c);
     return is_ident_char(c) || u >= 0x80u;
@@ -2802,9 +2786,13 @@ std::string to_lower_ascii(std::string_view s) {
     return out;
 }
 
+std::string make_range_json(int start_line, int start_col, int end_line, int end_col) {
+    return "{\"start\":{\"line\":" + std::to_string(start_line) + ",\"character\":" + std::to_string(start_col) +
+           "},\"end\":{\"line\":" + std::to_string(end_line) + ",\"character\":" + std::to_string(end_col) + "}}";
+}
+
 std::string make_range_json(int line, int start_col, int end_col) {
-    return "{\"start\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(start_col) +
-           "},\"end\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(end_col) + "}}";
+    return make_range_json(line, start_col, line, end_col);
 }
 
 std::map<std::string, std::string> collect_workspace_files(
@@ -2907,12 +2895,86 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
             break;
         case State::FormatLit:
             if (c == '\\' && i + 1 < masked.size()) {
+                if (next == 'u' && i + 2 < masked.size() && masked[i + 2] == '{') {
+                    std::size_t k = i + 3;
+                    while (k < masked.size() && masked[k] != '}' && masked[k] != '\n' && masked[k] != '"') ++k;
+                    if (k < masked.size() && masked[k] == '}') {
+                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
+                        i = k;
+                        break;
+                    }
+                }
                 if (c != '\n') masked[i] = ' ';
                 if (masked[i + 1] != '\n') masked[++i] = ' ';
                 else ++i;
             } else if ((c == '{' && next == '{') || (c == '}' && next == '}')) {
                 masked[i] = ' ';
                 masked[++i] = ' ';
+            } else if (c == '[') {
+                bool is_unit_start = false;
+                if (i > 0) {
+                    const char prev = text[i - 1];
+                    if ((prev >= '0' && prev <= '9') || (prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F') ||
+                        prev == '_' || prev == '.') {
+                        std::size_t s = i;
+                        int dots = 0;
+                        while (s > 0) {
+                            const char ch = text[s - 1];
+                            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                                (ch >= 'A' && ch <= 'F') || ch == 'x' || ch == 'X' ||
+                                ch == 'b' || ch == 'B' || ch == 'o' || ch == 'O' || ch == '_') {
+                                --s;
+                            } else if (ch == '.') {
+                                if (++dots > 1) break;
+                                --s;
+                            } else if ((ch == '+' || ch == '-') && s >= 2 &&
+                                       (text[s - 2] == 'e' || text[s - 2] == 'E') && s >= 3 &&
+                                       ((text[s - 3] >= '0' && text[s - 3] <= '9') || text[s - 3] == '.' ||
+                                        text[s - 3] == '_')) {
+                                s -= 2;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (s < i && dots <= 1 && text[s] >= '0' && text[s] <= '9' &&
+                            (s == 0 || (!is_ident_char(text[s - 1]) && text[s - 1] != '.'))) {
+                            is_unit_start = true;
+                        }
+                    }
+                    if (!is_unit_start && is_ident_char(prev)) {
+                        std::size_t ts = i;
+                        while (ts > 0 && is_ident_char(text[ts - 1])) --ts;
+                        const std::string_view tok = text.substr(ts, i - ts);
+                        if (tok == "f64" || tok == "f32" || tok == "i32" || tok == "i64") {
+                            std::size_t bs = ts;
+                            while (bs > 0 && (text[bs - 1] == ' ' || text[bs - 1] == '\t')) --bs;
+                            if (bs > 0) {
+                                const char p = text[bs - 1];
+                                if (p == ':' || p == '>' || p == '<' || p == ',' || p == '(' || p == '[') {
+                                    is_unit_start = true;
+                                } else if (bs >= 2 && text.substr(bs - 2, 2) == "as" &&
+                                           (bs == 2 || !is_ident_char(text[bs - 3]))) {
+                                    is_unit_start = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (is_unit_start) {
+                    int udepth = 1;
+                    std::size_t k = i + 1;
+                    while (k < masked.size() && masked[k] != '\n' && masked[k] != '"') {
+                        if (masked[k] == '[') ++udepth;
+                        else if (masked[k] == ']') {
+                            if (--udepth == 0) break;
+                        }
+                        ++k;
+                    }
+                    if (udepth == 0 && k < masked.size()) {
+                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
+                        i = k;
+                    }
+                }
             } else if (c == '{') {
                 masked[i] = ' ';
                 fmt_brace_depths.push_back(0);
@@ -2986,6 +3048,71 @@ std::string mask_salus_comments_and_strings(std::string_view text) {
                 if (end > i) {
                     for (std::size_t j = i; j <= end; ++j) masked[j] = ' ';
                     i = end;
+                }
+            } else if (c == '[') {
+                bool is_unit_start = false;
+                if (i > 0) {
+                    const char prev = text[i - 1];
+                    if ((prev >= '0' && prev <= '9') || (prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F') ||
+                        prev == '_' || prev == '.') {
+                        std::size_t s = i;
+                        int dots = 0;
+                        while (s > 0) {
+                            const char ch = text[s - 1];
+                            if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                                (ch >= 'A' && ch <= 'F') || ch == 'x' || ch == 'X' ||
+                                ch == 'b' || ch == 'B' || ch == 'o' || ch == 'O' || ch == '_') {
+                                --s;
+                            } else if (ch == '.') {
+                                if (++dots > 1) break;
+                                --s;
+                            } else if ((ch == '+' || ch == '-') && s >= 2 &&
+                                       (text[s - 2] == 'e' || text[s - 2] == 'E') && s >= 3 &&
+                                       ((text[s - 3] >= '0' && text[s - 3] <= '9') || text[s - 3] == '.' ||
+                                        text[s - 3] == '_')) {
+                                s -= 2;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (s < i && dots <= 1 && text[s] >= '0' && text[s] <= '9' &&
+                            (s == 0 || (!is_ident_char(text[s - 1]) && text[s - 1] != '.'))) {
+                            is_unit_start = true;
+                        }
+                    }
+                    if (!is_unit_start && is_ident_char(prev)) {
+                        std::size_t ts = i;
+                        while (ts > 0 && is_ident_char(text[ts - 1])) --ts;
+                        const std::string_view tok = text.substr(ts, i - ts);
+                        if (tok == "f64" || tok == "f32" || tok == "i32" || tok == "i64") {
+                            std::size_t bs = ts;
+                            while (bs > 0 && (text[bs - 1] == ' ' || text[bs - 1] == '\t')) --bs;
+                            if (bs > 0) {
+                                const char p = text[bs - 1];
+                                if (p == ':' || p == '>' || p == '<' || p == ',' || p == '(' || p == '[') {
+                                    is_unit_start = true;
+                                } else if (bs >= 2 && text.substr(bs - 2, 2) == "as" &&
+                                           (bs == 2 || !is_ident_char(text[bs - 3]))) {
+                                    is_unit_start = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (is_unit_start) {
+                    int udepth = 1;
+                    std::size_t k = i + 1;
+                    while (k < masked.size() && masked[k] != '\n' && masked[k] != '"') {
+                        if (masked[k] == '[') ++udepth;
+                        else if (masked[k] == ']') {
+                            if (--udepth == 0) break;
+                        }
+                        ++k;
+                    }
+                    if (udepth == 0 && k < masked.size()) {
+                        for (std::size_t j = i; j <= k; ++j) masked[j] = ' ';
+                        i = k;
+                    }
                 }
             } else if (c == '{') {
                 if (!fmt_brace_depths.empty()) ++fmt_brace_depths.back();
@@ -3582,6 +3709,7 @@ struct CrossFileSymbol {
     std::string decl_uri;
     std::string decl_range;
     bool is_type = false;
+    bool is_generic_type = false;
 };
 
 std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx, std::int64_t ch_idx) {
@@ -3614,13 +3742,14 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
         if (!mod || !mod->program || mod->uri.empty()) return std::nullopt;
         std::optional<salus::Position> found;
         bool is_type = false;
+        bool is_generic_type = false;
         for (const auto& fn : mod->program->functions) if (fn.exported && fn.name == member_name) { found = fn.pos; break; }
-        if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; is_type = true; break; }
+        if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; is_type = true; is_generic_type = st.type_parameter.has_value(); break; }
         if (!found) for (const auto& c : mod->program->constants) if (c.exported && c.name == member_name) { found = c.pos; break; }
         if (!found) return std::nullopt;
         const auto rng = find_ident_range_on_line(mod->text, found->line, member_name);
         if (!rng) return std::nullopt;
-        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type};
+        return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type, is_generic_type};
     };
 
     // Case 1: cursor on qualified `<alias>::<member>`
@@ -3647,20 +3776,20 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
         if (prog->module_name.empty()) return std::nullopt;
         const int target_line = static_cast<int>(line_idx) + 1;
         auto match_decl = [&](const std::string& name, salus::Position pos,
-                              bool is_type) -> std::optional<CrossFileSymbol> {
+                              bool is_type, bool is_generic_type = false) -> std::optional<CrossFileSymbol> {
             if (pos.line != target_line) return std::nullopt;
             const auto rng = find_ident_range_on_line(text, pos.line, name);
             if (!rng) return std::nullopt;
             // Require cursor column to actually fall within the declaration identifier, not a parameter on the same line.
             const auto parsed_rng = JsonParser(*rng).parse();
             if (!parsed_rng || !pos_in_range(line_idx, ch_idx, *parsed_rng)) return std::nullopt;
-            return CrossFileSymbol{prog->module_name, name, uri, *rng, is_type};
+            return CrossFileSymbol{prog->module_name, name, uri, *rng, is_type, is_generic_type};
         };
         for (const auto& fn : prog->functions) {
             if (fn.exported) if (auto r = match_decl(fn.name, fn.pos, false)) return r;
         }
         for (const auto& st : prog->structures) {
-            if (st.exported) if (auto r = match_decl(st.name, st.pos, true)) return r;
+            if (st.exported) if (auto r = match_decl(st.name, st.pos, true, st.type_parameter.has_value())) return r;
         }
         for (const auto& c : prog->constants) {
             if (c.exported) if (auto r = match_decl(c.name, c.pos, false)) return r;
@@ -4494,6 +4623,26 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         std::set<std::string> seen;
                         auto push_edit = [&](const std::string& edit_uri, const std::string& range_json) {
                             if (range_json.empty()) return;
+                            if (const auto parsed = JsonParser(range_json).parse()) {
+                                const auto* st = parsed->get("start");
+                                const auto* en = parsed->get("end");
+                                if (st && en && st->get("line") && st->get("character") &&
+                                    en->get("line") && en->get("character")) {
+                                    const int sl = static_cast<int>(st->get("line")->as_int());
+                                    const int sc = static_cast<int>(st->get("character")->as_int());
+                                    const int el = static_cast<int>(en->get("line")->as_int());
+                                    const int ec = static_cast<int>(en->get("character")->as_int());
+                                    const std::string key = edit_uri + "|" + std::to_string(sl) + ":" +
+                                                            std::to_string(sc) + "-" + std::to_string(el) + ":" +
+                                                            std::to_string(ec);
+                                    if (seen.insert(key).second) {
+                                        edits_by_uri[edit_uri].push_back(
+                                            "{\"range\":" + make_range_json(sl, sc, el, ec) + ",\"newText\":" +
+                                            salus::editor::json_quoted(new_name) + "}");
+                                    }
+                                    return;
+                                }
+                            }
                             const std::string key = edit_uri + "|" + range_json;
                             if (seen.insert(key).second) {
                                 edits_by_uri[edit_uri].push_back(
@@ -4503,7 +4652,9 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         };
                         const auto inspected = JsonParser(inspect_document_json(session, uri, it->second.text)).parse();
                         std::optional<std::int64_t> target_sym;
-                        bool renaming_type = false;
+                        std::int64_t target_kind = -1;
+                        bool is_top_level_decl = false;
+                        bool target_generic_type = false;
                         if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                             const auto& occs = inspected->get("occurrences")->as_array();
                             const auto& syms = inspected->get("symbols")->as_array();
@@ -4517,19 +4668,78 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             }
                             if (target_sym && *target_sym >= 0 &&
                                 static_cast<std::size_t>(*target_sym) < syms.size()) {
-                                const auto* kind_val = syms[static_cast<std::size_t>(*target_sym)].get("kind");
-                                if (kind_val && kind_val->is_int()) {
-                                    const auto k = kind_val->as_int();
-                                    if (k == 10 || k == 23 || k == 26) renaming_type = true;
+                                const auto& sym = syms[static_cast<std::size_t>(*target_sym)];
+                                const auto* kind_val = sym.get("kind");
+                                if (kind_val && kind_val->is_int()) target_kind = kind_val->as_int();
+                                const bool has_parent = (sym.get("parent") != nullptr);
+                                is_top_level_decl = !has_parent &&
+                                    (target_kind == 10 || target_kind == 12 || target_kind == 14 || target_kind == 23);
+                                if (sym.get("detail") && sym.get("detail")->is_string()) {
+                                    const std::string& det = sym.get("detail")->as_string();
+                                    if ((det.starts_with("struct ") || det.starts_with("enum ")) &&
+                                        det.find('<') != std::string::npos) {
+                                        target_generic_type = true;
+                                    }
                                 }
                             }
                         }
-                        const auto xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch);
-                        if (xsym && xsym->is_type) renaming_type = true;
-                        if (renaming_type && is_reserved_type_name(new_name)) {
-                            send_error(out, *id, -32602,
-                                       "reserved built-in type name cannot be used for a type declaration: " + new_name);
-                            continue;
+                        std::optional<CrossFileSymbol> xsym;
+                        if (!target_sym || is_top_level_decl) {
+                            xsym = resolve_cross_file_symbol(session, uri, it->second.text, line, ch);
+                            if (target_sym && xsym && xsym->decl_uri != uri) xsym.reset();
+                        }
+                        if (target_sym && target_kind == 26) {
+                            if (salus::is_reserved_type_parameter_name(new_name)) {
+                                send_error(out, *id, -32602,
+                                           "reserved built-in type name cannot be used for a type parameter: " +
+                                               new_name);
+                                continue;
+                            }
+                        } else if ((target_sym && (target_kind == 10 || target_kind == 23)) ||
+                                   (xsym && xsym->is_type)) {
+                            const bool is_generic = target_generic_type || (xsym && xsym->is_generic_type);
+                            const bool bad_name = is_generic
+                                ? salus::is_reserved_generic_struct_name(new_name)
+                                : salus::is_reserved_builtin_type_name(new_name);
+                            if (bad_name) {
+                                send_error(out, *id, -32602,
+                                           "reserved built-in type name cannot be used for a type declaration: " +
+                                               new_name);
+                                continue;
+                            }
+                        }
+                        std::optional<std::map<std::string, std::string>> ws_files;
+                        auto get_ws_files = [&]() -> const std::map<std::string, std::string>& {
+                            if (!ws_files) {
+                                const auto root = workspace_scan_root(session, uri);
+                                ws_files = collect_workspace_files(root, session.docs);
+                            }
+                            return *ws_files;
+                        };
+                        if (xsym && salus::is_reserved_selection_name(new_name)) {
+                            bool illegal_import = false;
+                            for (const auto& [f_uri, f_text] : get_ws_files()) {
+                                const auto imports = parse_import_info(session, f_uri, f_text);
+                                for (const auto& sel : imports.selections) {
+                                    if (sel.module_name == xsym->module_name &&
+                                        sel.orig_name == xsym->member_name &&
+                                        sel.local_name == sel.orig_name) {
+                                        illegal_import = true;
+                                        break;
+                                    }
+                                }
+                                if (illegal_import) break;
+                                if (std::find(imports.wildcards.begin(), imports.wildcards.end(),
+                                              xsym->module_name) != imports.wildcards.end()) {
+                                    illegal_import = true;
+                                    break;
+                                }
+                            }
+                            if (illegal_import) {
+                                send_error(out, *id, -32602,
+                                           "selected import `" + new_name + "` conflicts with a built-in name");
+                                continue;
+                            }
                         }
                         if (target_sym && inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                             const auto& occs = inspected->get("occurrences")->as_array();
@@ -4547,8 +4757,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         }
                         if (xsym) {
                             push_edit(xsym->decl_uri, xsym->decl_range);
-                            const auto root = workspace_scan_root(session, uri);
-                            for (const auto& [f_uri, f_text] : collect_workspace_files(root, session.docs)) {
+                            for (const auto& [f_uri, f_text] : get_ws_files()) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
                                      find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name)) {

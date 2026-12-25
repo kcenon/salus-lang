@@ -963,6 +963,16 @@ int bindgen_command(int argc, char** argv) {
         return std::string(s.substr(a, b - a + 1));
     };
 
+    auto is_c_type_keyword = [](std::string_view t) {
+        return t == "void" || t == "char" || t == "short" || t == "int" || t == "long" ||
+               t == "signed" || t == "unsigned" || t == "float" || t == "double" ||
+               t == "bool" || t == "_Bool" || t == "const" || t == "volatile" ||
+               t == "restrict" || t == "struct" || t == "union" || t == "enum" ||
+               t == "int8_t" || t == "int16_t" || t == "int32_t" || t == "int64_t" ||
+               t == "uint8_t" || t == "uint16_t" || t == "uint32_t" || t == "uint64_t" ||
+               t == "size_t";
+    };
+
     struct CTypeMap {
         std::optional<std::string> mapped;
         bool known_unsupported = false;
@@ -1021,32 +1031,34 @@ int bindgen_command(int argc, char** argv) {
                 if (!is_qualifier(t)) base_tokens.push_back(t);
             }
         }
-        std::string base_key;
-        for (std::size_t k = 0; k < base_tokens.size(); ++k) {
-            if (k) base_key.push_back(' ');
-            base_key += base_tokens[k];
-        }
+        auto is_int_spec = [](std::string_view t) {
+            return t == "signed" || t == "unsigned" || t == "char" || t == "short" || t == "int" || t == "long";
+        };
         std::string base;
-        if (base_key == "void") base = is_ptr ? "u8" : "void";
-        else if (base_key == "int" || base_key == "int32_t") base = "i32";
-        else if (base_key == "long" || base_key == "int64_t") base = "i64";
-        else if (base_key == "size_t") base = "usize";
-        else if (base_key == "int8_t" || base_key == "signed char") base = "i8";
-        else if (base_key == "int16_t" || base_key == "short" || base_key == "short int") base = "i16";
-        else if (base_key == "uint8_t" || base_key == "unsigned char" || (base_key == "char" && is_ptr)) base = "u8";
-        else if (base_key == "char") {
-            if (emit_diag)
-                report(path, {{line, 1}, "E_SYNTAX",
-                              "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
-            return {std::nullopt, true};
-        }
-        else if (base_key == "uint16_t" || base_key == "unsigned short" || base_key == "unsigned short int") base = "u16";
-        else if (base_key == "uint32_t" || base_key == "unsigned int") base = "u32";
-        else if (base_key == "uint64_t" || base_key == "unsigned long" || base_key == "unsigned long long") base = "u64";
-        else if (base_key == "double") base = "f64";
-        else if (base_key == "float") base = "f32";
-        else if (base_key == "bool" || base_key == "_Bool") base = "bool";
-        else if (base_tokens.size() == 2 && base_tokens[0] == "struct") {
+        if (base_tokens.size() == 1 && !is_int_spec(base_tokens[0])) {
+            const std::string& bk = base_tokens[0];
+            if (bk == "void") base = is_ptr ? "u8" : "void";
+            else if (bk == "int32_t") base = "i32";
+            else if (bk == "int64_t") base = "i64";
+            else if (bk == "size_t") base = "usize";
+            else if (bk == "int8_t") base = "i8";
+            else if (bk == "int16_t") base = "i16";
+            else if (bk == "uint8_t") base = "u8";
+            else if (bk == "uint16_t") base = "u16";
+            else if (bk == "uint32_t") base = "u32";
+            else if (bk == "uint64_t") base = "u64";
+            else if (bk == "double") base = "f64";
+            else if (bk == "float") base = "f32";
+            else if (bk == "bool" || bk == "_Bool") base = "bool";
+            else {
+                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+                return {std::nullopt, is_c_type_keyword(bk)};
+            }
+        } else if (base_tokens.size() == 2 && base_tokens[0] == "struct") {
+            if (is_c_type_keyword(base_tokens[1])) {
+                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+                return {std::nullopt, true};
+            }
             if (!is_ptr) {
                 if (emit_diag)
                     report(path, {{line, 1}, "E_SYNTAX",
@@ -1055,9 +1067,43 @@ int bindgen_command(int argc, char** argv) {
                 return {std::nullopt, true};
             }
             base = base_tokens[1];
+        } else if (!base_tokens.empty() && std::ranges::all_of(base_tokens, is_int_spec)) {
+            int n_signed = 0, n_unsigned = 0, n_char = 0, n_short = 0, n_int = 0, n_long = 0;
+            for (const auto& t : base_tokens) {
+                if (t == "signed") ++n_signed;
+                else if (t == "unsigned") ++n_unsigned;
+                else if (t == "char") ++n_char;
+                else if (t == "short") ++n_short;
+                else if (t == "int") ++n_int;
+                else if (t == "long") ++n_long;
+            }
+            const bool bad_combo = n_signed > 1 || n_unsigned > 1 || (n_signed && n_unsigned) ||
+                                   n_char > 1 || n_short > 1 || n_int > 1 || n_long > 2 ||
+                                   (n_char && (n_short || n_int || n_long)) || (n_short && n_long);
+            if (bad_combo) {
+                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+                return {std::nullopt, true};
+            }
+            if (n_char) {
+                if (n_signed) base = "i8";
+                else if (n_unsigned || is_ptr) base = "u8";
+                else {
+                    if (emit_diag)
+                        report(path, {{line, 1}, "E_SYNTAX",
+                                      "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
+                    return {std::nullopt, true};
+                }
+            } else if (n_short) {
+                base = n_unsigned ? "u16" : "i16";
+            } else if (n_long) {
+                base = n_unsigned ? "u64" : "i64";
+            } else {
+                base = n_unsigned ? "u32" : "i32";
+            }
         } else {
+            const bool all_kw = !base_tokens.empty() && std::ranges::all_of(base_tokens, is_c_type_keyword);
             if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
-            return {std::nullopt, false};
+            return {std::nullopt, all_kw};
         }
         if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false};
         return {base, false};
@@ -1131,6 +1177,10 @@ int bindgen_command(int argc, char** argv) {
                     }
                     std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
                     std::string pname = trim_sv(p.substr(psplit + 1));
+                    if (!pname.empty() && is_c_type_keyword(pname)) {
+                        report(path, {{line_no, 1}, "E_SYNTAX", "unsupported C parameter '" + p + "' in bindgen"});
+                        return exit_diagnosed;
+                    }
                     const auto ptype = map_c_type(ptype_raw, line_no, true);
                     if (!ptype.mapped) return exit_diagnosed;
                     if (!pname.empty()) used_names.insert(pname);

@@ -564,6 +564,38 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
     return true;
 }
 
+inline bool is_reserved_builtin_type_name(std::string_view name) {
+    for (std::string_view b : {"void", "f64", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                               "usize", "bool", "char", "str", "String", "PatientId", "Point3", "Affine",
+                               "Phi", "AtomicI32", "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap",
+                               "RoundingMode", "LockError", "Mutex", "MutexGuard", "RwLock",
+                               "RwLockReadGuard", "RwLockWriteGuard"}) {
+        if (b == name) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_generic_struct_name(std::string_view name) {
+    if (is_reserved_builtin_type_name(name)) return true;
+    for (std::string_view g : {"Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"}) {
+        if (g == name) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_type_parameter_name(std::string_view name) {
+    return is_reserved_generic_struct_name(name) || is_live_handle_name(name) || name == "_" || name == "Error";
+}
+
+inline bool is_reserved_selection_name(std::string_view name) {
+    if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
+    for (std::string_view r : {"void", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+                               "f64", "f32", "bool", "char", "str", "String", "PatientId", "assert"}) {
+        if (r == name) return true;
+    }
+    return false;
+}
+
 Program parse(std::string_view source);
 // 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
 Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false,

@@ -590,6 +590,10 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         const char op = e.text.front();
         const bool unary = e.kind == K::Unary;
         const auto eval_right = [&] { return fold_constant(e.args[1], scope, remaining); };
+        if (info.type.kind == Kind::Never) {
+            if (!unary) (void)eval_right();
+            return left;
+        }
         if (!unary && is_comparison(e.text)) {
             info.constant_scalar = constant_compare(e.text, left, eval_right());
         } else if (info.type.kind == Kind::Bool) {
@@ -1614,10 +1618,7 @@ void Checker::collect_structures() {
             program_.modules.at(decl.pos.file).name == "std.net";
         if (!document_listener) require_user_structure_name(decl.name, decl.pos);
         if (decl.type_parameter) {
-            static const std::unordered_set<std::string_view> generic_builtins = {
-                "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec",
-                "Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"};
-            if (generic_builtins.contains(decl.name))
+            if (is_reserved_generic_struct_name(decl.name))
                 fail(decl.pos, "E_NAME", "generic struct `" + decl.name + "` conflicts with a built-in type");
         }
         // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
@@ -1865,6 +1866,9 @@ void Checker::collect_signatures() {
 
     std::set<std::pair<std::uint32_t, std::string>> impl_method_keys;
     for (const ImplDecl& impl_decl : program_.impls) {
+        for (const FieldName& tp : impl_decl.type_parameters) {
+            check_reserved_type_parameter_name(tp, "impl");
+        }
         const std::string rec = impl_receiver_spelling(impl_decl);
         for (const std::string& mname : impl_decl.method_names) {
             impl_method_keys.emplace(impl_decl.pos.file, rec + "::" + mname);
