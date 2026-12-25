@@ -724,7 +724,7 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
 
     ExprInfo value;
     if (is_unsigned_integer(underlying.kind)) {
-        value.unsigned_literal = check_const_unsigned(arg, underlying, true, &scope);
+        value.unsigned_literal = check_const_unsigned(arg, underlying, &scope);
     } else {
         require_constant_expression(arg, &scope);
         require_signature_type(underlying, check_constant_value(arg, scope, underlying), arg.pos,

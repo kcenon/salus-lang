@@ -176,5 +176,8 @@ inline bool compare_numbers(std::string_view op, T left, T right) {
 
 bool is_bare_integer(const Expr& e);
 bool is_integer_literal_tree(const Expr& e);
+bool is_float_literal_tree(const Expr& e);
+bool is_pure_integer_literal_tree(const Expr& e);
+bool is_pure_float_literal_tree(const Expr& e);
 
 } // namespace salus::engine_detail

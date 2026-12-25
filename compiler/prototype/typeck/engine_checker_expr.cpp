@@ -48,7 +48,7 @@ std::optional<Type> Checker::check_unsigned_literal(const Expr& e, const Type& e
     return record(e, std::move(info));
 }
 
-std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected, bool module_constant,
+std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected,
                                        const Scope* locals) {
     if (e.kind == Expr::Kind::Call || (e.kind == Expr::Kind::Cast && constexpr_cast(e))) {
         require_constant_expression(e, locals);
@@ -80,7 +80,7 @@ std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected,
     }
     if (is_unsigned_integer(expected.kind)) {
         if (e.kind == Expr::Kind::Unary && e.text == "~") {
-            const auto operand = check_const_unsigned(e.args[0], expected, module_constant, locals);
+            const auto operand = check_const_unsigned(e.args[0], expected, locals);
             std::uint64_t result = 0;
             if (expected.kind == Kind::UInt8) result = static_cast<std::uint8_t>(~operand);
             else if (expected.kind == Kind::UInt16) result = static_cast<std::uint16_t>(~operand);
@@ -96,8 +96,8 @@ std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected,
                              (expected.kind == Kind::UInt32 || expected.kind == Kind::UInt64 ||
                               expected.kind == Kind::USize);
         if (e.kind == Expr::Kind::Binary && (div_mod || is_bitwise_op(e.text))) {
-            const auto lhs = check_const_unsigned(e.args[0], expected, module_constant, locals);
-            const auto rhs = check_const_unsigned(e.args[1], expected, module_constant, locals);
+            const auto lhs = check_const_unsigned(e.args[0], expected, locals);
+            const auto rhs = check_const_unsigned(e.args[1], expected, locals);
             std::uint64_t result = 0;
             try {
                 if (expected.kind == Kind::UInt8) {
@@ -129,8 +129,8 @@ std::uint64_t Checker::check_const_unsigned(const Expr& e, const Type& expected,
     }
     if (e.kind != Expr::Kind::Binary || (e.text != "+" && e.text != "-" && e.text != "*"))
         fail(e.pos, "E_TYPE", "const initializer requires a compile-time unsigned integer expression");
-    const std::uint64_t lhs = check_const_unsigned(e.args[0], expected, module_constant, locals);
-    const std::uint64_t rhs = check_const_unsigned(e.args[1], expected, module_constant, locals);
+    const std::uint64_t lhs = check_const_unsigned(e.args[0], expected, locals);
+    const std::uint64_t rhs = check_const_unsigned(e.args[1], expected, locals);
     const auto max = unsigned_max(expected.kind);
     std::uint64_t result = 0;
     if (expected.kind == Kind::UInt64 || expected.kind == Kind::USize) {
@@ -475,9 +475,11 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             result_shadowing(scope, e.pos) : ResultShadowing{};
         const bool literal_else_first = soft_expect &&
             is_integer_literal_tree(then_arm) && !is_integer_literal_tree(else_arm);
+        const bool float_else_first = !literal_else_first && soft_expect &&
+            is_float_literal_tree(then_arm) && !is_float_literal_tree(else_arm);
         const bool else_first = (expect && unresolved_result(*expect) &&
             needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows)) ||
-            literal_else_first;
+            literal_else_first || float_else_first;
         Type second;
         if (else_first) second = check_arm(else_arm, want_i32, expect);
         Type first;
@@ -488,6 +490,8 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
             first = check_expected(then_arm, scope, second);
         } else if (literal_else_first && second.kind == Kind::Int32 && !second.quantity) {
             first = check_expr(then_arm, scope, true);
+        } else if (float_else_first && second.kind == Kind::Float32) {
+            first = check_expected(then_arm, scope, second);
         } else {
             first = check_arm(then_arm, want_i32, expect);
         }
@@ -509,6 +513,9 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
                        is_unsigned_integer(second.kind)) {
                 first = check_expected(then_arm, scope, second);
             }
+        } else if (soft_expect && first.kind == Kind::Number && second.kind == Kind::Float32 &&
+                   is_float_literal_tree(then_arm)) {
+            first = check_expected(then_arm, scope, second);
         }
         if (first.kind == Kind::Never) {
             result = second;
@@ -760,6 +767,11 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
     // 값 식 안의 값 없는 break(`break { if c { break; } 5 }`, `break break;`)도 같은 loop를 끝내므로,
     // 값 식을 검사하기 전에 이 break를 기록해야 그 break가 혼용 검사에 걸린다.
     if (!target.valued) target.valued = e.pos;
+    if ((!target.expect || target.expect_is_cast_hint) && !target.value &&
+        (is_pure_integer_literal_tree(value) || is_pure_float_literal_tree(value))) {
+        target.pending_literals.push_back(&value);
+        return;
+    }
     const Type* context = (target.expect && !target.expect_is_cast_hint)
         ? target.expect
         : target.value ? &*target.value : target.expect;
@@ -787,6 +799,45 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
     const LoopTarget target(loop_break_, &breaks);
     const Expr& block = e.args.front();
     require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
+    if (!breaks.pending_literals.empty()) {
+        const Type* resolved_ctx = breaks.value ? &*breaks.value : breaks.expect;
+        if (resolved_ctx) {
+            for (const Expr* lit : breaks.pending_literals) {
+                const Type type = check_expected(*lit, Scope{}, *resolved_ctx);
+                require_value(type, lit->pos, "`break`");
+                if (breaks.value) {
+                    require_assignable(*breaks.value, type, lit->pos, "`break` value");
+                    breaks.value = join_types(*breaks.value, type);
+                } else {
+                    breaks.value = type;
+                }
+            }
+        } else {
+            std::vector<Type> literal_types;
+            literal_types.reserve(breaks.pending_literals.size());
+            bool inferred_i32 = want_i32;
+            for (const Expr* lit : breaks.pending_literals) {
+                const Type type = check_expr(*lit, Scope{}, want_i32);
+                if (type.kind == Kind::Int32 && !type.quantity) inferred_i32 = true;
+                literal_types.push_back(type);
+            }
+            for (std::size_t i = 0; i < breaks.pending_literals.size(); ++i) {
+                const Expr* lit = breaks.pending_literals[i];
+                Type type = literal_types[i];
+                if (inferred_i32 && type.kind == Kind::Number && !type.quantity &&
+                    is_integer_literal_tree(*lit)) {
+                    type = check_expr(*lit, Scope{}, true);
+                }
+                require_value(type, lit->pos, "`break`");
+                if (breaks.value) {
+                    require_assignable(*breaks.value, type, lit->pos, "`break` value");
+                    breaks.value = join_types(*breaks.value, type);
+                } else {
+                    breaks.value = type;
+                }
+            }
+        }
+    }
     // break가 없거나 모든 break 값이 발산하면(`break return 1;`) loop도 발산한다.
     if (!breaks.any || (breaks.valued && !breaks.value)) return record(e, simple_type(Kind::Never));
     return record(e, breaks.value ? *breaks.value : void_type());
@@ -997,7 +1048,8 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         });
     } else if (soft_expect && !e.implicit_else) {
         std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
-            return !is_integer_literal_tree(e.args[e.arms[i].value]);
+            const Expr& arm_expr = e.args[e.arms[i].value];
+            return !is_integer_literal_tree(arm_expr) && !is_float_literal_tree(arm_expr);
         });
     }
     const Type* context = expect;
@@ -1018,9 +1070,9 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             context = &analysis_.exprs.at(&expression).type;
         } else if ((!context || context == cast_expect_) && !e.implicit_else &&
                    (value.kind == Kind::Int8 || value.kind == Kind::Int16 || value.kind == Kind::Int32 ||
-                    value.kind == Kind::Int64 || (value.kind == Kind::Float32 && !value.quantity) ||
+                    value.kind == Kind::Int64 || value.kind == Kind::Float32 ||
                     is_unsigned_integer(value.kind) || is_i32_quantity(value)) &&
-                   !is_integer_literal_tree(expression)) {
+                   !is_integer_literal_tree(expression) && !is_float_literal_tree(expression)) {
             context = &analysis_.exprs.at(&expression).type;
         }
     }
@@ -1706,16 +1758,22 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                                         (expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
                                          expect->kind == Kind::Int32 || expect->kind == Kind::Int64 ||
                                          is_unsigned_integer(expect->kind))));
-    const bool literal_right_first = ((op == "%" || bitwise) &&
+    const bool float_lit_right = (comparison || op == "+" || op == "-" || op == "*" || op == "/") &&
+                                 is_float_literal_tree(lhs) &&
+                                 !is_float_literal_tree(rhs) &&
+                                 (!expect || expect == cast_expect_ ||
+                                  expect->kind == Kind::Float32 || expect->kind == Kind::Number);
+    const bool literal_right_first = ((op == "%" || bitwise || comparison) &&
                                       is_integer_literal_tree(lhs) &&
                                       !is_integer_literal_tree(rhs)) ||
-                                     arithmetic_lit_right;
+                                     arithmetic_lit_right || float_lit_right;
     const bool right_first = (equality && eq_context(lhs) > eq_context(rhs)) || literal_right_first;
-    const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
-                                              expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
-                                              expect->kind == Kind::Int64 || expect->kind == Kind::UInt32 ||
-                                              expect->kind == Kind::UInt64 || expect->kind == Kind::USize ||
-                                              (bitwise && is_unsigned_integer(expect->kind))) ? expect : nullptr;
+    const Type* quantity_context = !comparison && expect &&
+                                   (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
+                                    expect->kind == Kind::Int8 || expect->kind == Kind::Int16 ||
+                                    expect->kind == Kind::Int64 || expect->kind == Kind::UInt32 ||
+                                    expect->kind == Kind::UInt64 || expect->kind == Kind::USize ||
+                                    (bitwise && is_unsigned_integer(expect->kind))) ? expect : nullptr;
     Type right;
     if (right_first) {
         right = literal_right_first
@@ -1729,18 +1787,18 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
         return expected_carrier;
     };
     const auto integer_side_context = [&](const Type& t) {
-        return is_i32_quantity(t) || t.kind == Kind::Int8 || t.kind == Kind::Int16 || t.kind == Kind::Int64 ||
-               t.kind == Kind::UInt32 || t.kind == Kind::UInt64 || t.kind == Kind::USize ||
+        return is_i32_quantity(t) || t.kind == Kind::Int8 || t.kind == Kind::Int16 || t.kind == Kind::Int32 ||
+               t.kind == Kind::Int64 || t.kind == Kind::UInt32 || t.kind == Kind::UInt64 || t.kind == Kind::USize ||
                ((comparison || bitwise) && is_unsigned_integer(t.kind));
     };
     Type left;
     if (right_first && equality && (is_option(right) || is_checked_result(right))) {
         left = check_expected(lhs, scope, strip_borrow(right));
-    } else if (literal_right_first && integer_side_context(right)) {
+    } else if (literal_right_first && integer_side_context(right) &&
+               (is_integer_literal_tree(lhs) || is_i32_quantity(right))) {
         left = check_expected(lhs, scope, strip_borrow(right));
-    } else if (literal_right_first && right.kind == Kind::Int32 && !right.quantity) {
-        left = check_expr(lhs, scope, true);
-    } else if (literal_right_first && right.kind == Kind::Float32 && !right.quantity) {
+    } else if (literal_right_first && right.kind == Kind::Float32 &&
+               (is_float_literal_tree(lhs) || is_integer_literal_tree(lhs))) {
         left = check_expected(lhs, scope, strip_borrow(right));
     } else {
         left = check_expr(lhs, scope, integer_context, quantity_context);
@@ -1750,9 +1808,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                 (equality && (is_option(left) || is_checked_result(left)))
             ? check_expected(rhs, scope, strip_borrow(left))
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
-    if (right.kind == Kind::Float32 && left.kind == Kind::Number &&
-        (lhs.kind == Expr::Kind::Number || (lhs.kind == Expr::Kind::Unary &&
-         (lhs.text == "+" || lhs.text == "-") && lhs.args.front().kind == Expr::Kind::Number)))
+    if (right.kind == Kind::Float32 && left.kind == Kind::Number && is_float_literal_tree(lhs))
         left = check_expected(lhs, scope, right);
     if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
         left = check_expected(lhs, scope, right);

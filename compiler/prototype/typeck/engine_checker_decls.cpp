@@ -337,7 +337,7 @@ ExprInfo Checker::evaluate_constant(const Constant& constant, Position use) {
     } else {
         const Expr& expr = *constant.initializer;
         if (is_unsigned_integer(type.kind)) {
-            check_const_unsigned(expr, type, true);
+            check_const_unsigned(expr, type);
             value = analysis_.exprs.at(&expr);
         } else {
             if (type.kind != Kind::Int8 && type.kind != Kind::Int16 &&
@@ -4565,7 +4565,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         } else if (!is_unsigned_integer(bound.kind)) {
             fail(st.annotation.pos, "E_TYPE",
                  "a block const requires i8, i16, u8, u16, u32, u64, usize, char, i32[unit] or a range type");
-        } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
+        } else constant.unsigned_literal = check_const_unsigned(value, bound, &scope);
     } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
         if ((st.is_mutable && value.kind != Expr::Kind::MoveClosure) || in_cell_ || !st.annotation.name.empty())
             fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure

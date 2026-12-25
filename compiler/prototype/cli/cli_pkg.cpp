@@ -2,6 +2,7 @@
 #include "cli_file.hpp"
 #include "project.hpp"
 #include "replay_fingerprint.hpp"
+#include "syntax.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -1066,8 +1067,10 @@ int bindgen_command(int argc, char** argv) {
                 return {std::nullopt, is_c_keyword(bk)};
             }
         } else if (base_tokens.size() == 2 && base_tokens[0] == "struct") {
-            if (is_c_keyword(base_tokens[1])) {
-                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+            if (!is_valid_c_ident(base_tokens[1]) || is_c_keyword(base_tokens[1]) ||
+                salus::is_reserved_keyword_or_unsupported_primitive(base_tokens[1]) ||
+                salus::is_reserved_builtin_type_name(base_tokens[1])) {
+                if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C struct type '" + raw + "' in bindgen"});
                 return {std::nullopt, true};
             }
             if (!is_ptr) {
@@ -1150,7 +1153,13 @@ int bindgen_command(int argc, char** argv) {
         }
         if (line.starts_with("struct ") && line.ends_with(';') && line.find('(') == std::string::npos) {
             std::string sname = trim_sv(line.substr(7, line.size() - 8));
-            if (!sname.empty()) opaque_structs.insert(sname);
+            if (!is_valid_c_ident(sname) || is_c_keyword(sname) ||
+                salus::is_reserved_keyword_or_unsupported_primitive(sname) ||
+                salus::is_reserved_builtin_type_name(sname)) {
+                report(path, {{line_no, 1}, "E_SYNTAX", "invalid C opaque struct declaration '" + line + "' in bindgen"});
+                return exit_diagnosed;
+            }
+            opaque_structs.insert(sname);
             continue;
         }
         const auto open = line.find('(');
@@ -1161,6 +1170,11 @@ int bindgen_command(int argc, char** argv) {
         if (split == std::string::npos) continue;
         const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
         const std::string fn_name = trim_sv(header.substr(split + 1));
+        if (!is_valid_c_ident(fn_name) || is_c_keyword(fn_name) ||
+            salus::is_reserved_keyword_or_unsupported_primitive(fn_name)) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "invalid C function identifier '" + fn_name + "' in bindgen"});
+            return exit_diagnosed;
+        }
         const auto ret_mapped = map_c_type(ret_raw, line_no);
         if (!ret_mapped.mapped) return exit_diagnosed;
 
@@ -1210,7 +1224,7 @@ int bindgen_command(int argc, char** argv) {
                         report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter '" + p + "' in bindgen"});
                         return exit_diagnosed;
                     }
-                    used_names.insert(pname);
+                    if (!salus::is_reserved_keyword_or_unsupported_primitive(pname)) used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
                 }
                 if (comma == std::string::npos) break;
@@ -1222,6 +1236,13 @@ int bindgen_command(int argc, char** argv) {
                     std::size_t n = idx;
                     while (used_names.contains("arg" + std::to_string(n))) ++n;
                     pname = "arg" + std::to_string(n);
+                    used_names.insert(pname);
+                } else if (salus::is_reserved_keyword_or_unsupported_primitive(pname)) {
+                    std::string cand = pname + "_";
+                    for (std::size_t k = 1; used_names.contains(cand); ++k) {
+                        cand = pname + "_" + std::to_string(k);
+                    }
+                    pname = std::move(cand);
                     used_names.insert(pname);
                 }
                 d.params.emplace_back(pname, ptype);

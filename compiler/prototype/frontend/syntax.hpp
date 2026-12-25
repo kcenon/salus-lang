@@ -575,6 +575,35 @@ inline bool is_reserved_builtin_type_name(std::string_view name) {
     return false;
 }
 
+inline bool is_reserved_keyword(std::string_view word) {
+    static constexpr std::string_view kReserved[] = {
+        "module", "import", "fn",     "export", "let",    "var", "return", "as",
+        "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
+        "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
+        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
+        "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
+        "ref",    "dyn",    "crate",  "super",  "extern",
+    };
+    for (std::string_view r : kReserved) {
+        if (r == word) return true;
+    }
+    return false;
+}
+
+inline bool is_unsupported_primitive_name(std::string_view word) {
+    static constexpr std::string_view kNames[] = {
+        "i128", "isize", "u128",
+    };
+    for (std::string_view n : kNames) {
+        if (n == word) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_keyword_or_unsupported_primitive(std::string_view word) {
+    return is_reserved_keyword(word) || is_unsupported_primitive_name(word);
+}
+
 inline bool is_reserved_generic_struct_name(std::string_view name) {
     if (is_reserved_builtin_type_name(name)) return true;
     for (std::string_view g : {"Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"}) {

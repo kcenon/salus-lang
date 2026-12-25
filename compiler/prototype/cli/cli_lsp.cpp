@@ -442,18 +442,7 @@ bool is_ident_char(char c) {
 }
 
 bool is_reserved_or_unsupported_ident(std::string_view word) {
-    static constexpr std::string_view kReservedOrUnsupported[] = {
-        "module", "import", "fn",        "export",   "let",    "var",     "return", "as",
-        "if",     "else",   "while",     "for",      "loop",   "match",   "mut",    "true",
-        "false",  "struct", "enum",      "impl",     "pub",    "use",     "const",  "constexpr",
-        "static", "break",  "continue",  "self",     "Self",   "type",    "where",  "in",
-        "trait",  "unsafe", "async",     "await",    "move",   "ref",     "dyn",    "crate",
-        "super",  "extern", "i128",   "isize",   "u128",
-    };
-    for (const std::string_view w : kReservedOrUnsupported) {
-        if (w == word) return true;
-    }
-    return false;
+    return salus::is_reserved_keyword_or_unsupported_primitive(word);
 }
 
 bool is_ident_or_utf8(char c) {
@@ -970,6 +959,8 @@ struct ParsedImports {
         std::string local_name;
         bool reexported = false;
         bool has_alias = false;
+        salus::Position member_pos{};
+        salus::Position alias_pos{};
     };
     std::vector<Selected> selections;
     std::vector<std::string> wildcards;
@@ -978,19 +969,34 @@ struct ParsedImports {
 ParsedImports parse_import_info(LspSession& session, const std::string& uri, const std::string& text) {
     ParsedImports info;
     if (const auto prog = get_parsed_program(session, uri, text)) {
+        const auto root = module_root_for(session, uri, session.workspace_root);
         for (const auto& imp : prog->imports) {
             if (!imp.selective() && imp.reexports.empty()) {
+                const auto dot = imp.name.rfind('.');
+                if (dot != std::string::npos) {
+                    const std::string parent = imp.name.substr(0, dot);
+                    const std::string member = imp.name.substr(dot + 1);
+                    if (!resolve_imported_module(session, imp.name, root) &&
+                        resolve_imported_module(session, parent, root)) {
+                        info.selections.push_back(
+                            {parent, member, imp.alias.empty() ? member : imp.alias,
+                             false, !imp.alias.empty(), imp.member_pos, imp.alias_pos});
+                        continue;
+                    }
+                }
                 info.aliases[std::string(imp.qualifier())] = imp.name;
             } else if (!imp.alias.empty()) {
                 info.aliases[imp.alias] = imp.name;
             }
             for (const auto& sel : imp.selections) {
                 info.selections.push_back(
-                    {imp.name, sel.member.name, sel.binding().name, false, !sel.alias.name.empty()});
+                    {imp.name, sel.member.name, sel.binding().name, false,
+                     !sel.alias.name.empty(), sel.member.pos, sel.alias.pos});
             }
             for (const auto& rx : imp.reexports) {
                 info.selections.push_back(
-                    {imp.name, rx.member.name, rx.binding().name, true, !rx.alias.name.empty()});
+                    {imp.name, rx.member.name, rx.binding().name, true,
+                     !rx.alias.name.empty(), rx.member.pos, rx.alias.pos});
             }
             if (imp.wildcard) info.wildcards.push_back(imp.name);
         }
@@ -2838,31 +2844,31 @@ std::map<std::string, std::string> collect_workspace_files(
     return files;
 }
 
-std::optional<std::string> find_ident_range_on_line(const std::string& text, int one_based_line,
-                                                    const std::string& name) {
-    if (one_based_line < 1 || name.empty()) return std::nullopt;
-    int cur_line = 1;
-    std::size_t line_start = 0;
-    while (cur_line < one_based_line && line_start < text.size()) {
-        const auto nl = text.find('\n', line_start);
-        if (nl == std::string::npos) return std::nullopt;
-        line_start = nl + 1;
-        ++cur_line;
+std::optional<std::string> ident_range_at_pos(const std::string& text, salus::Position pos,
+                                                std::string_view name) {
+    if (pos.line < 1 || pos.column < 1 || name.empty()) return std::nullopt;
+    const auto [col, end_col] = token_span_utf16(text, pos.line, pos.column);
+    const auto sep = name.rfind("::");
+    const std::size_t disp_len = (sep == std::string_view::npos) ? name.size() : (name.size() - sep - 2);
+    const int stop = end_col > col ? end_col : (col + static_cast<int>(disp_len));
+    return make_range_json(pos.line - 1, col, stop);
+}
+
+std::optional<std::tuple<int, int, int, int>> parse_range_coords(const std::string& range_json) {
+    const auto parsed = JsonParser(range_json).parse();
+    if (!parsed) return std::nullopt;
+    const auto* st = parsed->get("start");
+    const auto* en = parsed->get("end");
+    if (!st || !en || !st->get("line") || !st->get("character") ||
+        !en->get("line") || !en->get("character")) {
+        return std::nullopt;
     }
-    const auto nl = text.find('\n', line_start);
-    const std::string_view line = std::string_view(text).substr(
-        line_start, nl == std::string::npos ? text.size() - line_start : nl - line_start);
-    std::size_t pos = 0;
-    while ((pos = line.find(name, pos)) != std::string_view::npos) {
-        const bool left_ok = pos == 0 || !is_ident_char(line[pos - 1]);
-        const bool right_ok = pos + name.size() == line.size() || !is_ident_char(line[pos + name.size()]);
-        if (left_ok && right_ok) {
-            return make_range_json(one_based_line - 1, utf8_byte_to_utf16(line, pos),
-                                   utf8_byte_to_utf16(line, pos + name.size()));
-        }
-        pos += name.size();
-    }
-    return std::nullopt;
+    return std::tuple<int, int, int, int>{
+        static_cast<int>(st->get("line")->as_int()),
+        static_cast<int>(st->get("character")->as_int()),
+        static_cast<int>(en->get("line")->as_int()),
+        static_cast<int>(en->get("character")->as_int()),
+    };
 }
 
 std::string mask_salus_comments_and_strings(std::string_view text) {
@@ -2922,46 +2928,21 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
         }
     }
     bool match_bare = std::find(imports.wildcards.begin(), imports.wildcards.end(), module_name) != imports.wildcards.end();
-    bool has_selective = false;
+    bool has_selection_pos = false;
     for (const auto& sel : imports.selections) {
         if (sel.module_name == module_name && sel.orig_name == member) {
-            has_selective = true;
-            if (!sel.has_alias) match_bare = true;
+            if (sel.member_pos.line > 0) {
+                if (const auto r = ident_range_at_pos(text, sel.member_pos, sel.orig_name)) {
+                    ranges.push_back(*r);
+                    has_selection_pos = true;
+                }
+            }
+            if (!sel.reexported && !sel.has_alias) match_bare = true;
         }
     }
-    if (!has_selective && !match_bare) return ranges;
+    if (!has_selection_pos && !match_bare) return ranges;
 
     const std::string masked = mask_salus_comments_and_strings(text);
-    const std::string import_prefix = module_name + ".{";
-    std::size_t ipos = 0;
-    while ((ipos = masked.find(import_prefix, ipos)) != std::string::npos) {
-        const auto close_b = masked.find('}', ipos + import_prefix.size());
-        if (close_b == std::string::npos) break;
-        std::size_t mpos = ipos + import_prefix.size();
-        while ((mpos = masked.find(member, mpos)) != std::string::npos && mpos < close_b) {
-            const bool left_ok = mpos == 0 || !is_ident_char(masked[mpos - 1]);
-            const bool right_ok =
-                mpos + member.size() >= masked.size() || !is_ident_char(masked[mpos + member.size()]);
-            std::size_t prev = mpos;
-            while (prev > ipos && (masked[prev - 1] == ' ' || masked[prev - 1] == '\t')) --prev;
-            const bool is_alias_target =
-                prev >= 2 && masked.compare(prev - 2, 2, "as") == 0 &&
-                (prev == 2 || !is_ident_char(masked[prev - 3]));
-            if (left_ok && right_ok && !is_alias_target) {
-                const auto line_start = text.rfind('\n', mpos);
-                const std::size_t ls = (line_start == std::string::npos) ? 0 : (line_start + 1);
-                const auto nl = text.find('\n', ls);
-                const std::string_view line =
-                    std::string_view(text).substr(ls, (nl == std::string::npos) ? (text.size() - ls) : (nl - ls));
-                const int line_no = static_cast<int>(
-                    std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(mpos), '\n'));
-                ranges.push_back(make_range_json(line_no, utf8_byte_to_utf16(line, mpos - ls),
-                                                 utf8_byte_to_utf16(line, mpos - ls + member.size())));
-            }
-            mpos += member.size();
-        }
-        ipos = close_b + 1;
-    }
 
     if (match_bare) {
         std::set<std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>> local_occ_ranges;
@@ -3017,7 +2998,7 @@ std::string build_workspace_symbols(LspSession& session, const std::string& quer
     auto push_sym = [&](const std::string& name, int kind, const std::string& uri, const std::string& text,
                         salus::Position pos) {
         if (!q_lower.empty() && to_lower_ascii(name).find(q_lower) == std::string::npos) return;
-        const auto rng = find_ident_range_on_line(text, pos.line, name);
+        const auto rng = ident_range_at_pos(text, pos, name);
         const std::string range_json = rng ? *rng
                                            : make_range_json(std::max(0, pos.line - 1), std::max(0, pos.column - 1),
                                                              std::max(0, pos.column - 1) + static_cast<int>(name.size()));
@@ -3473,10 +3454,8 @@ struct CrossFileSymbol {
 
 std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t line_idx,
                                           std::int64_t ch_idx, const std::string* masked_text = nullptr,
-                                          bool* is_import_alias_target = nullptr,
-                                          bool* in_import_brace = nullptr) {
-    if (is_import_alias_target) *is_import_alias_target = false;
-    if (in_import_brace) *in_import_brace = false;
+                                          bool* in_import_stmt = nullptr) {
+    if (in_import_stmt) *in_import_stmt = false;
     const std::string line = line_at(text, line_idx);
     if (line.empty() || ch_idx < 0) return std::nullopt;
     const std::string owned_masked = masked_text ? std::string{} : mask_salus_comments_and_strings(text);
@@ -3496,7 +3475,7 @@ std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t l
     if (end <= start) return std::nullopt;
     if (start >= 2 && mline[start - 1] == ':' && mline[start - 2] == ':') return std::nullopt;
     if (start > 0 && mline[start - 1] == '.') return std::nullopt;
-    if (is_import_alias_target || in_import_brace) {
+    if (in_import_stmt) {
         std::size_t line_abs = 0;
         for (std::int64_t l = 0; l < line_idx && line_abs < masked.size(); ++l) {
             const auto nl = masked.find('\n', line_abs);
@@ -3509,19 +3488,9 @@ std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t l
         const std::size_t abs_start = std::min(line_abs + start, masked.size());
         const auto imp_kw = masked.rfind("import", abs_start);
         const auto semi = masked.rfind(';', abs_start);
-        if (imp_kw != std::string::npos && (semi == std::string::npos || imp_kw > semi)) {
-            const auto open_b = masked.find('{', imp_kw);
-            if (open_b != std::string::npos && open_b < abs_start) {
-                if (in_import_brace) *in_import_brace = true;
-                std::size_t prev = abs_start;
-                while (prev > open_b && (masked[prev - 1] == ' ' || masked[prev - 1] == '\t' ||
-                                         masked[prev - 1] == '\n' || masked[prev - 1] == '\r'))
-                    --prev;
-                if (is_import_alias_target && prev >= open_b + 2 && masked.compare(prev - 2, 2, "as") == 0 &&
-                    (prev == 2 || !is_ident_char(masked[prev - 3]))) {
-                    *is_import_alias_target = true;
-                }
-            }
+        if (imp_kw != std::string::npos && (imp_kw == 0 || !is_ident_char(masked[imp_kw - 1])) &&
+            (semi == std::string::npos || imp_kw > semi)) {
+            *in_import_stmt = true;
         }
     }
     return mline.substr(start, end - start);
@@ -3544,7 +3513,7 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
         if (!found) for (const auto& st : mod->program->structures) if (st.exported && st.name == member_name) { found = st.pos; is_type = true; is_generic_type = st.type_parameter.has_value(); break; }
         if (!found) for (const auto& c : mod->program->constants) if (c.exported && c.name == member_name) { found = c.pos; break; }
         if (!found) return std::nullopt;
-        const auto rng = find_ident_range_on_line(mod->text, found->line, member_name);
+        const auto rng = ident_range_at_pos(mod->text, *found, member_name);
         if (!rng) return std::nullopt;
         return CrossFileSymbol{mod_name, member_name, mod->uri, *rng, is_type, is_generic_type};
     };
@@ -3555,23 +3524,36 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
             if (auto sym = match_exported(it->second, qual->second)) return sym;
         }
     }
-    // Case 1b: cursor on a selectively imported / re-exported / wildcard identifier
-    bool is_alias_target = false;
-    bool in_import_brace = false;
-    if (const auto ident = bare_ident_at(text, line_idx, ch_idx, &masked, &is_alias_target, &in_import_brace)) {
-        if (!is_alias_target) {
-            for (const auto& sel : imports.selections) {
-                const bool match = in_import_brace
-                    ? (sel.orig_name == *ident)
-                    : (!sel.has_alias && sel.local_name == *ident);
-                if (!match) continue;
-                if (auto sym = match_exported(sel.module_name, sel.orig_name)) return sym;
-            }
-            if (!in_import_brace) {
-                for (const auto& wmod : imports.wildcards) {
-                    if (auto sym = match_exported(wmod, *ident)) return sym;
+    // Case 1a: cursor directly on a parsed import selection member (or its explicit alias)
+    for (const auto& sel : imports.selections) {
+        if (sel.has_alias && sel.alias_pos.line > 0) {
+            if (const auto arng = ident_range_at_pos(text, sel.alias_pos, sel.local_name)) {
+                if (const auto parsed_arng = JsonParser(*arng).parse();
+                    parsed_arng && pos_in_range(line_idx, ch_idx, *parsed_arng)) {
+                    return std::nullopt;
                 }
             }
+        }
+        if (sel.member_pos.line > 0) {
+            if (const auto mrng = ident_range_at_pos(text, sel.member_pos, sel.orig_name)) {
+                if (const auto parsed_mrng = JsonParser(*mrng).parse();
+                    parsed_mrng && pos_in_range(line_idx, ch_idx, *parsed_mrng)) {
+                    return match_exported(sel.module_name, sel.orig_name);
+                }
+            }
+        }
+    }
+    // Case 1b: cursor on a bare unaliased selective / dotted-member / wildcard identifier in code
+    bool in_import_stmt = false;
+    if (const auto ident = bare_ident_at(text, line_idx, ch_idx, &masked, &in_import_stmt);
+        ident && !in_import_stmt) {
+        for (const auto& sel : imports.selections) {
+            if (!sel.reexported && !sel.has_alias && sel.local_name == *ident) {
+                if (auto sym = match_exported(sel.module_name, sel.orig_name)) return sym;
+            }
+        }
+        for (const auto& wmod : imports.wildcards) {
+            if (auto sym = match_exported(wmod, *ident)) return sym;
         }
     }
     // Case 2: cursor on an exported declaration in the current file
@@ -3581,7 +3563,7 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
         auto match_decl = [&](const std::string& name, salus::Position pos,
                               bool is_type, bool is_generic_type = false) -> std::optional<CrossFileSymbol> {
             if (pos.line != target_line) return std::nullopt;
-            const auto rng = find_ident_range_on_line(text, pos.line, name);
+            const auto rng = ident_range_at_pos(text, pos, name);
             if (!rng) return std::nullopt;
             // Require cursor column to actually fall within the declaration identifier, not a parameter on the same line.
             const auto parsed_rng = JsonParser(*rng).parse();
@@ -3613,6 +3595,60 @@ bool pos_in_range(std::int64_t line, std::int64_t ch, const Json& range) {
     if (line == sl && ch < sc) return false;
     if (line == el && ch > ec) return false;
     return true;
+}
+
+template <class Emit>
+void collect_decl_file_occurrences(LspSession& session, const CrossFileSymbol& xsym,
+                                   const std::map<std::string, std::string>* ws_files,
+                                   bool include_decl, Emit&& emit) {
+    std::string loaded_decl_text;
+    const std::string* decl_text = nullptr;
+    if (const auto doc_it = session.docs.find(xsym.decl_uri); doc_it != session.docs.end()) {
+        decl_text = &doc_it->second.text;
+    } else if (ws_files) {
+        if (const auto ws_it = ws_files->find(xsym.decl_uri); ws_it != ws_files->end()) {
+            decl_text = &ws_it->second;
+        }
+    }
+    if (!decl_text) {
+        if (const auto p = uri_to_path(xsym.decl_uri)) {
+            if (const auto disk_text = salus::cli::read_file(p->string())) {
+                loaded_decl_text = *disk_text;
+                decl_text = &loaded_decl_text;
+            }
+        }
+    }
+    if (!decl_text) return;
+    const auto decl_coords = parse_range_coords(xsym.decl_range);
+    if (!decl_coords) return;
+    const auto [dsl, dsc, del, dec] = *decl_coords;
+    const auto decl_inspected = JsonParser(inspect_document_json(session, xsym.decl_uri, *decl_text)).parse();
+    if (!decl_inspected || !decl_inspected->get("occurrences") || !decl_inspected->get("symbols")) return;
+    const auto& occs = decl_inspected->get("occurrences")->as_array();
+    const auto& syms = decl_inspected->get("symbols")->as_array();
+    std::optional<std::int64_t> decl_sym;
+    for (const auto& occ : occs) {
+        const auto* rng = occ.get("range");
+        if (!rng || !pos_in_range(dsl, dsc, *rng)) continue;
+        if (occ.get("symbol") && occ.get("symbol")->is_int() && occ.get("symbol")->as_int() >= 0) {
+            decl_sym = occ.get("symbol")->as_int();
+            break;
+        }
+    }
+    if (!decl_sym) return;
+    if (include_decl && static_cast<std::size_t>(*decl_sym) < syms.size() &&
+        syms[static_cast<std::size_t>(*decl_sym)].get("selectionRange")) {
+        emit(json_serialize(*syms[static_cast<std::size_t>(*decl_sym)].get("selectionRange")));
+    }
+    for (const auto& occ : occs) {
+        if (!occ.get("symbol") || !occ.get("symbol")->is_int() || occ.get("symbol")->as_int() != *decl_sym)
+            continue;
+        const auto* rng = occ.get("range");
+        if (!rng) continue;
+        const std::string rs = json_serialize(*rng);
+        if (!include_decl && parse_range_coords(rs) == decl_coords) continue;
+        emit(rs);
+    }
 }
 
 bool apply_content_change(std::string& text, const Json& change) {
@@ -4290,6 +4326,17 @@ int run_lsp(std::istream& in, std::ostream& out) {
                     std::set<std::string> seen_locs;
                     auto add_loc = [&](const std::string& loc_uri, const std::string& range_json) {
                         if (range_json.empty()) return;
+                        if (const auto coords = parse_range_coords(range_json)) {
+                            const auto [sl, sc, el, ec] = *coords;
+                            const std::string key = loc_uri + "|" + std::to_string(sl) + ":" +
+                                                    std::to_string(sc) + "-" + std::to_string(el) + ":" +
+                                                    std::to_string(ec);
+                            if (seen_locs.insert(key).second) {
+                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(loc_uri) +
+                                               ",\"range\":" + make_range_json(sl, sc, el, ec) + "}");
+                            }
+                            return;
+                        }
                         const std::string key = loc_uri + "|" + range_json;
                         if (seen_locs.insert(key).second) {
                             locs.push_back("{\"uri\":" + salus::editor::json_quoted(loc_uri) +
@@ -4329,6 +4376,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 sym.get("selectionRange")
                                     ? json_serialize(*sym.get("selectionRange"))
                                     : std::string{};
+                            const auto decl_coords = parse_range_coords(decl_range);
                             if (include_decl) add_loc(uri, decl_range);
                             for (const auto& occ : occs) {
                                 if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
@@ -4337,7 +4385,9 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 const auto* rng = occ.get("range");
                                 if (!rng) continue;
                                 const std::string rs = json_serialize(*rng);
-                                if (!include_decl && rs == decl_range) continue;
+                                if (!include_decl &&
+                                    (decl_coords ? (parse_range_coords(rs) == decl_coords) : (rs == decl_range)))
+                                    continue;
                                 add_loc(uri, rs);
                             }
                         }
@@ -4348,7 +4398,10 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         if (xsym) {
                             if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
                             const auto root = workspace_scan_root(session, uri);
-                            for (const auto& [f_uri, f_text] : collect_workspace_files(root, session.docs)) {
+                            const auto ws_files = collect_workspace_files(root, session.docs);
+                            collect_decl_file_occurrences(session, *xsym, &ws_files, include_decl,
+                                [&](const std::string& r) { add_loc(xsym->decl_uri, r); });
+                            for (const auto& [f_uri, f_text] : ws_files) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
                                      find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,
@@ -4447,25 +4500,17 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         std::set<std::string> seen;
                         auto push_edit = [&](const std::string& edit_uri, const std::string& range_json) {
                             if (range_json.empty()) return;
-                            if (const auto parsed = JsonParser(range_json).parse()) {
-                                const auto* st = parsed->get("start");
-                                const auto* en = parsed->get("end");
-                                if (st && en && st->get("line") && st->get("character") &&
-                                    en->get("line") && en->get("character")) {
-                                    const int sl = static_cast<int>(st->get("line")->as_int());
-                                    const int sc = static_cast<int>(st->get("character")->as_int());
-                                    const int el = static_cast<int>(en->get("line")->as_int());
-                                    const int ec = static_cast<int>(en->get("character")->as_int());
-                                    const std::string key = edit_uri + "|" + std::to_string(sl) + ":" +
-                                                            std::to_string(sc) + "-" + std::to_string(el) + ":" +
-                                                            std::to_string(ec);
-                                    if (seen.insert(key).second) {
-                                        edits_by_uri[edit_uri].push_back(
-                                            "{\"range\":" + make_range_json(sl, sc, el, ec) + ",\"newText\":" +
-                                            salus::editor::json_quoted(new_name) + "}");
-                                    }
-                                    return;
+                            if (const auto coords = parse_range_coords(range_json)) {
+                                const auto [sl, sc, el, ec] = *coords;
+                                const std::string key = edit_uri + "|" + std::to_string(sl) + ":" +
+                                                        std::to_string(sc) + "-" + std::to_string(el) + ":" +
+                                                        std::to_string(ec);
+                                if (seen.insert(key).second) {
+                                    edits_by_uri[edit_uri].push_back(
+                                        "{\"range\":" + make_range_json(sl, sc, el, ec) + ",\"newText\":" +
+                                        salus::editor::json_quoted(new_name) + "}");
                                 }
+                                return;
                             }
                             const std::string key = edit_uri + "|" + range_json;
                             if (seen.insert(key).second) {
@@ -4554,6 +4599,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 for (const auto& sel : imports.selections) {
                                     if (sel.module_name == xsym->module_name &&
                                         sel.orig_name == xsym->member_name &&
+                                        !sel.reexported &&
                                         !sel.has_alias) {
                                         illegal_import = true;
                                         break;
@@ -4588,7 +4634,10 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         }
                         if (xsym) {
                             push_edit(xsym->decl_uri, xsym->decl_range);
-                            for (const auto& [f_uri, f_text] : get_ws_files()) {
+                            const auto& files = get_ws_files();
+                            collect_decl_file_occurrences(session, *xsym, &files, true,
+                                [&](const std::string& r) { push_edit(xsym->decl_uri, r); });
+                            for (const auto& [f_uri, f_text] : files) {
                                 const auto imports = parse_import_info(session, f_uri, f_text);
                                 for (const auto& r :
                                      find_imported_member_ranges(f_text, imports, xsym->module_name, xsym->member_name,

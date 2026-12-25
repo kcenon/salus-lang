@@ -149,6 +149,7 @@ private:
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
+        std::vector<const Expr*> pending_literals{}; // 구체 break 타입 결정 뒤 검사할 순수 리터럴 값이다.
         std::optional<Position> bare{};   // 처음 만난 값 없는 break의 위치다.
         std::optional<Position> valued{}; // 처음 만난 값 있는 break의 위치다.
     };
@@ -1387,7 +1388,7 @@ private:
 
     std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected);
 
-    std::uint64_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false,
+    std::uint64_t check_const_unsigned(const Expr& e, const Type& expected,
                                        const Scope* locals = nullptr);
 
     std::optional<Type> check_i64_literal(const Expr& e, const Type& expected, bool contextual_duration = true);

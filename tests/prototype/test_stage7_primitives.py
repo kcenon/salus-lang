@@ -1239,6 +1239,249 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertNotEqual(rb.returncode, 0, f"{bad_h_name} unexpectedly succeeded:\n{rb.stdout}")
                 self.assertIn("E_SYNTAX", rb.stderr, bad_h_name)
 
+    def test_stage7a_r7_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. M1, m1, m2, m3 inference fixes across AST/MIR/Native
+            r7_src = (
+                "module r7_infer;\n"
+                "fn main() {\n"
+                "    let n: i32 = 3;\n"
+                "    let a: i64 = (n + 1) as i64;\n"
+                "    let b: i64 = (1 + n) as i64;\n"
+                "    let c: i64 = (n % 2) as i64;\n"
+                "    let d: i64 = (n & 1) as i64;\n"
+                "    let e: i64 = ((n + 1) + 2) as i64;\n"
+                "    io::println(a);\n"
+                "    io::println(b);\n"
+                "    io::println(c);\n"
+                "    io::println(d);\n"
+                "    io::println(e);\n"
+                "    let s: i8 = 3;\n"
+                "    let m1_a: i16 = (loop { if false { break 1; } break s; }) as i16;\n"
+                "    let m1_b: i16 = (loop { if false { break s; } break 1; }) as i16;\n"
+                "    let f: f32 = 2.5;\n"
+                "    let m1_c: f64 = (loop { if false { break 1.5; } break f; }) as f64;\n"
+                "    io::println(m1_a);\n"
+                "    io::println(m1_b);\n"
+                "    io::println(m1_c == 2.5);\n"
+                "    io::println((3 & 7) == s);\n"
+                "    io::println((7 % 4) == s);\n"
+                "    io::println((~0) < s);\n"
+                "    let u: u8 = 255;\n"
+                "    io::println((~0) == u);\n"
+                "    let m3_a: f64 = ((1.5 + 2.5) + f) as f64;\n"
+                "    let m3_b: f64 = (if true { 1.5 + 2.5 } else { f }) as f64;\n"
+                "    let m3_c: f64 = (match true { true => 1.5 + 2.5, false => f }) as f64;\n"
+                "    io::println(m3_a == 6.5);\n"
+                "    io::println(m3_b == 4.0);\n"
+                "    io::println(m3_c == 4.0);\n"
+                "}\n"
+            )
+            r7_file = self.write_case(root, "r7_infer.sal", r7_src)
+            self.assert_three_engines(
+                r7_file,
+                "4\n4\n1\n1\n6\n3\n1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n",
+            )
+
+            bad_loop = self.write_case(
+                root,
+                "bad_loop_r7.sal",
+                "module bad_loop_r7;\nfn main() {\n    let s: i8 = 3;\n    let x: i16 = (loop { if false { break 1000; } break s; }) as i16;\n}\n",
+            )
+            r_bad_loop = self.run_salus("check", str(bad_loop))
+            self.assertNotEqual(r_bad_loop.returncode, 0)
+            self.assertIn("E_TYPE", r_bad_loop.stderr)
+
+            def utf16_col(line_text: str, marker: str, occurrence: int = 0) -> int:
+                idx = -1
+                start = 0
+                for _ in range(occurrence + 1):
+                    idx = line_text.index(marker, start)
+                    start = idx + 1
+                return len(line_text[:idx].encode("utf-16-le")) // 2
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # 2. M2, M4, m4: `'U'` + `export fn U` on same line + bidirectional exporter helper + reference dedup
+            m2_dir = root / "lsp_m2"
+            m2_dir.mkdir()
+            h_lit = m2_dir / "h_lit.sal"
+            h_lit_src = (
+                "module h_lit;\n"
+                "fn c() -> char { 'U' } export fn U() -> i32 { 1 }\n"
+                "fn helper() -> i32 { U() }\n"
+            )
+            h_lit.write_text(h_lit_src, encoding="utf-8")
+            h_lit_uri = h_lit.as_uri()
+            h_lines = h_lit_src.splitlines()
+
+            imp_lit = m2_dir / "imp_lit.sal"
+            imp_lit_src = (
+                "module imp_lit;\n"
+                "import h_lit.{U};\n"
+                "fn main() { io::println(U()); }\n"
+            )
+            imp_lit.write_text(imp_lit_src, encoding="utf-8")
+            imp_lit_uri = imp_lit.as_uri()
+            imp_lines = imp_lit_src.splitlines()
+
+            m2_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m2_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_lit_uri, "languageId": "salus", "version": 1, "text": h_lit_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": imp_lit_uri, "languageId": "salus", "version": 1, "text": imp_lit_src}}},
+                # Cursor on `'U'` -> must not rename
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_lit_uri}, "position": {"line": 1, "character": utf16_col(h_lines[1], "U'")}, "newName": "V"}},
+                # Rename from helper -> i8 must reject; rename to V must target export U (not 'U')
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_lit_uri}, "position": {"line": 2, "character": utf16_col(h_lines[2], "U()")}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_lit_uri}, "position": {"line": 2, "character": utf16_col(h_lines[2], "U()")}, "newName": "V"}},
+                # Importer-initiated rename must update exporter decl + helper()
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": imp_lit_uri}, "position": {"line": 2, "character": utf16_col(imp_lines[2], "U()")}, "newName": "V"}},
+                # Helper-initiated references with includeDeclaration=True must have 4 unique locs (no dup decl)
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/references", "params": {"textDocument": {"uri": h_lit_uri}, "position": {"line": 2, "character": utf16_col(h_lines[2], "U()")}, "context": {"includeDeclaration": True}}},
+                # Importer-initiated references (True and False) must include helper() in h_lit.sal
+                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/references", "params": {"textDocument": {"uri": imp_lit_uri}, "position": {"line": 2, "character": utf16_col(imp_lines[2], "U()")}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 8, "method": "textDocument/references", "params": {"textDocument": {"uri": imp_lit_uri}, "position": {"line": 2, "character": utf16_col(imp_lines[2], "U()")}, "context": {"includeDeclaration": False}}},
+                {"jsonrpc": "2.0", "id": 9, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            u_decl_col = utf16_col(h_lines[1], "U()")
+            u_helper_col = utf16_col(h_lines[2], "U()")
+            expected_h_edits = [(1, u_decl_col, u_decl_col + 1), (2, u_helper_col, u_helper_col + 1)]
+            self.assertIsNone(m2_res[2]["result"], m2_res[2])
+            self.assertIn("error", m2_res[3], m2_res[3])
+            self.assertEqual(m2_res[3]["error"]["code"], -32602)
+            for rid in (4, 5):
+                h_ed = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"], e["range"]["end"]["character"]) for e in m2_res[rid]["result"]["changes"][h_lit_uri])
+                self.assertEqual(h_ed, expected_h_edits, f"rid={rid}: {m2_res[rid]}")
+                self.assertEqual(len(m2_res[rid]["result"]["changes"][imp_lit_uri]), 2, m2_res[rid])
+            refs_helper = m2_res[6]["result"]
+            self.assertEqual(len(refs_helper), 4, refs_helper)
+            refs_imp_true = m2_res[7]["result"]
+            self.assertEqual(len(refs_imp_true), 4, refs_imp_true)
+            refs_imp_false = m2_res[8]["result"]
+            h_false = [(r["range"]["start"]["line"], r["range"]["start"]["character"]) for r in refs_imp_false if r["uri"] == h_lit_uri]
+            self.assertEqual(h_false, [(2, u_helper_col)], refs_imp_false)
+
+            # 3. M3 multi-module aliased same orig_name + m5 whitespace/multiline + m6 dotted single-member & re-export
+            m3_dir = root / "lsp_m3"
+            (m3_dir / "ward").mkdir(parents=True)
+            (m3_dir / "lib").mkdir(parents=True)
+            w_left = m3_dir / "ward" / "left.sal"
+            w_right = m3_dir / "ward" / "right.sal"
+            w_app = m3_dir / "app_ward.sal"
+            w_left_src = "module ward.left;\nexport fn dose(x: i32) -> i32 { x + 1 }\n"
+            w_right_src = "module ward.right;\nexport fn dose(x: i32) -> i32 { x + 2 }\n"
+            w_app_src = (
+                "module app_ward;\n"
+                "import ward.left.{dose as one};\n"
+                "import ward.right.{dose as two};\n"
+                "fn f() -> i32 { one(1) + two(2) }\n"
+            )
+            w_left.write_text(w_left_src, encoding="utf-8")
+            w_right.write_text(w_right_src, encoding="utf-8")
+            w_app.write_text(w_app_src, encoding="utf-8")
+            w_left_uri, w_right_uri, w_app_uri = w_left.as_uri(), w_right.as_uri(), w_app.as_uri()
+            w_app_lines = w_app_src.splitlines()
+
+            m5_a = m3_dir / "m5_space.sal"
+            m5_a_src = "module m5_space;\nimport ward.right. {dose};\nfn g() -> i32 { dose(3) }\n"
+            m5_b = m3_dir / "m5_multi.sal"
+            m5_b_src = "module m5_multi;\nimport ward.right.{dose as\n                   dose};\nfn g() -> i32 { dose(4) }\n"
+            m5_a.write_text(m5_a_src, encoding="utf-8")
+            m5_b.write_text(m5_b_src, encoding="utf-8")
+            m5_a_uri, m5_b_uri = m5_a.as_uri(), m5_b.as_uri()
+
+            lib_now = m3_dir / "lib" / "now.sal"
+            lib_now_src = "module lib.now;\nexport fn seven() -> i32 { 7 }\nexport fn pub_fn() -> i32 { 1 }\n"
+            lib_now.write_text(lib_now_src, encoding="utf-8")
+            lib_now_uri = lib_now.as_uri()
+
+            dot_imp = m3_dir / "dot_imp.sal"
+            dot_imp_src = "module dot_imp;\nimport lib.now.seven;\nfn main() { io::println(seven()); }\n"
+            dot_imp.write_text(dot_imp_src, encoding="utf-8")
+            dot_imp_uri = dot_imp.as_uri()
+
+            reex_p = m3_dir / "reex.sal"
+            reex_src = "module reex;\nexport import lib.now.{pub_fn};\nfn main() {}\n"
+            reex_p.write_text(reex_src, encoding="utf-8")
+            reex_uri = reex_p.as_uri()
+
+            m3_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_dir.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_app_uri, "languageId": "salus", "version": 1, "text": w_app_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": w_right_uri, "languageId": "salus", "version": 1, "text": w_right_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": lib_now_uri, "languageId": "salus", "version": 1, "text": lib_now_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": dot_imp_uri, "languageId": "salus", "version": 1, "text": dot_imp_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": reex_uri, "languageId": "salus", "version": 1, "text": reex_src}}},
+                # M3 + m5: rename `dose` inside second import `ward.right.{dose as two}`
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": w_app_uri}, "position": {"line": 2, "character": utf16_col(w_app_lines[2], "dose")}, "newName": "calc"}},
+                # m6: dotted `import lib.now.seven;` rejects rename to `i8`, allows rename to `eight`
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": lib_now_uri}, "position": {"line": 1, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": lib_now_uri}, "position": {"line": 1, "character": 10}, "newName": "eight"}},
+                # m6: re-export `export import lib.now.{pub_fn};` exempt from reserved-selection error
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": lib_now_uri}, "position": {"line": 2, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            changes_m3 = m3_res[2]["result"]["changes"]
+            self.assertNotIn(w_left_uri, changes_m3, changes_m3)
+            self.assertIn(w_right_uri, changes_m3, changes_m3)
+            self.assertEqual([(e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in changes_m3[w_app_uri]], [(2, 19)], changes_m3)
+            self.assertEqual(sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in changes_m3[m5_a_uri]), [(1, 20), (2, 16)], changes_m3)
+            self.assertEqual([(e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in changes_m3[m5_b_uri]], [(1, 19)], changes_m3)
+
+            self.assertIn("error", m3_res[3], m3_res[3])
+            self.assertEqual(m3_res[3]["error"]["code"], -32602)
+            dot_edits = sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in m3_res[4]["result"]["changes"][dot_imp_uri])
+            self.assertEqual(dot_edits, [(1, 15), (2, 24)], m3_res[4])
+            self.assertIn("result", m3_res[5], m3_res[5])
+            self.assertEqual([(e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in m3_res[5]["result"]["changes"][reex_uri]], [(1, utf16_col(reex_src.splitlines()[1], "pub_fn"))], m3_res[5])
+
+            # 4. m7: bindgen keyword sanitization + identifier checks
+            bg_kw = root / "kw.h"
+            bg_kw.write_text("void f(short in, int8_t type);\nvoid g(short in, short in_);\n", encoding="utf-8")
+            r_kw = self.run_salus("bindgen", str(bg_kw))
+            self.assertEqual(r_kw.returncode, 0, r_kw.stderr)
+            self.assertIn("fn f(in_: i16, type_: i8);", r_kw.stdout)
+            self.assertIn("fn g(in_1: i16, in_: i16);", r_kw.stdout)
+            gen_sal = self.write_case(root, "gen_kw.sal", r_kw.stdout)
+            r_chk = self.run_salus("check", "--library", str(gen_sal))
+            self.assertEqual(r_chk.returncode, 0, r_chk.stderr)
+
+            for bad_name, bad_text in (
+                ("bad_fn.h", "short 2bad(void);\n"),
+                ("bad_tag.h", "void f(struct 123 *v);\n"),
+                ("bad_opaque.h", "struct 123;\n"),
+            ):
+                p = self.write_case(root, bad_name, bad_text)
+                rb = self.run_salus("bindgen", str(p))
+                self.assertNotEqual(rb.returncode, 0, f"{bad_name} succeeded:\n{rb.stdout}")
+                self.assertIn("E_SYNTAX", rb.stderr, bad_name)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

@@ -53,29 +53,12 @@ void append_utf8(std::string& out, std::uint32_t cp) {
 // 현재 지원하는 키워드와 향후 문법을 위해 예약한 키워드를 함께 검사한다.
 // 어느 쪽이든 프로그램의 식별자로 쓸 수 없다.
 bool is_reserved(std::string_view word) {
-    static constexpr std::string_view kReserved[] = {
-        "module", "import", "fn",     "export", "let",    "var", "return", "as",
-        "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
-        "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
-        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
-        "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
-        "ref",    "dyn",    "crate",  "super",  "extern",
-    };
-    for (std::string_view r : kReserved) {
-        if (r == word) return true;
-    }
-    return false;
+    return salus::is_reserved_keyword(word);
 }
 
 // 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
 bool is_unsupported_primitive(std::string_view word) {
-    static constexpr std::string_view kNames[] = {
-        "i128", "isize", "u128",
-    };
-    for (std::string_view n : kNames) {
-        if (n == word) return true;
-    }
-    return false;
+    return salus::is_unsupported_primitive_name(word);
 }
 
 // ---------------------------------------------------------------------------

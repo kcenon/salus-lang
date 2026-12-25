@@ -957,4 +957,52 @@ bool is_integer_literal_tree(const Expr& e) {
     return is_bare_integer(e);
 }
 
+bool is_float_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return (e.text == "-" || e.text == "+") && !e.args.empty() &&
+               is_float_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary &&
+        (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/")) {
+        return e.args.size() == 2 && is_float_literal_tree(e.args[0]) && is_float_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+        return !e.body.back().values.empty() && is_float_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
+        return is_float_literal_tree(e.args[1]) && is_float_literal_tree(e.args[2]);
+    }
+    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
+        return !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return arm.value < e.args.size() && is_float_literal_tree(e.args[arm.value]);
+        });
+    }
+    return e.kind == Expr::Kind::Number;
+}
+
+bool is_pure_integer_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
+               is_pure_integer_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+        return e.args.size() == 2 && is_pure_integer_literal_tree(e.args[0]) &&
+               is_pure_integer_literal_tree(e.args[1]);
+    }
+    return is_bare_integer(e);
+}
+
+bool is_pure_float_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return (e.text == "-" || e.text == "+") && !e.args.empty() &&
+               is_pure_float_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary &&
+        (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/")) {
+        return e.args.size() == 2 && is_pure_float_literal_tree(e.args[0]) &&
+               is_pure_float_literal_tree(e.args[1]);
+    }
+    return e.kind == Expr::Kind::Number;
+}
+
 } // namespace salus::engine_detail
