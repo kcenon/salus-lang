@@ -456,15 +456,22 @@ bool is_ident_or_utf8(char c) {
 }
 
 bool is_ascii_ws(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
 }
 
 bool preceded_by_member_sep(const std::string& masked, std::size_t abs_pos) {
     std::size_t p = std::min(abs_pos, masked.size());
     while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
-    if (p > 0 && masked[p - 1] == '.') return true;
+    if (p > 0 && masked[p - 1] == '.' && !(p >= 2 && masked[p - 2] == '.')) return true;
     if (p >= 2 && masked[p - 1] == ':' && masked[p - 2] == ':') return true;
     return false;
+}
+
+bool followed_by_single_colon(const std::string& masked, std::size_t abs_end) {
+    std::size_t after = std::min(abs_end, masked.size());
+    while (after < masked.size() && is_ascii_ws(masked[after])) ++after;
+    return after < masked.size() && masked[after] == ':' &&
+           (after + 1 >= masked.size() || masked[after + 1] != ':');
 }
 
 std::string line_at(const std::string& text, std::int64_t target_line) {
@@ -733,6 +740,33 @@ struct LspSession {
     std::uint64_t global_rev = 1;
 };
 
+const std::pair<const std::string, LspSession::CachedDoc>* find_canonical_open_doc(
+    const LspSession& session, const std::string& target_key,
+    const std::string* preferred_uri = nullptr) {
+    const std::pair<const std::string, LspSession::CachedDoc>* best = nullptr;
+    for (const auto& entry : session.docs) {
+        if (canonical_uri_key(entry.first) != target_key) continue;
+        if (!best) {
+            best = &entry;
+            continue;
+        }
+        if (entry.second.rev != best->second.rev) {
+            if (entry.second.rev > best->second.rev) best = &entry;
+            continue;
+        }
+        if (preferred_uri) {
+            const bool cur_pref = (entry.first == *preferred_uri);
+            const bool best_pref = (best->first == *preferred_uri);
+            if (cur_pref != best_pref) {
+                if (cur_pref) best = &entry;
+                continue;
+            }
+        }
+        if (entry.first < best->first) best = &entry;
+    }
+    return best;
+}
+
 bool is_same_or_under_key(std::string_view file_key, std::string_view dir_key) {
     if (dir_key.empty()) return false;
     if (file_key == dir_key) return true;
@@ -860,18 +894,10 @@ std::optional<std::filesystem::path> module_root_for(
         std::shared_ptr<const salus::Program> prog;
         std::optional<std::string> source_text;
         bool in_open_docs = false;
-        for (const auto& [doc_uri, doc] : session.docs) {
-            bool matches = (doc_uri == uri);
-            if (!matches) {
-                if (const auto dp = uri_to_path(doc_uri)) {
-                    matches = (normalize_path_key(*dp) == target_key);
-                }
-            }
-            if (!matches) continue;
+        if (const auto* best_doc = find_canonical_open_doc(session, target_key)) {
             in_open_docs = true;
-            source_text = doc.text;
-            prog = get_parsed_program(session, doc_uri, doc.text);
-            break;
+            source_text = best_doc->second.text;
+            prog = get_parsed_program(session, best_doc->first, best_doc->second.text);
         }
         if (!in_open_docs) {
             std::error_code ec;
@@ -959,10 +985,24 @@ struct ResolvedModuleView {
 salus::modules::Reader make_doc_reader(const LspSession& session) {
     std::unordered_map<std::string, std::string> open_by_path;
     open_by_path.reserve(session.docs.size() * 2);
-    for (const auto& [doc_uri, doc] : session.docs) {
-        if (const auto p = uri_to_path(doc_uri)) {
-            open_by_path.emplace(normalize_path_key(*p), doc.text);
-            open_by_path.emplace(p->lexically_normal().generic_string(), doc.text);
+    std::unordered_map<std::string, const std::pair<const std::string, LspSession::CachedDoc>*> best_by_key;
+    for (const auto& entry : session.docs) {
+        if (const auto p = uri_to_path(entry.first)) {
+            const std::string key = normalize_path_key(*p);
+            const auto [it, inserted] = best_by_key.emplace(key, &entry);
+            if (!inserted) {
+                if (entry.second.rev != it->second->second.rev) {
+                    if (entry.second.rev > it->second->second.rev) it->second = &entry;
+                } else if (entry.first < it->second->first) {
+                    it->second = &entry;
+                }
+            }
+        }
+    }
+    for (const auto& [key, entry] : best_by_key) {
+        open_by_path.emplace(key, entry->second.text);
+        if (const auto p = uri_to_path(entry->first)) {
+            open_by_path.emplace(p->lexically_normal().generic_string(), entry->second.text);
         }
     }
     return [open_by_path = std::move(open_by_path)](const std::string& raw_path) -> std::optional<std::string> {
@@ -986,17 +1026,13 @@ bool same_document_uri(std::string_view a, std::string_view b) {
 
 std::string resolve_open_or_file_uri(const LspSession& session, const std::filesystem::path& p) {
     const std::string key = normalize_path_key(p);
-    for (const auto& [doc_uri, unused_doc] : session.docs) {
-        (void)unused_doc;
-        if (const auto dp = uri_to_path(doc_uri); dp && normalize_path_key(*dp) == key) {
-            return doc_uri;
-        }
-    }
+    if (const auto* best = find_canonical_open_doc(session, key)) return best->first;
     return path_to_uri(p, false);
 }
 
 std::optional<ResolvedModuleView> resolve_imported_module(
-    LspSession& session, const std::string& mod_name, const std::optional<std::filesystem::path>& root) {
+    LspSession& session, const std::string& mod_name, const std::optional<std::filesystem::path>& root,
+    bool allow_workspace_fallback = true) {
     if (mod_name.empty()) return std::nullopt;
     std::vector<std::filesystem::path> candidates;
     if (mod_name.starts_with("salus.")) {
@@ -1006,21 +1042,19 @@ std::optional<ResolvedModuleView> resolve_imported_module(
     } else if (!salus::is_library_import(mod_name)) {
         const std::filesystem::path rel = module_relative_file(mod_name);
         if (root) candidates.push_back(*root / rel);
-        if (session.workspace_root && session.workspace_root != root) {
+        if (allow_workspace_fallback && session.workspace_root && session.workspace_root != root) {
             candidates.push_back(*session.workspace_root / rel);
         }
     }
 
     for (const auto& cand : candidates) {
         const std::string key = normalize_path_key(cand);
-        // Prefer open unsaved buffer in session.docs when present.
-        for (const auto& [doc_uri, doc] : session.docs) {
-            if (const auto dp = uri_to_path(doc_uri); dp && normalize_path_key(*dp) == key) {
-                if (auto prog = get_parsed_program(session, doc_uri, doc.text)) {
-                    return ResolvedModuleView{doc_uri, cand.string(), doc.text, std::move(prog)};
-                }
-                return std::nullopt;
+        // Prefer canonical highest-revision open unsaved buffer in session.docs when present.
+        if (const auto* best = find_canonical_open_doc(session, key)) {
+            if (auto prog = get_parsed_program(session, best->first, best->second.text)) {
+                return ResolvedModuleView{best->first, cand.string(), best->second.text, std::move(prog)};
             }
+            return std::nullopt;
         }
         std::error_code ec;
         if (!std::filesystem::is_regular_file(cand, ec) || ec) continue;
@@ -1070,8 +1104,12 @@ ParsedImports parse_import_info(LspSession& session, const std::string& uri, con
                 if (dot != std::string::npos) {
                     const std::string parent = imp.name.substr(0, dot);
                     const std::string member = imp.name.substr(dot + 1);
-                    if (!resolve_imported_module(session, imp.name, root) &&
-                        resolve_imported_module(session, parent, root)) {
+                    const bool local_mod = resolve_imported_module(session, imp.name, root, false).has_value();
+                    const bool local_parent =
+                        !local_mod && resolve_imported_module(session, parent, root, false).has_value();
+                    if (local_parent ||
+                        (!local_mod && !resolve_imported_module(session, imp.name, root, true) &&
+                         resolve_imported_module(session, parent, root, true))) {
                         info.selections.push_back(
                             {parent, member, imp.alias.empty() ? member : imp.alias,
                              false, !imp.alias.empty(), imp.member_pos, imp.alias_pos});
@@ -2957,10 +2995,13 @@ std::map<std::string, std::string> collect_workspace_files(
         const auto cit = chosen_open.find(ckey);
         bool pick = (cit == chosen_open.end());
         if (!pick) {
-            const bool cur_pref = preferred_uri && u == *preferred_uri;
-            const bool old_pref = preferred_uri && cit->second.first == *preferred_uri;
-            if (cur_pref && !old_pref) pick = true;
-            else if (!old_pref && doc->rev > cit->second.second) pick = true;
+            if (doc->rev != cit->second.second) {
+                pick = doc->rev > cit->second.second;
+            } else {
+                const bool cur_pref = preferred_uri && u == *preferred_uri;
+                const bool old_pref = preferred_uri && cit->second.first == *preferred_uri;
+                if (cur_pref && !old_pref) pick = true;
+            }
         }
         if (pick) {
             if (const auto prev = canon_to_uri.find(ckey); prev != canon_to_uri.end() && prev->second != u) {
@@ -3225,11 +3266,7 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
                 if (is_inside_statement_keyword(masked, abs, "import") ||
                     is_inside_statement_keyword(masked, abs, "module"))
                     return;
-                std::size_t after = pos + xsym.member_name.size();
-                while (after < code_line.size() && (code_line[after] == ' ' || code_line[after] == '\t')) ++after;
-                if (after < code_line.size() && code_line[after] == ':' &&
-                    (after + 1 >= code_line.size() || code_line[after + 1] != ':'))
-                    return;
+                if (followed_by_single_colon(masked, abs + xsym.member_name.size())) return;
                 const int sc = utf8_byte_to_utf16(line, pos);
                 const int ec = utf8_byte_to_utf16(line, pos + xsym.member_name.size());
                 if (local_occ_ranges.contains({line_no, sc, line_no, ec})) return;
@@ -3723,6 +3760,8 @@ std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t l
     }
     const std::size_t abs_start = std::min(line_abs + start, masked.size());
     if (preceded_by_member_sep(masked, abs_start)) return std::nullopt;
+    const std::size_t abs_end = std::min(line_abs + end, masked.size());
+    if (followed_by_single_colon(masked, abs_end)) return std::nullopt;
     if (in_import_stmt) {
         if (is_inside_statement_keyword(masked, abs_start, "import") ||
             is_inside_statement_keyword(masked, abs_start, "module")) {
@@ -3829,27 +3868,20 @@ void collect_decl_file_occurrences(LspSession& session, const CrossFileSymbol& x
                                    bool include_decl, Emit&& emit) {
     std::string loaded_decl_text;
     const std::string* decl_text = nullptr;
+    std::string inspect_uri = xsym.decl_uri;
     const std::string decl_key = canonical_uri_key(xsym.decl_uri);
-    if (const auto doc_it = session.docs.find(xsym.decl_uri); doc_it != session.docs.end()) {
-        decl_text = &doc_it->second.text;
-    } else {
-        const LspSession::CachedDoc* best_doc = nullptr;
-        for (const auto& [du, doc] : session.docs) {
-            if (canonical_uri_key(du) == decl_key && (!best_doc || doc.rev > best_doc->rev)) {
-                best_doc = &doc;
-            }
-        }
-        if (best_doc) {
-            decl_text = &best_doc->text;
-        } else if (ws_files) {
-            if (const auto ws_it = ws_files->find(xsym.decl_uri); ws_it != ws_files->end()) {
-                decl_text = &ws_it->second;
-            } else {
-                for (const auto& [wu, wtext] : *ws_files) {
-                    if (canonical_uri_key(wu) == decl_key) {
-                        decl_text = &wtext;
-                        break;
-                    }
+    if (const auto* best_doc = find_canonical_open_doc(session, decl_key)) {
+        decl_text = &best_doc->second.text;
+        inspect_uri = best_doc->first;
+    } else if (ws_files) {
+        if (const auto ws_it = ws_files->find(xsym.decl_uri); ws_it != ws_files->end()) {
+            decl_text = &ws_it->second;
+        } else {
+            for (const auto& [wu, wtext] : *ws_files) {
+                if (canonical_uri_key(wu) == decl_key) {
+                    decl_text = &wtext;
+                    inspect_uri = wu;
+                    break;
                 }
             }
         }
@@ -3866,7 +3898,7 @@ void collect_decl_file_occurrences(LspSession& session, const CrossFileSymbol& x
     const auto decl_coords = parse_range_coords(xsym.decl_range);
     if (!decl_coords) return;
     const auto [dsl, dsc, del, dec] = *decl_coords;
-    const auto decl_inspected = JsonParser(inspect_document_json(session, xsym.decl_uri, *decl_text)).parse();
+    const auto decl_inspected = JsonParser(inspect_document_json(session, inspect_uri, *decl_text)).parse();
     if (!decl_inspected || !decl_inspected->get("occurrences") || !decl_inspected->get("symbols")) return;
     const auto& occs = decl_inspected->get("occurrences")->as_array();
     const auto& syms = decl_inspected->get("symbols")->as_array();

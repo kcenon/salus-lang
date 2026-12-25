@@ -1375,6 +1375,8 @@ private:
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr);
 
+    Type retype_literal_expr(const Expr& e, bool want_i32, const Type* expect);
+
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
         return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }
@@ -1996,6 +1998,7 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     bool in_phi_map_ = false;
+    bool retyping_literal_tree_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.

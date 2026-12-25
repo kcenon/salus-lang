@@ -4,6 +4,8 @@
 #include "replay_fingerprint.hpp"
 #include "syntax.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -989,6 +992,22 @@ int bindgen_command(int argc, char** argv) {
         std::optional<std::string> mapped;
         bool known_unsupported = false;
         std::optional<std::string> struct_tag{};
+        std::string c_compat{};
+    };
+
+    auto canonical_c_int_kind = []<typename T>() -> std::string {
+        if constexpr (std::is_same_v<T, signed char>) return "schar";
+        else if constexpr (std::is_same_v<T, unsigned char>) return "uchar";
+        else if constexpr (std::is_same_v<T, char>) return "char";
+        else if constexpr (std::is_same_v<T, short>) return "short";
+        else if constexpr (std::is_same_v<T, unsigned short>) return "ushort";
+        else if constexpr (std::is_same_v<T, int>) return "int";
+        else if constexpr (std::is_same_v<T, unsigned int>) return "uint";
+        else if constexpr (std::is_same_v<T, long>) return "long";
+        else if constexpr (std::is_same_v<T, unsigned long>) return "ulong";
+        else if constexpr (std::is_same_v<T, long long>) return "llong";
+        else if constexpr (std::is_same_v<T, unsigned long long>) return "ullong";
+        return "unknown";
     };
 
     auto map_c_type = [&](std::string raw, int line, bool emit_diag = true) -> CTypeMap {
@@ -1027,6 +1046,7 @@ int bindgen_command(int argc, char** argv) {
         };
         bool is_ptr = (stars == 1);
         bool is_const = false;
+        bool is_volatile = false;
         std::vector<std::string> base_tokens;
         if (is_ptr) {
             for (std::size_t k = star_pos + 1; k < tokens.size(); ++k) {
@@ -1037,6 +1057,7 @@ int bindgen_command(int argc, char** argv) {
             }
             for (std::size_t k = 0; k < star_pos; ++k) {
                 if (tokens[k] == "const") is_const = true;
+                else if (tokens[k] == "volatile") is_volatile = true;
                 else if (!is_qualifier(tokens[k])) base_tokens.push_back(tokens[k]);
             }
         } else {
@@ -1048,23 +1069,50 @@ int bindgen_command(int argc, char** argv) {
             return t == "signed" || t == "unsigned" || t == "char" || t == "short" || t == "int" || t == "long";
         };
         std::string base;
+        std::string c_base;
         std::optional<std::string> struct_tag;
         if (base_tokens.size() == 1 && !is_int_spec(base_tokens[0])) {
             const std::string& bk = base_tokens[0];
-            if (bk == "void") base = is_ptr ? "u8" : "void";
-            else if (bk == "int32_t") base = "i32";
-            else if (bk == "int64_t") base = "i64";
-            else if (bk == "size_t") base = "usize";
-            else if (bk == "int8_t") base = "i8";
-            else if (bk == "int16_t") base = "i16";
-            else if (bk == "uint8_t") base = "u8";
-            else if (bk == "uint16_t") base = "u16";
-            else if (bk == "uint32_t") base = "u32";
-            else if (bk == "uint64_t") base = "u64";
-            else if (bk == "double") base = "f64";
-            else if (bk == "float") base = "f32";
-            else if (bk == "bool" || bk == "_Bool") base = "bool";
-            else {
+            if (bk == "void") {
+                base = is_ptr ? "u8" : "void";
+                c_base = "void";
+            } else if (bk == "int32_t") {
+                base = "i32";
+                c_base = canonical_c_int_kind.template operator()<std::int32_t>();
+            } else if (bk == "int64_t") {
+                base = "i64";
+                c_base = canonical_c_int_kind.template operator()<std::int64_t>();
+            } else if (bk == "size_t") {
+                base = "usize";
+                c_base = canonical_c_int_kind.template operator()<std::size_t>();
+            } else if (bk == "int8_t") {
+                base = "i8";
+                c_base = canonical_c_int_kind.template operator()<std::int8_t>();
+            } else if (bk == "int16_t") {
+                base = "i16";
+                c_base = canonical_c_int_kind.template operator()<std::int16_t>();
+            } else if (bk == "uint8_t") {
+                base = "u8";
+                c_base = canonical_c_int_kind.template operator()<std::uint8_t>();
+            } else if (bk == "uint16_t") {
+                base = "u16";
+                c_base = canonical_c_int_kind.template operator()<std::uint16_t>();
+            } else if (bk == "uint32_t") {
+                base = "u32";
+                c_base = canonical_c_int_kind.template operator()<std::uint32_t>();
+            } else if (bk == "uint64_t") {
+                base = "u64";
+                c_base = canonical_c_int_kind.template operator()<std::uint64_t>();
+            } else if (bk == "double") {
+                base = "f64";
+                c_base = "double";
+            } else if (bk == "float") {
+                base = "f32";
+                c_base = "float";
+            } else if (bk == "bool" || bk == "_Bool") {
+                base = "bool";
+                c_base = "bool";
+            } else {
                 if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
                 return {std::nullopt, is_c_keyword(bk)};
             }
@@ -1084,6 +1132,7 @@ int bindgen_command(int argc, char** argv) {
             }
             base = base_tokens[1];
             struct_tag = base;
+            c_base = "struct:" + base_tokens[1];
         } else if (!base_tokens.empty() && std::ranges::all_of(base_tokens, is_int_spec)) {
             int n_signed = 0, n_unsigned = 0, n_char = 0, n_short = 0, n_int = 0, n_long = 0;
             for (const auto& t : base_tokens) {
@@ -1102,9 +1151,13 @@ int bindgen_command(int argc, char** argv) {
                 return {std::nullopt, true};
             }
             if (n_char) {
-                if (n_signed) base = "i8";
-                else if (n_unsigned || is_ptr) base = "u8";
-                else {
+                if (n_signed) {
+                    base = "i8";
+                    c_base = "schar";
+                } else if (n_unsigned || is_ptr) {
+                    base = "u8";
+                    c_base = n_unsigned ? "uchar" : "char";
+                } else {
                     if (emit_diag)
                         report(path, {{line, 1}, "E_SYNTAX",
                                       "plain C 'char' by value has target-dependent signedness; use 'signed char'/'int8_t' (i8) or 'unsigned char'/'uint8_t' (u8) in bindgen"});
@@ -1112,18 +1165,26 @@ int bindgen_command(int argc, char** argv) {
                 }
             } else if (n_short) {
                 base = n_unsigned ? "u16" : "i16";
+                c_base = n_unsigned ? "ushort" : "short";
             } else if (n_long) {
                 base = n_unsigned ? "u64" : "i64";
+                if (n_long == 1) c_base = n_unsigned ? "ulong" : "long";
+                else c_base = n_unsigned ? "ullong" : "llong";
             } else {
                 base = n_unsigned ? "u32" : "i32";
+                c_base = n_unsigned ? "uint" : "int";
             }
         } else {
             const bool all_kw = !base_tokens.empty() && std::ranges::all_of(base_tokens, is_c_keyword);
             if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
             return {std::nullopt, all_kw};
         }
-        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false, struct_tag};
-        return {base, false, struct_tag};
+        std::string c_compat = is_ptr
+            ? ("ptr[" + std::string(is_const ? "const " : "") + std::string(is_volatile ? "volatile " : "") + "]" +
+               c_base)
+            : c_base;
+        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false, struct_tag, std::move(c_compat)};
+        return {base, false, struct_tag, std::move(c_compat)};
     };
 
     struct Decl {
@@ -1131,6 +1192,8 @@ int bindgen_command(int argc, char** argv) {
         int line;
         std::vector<std::pair<std::string, std::string>> params;
         std::string ret;
+        std::vector<std::string> param_c_compat;
+        std::string ret_c_compat;
     };
     std::vector<Decl> decls;
     std::set<std::string> opaque_structs;
@@ -1183,7 +1246,7 @@ int bindgen_command(int argc, char** argv) {
         if (!ret_mapped.mapped) return exit_diagnosed;
         if (ret_mapped.struct_tag) opaque_structs.insert(*ret_mapped.struct_tag);
 
-        Decl d{fn_name, line_no, {}, *ret_mapped.mapped};
+        Decl d{fn_name, line_no, {}, *ret_mapped.mapped, {}, ret_mapped.c_compat};
         const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
         if (!params_raw.empty() && params_raw != "void") {
             std::vector<std::pair<std::string, std::string>> raw_params;
@@ -1209,6 +1272,7 @@ int bindgen_command(int argc, char** argv) {
                     }
                     if (bare.struct_tag) opaque_structs.insert(*bare.struct_tag);
                     raw_params.emplace_back("", *bare.mapped);
+                    d.param_c_compat.push_back(bare.c_compat);
                 } else if (bare.known_unsupported) {
                     (void)map_c_type(p, line_no, true);
                     return exit_diagnosed;
@@ -1233,6 +1297,7 @@ int bindgen_command(int argc, char** argv) {
                     if (ptype.struct_tag) opaque_structs.insert(*ptype.struct_tag);
                     if (!salus::is_reserved_keyword_or_unsupported_primitive(pname)) used_names.insert(pname);
                     raw_params.emplace_back(pname, *ptype.mapped);
+                    d.param_c_compat.push_back(ptype.c_compat);
                 }
                 if (comma == std::string::npos) break;
                 pos = comma + 1;
@@ -1258,15 +1323,7 @@ int bindgen_command(int argc, char** argv) {
         bool duplicate = false;
         for (const auto& prev : decls) {
             if (prev.name != d.name) continue;
-            bool same_sig = (prev.ret == d.ret && prev.params.size() == d.params.size());
-            if (same_sig) {
-                for (std::size_t pi = 0; pi < prev.params.size(); ++pi) {
-                    if (prev.params[pi].second != d.params[pi].second) {
-                        same_sig = false;
-                        break;
-                    }
-                }
-            }
+            const bool same_sig = (prev.ret_c_compat == d.ret_c_compat && prev.param_c_compat == d.param_c_compat);
             if (!same_sig) {
                 report(path, {{line_no, 1}, "E_SYNTAX",
                               "conflicting C prototype redeclaration for '" + d.name + "' in bindgen"});

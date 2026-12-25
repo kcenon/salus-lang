@@ -1776,7 +1776,7 @@ class Stage7PrimitivesTests(unittest.TestCase):
                     "        1\n"
                     "    } else { 5 % 2 };\n"
                     "}\n",
-                    "E_",
+                    "Phi.map closure calls `step`, which can write output",
                 ),
                 (
                     "c1_phi_loop.sal",
@@ -1796,7 +1796,46 @@ class Stage7PrimitivesTests(unittest.TestCase):
                     "        }\n"
                     "    } else { 5 % 2 };\n"
                     "}\n",
-                    "E_",
+                    "Phi.map closure calls `step`, which can write output",
+                ),
+                (
+                    "c1_phi_match.sal",
+                    "module c1_phi_match;\n"
+                    "fn main() {\n"
+                    "    let _ = match true {\n"
+                    "        true => {\n"
+                    "            let p: Phi<i32> = Phi::new(4);\n"
+                    "            let _ = p.map(|v| {\n"
+                    "                fn step(n: i32) -> i32 {\n"
+                    "                    io::println(n);\n"
+                    "                    n\n"
+                    "                }\n"
+                    "                step(v)\n"
+                    "            });\n"
+                    "            1\n"
+                    "        },\n"
+                    "        false => 5 % 2\n"
+                    "    };\n"
+                    "}\n",
+                    "Phi.map closure calls `step`, which can write output",
+                ),
+                (
+                    "c1_phi_binary.sal",
+                    "module c1_phi_binary;\n"
+                    "fn main() {\n"
+                    "    let _ = ({\n"
+                    "        let p: Phi<i32> = Phi::new(4);\n"
+                    "        let _ = p.map(|v| {\n"
+                    "            fn step(n: i32) -> i32 {\n"
+                    "                io::println(n);\n"
+                    "                n\n"
+                    "            }\n"
+                    "            step(v)\n"
+                    "        });\n"
+                    "        1\n"
+                    "    }) + (5 % 2);\n"
+                    "}\n",
+                    "Phi.map closure calls `step`, which can write output",
                 ),
                 (
                     "c1_assert_if.sal",
@@ -1811,7 +1850,40 @@ class Stage7PrimitivesTests(unittest.TestCase):
                     "        1\n"
                     "    } else { 5 % 2 };\n"
                     "}\n",
-                    "E_",
+                    "contract predicate calls `noisy`, which can write output",
+                ),
+                (
+                    "c1_assert_match.sal",
+                    "module c1_assert_match;\n"
+                    "fn main() {\n"
+                    "    let _ = match true {\n"
+                    "        true => {\n"
+                    "            fn noisy() -> bool {\n"
+                    "                io::println(1);\n"
+                    "                true\n"
+                    "            }\n"
+                    "            assert(noisy());\n"
+                    "            1\n"
+                    "        },\n"
+                    "        false => 5 % 2\n"
+                    "    };\n"
+                    "}\n",
+                    "contract predicate calls `noisy`, which can write output",
+                ),
+                (
+                    "c1_assert_binary.sal",
+                    "module c1_assert_binary;\n"
+                    "fn main() {\n"
+                    "    let _ = ({\n"
+                    "        fn noisy() -> bool {\n"
+                    "            io::println(1);\n"
+                    "            true\n"
+                    "        }\n"
+                    "        assert(noisy());\n"
+                    "        1\n"
+                    "    }) + (5 % 2);\n"
+                    "}\n",
+                    "contract predicate calls `noisy`, which can write output",
                 ),
                 (
                     "m2_result_overwrite.sal",
@@ -2029,6 +2101,243 @@ class Stage7PrimitivesTests(unittest.TestCase):
             r_bad_dup = self.run_salus("bindgen", str(bad_dup))
             self.assertNotEqual(r_bad_dup.returncode, 0)
             self.assertIn("E_SYNTAX", r_bad_dup.stderr)
+
+    def test_stage7a_r10_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. C1 (lexical match scope on recheck), M1 (diverging sibling + loop), m1 (compound break deferral)
+            r10_src = (
+                "module r10_infer;\n"
+                "enum E { A, B }\n"
+                "fn check_never_num() -> f64 {\n"
+                "    if false { return 0.0; } else { loop { break 1; } }\n"
+                "}\n"
+                "fn check_never_bool() -> bool {\n"
+                "    if false { return false; } else { loop { break true; } }\n"
+                "}\n"
+                "fn check_never_i8(s: i8) -> i8 {\n"
+                "    if false { return 0; } else { loop { break s; } }\n"
+                "}\n"
+                "fn check_never_res() {\n"
+                "    if false { return; }\n"
+                "    let r = if false { return; } else { loop { break u8::try_from(1); } };\n"
+                "    let _ = r;\n"
+                "}\n"
+                "fn main() {\n"
+                "    var xs: Vec<E> = Vec::<E>::new();\n"
+                "    xs.push(E::A);\n"
+                "    for v in &xs {\n"
+                "        let val = match true {\n"
+                "            true => { let v = true; match v { _ => 1 } },\n"
+                "            false => 5 % 2\n"
+                "        };\n"
+                "        io::println(val);\n"
+                "    }\n"
+                "    io::println(check_never_num() == 1.0);\n"
+                "    io::println(check_never_bool());\n"
+                "    io::println(check_never_i8(7));\n"
+                "    check_never_res();\n"
+                "    let v: i8 = 3;\n"
+                "    let m1_a: i16 = (loop { if false { break if true { 1 } else { 2 }; } break v; }) as i16;\n"
+                "    let m1_b: i16 = (loop { if false { break loop { break 1; }; } break v; }) as i16;\n"
+                "    let m1_c: i16 = (loop { if false { break { let y = 1; 2 }; } break v; }) as i16;\n"
+                "    io::println(m1_a);\n"
+                "    io::println(m1_b);\n"
+                "    io::println(m1_c);\n"
+                "}\n"
+            )
+            r10_file = self.write_case(root, "r10_infer.sal", r10_src)
+            self.assert_three_engines(r10_file, "1\ntrue\ntrue\n7\n3\n3\n3\n")
+
+            bad_cmp_break = self.write_case(
+                root,
+                "bad_cmp_break.sal",
+                "module bad_cmp_break;\n"
+                "fn main() {\n"
+                "    let v: i8 = 3;\n"
+                "    let x: i16 = (loop {\n"
+                "        if false { break if true { 1000 } else { 2 }; }\n"
+                "        break v;\n"
+                "    }) as i16;\n"
+                "}\n",
+            )
+            r_bad_cmp = self.run_salus("check", str(bad_cmp_break))
+            self.assertNotEqual(r_bad_cmp.returncode, 0)
+            self.assertIn("E_TYPE", r_bad_cmp.stderr)
+
+            def utf16_col(line_text: str, marker: str, occurrence: int = 0) -> int:
+                idx = -1
+                start = 0
+                for _ in range(occurrence + 1):
+                    idx = line_text.index(marker, start)
+                    start = idx + 1
+                return len(line_text[:idx].encode("utf-16-le")) // 2
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # 2. M2 (subproject-first import over workspace fallback)
+            m2_ws = root / "lsp_r10_m2"
+            (m2_ws / "accept-public" / "ward").mkdir(parents=True)
+            (m2_ws / "ward" / "bed").mkdir(parents=True)
+            ap_bed = m2_ws / "accept-public" / "ward" / "bed.sal"
+            ap_main = m2_ws / "accept-public" / "main.sal"
+            ws_trap = m2_ws / "ward" / "bed" / "make.sal"
+            ap_bed_src = "module ward.bed;\nexport fn make() -> i32 { 1 }\n"
+            ap_main_src = "module main;\nimport ward.bed.make;\nfn main() { io::println(make()); }\n"
+            ws_trap_src = "module ward.bed.make;\nexport fn trap() -> i32 { 2 }\n"
+            ap_bed.write_text(ap_bed_src, encoding="utf-8")
+            ap_main.write_text(ap_main_src, encoding="utf-8")
+            ws_trap.write_text(ws_trap_src, encoding="utf-8")
+
+            m2_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m2_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ap_bed.as_uri(), "languageId": "salus", "version": 1, "text": ap_bed_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ap_main.as_uri(), "languageId": "salus", "version": 1, "text": ap_main_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ws_trap.as_uri(), "languageId": "salus", "version": 1, "text": ws_trap_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": ap_bed.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "make2"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": ap_bed.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            ch_m2 = m2_res[2]["result"]["changes"]
+            self.assertEqual(set(ch_m2.keys()), {ap_bed.as_uri(), ap_main.as_uri()}, ch_m2)
+            self.assertEqual(len(ch_m2[ap_main.as_uri()]), 2, ch_m2)
+            self.assertEqual(m2_res[3]["error"]["code"], -32602, m2_res[3])
+
+            # 3. M3 (exclusive range `..`), M4 (multiline named arg label), m2 (\f/\v), m3 (didChange equivalent URIs)
+            m3_ws = root / "lsp_r10_syntax"
+            m3_ws.mkdir()
+            h_f = m3_ws / "h.sal"
+            repo_f = m3_ws / "repo.sal"
+            other_f = m3_ws / "other.sal"
+            use_f = m3_ws / "use.sal"
+            h_src = "module h;\nexport const N: i32 = 3;\nexport fn f() -> i32 { 1 }\n"
+            repo_src = "module repo;\nexport import h.{N, f};\n"
+            other_src = "module other;\nexport fn f() -> i32 { 2 }\n"
+            use_src = (
+                "module use_m;\n"
+                "import h;\n"
+                "import repo.{N, f};\n"
+                "import other;\n"
+                "fn g(f: i32) -> i32 { f }\n"
+                "fn main() {\n"
+                "    for n in 0..h::N { io::println(n); }\n"
+                "    for n in 0..N { io::println(n); }\n"
+                "    for n in 0.. h::f() { io::println(n); }\n"
+                "    io::println(g(f\n"
+                "        : f()));\n"
+                "    io::println(g(f: 1));\n"
+                "    io::println(other::\x0cf() + other::\x0bf());\n"
+                "}\n"
+            )
+            for fp, txt in ((h_f, h_src), (repo_f, repo_src), (other_f, other_src), (use_f, use_src)):
+                fp.write_text(txt, encoding="utf-8")
+
+            h_dot_uri = m3_ws.as_uri() + "/./h.sal"
+            h_pct_uri = m3_ws.as_uri() + "/%68.sal"
+            use_lines = use_src.splitlines()
+            m3_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_dot_uri, "languageId": "salus", "version": 1, "text": h_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_pct_uri, "languageId": "salus", "version": 1, "text": h_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": repo_f.as_uri(), "languageId": "salus", "version": 1, "text": repo_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": other_f.as_uri(), "languageId": "salus", "version": 1, "text": other_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": use_f.as_uri(), "languageId": "salus", "version": 1, "text": use_src}}},
+                # m3: edit ./h.sal via didChange to push lines down by 2
+                {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": h_dot_uri, "version": 2}, "contentChanges": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "text": "\n\n"}]}},
+                # M3 + m3: references & rename of N from importer after didChange on ./h.sal
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": use_f.as_uri()}, "position": {"line": 6, "character": utf16_col(use_lines[6], "N {")}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": use_f.as_uri()}, "position": {"line": 6, "character": utf16_col(use_lines[6], "N {")}, "newName": "M"}},
+                # M3 + M4 + m2 + m3: rename of `f` initiated from importer `f()` at line 10
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": use_f.as_uri()}, "position": {"line": 10, "character": utf16_col(use_lines[10], "f())")}, "newName": "val"}},
+                # M4: cursor on argument labels `g(f` (line 9) and `g(f: 1)` (line 11) must return null
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": use_f.as_uri()}, "position": {"line": 9, "character": utf16_col(use_lines[9], "f", 0)}, "newName": "val"}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": use_f.as_uri()}, "position": {"line": 11, "character": utf16_col(use_lines[11], "f: 1")}, "newName": "val"}},
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            refs_n = m3_res[2]["result"]
+            self.assertEqual(
+                sorted((r["uri"], r["range"]["start"]["line"], r["range"]["start"]["character"]) for r in refs_n),
+                sorted([
+                    (h_dot_uri, 3, 13),
+                    (repo_f.as_uri(), 1, 17),
+                    (use_f.as_uri(), 2, utf16_col(use_lines[2], "N,")),
+                    (use_f.as_uri(), 6, utf16_col(use_lines[6], "N {")),
+                    (use_f.as_uri(), 7, utf16_col(use_lines[7], "N {")),
+                ]),
+                refs_n,
+            )
+            ch_n = m3_res[3]["result"]["changes"]
+            self.assertEqual(set(ch_n.keys()), {h_dot_uri, repo_f.as_uri(), use_f.as_uri()}, ch_n)
+            self.assertEqual(ch_n[h_dot_uri][0]["range"]["start"]["line"], 3, ch_n)
+            ch_f = m3_res[4]["result"]["changes"]
+            self.assertEqual(set(ch_f.keys()), {h_dot_uri, repo_f.as_uri(), use_f.as_uri()}, ch_f)
+            self.assertEqual(ch_f[h_dot_uri][0]["range"]["start"]["line"], 4, ch_f)
+            self.assertEqual(
+                sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in ch_f[use_f.as_uri()]),
+                [
+                    (2, utf16_col(use_lines[2], "f};")),
+                    (8, utf16_col(use_lines[8], "f()")),
+                    (10, utf16_col(use_lines[10], "f())")),
+                ],
+                ch_f,
+            )
+            self.assertIsNone(m3_res[5]["result"], m3_res[5])
+            self.assertIsNone(m3_res[6]["result"], m3_res[6])
+
+            # 4. m4: C prototype compatibility in bindgen
+            compat_h = root / "compat_c.h"
+            compat_h.write_text(
+                "size_t get_len(void);\n"
+                "unsigned long get_len(void);\n"
+                "int take_const(const int x);\n"
+                "int take_const(int y);\n"
+                "int take_ptr(int * const p);\n"
+                "int take_ptr(int *q);\n",
+                encoding="utf-8",
+            )
+            rc_compat = self.run_salus("bindgen", str(compat_h))
+            self.assertEqual(rc_compat.returncode, 0, rc_compat.stderr)
+            self.assertEqual(rc_compat.stdout.count("fn get_len("), 1, rc_compat.stdout)
+            self.assertEqual(rc_compat.stdout.count("fn take_const("), 1, rc_compat.stdout)
+            self.assertEqual(rc_compat.stdout.count("fn take_ptr("), 1, rc_compat.stdout)
+            gen_compat = self.write_case(root, "gen_compat.sal", rc_compat.stdout)
+            self.assertEqual(self.run_salus("check", "--library", str(gen_compat)).returncode, 0)
+
+            for idx, conflict_src in enumerate((
+                "int f(void *);\nint f(unsigned char *);\n",
+                "long f(void);\nlong long f(void);\n",
+                "int f(volatile int *);\nint f(int *);\n",
+                "int f(char *);\nint f(unsigned char *);\n",
+            )):
+                cp = self.write_case(root, f"conflict_{idx}.h", conflict_src)
+                rc_bad = self.run_salus("bindgen", str(cp))
+                self.assertNotEqual(rc_bad.returncode, 0, conflict_src)
+                self.assertIn("E_SYNTAX", rc_bad.stderr, conflict_src)
 
 
 if __name__ == "__main__":
