@@ -1681,6 +1681,8 @@ private:
     // 값 있는 break는 가장 가까운 반복문이 `loop`일 때만 쓴다. 한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다.
     void check_break(const Expr& e, const Scope& scope, LoopBreaks& target);
 
+    void recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBreaks& breaks);
+
     // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
     Type check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
 
@@ -1974,8 +1976,6 @@ private:
 
     void forget_expr(const Expr& e);
 
-    void forget_compound_expr(const Expr& e);
-
     const Program& program_;
     mutable const MethodTypeBinding* type_binding_ = nullptr;
     bool structures_collected_ = false;
@@ -2069,14 +2069,6 @@ private:
 inline void Checker::forget_expr(const Expr& e) {
     for (const Expr& arg : e.args) forget_expr(arg);
     for (const Statement& st : e.body) forget_statement(st);
-}
-
-inline void Checker::forget_compound_expr(const Expr& e) {
-    if (e.kind == Expr::Kind::Block || e.kind == Expr::Kind::Loop ||
-        e.kind == Expr::Kind::If || e.kind == Expr::Kind::Match ||
-        e.kind == Expr::Kind::IfLet) {
-        forget_expr(e);
-    }
 }
 
 inline void Checker::forget_statement(const Statement& st) {

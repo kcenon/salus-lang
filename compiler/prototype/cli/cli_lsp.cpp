@@ -434,7 +434,12 @@ std::string normalize_path_key(const std::filesystem::path& p) {
     }
     std::error_code ec;
     const auto canon = std::filesystem::weakly_canonical(p, ec);
-    return ec ? p.lexically_normal().generic_string() : canon.generic_string();
+    return ec ? p.lexically_normal().generic_string() : canon.lexically_normal().generic_string();
+}
+
+std::string canonical_uri_key(const std::string& uri) {
+    if (const auto p = uri_to_path(uri)) return normalize_path_key(*p);
+    return uri;
 }
 
 bool is_ident_char(char c) {
@@ -448,6 +453,18 @@ bool is_reserved_or_unsupported_ident(std::string_view word) {
 bool is_ident_or_utf8(char c) {
     const unsigned char u = static_cast<unsigned char>(c);
     return is_ident_char(c) || u >= 0x80u;
+}
+
+bool is_ascii_ws(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+bool preceded_by_member_sep(const std::string& masked, std::size_t abs_pos) {
+    std::size_t p = std::min(abs_pos, masked.size());
+    while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
+    if (p > 0 && masked[p - 1] == '.') return true;
+    if (p >= 2 && masked[p - 1] == ':' && masked[p - 2] == ':') return true;
+    return false;
 }
 
 std::string line_at(const std::string& text, std::int64_t target_line) {
@@ -840,6 +857,9 @@ std::optional<std::filesystem::path> module_root_for(
             if (!proj->entry_dir.empty()) return proj->entry_dir;
         }
         const std::string target_key = normalize_path_key(*p);
+        std::shared_ptr<const salus::Program> prog;
+        std::optional<std::string> source_text;
+        bool in_open_docs = false;
         for (const auto& [doc_uri, doc] : session.docs) {
             bool matches = (doc_uri == uri);
             if (!matches) {
@@ -848,24 +868,70 @@ std::optional<std::filesystem::path> module_root_for(
                 }
             }
             if (!matches) continue;
-            if (const auto prog = get_parsed_program(session, doc_uri, doc.text);
-                prog && prog->module_name.find('.') != std::string::npos) {
-                const auto rel = module_relative_file(prog->module_name).lexically_normal();
-                const auto norm_p = p->lexically_normal();
-                std::vector<std::filesystem::path> r_parts;
-                for (const auto& c : rel) r_parts.push_back(c);
-                std::vector<std::filesystem::path> p_parts;
-                for (const auto& c : norm_p) p_parts.push_back(c);
-                if (!r_parts.empty() && r_parts.size() < p_parts.size() &&
-                    std::equal(r_parts.rbegin(), r_parts.rend(), p_parts.rbegin())) {
-                    std::filesystem::path stripped = norm_p;
-                    for (std::size_t i = 0; i < r_parts.size(); ++i) {
-                        stripped = stripped.parent_path();
+            in_open_docs = true;
+            source_text = doc.text;
+            prog = get_parsed_program(session, doc_uri, doc.text);
+            break;
+        }
+        if (!in_open_docs) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(*p, ec) && !ec) {
+                const auto mtime = std::filesystem::last_write_time(*p, ec);
+                const auto cit = session.module_cache.find(target_key);
+                if (cit != session.module_cache.end() && !ec && cit->second.mtime == mtime) {
+                    prog = cit->second.program;
+                    source_text = cit->second.text;
+                } else if (const auto disk_text = salus::cli::read_file(p->string())) {
+                    source_text = *disk_text;
+                    try {
+                        auto parsed = std::make_shared<salus::Program>(salus::parse(*disk_text));
+                        if (!ec) {
+                            session.module_cache[target_key] = LspSession::CachedModule{mtime, *disk_text, parsed};
+                        }
+                        prog = std::move(parsed);
+                    } catch (...) {
                     }
-                    if (!stripped.empty()) return stripped;
                 }
             }
-            break;
+        }
+        std::string mod_name;
+        if (prog && !prog->module_name.empty()) {
+            mod_name = prog->module_name;
+        } else if (source_text) {
+            const std::string masked = salus::formatting::mask_non_code(*source_text);
+            std::size_t k = 0;
+            while (k < masked.size() && is_ascii_ws(masked[k])) ++k;
+            if (std::string_view(masked).substr(k).starts_with("module")) {
+                k += 6;
+                if (k < masked.size() && is_ascii_ws(masked[k])) {
+                    while (k < masked.size() && is_ascii_ws(masked[k])) ++k;
+                    std::size_t end = k;
+                    while (end < masked.size() && (is_ident_char(masked[end]) || masked[end] == '.')) ++end;
+                    if (end > k && end < masked.size()) {
+                        std::size_t after = end;
+                        while (after < masked.size() && is_ascii_ws(masked[after])) ++after;
+                        if (after < masked.size() && masked[after] == ';') {
+                            mod_name = masked.substr(k, end - k);
+                        }
+                    }
+                }
+            }
+        }
+        if (mod_name.find('.') != std::string::npos) {
+            const auto rel = module_relative_file(mod_name).lexically_normal();
+            const auto norm_p = p->lexically_normal();
+            std::vector<std::filesystem::path> r_parts;
+            for (const auto& c : rel) r_parts.push_back(c);
+            std::vector<std::filesystem::path> p_parts;
+            for (const auto& c : norm_p) p_parts.push_back(c);
+            if (!r_parts.empty() && r_parts.size() < p_parts.size() &&
+                std::equal(r_parts.rbegin(), r_parts.rend(), p_parts.rbegin())) {
+                std::filesystem::path stripped = norm_p;
+                for (std::size_t i = 0; i < r_parts.size(); ++i) {
+                    stripped = stripped.parent_path();
+                }
+                if (!stripped.empty()) return stripped;
+            }
         }
         if (p->has_parent_path()) return p->parent_path();
     }
@@ -1077,22 +1143,31 @@ std::optional<std::pair<std::string, std::string>> qualified_ident_at(
     if (line.empty() || ch_idx < 0) return std::nullopt;
     const std::string owned_masked = masked_text ? std::string{} : salus::formatting::mask_non_code(text);
     const std::string& masked = masked_text ? *masked_text : owned_masked;
-    const std::string mline = line_at(masked, line_idx);
-    if (mline.size() != line.size()) return std::nullopt;
-    std::size_t col = std::min<std::size_t>(utf16_to_utf8_byte(line, ch_idx), line.size());
-    if (col == line.size() && col > 0) --col;
-    if (!is_ident_or_utf8(mline[col]) && mline[col] != ':') {
-        if (col > 0 && (is_ident_or_utf8(mline[col - 1]) || mline[col - 1] == ':')) --col;
+    if (masked.size() != text.size()) return std::nullopt;
+    std::size_t pos = std::min(utf16_pos_to_offset(text, line_idx, ch_idx), masked.size());
+    if (pos == masked.size() || !is_ident_or_utf8(masked[pos])) {
+        if (pos > 0 && is_ident_or_utf8(masked[pos - 1])) --pos;
         else return std::nullopt;
     }
-    std::size_t start = col;
-    while (start > 0 && (is_ident_or_utf8(mline[start - 1]) || mline[start - 1] == ':')) --start;
-    std::size_t end = col;
-    while (end < mline.size() && (is_ident_or_utf8(mline[end]) || mline[end] == ':')) ++end;
-    const std::string token = mline.substr(start, end - start);
-    const auto sep = token.find("::");
-    if (sep == std::string::npos || sep == 0 || sep + 2 >= token.size()) return std::nullopt;
-    return std::make_pair(token.substr(0, sep), token.substr(sep + 2));
+    std::size_t id_start = pos;
+    while (id_start > 0 && is_ident_or_utf8(masked[id_start - 1])) --id_start;
+    std::size_t id_end = pos;
+    while (id_end < masked.size() && is_ident_or_utf8(masked[id_end])) ++id_end;
+    if (id_end <= id_start) return std::nullopt;
+
+    std::size_t p = id_start;
+    while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
+    if (p < 2 || masked[p - 1] != ':' || masked[p - 2] != ':') return std::nullopt;
+    p -= 2;
+    while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
+    if (p == 0 || !is_ident_or_utf8(masked[p - 1])) return std::nullopt;
+    std::size_t qual_end = p;
+    std::size_t qual_start = qual_end;
+    while (qual_start > 0 && is_ident_or_utf8(masked[qual_start - 1])) --qual_start;
+    if (qual_end <= qual_start) return std::nullopt;
+    if (preceded_by_member_sep(masked, qual_start)) return std::nullopt;
+    return std::make_pair(masked.substr(qual_start, qual_end - qual_start),
+                          masked.substr(id_start, id_end - id_start));
 }
 
 std::string make_completion_item(const std::string& label, int kind, const std::string& detail = {}) {
@@ -2277,7 +2352,8 @@ std::optional<TraceAttrStringCtx> trace_attr_string_at(const std::string& line, 
 std::string make_range_json(int line, int start_col, int end_col);
 std::map<std::string, std::string> collect_workspace_files(
     const std::optional<std::filesystem::path>& workspace_root,
-    const std::unordered_map<std::string, LspSession::CachedDoc>& docs);
+    const std::unordered_map<std::string, LspSession::CachedDoc>& docs,
+    const std::string* preferred_uri = nullptr);
 
 std::vector<std::string> collect_trace_ids(LspSession& session, const std::string& uri) {
     std::vector<std::string> ids;
@@ -2842,8 +2918,10 @@ std::string make_range_json(int line, int start_col, int end_col) {
 
 std::map<std::string, std::string> collect_workspace_files(
     const std::optional<std::filesystem::path>& workspace_root,
-    const std::unordered_map<std::string, LspSession::CachedDoc>& docs) {
+    const std::unordered_map<std::string, LspSession::CachedDoc>& docs,
+    const std::string* preferred_uri) {
     std::map<std::string, std::string> files;
+    std::unordered_map<std::string, std::string> canon_to_uri;
     if (workspace_root && std::filesystem::is_directory(*workspace_root)) {
         std::error_code ec;
         for (auto it = std::filesystem::recursive_directory_iterator(*workspace_root, ec);
@@ -2858,16 +2936,40 @@ std::map<std::string, std::string> collect_workspace_files(
             }
             if (p.extension() != ".sal") continue;
             if (const auto text = salus::cli::read_file(p.string())) {
-                files[path_to_uri(p)] = *text;
+                const std::string fu = path_to_uri(p);
+                const std::string ckey = canonical_uri_key(fu);
+                if (const auto prev = canon_to_uri.find(ckey); prev != canon_to_uri.end() && prev->second != fu) {
+                    files.erase(prev->second);
+                }
+                canon_to_uri[ckey] = fu;
+                files[fu] = *text;
             }
         }
     }
-    for (const auto& [u, doc] : docs) {
-        if (const auto p = uri_to_path(u)) {
-            const std::string canon = path_to_uri(*p);
-            if (canon != u) files.erase(canon);
+    std::vector<std::pair<std::string, const LspSession::CachedDoc*>> sorted_docs;
+    sorted_docs.reserve(docs.size());
+    for (const auto& [u, doc] : docs) sorted_docs.emplace_back(u, &doc);
+    std::sort(sorted_docs.begin(), sorted_docs.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::unordered_map<std::string, std::pair<std::string, std::uint64_t>> chosen_open;
+    for (const auto& [u, doc] : sorted_docs) {
+        const std::string ckey = canonical_uri_key(u);
+        const auto cit = chosen_open.find(ckey);
+        bool pick = (cit == chosen_open.end());
+        if (!pick) {
+            const bool cur_pref = preferred_uri && u == *preferred_uri;
+            const bool old_pref = preferred_uri && cit->second.first == *preferred_uri;
+            if (cur_pref && !old_pref) pick = true;
+            else if (!old_pref && doc->rev > cit->second.second) pick = true;
         }
-        files[u] = doc.text;
+        if (pick) {
+            if (const auto prev = canon_to_uri.find(ckey); prev != canon_to_uri.end() && prev->second != u) {
+                files.erase(prev->second);
+            }
+            chosen_open[ckey] = {u, doc->rev};
+            canon_to_uri[ckey] = u;
+            files[u] = doc->text;
+        }
     }
     return files;
 }
@@ -2924,31 +3026,6 @@ void scan_masked_occurrences(const std::string& orig, const std::string& masked,
     }
 }
 
-std::vector<std::string> find_qualified_member_ranges(const std::string& text, const std::string& alias,
-                                                      const std::string& member) {
-    std::vector<std::string> ranges;
-    const std::string masked = mask_salus_comments_and_strings(text);
-    const std::string needle = alias + "::" + member;
-    scan_masked_occurrences(text, masked, needle,
-        [&](int line_no, std::size_t, std::string_view line, std::string_view code_line, std::size_t pos) {
-            const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
-            const bool right_ok =
-                pos + needle.size() == code_line.size() || !is_ident_char(code_line[pos + needle.size()]);
-            if (left_ok && right_ok) {
-                const std::size_t m_start_b = pos + alias.size() + 2;
-                const std::size_t m_end_b = m_start_b + member.size();
-                ranges.push_back(make_range_json(line_no, utf8_byte_to_utf16(line, m_start_b),
-                                                 utf8_byte_to_utf16(line, m_end_b)));
-            }
-        });
-    return ranges;
-}
-
-std::string canonical_uri_key(const std::string& uri) {
-    if (const auto p = uri_to_path(uri)) return normalize_path_key(*p);
-    return uri;
-}
-
 bool is_inside_statement_keyword(const std::string& masked, std::size_t abs, std::string_view kw) {
     if (masked.empty()) return false;
     const std::size_t limit = std::min(abs, masked.size());
@@ -2965,6 +3042,40 @@ bool is_inside_statement_keyword(const std::string& masked, std::size_t abs, std
         if (found == 0) return false;
         pos = found - 1;
     }
+}
+
+std::vector<std::string> find_qualified_member_ranges(const std::string& text, const std::string& alias,
+                                                      const std::string& member) {
+    std::vector<std::string> ranges;
+    if (alias.empty() || member.empty()) return ranges;
+    const std::string masked = mask_salus_comments_and_strings(text);
+    if (masked.size() != text.size()) return ranges;
+    scan_masked_occurrences(text, masked, member,
+        [&](int line_no, std::size_t line_start, std::string_view line, std::string_view code_line, std::size_t pos) {
+            const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
+            const bool right_ok =
+                pos + member.size() == code_line.size() || !is_ident_char(code_line[pos + member.size()]);
+            if (!left_ok || !right_ok) return;
+            const std::size_t abs = line_start + pos;
+            std::size_t p = abs;
+            while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
+            if (p < 2 || masked[p - 1] != ':' || masked[p - 2] != ':') return;
+            p -= 2;
+            while (p > 0 && is_ascii_ws(masked[p - 1])) --p;
+            std::size_t qual_end = p;
+            std::size_t qual_start = qual_end;
+            while (qual_start > 0 && is_ident_char(masked[qual_start - 1])) --qual_start;
+            if (qual_end - qual_start != alias.size() ||
+                std::string_view(masked).substr(qual_start, alias.size()) != alias)
+                return;
+            if (preceded_by_member_sep(masked, qual_start)) return;
+            if (is_inside_statement_keyword(masked, abs, "import") ||
+                is_inside_statement_keyword(masked, abs, "module"))
+                return;
+            ranges.push_back(make_range_json(line_no, utf8_byte_to_utf16(line, pos),
+                                             utf8_byte_to_utf16(line, pos + member.size())));
+        });
+    return ranges;
 }
 
 struct CrossFileSymbol {
@@ -3109,10 +3220,8 @@ std::vector<std::string> find_imported_member_ranges(const std::string& text, co
                     pos + xsym.member_name.size() == code_line.size() ||
                     !is_ident_char(code_line[pos + xsym.member_name.size()]);
                 if (!left_ok || !right_ok) return;
-                if (pos > 0 && (code_line[pos - 1] == '.' ||
-                                (pos >= 2 && code_line[pos - 1] == ':' && code_line[pos - 2] == ':')))
-                    return;
                 const std::size_t abs = line_start + pos;
+                if (preceded_by_member_sep(masked, abs)) return;
                 if (is_inside_statement_keyword(masked, abs, "import") ||
                     is_inside_statement_keyword(masked, abs, "module"))
                     return;
@@ -3603,19 +3712,18 @@ std::optional<std::string> bare_ident_at(const std::string& text, std::int64_t l
     std::size_t end = col;
     while (end < mline.size() && is_ident_char(mline[end])) ++end;
     if (end <= start) return std::nullopt;
-    if (start >= 2 && mline[start - 1] == ':' && mline[start - 2] == ':') return std::nullopt;
-    if (start > 0 && mline[start - 1] == '.') return std::nullopt;
-    if (in_import_stmt) {
-        std::size_t line_abs = 0;
-        for (std::int64_t l = 0; l < line_idx && line_abs < masked.size(); ++l) {
-            const auto nl = masked.find('\n', line_abs);
-            if (nl == std::string::npos) {
-                line_abs = masked.size();
-                break;
-            }
-            line_abs = nl + 1;
+    std::size_t line_abs = 0;
+    for (std::int64_t l = 0; l < line_idx && line_abs < masked.size(); ++l) {
+        const auto nl = masked.find('\n', line_abs);
+        if (nl == std::string::npos) {
+            line_abs = masked.size();
+            break;
         }
-        const std::size_t abs_start = std::min(line_abs + start, masked.size());
+        line_abs = nl + 1;
+    }
+    const std::size_t abs_start = std::min(line_abs + start, masked.size());
+    if (preceded_by_member_sep(masked, abs_start)) return std::nullopt;
+    if (in_import_stmt) {
         if (is_inside_statement_keyword(masked, abs_start, "import") ||
             is_inside_statement_keyword(masked, abs_start, "module")) {
             *in_import_stmt = true;
@@ -3721,11 +3829,29 @@ void collect_decl_file_occurrences(LspSession& session, const CrossFileSymbol& x
                                    bool include_decl, Emit&& emit) {
     std::string loaded_decl_text;
     const std::string* decl_text = nullptr;
+    const std::string decl_key = canonical_uri_key(xsym.decl_uri);
     if (const auto doc_it = session.docs.find(xsym.decl_uri); doc_it != session.docs.end()) {
         decl_text = &doc_it->second.text;
-    } else if (ws_files) {
-        if (const auto ws_it = ws_files->find(xsym.decl_uri); ws_it != ws_files->end()) {
-            decl_text = &ws_it->second;
+    } else {
+        const LspSession::CachedDoc* best_doc = nullptr;
+        for (const auto& [du, doc] : session.docs) {
+            if (canonical_uri_key(du) == decl_key && (!best_doc || doc.rev > best_doc->rev)) {
+                best_doc = &doc;
+            }
+        }
+        if (best_doc) {
+            decl_text = &best_doc->text;
+        } else if (ws_files) {
+            if (const auto ws_it = ws_files->find(xsym.decl_uri); ws_it != ws_files->end()) {
+                decl_text = &ws_it->second;
+            } else {
+                for (const auto& [wu, wtext] : *ws_files) {
+                    if (canonical_uri_key(wu) == decl_key) {
+                        decl_text = &wtext;
+                        break;
+                    }
+                }
+            }
         }
     }
     if (!decl_text) {
@@ -4442,22 +4568,26 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 if (const auto it = session.docs.find(uri); it != session.docs.end()) {
                     std::vector<std::string> locs;
                     std::set<std::string> seen_locs;
+                    std::unordered_map<std::string, std::string> canon_out_uri;
+                    canon_out_uri.emplace(canonical_uri_key(uri), uri);
                     auto add_loc = [&](const std::string& loc_uri, const std::string& range_json) {
                         if (range_json.empty()) return;
+                        const std::string ckey = canonical_uri_key(loc_uri);
+                        const std::string& out_uri = canon_out_uri.emplace(ckey, loc_uri).first->second;
                         if (const auto coords = parse_range_coords(range_json)) {
                             const auto [sl, sc, el, ec] = *coords;
-                            const std::string key = loc_uri + "|" + std::to_string(sl) + ":" +
+                            const std::string key = ckey + "|" + std::to_string(sl) + ":" +
                                                     std::to_string(sc) + "-" + std::to_string(el) + ":" +
                                                     std::to_string(ec);
                             if (seen_locs.insert(key).second) {
-                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(loc_uri) +
+                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(out_uri) +
                                                ",\"range\":" + make_range_json(sl, sc, el, ec) + "}");
                             }
                             return;
                         }
-                        const std::string key = loc_uri + "|" + range_json;
+                        const std::string key = ckey + "|" + range_json;
                         if (seen_locs.insert(key).second) {
-                            locs.push_back("{\"uri\":" + salus::editor::json_quoted(loc_uri) +
+                            locs.push_back("{\"uri\":" + salus::editor::json_quoted(out_uri) +
                                            ",\"range\":" + range_json + "}");
                         }
                     };
@@ -4518,7 +4648,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         if (xsym) {
                             if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
                             const auto root = workspace_scan_root(session, uri);
-                            const auto ws_files = collect_workspace_files(root, session.docs);
+                            const auto ws_files = collect_workspace_files(root, session.docs, &uri);
                             collect_decl_file_occurrences(session, *xsym, &ws_files, include_decl,
                                 [&](const std::string& r) { add_loc(xsym->decl_uri, r); });
                             for (const auto& [f_uri, f_text] : ws_files) {
@@ -4617,23 +4747,27 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 if (const auto it = session.docs.find(uri); it != session.docs.end()) {
                         std::map<std::string, std::vector<std::string>> edits_by_uri;
                         std::set<std::string> seen;
+                        std::unordered_map<std::string, std::string> canon_out_uri;
+                        canon_out_uri.emplace(canonical_uri_key(uri), uri);
                         auto push_edit = [&](const std::string& edit_uri, const std::string& range_json) {
                             if (range_json.empty()) return;
+                            const std::string ckey = canonical_uri_key(edit_uri);
+                            const std::string& out_uri = canon_out_uri.emplace(ckey, edit_uri).first->second;
                             if (const auto coords = parse_range_coords(range_json)) {
                                 const auto [sl, sc, el, ec] = *coords;
-                                const std::string key = edit_uri + "|" + std::to_string(sl) + ":" +
+                                const std::string key = ckey + "|" + std::to_string(sl) + ":" +
                                                         std::to_string(sc) + "-" + std::to_string(el) + ":" +
                                                         std::to_string(ec);
                                 if (seen.insert(key).second) {
-                                    edits_by_uri[edit_uri].push_back(
+                                    edits_by_uri[out_uri].push_back(
                                         "{\"range\":" + make_range_json(sl, sc, el, ec) + ",\"newText\":" +
                                         salus::editor::json_quoted(new_name) + "}");
                                 }
                                 return;
                             }
-                            const std::string key = edit_uri + "|" + range_json;
+                            const std::string key = ckey + "|" + range_json;
                             if (seen.insert(key).second) {
-                                edits_by_uri[edit_uri].push_back(
+                                edits_by_uri[out_uri].push_back(
                                     "{\"range\":" + range_json + ",\"newText\":" +
                                     salus::editor::json_quoted(new_name) + "}");
                             }
@@ -4681,7 +4815,9 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         std::optional<CrossFileSymbol> xsym;
                         if (!target_sym || is_top_level_decl) {
                             xsym = resolve_cross_file_symbol(session, uri, it->second.text, xsym_line, xsym_ch);
-                            if (target_sym && xsym && xsym->decl_uri != uri) xsym.reset();
+                            if (target_sym && xsym &&
+                                canonical_uri_key(xsym->decl_uri) != canonical_uri_key(uri))
+                                xsym.reset();
                         }
                         if (target_sym && target_kind == 26) {
                             if (salus::is_reserved_type_parameter_name(new_name)) {
@@ -4707,7 +4843,7 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         auto get_ws_files = [&]() -> const std::map<std::string, std::string>& {
                             if (!ws_files) {
                                 const auto root = workspace_scan_root(session, uri);
-                                ws_files = collect_workspace_files(root, session.docs);
+                                ws_files = collect_workspace_files(root, session.docs, &uri);
                             }
                             return *ws_files;
                         };

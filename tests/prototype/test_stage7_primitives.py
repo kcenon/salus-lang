@@ -1754,6 +1754,282 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertNotEqual(rb.returncode, 0, f"{bad_fn_name} succeeded:\n{rb.stdout}")
                 self.assertIn("E_SYNTAX", rb.stderr, bad_fn_name)
 
+    def test_stage7a_r9_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. C1 (effect/assert preservation), M2 (Result usage preservation), m1 (retypable loop in branch)
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "c1_phi_if.sal",
+                    "module c1_phi_if;\n"
+                    "fn main() {\n"
+                    "    let _ = if true {\n"
+                    "        let p: Phi<i32> = Phi::new(4);\n"
+                    "        let _ = p.map(|v| {\n"
+                    "            fn step(n: i32) -> i32 {\n"
+                    "                io::println(n);\n"
+                    "                n\n"
+                    "            }\n"
+                    "            step(v)\n"
+                    "        });\n"
+                    "        1\n"
+                    "    } else { 5 % 2 };\n"
+                    "}\n",
+                    "E_",
+                ),
+                (
+                    "c1_phi_loop.sal",
+                    "module c1_phi_loop;\n"
+                    "fn main() {\n"
+                    "    let _ = if true {\n"
+                    "        loop {\n"
+                    "            let p: Phi<i32> = Phi::new(4);\n"
+                    "            let _ = p.map(|v| {\n"
+                    "                fn step(n: i32) -> i32 {\n"
+                    "                    io::println(n);\n"
+                    "                    n\n"
+                    "                }\n"
+                    "                step(v)\n"
+                    "            });\n"
+                    "            break 1;\n"
+                    "        }\n"
+                    "    } else { 5 % 2 };\n"
+                    "}\n",
+                    "E_",
+                ),
+                (
+                    "c1_assert_if.sal",
+                    "module c1_assert_if;\n"
+                    "fn main() {\n"
+                    "    let _ = if true {\n"
+                    "        fn noisy() -> bool {\n"
+                    "            io::println(1);\n"
+                    "            true\n"
+                    "        }\n"
+                    "        assert(noisy());\n"
+                    "        1\n"
+                    "    } else { 5 % 2 };\n"
+                    "}\n",
+                    "E_",
+                ),
+                (
+                    "m2_result_overwrite.sal",
+                    "module m2_result_overwrite;\n"
+                    "fn main() {\n"
+                    "    let _ = if true {\n"
+                    "        {\n"
+                    "            var r = u8::try_from(256);\n"
+                    "            r = u8::try_from(2);\n"
+                    "            let _ = r;\n"
+                    "        }\n"
+                    "        1\n"
+                    "    } else { 5 % 2 };\n"
+                    "}\n",
+                    "unused Result",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, f"{bad_name} unexpectedly passed")
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            r9_ok_src = (
+                "module r9_ok;\n"
+                "fn main() {\n"
+                "    let ok_res = if true {\n"
+                "        let r = u8::try_from(1);\n"
+                "        let _ = r;\n"
+                "        1\n"
+                "    } else { 5 % 2 };\n"
+                "    let lp_rem = if true { loop { break 1; } } else { 5 % 2 };\n"
+                "    let lp_shl = if true { loop { break 1; } } else { 1 << 1 };\n"
+                "    let lp_not = if true { loop { break 1; } } else { ~1 };\n"
+                "    let lp_m = match true { true => loop { break 1; }, false => 5 % 2 };\n"
+                "    io::println(ok_res);\n"
+                "    io::println(lp_rem);\n"
+                "    io::println(lp_shl);\n"
+                "    io::println(lp_not);\n"
+                "    io::println(lp_m);\n"
+                "}\n"
+            )
+            r9_file = self.write_case(root, "r9_ok.sal", r9_ok_src)
+            self.assert_three_engines(r9_file, "1\n1\n1\n1\n1\n")
+
+            def utf16_col(line_text: str, marker: str, occurrence: int = 0) -> int:
+                idx = -1
+                start = 0
+                for _ in range(occurrence + 1):
+                    idx = line_text.index(marker, start)
+                    start = idx + 1
+                return len(line_text[:idx].encode("utf-16-le")) // 2
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # 2. M1 closed dotted-module isolation (CL-41 & recording layouts)
+            cl_ws = root / "lsp_r9_cl41"
+            (cl_ws / "accept-public" / "ward").mkdir(parents=True)
+            (cl_ws / "ward").mkdir(parents=True)
+            ap_bed = cl_ws / "accept-public" / "ward" / "bed.sal"
+            ap_api = cl_ws / "accept-public" / "ward" / "api.sal"  # stays closed
+            root_bed = cl_ws / "ward" / "bed.sal"
+            ap_bed_src = "module ward.bed;\nexport struct Slot { export n: i32; }\n"
+            ap_api.write_text("module ward.api;\nexport import ward.bed.{Slot};\n", encoding="utf-8")
+            ap_bed.write_text(ap_bed_src, encoding="utf-8")
+            root_bed_src = "module ward.bed;\nexport struct Slot { export n: i32; }\n"
+            root_bed.write_text(root_bed_src, encoding="utf-8")
+
+            cl_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": cl_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": ap_bed.as_uri(), "languageId": "salus", "version": 1, "text": ap_bed_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": root_bed.as_uri(), "languageId": "salus", "version": 1, "text": root_bed_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": ap_bed.as_uri()}, "position": {"line": 1, "character": 14}, "newName": "BedSlot"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": root_bed.as_uri()}, "position": {"line": 1, "character": 14}, "newName": "RootSlot"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertEqual(set(cl_res[2]["result"]["changes"].keys()), {ap_bed.as_uri(), ap_api.as_uri()}, cl_res[2])
+            self.assertEqual(set(cl_res[3]["result"]["changes"].keys()), {root_bed.as_uri()}, cl_res[3])
+
+            rec_ws = root / "lsp_r9_recording"
+            (rec_ws / "linked" / "ward").mkdir(parents=True)
+            (rec_ws / "linked" / "ward" / "base.sal").write_text("module ward.base;\nexport fn scale(x: i32) -> i32 { x }\n", encoding="utf-8")
+            (rec_ws / "linked" / "ward" / "left.sal").write_text("module ward.left;\nimport ward.base;\nexport fn dose(n: i32) -> i32 { base::scale(n) }\n", encoding="utf-8")
+            (rec_ws / "linked" / "ward" / "right.sal").write_text("module ward.right;\nimport ward.base;\nexport fn dose(n: i32) -> i32 { base::scale(n) }\n", encoding="utf-8")
+            root_ward = rec_ws / "ward.sal"
+            root_ward_src = "module ward;\nexport fn base() -> i32 { 1 }\n"
+            root_ward.write_text(root_ward_src, encoding="utf-8")
+
+            rec_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": rec_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": root_ward.as_uri(), "languageId": "salus", "version": 1, "text": root_ward_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": root_ward.as_uri()}, "position": {"line": 1, "character": 10}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": root_ward.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "i8"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            self.assertEqual([r["uri"] for r in rec_res[2]["result"]], [root_ward.as_uri()], rec_res[2])
+            self.assertEqual(set(rec_res[3]["result"]["changes"].keys()), {root_ward.as_uri()}, rec_res[3])
+
+            # 3. M3 (`other:: U()` spacing + `repo::U::A` enum variant) & m2 (equivalent open URIs)
+            m3_ws = root / "lsp_r9_m3_m2"
+            m3_ws.mkdir()
+            h_f = m3_ws / "h.sal"
+            repo_f = m3_ws / "repo.sal"
+            other_f = m3_ws / "other.sal"
+            end_f = m3_ws / "end.sal"
+            eh_f = m3_ws / "eh.sal"
+            erepo_f = m3_ws / "erepo.sal"
+            h_src = "module h;\nexport fn U() -> i32 { 1 }\n"
+            repo_src = "module repo;\nexport import h.{U};\n"
+            other_src = "module other;\nexport fn U() -> i32 { 2 }\n"
+            eh_src = "module eh;\nexport enum U { A, B }\n"
+            erepo_src = "module erepo;\nexport import eh.{U};\n"
+            end_src = (
+                "module end;\n"
+                "import repo.{U};\n"
+                "import other;\n"
+                "import erepo;\n"
+                "fn main() {\n"
+                "    let e: erepo::U = erepo::U::A;\n"
+                "    io::println(other:: U() + U());\n"
+                "}\n"
+            )
+            for fp, txt in ((h_f, h_src), (repo_f, repo_src), (other_f, other_src), (end_f, end_src), (eh_f, eh_src), (erepo_f, erepo_src)):
+                fp.write_text(txt, encoding="utf-8")
+
+            end_dot_uri = m3_ws.as_uri() + "/./end.sal"
+            end_pct_uri = m3_ws.as_uri() + "/%65nd.sal"
+            end_lines = end_src.splitlines()
+            m3_res = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": m3_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": h_f.as_uri(), "languageId": "salus", "version": 1, "text": h_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": other_f.as_uri(), "languageId": "salus", "version": 1, "text": other_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": end_dot_uri, "languageId": "salus", "version": 1, "text": end_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": end_pct_uri, "languageId": "salus", "version": 2, "text": end_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": eh_f.as_uri(), "languageId": "salus", "version": 1, "text": eh_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": erepo_f.as_uri(), "languageId": "salus", "version": 1, "text": erepo_src}}},
+                # Rename h::U from exporter -> single canonical end.sal URI, leaves `other:: U()` alone
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": h_f.as_uri()}, "position": {"line": 1, "character": 10}, "newName": "V"}},
+                # References on h::U -> 4 locs total (h.sal, closed repo.sal, 2 in 1 canonical end.sal)
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/references", "params": {"textDocument": {"uri": h_f.as_uri()}, "position": {"line": 1, "character": 10}, "context": {"includeDeclaration": True}}},
+                # Cursor on `other:: U()` resolves to `other.sal` (not `h.sal`)
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/rename", "params": {"textDocument": {"uri": end_pct_uri}, "position": {"line": 6, "character": utf16_col(end_lines[6], "U() +")}, "newName": "W"}},
+                # Cursor on `U` in `erepo::U::A` renames enum across eh, erepo, and both U positions on line 5
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {"textDocument": {"uri": end_pct_uri}, "position": {"line": 5, "character": utf16_col(end_lines[5], "U::A")}, "newName": "E2"}},
+                # Cursor on variant `A` in `erepo::U::A` returns null
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/rename", "params": {"textDocument": {"uri": end_pct_uri}, "position": {"line": 5, "character": utf16_col(end_lines[5], "A;")}, "newName": "X"}},
+                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            ch_h = m3_res[2]["result"]["changes"]
+            self.assertEqual(len(ch_h), 3, ch_h)
+            self.assertIn(h_f.as_uri(), ch_h)
+            self.assertIn(repo_f.as_uri(), ch_h)
+            end_keys = [k for k in ch_h if k not in (h_f.as_uri(), repo_f.as_uri())]
+            self.assertEqual(len(end_keys), 1, ch_h)
+            self.assertEqual(sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in ch_h[end_keys[0]]),
+                             [(1, utf16_col(end_lines[1], "U};")), (6, utf16_col(end_lines[6], "U());"))], ch_h)
+            self.assertEqual(len(m3_res[3]["result"]), 4, m3_res[3])
+            ch_other = m3_res[4]["result"]["changes"]
+            self.assertEqual(set(ch_other.keys()), {other_f.as_uri(), end_pct_uri}, ch_other)
+            self.assertEqual([(e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in ch_other[end_pct_uri]],
+                             [(6, utf16_col(end_lines[6], "U() +"))], ch_other)
+            ch_enum = m3_res[5]["result"]["changes"]
+            self.assertEqual(set(ch_enum.keys()), {eh_f.as_uri(), erepo_f.as_uri(), end_pct_uri}, ch_enum)
+            self.assertEqual(sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in ch_enum[end_pct_uri]),
+                             [(5, utf16_col(end_lines[5], "U =")), (5, utf16_col(end_lines[5], "U::A"))], ch_enum)
+            self.assertIsNone(m3_res[6]["result"], m3_res[6])
+
+            # 4. m3 repeated compatible C prototypes deduplicated; conflicting redeclaration rejected
+            dup_h = root / "dup.h"
+            dup_h.write_text(
+                "struct Handle;\n"
+                "struct Handle *open_handle(void);\n"
+                "struct Handle *open_handle(void);\n"
+                "int sum(int, int);\n"
+                "int sum(int a, int b);\n",
+                encoding="utf-8",
+            )
+            r_dup = self.run_salus("bindgen", str(dup_h))
+            self.assertEqual(r_dup.returncode, 0, r_dup.stderr)
+            self.assertEqual(r_dup.stdout.count("fn open_handle("), 1, r_dup.stdout)
+            self.assertEqual(r_dup.stdout.count("fn sum("), 1, r_dup.stdout)
+            r_dup_json = self.run_salus("bindgen", "--json", str(dup_h))
+            self.assertEqual(r_dup_json.returncode, 0, r_dup_json.stderr)
+            self.assertEqual([f["name"] for f in json.loads(r_dup_json.stdout)["functions"]], ["open_handle", "sum"])
+            gen_dup = self.write_case(root, "gen_dup.sal", r_dup.stdout)
+            r_chk_dup = self.run_salus("check", "--library", str(gen_dup))
+            self.assertEqual(r_chk_dup.returncode, 0, r_chk_dup.stderr)
+
+            bad_dup = root / "bad_dup.h"
+            bad_dup.write_text("int f(int x);\nint f(double x);\n", encoding="utf-8")
+            r_bad_dup = self.run_salus("bindgen", str(bad_dup))
+            self.assertNotEqual(r_bad_dup.returncode, 0)
+            self.assertIn("E_SYNTAX", r_bad_dup.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)

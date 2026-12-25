@@ -6,7 +6,7 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
                     const Type* expect) {
     using K = Expr::Kind;
     if (expect && e.kind != K::Coalesce && e.kind != K::OptionalChain && e.kind != K::If && e.kind != K::Match &&
-        e.kind != K::IfLet && e.kind != K::Block)
+        e.kind != K::IfLet && e.kind != K::Block && e.kind != K::Loop)
         expect = literal_context(*expect);
     // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
     // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
@@ -15,10 +15,12 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
     if (known != analysis_.exprs.end()) {
         const bool same_context = known->second.i32_context == want_i32 &&
                                   expect == nullptr && !known->second.had_literal_context;
+        const bool retypable_loop = e.kind == Expr::Kind::Loop &&
+                                    (is_integer_literal_tree(e) || is_float_literal_tree(e));
         // 루프와 즉시 호출한 클로저의 결과는 주변 값 문맥과 무관하다.
         if (same_context || e.closure_invocation || e.kind == Expr::Kind::AsyncMove ||
             e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
-            e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop)
+            e.kind == Expr::Kind::For || (e.kind == Expr::Kind::Loop && !retypable_loop))
             return known->second.type;
     }
     const Type result = resolve_expr(e, scope, want_i32, expect);
@@ -266,6 +268,23 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
     case Expr::Kind::Block: {
         if (e.omitted_block && !doc_omissions_)
             fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
+        if (const auto prev = analysis_.exprs.find(&e);
+            prev != analysis_.exprs.end() &&
+            (is_integer_literal_tree(e) || is_float_literal_tree(e))) {
+            if (prev->second.type.kind == Kind::Never) return prev->second.type;
+            if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+                if (e.is_unsafe) ++unsafe_depth_;
+                Type type;
+                try {
+                    type = check_expr(single_value(e.body.back()), scope, want_i32, expect);
+                } catch (...) {
+                    if (e.is_unsafe) --unsafe_depth_;
+                    throw;
+                }
+                if (e.is_unsafe) --unsafe_depth_;
+                return record(e, std::move(type));
+            }
+        }
         if (e.is_unsafe && in_phi_map_)
             fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot contain an unsafe block [CL-72]");
         if (e.is_unsafe && in_contract_)
@@ -508,18 +527,15 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
         if (soft_expect && (first.kind == Kind::Number || (want_i32 && first.kind == Kind::Int32)) &&
             !first.quantity && is_integer_literal_tree(then_arm)) {
             if (!want_i32 && second.kind == Kind::Int32 && !second.quantity) {
-                forget_compound_expr(then_arm);
                 first = check_expr(then_arm, scope, true);
             } else if (second.kind == Kind::Int8 || second.kind == Kind::Int16 ||
                        second.kind == Kind::Int64 || (second.kind == Kind::Float32 && !second.quantity) ||
                        is_unsigned_integer(second.kind)) {
-                forget_compound_expr(then_arm);
                 first = check_expected(then_arm, scope, second);
             }
         } else if (soft_expect && first.kind == Kind::Number &&
                    (second.kind == Kind::Float32 || is_i32_quantity(second) || is_i64_quantity(second)) &&
                    is_float_literal_tree(then_arm)) {
-            forget_compound_expr(then_arm);
             first = check_expected(then_arm, scope, second);
         }
         if (first.kind == Kind::Never) {
@@ -794,6 +810,34 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
     }
 }
 
+void Checker::recheck_loop_breaks(const Expr& node, const Scope& scope, LoopBreaks& breaks) {
+    switch (node.kind) {
+    case Expr::Kind::Loop:
+    case Expr::Kind::While:
+    case Expr::Kind::WhileLet:
+    case Expr::Kind::Closure:
+    case Expr::Kind::MoveClosure:
+    case Expr::Kind::AsyncMove:
+    case Expr::Kind::Scope:
+        return;
+    case Expr::Kind::For:
+    case Expr::Kind::Timeout:
+        if (!node.args.empty()) recheck_loop_breaks(node.args.front(), scope, breaks);
+        return;
+    case Expr::Kind::Break:
+        check_break(node, scope, breaks);
+        for (const Expr& arg : node.args) recheck_loop_breaks(arg, scope, breaks);
+        return;
+    default:
+        break;
+    }
+    for (const Expr& arg : node.args) recheck_loop_breaks(arg, scope, breaks);
+    for (const Statement& st : node.body) {
+        if (st.kind == Statement::Kind::LocalFunction) continue;
+        for (const Expr& v : st.values) recheck_loop_breaks(v, scope, breaks);
+    }
+}
+
 Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
     LoopBreaks breaks;
     breaks.takes_value = true;
@@ -803,7 +847,11 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
     breaks.level = scope_level(scope) + 1;
     const LoopTarget target(loop_break_, &breaks);
     const Expr& block = e.args.front();
-    require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
+    if (analysis_.exprs.contains(&block)) {
+        recheck_loop_breaks(block, scope, breaks);
+    } else {
+        require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
+    }
     if (!breaks.pending_literals.empty()) {
         const Type* resolved_ctx = breaks.value ? &*breaks.value : breaks.expect;
         if (resolved_ctx) {
@@ -1088,7 +1136,6 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
         const Expr& arm = e.args[e.arms[i].value];
         Type value = values[i];
         if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm)) {
-            forget_compound_expr(arm);
             value = check_expr(arm, scopes[i], true);
         }
         if (value.kind == Kind::Never) continue;
@@ -1816,19 +1863,16 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
             ? check_expected(rhs, scope, strip_borrow(left))
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
     if (right.kind == Kind::Float32 && left.kind == Kind::Number && is_float_literal_tree(lhs)) {
-        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
     }
     if ((is_i32_quantity(right) || is_i64_quantity(right)) && left.kind == Kind::Number &&
         integer_quantity_literal(lhs)) {
-        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
     }
     if ((right.kind == Kind::Int8 || right.kind == Kind::Int16 || right.kind == Kind::Int64 ||
          right.kind == Kind::UInt32 || right.kind == Kind::UInt64 || right.kind == Kind::USize ||
          ((comparison || bitwise) && is_unsigned_integer(right.kind))) &&
         left.kind == Kind::Number) {
-        forget_compound_expr(lhs);
         left = check_expected(lhs, scope, right);
     }
     if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 && !right.quantity &&
@@ -1836,7 +1880,6 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
         // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
         // 이를 문맥 안에서 다시 검사하는 것은 선형이며 연쇄적으로 번지지 않는다.
         // 다시 하는 검사 자체가 정수 문맥이기 때문이다.
-        forget_compound_expr(lhs);
         left = check_expr(lhs, scope, true);
     }
     if (!comparison && !bitwise && op != "+" && op != "-" && op != "*" && op != "/" && op != "%") {

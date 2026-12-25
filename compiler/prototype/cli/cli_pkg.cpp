@@ -1255,7 +1255,27 @@ int bindgen_command(int argc, char** argv) {
                 d.params.emplace_back(pname, ptype);
             }
         }
-        decls.push_back(std::move(d));
+        bool duplicate = false;
+        for (const auto& prev : decls) {
+            if (prev.name != d.name) continue;
+            bool same_sig = (prev.ret == d.ret && prev.params.size() == d.params.size());
+            if (same_sig) {
+                for (std::size_t pi = 0; pi < prev.params.size(); ++pi) {
+                    if (prev.params[pi].second != d.params[pi].second) {
+                        same_sig = false;
+                        break;
+                    }
+                }
+            }
+            if (!same_sig) {
+                report(path, {{line_no, 1}, "E_SYNTAX",
+                              "conflicting C prototype redeclaration for '" + d.name + "' in bindgen"});
+                return exit_diagnosed;
+            }
+            duplicate = true;
+            break;
+        }
+        if (!duplicate) decls.push_back(std::move(d));
     }
 
     const std::string stem = std::filesystem::path(path).stem().string();
