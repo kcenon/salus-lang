@@ -236,6 +236,7 @@ struct ExprInfo {
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
     bool had_literal_context = false;
+    bool prelim_deferred = false;
     bool parameter_default = false;
     bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.

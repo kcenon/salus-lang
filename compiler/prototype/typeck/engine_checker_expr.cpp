@@ -2,6 +2,85 @@
 
 namespace salus::engine_detail {
 
+Type Checker::prelim_check_literal_tree(const Expr& e, const Scope& scope) {
+    using K = Expr::Kind;
+    const auto record_prelim = [&](const Expr& node, Type t) -> Type {
+        ExprInfo info;
+        info.type = t;
+        info.prelim_deferred = true;
+        return record(node, std::move(info));
+    };
+    switch (e.kind) {
+    case K::Number:
+        return number_type(Unit{}, false);
+    case K::Unary:
+        return prelim_check_literal_tree(e.args.front(), scope).kind == Kind::Never
+            ? simple_type(Kind::Never)
+            : number_type(Unit{}, false);
+    case K::Binary: {
+        const Type lhs = prelim_check_literal_tree(e.args[0], scope);
+        const Type rhs = prelim_check_literal_tree(e.args[1], scope);
+        return (lhs.kind == Kind::Never || rhs.kind == Kind::Never)
+            ? simple_type(Kind::Never)
+            : number_type(Unit{}, false);
+    }
+    case K::Block: {
+        if (e.omitted_block && !doc_omissions_)
+            fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
+        if (e.is_unsafe && in_phi_map_)
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot contain an unsafe block [CL-72]");
+        if (e.is_unsafe && in_contract_)
+            fail(e.pos, "E_TYPE", "a contract predicate cannot contain an unsafe block");
+        if (e.is_unsafe && e.safety_rationale.find_first_not_of(" \t\r\n") == std::string::npos)
+            fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
+        if (e.is_unsafe && current_function_) unsafe_block_effects_.insert(current_function_);
+        Scope local{&scope, {}};
+        if (e.is_unsafe) ++unsafe_depth_;
+        Type type;
+        try {
+            type = check_statements(e.body, local, false, false, nullptr, nullptr, true);
+        } catch (...) {
+            if (e.is_unsafe) --unsafe_depth_;
+            throw;
+        }
+        if (e.is_unsafe) --unsafe_depth_;
+        return record_prelim(e, std::move(type));
+    }
+    case K::If:
+        if (e.args.size() == 3) {
+            const Type condition = check_expr(e.args[0], scope);
+            require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
+            const Type t1 = prelim_check_literal_tree(e.args[1], scope);
+            const Type t2 = prelim_check_literal_tree(e.args[2], scope);
+            const Type res = (condition.kind == Kind::Never ||
+                              (t1.kind == Kind::Never && t2.kind == Kind::Never))
+                ? simple_type(Kind::Never)
+                : number_type(Unit{}, false);
+            return record_prelim(e, res);
+        }
+        break;
+    case K::Match:
+    case K::IfLet:
+        return check_match(e, scope, false, nullptr, true);
+    case K::Loop: {
+        LoopBreaks inner;
+        inner.takes_value = true;
+        inner.defer_only = true;
+        inner.level = scope_level(scope) + 1;
+        const LoopTarget target(loop_break_, &inner);
+        const Expr& block = e.args.front();
+        require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
+        const Type res = (!inner.any || (inner.valued && !inner.value))
+            ? simple_type(Kind::Never)
+            : number_type(Unit{}, false);
+        return record_prelim(e, res);
+    }
+    default:
+        break;
+    }
+    return check_expr(e, scope, false, nullptr);
+}
+
 Type Checker::retype_literal_expr(const Expr& e, bool want_i32, const Type* expect) {
     const bool prev = std::exchange(retyping_literal_tree_, true);
     try {
@@ -24,7 +103,7 @@ Type Checker::check_expr(const Expr& e, const Scope& scope, bool want_i32,
     // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
     // 특히 조건과 지역 let 초기화식은 확정된 상태로 유지된다.
     const auto known = analysis_.exprs.find(&e);
-    if (known != analysis_.exprs.end()) {
+    if (known != analysis_.exprs.end() && !retyping_literal_tree_ && !known->second.prelim_deferred) {
         const bool same_context = known->second.i32_context == want_i32 &&
                                   expect == nullptr && !known->second.had_literal_context;
         const bool retypable_loop = e.kind == Expr::Kind::Loop &&
@@ -284,7 +363,7 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
             if (const auto prev = analysis_.exprs.find(&e);
                 prev != analysis_.exprs.end() &&
                 (is_integer_literal_tree(e) || is_float_literal_tree(e))) {
-                if (prev->second.type.kind == Kind::Never) return prev->second.type;
+                const bool diverged = prev->second.type.kind == Kind::Never;
                 if (!e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
                     if (e.is_unsafe) ++unsafe_depth_;
                     Type type;
@@ -295,8 +374,9 @@ Type Checker::resolve_expr(const Expr& e, const Scope& scope, bool want_i32, con
                         throw;
                     }
                     if (e.is_unsafe) --unsafe_depth_;
-                    return record(e, std::move(type));
+                    return record(e, diverged ? simple_type(Kind::Never) : std::move(type));
                 }
+                if (diverged) return prev->second.type;
             }
         }
         if (e.is_unsafe && in_phi_map_)
@@ -807,14 +887,19 @@ void Checker::check_break(const Expr& e, const Scope& scope, LoopBreaks& target)
     // 값 식 안의 값 없는 break(`break { if c { break; } 5 }`, `break break;`)도 같은 loop를 끝내므로,
     // 값 식을 검사하기 전에 이 break를 기록해야 그 break가 혼용 검사에 걸린다.
     if (!target.valued) target.valued = e.pos;
+    if (target.defer_only) {
+        const Type prelim = prelim_check_literal_tree(value, scope);
+        require_value(prelim, value.pos, "`break`");
+        if (prelim.kind != Kind::Never && !target.value) target.value = number_type(Unit{}, false);
+        return;
+    }
     if ((!target.expect || target.expect_is_cast_hint) && !target.value &&
         (is_integer_literal_tree(value) || is_float_literal_tree(value))) {
-        if (!is_pure_integer_literal_tree(value) && !is_pure_float_literal_tree(value) &&
+        if (!retyping_literal_tree_ &&
+            !is_pure_integer_literal_tree(value) && !is_pure_float_literal_tree(value) &&
             !analysis_.exprs.contains(&value)) {
-            const Type prelim = check_expr(value, scope, false, nullptr);
+            const Type prelim = prelim_check_literal_tree(value, scope);
             require_value(prelim, value.pos, "`break`");
-            reject_local_text_escape(prelim, target.level, value.pos);
-            if (prelim.kind == Kind::Never) return;
         }
         target.pending_literals.push_back(&value);
         return;
@@ -889,10 +974,9 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
         const Type* resolved_ctx = breaks.value ? &*breaks.value : breaks.expect;
         if (resolved_ctx) {
             for (const Expr* lit : breaks.pending_literals) {
-                const Type type = analysis_.exprs.contains(lit)
-                    ? retype_literal_expr(*lit, resolved_ctx->kind == Kind::Int32, resolved_ctx)
-                    : check_expected(*lit, Scope{}, *resolved_ctx);
+                const Type type = retype_literal_expr(*lit, resolved_ctx->kind == Kind::Int32, resolved_ctx);
                 require_value(type, lit->pos, "`break`");
+                if (type.kind == Kind::Never) continue;
                 if (breaks.value) {
                     require_assignable(*breaks.value, type, lit->pos, "`break` value");
                     breaks.value = join_types(*breaks.value, type);
@@ -905,9 +989,7 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
             literal_types.reserve(breaks.pending_literals.size());
             bool inferred_i32 = want_i32;
             for (const Expr* lit : breaks.pending_literals) {
-                const Type type = analysis_.exprs.contains(lit)
-                    ? (want_i32 ? retype_literal_expr(*lit, true, nullptr) : analysis_.exprs.at(lit).type)
-                    : check_expr(*lit, Scope{}, want_i32);
+                const Type type = retype_literal_expr(*lit, want_i32, nullptr);
                 if (type.kind == Kind::Int32 && !type.quantity) inferred_i32 = true;
                 literal_types.push_back(type);
             }
@@ -916,11 +998,10 @@ Type Checker::check_loop(const Expr& e, const Scope& scope, bool want_i32, const
                 Type type = literal_types[i];
                 if (inferred_i32 && type.kind == Kind::Number && !type.quantity &&
                     is_integer_literal_tree(*lit)) {
-                    type = analysis_.exprs.contains(lit)
-                        ? retype_literal_expr(*lit, true, nullptr)
-                        : check_expr(*lit, Scope{}, true);
+                    type = retype_literal_expr(*lit, true, nullptr);
                 }
                 require_value(type, lit->pos, "`break`");
+                if (type.kind == Kind::Never) continue;
                 if (breaks.value) {
                     require_assignable(*breaks.value, type, lit->pos, "`break` value");
                     breaks.value = join_types(*breaks.value, type);
@@ -1091,7 +1172,8 @@ Type Checker::check_pattern_let(const Statement& st, Scope& scope) {
     return analysis_.exprs.at(&st.values.front()).type;
 }
 
-Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect,
+                          bool defer_arms) {
     const bool conditional = e.kind == Expr::Kind::IfLet;
     if (retyping_literal_tree_ && analysis_.exprs.contains(&e)) {
         const Type subject = analysis_.exprs.at(&e.args.front()).type;
@@ -1177,6 +1259,26 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             fail(e.pos, "E_MATCH", (missing->uncertain ? "cannot prove match covers " : "non-exhaustive match: missing ") +
                  domain.witness(*missing) + (missing->uncertain || type.kind == Kind::Text ?
                  "; add an unguarded `_` arm" : "; add an unguarded arm"));
+    }
+    if (defer_arms) {
+        bool any_value = false;
+        for (std::size_t i = 0; i < e.arms.size(); ++i) {
+            const MatchArm& arm = e.arms[i];
+            const Scope& local = scopes[i];
+            if (arm.guard) {
+                const Expr& guard = e.args[*arm.guard];
+                require_assignable(simple_type(Kind::Bool), check_expr(guard, local), guard.pos, "match guard");
+            }
+            const Expr& expression = e.args[arm.value];
+            const Type value = prelim_check_literal_tree(expression, local);
+            if (value.kind != Kind::Never) any_value = true;
+        }
+        ExprInfo info;
+        info.type = (subject.kind == Kind::Never || !any_value)
+            ? simple_type(Kind::Never)
+            : number_type(Unit{}, false);
+        info.prelim_deferred = true;
+        return record(e, std::move(info));
     }
 
     std::vector<Type> values(e.arms.size());

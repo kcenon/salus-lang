@@ -993,6 +993,7 @@ int bindgen_command(int argc, char** argv) {
         bool known_unsupported = false;
         std::optional<std::string> struct_tag{};
         std::string c_compat{};
+        std::string ret_c_compat{};
     };
 
     auto canonical_c_int_kind = []<typename T>() -> std::string {
@@ -1047,13 +1048,33 @@ int bindgen_command(int argc, char** argv) {
         bool is_ptr = (stars == 1);
         bool is_const = false;
         bool is_volatile = false;
+        bool top_const = false;
+        bool top_volatile = false;
+        bool top_restrict = false;
         std::vector<std::string> base_tokens;
+        const std::size_t scan_end = is_ptr ? star_pos : tokens.size();
+        for (std::size_t k = 0; k < scan_end; ++k) {
+            const std::string& tk = tokens[k];
+            if (tk == "restrict") {
+                if (emit_diag)
+                    report(path, {{line, 1}, "E_SYNTAX", "'restrict' qualifier requires a pointer type in bindgen"});
+                return {std::nullopt, true};
+            }
+            if (tk == "struct" && (k + 1 >= scan_end || is_qualifier(tokens[k + 1]))) {
+                if (emit_diag)
+                    report(path, {{line, 1}, "E_SYNTAX", "unsupported C struct type '" + raw + "' in bindgen"});
+                return {std::nullopt, true};
+            }
+        }
         if (is_ptr) {
             for (std::size_t k = star_pos + 1; k < tokens.size(); ++k) {
                 if (!is_qualifier(tokens[k])) {
                     if (emit_diag) report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
                     return {std::nullopt, false};
                 }
+                if (tokens[k] == "const") top_const = true;
+                else if (tokens[k] == "volatile") top_volatile = true;
+                else if (tokens[k] == "restrict") top_restrict = true;
             }
             for (std::size_t k = 0; k < star_pos; ++k) {
                 if (tokens[k] == "const") is_const = true;
@@ -1062,7 +1083,9 @@ int bindgen_command(int argc, char** argv) {
             }
         } else {
             for (const auto& t : tokens) {
-                if (!is_qualifier(t)) base_tokens.push_back(t);
+                if (t == "const") top_const = true;
+                else if (t == "volatile") top_volatile = true;
+                else if (!is_qualifier(t)) base_tokens.push_back(t);
             }
         }
         auto is_int_spec = [](std::string_view t) {
@@ -1183,8 +1206,14 @@ int bindgen_command(int argc, char** argv) {
             ? ("ptr[" + std::string(is_const ? "const " : "") + std::string(is_volatile ? "volatile " : "") + "]" +
                c_base)
             : c_base;
-        if (is_ptr) return {(is_const ? "*const " : "*mut ") + base, false, struct_tag, std::move(c_compat)};
-        return {base, false, struct_tag, std::move(c_compat)};
+        std::string ret_c_compat = "top[" + std::string(top_const ? "const " : "") +
+                                   std::string(top_volatile ? "volatile " : "") +
+                                   std::string(top_restrict ? "restrict " : "") + "]" + c_compat;
+        if (is_ptr) {
+            return {(is_const ? "*const " : "*mut ") + base, false, struct_tag,
+                    std::move(c_compat), std::move(ret_c_compat)};
+        }
+        return {base, false, struct_tag, std::move(c_compat), std::move(ret_c_compat)};
     };
 
     struct Decl {
@@ -1246,11 +1275,12 @@ int bindgen_command(int argc, char** argv) {
         if (!ret_mapped.mapped) return exit_diagnosed;
         if (ret_mapped.struct_tag) opaque_structs.insert(*ret_mapped.struct_tag);
 
-        Decl d{fn_name, line_no, {}, *ret_mapped.mapped, {}, ret_mapped.c_compat};
+        Decl d{fn_name, line_no, {}, *ret_mapped.mapped, {}, ret_mapped.ret_c_compat};
         const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
         if (!params_raw.empty() && params_raw != "void") {
             std::vector<std::pair<std::string, std::string>> raw_params;
             std::set<std::string> used_names;
+            std::set<std::string> seen_c_param_names;
             std::size_t pos = 0;
             while (pos <= params_raw.size()) {
                 const auto comma = params_raw.find(',', pos);
@@ -1292,6 +1322,11 @@ int bindgen_command(int argc, char** argv) {
                     if (!ptype.mapped) return exit_diagnosed;
                     if (*ptype.mapped == "void") {
                         report(path, {{line_no, 1}, "E_SYNTAX", "invalid 'void' parameter '" + p + "' in bindgen"});
+                        return exit_diagnosed;
+                    }
+                    if (!seen_c_param_names.insert(pname).second) {
+                        report(path, {{line_no, 1}, "E_SYNTAX",
+                                      "duplicate C parameter name '" + pname + "' in bindgen"});
                         return exit_diagnosed;
                     }
                     if (ptype.struct_tag) opaque_structs.insert(*ptype.struct_tag);

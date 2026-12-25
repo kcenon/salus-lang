@@ -146,6 +146,7 @@ private:
         bool takes_value = false;         // `loop`이다.
         bool want_i32 = false;            // 값 문맥이 정수다.
         bool expect_is_cast_hint = false; // 캐스트 목표가 전달한 암시적 기대 타입이다.
+        bool defer_only = false;          // 복합 break 예비 검사 중이다.
         const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
         std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
         std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
@@ -872,7 +873,8 @@ private:
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
-                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr);
+                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr,
+                          bool defer_tail_literal = false);
 
     static bool is_owned_future(const Type& type) {
         return type.kind == Kind::Struct && type.structure->owned_future;
@@ -1377,6 +1379,8 @@ private:
 
     Type retype_literal_expr(const Expr& e, bool want_i32, const Type* expect);
 
+    Type prelim_check_literal_tree(const Expr& e, const Scope& scope);
+
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
         return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }
@@ -1696,7 +1700,8 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope);
 
-    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect);
+    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect,
+                     bool defer_arms = false);
 
     Type check_number(const Expr& e, bool want_i32, bool want_f32);
 

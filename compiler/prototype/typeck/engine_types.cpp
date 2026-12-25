@@ -994,7 +994,7 @@ bool is_integer_literal_tree(const Expr& e) {
         return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        return !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
             return arm.value < e.args.size() && is_integer_literal_tree(e.args[arm.value]);
         });
     }
@@ -1020,7 +1020,7 @@ bool is_float_literal_tree(const Expr& e) {
         return is_float_literal_tree(e.args[1]) && is_float_literal_tree(e.args[2]);
     }
     if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        return !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+        return !e.implicit_else && !e.arms.empty() && std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
             return arm.value < e.args.size() && is_float_literal_tree(e.args[arm.value]);
         });
     }

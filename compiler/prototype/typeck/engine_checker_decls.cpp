@@ -3043,7 +3043,8 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
 
 Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body,
-                          const Type* expect, std::size_t* checked_prefix) {
+                          const Type* expect, std::size_t* checked_prefix,
+                          bool defer_tail_literal) {
     LocalDeclarations type_scope(local_types_);
     LocalDeclarations function_scope(local_functions_);
     const Function& fn = *current_function_;
@@ -3090,6 +3091,10 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             break;
         case Statement::Kind::Tail: {
             const Expr& expr = single_value(st);
+            if (defer_tail_literal) {
+                tail = prelim_check_literal_tree(expr, scope);
+                break;
+            }
             if (function_body && fn.owned_future_body) {
                 tail = check_future_return(expr, scope, true);
                 break;

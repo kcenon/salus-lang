@@ -2339,6 +2339,266 @@ class Stage7PrimitivesTests(unittest.TestCase):
                 self.assertNotEqual(rc_bad.returncode, 0, conflict_src)
                 self.assertIn("E_SYNTAX", rc_bad.stderr, conflict_src)
 
+    def test_stage7a_r11_regressions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1. Compound break wide-literal deferral (positive across check, ast, mir, native, llvm)
+            r11_src = (
+                "module r11_break_defer;\n"
+                "enum E { A, B }\n"
+                "enum MyErr { Bad }\n"
+                "fn fallible() -> Result<i32, MyErr> { Ok(1) }\n"
+                "fn main() {\n"
+                "    let a = loop { break if true { 4294967296 % 3 } else { 1 }; } as usize;\n"
+                "    let b = loop { break { let k = 1; 4294967296 % 3 }; } as usize;\n"
+                "    let c = loop { break match true { true => 4294967296 % 3, false => 1 }; } as usize;\n"
+                "    let d = loop { break loop { break if true { 4294967296 % 3 } else { 1 }; }; } as usize;\n"
+                "    let e = loop { break ({ let k = 1; 4294967296 } % 3); } as usize;\n"
+                "    let u: usize = 0;\n"
+                "    let f = loop { if true { break if true { 4294967296 % 3 } else { 1 }; } break u; };\n"
+                "    let g = loop { if false { break { return; 4294967296 % 3 }; } break 4294967296 % 3; } as usize;\n"
+                "    var xs: Vec<E> = Vec::<E>::new();\n"
+                "    xs.push(E::A);\n"
+                "    var h: usize = 0;\n"
+                "    for v in &xs {\n"
+                "        h = loop {\n"
+                "            break match true {\n"
+                "                true => { let v = true; match v { _ => 4294967296 % 3 } },\n"
+                "                false => 1\n"
+                "            };\n"
+                "        } as usize;\n"
+                "    }\n"
+                "    let s64 = loop { break if true { -4294967296 % 3 } else { 1 }; } as i64;\n"
+                "    let u64v = loop { break if true { 1 << 40 } else { 1 }; } as u64;\n"
+                "    let r_ok = (loop { break { let r = fallible(); let _ = r; 4294967296 % 3 }; }) as usize;\n"
+                "    io::println(f\"{a}:{b}:{c}:{d}:{e}:{f}:{g}:{h}:{s64}:{u64v}:{r_ok}\");\n"
+                "}\n"
+            )
+            r11_file = self.write_case(root, "r11_break_defer.sal", r11_src)
+            self.assert_three_engines(r11_file, "1:1:1:1:1:1:1:1:-1:1099511627776:1\n")
+            ll_res = self.run_salus("emit-llvm", str(r11_file))
+            self.assertEqual(ll_res.returncode, 0, ll_res.stderr)
+            self.assertIn("define i32 @main(", ll_res.stdout)
+
+            # Negative compound break cases (out-of-range, unused Result, Phi.map effect)
+            for bad_name, bad_src, expected_sub in (
+                (
+                    "bad_unannot.sal",
+                    "module m;\nfn main() { let x = loop { break if true { 4294967296 % 3 } else { 1 }; }; io::println(x); }\n",
+                    "[E_TYPE] i32 literal is out of range",
+                ),
+                (
+                    "bad_i8.sal",
+                    "module m;\nfn main() { let x = loop { break if true { 4294967296 % 3 } else { 1 }; } as i8; io::println(x); }\n",
+                    "[E_TYPE] i8 literal is out of range",
+                ),
+                (
+                    "bad_f64.sal",
+                    "module m;\nfn main() { let x = loop { break if true { 4294967296 % 3 } else { 1 }; } as f64; io::println(x); }\n",
+                    "[E_TYPE] i32 literal is out of range",
+                ),
+                (
+                    "bad_result.sal",
+                    "module m;\nenum MyErr { Bad }\nfn fallible() -> Result<i32, MyErr> { Ok(1) }\n"
+                    "fn main() { let x = (loop { break { let r = fallible(); 4294967296 % 3 }; }) as usize; io::println(x); }\n",
+                    "unused Result",
+                ),
+                (
+                    "bad_phi.sal",
+                    "module m;\n"
+                    "fn noisy() -> i32 { io::println(1); 1 }\n"
+                    "fn main() {\n"
+                    "    let p: Phi<usize> = Phi::new(4);\n"
+                    "    let _ = p.map(|v| ((loop { break { let _ = noisy(); 4294967296 % 3 }; }) as usize) + v);\n"
+                    "}\n",
+                    "Phi.map closure calls `noisy`, which can write output",
+                ),
+            ):
+                bp = self.write_case(root, bad_name, bad_src)
+                rb = self.run_salus("check", str(bp))
+                self.assertNotEqual(rb.returncode, 0, bad_name)
+                self.assertIn(expected_sub, rb.stderr, bad_name)
+
+            # 2. LSP rename & references from older equivalent URI (importer & declaration file)
+            def apply_edits(doc_text: str, edits: list[dict]) -> str:
+                lines = doc_text.splitlines(keepends=True)
+                offsets = [0]
+                for ln in lines:
+                    offsets.append(offsets[-1] + len(ln))
+                spans = []
+                for e in edits:
+                    s = e["range"]["start"]
+                    en = e["range"]["end"]
+                    s_off = offsets[s["line"]] + s["character"]
+                    e_off = offsets[en["line"]] + en["character"]
+                    spans.append((s_off, e_off, e["newText"]))
+                out = doc_text
+                for s_off, e_off, rep in sorted(spans, reverse=True):
+                    out = out[:s_off] + rep + out[e_off:]
+                return out
+
+            def run_lsp_msgs(msgs):
+                frames = b"".join(
+                    f"Content-Length: {len(body := json.dumps(m).encode('utf-8'))}\r\n\r\n".encode("ascii") + body
+                    for m in msgs
+                )
+                proc = subprocess.run([str(SALUS), "lsp", "--stdio"], input=frames, capture_output=True, timeout=15)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                out = proc.stdout
+                parsed = []
+                idx = 0
+                while idx < len(out):
+                    sep = out.find(b"\r\n\r\n", idx)
+                    if sep == -1:
+                        break
+                    hdr_bytes = out[idx:sep].decode("ascii")
+                    clen = 0
+                    for hline in hdr_bytes.split("\r\n"):
+                        if hline.lower().startswith("content-length:"):
+                            clen = int(hline.split(":", 1)[1].strip())
+                    start = sep + 4
+                    parsed.append(json.loads(out[start:start + clen].decode("utf-8")))
+                    idx = start + clen
+                return {m["id"]: m for m in parsed if "id" in m}
+
+            # Case A: duplicated importer URI
+            imp_ws = root / "lsp_r11_old_imp"
+            imp_ws.mkdir()
+            helper_a = imp_ws / "helper.sal"
+            main_a = imp_ws / "main.sal"
+            helper_a_src = "module helper;\nexport fn f() -> i32 { 1 }\n"
+            main_old_src = (
+                "module main;\n"
+                "import helper;\n"
+                "fn run_it() -> i32 { helper::f() }\n"
+                "fn keep() -> i32 { 99 }\n"
+            )
+            main_new_src = (
+                "module main;\n"
+                "import helper;\n"
+                "// shift line numbers down\n"
+                "// shift line numbers down\n"
+                "fn run_it() -> i32 { helper::f() }\n"
+            )
+            helper_a.write_text(helper_a_src, encoding="utf-8")
+            main_a.write_text(main_new_src, encoding="utf-8")
+            main_old_uri = imp_ws.as_uri() + "/./main.sal"
+            main_new_uri = main_a.as_uri()
+
+            res_a = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": imp_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_a.as_uri(), "languageId": "salus", "version": 1, "text": helper_a_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": main_old_uri, "languageId": "salus", "version": 1, "text": main_old_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": main_new_uri, "languageId": "salus", "version": 2, "text": main_new_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": main_old_uri}, "position": {"line": 2, "character": 29}, "context": {"includeDeclaration": True}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": main_old_uri}, "position": {"line": 2, "character": 29}, "newName": "g"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            refs_a = res_a[2]["result"]
+            self.assertEqual(
+                sorted((r["uri"], r["range"]["start"]["line"]) for r in refs_a),
+                sorted([(helper_a.as_uri(), 1), (main_old_uri, 2)]),
+                refs_a,
+            )
+            ch_a = res_a[3]["result"]["changes"]
+            self.assertEqual(set(ch_a.keys()), {helper_a.as_uri(), main_old_uri}, ch_a)
+            self.assertEqual(
+                apply_edits(main_old_src, ch_a[main_old_uri]),
+                main_old_src.replace("helper::f()", "helper::g()"),
+                ch_a,
+            )
+
+            # Case B: duplicated declaration URI
+            decl_ws = root / "lsp_r11_old_decl"
+            decl_ws.mkdir()
+            helper_b = decl_ws / "helper.sal"
+            main_b = decl_ws / "main.sal"
+            helper_old_src = (
+                "module helper;\n"
+                "export fn f() -> i32 { 1 }\n"
+                "\n"
+                "fn stay() -> i32 { 7 }\n"
+            )
+            helper_new_src = (
+                "module helper;\n"
+                "// shifted declaration line\n"
+                "export fn f() -> i32 { 1 }\n"
+                "fn call_it() -> i32 { f() }\n"
+            )
+            main_b_src = "module main;\nimport helper;\nfn use_it() -> i32 { helper::f() }\n"
+            helper_b.write_text(helper_new_src, encoding="utf-8")
+            main_b.write_text(main_b_src, encoding="utf-8")
+            helper_old_uri = decl_ws.as_uri() + "/./helper.sal"
+            helper_new_uri = helper_b.as_uri()
+
+            res_b = run_lsp_msgs([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": decl_ws.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_old_uri, "languageId": "salus", "version": 1, "text": helper_old_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_new_uri, "languageId": "salus", "version": 2, "text": helper_new_src}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": main_b.as_uri(), "languageId": "salus", "version": 1, "text": main_b_src}}},
+                # Rename initiated from older declaration buffer
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": helper_old_uri}, "position": {"line": 1, "character": 10}, "newName": "g"}},
+                # Rename initiated from importer buffer must still select highest-rev helper_new_uri
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": main_b.as_uri()}, "position": {"line": 2, "character": 29}, "newName": "h"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ])
+            ch_b_old = res_b[2]["result"]["changes"]
+            self.assertEqual(set(ch_b_old.keys()), {helper_old_uri, main_b.as_uri()}, ch_b_old)
+            self.assertEqual(
+                apply_edits(helper_old_src, ch_b_old[helper_old_uri]),
+                helper_old_src.replace("export fn f()", "export fn g()"),
+                ch_b_old,
+            )
+            self.assertIn("fn stay() -> i32 { 7 }", apply_edits(helper_old_src, ch_b_old[helper_old_uri]))
+            ch_b_main = res_b[3]["result"]["changes"]
+            self.assertEqual(set(ch_b_main.keys()), {helper_new_uri, main_b.as_uri()}, ch_b_main)
+            self.assertEqual(
+                apply_edits(helper_new_src, ch_b_main[helper_new_uri]),
+                helper_new_src.replace("export fn f()", "export fn h()").replace("f()", "h()"),
+                ch_b_main,
+            )
+
+            # 3. Bindgen Clang-matching return qualifiers, restrict placement, struct qualifiers, duplicate param names
+            for idx, bad_hdr in enumerate((
+                "const int f(void);\nint f(void);\n",
+                "volatile int f(void);\nint f(void);\n",
+                "int * const f(void);\nint * f(void);\n",
+                "int * volatile f(void);\nint * f(void);\n",
+                "int * restrict f(void);\nint * f(void);\n",
+                "const void f(void);\nvoid f(void);\n",
+                "int f(restrict int x);\n",
+                "int f(restrict int *p);\n",
+                "restrict int f(void);\n",
+                "restrict int *f(void);\n",
+                "int f(struct const Foo *p);\n",
+                "int f(int a, int a);\n",
+                "int f(int type, int type);\n",
+            )):
+                hp = self.write_case(root, f"bg_bad_{idx}.h", bad_hdr)
+                rb = self.run_salus("bindgen", str(hp))
+                self.assertNotEqual(rb.returncode, 0, bad_hdr)
+                self.assertIn("E_SYNTAX", rb.stderr, bad_hdr)
+
+            for idx, (ok_hdr, expected_decl) in enumerate((
+                ("const int f(void);\nconst int f(void);\n", "fn f() -> i32;"),
+                ("int * const f(void);\nint * const f(void);\n", "fn f() -> *mut i32;"),
+                ("struct S;\nint f(struct S * restrict p);\nint f(struct S * p);\n", "fn f(p: *mut S) -> i32;"),
+                ("int f(void * restrict p);\nint f(void * p);\n", "fn f(p: *mut u8) -> i32;"),
+                ("int f(int * const p);\nint f(int * p);\n", "fn f(p: *mut i32) -> i32;"),
+                ("int f(const int x);\nint f(int x);\n", "fn f(x: i32) -> i32;"),
+            )):
+                hp = self.write_case(root, f"bg_ok_{idx}.h", ok_hdr)
+                ro = self.run_salus("bindgen", str(hp))
+                self.assertEqual(ro.returncode, 0, f"{ok_hdr}\n{ro.stderr}")
+                self.assertEqual(ro.stdout.count("fn f("), 1, ro.stdout)
+                self.assertIn(expected_decl, ro.stdout, ok_hdr)
+                gs = self.write_case(root, f"bg_ok_{idx}.sal", ro.stdout)
+                rc = self.run_salus("check", "--library", str(gs))
+                self.assertEqual(rc.returncode, 0, f"{ok_hdr}\n{rc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=UNITTEST_ARGV)
