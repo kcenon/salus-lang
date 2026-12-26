@@ -8,7 +8,7 @@ Salus provides multi-architecture Docker images (`linux/amd64` and `linux/arm64`
 
 | Target | Purpose | Included Components |
 | --- | --- | --- |
-| `cli` | Compile, check, and run Salus programs (build with `--target cli`) | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
+| `cli` | Compile, check, and run Salus programs (build with `--target cli`) | `salus`, `libsalus_rt.a`, `clang++`, `lld`, `libsqlite3-dev`, `libssl-dev` |
 | `dev` (default) | Full development & verification (`tools/verify.py`, `/bin/bash -l` entrypoint) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
 
 ## Quick Start

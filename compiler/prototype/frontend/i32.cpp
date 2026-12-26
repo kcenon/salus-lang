@@ -118,6 +118,56 @@ std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position p
     return static_cast<std::int32_t>(result);
 }
 
+std::int8_t eval_i8(char op, std::int8_t left, std::int8_t right, Position pos) {
+    constexpr std::int32_t kMin8 = std::numeric_limits<std::int8_t>::min();
+    constexpr std::int32_t kMax8 = std::numeric_limits<std::int8_t>::max();
+    std::int32_t result = 0;
+    switch (op) {
+    case '+': result = static_cast<std::int32_t>(left) + static_cast<std::int32_t>(right); break;
+    case '-': result = static_cast<std::int32_t>(left) - static_cast<std::int32_t>(right); break;
+    case '*': result = static_cast<std::int32_t>(left) * static_cast<std::int32_t>(right); break;
+    case '/':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "i8 division by zero"};
+        if (left == kMin8 && right == -1) throw Diagnostic{pos, "E_RUNTIME", "i8 overflow in `/`" };
+        return static_cast<std::int8_t>(left / right);
+    case '%':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "i8 division by zero"};
+        if (left == kMin8 && right == -1) throw Diagnostic{pos, "E_RUNTIME", "i8 overflow in `%`"};
+        return static_cast<std::int8_t>(left % right);
+    default:
+        throw std::logic_error(std::string("eval_i8: unsupported operator '") + op + "'");
+    }
+    if (result < kMin8 || result > kMax8) {
+        throw Diagnostic{pos, "E_RUNTIME", std::string("i8 overflow in `") + op + "`"};
+    }
+    return static_cast<std::int8_t>(result);
+}
+
+std::int16_t eval_i16(char op, std::int16_t left, std::int16_t right, Position pos) {
+    constexpr std::int32_t kMin16 = std::numeric_limits<std::int16_t>::min();
+    constexpr std::int32_t kMax16 = std::numeric_limits<std::int16_t>::max();
+    std::int32_t result = 0;
+    switch (op) {
+    case '+': result = static_cast<std::int32_t>(left) + static_cast<std::int32_t>(right); break;
+    case '-': result = static_cast<std::int32_t>(left) - static_cast<std::int32_t>(right); break;
+    case '*': result = static_cast<std::int32_t>(left) * static_cast<std::int32_t>(right); break;
+    case '/':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "i16 division by zero"};
+        if (left == kMin16 && right == -1) throw Diagnostic{pos, "E_RUNTIME", "i16 overflow in `/`"};
+        return static_cast<std::int16_t>(left / right);
+    case '%':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "i16 division by zero"};
+        if (left == kMin16 && right == -1) throw Diagnostic{pos, "E_RUNTIME", "i16 overflow in `%`"};
+        return static_cast<std::int16_t>(left % right);
+    default:
+        throw std::logic_error(std::string("eval_i16: unsupported operator '") + op + "'");
+    }
+    if (result < kMin16 || result > kMax16) {
+        throw Diagnostic{pos, "E_RUNTIME", std::string("i16 overflow in `") + op + "`"};
+    }
+    return static_cast<std::int16_t>(result);
+}
+
 std::int64_t eval_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
     constexpr auto kMin64 = std::numeric_limits<std::int64_t>::min();
     constexpr auto kMax64 = std::numeric_limits<std::int64_t>::max();
@@ -209,8 +259,65 @@ std::uint64_t eval_u64(char op, std::uint64_t left, std::uint64_t right, Positio
     }
 }
 
+std::uint64_t eval_usize(char op, std::uint64_t left, std::uint64_t right, Position pos) {
+    constexpr auto kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    switch (op) {
+    case '+':
+        if (right > kMaxU64 - left) throw Diagnostic{pos, "E_RUNTIME", "usize overflow in `+`"};
+        return left + right;
+    case '-':
+        if (left < right) throw Diagnostic{pos, "E_RUNTIME", "usize overflow in `-`"};
+        return left - right;
+    case '*':
+        if (left != 0 && right > kMaxU64 / left) throw Diagnostic{pos, "E_RUNTIME", "usize overflow in `*`"};
+        return left * right;
+    case '/':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "usize division by zero"};
+        return left / right;
+    case '%':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "usize division by zero"};
+        return left % right;
+    default:
+        throw std::logic_error(std::string("eval_usize: unsupported operator '") + op + "'");
+    }
+}
+
 bool is_bitwise_op(std::string_view op) {
     return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
+}
+
+std::int8_t eval_i8_bit(std::string_view op, std::int8_t left, std::int8_t right, Position pos) {
+    if (op == "&") return static_cast<std::int8_t>(left & right);
+    if (op == "|") return static_cast<std::int8_t>(left | right);
+    if (op == "^") return static_cast<std::int8_t>(left ^ right);
+    if (op == "<<") {
+        if (right < 0 || right >= 8)
+            throw Diagnostic{pos, "E_RUNTIME", "i8 shift count out of range [0, 7]"};
+        return static_cast<std::int8_t>(static_cast<std::uint8_t>(left) << static_cast<unsigned>(right));
+    }
+    if (op == ">>") {
+        if (right < 0 || right >= 8)
+            throw Diagnostic{pos, "E_RUNTIME", "i8 shift count out of range [0, 7]"};
+        return static_cast<std::int8_t>(left >> right);
+    }
+    throw std::logic_error("eval_i8_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::int16_t eval_i16_bit(std::string_view op, std::int16_t left, std::int16_t right, Position pos) {
+    if (op == "&") return static_cast<std::int16_t>(left & right);
+    if (op == "|") return static_cast<std::int16_t>(left | right);
+    if (op == "^") return static_cast<std::int16_t>(left ^ right);
+    if (op == "<<") {
+        if (right < 0 || right >= 16)
+            throw Diagnostic{pos, "E_RUNTIME", "i16 shift count out of range [0, 15]"};
+        return static_cast<std::int16_t>(static_cast<std::uint16_t>(left) << static_cast<unsigned>(right));
+    }
+    if (op == ">>") {
+        if (right < 0 || right >= 16)
+            throw Diagnostic{pos, "E_RUNTIME", "i16 shift count out of range [0, 15]"};
+        return static_cast<std::int16_t>(left >> right);
+    }
+    throw std::logic_error("eval_i16_bit: unsupported operator '" + std::string(op) + "'");
 }
 
 std::uint8_t eval_u8_bit(std::string_view op, std::uint8_t left, std::uint8_t right, Position pos) {
@@ -313,6 +420,23 @@ std::uint64_t eval_u64_bit(std::string_view op, std::uint64_t left, std::uint64_
         return left >> right;
     }
     throw std::logic_error("eval_u64_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::uint64_t eval_usize_bit(std::string_view op, std::uint64_t left, std::uint64_t right, Position pos) {
+    if (op == "&") return left & right;
+    if (op == "|") return left | right;
+    if (op == "^") return left ^ right;
+    if (op == "<<") {
+        if (right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "usize shift count out of range [0, 63]"};
+        return left << right;
+    }
+    if (op == ">>") {
+        if (right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "usize shift count out of range [0, 63]"};
+        return left >> right;
+    }
+    throw std::logic_error("eval_usize_bit: unsupported operator '" + std::string(op) + "'");
 }
 
 std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos) {

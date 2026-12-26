@@ -1,0 +1,18 @@
+module cl70_fails_u64_divide_zero;
+// claim: CL-70
+// rule: 부호 없는 정수 u64를 0으로 나누면 릴리스 빌드를 포함한 모든 실행기에서 패닉하고 값을 돌려주지 않는다. 부호 없는 정수 나눗셈 경로에서 0 검사가 빠지는 결함을 가려낸다
+// release
+// out: 3
+
+fn divide_u64(value: u64, divisor: u64) -> u64 {
+    value / divisor // fails: E_RUNTIME
+}
+
+fn main() {
+    let seven: u64 = 7;
+    let two: u64 = 2;
+    let zero: u64 = 0;
+    io::println(divide_u64(seven, two));
+    io::println(divide_u64(seven, zero));
+    io::println("after");
+}

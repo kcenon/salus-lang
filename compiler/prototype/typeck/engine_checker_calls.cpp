@@ -1,4 +1,6 @@
 #include "engine_checker.hpp"
+#include <algorithm>
+#include <unordered_map>
 
 namespace salus::engine_detail {
 
@@ -276,11 +278,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         require_arity(e, path, 1, e.args.size());
         if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `" + path + "` [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + path + "`");
-        const std::string& current_mod =
-            (current_function_ && current_function_->pos.file != 0 && current_function_->pos.file < program_.modules.size())
-                ? program_.modules[current_function_->pos.file].name
-                : program_.module_name;
-        const bool allowed = (current_function_ && current_function_->is_test) || is_dev_module_name(current_mod);
+        const bool allowed = in_test_context(e.pos.file);
         if (!allowed) {
             fail(e.pos, "E_PROFILE",
                  "`" + path + "` is only allowed in `#[test]` functions or dev/test modules; remove development hooks from product modules");
@@ -343,14 +341,15 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
                      "cannot pass protected " + type_text(pt) +
                          " to a supervised child task; protected data could leak via supervisor panic recovery [CL-72]");
             }
-            if (is_arc(pt) && !is_send_type(pt)) {
-                fail(child.pos, "E_TYPE",
-                     "cannot send non-Send type `" + type_text(pt) + "` to a supervised child task");
-            }
             if (is_owned(pt) && !is_arc(pt)) {
                 fail(child.pos, "E_MOVE",
                      "cannot pass move-only " + type_text(pt) +
                          " to a supervised child task; supervised tasks must be restartable with copyable arguments");
+            }
+            if (!is_send_type(pt)) {
+                const std::string ty = pt.text_view ? "&str" : type_text(pt);
+                fail(child.pos, "E_TYPE",
+                     "cannot send non-Send type `" + ty + "` to a supervised child task");
             }
         }
         note_call(*child_info.callee, child.pos, "supervised child task");
@@ -519,7 +518,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
     }
     if (split_generic(path, base, params, rest)) {
         if (base == "Phi" && rest == "::new" && params.size() == 1) {
-            if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+            if (params[0] == "str" || params[0] == "&str") {
                 const Type str_t = simple_type(Kind::Text);
                 check_protect_constructor(e, path, scope, &str_t);
                 info.builtin = Builtin::PhiNew;
@@ -529,6 +528,8 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             Type target = resolve_type({e.pos, params[0]});
             if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            if (target.kind == Kind::Slice || target.shared_structure || target.exclusive_structure)
+                fail(e.pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
             check_protect_constructor(e, path, scope, &target);
             info.builtin = Builtin::PhiNew;
             info.type = phi_type(std::move(target));
@@ -691,6 +692,7 @@ const StructInfo* Checker::bounded_range_owner(const std::string& path, Position
         if (!is_identifier(qualifier) || !is_identifier(type)) return nullptr;
         owner = foreign_type(qualifier, type, path, at);
     }
+    owner = unwrap_alias_struct(check_test_only_type(owner, at), at);
     return owner && owner->bounded_range ? owner : nullptr;
 }
 
@@ -724,7 +726,7 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
 
     ExprInfo value;
     if (is_unsigned_integer(underlying.kind)) {
-        value.unsigned_literal = check_const_unsigned(arg, underlying, true, &scope);
+        value.unsigned_literal = check_const_unsigned(arg, underlying, &scope);
     } else {
         require_constant_expression(arg, &scope);
         require_signature_type(underlying, check_constant_value(arg, scope, underlying), arg.pos,
@@ -744,11 +746,16 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
     } else {
         const auto& integers = std::get<RangeBounds<std::int64_t>>(range.bounded_range->bounds);
         const auto bounded = value.unsigned_literal ? static_cast<std::int64_t>(*value.unsigned_literal) :
-            value.i64_literal ? *value.i64_literal : static_cast<std::int64_t>(*value.i32_literal);
+            value.i64_literal ? *value.i64_literal :
+            value.i16_literal ? static_cast<std::int64_t>(*value.i16_literal) :
+            value.i8_literal ? static_cast<std::int64_t>(*value.i8_literal) :
+            static_cast<std::int64_t>(*value.i32_literal);
         if (!integers.contains(bounded))
             reject(std::to_string(integers.lower), std::to_string(integers.upper), integers.inclusive);
     }
     result.type = struct_type(range);
+    result.i8_literal = value.i8_literal;
+    result.i16_literal = value.i16_literal;
     result.i32_literal = value.i32_literal;
     result.i64_literal = value.i64_literal;
     result.unsigned_literal = value.unsigned_literal;
@@ -847,6 +854,8 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
                          const ClosureInfo* closure, const Type* checked_receiver) {
     if (!in_cell_ && fn.is_test && (!current_function_ || !current_function_->is_test))
         fail(e.pos, "E_PROFILE", "cannot call #[test] function `" + fn.name + "` from non-test code");
+    if (fn.is_test_only && !in_test_context(e.pos.file))
+        fail(e.pos, "E_PROFILE", "cannot call #[test_only] function `" + fn.name + "` from product code [CL-20]");
     const bool constant_call = checking_constant_value_ || (current_function_ && current_function_->is_constexpr);
     if (constant_call && !fn.is_constexpr)
         fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
@@ -899,6 +908,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             ? analysis_.exprs.at(&e.args[i]).type
             : i == 0 && checked_receiver ? *checked_receiver :
             expected.kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
+            expected.kind == Kind::Slice ? check_expected(e.args[i], scope, expected) :
             expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
             expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
             expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
@@ -906,11 +916,28 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         if (expected.exclusive_structure && !(i == 0 && checked_receiver)) {
             info.exclusive_structure_args.resize(e.args.size());
             info.exclusive_structure_args[i] = true;
+            if (in_contract_) {
+                const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+                    ? e.args[i].args.front() : e.args[i];
+                const Expr& base = (stripped.kind == Expr::Kind::Index && stripped.args.size() == 2 &&
+                                    stripped.args[1].kind == Expr::Kind::Range)
+                    ? stripped.args[0] : stripped;
+                const Expr& root = place_root(base);
+                const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+                if (!binding || (predicate_outer_ && predicate_outer_->find(root.text) == binding)) {
+                    fail(e.args[i].pos, "E_TYPE",
+                         "a contract or assert predicate cannot pass a mutable borrow of an enclosing binding");
+                }
+            }
         }
         if (expected.shared_structure && !(i == 0 && checked_receiver)) {
-            const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+            const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
                 : e.args[i];
+            const Expr& place = (stripped.kind == Expr::Kind::Index && stripped.args.size() == 2 &&
+                                 stripped.args[1].kind == Expr::Kind::Range)
+                ? stripped.args[0]
+                : stripped;
             const auto [root_ptr, field_path] = extract_field_path(place);
             if (root_ptr->kind == Expr::Kind::Name) {
                 if (const auto* root_binding = scope.find(root_ptr->text)) {
@@ -971,6 +998,21 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             }
         }
         if (!info.type.text_loans.empty()) info.type.owned_text = false;
+    }
+    if (info.type.kind == Kind::Slice && !closure) {
+        bool any_borrowed = false;
+        bool all_param = true;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const std::size_t param = hidden + info.argument_slot(i);
+            if (param < sig.params.size() && sig.params[param].shared_structure) {
+                any_borrowed = true;
+                const auto it = analysis_.exprs.find(&e.args[i]);
+                if (it == analysis_.exprs.end() || (!it->second.param_borrow && it->second.type.kind != Kind::Never)) {
+                    all_param = false;
+                }
+            }
+        }
+        info.param_borrow = any_borrowed && all_param;
     }
     return record(e, std::move(info));
 }
@@ -1285,6 +1327,10 @@ Type Checker::check_protect_constructor(const Expr& e, const std::string& path, 
     }
     if (t.kind == Kind::Never) return t;
     require_value(t, e.args[0].pos, "`" + path + "`");
+    if (t.kind == Kind::Slice || t.shared_structure || t.exclusive_structure) {
+        fail(e.args[0].pos, "E_TYPE",
+             "`" + path + "` cannot wrap a borrowed or slice type `" + type_text(t) + "`");
+    }
     if (expected) {
         require_assignable(*expected, t, e.args[0].pos, "`" + path + "`");
         return *expected;
@@ -1348,6 +1394,8 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
     if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, receiver);
+    if (receiver.kind == Kind::Slice)
+        return check_slice_method(e, scope, receiver);
     if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
         (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
          name == "remove" || name == "swap_remove" || name == "retain" || name == "map" || name == "filter" ||
@@ -1438,6 +1486,28 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         info.method = Method::OptionClone;
         info.type = struct_type(*receiver.structure);
         return record(e, std::move(info));
+    }
+    if (receiver.kind == Kind::Phi && name == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        check_cloneable_type(phi_inner(receiver), e.pos, true);
+        ExprInfo info;
+        info.method = Method::PhiClone;
+        Type out = receiver;
+        out.shared_structure = false;
+        out.exclusive_structure = false;
+        info.type = std::move(out);
+        return record(e, std::move(info));
+    }
+    if (receiver.kind == Kind::PatientId && name == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = Method::Clone;
+        info.type = simple_type(Kind::PatientId);
+        return record(e, std::move(info));
+    }
+    if (receiver.kind == Kind::Phi && receiver.shared_structure && (name == "reveal" || name == "map")) {
+        fail(e.pos, "E_MOVE",
+             "cannot move borrowed " + type_text(receiver) + " into `." + name + "()`; call `.clone()` first");
     }
     if (receiver.shared_structure)
         fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
@@ -1764,15 +1834,20 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
 }
 
-void Checker::check_cloneable_type(const Type& t, Position pos) {
+void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context) {
+    if (t.kind == Kind::PatientId) return;
+    if (t.kind == Kind::Phi) {
+        check_cloneable_type(phi_inner(t), pos, true);
+        return;
+    }
     if (!is_owned(t) || (t.kind == Kind::Text && t.owned_text) || is_arc(t)) return;
     if (t.kind == Kind::Struct && t.structure) {
         if (t.structure->vector_element) {
-            check_cloneable_type(*t.structure->vector_element, pos);
+            check_cloneable_type(*t.structure->vector_element, pos, phi_context);
             return;
         }
         if (is_option(t)) {
-            check_cloneable_type(option_payload(*t.structure), pos);
+            check_cloneable_type(option_payload(*t.structure), pos, phi_context);
             return;
         }
         const Function* clone_fn = receiver_method(t, "clone");
@@ -1780,9 +1855,17 @@ void Checker::check_cloneable_type(const Type& t, Position pos) {
             clone_fn->params.size() != 1) {
             fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
         }
+        if (clone_fn->is_async) {
+            fail(pos, "E_TYPE", "`.clone()` on `" + type_text(t) + "` cannot be `async`");
+        }
         const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
-        if (t.structure->decl->pos.file != pos.file &&
-            (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl))) {
+        const bool foreign_decl_private =
+            t.structure->decl->pos.file != pos.file &&
+            (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl));
+        const bool foreign_method_private =
+            t.structure->decl->pos.file == pos.file &&
+            clone_fn->pos.file != pos.file && !clone_fn->exported && !is_concept_impl;
+        if (foreign_decl_private || foreign_method_private) {
             fail(pos, "E_MODULE_PRIVATE",
                  "method `.clone()` on `" + type_text(t) + "` is private to its defining module");
         }
@@ -1806,11 +1889,54 @@ void Checker::check_cloneable_type(const Type& t, Position pos) {
         if (sig_it == analysis_.signatures.end() || !same_type(sig_it->second.result, t)) {
             fail(pos, "E_MOVE", "`.clone()` on `" + type_text(t) + "` must return `" + type_text(t) + "`");
         }
+        if (phi_context) {
+            restricted_calls_.push_back({pos, chosen, "Phi.clone", chosen->name});
+        }
         note_call(*chosen, pos);
         analysis_.element_clone_methods[t.structure] = chosen;
         return;
     }
     fail(pos, "E_MOVE", "cannot clone elements of type `" + type_text(t) + "`");
+}
+
+Type Checker::check_slice_method(const Expr& e, const Scope& scope, const Type& slice) {
+    if (!slice.element) fail(e.pos, "E_TYPE", "malformed slice type");
+    const Type& element = *slice.element;
+    ExprInfo info;
+    if (e.text == "len") {
+        require_arity(e, ".len", 0, e.args.size() - 1);
+        info.method = Method::SliceLen;
+        info.type = simple_type(Kind::Int32);
+        return record(e, std::move(info));
+    }
+    if (e.text == "is_empty") {
+        require_arity(e, ".is_empty", 0, e.args.size() - 1);
+        info.method = Method::SliceIsEmpty;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (e.text == "get") {
+        require_arity(e, ".get", 1, e.args.size() - 1);
+        if (is_owned(element))
+            fail(e.pos, "E_TYPE", "slice `.get()` requires a Copy element type; use `slice[i]` for non-Copy elements");
+        const Type idx = check_expected(e.args[1], scope, simple_type(Kind::Int32));
+        require_assignable(simple_type(Kind::Int32), idx, e.args[1].pos, "slice index");
+        info.method = Method::SliceGet;
+        info.type = idx.kind == Kind::Never ? simple_type(Kind::Never)
+                                            : struct_type(option_type(element, e.pos));
+        return record(e, std::move(info));
+    }
+    if (e.text == "first" || e.text == "last") {
+        require_arity(e, "." + e.text, 0, e.args.size() - 1);
+        if (is_owned(element))
+            fail(e.pos, "E_TYPE", "slice `." + e.text + "()` requires a Copy element type; use `slice[i]` for non-Copy elements");
+        info.method = e.text == "first" ? Method::SliceFirst : Method::SliceLast;
+        info.type = struct_type(option_type(element, e.pos));
+        return record(e, std::move(info));
+    }
+    fail(e.pos, "E_NAME",
+         type_text(slice) + " has no method `." + e.text +
+             "()`; slice methods are .len(), .is_empty(), .get(index), .first(), and .last()");
 }
 
 Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type& vector) {
@@ -2276,14 +2402,16 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
         if (job && !is_send_type(param_type))
             fail(at, "E_TYPE",
                  "cannot send non-Send type `" + type_text(param_type) + "` to a CPU job across threads");
-        if (!job && is_arc(param_type) && !is_send_type(param_type))
-            fail(at, "E_TYPE",
-                 "cannot send non-Send type `" + type_text(param_type) + "` to a spawned task");
         if (is_owned(param_type) && !is_arc(param_type)) {
             fail(at, "E_MOVE",
                  "cannot pass move-only " + type_text(param_type) +
                      (job ? " to a CPU job in the reference executor" :
                             " to a spawned task; spawned tasks receive copies only"));
+        }
+        if (!job && !is_send_type(param_type)) {
+            const std::string ty = param_type.text_view ? "&str" : type_text(param_type);
+            fail(at, "E_TYPE",
+                 "cannot send non-Send type `" + ty + "` to a spawned task");
         }
     };
     for (std::size_t i = 0; i < task.args.size(); ++i) check_argument(inner.argument_slot(i), task.args[i].pos);
@@ -2299,70 +2427,97 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
     return record(e, std::move(info));
 }
 
-bool Checker::is_sync_type(const Type& t, std::unordered_set<const StructInfo*>& seen) {
-    if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope ||
-        t.kind == Kind::Closure || t.kind == Kind::RawPtr || is_sync_guard(t))
-        return false;
-    if (t.kind == Kind::Channel) {
-        std::unordered_set<const StructInfo*> send_seen;
-        return is_send_type(channel_element(t), send_seen);
+struct Checker::SendSyncMemo {
+    struct Key {
+        const StructInfo* structure = nullptr;
+        bool want_sync = false;
+        bool operator==(const Key&) const = default;
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const noexcept {
+            return std::hash<const StructInfo*>{}(k.structure) ^
+                   (static_cast<std::size_t>(k.want_sync) * 0x9e3779b97f4a7c15ULL);
+        }
+    };
+    // Send/Sync checking is purely conjunctive over reachable nodes, so any
+    // (struct, want_sync) node already entered in this query does not need re-checking.
+    std::unordered_set<Key, KeyHash> visited;
+};
+
+bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) {
+    if (want_sync) {
+        if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope ||
+            t.kind == Kind::Closure || t.kind == Kind::RawPtr || t.kind == Kind::Slice ||
+            is_live_handle(t.kind) || is_sync_guard(t)) {
+            return false;
+        }
+        if (t.kind == Kind::Channel) {
+            return eval_send_sync(channel_element(t), false, memo);
+        }
+        if (t.element) {
+            return eval_send_sync(*t.element, true, memo);
+        }
+    } else {
+        if (t.shared_structure || t.exclusive_structure || t.text_view) return false;
+        if (t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure ||
+            t.kind == Kind::RawPtr || t.kind == Kind::Slice || is_sync_guard(t)) {
+            return false;
+        }
+        if (t.kind == Kind::Cell) {
+            return eval_send_sync(cell_element(t), false, memo);
+        }
+        if (t.kind == Kind::Channel) {
+            return eval_send_sync(channel_element(t), false, memo);
+        }
+        if (t.element) {
+            return eval_send_sync(*t.element, false, memo);
+        }
     }
-    if (t.element) return is_sync_type(*t.element, seen);
     if (t.kind == Kind::Struct && t.structure) {
-        if (!seen.insert(t.structure).second) return true;
+        const SendSyncMemo::Key key{t.structure, want_sync};
+        if (!memo.visited.insert(key).second) {
+            return true;
+        }
+
         if (t.structure->sync_kind == StructInfo::SyncKind::Mutex) {
-            std::unordered_set<const StructInfo*> send_seen;
-            return is_send_type(*t.structure->sync_payload, send_seen);
+            return eval_send_sync(*t.structure->sync_payload, false, memo);
         }
         if (t.structure->sync_kind == StructInfo::SyncKind::RwLock) {
-            std::unordered_set<const StructInfo*> send_seen;
-            return is_send_type(*t.structure->sync_payload, send_seen) &&
-                   is_sync_type(*t.structure->sync_payload, seen);
+            return eval_send_sync(*t.structure->sync_payload, false, memo) &&
+                   (!want_sync || eval_send_sync(*t.structure->sync_payload, true, memo));
         }
         if (t.structure->arc) {
-            if (t.structure->fields.empty()) return true;
-            const Type& payload = t.structure->fields.front();
-            std::unordered_set<const StructInfo*> send_seen;
-            return is_send_type(payload, send_seen) && is_sync_type(payload, seen);
+            if (!t.structure->fields.empty()) {
+                const Type& payload = t.structure->fields.front();
+                return eval_send_sync(payload, false, memo) &&
+                       eval_send_sync(payload, true, memo);
+            }
+            return true;
         }
-        if (t.structure->vector_element) return is_sync_type(*t.structure->vector_element, seen);
-        for (const auto& field : t.structure->fields)
-            if (!is_sync_type(field, seen)) return false;
-        for (const auto& variant : t.structure->variants)
-            for (const auto& field : variant.fields)
-                if (!is_sync_type(field, seen)) return false;
+        if (t.structure->vector_element) {
+            return eval_send_sync(*t.structure->vector_element, want_sync, memo);
+        }
+        for (const auto& field : t.structure->fields) {
+            if (!eval_send_sync(field, want_sync, memo)) return false;
+        }
+        for (const auto& variant : t.structure->variants) {
+            for (const auto& field : variant.fields) {
+                if (!eval_send_sync(field, want_sync, memo)) return false;
+            }
+        }
+        return true;
     }
     return true;
 }
 
-bool Checker::is_send_type(const Type& t, std::unordered_set<const StructInfo*>& seen) {
-    if (t.shared_structure || t.exclusive_structure || t.text_view) return false;
-    if (t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure ||
-        t.kind == Kind::RawPtr || is_sync_guard(t))
-        return false;
-    if (t.kind == Kind::Cell) return is_send_type(cell_element(t), seen);
-    if (t.kind == Kind::Channel) return is_send_type(channel_element(t), seen);
-    if (t.element) return is_send_type(*t.element, seen);
-    if (t.kind == Kind::Struct && t.structure) {
-        if (!seen.insert(t.structure).second) return true;
-        if (t.structure->sync_kind == StructInfo::SyncKind::Mutex ||
-            t.structure->sync_kind == StructInfo::SyncKind::RwLock) {
-            return is_send_type(*t.structure->sync_payload, seen);
-        }
-        if (t.structure->arc) {
-            if (t.structure->fields.empty()) return true;
-            const Type& payload = t.structure->fields.front();
-            std::unordered_set<const StructInfo*> sync_seen;
-            return is_send_type(payload, seen) && is_sync_type(payload, sync_seen);
-        }
-        if (t.structure->vector_element) return is_send_type(*t.structure->vector_element, seen);
-        for (const auto& field : t.structure->fields)
-            if (!is_send_type(field, seen)) return false;
-        for (const auto& variant : t.structure->variants)
-            for (const auto& field : variant.fields)
-                if (!is_send_type(field, seen)) return false;
-    }
-    return true;
+bool Checker::is_sync_type(const Type& t) {
+    SendSyncMemo memo;
+    return eval_send_sync(t, true, memo);
+}
+
+bool Checker::is_send_type(const Type& t) {
+    SendSyncMemo memo;
+    return eval_send_sync(t, false, memo);
 }
 
 Type Checker::check_integer_unit_convert(const Expr& e, const Scope& scope, const Type& receiver) {

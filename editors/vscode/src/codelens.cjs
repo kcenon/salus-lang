@@ -97,7 +97,7 @@ function buildCodeLenses(text, traceLookup) {
   for (const testCase of findTestsInSource(text)) {
     lenses.push({ line: testCase.attrLine, kind: "run-test", testName: testCase.name, engine: "ast", title: "Run Test" });
     lenses.push({ line: testCase.attrLine, kind: "run-test", testName: testCase.name, engine: "both", title: "3-Engine Compare" });
-    lenses.push({ line: testCase.attrLine, kind: "debug-test", testName: testCase.name, hasMain: testCase.hasMain, title: testCase.hasMain ? "Debug" : "Run MIR" });
+    lenses.push({ line: testCase.attrLine, kind: "debug-test", testName: testCase.name, hasMain: testCase.hasMain, title: testCase.hasMain ? "Debug main()" : "Run MIR" });
   }
   for (const attr of findTraceAttributeMatches(text)) {
     if (attr.kind !== "req" && attr.kind !== "risk_control") continue;
@@ -154,7 +154,7 @@ function activateCodeLens(context, testingApi, safetyApi) {
           }
           if (spec.kind === "debug-test") {
             return new vscode.CodeLens(range, {
-              title: spec.hasMain ? t("Debug") : t("Run MIR"),
+              title: spec.hasMain ? t("Debug main()") : t("Run MIR"),
               command: spec.hasMain ? "salus.debugTest" : "salus.runSingleTest",
               arguments: [{ uri: document.uri, name: spec.testName, engine: "mir" }]
             });

@@ -10,7 +10,9 @@ Concurrency in Salus is built around **scoped tasks**. A task cannot outlive the
 |---|---|
 | Run waiting work (channels, timers) concurrently | `s.spawn(async_fn_call)` |
 | Run independent computations across multiple CPUs | `s.spawn_parallel(fn_call, priority)` |
-| Exchange values between tasks | `Channel<i32>` |
+| Exchange values between tasks | `Channel<T>` (e.g., `Channel<i32>`, `Channel<str>`) |
+| Protect shared mutable state with poisoning | `Mutex<T>` / `RwLock<T>` (`LockError`) |
+| Supervise child tasks with restart budgets | `task::supervise` |
 | Cancel work if a deadline passes | `task::timeout_at(tick, …)` |
 | Share an integer across tasks | `AtomicI32` |
 | Process arriving items one by one | `for await item in producer` |
@@ -134,7 +136,7 @@ audit:drop-config
 
 `second` is moved into the `async move` block, and `first` is dropped when `main` returns. Once both handles are gone, `Config`'s destructor runs once.
 
-Task submission accepts `Arc<T>` handles (and aggregates containing `Arc`) when `T` is `Send` (for example, `Arc<Mutex<T>>`), while non-`Send` payloads (such as `Rc` or raw pointers) are rejected at compile time with `E_TYPE`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
+Task submission accepts `Arc<T>` handles when `T` satisfies both `Send` and `Sync` (for example, `Arc<Mutex<T>>`). `Send` move-only values (including move-only structs, `Vec`, locks, `Cell<T>`, and non-`Arc` structs containing `Arc`) fail with `E_MOVE`, and non-owned / copyable non-`Send` types (such as direct raw pointers, pointer-bearing channels or arrays, `Arc<T>` whose payload lacks `Send` or `Sync`, and `&str`) are rejected at compile time with `E_TYPE` across `s.spawn`, `s.spawn_parallel`, and `task::supervise`. Values that are both non-`Arc` move-only and non-`Send` (such as lock guards — `MutexGuard`, `RwLockReadGuard`, `RwLockWriteGuard` — as well as `Cell<*const T>` or move-only structs containing raw pointers or other non-`Send` fields) hit the `Send` check first on `s.spawn_parallel` (`E_TYPE`), whereas `s.spawn` and `task::supervise` check move-only ownership first (`E_MOVE`). [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
 
 ## CPU Jobs
 
@@ -280,11 +282,13 @@ Several predefined schedules can be selected by name: `--schedule receiver-first
 ## Current Limitations
 
 - Channels are generic (`Channel<T>`, e.g., `i32`, `f64`, `str`).
-- `Arc<T>` handles may be transferred into tasks (`s.spawn`) when `T` satisfies `Send` (such as `Arc<Mutex<T>>`); non-`Send` `Arc` payloads remain rejected (`E_TYPE`).
+- `Arc<T>` handles may be transferred into tasks (`s.spawn`, `s.spawn_parallel`, and `task::supervise`) when `T` satisfies both `Send` and `Sync` (such as `Arc<Mutex<T>>`); `Send` move-only parameters (including non-`Arc` aggregates containing `Arc`) fail with `E_MOVE` across all three, non-owned / copyable non-`Send` or non-`Sync` types (direct raw pointers, pointer-bearing channels/arrays, `Arc` with non-`Send`/`Sync` payloads, and `&str`) fail with `E_TYPE` across all three, and values that are both non-`Arc` move-only and non-`Send` (lock guards as well as `Cell<*const T>` and move-only structs containing raw pointers or non-`Send` fields) report `E_TYPE` on `s.spawn_parallel` and `E_MOVE` on `s.spawn` and `task::supervise`.
 - Calling an async function without awaiting it is `E_TYPE`. Either `.await` it directly or `spawn` it in a scope. To discard it intentionally, write `let _ = f(…);`, in which case the function body does not execute. Binding an owned future to a name without awaiting it is also `E_TYPE`.
 - Deterministic simulation time uses virtual ticks; prototype async socket polling via `LiveIo` / scheduler (`salus.net` / `tls` / `http`) exists alongside virtual timers, whereas high-level async runtime abstractions (async file streams and P3 clinical network stacks) remain pending.
 - References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
 - Pending CPU jobs are bounded at **`256`** (`kJobLimit`) uncollected jobs per scope and queued pool entries.
+- Mutual exclusion and read-write locking use `Mutex<T>` and `RwLock<T>` (typically shared across tasks via `Arc<Mutex<T>>` / `Arc<RwLock<T>>`); locking returns `Result<Guard, LockError>`, poisoning `Mutex<T>` on any holder panic and `RwLock<T>` when a write-guard holder unwinds with a panic across all three engines (`CL-44`; a read-guard panic leaves `RwLock<T>` unpoisoned).
+- `task::supervise` monitors spawned child tasks with explicit restart budgets across AST, MIR, and native engines, while rejecting non-`Send` / non-`Arc` move-only arguments at compile time (`E_MOVE` / `E_TYPE`).
 - Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.
 
 For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#verifying-channel-receive-order).

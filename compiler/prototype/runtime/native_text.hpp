@@ -20,7 +20,7 @@ static_assert(std::is_standard_layout_v<Text>);
 Text* make_text(std::string bytes);
 bool is_valid_terminology_code(std::string_view code, std::int32_t system);
 
-enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6, U8 = 7, U16 = 8, U32 = 9, I64 = 10, F32 = 11, U64 = 12 };
+enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6, U8 = 7, U16 = 8, U32 = 9, I64 = 10, F32 = 11, U64 = 12, I8 = 13, I16 = 14, Char = 15 };
 
 enum class CryptoArgKind { Text, I64, I32 };
 

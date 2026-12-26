@@ -11,7 +11,7 @@ Salus draws its execution model from C++ and its safety rules from Rust. This gu
 | Declaration | `int n = 8;` | `let n: i32 = 8;` | `let n: i32 = 8;` |
 | Mutable variable | Mutable by default, `const` for immutable | `let mut n` | `var n` |
 | Function | `int f(int a)` | `fn f(a: i32) -> i32` | `fn f(a: i32) -> i32` |
-| Methods | Inside class body | `impl` blocks | Inside struct body; no `impl` |
+| Methods | Inside class body | `impl` blocks | Inside `struct` body or `impl` blocks |
 | Resource cleanup | Destructor `~T()` | `Drop` trait | Destructor `~T()` |
 | Passing values | Copy by default, `std::move` opt-in | Move by default | Structs move by default; use after move is `E_MOVE` |
 | Null | `nullptr` | None (`Option`) | None (`T?`) |

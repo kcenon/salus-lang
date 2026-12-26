@@ -50,3 +50,5 @@ extern "C" void salus_array_release(salus::native::Array* array);
 extern "C" salus::native::Array* salus_array_clone(salus::native::Array* array, std::int32_t logical_length);
 extern "C" salus::native::Array* salus_array_for_write(salus::native::Array* array, std::int32_t logical_length,
                                                        std::int32_t reuse);
+extern "C" void* salus_array_slice_data(salus::native::Array* array, std::int32_t offset, std::int32_t length);
+extern "C" std::int32_t salus_array_slice_stride(salus::native::Array* array);

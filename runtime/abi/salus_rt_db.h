@@ -15,7 +15,8 @@ enum salus_db_status {
     SALUS_DB_ERR_OPEN = -3,
     SALUS_DB_ERR_SQL = -4,
     SALUS_DB_ERR_NOT_FOUND = -5,
-    SALUS_DB_ERR_NUL = -7
+    SALUS_DB_ERR_NUL = -7,
+    SALUS_DB_ERR_LOCKED = -9
 };
 
 /* Cross-backend contract limit enforced identically by standalone C99 and kcenon::database. */
@@ -32,6 +33,15 @@ enum salus_journal_state {
  * Note: string-returning getters such as salus_sqlite_get validate UTF-8 without embedded
  * NUL bytes and return "" fail-closed on missing, binary, or non-UTF-8 rows. */
 const char* salus_rt_db_backend_name(void);
+
+/* Core WAL database lifecycle & KV operations. */
+const char* salus_sqlite_version(void);
+int32_t salus_sqlite_open_wal(const char* path);
+int32_t salus_rt_db_open_wal_exclusive(const char* path);
+int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
+const char* salus_sqlite_get(int32_t handle, const char* key);
+int32_t salus_sqlite_count(int32_t handle);
+int32_t salus_sqlite_close(int32_t handle);
 
 /* Explicit transaction control on an open WAL handle. */
 int32_t salus_rt_db_begin(int32_t handle);

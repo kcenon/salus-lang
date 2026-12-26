@@ -14,26 +14,26 @@
 | `salus check FILE` | 정적 검사만 수행 (통과 시 출력 없이 종료 코드 0) |
 | `salus run FILE` | 검사 후 `main` 실행 (`--engine mir`로 MIR 인터프리터 선택) |
 | `salus build -o OUT FILE` | 네이티브 실행 파일 빌드 (`--release`로 `-O3`·PIE·stack-protector·심볼 제거·트레이스/기록 차단 적용; `clang++` 필요) |
-| `salus emit-llvm FILE` | 검증된 MIR을 LLVM IR로 출력 (`--no-salus-runtime`으로 무런타임 출력 가능) |
+| `salus emit-llvm FILE` | 검증된 MIR을 LLVM IR로 출력 (`--release`는 `CL-01`에 따라 디버그·트레이스·기록 훅 제거, `--no-salus-runtime`은 무런타임 코드 전용) |
 | `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 벤더링 관리 (`verify`, `lock`, `add`, `remove`, `update`, `install`, `tree`, `list`, `vendor`, 예: `salus pkg verify FILE.salproj`) |
 | `salus test [FILE\|DIR]` | `#[test]` 함수 실행 |
 | `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트 간의 연결 검사 |
 | `salus verify FILE.salproj` | 검사 + 추적성 검증 + 3개 실행 엔진 테스트 일괄 실행 |
-| `salus coverage-matrix FILE` | JSON/텍스트 문장·분기 추적성 커버리지 요약 출력(`--json`) |
+| `salus coverage-matrix FILE` | 함수별 MIR 판단 지점(`Op::Branch`) 수, 검증된 요구사항·위험 통제 연결, `mir_digest`(`--library` 사용 시 생략)를 담은 `salus.coverage_matrix.v1` JSON 출력(`--json` 명시 허용; 텍스트·라인 커버리지 모드 없음) |
 | `salus fmt FILE` | 포매팅된 소스 코드 출력(`--write`로 제자리 수정, `--check`로 서식 차이 검사) |
 | `salus doc FILE\|DIR` | 문서 주석 추출(`--json` \| `--markdown`) |
 | `salus lint FILE` | 추가 정적 안전·스타일 린트 검사(`--json`, `--deny-warnings`) |
 | `salus audit FILE` | `unsafe` 블록·`extern "C"`·평문 표기 감사(`--safety-class A\|B\|C`) |
-| `salus bindgen HEADER.h` | C 헤더에서 Salus `extern "C"` FFI 바인딩 선언 생성 |
+| `salus bindgen HEADER.h` | 플랫 C FFI 헤더(스칼라 타입·단일 포인터·`struct`/`typedef struct`·`#` 지시어·주석·`\`-줄바꿈 이어붙이기)에서 Salus `extern "C"` FFI 바인딩 선언 생성 (미지원 C 확장이나 인라인 함수 정의를 포함한 헤더는 전처리 후 사용) |
 | `salus units [SUBCMD]` | 임상 단위 표시 및 입력 파싱(`units format`, `units parse-entry`) |
 | `salus repl [FILE]` | 대화형으로 식(expression) 평가 |
 | `salus debug FILE` | MIR 소스 디버거 실행 |
 | `salus replay REC.salrec` | 기록된 실행 재현(replay) |
 | `salus sources DIR --keep REC.salrec` | 리플레이용 소스 저장소(source store)에서 어떤 기록에도 필요하지 않은 소스 탐색 (`--prune` 지정 시에만 삭제) |
 | `salus inspect FILE` | 에디터용 심볼·타입·참조 정보를 JSON으로 출력 |
-| `salus lsp` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
+| `salus lsp [--stdio]` | 에디터용 Language Server Protocol(LSP) stdio 서버 시작 |
 | `salus project FILE.salproj` | 프로젝트 파일에 지정된 시작 소스·검사 범위·요구사항 목록 경로를 JSON으로 출력 |
-| `salus sbom FILE` | CycloneDX 1.5 또는 SPDX 2.3 SBOM 생성(`--format`, `--kcenon-lock`) |
+| `salus sbom FILE` | CycloneDX 1.5 또는 SPDX 2.3 SBOM 생성(`--format`, `--backend`, `--kcenon-adapters`, `--kcenon-lock`) |
 | `salus provenance -b BIN FILE` | 소스·MIR·바이너리 해시를 묶은 `salus.provenance.v1` JSON 생성 |
 | `salus verify-binary --provenance PROV BIN` | 빌드된 바이너리를 provenance 해시와 대조 검증(`fail-closed` / `degraded`) |
 | `salus evidence --binary BIN ...` | 릴리스 적격성 평가 증거 매니페스트(`salus.evidence.v1`, Class `A\|B`) 생성 |

@@ -80,7 +80,7 @@ ADAPTER_SPECS = {
         "override_weak": False,
     },
     "pacs": {
-        "repos": ["common_system", "thread_system", "container_system", "pacs_system", "pacs_bridge"],
+        "repos": ["common_system", "thread_system", "container_system", "network_system", "pacs_system", "pacs_bridge"],
         "cmake_option": "SALUS_USE_KCENON_PACS",
         "target": "salus_rt_kcenon_pacs",
         "adapter_archive": "libsalus_rt_kcenon_pacs.a",

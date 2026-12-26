@@ -150,6 +150,7 @@ struct Context {
     bool skip_identity_finite_check = false;
     bool release = false;
     DwarfBuilder* dwarf = nullptr;
+    bool c_abi_ext = true;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -440,17 +441,17 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
 
     auto leaf_layout = [&](Type t, bool bool_as_i8, std::size_t& sz, std::size_t& al, std::string& ty) -> bool {
         switch (t.kind) {
-        case Type::U8:
+        case Type::I8: case Type::U8:
             sz = 1; al = 1; ty = "i8"; return true;
         case Type::Bool:
             sz = 1; al = 1; ty = bool_as_i8 ? "i8" : "i1"; return true;
-        case Type::U16:
+        case Type::I16: case Type::U16:
             sz = 2; al = 2; ty = "i16"; return true;
-        case Type::I32: case Type::U32: case Type::Channel: case Type::TaskScope: case Type::Atomic:
+        case Type::I32: case Type::U32: case Type::Char: case Type::Channel: case Type::TaskScope: case Type::Atomic:
             sz = 4; al = 4; ty = "i32"; return true;
         case Type::F32:
             sz = 4; al = 4; ty = "float"; return true;
-        case Type::I64: case Type::U64: case Type::CellRef: case Type::RawPtr:
+        case Type::I64: case Type::U64: case Type::USize: case Type::CellRef: case Type::RawPtr:
             sz = 8; al = 8; ty = "i64";
             if (t.kind == Type::CellRef || t.kind == Type::RawPtr) ty = "ptr";
             return true;
@@ -465,6 +466,8 @@ UnboxedInfo compute_unboxed_info(const Module& module, bool repl, bool dynamic_t
             sz = 1; al = 1; ty = bool_as_i8 ? "i8" : "i1"; return true;
         case Type::Range:
             sz = 24; al = 8; ty = "[3 x i64]"; return true;
+        case Type::Slice:
+            sz = 16; al = 8; ty = "{ ptr, i32, i32 }"; return true;
         default:
             return false;
         }
@@ -723,6 +726,40 @@ std::string repl_value_type(Type type) {
     return repl_widen_bit(type) ? "i32" : llvm_type(type);
 }
 
+bool target_uses_c_abi_ext(std::string_view target_triple) {
+    if (target_triple.empty()) {
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(__APPLE__)
+        return false;
+#else
+        return true;
+#endif
+    }
+    std::string lower;
+    lower.reserve(target_triple.size());
+    for (unsigned char c : target_triple) {
+        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    const bool aarch64 = lower.starts_with("aarch64") || lower.starts_with("arm64");
+    if (aarch64 && lower.find("apple") == std::string::npos && lower.find("darwin") == std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
+std::string c_abi_ret_prefix(Type t, bool ext) {
+    if (!ext) return "";
+    if (t == Type::I8 || t == Type::I16) return "signext ";
+    if (t == Type::U8 || t == Type::U16 || t == Type::Bool) return "zeroext ";
+    return "";
+}
+
+std::string c_abi_param_suffix(Type t, bool ext) {
+    if (!ext) return "";
+    if (t == Type::I8 || t == Type::I16) return " signext";
+    if (t == Type::U8 || t == Type::U16 || t == Type::Bool) return " zeroext";
+    return "";
+}
+
 class FunctionEmitter {
 public:
     FunctionEmitter(const Context& context, Index index, std::ostream& out, std::ostream* frame_types_out = nullptr)
@@ -754,6 +791,10 @@ public:
         owner_slot_.assign(fn_.slots.size(), false);
         for (const Index owner : fn_.owners) {
             if (owner < owner_slot_.size()) owner_slot_[owner] = true;
+        }
+        place_ref_slot_.assign(fn_.slots.size(), false);
+        for (const Index ref : fn_.place_refs) {
+            if (ref < place_ref_slot_.size()) place_ref_slot_[ref] = true;
         }
         if (fn_.parameters > fn_.slots.size()) {
             invalid("function has more parameters than slots");
@@ -1081,6 +1122,7 @@ private:
     std::vector<Index> suspend_id_;
     std::vector<Index> slot_field_;
     std::vector<bool> owner_slot_;
+    std::vector<bool> place_ref_slot_;
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
     std::uint32_t subprogram_id_ = 0;
@@ -1127,7 +1169,8 @@ private:
     bool is_counted(Type type) const { return is_boxed_copy_array(type) || is_counted_text(type); }
 
     bool is_unboxed_borrowed_slot(Index s) const {
-        return s < fn_.slots.size() && owns_type(fn_.slots[s]) && ctx_.unboxed.is_unboxed(fn_.slots[s]) && !owner_slot_[s];
+        return s < fn_.slots.size() && ctx_.unboxed.is_unboxed(fn_.slots[s]) &&
+               ((owns_type(fn_.slots[s]) && !owner_slot_[s]) || place_ref_slot_[s]);
     }
 
     std::string val_llvm_type(Type t) const { return ctx_.unboxed.val_type(t); }
@@ -1216,6 +1259,18 @@ private:
         }
     }
 
+    bool types_match(Type a, Type b) const {
+        if (a == b) return true;
+        if (a.kind == Type::Slice && b.kind == Type::Slice &&
+            a.shape < ctx_.module.slices.size() && b.shape < ctx_.module.slices.size()) {
+            const SliceShape& sa = ctx_.module.slices[a.shape];
+            const SliceShape& sb = ctx_.module.slices[b.shape];
+            return sa.element == sb.element && sa.element_unit == sb.element_unit &&
+                   sa.element_protected == sb.element_protected;
+        }
+        return false;
+    }
+
     Type slot_type(Index slot) const {
         if (slot >= fn_.slots.size()) {
             invalid("slot index out of range");
@@ -1246,7 +1301,7 @@ private:
         if (dst == none) {
             return;
         }
-        if (slot_type(dst) != type) {
+        if (!types_match(slot_type(dst), type)) {
             invalid("destination slot type mismatch");
         }
         out_ << "  store " << llvm_type(type) << ' ' << value << ", ptr %s" << dst;
@@ -1326,7 +1381,7 @@ private:
             }
             return;
         }
-        if (slot_type(dst) != type) {
+        if (!types_match(slot_type(dst), type)) {
             invalid("destination slot type mismatch");
         }
         if (!owned) {
@@ -1437,14 +1492,27 @@ private:
 
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
-        const bool widens = target == Type::I64 || target == Type::U64 ||
-            (source != Type::U32 && source != Type::U64 && (target == Type::I32 || target == Type::U32)) ||
-            (source == Type::U8 && target == Type::U16);
-        if (!is_unsigned_integer(source) || source == Type::U64 || !widens)
+        const bool unsigned_like = is_unsigned_integer(source) || source == Type::Char;
+        const bool widens =
+            (source == Type::U8 &&
+             (target == Type::U16 || target == Type::U32 || target == Type::U64 || target == Type::USize ||
+              target == Type::I16 || target == Type::I32 || target == Type::I64 || target == Type::Char)) ||
+            (source == Type::U16 &&
+             (target == Type::U32 || target == Type::U64 || target == Type::USize ||
+              target == Type::I32 || target == Type::I64)) ||
+            (source == Type::U32 &&
+             (target == Type::U64 || target == Type::USize || target == Type::I64)) ||
+            (source == Type::USize && target == Type::U64) ||
+            (source == Type::Char &&
+             (target == Type::U32 || target == Type::U64 || target == Type::USize));
+        if (!unsigned_like || source == Type::U64 || !widens)
             invalid("expected lossless unsigned integer widening");
         const std::string value = load(src);
+        const std::string src_ll = llvm_type(source);
+        const std::string dst_ll = llvm_type(target);
+        if (src_ll == dst_ll) return value;
         const std::string result = temp();
-        line(result + " = zext " + llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+        line(result + " = zext " + src_ll + ' ' + value + " to " + dst_ll);
         return result;
     }
 
@@ -1648,15 +1716,18 @@ private:
             const Type source = slot_type(src);
             const Type target = slot_type(ins.dst);
             if (target == Type::F32) {
-                if (source != Type::U8 && source != Type::U16)
-                    invalid("ToFloat to f32 requires u8 or u16");
+                if (source != Type::I8 && source != Type::I16 && source != Type::U8 && source != Type::U16)
+                    invalid("ToFloat to f32 requires i8, i16, u8 or u16");
             } else if (target != Type::F64 ||
-                       (source != Type::I32 && (!is_unsigned_integer(source) || source == Type::U64) && source != Type::F32)) {
+                       ((!is_signed_integer(source) || source == Type::I64) &&
+                        (!is_unsigned_integer(source) || source == Type::U64 || source == Type::USize) &&
+                        source != Type::F32)) {
                 invalid("ToFloat requires an integer or f32 operand");
             }
             const std::string value = load(src);
             const std::string result = temp();
-            const std::string opcode = source == Type::F32 ? "fpext" : source == Type::I32 ? "sitofp" : "uitofp";
+            const std::string opcode = source == Type::F32 ? "fpext"
+                                     : is_signed_integer(source) ? "sitofp" : "uitofp";
             line(result + " = " + opcode + " " +
                  llvm_type(source) + ' ' + value + " to " + llvm_type(target));
             store(ins.dst, target, result);
@@ -1664,12 +1735,18 @@ private:
         }
         case Op::WidenSigned: {
             const Index src = arg(ins, 0);
-            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I64)
+            const Type source = slot_type(src);
+            const Type target = slot_type(ins.dst);
+            const bool valid =
+                (source == Type::I8 && (target == Type::I16 || target == Type::I32 || target == Type::I64)) ||
+                (source == Type::I16 && (target == Type::I32 || target == Type::I64)) ||
+                (source == Type::I32 && target == Type::I64);
+            if (!valid)
                 invalid("expected lossless signed integer widening");
             const std::string value = load(src);
             const std::string result = temp();
-            line(result + " = sext i32 " + value + " to i64");
-            store(ins.dst, Type::I64, result);
+            line(result + " = sext " + llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+            store(ins.dst, target, result);
             return;
         }
         case Op::WidenUnsigned: {
@@ -1765,6 +1842,21 @@ private:
             return;
         case Op::ArraySet:
             array_set(ins);
+            return;
+        case Op::ArrayDetach:
+            array_detach(ins);
+            return;
+        case Op::MakeSlice:
+            make_slice(ins);
+            return;
+        case Op::SliceLen:
+            slice_len(ins);
+            return;
+        case Op::SliceIndex:
+            slice_index(ins);
+            return;
+        case Op::SliceSet:
+            slice_set(ins);
             return;
         case Op::MakeStruct:
             make_struct(ins);
@@ -2004,6 +2096,25 @@ private:
         case Op::ExternCall: {
             const auto& ext = ctx_.module.externs.at(ins.target);
             if (ins.args.size() != ext.params.size()) invalid("extern call arity mismatch");
+            bool any_borrowed = false;
+            for (const bool b : ext.param_borrowed) {
+                if (b) {
+                    any_borrowed = true;
+                    break;
+                }
+            }
+            const bool is_aead_n =
+                !any_borrowed &&
+                (ext.name == "salus_rt_crypto_aead_seal_hex_n" ||
+                 ext.name == "salus_rt_crypto_aead_open_str_n" ||
+                 ext.name == "salus_rt_crypto_aead_seal_bytes_hex_n" ||
+                 ext.name == "salus_rt_crypto_aead_open_bytes_hex_n") &&
+                ext.params.size() == 8 &&
+                ext.params[0] == Type::Text && ext.params[1] == Type::I64 &&
+                ext.params[2] == Type::Text && ext.params[3] == Type::I64 &&
+                ext.params[4] == Type::Text && ext.params[5] == Type::I64 &&
+                ext.params[6] == Type::Text && ext.params[7] == Type::I64;
+            std::string aead_text_len[4];
             struct BorrowedMarshal {
                 Index slot = none;
                 Type type{};
@@ -2036,13 +2147,22 @@ private:
                     std::string val = load(arg(ins, i));
                     if (pt == Type::Text) {
                         forbid_class_c_alloc(ins.pos, "FFI C string conversion");
+                        if (is_aead_n && (i % 2 == 0)) {
+                            aead_text_len[i / 2] = text_parts(val).second;
+                        }
                         ctx_.runtime.text_cstr = true;
                         const std::string cptr = temp();
                         line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
                         allocated_cstrs.push_back(cptr);
                         args += "ptr " + cptr;
+                    } else if (is_aead_n && (i % 2 == 1)) {
+                        const std::string oob = temp();
+                        const std::string safe_len = temp();
+                        line(oob + " = icmp sgt i64 " + val + ", " + aead_text_len[i / 2]);
+                        line(safe_len + " = select i1 " + oob + ", i64 -1, i64 " + val);
+                        args += "i64 " + safe_len;
                     } else {
-                        args += llvm_type(pt) + ' ' + val;
+                        args += llvm_type(pt) + c_abi_param_suffix(pt, ctx_.c_abi_ext) + ' ' + val;
                     }
                 }
             }
@@ -2088,7 +2208,8 @@ private:
             } else {
                 const std::string res = temp();
                 save_fenv();
-                line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
+                line(res + " = call " + c_abi_ret_prefix(ext.result, ctx_.c_abi_ext) + llvm_type(ext.result) + " @" +
+                     ext.name + "(" + args + ")");
                 restore_fenv();
                 free_cstrs();
                 write_back_marshals();
@@ -2210,8 +2331,22 @@ private:
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
         const std::string value = load(src);
-        if (ins.text == "+" && (type == Type::I32 || type == Type::I64 || type == Type::F64 || type == Type::F32)) {
+        if (ins.text == "+" && (is_signed_integer(type) || type == Type::F64 || type == Type::F32)) {
             store(ins.dst, type, value);
+        } else if (ins.text == "-" && type == Type::I8) {
+            const std::string ok = temp();
+            line(ok + " = icmp ne i8 " + value + ", -128");
+            check(ok, ins.pos, "panic.integer-overflow", "i8 overflow in `-`");
+            const std::string result = temp();
+            line(result + " = sub i8 0, " + value);
+            store(ins.dst, type, result);
+        } else if (ins.text == "-" && type == Type::I16) {
+            const std::string ok = temp();
+            line(ok + " = icmp ne i16 " + value + ", -32768");
+            check(ok, ins.pos, "panic.integer-overflow", "i16 overflow in `-`");
+            const std::string result = temp();
+            line(result + " = sub i16 0, " + value);
+            store(ins.dst, type, result);
         } else if (ins.text == "-" && type == Type::I32) {
             const std::string ok = temp();
             line(ok + " = icmp ne i32 " + value + ", -2147483648");
@@ -2234,9 +2369,7 @@ private:
             const std::string result = temp();
             line(result + " = xor i1 " + value + ", true");
             store(ins.dst, type, result);
-        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 ||
-                                         type == Type::U8 || type == Type::U16 ||
-                                         type == Type::U32 || type == Type::U64)) {
+        } else if (ins.text == "~" && (is_signed_integer(type) || is_unsigned_integer(type))) {
             const std::string result = temp();
             line(result + " = xor " + llvm_type(type) + " " + value + ", -1");
             store(ins.dst, type, result);
@@ -2256,7 +2389,11 @@ private:
         const std::string b = load(right);
         if (is_arithmetic(ins.text)) {
             hit("mir.arithmetic", ins.pos);
-            if (type == Type::I32) {
+            if (type == Type::I8) {
+                i8_arithmetic(ins, a, b);
+            } else if (type == Type::I16) {
+                i16_arithmetic(ins, a, b);
+            } else if (type == Type::I32) {
                 i32_arithmetic(ins, a, b);
             } else if (type == Type::I64) {
                 i64_arithmetic(ins, a, b);
@@ -2264,6 +2401,8 @@ private:
                 u32_arithmetic(ins, a, b);
             } else if (type == Type::U64) {
                 u64_arithmetic(ins, a, b);
+            } else if (type == Type::USize) {
+                usize_arithmetic(ins, a, b);
             } else if (type == Type::F64 || type == Type::F32) {
                 float_arithmetic(ins, type, a, b);
             } else {
@@ -2287,6 +2426,82 @@ private:
         line(ok + " = icmp eq i64 " + back + ", " + wide);
         check(ok, pos, "panic.integer-overflow", overflow);
         return result;
+    }
+
+    void i8_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "i8 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i8 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "i8 division by zero");
+            const std::string is_min = temp();
+            const std::string is_neg_one = temp();
+            const std::string both = temp();
+            const std::string ok = temp();
+            line(is_min + " = icmp eq i8 " + a + ", -128");
+            line(is_neg_one + " = icmp eq i8 " + b + ", -1");
+            line(both + " = and i1 " + is_min + ", " + is_neg_one);
+            line(ok + " = xor i1 " + both + ", true");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + (ins.text == "/" ? " = sdiv i8 " : " = srem i8 ") + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string narrow = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide_a + " = sext i8 " + a + " to i32");
+            line(wide_b + " = sext i8 " + b + " to i32");
+            line(wide + " = " + opcode + " nsw i32 " + wide_a + ", " + wide_b);
+            line(narrow + " = trunc i32 " + wide + " to i8");
+            line(back + " = sext i8 " + narrow + " to i32");
+            line(ok + " = icmp eq i32 " + back + ", " + wide);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = narrow;
+        }
+        store(ins.dst, Type::I8, result);
+    }
+
+    void i16_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "i16 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i16 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "i16 division by zero");
+            const std::string is_min = temp();
+            const std::string is_neg_one = temp();
+            const std::string both = temp();
+            const std::string ok = temp();
+            line(is_min + " = icmp eq i16 " + a + ", -32768");
+            line(is_neg_one + " = icmp eq i16 " + b + ", -1");
+            line(both + " = and i1 " + is_min + ", " + is_neg_one);
+            line(ok + " = xor i1 " + both + ", true");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + (ins.text == "/" ? " = sdiv i16 " : " = srem i16 ") + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string narrow = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide_a + " = sext i16 " + a + " to i32");
+            line(wide_b + " = sext i16 " + b + " to i32");
+            line(wide + " = " + opcode + " nsw i32 " + wide_a + ", " + wide_b);
+            line(narrow + " = trunc i32 " + wide + " to i16");
+            line(back + " = sext i16 " + narrow + " to i32");
+            line(ok + " = icmp eq i32 " + back + ", " + wide);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = narrow;
+        }
+        store(ins.dst, Type::I16, result);
     }
 
     // LLVM의 부호 있는 나눗셈과 나머지를 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
@@ -2424,8 +2639,40 @@ private:
         store(ins.dst, Type::U64, result);
     }
 
+    void usize_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "usize overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i64 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "usize division by zero");
+            result = temp();
+            line(result + (ins.text == "/" ? " = udiv i64 " : " = urem i64 ") + a + ", " + b);
+        } else if (ins.text == "-") {
+            const std::string ok = temp();
+            line(ok + " = icmp uge i64 " + a + ", " + b);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = sub i64 " + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string ok = temp();
+            line(wide_a + " = zext i64 " + a + " to i128");
+            line(wide_b + " = zext i64 " + b + " to i128");
+            line(wide + " = " + opcode + " nuw i128 " + wide_a + ", " + wide_b);
+            line(ok + " = icmp ule i128 " + wide + ", 18446744073709551615");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = trunc i128 " + wide + " to i64");
+        }
+        store(ins.dst, Type::USize, result);
+    }
+
     void bitwise_op(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
-        if (type != Type::I32 && type != Type::I64 && !is_unsigned_integer(type)) {
+        if (!is_signed_integer(type) && !is_unsigned_integer(type)) {
             invalid("bitwise operator on unsupported operand type");
         }
         const std::string ty = llvm_type(type);
@@ -2435,15 +2682,18 @@ private:
             result = temp();
             line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
         } else {
-            const std::string limit = (type == Type::I64 || type == Type::U64) ? "64"
-                                    : type == Type::U8 ? "8"
-                                    : type == Type::U16 ? "16" : "32";
-            const std::string msg = type == Type::I32 ? "i32 shift count out of range [0, 31]"
+            const std::string limit = (type == Type::I64 || type == Type::U64 || type == Type::USize) ? "64"
+                                    : (type == Type::I8 || type == Type::U8) ? "8"
+                                    : (type == Type::I16 || type == Type::U16) ? "16" : "32";
+            const std::string msg = type == Type::I8  ? "i8 shift count out of range [0, 7]"
+                                  : type == Type::I16 ? "i16 shift count out of range [0, 15]"
+                                  : type == Type::I32 ? "i32 shift count out of range [0, 31]"
                                   : type == Type::I64 ? "i64 shift count out of range [0, 63]"
                                   : type == Type::U8  ? "u8 shift count out of range [0, 7]"
                                   : type == Type::U16 ? "u16 shift count out of range [0, 15]"
                                   : type == Type::U32 ? "u32 shift count out of range [0, 31]"
-                                                      : "u64 shift count out of range [0, 63]";
+                                  : type == Type::USize ? "usize shift count out of range [0, 63]"
+                                                        : "u64 shift count out of range [0, 63]";
             const std::string ok = temp();
             line(ok + " = icmp ult " + ty + " " + b + ", " + limit);
             check(ok, ins.pos, "panic.integer-overflow", msg);
@@ -2538,10 +2788,12 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: case Type::U64: {
+        case Type::I8: case Type::I16: case Type::I32: case Type::I64:
+        case Type::U8: case Type::U16: case Type::U32: case Type::U64:
+        case Type::USize: case Type::Char: {
             std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                              : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
-            if (is_unsigned_integer(type) && !equality) pred.front() = 'u';
+            if ((is_unsigned_integer(type) || type == Type::Char) && !equality) pred.front() = 'u';
             line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
@@ -2579,6 +2831,7 @@ private:
         case Type::Phi:
         case Type::PatientId:
         case Type::Array:
+        case Type::Slice:
         case Type::Struct:
         case Type::Range:
         case Type::CellRef:
@@ -3034,6 +3287,10 @@ private:
         }
         if (ins.op == Op::TakeElement) invalid("taking an element requires a move-only array");
         const std::string cell = array_at(handle, position);
+        if (is_unboxed_borrowed_slot(ins.dst)) {
+            store_borrowed_ptr(ins.dst, cell);
+            return;
+        }
         const std::string value = temp();
         line(value + " = load " + val_llvm_type(shape.element) + ", ptr " + cell);
         if (ctx_.unboxed.is_unboxed(shape.element)) {
@@ -3130,6 +3387,272 @@ private:
             release(old, shape.element);
         }
         assign(ins.dst, array_type, writable, true);
+    }
+
+    void array_detach(const Instruction& ins) {
+        if (ins.args.size() != 1) {
+            invalid("array detach takes exactly one operand");
+        }
+        const Index src = arg(ins, 0);
+        const Type arr_type = slot_type(src);
+        const ArrayShape& shape = shape_of(ctx_.module, arr_type);
+        if (ctx_.unboxed.is_unboxed_array(arr_type)) {
+            if (ins.dst != none && ins.dst != src) {
+                store_unboxed_owned(ins.dst, arr_type, load_unboxed_val(src));
+            }
+            return;
+        }
+        if (owns_type(arr_type)) {
+            if (ins.dst != none && ins.dst != src) {
+                store(ins.dst, arr_type, load(src));
+            }
+            return;
+        }
+        forbid_class_c_alloc(ins.pos, "array copy-on-write allocation");
+        ctx_.runtime.array_for_write = true;
+        const std::string handle = load(src);
+        const std::string args = "ptr " + handle + ", i32 " + std::to_string(shape.length) +
+                                 ", i32 " + (ins.dst == src ? "1" : "0");
+        std::string writable;
+        if (ctx_.repl) {
+            writable = throwing_call("ptr", "@salus_array_for_write", args);
+        } else {
+            writable = temp();
+            line(writable + " = call ptr @salus_array_for_write(" + args + ")");
+        }
+        assign(ins.dst, arr_type, writable, true);
+    }
+
+    void make_slice(const Instruction& ins) {
+        if (ins.args.size() != 3) {
+            invalid("make slice takes three operands");
+        }
+        const Index base = arg(ins, 0);
+        const Index lo_slot = arg(ins, 1);
+        const Index hi_slot = arg(ins, 2);
+        if (slot_type(lo_slot) != Type::I32 || slot_type(hi_slot) != Type::I32) {
+            invalid("slice bounds must be i32");
+        }
+        const Type base_type = slot_type(base);
+        const bool inclusive = (ins.integer & 1) != 0;
+        const std::string lo = load(lo_slot);
+        const std::string hi = load(hi_slot);
+
+        const auto check_and_len = [&](const std::string& base_len_val) -> std::string {
+            const std::string lo_nonneg = temp();
+            const std::string hi_ge_lo = temp();
+            const std::string lo_hi_ok = temp();
+            const std::string hi_ok = temp();
+            const std::string ok = temp();
+            line(lo_nonneg + " = icmp sge i32 " + lo + ", 0");
+            line(hi_ge_lo + " = icmp sge i32 " + hi + ", " + lo);
+            line(lo_hi_ok + " = and i1 " + lo_nonneg + ", " + hi_ge_lo);
+            line(hi_ok + " = icmp " + std::string(inclusive ? "slt " : "sle ") + "i32 " + hi + ", " + base_len_val);
+            line(ok + " = and i1 " + lo_hi_ok + ", " + hi_ok);
+            check(ok, ins.pos, "panic.index", "slice range out of bounds");
+            const std::string diff = temp();
+            line(diff + " = sub nsw i32 " + hi + ", " + lo);
+            if (!inclusive) return diff;
+            const std::string new_len = temp();
+            line(new_len + " = add nsw i32 " + diff + ", 1");
+            return new_len;
+        };
+
+        std::string new_len;
+        std::string data;
+        std::string stride;
+        if (base_type.kind == Type::Slice) {
+            if (base_type.shape >= ctx_.module.slices.size()) invalid("slice shape index out of range");
+            const std::string parent = load(base);
+            const std::string parent_data = temp();
+            const std::string parent_len = temp();
+            stride = temp();
+            line(parent_data + " = extractvalue { ptr, i32, i32 } " + parent + ", 0");
+            line(parent_len + " = extractvalue { ptr, i32, i32 } " + parent + ", 1");
+            line(stride + " = extractvalue { ptr, i32, i32 } " + parent + ", 2");
+            new_len = check_and_len(parent_len);
+            const std::string lo64 = temp();
+            const std::string stride64 = temp();
+            const std::string off = temp();
+            const std::string shifted = temp();
+            const std::string is_empty = temp();
+            data = temp();
+            line(lo64 + " = zext i32 " + lo + " to i64");
+            line(stride64 + " = zext i32 " + stride + " to i64");
+            line(off + " = mul i64 " + lo64 + ", " + stride64);
+            line(shifted + " = getelementptr i8, ptr " + parent_data + ", i64 " + off);
+            line(is_empty + " = icmp eq i32 " + new_len + ", 0");
+            line(data + " = select i1 " + is_empty + ", ptr null, ptr " + shifted);
+        } else if (base_type.kind == Type::Array && ctx_.unboxed.is_unboxed_array(base_type)) {
+            const ArrayShape& ash = shape_of(ctx_.module, base_type);
+            new_len = check_and_len(std::to_string(ash.length));
+            const std::string base_ptr = unboxed_ptr(base);
+            const std::string elem_ty = val_llvm_type(ash.element);
+            const std::string sp = temp();
+            const std::string stride64 = temp();
+            stride = temp();
+            const std::string lo64 = temp();
+            const std::string off = temp();
+            const std::string shifted = temp();
+            const std::string is_empty = temp();
+            data = temp();
+            line(sp + " = getelementptr " + elem_ty + ", ptr null, i32 1");
+            line(stride64 + " = ptrtoint ptr " + sp + " to i64");
+            line(stride + " = trunc i64 " + stride64 + " to i32");
+            line(lo64 + " = zext i32 " + lo + " to i64");
+            line(off + " = mul i64 " + lo64 + ", " + stride64);
+            line(shifted + " = getelementptr i8, ptr " + base_ptr + ", i64 " + off);
+            line(is_empty + " = icmp eq i32 " + new_len + ", 0");
+            line(data + " = select i1 " + is_empty + ", ptr null, ptr " + shifted);
+        } else if (base_type.kind == Type::Array && !owns_type(base_type)) {
+            const ArrayShape& ash = shape_of(ctx_.module, base_type);
+            new_len = check_and_len(std::to_string(ash.length));
+            const std::string handle = load(base);
+            ctx_.runtime.array_slice = true;
+            data = temp();
+            stride = temp();
+            line(data + " = call ptr @salus_array_slice_data(ptr " + handle + ", i32 " + lo + ", i32 " + new_len + ")");
+            line(stride + " = call i32 @salus_array_slice_stride(ptr " + handle + ")");
+        } else {
+            std::string base_len;
+            const std::string handle = load(base);
+            if (base_type.kind == Type::Array) {
+                base_len = std::to_string(shape_of(ctx_.module, base_type).length);
+            } else {
+                const auto& sh = structure_of(ctx_.module, base_type);
+                if (!sh.vector_element) invalid("slice base must be array, Vec, or slice");
+                base_len = vector_length(handle);
+            }
+            new_len = check_and_len(base_len);
+            ctx_.runtime.object_slice = true;
+            data = temp();
+            stride = temp();
+            line(data + " = call ptr @salus_object_slice_data(ptr " + handle + ", i32 " + lo + ", i32 " + new_len + ")");
+            line(stride + " = call i32 @salus_object_slice_stride()");
+        }
+        if (ins.dst == none) return;
+        const Type dst_type = slot_type(ins.dst);
+        if (dst_type.kind != Type::Slice || dst_type.shape >= ctx_.module.slices.size()) {
+            invalid("make slice destination must be slice");
+        }
+        const std::string s0 = temp();
+        const std::string s1 = temp();
+        const std::string packed = temp();
+        line(s0 + " = insertvalue { ptr, i32, i32 } poison, ptr " + data + ", 0");
+        line(s1 + " = insertvalue { ptr, i32, i32 } " + s0 + ", i32 " + new_len + ", 1");
+        line(packed + " = insertvalue { ptr, i32, i32 } " + s1 + ", i32 " + stride + ", 2");
+        store(ins.dst, dst_type, packed);
+    }
+
+    void slice_len(const Instruction& ins) {
+        if (ins.args.size() != 1) invalid("slice len takes one operand");
+        const Index sl = arg(ins, 0);
+        const Type sl_type = slot_type(sl);
+        if (sl_type.kind != Type::Slice || sl_type.shape >= ctx_.module.slices.size()) {
+            invalid("slice len requires slice operand");
+        }
+        if (ins.dst == none) return;
+        const std::string sv = load(sl);
+        const std::string len = temp();
+        line(len + " = extractvalue { ptr, i32, i32 } " + sv + ", 1");
+        store(ins.dst, Type::I32, len);
+    }
+
+    void slice_index(const Instruction& ins) {
+        if (ins.args.size() != 2) invalid("slice index takes two operands");
+        const Index sl = arg(ins, 0);
+        const Index idx_slot = arg(ins, 1);
+        const Type sl_type = slot_type(sl);
+        if (sl_type.kind != Type::Slice || sl_type.shape >= ctx_.module.slices.size()) {
+            invalid("slice index requires slice operand");
+        }
+        if (slot_type(idx_slot) != Type::I32) invalid("slice index must be i32");
+        const Type elem = ctx_.module.slices[sl_type.shape].element;
+        if (ins.dst != none && slot_type(ins.dst) != elem) invalid("slice index result type mismatch");
+        const std::string sv = load(sl);
+        const std::string pos = load(idx_slot);
+        const std::string len = temp();
+        const std::string in_bounds = temp();
+        line(len + " = extractvalue { ptr, i32, i32 } " + sv + ", 1");
+        line(in_bounds + " = icmp ult i32 " + pos + ", " + len);
+        check(in_bounds, ins.pos, "panic.index", "slice index out of bounds");
+        if (ins.dst == none) return;
+        const std::string data = temp();
+        const std::string stride = temp();
+        const std::string pos64 = temp();
+        const std::string stride64 = temp();
+        const std::string off = temp();
+        const std::string cell = temp();
+        line(data + " = extractvalue { ptr, i32, i32 } " + sv + ", 0");
+        line(stride + " = extractvalue { ptr, i32, i32 } " + sv + ", 2");
+        line(pos64 + " = zext i32 " + pos + " to i64");
+        line(stride64 + " = zext i32 " + stride + " to i64");
+        line(off + " = mul i64 " + pos64 + ", " + stride64);
+        line(cell + " = getelementptr inbounds i8, ptr " + data + ", i64 " + off);
+        if (is_unboxed_borrowed_slot(ins.dst)) {
+            store_borrowed_ptr(ins.dst, cell);
+            return;
+        }
+        const std::string val = temp();
+        line(val + " = load " + val_llvm_type(elem) + ", ptr " + cell);
+        if (ctx_.unboxed.is_unboxed(elem)) {
+            store_unboxed_owned(ins.dst, elem, val);
+        } else if (owns_type(elem)) {
+            store(ins.dst, elem, val);
+        } else {
+            assign(ins.dst, elem, val, false);
+        }
+    }
+
+    void slice_set(const Instruction& ins) {
+        if (ins.args.size() != 3) invalid("slice set takes three operands");
+        const Index sl = arg(ins, 0);
+        const Index idx_slot = arg(ins, 1);
+        const Index val_slot = arg(ins, 2);
+        const Type sl_type = slot_type(sl);
+        if (sl_type.kind != Type::Slice || sl_type.shape >= ctx_.module.slices.size()) {
+            invalid("slice set requires slice operand");
+        }
+        const Type elem = ctx_.module.slices[sl_type.shape].element;
+        if (slot_type(idx_slot) != Type::I32 || slot_type(val_slot) != elem) {
+            invalid("slice set operand type mismatch");
+        }
+        const std::string sv = load(sl);
+        const std::string pos = load(idx_slot);
+        const std::string len = temp();
+        const std::string in_bounds = temp();
+        line(len + " = extractvalue { ptr, i32, i32 } " + sv + ", 1");
+        line(in_bounds + " = icmp ult i32 " + pos + ", " + len);
+        check(in_bounds, ins.pos, "panic.index", "slice index out of bounds");
+        const std::string data = temp();
+        const std::string stride = temp();
+        const std::string pos64 = temp();
+        const std::string stride64 = temp();
+        const std::string off = temp();
+        const std::string cell = temp();
+        line(data + " = extractvalue { ptr, i32, i32 } " + sv + ", 0");
+        line(stride + " = extractvalue { ptr, i32, i32 } " + sv + ", 2");
+        line(pos64 + " = zext i32 " + pos + " to i64");
+        line(stride64 + " = zext i32 " + stride + " to i64");
+        line(off + " = mul i64 " + pos64 + ", " + stride64);
+        line(cell + " = getelementptr inbounds i8, ptr " + data + ", i64 " + off);
+        const std::string next = load_value(val_slot);
+        const bool boxed_owned_elem = owns_type(elem) && !ctx_.unboxed.is_unboxed(elem);
+        const bool counted_elem = is_counted(elem);
+        std::string old;
+        if (boxed_owned_elem || counted_elem) {
+            old = temp();
+            line(old + " = load ptr, ptr " + cell);
+        }
+        if (counted_elem) retain(next, elem);
+        hit("mir.bind", ins.pos);
+        line("store " + val_llvm_type(elem) + ' ' + next + ", ptr " + cell);
+        if (boxed_owned_elem) {
+            clear(val_slot);
+            drop_owned(old);
+        } else if (counted_elem) {
+            release(old, elem);
+        }
     }
 
     void make_struct(const Instruction& ins) {
@@ -3716,7 +4239,7 @@ private:
         std::vector<std::string> values;
         for (std::size_t k = 0; k < ins.args.size(); ++k) {
             const Index src = arg(ins, k);
-            if (slot_type(src) != callee.slots[k]) {
+            if (!types_match(slot_type(src), callee.slots[k])) {
                 invalid("call argument type mismatch");
             }
             if (ctx_.unboxed.is_unboxed(callee.slots[k])) {
@@ -3906,10 +4429,21 @@ private:
             ctx_.runtime.write_u32 = true;
             print_call("@salus_write_u32", "i32 " + load(src));
             return;
-        case Type::U64:
+        case Type::U64: case Type::USize:
             ctx_.runtime.write_u64 = true;
             print_call("@salus_write_u64", "i64 " + load(src));
             return;
+        case Type::Char:
+            ctx_.runtime.write_char = true;
+            print_call("@salus_write_char", "i32 " + load(src));
+            return;
+        case Type::I8: case Type::I16: {
+            const std::string ext = temp();
+            line(ext + " = sext " + llvm_type(type) + " " + load(src) + " to i32");
+            ctx_.runtime.write_i32 = true;
+            print_call("@salus_write_i32", "i32 " + ext);
+            return;
+        }
         case Type::I32: case Type::U8: case Type::U16: {
             const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
             if (ins.text.empty()) {
@@ -3967,6 +4501,8 @@ private:
             invalid("print of protected value");
         case Type::Array:
             invalid("print of array value");
+        case Type::Slice:
+            invalid("print of slice value");
         case Type::Struct:
             invalid("print of struct value");
         case Type::CellRef:
@@ -4024,11 +4560,14 @@ private:
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
+            case Type::I8: kind = FormatKind::I8; break;
+            case Type::I16: kind = FormatKind::I16; break;
             case Type::I32: kind = FormatKind::I32; break;
+            case Type::Char: kind = FormatKind::Char; break;
             case Type::U8: kind = FormatKind::U8; break;
             case Type::U16: kind = FormatKind::U16; break;
             case Type::U32: kind = FormatKind::U32; break;
-            case Type::U64: kind = FormatKind::U64; break;
+            case Type::U64: case Type::USize: kind = FormatKind::U64; break;
             case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
@@ -4326,7 +4865,7 @@ private:
         const std::string res_ty = ret_llvm_type(fn_);
         if (fn_.result != Type::Unit) {
             const Index src = arg(ins, 0);
-            if (slot_type(src) != fn_.result) invalid("return type mismatch");
+            if (!types_match(slot_type(src), fn_.result)) invalid("return type mismatch");
             if (ctx_.unboxed.is_unboxed(fn_.result)) {
                 value = fn_.result_borrowed ? unboxed_ptr(src) : load_unboxed_val(src);
             } else {
@@ -5137,7 +5676,11 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
         const std::string fingerprint = options.choices && options.fingerprint
             ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
-        runtime.tasks_main_result_release = true;
+        if (ctx.release) {
+            runtime.tasks_main_result_release = true;
+        } else {
+            runtime.tasks_main_result = true;
+        }
         runtime.coro_core = true;
         out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
         if (module.live_io) {
@@ -5149,7 +5692,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
         }
         out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
             << ", ptr @salus.entry.coro_result)\n";
-        out << "  %status = call i32 @salus_tasks_main_result_release(i32 %argc, ptr %argv, ptr " << kEntryThunk
+        out << "  %status = call i32 "
+            << (ctx.release ? "@salus_tasks_main_result_release" : "@salus_tasks_main_result")
+            << "(i32 %argc, ptr %argv, ptr " << kEntryThunk
             << ", " << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
             << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
             << result_hook << ", " << path << ", " << fingerprint << ")\n";
@@ -5212,6 +5757,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             << "refused:\n  ret i32 2\nrun:\n";
     }
     runtime.coro_core = true;
+    if (ctx.release) {
+        runtime.release_harden = true;
+        out << "  call void @salus_release_harden()\n";
+    }
     out << "  call void @salus_coro_register_entry(ptr @salus.entry.coro_new, ptr " << entry_poll
         << ", ptr @salus.entry.coro_result)\n";
     out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
@@ -5233,6 +5782,75 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         invalid("entry function must not take parameters");
     }
 
+    std::vector<bool> emit_fn(module.functions.size(), true);
+    if (release) {
+        emit_fn.assign(module.functions.size(), false);
+        std::vector<bool> is_dtor_fn(module.functions.size(), false);
+        for (const StructShape& shape : module.structures) {
+            if (shape.destructor != none && shape.destructor < module.functions.size()) {
+                is_dtor_fn[shape.destructor] = true;
+            }
+        }
+        std::vector<Index> work;
+        auto mark_fn = [&](Index idx) {
+            if (idx < module.functions.size() && !module.functions[idx].is_test_only && !emit_fn[idx]) {
+                emit_fn[idx] = true;
+                work.push_back(idx);
+            }
+        };
+        std::vector<bool> visited_shape(module.structures.size(), false);
+        std::vector<bool> visited_array(module.arrays.size(), false);
+        auto mark_shape = [&](auto& self_shape, auto& self_array, Index sid) -> void {
+            if (sid >= module.structures.size() || visited_shape[sid]) return;
+            visited_shape[sid] = true;
+            const StructShape& sh = module.structures[sid];
+            if (sh.destructor != none) mark_fn(sh.destructor);
+            auto walk_ty = [&](const Type& ty) {
+                if (ty.kind == Type::Struct && ty.shape != none) self_shape(self_shape, self_array, ty.shape);
+                else if (ty.kind == Type::Array && ty.shape != none) self_array(self_array, self_shape, ty.shape);
+            };
+            for (const Type& fty : sh.fields) walk_ty(fty);
+            if (sh.vector_element) walk_ty(*sh.vector_element);
+            if (sh.sync_payload) walk_ty(*sh.sync_payload);
+            for (const auto& v : sh.variants) {
+                for (const Type& vty : v) walk_ty(vty);
+            }
+        };
+        auto mark_array = [&](auto& self_array, auto& self_shape, Index aid) -> void {
+            if (aid >= module.arrays.size() || visited_array[aid]) return;
+            visited_array[aid] = true;
+            const Type& elem = module.arrays[aid].element;
+            if (elem.kind == Type::Struct && elem.shape != none) self_shape(self_shape, self_array, elem.shape);
+            else if (elem.kind == Type::Array && elem.shape != none) self_array(self_array, self_shape, elem.shape);
+        };
+        auto walk_type = [&](const Type& ty) {
+            if (ty.kind == Type::Struct && ty.shape != none) mark_shape(mark_shape, mark_array, ty.shape);
+            else if (ty.kind == Type::Array && ty.shape != none) mark_array(mark_array, mark_shape, ty.shape);
+        };
+        mark_fn(module.entry);
+        for (Index i = 0; i < module.functions.size(); ++i) {
+            const Function& fn = module.functions[i];
+            if (!fn.is_test_only && !fn.block_local && !fn.method_specialization && !is_dtor_fn[i]) {
+                mark_fn(i);
+            }
+        }
+        for (std::size_t q = 0; q < work.size(); ++q) {
+            const Function& fn = module.functions[work[q]];
+            walk_type(fn.result);
+            for (const Type& sty : fn.slots) walk_type(sty);
+            for (const Instruction& ins : fn.code) {
+                if (ins.op == Op::Call || ins.op == Op::Spawn || ins.op == Op::SpawnJob ||
+                    ins.op == Op::Supervise) {
+                    mark_fn(ins.target);
+                    if (ins.op == Op::Supervise) mark_fn(ins.secondary_target);
+                }
+                if (ins.op == Op::MakeStruct && ins.target != none) {
+                    mark_shape(mark_shape, mark_array, ins.target);
+                }
+            }
+        }
+    }
+
     ConstantPool pool;
     RuntimeUse runtime;
     runtime.located = !module.sources.empty();
@@ -5241,7 +5859,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     std::set<Index> spawn_targets;
     std::set<Index> notify_targets;
     std::vector<Index> job_targets;
-    for (const Function& function : module.functions) {
+    for (Index index = 0; index < module.functions.size(); ++index) {
+        if (!emit_fn[index]) continue;
+        const Function& function = module.functions[index];
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) spawn_targets.insert(ins.target);
@@ -5267,13 +5887,16 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     std::optional<DwarfBuilder> dwarf;
     if (!release) dwarf.emplace(source);
+    const bool use_c_abi_ext = target_uses_c_abi_ext(target_triple);
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead, suspendable, unboxed,
                           sanitize_native ? " sanitize_address" : "", false,
-                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr};
+                          self_contained && !explicit_nonfinite, release, dwarf ? &*dwarf : nullptr,
+                          use_c_abi_ext};
 
     std::ostringstream frame_types;
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
+        if (!emit_fn[index]) continue;
         if (!module.tasks || needs_sync[index]) {
             FunctionEmitter(context, index, body).emit();
         }
@@ -5283,7 +5906,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     bool has_destructor = false;
     for (const StructShape& shape : module.structures) {
-        if (shape.destructor == none) continue;
+        if (shape.destructor == none || !emit_fn[shape.destructor]) continue;
         emit_destructor_callback(context, shape.destructor, body);
         has_destructor = true;
     }
@@ -5328,12 +5951,17 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     pool.emit(ir);
     runtime.emit(ir);
     for (const auto& ext : module.externs) {
-        ir << "declare " << (ext.result == Type::Unit ? "void" : ext.result == Type::Text ? "ptr" : llvm_type(ext.result))
+        ir << "declare "
+           << (ext.result == Type::Unit ? std::string("void")
+               : ext.result == Type::Text ? std::string("ptr")
+               : (c_abi_ret_prefix(ext.result, use_c_abi_ext) + llvm_type(ext.result)))
            << " @" << ext.name << '(';
         for (std::size_t i = 0; i < ext.params.size(); ++i) {
             if (i > 0) ir << ", ";
             const bool borrowed = i < ext.param_borrowed.size() && ext.param_borrowed[i];
-            ir << ((ext.params[i] == Type::Text || borrowed) ? "ptr" : llvm_type(ext.params[i]));
+            ir << ((ext.params[i] == Type::Text || borrowed)
+                       ? std::string("ptr")
+                       : (llvm_type(ext.params[i]) + c_abi_param_suffix(ext.params[i], use_c_abi_ext)));
         }
         ir << ")\n";
     }
@@ -5373,9 +6001,13 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_array_retain", "void", "ptr %array"},
         {"salus_array_release", "void", "ptr %array"},
         {"salus_array_for_write", "ptr", "ptr %array, i32 %length, i32 %reuse"},
+        {"salus_array_slice_data", "ptr", "ptr %array, i32 %offset, i32 %length"},
+        {"salus_array_slice_stride", "i32", "ptr %array"},
         {"salus_repl_owned_new", "ptr", "i32 %count, i32 %file, ptr %name, i32 %line, i32 %column"},
         {"salus_owned_cell", "ptr", "ptr %object, i32 %field"},
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
+        {"salus_object_slice_data", "ptr", "ptr %object, i32 %offset, i32 %length"},
+        {"salus_object_slice_stride", "i32", ""},
         {"salus_repl_owned_drop", "void", "ptr %object, i32 %depth, i32 %unwind", true},
         {"salus_check_call", "void", "i32 %depth, ptr %name, ptr %source, i32 %line, i32 %col", true},
         {"salus_vector_len", "i32", "ptr %object"},
@@ -5422,7 +6054,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const UnboxedInfo unboxed = compute_unboxed_info(module, true, true);
     const Context context{module, entry, false, true, true, pool, runtime, ahead, suspendable, unboxed,
-                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
+                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true, false, false, nullptr,
+                          target_uses_c_abi_ext("")};
     std::ostringstream body;
     const auto value_type = [&](Type type) {
         while (is_array(type)) type = shape_of(module, type).element;
@@ -5430,6 +6063,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                is_point(type) || is_affine(type) || type.kind == Type::Struct;
     };
     const auto local_slot_type = [&](Type type) {
+        if (type.kind == Type::Slice) {
+            if (type.shape >= module.slices.size()) return false;
+            type = module.slices[type.shape].element;
+        }
         while (is_array(type)) type = shape_of(module, type).element;
         return value_type(type) || type == Type::Unit || type == Type::Range || type == Type::F32;
     };
@@ -5500,8 +6137,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.text_parse_int_ok = runtime.text_parse_int_value = runtime.text_valid_code = false;
-    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_for_write = false;
-    runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
+    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_for_write =
+        runtime.array_slice = false;
+    runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.object_slice =
+        runtime.check_call = false;
     runtime.arc = false;
     runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_swap_erase =
         runtime.vector_retain = false;

@@ -1,0 +1,15 @@
+module cl70_fails_i64_divide_zero;
+// claim: CL-70
+// rule: i64를 0으로 나누면 릴리스 빌드를 포함한 모든 실행기에서 패닉하고 값을 돌려주지 않는다. i32 외 정수 폭의 0 나눗셈 검사가 누락되거나 릴리스 최적화에서 생략되는 결함을 가려낸다
+// release
+// out: 3
+
+fn divide_i64(value: i64, divisor: i64) -> i64 {
+    value / divisor // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println(divide_i64(7, 2));
+    io::println(divide_i64(7, 0));
+    io::println("after");
+}

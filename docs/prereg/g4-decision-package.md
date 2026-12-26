@@ -24,8 +24,8 @@ As of 2026-12-18 (post-`M14` baseline, updating the 2026-12-07 `75098fd` package
 
 | External Review Item | Submitted Artifacts (`evidence/`) | Pass Criterion (G4) | Verdict |
 |---|---|---|---|
-| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit (`tools/qualification_kit.py`), `evidence-manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
-| External penetration test (G4 ③) | [g4-security-medical-review.md](g4-security-medical-review.md) §2 (`PT-01..PT-05`), `salus build --release` binaries, `med.ops` operator boundary API, HL7/FHIR/DICOM receivers | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
+| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit (`tools/qualification_kit.py`), `manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
+| External penetration test (G4 ③) | [g4-security-medical-review.md](g4-security-medical-review.md) §2 (`PT-01..PT-05`), `salus build --release` binaries, `tools/quarantine_cli.py`, `salus audit`/`seal` boundaries, HL7/FHIR/DICOM receivers (legacy Python `med.ops` model retired in `#516`/`#531`) | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
 | Domain reviewer approval (G4 ④) | [g4-security-medical-review.md](g4-security-medical-review.md) §3 (`MED-01..MED-07`), A01 interface engine & imaging gateway acceptance evidence, M5 volume corpus (`#28`) | Full approval of v1 clinical functionality | [ ] Pass / [ ] Remediate |
 
 ## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)

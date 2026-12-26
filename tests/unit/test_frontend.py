@@ -40,7 +40,7 @@ EXPECTED_STDOUT = (
     "i32: 38 passed\n"
     "scalar_text: 24 passed\n"
     "text_functions: 20 passed\n"
-    "units: 100 passed\n"
+    "units: 110 passed\n"
     "schedule_path: 27 passed\n"
     "fingerprint: 13 passed\n"
     "project_manifest: 16 passed\n"
@@ -68,6 +68,8 @@ EXPECTED_STDOUT = (
     "decimal_f32: 4 passed\n"
     "derive_clone: 3 passed\n"
     "intrusive_arc_and_array_release: 4 passed\n"
+    "test_only_and_type_aliases: 8 passed\n"
+    "stage4_ucum_and_release_hardening: 5 passed\n"
     "OK\n"
 )
 

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -530,6 +531,51 @@ async fn main() {
             "cannot send non-Send type",
         )
 
+        # 35-level nested Channel<Arc<Arc<...>>> and Arc<...Cell<i32>> stay linear via memoization (MAJOR-16).
+        deep_depth = 35
+        ok_ty = "i32"
+        bad_ty = "Cell<i32>"
+        for _ in range(deep_depth):
+            ok_ty = f"Arc<{ok_ty}>"
+            bad_ty = f"Arc<{bad_ty}>"
+        ok_binds = ["    let v0: i32 = 7;"] + [
+            f"    let v{k} = Arc::new(v{k - 1});" for k in range(1, deep_depth + 1)
+        ]
+        ok_src = (
+            "module deep_arc_ok;\n"
+            f"async fn reader(ch: Channel<{ok_ty}>) {{\n"
+            "    let got = ch.recv().await;\n"
+            f"    let _cur = got;\n"
+            "}\n"
+            "async fn main() {\n"
+            + "\n".join(ok_binds) + "\n"
+            f"    let ch: Channel<{ok_ty}> = channel::bounded(1);\n"
+            "    task::scope(async |s| {\n"
+            "        s.spawn(reader(ch));\n"
+            f"        ch.send(v{deep_depth}).await;\n"
+            "    }).await;\n"
+            "    io::println(\"deep-ok\");\n"
+            "}\n"
+        )
+        t0 = time.monotonic()
+        self.assert_all_engines(ok_src, "deep-ok\n")
+        self.assertLess(time.monotonic() - t0, 15.0)
+
+        bad_binds = ["    let x: i32 = 1;", "    let b0 = Cell::new(x);"] + [
+            f"    let b{k} = Arc::new(b{k - 1});" for k in range(1, deep_depth + 1)
+        ]
+        bad_src = (
+            "module deep_arc_bad;\n"
+            f"async fn w(_a: {bad_ty}) {{}}\n"
+            "async fn main() {\n"
+            + "\n".join(bad_binds) + "\n"
+            f"    task::scope(async |s| {{ s.spawn(w(b{deep_depth}.clone())); }}).await;\n"
+            "}\n"
+        )
+        t1 = time.monotonic()
+        self.assert_static_rejected(bad_src, "E_TYPE", "cannot send non-Send type")
+        self.assertLess(time.monotonic() - t1, 5.0)
+
     def test_vec_swap_remove_copy_owned_and_bounds_panic(self) -> None:
         src = """module vec_swap_rm;
 
@@ -919,6 +965,78 @@ async fn main() {
             "}\n",
             "deadlock",
         )
+
+    def test_live_handles_are_not_sync(self) -> None:
+        # Passing a non-Sync live handle inside RwLock/Arc requires both Send + Sync on the payload.
+        for handle_ty in ("Bytes", "StrMap", "TcpListener", "TcpStream", "Terminal"):
+            with self.subTest(rwlock_handle=handle_ty):
+                code = (
+                    f"module nh_rw_{handle_ty.lower()};\n"
+                    f"async fn w(_a: Arc<RwLock<Option<{handle_ty}>>>) {{}}\n"
+                    "async fn main() {\n"
+                    f"    let v: Option<{handle_ty}> = None;\n"
+                    "    let a = Arc::new(RwLock::new(v));\n"
+                    "    task::scope(async |s| { s.spawn(w(a.clone())); }).await;\n"
+                    "}\n"
+                )
+                self.assert_static_rejected(code, "E_TYPE", "non-Send")
+
+        # Arc<T> likewise enforces T: Send + Sync even without RwLock.
+        for handle_ty in ("Bytes", "StrMap", "TcpListener", "TcpStream", "Terminal"):
+            with self.subTest(arc_handle=handle_ty):
+                code = (
+                    f"module nh_arc_{handle_ty.lower()};\n"
+                    f"fn j(_a: Arc<Option<{handle_ty}>>) -> i32 {{ 0 }}\n"
+                    "async fn main() {\n"
+                    f"    let v: Option<{handle_ty}> = None;\n"
+                    "    let a = Arc::new(v);\n"
+                    "    task::scope(async |s| { s.spawn_parallel(j(a.clone())); }).await;\n"
+                    "}\n"
+                )
+                self.assert_static_rejected(code, "E_TYPE", "non-Send")
+
+    def test_cyclic_channel_send_sync_linear_time(self) -> None:
+        # 24-struct cyclic Channel graph with two edges per node must complete in O(V+E), not 2^24.
+        def build_cycle_source(with_non_send_leaf: bool) -> str:
+            decls = ["module cyc_chan_test;"]
+            for idx in range(24):
+                nxt = (idx + 1) % 24
+                extra = "\n    bad: *const i32;" if (with_non_send_leaf and idx == 23) else ""
+                decls.append(
+                    f"struct N{idx} {{\n"
+                    f"    a: Channel<N{nxt}>;\n"
+                    f"    b: Channel<N{nxt}>;{extra}\n"
+                    "}"
+                )
+            decls.extend([
+                "async fn worker(_x: Arc<N0>) {}",
+                "async fn check_cycle(x: Arc<N0>) {",
+                "    task::scope(async |s| { s.spawn(worker(x.clone())); }).await;",
+                "}",
+                "fn main() {}",
+            ])
+            return "\n".join(decls) + "\n"
+
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            ok_src = td / "cyc_ok.sal"
+            ok_src.write_text(build_cycle_source(False), encoding="utf-8")
+            t0 = time.monotonic()
+            ok_res = subprocess.run(
+                [str(SALUS), "check", str(ok_src)],
+                cwd=td,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            elapsed_ok = time.monotonic() - t0
+            self.assertEqual(ok_res.returncode, 0, f"cyclic Send check failed:\n{ok_res.stderr}")
+            self.assertLess(elapsed_ok, 2.0, f"cyclic Send check took too long: {elapsed_ok:.3f}s")
+
+        t0_bad = time.monotonic()
+        self.assert_static_rejected(build_cycle_source(True), "E_TYPE", "non-Send")
+        elapsed_bad = time.monotonic() - t0_bad
+        self.assertLess(elapsed_bad, 10.0, f"cyclic non-Send rejection took too long: {elapsed_bad:.3f}s")
 
 
 if __name__ == "__main__":

@@ -52,23 +52,23 @@ fn main() {
 }
 ```
 
-Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and alias `mcg`):
+Supported units (in UCUM notation — **31 curated unit atoms** plus unitless `1` and clinical aliases `mcg`, `mmHg`, `[hnsf'U]`):
 
 | Category | Units |
 |---|---|
 | Mass | `ug` (alias `mcg`), `mg`, `g`, `kg` |
 | Length / Volume | `mm`, `cm`, `m`, `mL`, `L` |
 | Time | `ns`, `ms`, `s`, `min`, `h` |
-| Pressure | `mm[Hg]` |
+| Pressure | `mm[Hg]` (alias `mmHg`) |
 | Temperature | `K`, `Cel`, `[degF]`, `[degR]` |
 | Radiation Absorbed Dose | `mGy`, `Gy` |
 | Radiation Equivalent Dose | `uSv`, `mSv`, `Sv` |
 | Radioactivity | `Bq`, `kBq`, `MBq` |
 | Frequency | `Hz`, `kHz` |
-| CT Attenuation | `HU` |
+| CT Attenuation | `HU` (alias `[hnsf'U]`) |
 | Ratio / Unitless | `%` (`1` for dimensionless scalars) |
 
-`mcg` is an alias for `ug`, so `250[mcg]` prints as `250 ug`. Writing volume as `cc` produces `E_UNIT` (`forbidden unit abbreviation 'cc' ...; use 'mL' instead`). `cc` is an ISMP error-prone abbreviation recommended against due to misreading risk. Blocking other forbidden abbreviations (`U`, `IU`, etc.) is currently design-only.
+`mcg` aliases `ug` (`250[mcg]` prints as `250 ug`), `mmHg` normalizes to `mm[Hg]`, and `[hnsf'U]` normalizes to `HU`. Writing ISMP error-prone abbreviations (`cc`/`CC` suggesting `mL`, `U`/`u`, or `IU`/`Iu`/`iu`) fails at `check` with `E_UNIT` due to clinical misreading risk.
 
 ### Integer Quantities and Duration
 
@@ -209,7 +209,7 @@ rejected
 - `SpO2::from_str("98.5")` parses a decimal in the declared unit. For `f32`, malformed input, overflow and a nonzero value rounding to zero (such as `-1e-50`) yield `ParseError::InvalidScalar`. Signed zeros and representable subnormals are valid scalars. The range check uses the rounded value and reports `ParseError::OutOfRange` if it falls outside the interval.
 - `HeartRate::of(value)` is used in constant positions and fails to compile if out of range (`E_TYPE`, ``constant is outside `HeartRate` range 0..=350``).
 - `0..=350` includes 350, whereas `0..350` excludes it.
-- Supported underlying types are integers (`u8`, `u16`, `u32`, `i32`, `i64`), `f32`, and `f32[unit]`. When a unit is present, pass a value carrying that unit such as `SpO2::new(99.0[%])`. NaN is rejected.
+- Supported underlying types are integers (`i8`, `i16`, `u8`, `u16`, `u32`, `i32`, `i64`), `f32`, and `f32[unit]`. When a unit is present, pass a value carrying that unit such as `SpO2::new(99.0[%])`. NaN is rejected.
 - Range types with different names are distinct types even if their ranges are identical. Underlying-type values cannot be passed directly without construction.
 
 Choose ranges based on **what the device can physically produce**. Narrowing a range to clinical normal limits would discard genuinely critical measurements.
@@ -283,10 +283,30 @@ fn main() {
 ```
 
 - `io::println(id)`, `log::info(f"... {id}")`, passing a protected value to ordinary string functions, and matching it against string patterns all produce `E_PHI`.
+- All `Phi<T>` values and `PatientId` are **non-`Copy` owned values** subject to move semantics: reusing a moved value, repeating it in `[x; N]`, or calling `.reveal()` / `.map()` twice on a `Phi<T>` without duplicating triggers `E_MOVE`. (`PatientId` is a distinct nominal type without `.reveal()` or `.map()`.)
+- Call `.clone()` to duplicate a `Phi<T>` or `PatientId` explicitly, or derive `#[derive(Clone)]` on structs holding cloneable protected fields (fixed-size non-`Copy` array and tuple fields such as `[Phi<T>; N]` do not derive `Clone`; clone elements individually or use `Vec<Phi<T>>`). `.clone()` on `Phi<T>` must stay pure (impure `.clone()` paths are rejected with `E_PHI` `[CL-72]`).
 - A named identifier can be borrowed as `&id` for a `&PatientId` parameter. For an `async` function, await it directly at the call site as `lookup(&id).await`. When forwarding an already-borrowed parameter to another `&PatientId` parameter, pass `id` directly. Passing a borrowed parameter by value, returning it, or storing it produces `E_BORROW`.
 - The debugger and REPL mask strings and protected values as `<masked>`.
 - Calling `.reveal(reason)` unwraps `Phi<T>` after emitting an `audit:<reason>` entry; empty or whitespace-only reasons are rejected at compile time for string literals (`[E_PHI]`) and at runtime across AST, MIR VM, and native (`[E_RUNTIME]`, `[CL-10]`). **Prototype ceiling (`CL-10`)**: at the language level, `.reveal()` writes to the process audit stream rather than binding to a cryptographically tamper-evident external audit store; `Secret<T>` remains `Design only`.
 - This mechanism prevents accidental explicit flows; it is not a security barrier against intentional exfiltration.
+
+```salus
+module phi_clone;
+
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    let dup = id.clone();
+    if id.reveal("primary") == dup.reveal("backup") {
+        log::info("cloned");
+    }
+}
+```
+
+```text
+audit:primary
+audit:backup
+cloned
+```
 
 ## Ownership and Move
 
@@ -341,7 +361,7 @@ fn main() {
 }
 ```
 
-- Copyable values such as numbers, `bool`, unit quantities, and `str` are copied rather than moved.
+- Copyable values such as numbers, `bool`, `char`, unit quantities, and `str` are copied rather than moved, whereas all `Phi<T>` values and `PatientId` are non-`Copy` and move unless cloned explicitly with `.clone()`.
 - Moving the same value inside a loop is rejected with `loop may move ... more than once`.
 - When execution halts with a panic, destructors of live values still run in reverse order. Panicking again inside a destructor (a double panic) aborts the process immediately, so avoid fallible operations in destructors. [Example](../../examples/cleanup_panic.sal)
 
@@ -429,7 +449,7 @@ Shared struct parameters (`async fn fetch(client: &Client, n: i32)`) and `&Patie
 | Synchronous `move \|...\|` closures | **Supported** | Captures owned values explicitly by move (`move`). |
 | Scalar `&mut T` (e.g. `&mut i32`) | **Unsupported** | Rejected at `check` (`E_TYPE`: mutable `&mut` reference needs a named struct owner). |
 | Struct interior references | **Unsupported** | Storing `&T` or `&mut T` inside struct fields is not supported (`E_TYPE` / `E_BORROW`). |
-| Slices (`&[T]`, `&mut [T]`) | **Unsupported** | Deferred primitive before v1 (`P1` planned). |
+| Slices (`&[T]`, `&mut [T]`) | **Supported** | Borrowed zero-copy array/`Vec`/sub-slice views (`&a[lo..hi]`, `..=`, open bounds, coercion from `&a`/`&v`/`&mut a`/`&mut v`); non-Copy slices use in-place reads/writes (`s[i].field`, `m[i] = x`), return borrows preserve parameter origin (`E_BORROW`), and mutable slices disallow aliasing (`E_BORROW`). |
 | Borrowing / non-`move` capturing closures & task-spanning borrows | **Unsupported** | Non-`move` closures cannot capture bindings, and `&T` / `&str` borrows cannot be passed into `async move` or `s.spawn(...)` (`E_BORROW`). |
 
 ## Owned Collection: Vec
@@ -604,7 +624,7 @@ All three engines enforce a nested call depth limit of **`256`** frames includin
 
 | Mistake | Caught at | Diagnostic |
 |---|---|---|
-| Unit or dimension mismatch, implicit conversion, lossy integer conversion, forbidden abbreviation `cc` | `check` | `E_UNIT` |
+| Unit or dimension mismatch, implicit conversion, lossy integer conversion, forbidden abbreviations `cc`/`CC`/`U`/`u`/`IU`/`Iu`/`iu` | `check` | `E_UNIT` |
 | Mixing coordinate frames | `check` | `E_SPACE` |
 | Printing or logging a protected value | `check` | `E_PHI` |
 | Using a moved value | `check` | `E_MOVE` |

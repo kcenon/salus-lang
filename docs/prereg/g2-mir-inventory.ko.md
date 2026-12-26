@@ -39,6 +39,11 @@
 | `IndexArray` | 직접 | `panic.index` | `out-of-bounds`의 i32 읽기 실패만 등록했다. 정상 읽기, 음수·빈 배열, `TakeElement`의 같은 검사 ID는 별도다. |
 | `TakeElement` | 없음 | — | 소유 원소 이동 성공은 등록되지 않았다. 경계 검사 ID를 `IndexArray`와 공유한다. |
 | `ArraySet` | 없음 | — | 등록된 `panic.index`와 `mir.bind`는 배열 읽기와 지역 바인딩에서 나온다. 같은 ID를 쓰는 Copy 배열과 소유 배열의 첨자 쓰기는 [배열 대입 테스트](../../tests/prototype/test_array_assign_and_float_range.py)에서 별도로 검사한다. |
+| `ArrayDetach` | 없음 | — | 가변 슬라이스(`&mut a[..]`) 생성 전에 Copy 배열의 공유 저장소를 분리해 고유 저장소를 보장한다. 등록 세트 밖이며 `test_stage7_slices.py`에서 확인한다. |
+| `MakeSlice` | 없음 | — | 배열·`Vec<T>`·슬라이스에서 경계 검사 후 복사 없이 슬라이스를 생성하며, 범위 밖이면 `panic.index`를 낸다. 등록 세트 밖이며 `test_stage7_slices.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SliceLen` | 없음 | — | `&[T]` 또는 `&mut [T]` 슬라이스의 원소 길이를 반환한다. 등록 세트 밖이며 `test_stage7_slices.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SliceIndex` | 없음 | — | 경계 검사 후 슬라이스 원소를 읽으며(`s[i]`), 범위 밖이면 `panic.index`를 낸다. 등록 세트 밖이며 `test_stage7_slices.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `SliceSet` | 없음 | — | 경계 검사 후 가변 슬라이스 원소에 대입하며(`s[i] = v`), 범위 밖이면 `panic.index`, 대입 시 `mir.bind`를 내고 기존 소유 원소를 해제한다. 등록 세트 밖이며 `test_stage7_slices.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 | `MakeStruct` | 간접 | — | `drop-normal`에서 생성한 Guard의 필드값이 소멸 감사에 남는다. 부분 생성과 열거형 레이아웃은 별도다. |
 | `Field` | 간접 | — | `drop-normal`·`unwind-assert`의 소멸자가 `self.label`을 읽어 감사한다. |
 | `TakeField` | 없음 | — | 소유 필드 이동과 부분 이동은 등록 세트 밖이다. |

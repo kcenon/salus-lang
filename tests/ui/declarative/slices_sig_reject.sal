@@ -1,0 +1,8 @@
+module slices_sig_reject;
+
+fn bad_ret_no_param() -> &[i32] { // expect-error: E_BORROW returning a borrowed slice `&[T]` requires at least one borrowed parameter
+    let a: [i32; 2] = [1, 2];
+    &a[..]
+}
+
+fn main() {}

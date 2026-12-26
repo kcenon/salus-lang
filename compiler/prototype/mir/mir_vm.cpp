@@ -60,8 +60,16 @@ using ArrayHandle = std::shared_ptr<ArrayValue>;
 struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
+struct SliceValue {
+    ArrayHandle array;
+    ObjectHandle object;
+    std::int32_t offset = 0;
+    std::int32_t length = 0;
+};
+
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, void*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
+                           ArrayHandle, ObjectHandle, SliceValue, Point, Affine, I32Range, void*,
+                           std::int8_t, std::int16_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -208,7 +216,7 @@ class Machine;
 
 enum class FastOp : std::uint8_t {
     Fallback,
-    ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
+    ConstI8, ConstI16, ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
     CopyScalar,
     AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
     AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
@@ -372,10 +380,14 @@ private:
             case Op::Integer:
                 if (ins.dst < fn.slots.size()) {
                     switch (fn.slots[ins.dst].kind) {
+                    case Type::I8:  fi.op = FastOp::ConstI8;  break;
+                    case Type::I16: fi.op = FastOp::ConstI16; break;
                     case Type::I32: fi.op = FastOp::ConstI32; break;
                     case Type::U8:  fi.op = FastOp::ConstU8;  break;
                     case Type::U16: fi.op = FastOp::ConstU16; break;
+                    case Type::Char:
                     case Type::U32: fi.op = FastOp::ConstU32; break;
+                    case Type::USize:
                     case Type::U64: fi.op = FastOp::ConstU64; break;
                     case Type::RawPtr:
                     case Type::I64: fi.op = FastOp::ConstI64; break;
@@ -494,7 +506,7 @@ private:
                 }
                 break;
             case Op::TextParseIntValue:
-                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 5) {
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 7) {
                     fi.op = FastOp::TextParseIntValue;
                     fi.dst = ins.dst;
                     fi.a = ins.args[0];
@@ -723,12 +735,16 @@ private:
         }
         switch (type.kind) {
         case Type::Unit: return "void";
+        case Type::I8: return "i8";
+        case Type::I16: return "i16";
         case Type::I32: return with_unit("i32");
         case Type::I64: return with_unit("i64");
         case Type::U8: return "u8";
         case Type::U16: return "u16";
         case Type::U32: return "u32";
         case Type::U64: return "u64";
+        case Type::USize: return "usize";
+        case Type::Char: return "char";
         case Type::F64: return with_unit("f64");
         case Type::F32: return with_unit("f32");
         case Type::Bool: return "bool";
@@ -750,6 +766,12 @@ private:
             const ArrayShape& arr = module.arrays[type.shape];
             return "[" + debug_type_name(module, arr.element, arr.element_unit, arr.element_protected) + "; " +
                    std::to_string(arr.length) + "]";
+        }
+        case Type::Slice: {
+            if (type.shape >= module.slices.size()) return "&[?]";
+            const SliceShape& sl = module.slices[type.shape];
+            return std::string(sl.is_mut ? "&mut [" : "&[") +
+                   debug_type_name(module, sl.element, sl.element_unit, sl.element_protected) + "]";
         }
         case Type::Struct: {
             if (type.shape >= module.structures.size()) return "struct";
@@ -796,8 +818,11 @@ private:
             if (!show_strings_) return {"<masked>"};
             return {sanitize_debug_text(as<std::string>(value))};
         case Type::RawPtr: return {as<void*>(value) ? "<ptr>" : "null"};
-        case Type::I32: case Type::I64:
+        case Type::Char:
+            return {salus::format_char_literal(as<std::uint32_t>(value))};
+        case Type::I8: case Type::I16: case Type::I32: case Type::I64:
         case Type::U8: case Type::U16: case Type::U32: case Type::U64:
+        case Type::USize:
         case Type::Range:
         case Type::Bool:
         case Type::F64: case Type::F32:
@@ -843,6 +868,53 @@ private:
                     elem_val ? render_value(module, *elem_val, shape.element, shape.element_unit,
                                             shape.element_protected, depth + 1)
                              : RenderedValue{"<uninitialized>"};
+                if (i < kMaxSummaryItems) {
+                    if (i > 0) summary += ", ";
+                    summary += rv.text;
+                }
+                DebugLocal child;
+                child.name = "[" + std::to_string(i) + "]";
+                child.type = elem_type;
+                child.value = rv.text;
+                child.children = std::move(rv.children);
+                children.push_back(std::move(child));
+            }
+            if (len > kMaxSummaryItems) summary += ", ... (+" + std::to_string(len - kMaxSummaryItems) + " more)";
+            summary += "]";
+            if (len > kMaxCollectionItems) {
+                DebugLocal trunc;
+                trunc.name = "...";
+                trunc.value = "<truncated " + std::to_string(len - kMaxCollectionItems) + " more>";
+                children.push_back(std::move(trunc));
+            }
+            return {std::move(summary), std::move(children)};
+        }
+        case Type::Slice: {
+            if (type.shape >= module.slices.size()) return {"<opaque>"};
+            const SliceShape& sl = module.slices[type.shape];
+            const auto* slice_ptr = std::get_if<SliceValue>(&value);
+            if (!slice_ptr) return {"<opaque>"};
+            if (slice_ptr->object && slice_ptr->object->released) return {"<moved>"};
+            const std::size_t len = slice_ptr->length > 0 ? static_cast<std::size_t>(slice_ptr->length) : 0;
+            if (depth >= kMaxRenderDepth) return {"[... (" + std::to_string(len) + ")]"};
+            const std::string elem_type = debug_type_name(module, sl.element, sl.element_unit, sl.element_protected);
+            std::string summary = "[";
+            std::vector<DebugLocal> children;
+            const std::size_t shown = std::min(len, kMaxCollectionItems);
+            children.reserve(shown + (len > kMaxCollectionItems ? 1 : 0));
+            for (std::size_t i = 0; i < shown; ++i) {
+                const std::size_t pos_idx = static_cast<std::size_t>(slice_ptr->offset) + i;
+                const Value* elem_val = nullptr;
+                if (slice_ptr->object) {
+                    if (pos_idx < slice_ptr->object->children.size()) elem_val = &slice_ptr->object->children[pos_idx];
+                } else if (slice_ptr->array) {
+                    const auto& els = slice_ptr->array->elements;
+                    if (els.size() == 1) elem_val = &els[0];
+                    else if (pos_idx < els.size()) elem_val = &els[pos_idx];
+                }
+                RenderedValue rv = elem_val
+                    ? render_value(module, *elem_val, sl.element, sl.element_unit, sl.element_protected, depth + 1)
+                    : RenderedValue{"<uninitialized>"};
                 if (i < kMaxSummaryItems) {
                     if (i > 0) summary += ", ";
                     summary += rv.text;
@@ -1386,6 +1458,14 @@ private:
                 }
                 const FastInst& fi = code[pc];
                 switch (fi.op) {
+                case FastOp::ConstI8:
+                    slots[fi.dst].emplace<std::int8_t>(static_cast<std::int8_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstI16:
+                    slots[fi.dst].emplace<std::int16_t>(static_cast<std::int16_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
                 case FastOp::ConstI32:
                     set_i32(slots[fi.dst], static_cast<std::int32_t>(fi.imm.i64));
                     ++pc;
@@ -1611,6 +1691,8 @@ private:
                     case 3: set_i32(slots[fi.dst], static_cast<std::int32_t>(val)); break;
                     case 4: slots[fi.dst].emplace<std::int64_t>(val); break;
                     case 5: slots[fi.dst].emplace<float>(std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
+                    case 6: slots[fi.dst].emplace<std::int8_t>(static_cast<std::int8_t>(val)); break;
+                    case 7: slots[fi.dst].emplace<std::int16_t>(static_cast<std::int16_t>(val)); break;
                     default: break;
                     }
                     ++pc; continue;
@@ -1747,13 +1829,26 @@ private:
         return static_cast<std::int32_t>(result);
     }
 
+    [[noreturn]] void integer_diag_fail(const Diagnostic& d, const char* hit_point, const char* panic_kind,
+                                          Position pos) {
+        hit(hit_point, pos);
+        out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
+        panic(panic_kind, pos);
+        throw d;
+    }
+
     std::int64_t checked_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
         try {
             return eval_i64(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
@@ -1761,9 +1856,29 @@ private:
         try {
             return eval_u32(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
+        }
+    }
+
+    std::int8_t checked_i8(char op, std::int8_t left, std::int8_t right, Position pos) {
+        try {
+            return eval_i8(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
+        }
+    }
+
+    std::int16_t checked_i16(char op, std::int16_t left, std::int16_t right, Position pos) {
+        try {
+            return eval_i16(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
@@ -1771,14 +1886,28 @@ private:
         try {
             return eval_u64(op, left, right, pos);
         } catch (const Diagnostic& d) {
-            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
-                pos);
-            throw;
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
         }
     }
 
-    Value checked_bit(std::string_view op, const Value& left, const Value& right, Position pos) {
+    std::uint64_t checked_usize(char op, std::uint64_t left, std::uint64_t right, Position pos) {
         try {
+            return eval_usize(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            const bool zero = d.message.find("division") != std::string::npos;
+            integer_diag_fail(d, zero ? "panic.integer-div-zero" : "panic.integer-overflow",
+                              zero ? "division" : "overflow", pos);
+        }
+    }
+
+    Value checked_bit(std::string_view op, Type lhs_type, const Value& left, const Value& right, Position pos) {
+        try {
+            if (const auto* a = std::get_if<std::int8_t>(&left))
+                return eval_i8_bit(op, *a, as<std::int8_t>(right), pos);
+            if (const auto* a = std::get_if<std::int16_t>(&left))
+                return eval_i16_bit(op, *a, as<std::int16_t>(right), pos);
             if (const auto* a = std::get_if<std::int32_t>(&left))
                 return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
             if (const auto* a = std::get_if<std::int64_t>(&left))
@@ -1789,13 +1918,14 @@ private:
                 return eval_u16_bit(op, *a, as<std::uint16_t>(right), pos);
             if (const auto* a = std::get_if<std::uint32_t>(&left))
                 return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
-            if (const auto* a = std::get_if<std::uint64_t>(&left))
-                return eval_u64_bit(op, *a, as<std::uint64_t>(right), pos);
-        } catch (const Diagnostic&) {
-            hit("panic.integer-overflow", pos);
-            throw;
+            if (const auto* a = std::get_if<std::uint64_t>(&left)) {
+                return lhs_type == Type::USize ? eval_usize_bit(op, *a, as<std::uint64_t>(right), pos)
+                                               : eval_u64_bit(op, *a, as<std::uint64_t>(right), pos);
+            }
+        } catch (const Diagnostic& d) {
+            integer_diag_fail(d, "panic.integer-overflow", "overflow", pos);
         }
-        throw std::logic_error("mir::run: bitwise op requires i32, i64, u8, u16, u32, or u64 operands");
+        throw std::logic_error("mir::run: bitwise op requires integer operands");
     }
 
     Value unary(const Instruction& inst, const Value& operand) {
@@ -1803,6 +1933,8 @@ private:
             return !as<bool>(operand);
         }
         if (inst.text == "~") {
+            if (const auto* i8 = std::get_if<std::int8_t>(&operand)) return static_cast<std::int8_t>(~*i8);
+            if (const auto* i16 = std::get_if<std::int16_t>(&operand)) return static_cast<std::int16_t>(~*i16);
             if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
             if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
             if (const auto* u8 = std::get_if<std::uint8_t>(&operand)) return static_cast<std::uint8_t>(~*u8);
@@ -1812,13 +1944,20 @@ private:
             throw std::logic_error("mir::run: unary ~ on unsupported operand");
         }
         if (inst.text == "+") {
-            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
+            if (std::holds_alternative<std::int8_t>(operand) || std::holds_alternative<std::int16_t>(operand) ||
+                std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
                 std::holds_alternative<double>(operand) || std::holds_alternative<float>(operand)) {
                 return operand;
             }
             throw std::logic_error("mir::run: unary + on non-numeric operand");
         }
         if (inst.text == "-") {
+            if (const auto* i8 = std::get_if<std::int8_t>(&operand)) {
+                return checked_i8('-', 0, *i8, inst.pos);
+            }
+            if (const auto* i16 = std::get_if<std::int16_t>(&operand)) {
+                return checked_i16('-', 0, *i16, inst.pos);
+            }
             if (const auto* i = std::get_if<std::int32_t>(&operand)) {
                 return checked_i32('-', 0, *i, inst.pos);
             }
@@ -1834,6 +1973,8 @@ private:
     static std::int64_t integer_value(const Value& value) {
         if (const auto* wide = std::get_if<std::int64_t>(&value)) return *wide;
         if (const auto* u64 = std::get_if<std::uint64_t>(&value)) return static_cast<std::int64_t>(*u64);
+        if (const auto* i8 = std::get_if<std::int8_t>(&value)) return *i8;
+        if (const auto* i16 = std::get_if<std::int16_t>(&value)) return *i16;
         if (const auto* small = std::get_if<std::uint8_t>(&value)) return *small;
         if (const auto* large = std::get_if<std::uint16_t>(&value)) return *large;
         if (const auto* word = std::get_if<std::uint32_t>(&value)) return *word;
@@ -1842,10 +1983,12 @@ private:
 
     static Value integer_slot(Type type, std::int64_t value) {
         if (type == Type::I64 || type == Type::RawPtr) return value;
-        if (type == Type::U64) return static_cast<std::uint64_t>(value);
+        if (type == Type::I8) return static_cast<std::int8_t>(value);
+        if (type == Type::I16) return static_cast<std::int16_t>(value);
+        if (type == Type::U64 || type == Type::USize) return static_cast<std::uint64_t>(value);
         if (type == Type::U8) return static_cast<std::uint8_t>(value);
         if (type == Type::U16) return static_cast<std::uint16_t>(value);
-        if (type == Type::U32) return static_cast<std::uint32_t>(value);
+        if (type == Type::U32 || type == Type::Char) return static_cast<std::uint32_t>(value);
         return static_cast<std::int32_t>(value);
     }
 
@@ -1873,11 +2016,17 @@ private:
         return c == '+' || c == '-' || c == '*' || c == '/' || c == '%';
     }
 
-    Value binary(const Instruction& inst, const Value& left, const Value& right) {
+    Value binary(const Instruction& inst, Type lhs_type, const Value& left, const Value& right) {
         const std::string& op = inst.text;
         if (is_arithmetic(op)) {
             hit("mir.arithmetic", inst.pos);
             const char c = op.front();
+            if (const auto* a = std::get_if<std::int8_t>(&left)) {
+                return checked_i8(c, *a, as<std::int8_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::int16_t>(&left)) {
+                return checked_i16(c, *a, as<std::int16_t>(right), inst.pos);
+            }
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
             }
@@ -1888,7 +2037,8 @@ private:
                 return checked_u32(c, *a, as<std::uint32_t>(right), inst.pos);
             }
             if (const auto* a = std::get_if<std::uint64_t>(&left)) {
-                return checked_u64(c, *a, as<std::uint64_t>(right), inst.pos);
+                return lhs_type == Type::USize ? checked_usize(c, *a, as<std::uint64_t>(right), inst.pos)
+                                               : checked_u64(c, *a, as<std::uint64_t>(right), inst.pos);
             }
             // 검사기는 `%`를 정수(i32/i64/u32)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
             if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
@@ -1920,7 +2070,7 @@ private:
             return r;
         }
         if (is_bitwise_op(op)) {
-            return checked_bit(op, left, right, inst.pos);
+            return checked_bit(op, lhs_type, left, right, inst.pos);
         }
         if (!salus::is_comparison(op)) {
             throw std::logic_error("mir::run: unsupported binary operator " + op);
@@ -1944,12 +2094,13 @@ private:
         if (!unit.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64)
             throw std::logic_error("mir::run: unit suffix on a non-quantity display");
         switch (type.kind) {
-        case Type::I32: case Type::I64:
+        case Type::I8: case Type::I16: case Type::I32: case Type::I64:
             text += std::to_string(integer_value(value));
             if (!unit.empty()) { text += ' '; text += unit; }
             return;
         case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
-        case Type::U64: text += std::to_string(as<std::uint64_t>(value)); return;
+        case Type::U64: case Type::USize: text += std::to_string(as<std::uint64_t>(value)); return;
+        case Type::Char: text += salus::encode_utf8_scalar(as<std::uint32_t>(value)); return;
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
@@ -2223,7 +2374,8 @@ void Machine::step() {
         store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
         break;
     case Op::Binary:
-        store(frame, inst.dst, binary(inst, arg(frame, inst, 0), arg(frame, inst, 1)));
+        store(frame, inst.dst,
+              binary(inst, frame.function->slots.at(inst.args.at(0)), arg(frame, inst, 0), arg(frame, inst, 1)));
         break;
     case Op::ToFloat: {
         const auto& operand = arg(frame, inst, 0);
@@ -2309,6 +2461,101 @@ void Machine::step() {
     case Op::ArraySet:
         array_set(frame, inst);
         break;
+    case Op::ArrayDetach: {
+        const Value& receiver = arg(frame, inst, 0);
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (std::holds_alternative<ObjectHandle>(receiver)) {
+            if (inst.dst != inst.args[0]) store(frame, inst.dst, receiver);
+            break;
+        }
+        const auto& src = as<ArrayHandle>(receiver);
+        const auto length = static_cast<std::size_t>(shape.length);
+        if (src.use_count() == 1 && src->elements.size() == length) {
+            if (inst.dst != inst.args[0]) store(frame, inst.dst, src);
+            break;
+        }
+        auto cloned = std::make_shared<ArrayValue>();
+        if (src->elements.size() == 1) cloned->elements.assign(length, src->elements.front());
+        else cloned->elements = src->elements;
+        store(frame, inst.dst, std::move(cloned));
+        break;
+    }
+    case Op::MakeSlice: {
+        const Value& base = arg(frame, inst, 0);
+        const std::int32_t lo = as<std::int32_t>(arg(frame, inst, 1));
+        const std::int32_t hi = as<std::int32_t>(arg(frame, inst, 2));
+        const bool inclusive = (inst.integer & 1) != 0;
+        ArrayHandle arr;
+        ObjectHandle obj;
+        std::int32_t base_offset = 0;
+        std::int32_t base_len = 0;
+        if (const auto* slice_ptr = std::get_if<SliceValue>(&base)) {
+            arr = slice_ptr->array;
+            obj = slice_ptr->object;
+            if (obj) obj->retain_gap.finish(obj->children);
+            base_offset = slice_ptr->offset;
+            base_len = slice_ptr->length;
+        } else if (const auto* obj_ptr = std::get_if<ObjectHandle>(&base)) {
+            obj = *obj_ptr;
+            const Type base_t = frame.function->slots.at(inst.args[0]);
+            if (base_t.kind == Type::Array) {
+                base_len = frame.image->arrays.at(base_t.shape).length;
+            } else {
+                obj->retain_gap.finish(obj->children);
+                base_len = static_cast<std::int32_t>(obj->children.size());
+            }
+        } else {
+            arr = as<ArrayHandle>(base);
+            base_len = array_shape(frame, inst.args[0]).length;
+        }
+        const bool ok = inclusive ? (lo >= 0 && hi >= lo && hi < base_len)
+                                  : (lo >= 0 && hi >= lo && hi <= base_len);
+        if (!ok) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice range out of bounds");
+        }
+        const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
+        store(frame, inst.dst, SliceValue{std::move(arr), std::move(obj), base_offset + lo, new_len});
+        break;
+    }
+    case Op::SliceLen:
+        store(frame, inst.dst, as<SliceValue>(arg(frame, inst, 0)).length);
+        break;
+    case Op::SliceIndex: {
+        const SliceValue s = as<SliceValue>(arg(frame, inst, 0));
+        const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        if (idx < 0 || idx >= s.length) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice index out of bounds");
+        }
+        const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
+        if (s.object) {
+            s.object->retain_gap.finish(s.object->children);
+            store(frame, inst.dst, s.object->children.at(pos_idx));
+        } else {
+            const auto& elems = s.array->elements;
+            store(frame, inst.dst, elems.at(elems.size() == 1 ? 0 : pos_idx));
+        }
+        break;
+    }
+    case Op::SliceSet: {
+        const SliceValue s = as<SliceValue>(arg(frame, inst, 0));
+        const std::int32_t idx = as<std::int32_t>(arg(frame, inst, 1));
+        if (idx < 0 || idx >= s.length) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, "slice index out of bounds");
+        }
+        Value val = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        const std::size_t pos_idx = static_cast<std::size_t>(s.offset) + static_cast<std::size_t>(idx);
+        if (s.object) {
+            s.object->retain_gap.finish(s.object->children);
+            drop_value(std::exchange(s.object->children.at(pos_idx), std::move(val)));
+        } else {
+            s.array->elements.at(pos_idx) = std::move(val);
+        }
+        break;
+    }
     case Op::MakeStruct:
         make_struct(frame, inst);
         break;
@@ -2996,6 +3243,8 @@ void Machine::step() {
         case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
         case 4: store(frame, inst.dst, val); break;
         case 5: store(frame, inst.dst, std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
+        case 6: store(frame, inst.dst, static_cast<std::int8_t>(val)); break;
+        case 7: store(frame, inst.dst, static_cast<std::int16_t>(val)); break;
         default: throw std::logic_error("invalid scalar kind in MIR VM");
         }
         break;

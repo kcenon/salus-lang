@@ -179,6 +179,7 @@
           "properties": {
             "program": { "type": "string", "description": "%salus.debugger.launch.program.description%", "default": "${file}" },
             "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "%salus.debugger.launch.runMode.description%" },
+            "noDebug": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.noDebug.description%" },
             "showStrings": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.showStrings.description%" },
             "stopOnEntry": { "type": "boolean", "default": false, "description": "%salus.debugger.launch.stopOnEntry.description%" },
             "recordFile": { "type": "string", "description": "%salus.debugger.launch.recordFile.description%" },

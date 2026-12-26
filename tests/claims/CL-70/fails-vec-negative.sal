@@ -1,6 +1,7 @@
 module cl70_fails_vec_negative;
 // claim: CL-70
 // rule: Vec의 음수 첨자 -1도 범위 밖이므로 그 첨자에서 패닉한다. Vec 경로에서 위쪽 경계만 검사하는 결함을 가려낸다
+// release
 // out: before
 
 fn pick(values: &Vec<i32>, index: i32) -> i32 {

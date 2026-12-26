@@ -64,10 +64,33 @@ Creative Commons CC0 1.0 Public Domain Dedication text.
 
 -------------------------------------------------------------------------------
 
+3. Linked Host & Transitive Runtime Dependencies (Optional / External SOUP)
+
+The vendored components above are compiled directly into `salus` / `libsalus_rt.a`.
+Native executables using the POSIX runtime shims or optional `kcenon` C++20/C++23
+adapters also link against host or lockfile-pinned third-party libraries tracked
+in `spec/soup-inventory.md` and `runtime/adapters/kcenon.lock.json`:
+
+- simdutf 5.2.5 (`Apache-2.0 OR MIT`) — transitive UTF-8/UTF-32 dependency for
+  `kcenon` `thread_system` (`find_package(simdutf 5.2.5 EXACT)` in
+  `runtime/adapters/CMakeLists.txt`; pinned commit `81dab16` in `kcenon.lock.json`)
+- OpenSSL 3.x (`Apache-2.0`) — TLS (`salus.tls`, `salus.http`, `salus.dicom`)
+  and SHA-256 / audit digest linkage (`libssl`, `libcrypto`)
+- SQLite 3 (`Public Domain`) — WAL storage (`salus.db`, `sqlite_shim.c` /
+  `kcenon` `database_system` adapter)
+- ICU4C 74+ (`Unicode-3.0`) — DICOM character-set conversion (`kcenon`
+  `pacs_system` adapter)
+
+See `spec/soup-inventory.md` for full version bounds, linkage conditions, and
+verification-only reference components.
+
+-------------------------------------------------------------------------------
+
 Repository Licensing Notice:
 The Salus programming language toolchain (`salus`), standard library
-(`stdlib/salus/`), standalone C99 runtime archive (`libsalus_rt.a`), and opt-in
-`kcenon` C++20/C++23 runtime adapters are licensed under the Apache License,
-Version 2.0 with LLVM Exceptions (`Apache-2.0 WITH LLVM-exception`).
+(`stdlib/salus/`), standalone C++20 runtime archive (`libsalus_rt.a`), C99 runtime
+shims (`stdlib/salus/*_shim.c`), and opt-in `kcenon` C++20/C++23 runtime adapters are
+licensed under the Apache License, Version 2.0 with LLVM Exceptions
+(`Apache-2.0 WITH LLVM-exception`).
 See `LICENSE`, `NOTICE`, `TRADEMARKS.md`, and `spec/soup-inventory.md` for
 full licensing, attribution, trademark, and SOUP provenance details.

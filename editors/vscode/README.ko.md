@@ -13,13 +13,13 @@
 
 ## 설치
 
-VSIX 파일은 Git으로 추적하지 않습니다. 새로 클론한 저장소에서는 `npm ci`와 `npm run package`로 직접 빌드하며, 파일 이름에는 `package.json`의 숫자 코어 버전(현재 루트 [`VERSION`](../../VERSION) `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스)이 붙습니다. 아래 설명에서는 설치본을 마지막으로 검수한 `0.33.0`의 파일 이름을 사용합니다. 이 문서에서 `(0.34.0)`~`(0.38.1)`(및 기존 `0.39.0` 스냅샷)으로 표시한 기능은 소스에서 직접 빌드한 패키지에 포함되어 있습니다([소스에서 패키지 만들기](#소스에서-패키지-만들기)). VS Code의 **Extensions: Install from VSIX...** 명령에서 사용 중인 운영체제와 CPU에 맞는 VSIX를 선택합니다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있습니다. 패키지에는 Salus 인터프리터, 컴파일러, 네이티브 런타임이 포함되어 있습니다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VSIX 파일은 Git으로 추적하지 않습니다. 새로 클론한 저장소에서는 `npm ci`와 `npm run package`로 직접 빌드하며, 파일 이름에는 `package.json`의 숫자 코어 버전(현재 루트 [`VERSION`](../../VERSION) `0.2.0-alpha.4`과 정합된 `0.2.0` 사전 릴리스; 과거 `0.33.0`–`0.39.0` 시제품 확장 번호 체계 대체)이 붙습니다([소스에서 패키지 만들기](#소스에서-패키지-만들기)). VS Code의 **Extensions: Install from VSIX...** 명령에서 사용 중인 운영체제와 CPU에 맞는 VSIX를 선택합니다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있습니다. 패키지에는 Salus 인터프리터, 컴파일러, 네이티브 런타임이 포함되어 있습니다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.33.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.2.0.vsix
 ```
 
-Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.33.0.vsix`를 설치합니다. 설치된 확장 목록에서 `salus-lang.salus@0.33.0`을 확인할 수 있습니다. `.sal`은 **Salus**, `.salproj`는 **Salus Project** 언어 모드로 열립니다.
+Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.2.0.vsix`를 설치합니다. 설치된 확장 목록에서 `salus-lang.salus@0.2.0`을 확인할 수 있습니다. `.sal`은 **Salus**, `.salproj`는 **Salus Project** 언어 모드로 열립니다.
 
 ## 편집기에서 실행하고 빌드하기
 
@@ -31,7 +31,7 @@ Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.33.0.vsix`를 설치합�
 
 `examples/traceability.salproj`를 열고 **▶ 프로젝트 실행**을 누르면 선언한 시작 파일에서 `true`를 출력합니다. **프로젝트 검증**은 요구사항·위험 통제의 연결과 3개 실행 엔진의 테스트를 확인합니다. **F5**는 진입 소스로 디버거를 시작합니다. `.salproj`에 중복되거나 잘못된 지시어를 입력하면 **문제** 패널에 줄과 열이 표시됩니다. 팀이 공유할 프로그램과 검증 범위는 프로젝트 파일에, 개인별 디버그 옵션은 `launch.json`에 둘 수 있습니다. CLI에서는 같은 파일을 `salus verify examples/traceability.salproj`로 실행합니다.
 
-확장 0.33.0에서 저장소의 `examples/cpu_jobs.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `tiles 10, 100, adjusted 115`가 출력됩니다. 이 예제에서는 나중에 제출한 `High` 우선순위 CPU job을 먼저 배정하며, 결과는 제출 순서대로 10, 100이 됩니다. 타일의 합계는 `for value in tile`로 계산합니다. `sal-for`로 배열 순회를, `sal-for-range`로 `for i in 0..end`를 입력할 수 있습니다. 범위의 끝값을 포함하려면 `..=`를 사용합니다. 스코프 본문에서 `sal-job`을 입력하면 계산 함수, 인자, 해당 job의 우선순위를 채울 수 있습니다. `task::Priority::High`의 마지막 이름을 `Urgent`로 바꾸면 **문제** 패널에 `E_NAME`이 표시됩니다.
+저장소의 `examples/cpu_jobs.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `tiles 10, 100, adjusted 115`가 출력됩니다. 이 예제에서는 나중에 제출한 `High` 우선순위 CPU job을 먼저 배정하며, 결과는 제출 순서대로 10, 100이 됩니다. 타일의 합계는 `for value in tile`로 계산합니다. `sal-for`로 배열 순회를, `sal-for-range`로 `for i in 0..end`를 입력할 수 있습니다. 범위의 끝값을 포함하려면 `..=`를 사용합니다. 스코프 본문에서 `sal-job`을 입력하면 계산 함수, 인자, 해당 job의 우선순위를 채울 수 있습니다. `task::Priority::High`의 마지막 이름을 `Urgent`로 바꾸면 **문제** 패널에 `E_NAME`이 표시됩니다.
 
 **네이티브 빌드 후 실행**을 선택하면 CPU job들이 최대 4개의 워커를 자동으로 공유합니다. 설정에서 `salus.native.jobWorkers`를 2로 변경하고 `salus.native.jobStats`를 켠 뒤 다시 실행하면 터미널의 `job-pool workers=2`와 `peak-active`로 배정된 워커 수와 실제 동시 실행 수를 확인할 수 있습니다. 워커 설정 `-1`은 기본 배정, `0`은 순차 참조 실행입니다.
 
@@ -139,7 +139,7 @@ Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.33.0.vsix`를 설치합�
 2. 9행에서 **F11**을 누르면 `total` 함수로 진입합니다. **실행 및 디버그 → 변수**에서 `first = 250 mg`와 `second = 750 mg`를 확인하고 **호출 스택**에서 `main`을 선택하면 호출 위치를 볼 수 있습니다.
 3. **Shift+F11**로 호출자로 돌아오면 변수 창에 `mass = 1 g`이 표시됩니다. **F10**은 다음 문장으로, **F5**는 다음 중단점까지 진행합니다. **Shift+F5**로 종료합니다.
 
-디버거는 MIR 인터프리터를 사용합니다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시됩니다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있습니다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시합니다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있습니다. `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춥니다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
+디버거는 MIR 인터프리터를 사용합니다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시됩니다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있습니다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시합니다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있으며(MIR 디버거를 연결하지 않고 실행하려면 `noDebug`를 `true`로 설정), `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춥니다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
 
 ### 특정 값이나 적중 횟수에서 멈추기
 
@@ -340,7 +340,7 @@ F5 기록 세션(`recordFile`)을 끝나기 전에 **중지**했다면(단일 �
 - 그 위치에서 **계속**이나 **단계 실행**을 누르면 디버그 콘솔에 **기록의 끝에서 실제 실행으로 넘어갑니다. 이제부터의 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.**를 한 번 쓰고, 해당 요청대로 진행합니다. 그 이후의 정지·중단점·패닉·종료 코드는 같은 프로그램을 일반 F5로 디버그할 때와 같습니다.
 - 패닉에서 멈춘 기록은 해당 패닉에서 실제로 스택 unwinding을 수행하여 진단과 종료 코드 1로 종료하고, 입력을 기다리던 기록은 그 읽기가 다음 입력을 받습니다. 프로그램을 시작하기 전에 끝난 기록은 시작할 때 **…resumeAfterEnd에 따라 프로그램을 처음부터 실제로 실행합니다…**를 알리고 처음부터 실행합니다(시작 요청을 계속 실행으로 처리합니다).
 - 이어 간 뒤의 프로그램 입력은 `replayInput` 파일에서 기록이 소비한 다음의 바이트입니다. 입력을 기록에 포함한 기록(`--embed-input`)이나 입력 없는 기록이면 곧바로 입력의 끝(EOF)에 도달합니다.
-- 저장소의 현재 코드로 빌드한 확장과 Salus에서는 실제 실행으로 이어 간 뒤 디버거 정지에서 **수정한 함수 본문 적용**과 `salus.reloadOnSave`를 사용할 수 있습니다. 이미 실행 중인 프레임은 그 리비전의 원문을 보존하고 새 호출부터 수정한 본문을 사용합니다. 기록의 끝까지 재생하는 동안과 이 기능을 모르는 이전 Salus에서는 원래 기록한 리비전으로 디버깅합니다. 이어 가며 새 기록도 남기려면 아래의 `resumeRecordFile`과 `resumeKeepSources`를 함께 지정합니다.
+- 저장소의 현재 코드로 빌드한 확장과 Salus에서는 실제 실행으로 이어 간 뒤 디버거 정지에서 **수정한 함수 본문 적용**과 `salus.debug.reloadOnSave`를 사용할 수 있습니다. 이미 실행 중인 프레임은 그 리비전의 원문을 보존하고 새 호출부터 수정한 본문을 사용합니다. 기록의 끝까지 재생하는 동안과 이 기능을 모르는 이전 Salus에서는 원래 기록한 리비전으로 디버깅합니다. 이어 가며 새 기록도 남기려면 아래의 `resumeRecordFile`과 `resumeKeepSources`를 함께 지정합니다.
 - 어댑터는 `ends 1` 뒤에 `resumes 1`로 협상하고, Salus가 기록의 끝 이벤트에 붙인 `"resumable":true`를 확인한 경우에만 이어 갑니다. 이를 모르는 이전 Salus와는 계속·단계 실행을 **이 Salus 실행 파일은 기록의 끝에서 이어 가기를 지원하지 않습니다**로 거부합니다. `resumeAfterEnd`를 모르는 0.36.0 확장은 이 속성을 무시하고 이전과 같이 거부합니다. [CLI의 이어 가기](../../docs/usage.ko.md#중단-기록의-끝난-자리에서-실제-실행으로-이어-가기)
 
 #### 이어 간 세션을 새 기록으로 남기기
@@ -366,7 +366,7 @@ F5 기록 세션(`recordFile`)을 끝나기 전에 **중지**했다면(단일 �
 - `resumeKeepSources`에 소스 저장소(source store) 경로를 함께 지정하면 이어 간 뒤 함수 본문을 적용할 수 있습니다. 이어 가는 순간 기존 리비전의 소스 원문을 이 저장소에 저장하고, 새 리비전은 저장이 완료된 뒤 적용합니다. 기존 리비전을 저장하지 못하면 터미널에 진단을 출력하고 새 기록을 게시하지 않습니다. 이 설정을 쓴 여러 리비전 기록을 다시 열 때는 새 기록을 `replayFile`에, 이 소스 저장소를 `sourcesFrom`에 지정합니다. `resumeKeepSources`를 생략하면 이어 간 뒤에도 기존 리비전만 실행하므로 물려받은 여러 리비전 기록은 기존 `sourcesFrom` 소스 저장소로 다시 엽니다.
 - 세션이 종료되면 디버그 콘솔에 실제 결과를 한 줄로 출력합니다. 0.38.1부터 Salus가 종료 코드를 반환하면 그 코드로 결과를 판정합니다(게시하면 0이나 기록한 패닉의 1, 게시하지 못하면 표준 오류에 사유를 쓰고 2). 0.38.0은 목적지 파일이 새로 생성되었는지만 확인하여, 세션 도중 다른 프로세스가 같은 경로에 파일을 먼저 만들면 Salus가 게시하지 못해도 저장했다고 알렸습니다. 저장했으면 **이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.**, 기록의 끝에서 이어 가지 않고 끝냈으면 **기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.**, 이어 갔지만 저장하지 못했으면 **이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다…**로 표시됩니다.
 - 이어 가기를 요청한 뒤 Salus가 시그널로 종료되면 **Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.**라고 알립니다. 이때 목적지에 파일이 있더라도 다른 프로세스가 만든 파일일 수 있습니다.
-- VS Code 확장 0.39.0과 함께 출시된 컴파일러·런타임은 기록의 끝 전에 EOF를 만난 뒤 이어 가서 입력을 더 읽은 세션도 저장합니다. 디버그 콘솔에는 이어 가기와 저장 결과를 알립니다. 새 기록은 각 읽기의 경계를 재현합니다. [따라 할 예제](../../docs/usage.ko.md#eof를-본-뒤-입력이-늘어난-세션)
+- 현재 소스 빌드(`0.2.0`, 시제품 `0.39.0` 대체)에 포함된 컴파일러·런타임은 기록의 끝 전에 EOF를 만난 뒤 이어 가서 입력을 더 읽은 세션도 저장합니다. 디버그 콘솔에는 이어 가기와 저장 결과를 알립니다. 새 기록은 각 읽기의 경계를 재현합니다. [따라 할 예제](../../docs/usage.ko.md#eof를-본-뒤-입력이-늘어난-세션)
 - `resumeAfterEnd`가 `true`가 아니거나 `replayFile` 없이 지정하면 구성 오류가 됩니다. 디버깅 없이 실행(Ctrl+F5)하면 Salus의 사용법 오류로 재생하지 않습니다. 이를 지원하지 않는 이전 Salus는 이 인자를 사용법 오류로 거부하므로 시작하지 않습니다. `resumeRecordFile`을 모르는 0.37.0 확장은 이 속성을 무시하고 저장하지 않은 채 이어 갑니다. [CLI의 새 기록](../../docs/usage.ko.md#이어-간-세션을-새-기록으로-남기기)
 
 #### 리비전별 소스 저장소 인증하기
@@ -391,9 +391,9 @@ F5 기록 세션(`recordFile`)을 끝나기 전에 **중지**했다면(단일 �
 
 경로가 있는 Salus 문서에서는 검사와 같은 모듈 루트(root)에서 로컬 `import`를 읽습니다. `.salproj`의 시작 소스나 검사 범위에 속한 파일은 해당 프로젝트의 시작 소스 디렉터리를 사용합니다. 현재 문서는 편집 버퍼를, import한 모듈은 디스크에 마지막으로 저장된 내용을 사용합니다. 공개 함수의 결과와 공개 구조체·열거형(enum)을 쓰는 호버에는 검사된 타입이 표시됩니다. import한 모듈을 저장한 뒤에는 다음 탐색 요청에서 새 내용을 읽습니다. 모듈을 연결할 수 없거나 import한 선언 때문에 타입 검사가 중단되면 현재 버퍼만 다시 분석합니다. 제목 없는 문서나 이름 붙은 표준 입력을 지원하지 않는 이전 Salus도 현재 버퍼에서 얻을 수 있는 탐색 정보를 표시합니다.
 
-직접 import한 모듈의 공개 함수 호출, 타입 표기의 공개 구조체·열거형(enum) 이름, 구조체 리터럴의 타입 이름과 접근 가능한 구조체 필드에서 **F12**를 누르면 해당 모듈의 선언 이름으로 이동합니다. `import ward.rate as dosing;`처럼 모듈 별칭(alias)을 써도 같은 선언으로 이동합니다. `rate::Mode::Ready`처럼 열거형 variant를 가리키는 식이나 패턴의 모듈 간 정의 이동은 지원 범위 밖입니다. 재수출한 함수나 타입이면 직접 import한 모듈의 공개 이름으로 이동합니다. 그 위치에서 **F12**로 다음 선언을 따라갑니다. 원래 선언의 모듈도 직접 import했으면 함수·타입과 접근 가능한 필드의 원래 선언으로 이동합니다. 대상 편집 버퍼가 검사에 사용한 저장본과 다르면 해당 위치로 이동하지 않습니다. 개요와 참조 찾기는 현재 문서의 선언과 사용 위치를 표시합니다.
+직접 import한 모듈의 공개 함수 호출, 타입 표기의 공개 구조체·열거형(enum) 이름, 구조체 리터럴의 타입 이름과 접근 가능한 구조체 필드에서 **F12**를 누르면 해당 모듈의 선언 이름으로 이동합니다. `import ward.rate as dosing;`처럼 모듈 별칭(alias)을 써도 같은 선언으로 이동합니다. `rate::Mode::Ready`처럼 열거형 variant를 가리키는 식이나 패턴의 모듈 간 정의 이동은 지원 범위 밖입니다. 재수출한 함수나 타입이면 직접 import한 모듈의 공개 이름으로 이동합니다. 그 위치에서 **F12**로 다음 선언을 따라갑니다. 원래 선언의 모듈도 직접 import했으면 함수·타입과 접근 가능한 필드의 원래 선언으로 이동합니다. 대상 편집 버퍼가 검사에 사용한 저장본과 다르면 해당 위치로 이동하지 않습니다. `native` `salus.lsp.mode`(`salus lsp`)에서는 참조 찾기가 현재 문서와 작업 공간 내 import 모듈을 함께 검색하며, `legacy` JS 서버 모드에서는 개요와 참조 찾기가 현재 문서의 선언과 사용 위치를 표시합니다.
 
-다른 LSP 편집기에서도 설치된 확장의 `src/language-server.cjs`를 `node 경로/src/language-server.cjs --stdio`로 실행할 수 있습니다. 초기화 옵션 `compilerPath`에 Salus 0.11 이상의 실행 파일을 지정하거나 `salus`를 `PATH`에 둡니다. 서버는 열린 문서의 UTF-16 위치를 사용합니다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+다른 LSP 편집기에서는 내장 네이티브 서버 `salus lsp --stdio`(참조 찾기·인레이 힌트·의미 토큰·이름 변경 지원)를 직접 실행하거나, 대체용 JS 서버를 `node 경로/src/language-server.cjs --stdio`로 실행하고 초기화 옵션 `compilerPath`에 Salus를 지정하거나 `salus`를 `PATH`에 둘 수 있습니다. 두 서버 모두 열린 문서의 UTF-16 위치를 사용합니다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
 ## Salus 문서 포매팅
 
@@ -426,7 +426,7 @@ Salus 파일을 저장할 때마다 자동으로 포매팅(formatting)하려면 
 
 설계 예제에 프로토타입이 지원하지 않는 문법이 있으면 `E_SYNTAX`가 표시될 수 있습니다. 정수 오버플로 등 실행 시점의 결과는 `salus run`으로 확인합니다.
 
-저장한 파일의 린트는 해당 파일의 저장 경로 기준으로 검사합니다. 저장하지 않은 편집 내용이 시작 소스이며, `import dose.rate;` 같은 로컬 import는 그 파일의 디렉터리에서 디스크의 `dose/rate.sal`을 읽습니다. 파일이 작업 폴더 안 `.salproj`의 `entry`이거나 `checks` 범위에 있으면 `salus test`·`verify`처럼 해당 프로젝트의 `entry` 디렉터리에서 읽고, `entry`가 아닌 소스는 `main` 없이 검사합니다. import한 모듈의 오류는 해당 모듈 파일의 행·열에 표시하며, 시작 파일에는 그 모듈을 직접 import한 이름에(간접으로 import한 모듈이면 첫 로컬 import 이름에) 요약과 원래 위치 링크를 남깁니다. 이 import 위치는 컴파일러와 동일한 규칙으로 파일 머리의 선언에서만 찾으므로, 주석·문자열이나 뒤따르는 선언 속의 같은 표기는 무시하고 `import /* 설명 */ lib.util;`처럼 주석이 섞인 선언도 인식합니다. 같은 모듈을 여러 파일이 import하면 동일한 오류는 한 번만 표시되며, 마지막으로 import하던 파일을 닫으면 사라집니다. 모듈 파일에 저장하지 않은 편집이 있으면 디스크 기준의 이 진단을 숨기고, 저장하면 로컬 import가 있는 열린 파일을 다시 검사합니다. 편집기 밖에서 바꾼 모듈은 import하는 파일을 다시 편집하거나 **현재 파일 검사**로 반영합니다. 제목 없는 문서에는 경로가 없으므로 로컬 import 행에 `E_MODULE_UNSUPPORTED`가 표시됩니다. 테스트 탐색기는 import한 모듈에서 발생한 실패를 테스트 위치에 표시하고 원래 파일의 위치를 메시지에 붙입니다. 디버거는 로컬 import가 있는 프로그램의 모든 파일을 디버그합니다([여러 파일 프로그램 디버그하기](#여러-파일-프로그램-디버그하기)). 실행 기록도 지원하며, 이러한 프로그램의 기록(v2)은 **실행 기록 재생**이 모든 모듈 파일을 보여 주는 디버거로 재생합니다(이전 컴파일러·런타임에서는 디버거 없이 작업 터미널에서 재생합니다). **태스크 스케줄 탐색**은 이러한 프로그램에서 디버그·저장 항목을 생성하지 않고, 고른 경로를 같은 소스·입력의 실행 식별자(fingerprint)로 MIR 인터프리터 작업 터미널에서 다시 실행합니다. 패닉 항목에는 실패한 파일 이름이 붙습니다. [모듈 규칙과 제한](../../docs/usage.ko.md#여러-파일을-모듈로-나누어-호출하기) 직접 지정한 이전 컴파일러가 표준 입력 검사만 지원하면 확장은 같은 편집 내용을 이전 검사 명령으로 다시 전달합니다.
+저장한 파일의 린트는 해당 파일의 저장 경로 기준으로 검사합니다. 저장하지 않은 편집 내용이 시작 소스이며, `import dose.rate;` 같은 로컬 import는 그 파일의 디렉터리에서 디스크의 `dose/rate.sal`을 읽습니다. 파일이 작업 폴더 안 `.salproj`의 `entry`이거나 `checks` 범위에 있으면 `salus test`·`verify`처럼 해당 프로젝트의 `entry` 디렉터리에서 읽고, `entry`가 아닌 소스는 `main` 없이 검사합니다. import한 모듈의 오류는 해당 모듈 파일의 행·열에 표시하며, 시작 파일에는 그 모듈을 직접 import한 이름에(간접으로 import한 모듈이면 첫 로컬 import 이름에) 요약과 원래 위치 링크를 남깁니다. 이 import 위치는 컴파일러와 동일한 규칙으로 파일 머리의 선언에서만 찾으므로, 주석·문자열이나 뒤따르는 선언 속의 같은 표기는 무시하고 `import /* 설명 */ lib.util;`처럼 주석이 섞인 선언도 인식합니다. 같은 모듈을 여러 파일이 import하면 동일한 오류는 한 번만 표시되며, 마지막으로 import하던 파일을 닫으면 사라집니다. 모듈 파일에 저장하지 않은 편집이 있으면 디스크 기준의 이 진단을 숨기고, 저장하면 로컬 import가 있는 열린 파일을 다시 검사합니다. 편집기 밖에서 바꾼 모듈은 import하는 파일을 다시 편집하거나 **현재 파일 검사**로 반영합니다. 제목 없는 문서에는 경로가 없으므로 로컬 import 행에 `E_MODULE_UNSUPPORTED`가 표시됩니다. 테스트 탐색기는 import한 모듈에서 발생한 실패를 테스트 위치에 표시하고 원래 파일의 위치를 메시지에 붙입니다. 디버거는 로컬 import가 있는 프로그램의 모든 파일을 디버그합니다([여러 파일 프로그램 디버그하기](#여러-파일-프로그램-디버그하기)). 실행 기록도 지원하며, 이러한 프로그램의 기록(v2)은 **실행 기록 재생**이 모든 모듈 파일을 보여 주는 디버거로 재생합니다(이전 컴파일러·런타임에서는 디버거 없이 작업 터미널에서 재생합니다). **태스크 스케줄 탐색**(다중 파일 디버그 협상을 지원하지 않는 이전 런타임용)은 이러한 프로그램에서 디버그·저장 항목을 생성하지 않고, 고른 경로를 같은 소스·입력의 실행 식별자(fingerprint)로 MIR 인터프리터 작업 터미널에서 다시 실행합니다. 패닉 항목에는 실패한 파일 이름이 붙습니다. [모듈 규칙과 제한](../../docs/usage.ko.md#여러-파일을-모듈로-나누어-호출하기) 직접 지정한 이전 컴파일러가 표준 입력 검사만 지원하면 확장은 같은 편집 내용을 이전 검사 명령으로 다시 전달합니다.
 
 ### 도구 설정
 
@@ -458,10 +458,10 @@ Salus 파일을 저장할 때마다 자동으로 포매팅(formatting)하려면 
 
 최신 확장에는 프로젝트 매니페스트 지원, 임상 정적 거버넌스, 네이티브 LSP 의미 분석, 선언적 작업 자동화 기능이 포함됩니다.
 
-- **`.salproj` 언어 지원 및 오프라인 보고서**: `.salproj` 파일을 열면 구문 강조, 지시어/경로 자동 완성(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), 스니펫(`salproj-minimal`, `salproj-safety`), **Cmd+Click**/**F12** 이동을 제공합니다. **Salus: 프로젝트 빌드 (릴리스 및 보고서)** 및 **Salus: 프로젝트 검증 및 보고서 열기** 명령은 오프라인 JSON/Markdown/HTML 보고서를 생성하고 스크립트가 제거된 보안 HTML 뷰어로 엽니다(**Salus: 오프라인 보고서 열기**).
-- **테스트 ID 및 임상 스니펫**: `#[test("UT-*")]`로 테스트를 식별하고 **Salus: 테스트 ID(UT-\*)로 실행**으로 원하는 항목만 실행할 수 있습니다. `sal-req`, `sal-verifies`, `sal-test-id`, `sal-audit-fn`, `sal-phi`, `sal-clinical-unit` 스니펫도 제공합니다.
+- **`.salproj` 언어 지원 및 오프라인 보고서**: `.salproj` 파일을 열면 구문 강조, 지시어/경로 자동 완성(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`), 스니펫(`salproj-basic`, `salproj-full`), **Cmd+Click**/**F12** 이동을 제공합니다. **Salus: 프로젝트 빌드 및 보고서**(`salus.build.profile` 따름, 기본 `debug`) 및 **Salus: 프로젝트 검증 및 보고서 열기** 명령은 오프라인 JSON/Markdown/HTML 보고서를 생성하고 스크립트가 제거된 보안 HTML 뷰어로 엽니다(**Salus: 오프라인 보고서 열기**).
+- **테스트 ID 및 임상 스니펫**: `#[test("UT-*")]`로 테스트를 식별하고 **Salus: 테스트 ID(UT-\*)로 실행**으로 원하는 항목만 실행할 수 있습니다. `snippets/salus.json`은 `sal-req`, `sal-rc`, `sal-test-id`, `sal-unsafe`, `sal-allow-plaintext`, `sal-safety-class` 스니펫을 제공합니다.
 - **임상 안전 린트 및 안전성 뷰**: `.sal` 또는 `.salproj` 저장 시 `salus lint --json`으로 `W_MED_*` 경고를 표시하며, `#[allow(plaintext)]`에 임상 사유를 채우는 빠른 수정을 제공합니다. **Salus 안전 및 추적성** 활동 표시줄에서 **요구사항 추적 매트릭스**와 **정적 안전 감사**를 확인할 수 있으며, `unsafe` 블록과 `#[allow(plaintext)]` 여백 강조, CodeLens 실행, SBOM(`salus sbom`)·출처 증명(`salus provenance`)·바이너리 검증(`salus verify-binary`)·진단 번들 봉인/개봉(`salus seal`/`salus unseal`) 명령을 지원합니다.
-- **네이티브 LSP 및 개발자 도구**: `native` LSP 모드(`salus lsp`)에서 추론 타입 인레이 힌트, 의미 토큰 수정자(`phi`, `unit`, `unsafe`), `#[req("...")]`/`#[verifies("...")]` 추적 ID 자동 완성을 제공합니다. **새 Salus 프로젝트 만들기...**(`salus new`), **패키지 관리자 실행(`salus pkg`)...**, **생성된 Markdown 문서 미리 보기**(`salus doc`), **임상 단위 검사 / 서식 지정**(`salus units`) 명령도 사용할 수 있습니다.
+- **네이티브 LSP 및 개발자 도구**: `native` LSP 모드(`salus lsp`)에서 추론 타입 인레이 힌트, 의미 토큰 수정자(`phi`, `f64[...]`·`f32[...]`·`i32[...]`·`i64[...]` 단위 표기에 적용되는 `unit`, `unsafe`), `#[req("...")]`/`#[verifies("...")]` 추적 ID 자동 완성을 제공합니다. **새 Salus 프로젝트 만들기...**(`salus new`), **패키지 관리자 실행(`salus pkg`)...**, **생성된 Markdown 문서 미리 보기**(`salus doc`), **임상 단위 검사 / 서식 지정**(`salus units`) 명령도 사용할 수 있습니다.
 - **선언적 `salus` TaskProvider 및 빌드 프로필**: 작업 공간의 `.salproj`를 검색해 **터미널 → 작업 실행...**에 빌드·검증·린트·감사·SBOM 작업을 제공합니다. `.vscode/tasks.json`에서 `"type": "salus"` 구성을 사용하면 `build`, `verify`, `test`, `trace`, `lint`, `audit`, `sbom`, `provenance`, `verify-binary` 작업을 선언적으로 구성할 수 있습니다.
 
 ```json

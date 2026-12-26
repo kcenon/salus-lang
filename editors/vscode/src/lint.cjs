@@ -42,7 +42,7 @@ function toolError(error, stderr, requireMain) {
   if (error?.killed) return new Error(t("Salus check timed out after 10 seconds."));
   if (error?.signal) return new Error(t("Salus checker terminated abnormally."));
   if (error?.code === 2 && stderr.includes("usage: salus check FILE")) {
-    if (!requireMain) return new Error(t("Library checks require Salus 0.11 or newer. Check salus.compilerPath."));
+    if (!requireMain) return new Error(t("Library checks require a compatible Salus compiler. Check salus.compilerPath."));
     return new Error(t("A Salus compiler with stdin check support is required. Update salus.compilerPath or install a newer Salus CLI."));
   }
   return new Error(t("Salus checker did not return valid diagnostics. Check salus.compilerPath."));

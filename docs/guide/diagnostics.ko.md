@@ -100,6 +100,14 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 `check`와 AST 실행은 통과하지만 `run --engine mir`, `build`, `debug`가 해당 구문을 아직 MIR lowering하지 못하는 경우입니다. AST 인터프리터(`salus run`)를 사용하거나, 지적된 위치의 구문을 지원하는 형태로 수정해야 합니다.
 
+### E_PROFILE — 안전 등급 프로파일 규칙 위반
+
+`#![safety_class(A|B|C)]` 정적 프로파일 규칙을 위반했을 때 발생합니다:
+
+- 상위 안전 등급 모듈에서 하위 등급 모듈(예: Class B에서 Class A `salus.net`)을 `import`함 — 허가된 등급 경계로 분리하거나 모듈 안전 등급을 일치시켜야 합니다.
+- 제품 코드에서 `dev::*` 또는 `#[test]` 함수를 호출함 — 개발 전용 훅을 테스트 또는 `dev` 모듈로 옮겨야 합니다.
+- Class C 프로파일 제한 위반: `async fn`/`task::*`, 명시적 `panic()`, `.unwrap()`/`.expect()`, 재귀 호출, 공개 타입의 단독 `f32`/`f64` 필드, `#[init]` 외부의 동적 할당/문자열 보간, 반복문 또는 비-`#[init]`/`main` 함수에서의 `#[init]` 호출, 정적 경계 또는 `#[bounded(N)]`가 없는 반복문 사용. Class C의 `unsafe` 블록은 `E_TYPE`으로, 금지된 평문 네트워크 프리미티브는 `E_PHI`로 진단됩니다.
+
 ## 모듈과 프로젝트의 진단
 
 | 코드 | 원인 | 해결 방법 |
@@ -109,10 +117,11 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `E_MODULE_CYCLE` | 모듈 간에 순환 `import` 발생 | 공통 부분을 제3의 모듈로 분리 |
 | `E_MODULE_PRIVATE` | 다른 모듈의 `export`되지 않은 항목이나 비공개 필드에 접근함 | 정의에 `export`를 붙이거나 공개 함수를 통해 접근 |
 | `E_MODULE_QUALIFIER` | 한정자(별칭 또는 마지막 이름)가 다른 `import`나 내장 이름(`io`, `text` 등)과 충돌함 | `import … as 다른이름;`으로 별칭(alias) 지정 |
-| `E_PROJECT` | `.salproj` 파일의 지시어 표기 오류 또는 중복 지정 | `entry`, `checks`, `requirements`를 각각 최대 한 번씩만 작성 |
+| `E_MODULE_UNSUPPORTED` | 미지원 모듈 연산: 내장 `std`/`med` 라이브러리에 별칭·선택 `import`·재수출 적용, 디렉터리 없는 `--stdin`/`repl`/`trace --impact`에서 로컬 `import` 사용, 이전 디버그 편집기 프로토콜 | 내장 모듈의 별칭·선택·재수출 구문을 제거하고 파일·프로젝트 루트를 지정하거나 편집기 `sources` 협상을 사용 |
+| `E_PROJECT` | `.salproj` 파일의 지시어 표기 오류, 알 수 없는 키, 또는 중복 지정 | 지원 지시어(`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`)만 각각 최대 한 번씩 작성 |
 | `E_PROJECT_IO` | `.salproj` 파일을 읽을 수 없음 (종료 코드 2) | 파일 경로 확인 |
 
-## 테스트와 추적의 진단
+## 테스트 · 추적 · 증거 · 봉인 진단
 
 | 코드 | 원인 | 해결 방법 |
 |---|---|---|
@@ -122,6 +131,22 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `E_TRACE_TEST` | 해당 ID를 `#[verifies]`로 검증하는 테스트가 없음 | 테스트 함수에 `#[verifies]` 어트리뷰트 추가 |
 | `E_TRACE_PUBLIC` | 공개 구현 함수에 `#[req]`가 누락됨 | 요구사항 ID 연결 |
 | `E_TRACE_CONFLICT` | 동일한 ID를 서로 다른 종류나 위해 요소(`hazard`)로 선언함 | 선언을 하나로 통일 |
+| `E_TRACE_IO` · `E_TRACE_EMPTY` · `E_TRACE_INVENTORY` · `E_TRACE_DUPLICATE_TEST_ID` | 요구사항·소스 파일을 읽지 못하거나 ID가 없고, 목록 형식이 잘못되었거나 `test_id`가 중복됨 | 경로를 확인하고 추적 ID·목록 형식을 보완하며 고유 `test_id` 사용 |
+| `E_TRACE_EVIDENCE` · `E_TRACE_EVIDENCE_UNKNOWN_ID` · `E_TRACE_EVIDENCE_FAILED` | 외부 `--evidence` 보고서의 스키마 오류, 미등록 ID 참조, 또는 미통과 테스트 보고 | 등록된 ID와 통과 결과를 포함한 유효한 증거 JSON 재생성 |
+| `E_IMPACT_GIT` | `salus trace --impact`가 Git 이력이나 diff를 읽지 못함 | 기준 커밋에 접근 가능한 Git 작업 트리에서 실행 |
+| `E_EVIDENCE_USABILITY` | `salus evidence`가 `usability_notes` 필수 항목(`formative_usability`, `representative_user_participants`, `residual_use_risks`, `manufacturer_duties`) 누락·오류를 탐지함 | 증거 입력 JSON에 완전한 IEC 62366 사용적합성 메타데이터 입력 |
+| `E_SEALED_TTL` · `E_SEALED_EXPIRED` | `salus seal`/`unseal` 보관 기간이 `1..=90`일 범위를 벗어나거나 메타데이터가 손상됨, 또는 보관 기한이 만료됨 | `--retention`을 `1..=90`일 사이로 지정하거나 만료된 봉인 진단 번들을 폐기 |
+
+## 린트 및 런타임 경고
+
+| 코드 | 원인 | 해결 방법 |
+|---|---|---|
+| `W_MED_UNSAFE_BLOCK` | `salus lint`가 릴리스 전 임상 안전 검토가 필요한 `unsafe` 블록을 탐지함 | FFI·포인터 경계를 검토하고 릴리스 감사 매니페스트에 검토 서명을 기록 |
+| `W_MED_FLOAT_EQ` | `salus lint`가 부동소수점 값의 직접 `==` / `!=` 비교를 탐지함 | 절댓값 오차를 명시적 허용 오차와 비교하도록 수정 |
+| `W_MED_PHI_REVEAL_TO_OUTPUT` | `salus lint`가 `io::println` 또는 `log::info`에 `.reveal(...)` 결과를 직접 전달하는 흐름을 탐지함 | 공개된 평문을 로그에 남기지 말고 명시적 표시·마스킹 정책을 경유 |
+| `W_MED_PLAINTEXT_NO_REASON` | `salus lint`가 비어 있거나 공백뿐인 `reason = "..."`를 가진 `#[allow(plaintext)]`를 탐지함 | 네트워크 격리와 장치 제약을 설명하는 공백이 아닌 `reason = "..."` 추가 |
+| `W_MED_MIXED_SAFETY_CLASS` | `salus lint`가 단일 프로그램 내 혼재된 IEC 62304 안전 등급 링크를 탐지함 (`CL-13`) | OS/프로세스 경계로 등급을 분리하거나 `#![safety_class(...)]` 선언 통일 |
+| `W_FP_ENV` | 네이티브 런타임이 `extern "C"` 호출 후 x87/SSE/FPSR 반올림 모드 또는 FTZ/DAZ 상태 변경을 탐지해 이전 환경을 복원함 | 외부 C 함수가 부동소수점 제어 레지스터를 변경한 뒤 복구하도록 수정 |
 
 ## 런타임 진단: E_RUNTIME
 

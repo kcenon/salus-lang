@@ -48,7 +48,7 @@ All `kcenon` ecosystem repositories are declared centrally in `runtime/adapters/
 | Component | Baseline Version | License | Binding / Boundary | Role & Fetch / Offline Control | Known Anomalies |
 |---|---|---|---|---|---|
 | **ICU4C** | `74+` (host `libicu-dev`) | `Unicode-3.0` | `pacs_system` / `salus_rt_kcenon_pacs` (`-licuuc -licudata`) | DICOM character set conversion and multibyte Korean text handling (`ucnv_convert_*`). Host system library linked only when `SALUS_USE_KCENON_PACS=1`. | `0 open in docs/anomalies.md` |
-| **simdutf** | `5.2.5` (pinned commit `81dab16` in `kcenon.lock.json` `transitive_soup`, or host package `>= 5.2.5`) | `Apache-2.0 OR MIT` | `thread_system` (`simdutf::validate_utf8`, `convert_utf32_to_utf8`) | UTF-8 / UTF-32 string validation and transcoding inside `thread_system`. `runtime/adapters/CMakeLists.txt` sets `SALUS_ALLOW_FETCHCONTENT=OFF` (`FETCHCONTENT_FULLY_DISCONNECTED=ON`) so configure-time unpinned network fetches fail closed unless explicitly overridden. | `0 open in docs/anomalies.md` |
+| **simdutf** | `5.2.5` (pinned commit `81dab16` in `kcenon.lock.json` `transitive_soup`, or host package via `find_package(simdutf 5.2.5 EXACT)` when `SALUS_ALLOW_SYSTEM_SIMDUTF=ON`) | `Apache-2.0 OR MIT` | `thread_system` (`simdutf::validate_utf8`, `convert_utf32_to_utf8`) | UTF-8 / UTF-32 string validation and transcoding inside `thread_system`. `runtime/adapters/CMakeLists.txt` requires an exact `5.2.5` match when using system packages and sets `SALUS_ALLOW_FETCHCONTENT=OFF` (`FETCHCONTENT_FULLY_DISCONNECTED=ON`) by default so unpinned network fetches fail closed unless explicitly overridden. | `0 open in docs/anomalies.md` |
 
 ---
 
@@ -59,6 +59,8 @@ These components are used strictly in host-side QA/verification tooling or archi
 | Component | Baseline Version | Role & Scope | Location |
 |---|---|---|---|
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | External independent DICOM SCU/SCP and dataset inspection peers for differential interoperability tests. | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
+| **simdutf (benchmark reference)** | `9.3.3` | Transitive dependency linked in host `review/thread-pool` benchmark runs with upstream `thread_system`. | `review/thread-pool/CMakeLists.txt`, `docs/prereg/thread-pool-jobs.md` |
+| **CharLS (optional codec check)** | `2.4.5+` | Optional lossless JPEG-LS decoder comparison binary (`CHARLS_SOURCE_DIR`, BSD-3-Clause); skipped unless explicitly provided. | `review/thread-pool/CMakeLists.txt`, `review/thread-pool/jpeg_ls_review.cpp` |
 
 ---
 

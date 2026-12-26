@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](README.ko.md)
 
-A guide for anyone looking to write and run programs with the Salus prototype. It covers **only what actually works today**, and all 50 Salus examples included here are automatically verified against the live prototype compiler. All 41 runnable examples produce byte-identical results across the AST, MIR, and LLVM native executors, and all 9 error examples emit the indicated diagnostic on the marked line.
+A guide for anyone looking to write and run programs with the Salus prototype. It covers **only what actually works today**, and all 52 Salus examples included here are automatically verified against the live prototype compiler. All 43 runnable examples produce byte-identical results across the AST, MIR, and LLVM native executors, and all 9 error examples emit the indicated diagnostic on the marked line.
 
 > **Prototype Scope**: Salus is at the design draft and prototype stage and cannot be used for medical device software or real patient data. See [Current Status](status.md) for what works today and [System Architecture](../architecture.md) for the end-to-end design.
 

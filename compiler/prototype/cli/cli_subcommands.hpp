@@ -134,7 +134,8 @@ SbomReport collect_sbom_report(const std::string& raw_arg,
                                const std::string& kcenon_lock_arg,
                                const char* driver,
                                const std::string& format = "cyclonedx",
-                               bool require_kcenon_lock = true);
+                               bool require_kcenon_lock = true,
+                               const std::vector<std::string>& kcenon_adapters = {});
 
 ProvenanceReport collect_provenance_report(const std::string& raw_arg,
                                            const std::string& target,

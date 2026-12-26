@@ -201,8 +201,8 @@ PARSER_CASES = (
     Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i128)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i128) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i32[unit], i64, u8, u16, u32, u64, f64, f64[unit], &str, str, "
-                 "String, void, bool, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i8, i16, i32, i32[unit], i64, u8, u16, u32, u64, usize, f64, f64[unit], &str, str, "
+                 "String, void, bool, char, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
          "compiler/prototype/parse.cpp:1692", "module m;\nfn f(x: a::b::C) {}\nfn main() {}\n",
@@ -235,9 +235,9 @@ PARSER_CASES = (
     Case("E_TYPE-break-value-outside-loop", "값 있는 break는 `loop` 안에서만 쓴다. `while`은 값을 내지 않는다",
          "compiler/prototype/engine.cpp (check_break)", in_main("while true { break 1; }"),
          (1, "", "$SRC:3:14: [E_TYPE] `break` with a value is only allowed inside `loop`; `while` and `for` produce no value\n")),
-    Case("E_TYPE-remainder-operands", "`%`는 단위 없는 i32/i64/u32/u64 정수 두 개에만 정의한다. f64는 거부한다",
+    Case("E_TYPE-remainder-operands", "`%`는 단위 없는 i8/i16/i32/i64/u32/u64/usize 정수 두 개에만 정의한다. f64는 거부한다",
          "compiler/prototype/engine.cpp (check_binary)", in_main("let a = 7.5; io::println(a % 2.0);"),
-         (1, "", "$SRC:3:28: [E_TYPE] operator `%` needs two matching i32, i64, u32, or u64 operands, got f64 and f64; the remainder is defined only for i32, i64, u32, and u64\n")),
+         (1, "", "$SRC:3:28: [E_TYPE] operator `%` needs two matching i8, i16, i32, i64, u32, u64, or usize operands, got f64 and f64; the remainder is defined only for i8, i16, i32, i64, u32, u64, and usize\n")),
     Case("E_TYPE-break-value-mixed", "한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다",
          "compiler/prototype/engine.cpp (check_break)", in_main("loop { if true { break 1; } break; }"),
          (1, "", "$SRC:3:29: [E_TYPE] this `break` needs a value; the `break` at 3:18 gives this `loop` a value\n")),
@@ -342,8 +342,8 @@ TYPE_CASES = (
          (1, "", "$SRC:3:4: [E_TYPE] #[test] functions must take no parameters and return void or i32\n")),
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32, i32[unit], "
-                 "i64, u8, u16, u32, u64, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i8, i16, i32, i32[unit], "
+                 "i64, u8, u16, u32, u64, usize, bool, char, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",
@@ -421,12 +421,12 @@ TYPE_CASES = (
     Case("E_TYPE-pattern-literal-kind", "bool 대상에 정수 패턴",
          "compiler/prototype/engine.cpp:1489", in_main("let b = true; match b { 1 => {}, _ => {} }"),
          (1, "", "$SRC:3:25: [E_TYPE] expected a bool pattern\n")),
-    Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32> 또는 공유 대여한 Vec를 순회한다",
+    Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32>, 슬라이스 또는 공유 대여한 Vec를 순회한다",
          "examples/cpu_jobs.sal (5:18 주석); compiler/prototype/engine.cpp:1544", in_main("for x in 5 {}"),
-         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32> or shared Vec (`&values`), found f64\n")),
-    Case("E_TYPE-match-subject", "match 대상 타입은 bool, i32, str, 열거형이다",
+         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32>, slice (&[T]/&mut [T]), or shared Vec (`&values`), found f64\n")),
+    Case("E_TYPE-match-subject", "match 대상 타입은 bool, i8, i16, i32, char, str, 열거형이다",
          "compiler/prototype/engine.cpp:1597", in_main("let x = 1.5; match x { _ => {} }"),
-         (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i32, str or an enum, got f64\n")),
+         (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i8, i16, i32, char, str or an enum, got f64\n")),
     Case("E_TYPE-scope-as-value", "태스크 스코프 이름은 값으로 쓸 수 없다",
          "compiler/prototype/engine.cpp:1747",
          "module m;\nasync fn main() { task::scope(async |s| { let t = s; }).await; }\n",
@@ -492,9 +492,9 @@ TYPE_CASES = (
     Case("E_TYPE-atomic-bool", "AtomicI32에 bool을 넣는다",
          "spec/diagnostics.md:32; compiler/prototype/engine.cpp:1123", in_main("let a = AtomicI32::new(true);"),
          (1, "", "$SRC:3:24: [E_TYPE] initial value of `AtomicI32::new` expects i32 but receives bool\n")),
-    Case("E_TYPE-unary-operand", "단항 '-'의 피연산자는 f64 또는 i32다",
+    Case("E_TYPE-unary-operand", "단항 '-'의 피연산자는 부호 있는 숫자 타입이다",
          "compiler/prototype/engine.cpp:2574", in_main("let b = -true;"),
-         (1, "", "$SRC:3:9: [E_TYPE] unary `-` requires an f64 or i32 operand but got bool\n")),
+         (1, "", "$SRC:3:9: [E_TYPE] unary `-` requires a signed numeric operand (f32, f64, i8, i16, i32, or i64) but got bool\n")),
     Case("E_TYPE-immutable-assignment", "let 바인딩에 대입한다",
          "compiler/prototype/engine.cpp:2597", in_main("let x: i32 = 1; x = 2;"),
          (1, "", "$SRC:3:17: [E_TYPE] cannot assign to immutable binding `x`; declare it with `var`\n")),
@@ -504,6 +504,10 @@ TYPE_CASES = (
     Case("E_TYPE-text-comparison", "문자열에는 순서 비교가 없다",
          "compiler/prototype/engine.cpp:2653", in_main('let b = "a" < "b";'),
          (1, "", "$SRC:3:13: [E_TYPE] comparison `<` is not defined for str\n")),
+    Case("E_TYPE-block-const", "함수 안 지역 const는 허용된 스칼라·범위 타입만 받는다",
+         "compiler/prototype/typeck/engine_checker_decls.cpp (check_let)",
+         in_main("const BAD: f64 = 1.0;"),
+         (1, "", "$SRC:3:12: [E_TYPE] a block const requires i8, i16, u8, u16, u32, u64, usize, char, i32[unit] or a range type\n")),
     Case("E_TYPE-text-plus", "문자열 덧셈 대신 f-문자열을 안내한다",
          "compiler/prototype/engine.cpp:2697", in_main('let s = "a" + "b";'),
          (1, "", "$SRC:3:13: [E_TYPE] operator `+` requires f64 operands but got str and str; build text with an "
@@ -514,7 +518,7 @@ TYPE_CASES = (
                  "`let values: [f64;0] = [];`\n")),
     Case("E_TYPE-index-scalar", "배열이 아닌 값에 첨자를 쓴다",
          "compiler/prototype/engine.cpp:2861", in_main("let x: i32 = 1; let y = x[0];"),
-         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]` and `Vec<T>` can be indexed\n")),
+         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]`, `Vec<T>`, and slices can be indexed\n")),
     Case("E_TYPE-index-type", "배열 첨자의 타입은 i32다",
          "spec/diagnostics.md:26; compiler/prototype/engine.cpp:1123", in_main("let xs = [1, 2]; let y = xs[1.5];"),
          (1, "", "$SRC:3:29: [E_TYPE] array index expects i32 but receives f64\n")),
@@ -1334,13 +1338,15 @@ APP_OK = ("app.sal", 'module app;\nfn main() { io::println("ok"); }\n')
 PROJECT_CASES = (
     Case("E_PROJECT-unknown-key", "오타 키는 모든 명령에서 선언 위치를 가리킨다(종료 코드 1)",
          "spec/diagnostics.md:38, :40 (선언의 문법 오류는 1)", 'entry "app.sal";\nentyr "x.sal";\n',
-         (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks' or 'requirements'\n"),
+         (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks', 'requirements', "
+                 "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n"),
          ("project --check", "project", "check", "run", "run --engine mir", "build", "verify"),
          files=(APP_OK,), name="app.salproj"),
     Case("E_PROJECT-not-a-key", "키 자리의 문자열 리터럴",
          "compiler/prototype/parse.cpp:2748", '"app.sal";\n',
-         (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks' or 'requirements'), found a string "
-                 "literal\n"), PROJECT, name="app.salproj"),
+         (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks', 'requirements', 'runtime_backend', "
+                 "'kcenon_adapters', 'report', or 'report_format'), found a string literal\n"),
+         PROJECT, name="app.salproj"),
     Case("E_PROJECT-duplicate-key", "같은 지시어를 두 번 쓰면 두 번째를 가리킨다",
          "spec/diagnostics.md:38 (같은 지시어를 두 번 쓰면)", 'entry "app.sal";\nentry "app.sal";\n',
          (1, "", "$SRC:2:1: [E_PROJECT] duplicate manifest key 'entry'; each key may appear only once\n"), PROJECT,
@@ -1920,14 +1926,14 @@ MIR_CASES = (
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
     Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 세 엔진이 실행한다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
-         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let mapped = wrapped.map(|s| text::byte_len(s) > 0);\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let _flag = mapped.reveal(\"map-tag\");\n    let none: [PatientId; 0] = [];\n"
+         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let mapped = wrapped.clone().map(|s| text::byte_len(s) > 0);\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let _flag = mapped.reveal(\"map-tag\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
          (0, "accepted 0\n", "audit:audit-tag\naudit:map-tag\n"), RUNTIME,
          mir=(
              ("type.kind", "Phi"),
              ("type.kind", "PatientId"),
              ("meta.builtin", "PhiNew LogInfo"),
-             ("meta.method", "PhiReveal PhiMap"),
+             ("meta.method", "PhiReveal PhiMap PhiClone"),
          )),
     Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 세 엔진이 실행한다",
          f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",
@@ -2008,6 +2014,32 @@ MIR_CASES = (
          "}\n",
          (0, "none\n2 s\n", ""), RUNTIME,
          mir=(("type.kind", "RoundingMode"), ("meta.method", "CheckedConvert RoundConvert"))),
+    Case("OK-mir-stage7-primitives", "i8, i16, usize와 char 원시 타입을 세 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_stage7_primitives.py",
+         "module m;\nfn main() {\n"
+         "    let a: i8 = -5;\n"
+         "    let b: i16 = 300;\n"
+         "    let c: usize = 42;\n"
+         "    let ch: char = '한';\n"
+         "    io::println(f\"{a}:{b}:{c}:{ch}\");\n"
+         "}\n",
+         (0, "-5:300:42:한\n", ""), RUNTIME,
+         mir=(("type.kind", "Int8 Int16 USize Char"), ("e.kind", "Char"))),
+    Case("OK-mir-stage7-slices", "공유 및 가변 슬라이스와 슬라이스 메서드를 세 엔진이 실행한다",
+         f"{MIR_BASIS}; tests/prototype/test_stage7_slices.py",
+         "module m;\n"
+         "fn opt_or(o: Option<i32>) -> i32 { match o { Some(v) => v, None => -1 } }\n"
+         "fn main() {\n"
+         "    var a: [i32; 3] = [10, 20, 30];\n"
+         "    let s: &[i32] = &a[1..];\n"
+         "    let out = f\"{s.len()}:{s.is_empty()}:{opt_or(s.get(0))}:{opt_or(s.first())}:{opt_or(s.last())}\";\n"
+         "    let m: &mut [i32] = &mut a[..2];\n"
+         "    m[0] = 99;\n"
+         "    io::println(f\"{out}:{a[0]}\");\n"
+         "}\n",
+         (0, "2:false:20:20:30:99\n", ""), RUNTIME,
+         mir=(("type.kind", "Slice"),
+              ("meta.method", "SliceLen SliceIsEmpty SliceGet SliceFirst SliceLast"))),
 )
 
 DOCUMENTATION_CASES = (

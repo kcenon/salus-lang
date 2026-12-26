@@ -107,6 +107,7 @@ public:
                 parameter += ">";
             }
             const auto description = s.range_type ? "type " + s.name + " = " + s.range_type->base.name :
+                s.type_alias ? "type " + s.name + " = " + s.type_alias->name :
                 (s.variants ? "enum " : "struct ") + s.name + parameter;
             const int id = add(s.name, description,
                                s.variants ? Enum : Struct, s.pos);
@@ -307,6 +308,13 @@ private:
         symbols[id].test_id = fn.trace.test_id;
         function_ids_.emplace(&fn, id);
         if (parent < 0) declare(functions_, fn.name, id);
+        if (fn.type_parameter && !fn.uses_receiver_type_parameter) {
+            for (const auto& binder : fn.all_type_parameters()) {
+                const int symbol = add(binder.name, "type parameter " + binder.name, TypeParameter, binder.pos, id);
+                marker_symbols_[binder.name].emplace_back(
+                    Span{symbols[symbol].selection.end, symbols[id].range.end}, symbol);
+            }
+        }
     }
     void local(Scope& scope, const std::string& name, const std::string& description, Position anchor, int parent) {
         const int id = add(name, description, Variable, anchor, parent);
@@ -352,6 +360,7 @@ private:
                 const auto end = syntax_.local_type_ends.find(st.pos);
                 if (end != syntax_.local_type_ends.end()) {
                     const auto description = st.range_type ? "type " + st.name + " = " + st.range_type->base.name :
+                        st.type_alias ? "type " + st.name + " = " + st.type_alias->name :
                         "struct " + st.name;
                     const int id = add(st.name, description, Struct, st.pos, parent);
                     marker_symbols_[st.name].emplace_back(Span{symbols[id].range.end, end->second}, id);
@@ -478,7 +487,11 @@ private:
                     imported_struct ? foreign_definition(path, decl.pos, decl.name) : std::nullopt);
                 if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
                     const auto& f = e.fields[i];
-                    use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
+                    const std::size_t field_idx = info->field_indices.at(i);
+                    const std::string field_detail = field_idx < type->structure->fields.size()
+                        ? f.name + ": " + detail::type_spelling(type->structure->fields[field_idx])
+                        : std::string{};
+                    use(f.pos, f.name, -1, field_detail, foreign_field(decl, field_idx));
                 }
             } else {
                 const bool specialized = type && type->kind == detail::Kind::Struct && type->structure->type_argument;

@@ -2,7 +2,7 @@
   "schema": "salus.claim.evidence.v1",
   "claim_id": "CL-20",
   "status": "evidenced",
-  "scope": "prototype-verified",
+  "scope": "prototype-verified (dev:: product ban, #[test_only] exclusion, and --release IR stripping)",
   "ci_workflows": [
     "prototype-regression.yml"
   ],

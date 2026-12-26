@@ -38,6 +38,7 @@ inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프�
 inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
 inline constexpr std::string_view vector_growth_error = "cannot grow Vec";
 inline constexpr std::string_view vector_index_error = "Vec index out of bounds";
+inline constexpr std::string_view slice_index_error = "slice index out of bounds";
 
 // 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
 // file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.
@@ -74,7 +75,7 @@ enum class VariantForm { Unit, Tuple, Record };
 struct PatternField;
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, RoundingMode, Tuple };
+    enum class Kind { Wildcard, Boolean, Integer, Char, Variant, Binding, String, JobPriority, RoundingMode, Tuple };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
@@ -110,7 +111,7 @@ struct Parameter {
 
 struct Expr {
     enum class Kind {
-        Number, String, CodeLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
+        Number, String, Char, CodeLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
         If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
         Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.
@@ -174,6 +175,9 @@ struct Expr {
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
     std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
+    std::uint32_t char_value = 0; // Char 리터럴의 유니코드 스칼라 값이다.
+    bool range_open_start = false; // `..hi` 또는 `..` 슬라이스 범위에서 하한을 생략했다.
+    bool range_open_end = false;   // `lo..` 또는 `..` 슬라이스 범위에서 상한을 생략했다.
 };
 
 struct PlaintextAllow {
@@ -204,6 +208,7 @@ struct Statement {
     std::optional<Position> omitted_structure_body{};
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
+    std::optional<TypeRef> type_alias{};
     Position name_pos{};
     std::optional<PlaintextAllow> plaintext_allow{};
 };
@@ -226,6 +231,7 @@ struct Function {
     bool is_async = false;           // 'async fn'으로 선언되었다.
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
+    bool is_test_only = false;       // 제품 코드와 릴리스 바이너리에서 제외되는 #[test_only] 항목이다.
     bool is_init = false;            // #[init] 초기화 단계 함수 (Class C 동적 할당 허용)
     TraceLinks trace;
     // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
@@ -287,9 +293,11 @@ struct Structure {
     std::optional<FieldName> type_parameter{};
     std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
+    std::optional<TypeRef> type_alias{};
     std::vector<FieldName> derives{};
     bool repr_c = false;
     std::optional<Position> repr_pos{};
+    bool is_test_only = false;
 
     std::vector<FieldName> all_type_parameters() const {
         std::vector<FieldName> out;
@@ -398,6 +406,7 @@ struct Constant {
     TypeRef type;
     std::optional<Expr> initializer; // 명시 등록된 문서 모듈의 불투명 선언만 비어 있다.
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct ConceptMethod {
@@ -414,6 +423,7 @@ struct ConceptDecl {
     std::vector<FieldName> associated_types;
     std::vector<ConceptMethod> methods;
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct ImplDecl {
@@ -436,6 +446,7 @@ struct ExternFunction {
     std::vector<Parameter> params;
     TypeRef result;
     bool exported = false;
+    bool is_test_only = false;
 };
 
 struct Program {
@@ -480,8 +491,21 @@ inline bool is_shared_cell_reference(std::string_view name) {
     return name.starts_with("&Cell<");
 }
 
+inline bool is_shared_slice_type(std::string_view name) {
+    return name.starts_with("&[") && name.ends_with(']');
+}
+
+inline bool is_mutable_slice_type(std::string_view name) {
+    return name.starts_with("&mut [") && name.ends_with(']');
+}
+
+inline bool is_slice_type(std::string_view name) {
+    return is_shared_slice_type(name) || is_mutable_slice_type(name);
+}
+
 inline bool is_shared_structure_parameter(std::string_view name) {
-    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) && !is_live_handle_borrow(name);
+    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) &&
+           !is_live_handle_borrow(name) && !is_slice_type(name);
 }
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
@@ -554,6 +578,67 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
     options.child_first = order == "sender-first";
     options.newest_first = order == "load-first";
     return true;
+}
+
+inline bool is_reserved_builtin_type_name(std::string_view name) {
+    for (std::string_view b : {"void", "f64", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                               "usize", "bool", "char", "str", "String", "PatientId", "Point3", "Affine",
+                               "Phi", "AtomicI32", "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap",
+                               "RoundingMode", "LockError", "Mutex", "MutexGuard", "RwLock",
+                               "RwLockReadGuard", "RwLockWriteGuard"}) {
+        if (b == name) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_keyword(std::string_view word) {
+    static constexpr std::string_view kReserved[] = {
+        "module", "import", "fn",     "export", "let",    "var", "return", "as",
+        "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
+        "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
+        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
+        "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
+        "ref",    "dyn",    "crate",  "super",  "extern",
+    };
+    for (std::string_view r : kReserved) {
+        if (r == word) return true;
+    }
+    return false;
+}
+
+inline bool is_unsupported_primitive_name(std::string_view word) {
+    static constexpr std::string_view kNames[] = {
+        "i128", "isize", "u128",
+    };
+    for (std::string_view n : kNames) {
+        if (n == word) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_keyword_or_unsupported_primitive(std::string_view word) {
+    return is_reserved_keyword(word) || is_unsupported_primitive_name(word);
+}
+
+inline bool is_reserved_generic_struct_name(std::string_view name) {
+    if (is_reserved_builtin_type_name(name)) return true;
+    for (std::string_view g : {"Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"}) {
+        if (g == name) return true;
+    }
+    return false;
+}
+
+inline bool is_reserved_type_parameter_name(std::string_view name) {
+    return is_reserved_generic_struct_name(name) || is_live_handle_name(name) || name == "_" || name == "Error";
+}
+
+inline bool is_reserved_selection_name(std::string_view name) {
+    if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
+    for (std::string_view r : {"void", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+                               "f64", "f32", "bool", "char", "str", "String", "PatientId", "assert"}) {
+        if (r == name) return true;
+    }
+    return false;
 }
 
 Program parse(std::string_view source);

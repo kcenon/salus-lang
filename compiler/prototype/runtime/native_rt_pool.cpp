@@ -2,8 +2,10 @@
 #include "../../../runtime/abi/salus_rt_handle_table.hpp"
 #include "cpu_job_pool.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -16,6 +18,10 @@ namespace {
 
 constexpr std::size_t kMaxPools = 64;
 constexpr int32_t kMaxWorkIters = 1000000;
+std::atomic<bool> g_native_pool_registry_destroyed{false};
+std::atomic<bool> g_native_pool_admission_closed{false};
+
+void stop_all_native_pools_atexit() noexcept;
 
 struct PoolSlot {
     std::unique_ptr<salus::coop::CpuJobPool> pool;
@@ -25,21 +31,54 @@ struct PoolSlot {
 };
 
 struct PoolRegistry {
-    std::mutex mu;
-    salus::rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
+    struct Inner {
+        std::mutex mu;
+        bool admission_closed = false;
+        salus::rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
+    };
+    union Storage {
+        Inner inner;
+        Storage() : inner() {}
+        ~Storage() {}
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+    } storage;
+
+    std::mutex& mu() noexcept { return storage.inner.mu; }
+    bool& admission_closed() noexcept { return storage.inner.admission_closed; }
+    auto& table() noexcept { return storage.inner.table; }
 
     ~PoolRegistry() {
-        std::vector<std::shared_ptr<PoolSlot>> remaining;
+        salus::rt::exit_quiesce_registry().unregister_pool_quiesce(stop_all_native_pools_atexit);
+        g_native_pool_admission_closed.store(true, std::memory_order_release);
+        if (g_native_pool_registry_destroyed.exchange(true, std::memory_order_acq_rel)) return;
+        if (salus::coop::CpuJobPool::is_current_thread_worker() ||
+            salus::rt::exit_quiesce_registry().is_any_pool_worker()) {
+            // Worker-initiated std::exit (e.g., callback calling exit):
+            // admission/destroyed flags are published above, while pool teardown/join
+            // and Inner destruction are skipped to avoid self-join.
+            return;
+        }
+        std::array<std::shared_ptr<PoolSlot>, kMaxPools> remaining{};
         {
-            std::lock_guard<std::mutex> lock(mu);
-            remaining = table.drain_locked();
+            std::lock_guard<std::mutex> lock(storage.inner.mu);
+            storage.inner.admission_closed = true;
+            remaining = storage.inner.table.drain_locked();
         }
         for (auto& slot : remaining) {
             if (slot && slot->pool) {
-                slot->pool->cancel_pending();
-                slot->pool.reset();
+                (void)slot->pool->try_shut_down();
             }
         }
+        for (auto& slot : remaining) {
+            if (!slot) continue;
+            {
+                std::lock_guard<std::mutex> lock(slot->jobs_mu);
+                slot->futures.clear();
+            }
+            slot.reset();
+        }
+        storage.inner.~Inner();
     }
 };
 
@@ -48,10 +87,50 @@ PoolRegistry& registry() noexcept {
     return state;
 }
 
+void stop_all_native_pools_atexit() noexcept {
+    if (g_native_pool_registry_destroyed.load(std::memory_order_acquire) ||
+        salus::coop::CpuJobPool::is_current_thread_worker() ||
+        salus::rt::exit_quiesce_registry().is_any_pool_worker()) {
+        return;
+    }
+    g_native_pool_admission_closed.store(true, std::memory_order_release);
+    std::array<std::shared_ptr<PoolSlot>, kMaxPools> remaining{};
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu());
+        reg.admission_closed() = true;
+        remaining = reg.table().drain_locked();
+    }
+    for (auto& slot : remaining) {
+        if (slot && slot->pool) {
+            (void)slot->pool->try_shut_down();
+        }
+    }
+    for (auto& slot : remaining) {
+        if (!slot) continue;
+        {
+            std::lock_guard<std::mutex> lock(slot->jobs_mu);
+            slot->futures.clear();
+        }
+        slot.reset();
+    }
+}
+
+void register_native_pool_atexit() noexcept {
+    static std::once_flag s_native_pool_exit_once;
+    std::call_once(s_native_pool_exit_once, []() noexcept {
+        salus::rt::exit_quiesce_registry().register_worker_check(
+            &salus::coop::CpuJobPool::is_current_thread_worker);
+        salus::rt::exit_quiesce_registry().register_pool_quiesce(stop_all_native_pools_atexit);
+        (void)std::atexit(stop_all_native_pools_atexit);
+    });
+}
+
 std::shared_ptr<PoolSlot> lookup_slot(int32_t handle) noexcept {
+    if (g_native_pool_registry_destroyed.load(std::memory_order_acquire)) return {};
     auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.table.get_locked(handle);
+    std::lock_guard<std::mutex> lock(reg.mu());
+    return reg.table().get_locked(handle);
 }
 
 bool valid_priority(int32_t priority) noexcept {
@@ -141,6 +220,10 @@ SALUS_RT_WEAK const char* salus_rt_pool_backend_name(void) {
 }
 
 SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
+    if (g_native_pool_registry_destroyed.load(std::memory_order_acquire) ||
+        g_native_pool_admission_closed.load(std::memory_order_acquire)) {
+        return SALUS_RT_ERR_CLOSED;
+    }
     if (workers < 1 || workers > static_cast<int32_t>(salus::coop::CpuJobPool::max_workers)) {
         return SALUS_RT_ERR_INVALID;
     }
@@ -149,8 +232,23 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
         const auto count = static_cast<unsigned>(workers);
         slot->pool = std::make_unique<salus::coop::CpuJobPool>(count, make_default_priorities(count), true);
         auto& reg = registry();
-        std::lock_guard<std::mutex> lock(reg.mu);
-        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+        int32_t handle = 0;
+        {
+            std::lock_guard<std::mutex> lock(reg.mu());
+            if (reg.admission_closed()) {
+                handle = SALUS_RT_ERR_CLOSED;
+            } else {
+                auto slot_for_table = slot;
+                handle = reg.table().alloc_locked(std::move(slot_for_table), SALUS_RT_ERR_FULL);
+            }
+        }
+        if (handle <= 0) {
+            if (slot && slot->pool) (void)slot->pool->try_shut_down();
+            return handle;
+        }
+        slot.reset();
+        register_native_pool_atexit();
+        return handle;
     } catch (const std::invalid_argument&) {
         return SALUS_RT_ERR_INVALID;
     } catch (const std::length_error&) {
@@ -164,6 +262,10 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create_ordered(
     int32_t workers,
     const int32_t* worker_priorities,
     const int32_t* worker_counts) {
+    if (g_native_pool_registry_destroyed.load(std::memory_order_acquire) ||
+        g_native_pool_admission_closed.load(std::memory_order_acquire)) {
+        return SALUS_RT_ERR_CLOSED;
+    }
     if (workers < 1 || workers > static_cast<int32_t>(salus::coop::CpuJobPool::max_workers) ||
         !worker_priorities || !worker_counts) {
         return SALUS_RT_ERR_INVALID;
@@ -191,8 +293,23 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create_ordered(
         auto slot = std::make_shared<PoolSlot>();
         slot->pool = std::make_unique<salus::coop::CpuJobPool>(static_cast<unsigned>(workers), std::move(prefs), false);
         auto& reg = registry();
-        std::lock_guard<std::mutex> lock(reg.mu);
-        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
+        int32_t handle = 0;
+        {
+            std::lock_guard<std::mutex> lock(reg.mu());
+            if (reg.admission_closed()) {
+                handle = SALUS_RT_ERR_CLOSED;
+            } else {
+                auto slot_for_table = slot;
+                handle = reg.table().alloc_locked(std::move(slot_for_table), SALUS_RT_ERR_FULL);
+            }
+        }
+        if (handle <= 0) {
+            if (slot && slot->pool) (void)slot->pool->try_shut_down();
+            return handle;
+        }
+        slot.reset();
+        register_native_pool_atexit();
+        return handle;
     } catch (const std::invalid_argument&) {
         return SALUS_RT_ERR_INVALID;
     } catch (const std::length_error&) {
@@ -322,13 +439,25 @@ SALUS_RT_WEAK int32_t salus_rt_pool_queued_count(int32_t handle) {
 }
 
 SALUS_RT_WEAK int32_t salus_rt_pool_destroy(int32_t handle) {
+    if (g_native_pool_registry_destroyed.load(std::memory_order_acquire)) {
+        return SALUS_RT_ERR_NOT_FOUND;
+    }
     std::shared_ptr<PoolSlot> removed;
     {
         auto& reg = registry();
-        std::lock_guard<std::mutex> lock(reg.mu);
-        if (!reg.table.take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
+        std::lock_guard<std::mutex> lock(reg.mu());
+        auto slot = reg.table().get_locked(handle);
+        if (!slot) return SALUS_RT_ERR_NOT_FOUND;
+        if (slot->pool && slot->pool->is_current_thread_own_worker()) {
+            return SALUS_RT_ERR_INVALID;
+        }
+        if (!reg.table().take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
     }
-    if (removed && removed->pool) removed->pool->cancel_pending();
+    if (removed && removed->pool) {
+        (void)removed->pool->try_shut_down();
+        std::lock_guard<std::mutex> lock(removed->jobs_mu);
+        removed->futures.clear();
+    }
     return SALUS_RT_OK;
 }
 

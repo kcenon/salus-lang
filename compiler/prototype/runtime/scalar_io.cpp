@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cerrno>
 #include <cfenv>
 #include <cmath>
@@ -603,6 +604,16 @@ std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::in
         min_val = std::numeric_limits<std::int64_t>::min();
         max_val = std::numeric_limits<std::int64_t>::max();
         break;
+    case 6: // i8
+        allow_negative = true;
+        min_val = std::numeric_limits<std::int8_t>::min();
+        max_val = std::numeric_limits<std::int8_t>::max();
+        break;
+    case 7: // i16
+        allow_negative = true;
+        min_val = std::numeric_limits<std::int16_t>::min();
+        max_val = std::numeric_limits<std::int16_t>::max();
+        break;
     default:
         return std::nullopt;
     }
@@ -637,6 +648,54 @@ std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::in
     }
     if (result < min_val || result > max_val) return std::nullopt;
     return result;
+}
+
+std::string encode_utf8_scalar(std::uint32_t codepoint) {
+    const bool valid = codepoint <= 0x10FFFFu && (codepoint < 0xD800u || codepoint > 0xDFFFu);
+    assert(valid && "invalid Unicode scalar value in encode_utf8_scalar");
+    if (!valid) {
+        return "\xEF\xBF\xBD"; // U+FFFD replacement fallback if reached with invariant violation
+    }
+    std::string out;
+    if (codepoint <= 0x7Fu) {
+        out.push_back(static_cast<char>(codepoint));
+    } else if (codepoint <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+    return out;
+}
+
+std::string format_char_literal(std::uint32_t codepoint) {
+    switch (codepoint) {
+    case '\0': return "'\\0'";
+    case '\n': return "'\\n'";
+    case '\r': return "'\\r'";
+    case '\t': return "'\\t'";
+    case '\\': return "'\\\\'";
+    case '\'': return "'\\''";
+    default: break;
+    }
+    if (codepoint < 0x20u || codepoint == 0x7Fu || (codepoint >= 0x80u && codepoint <= 0x9Fu) ||
+        codepoint > 0x10FFFFu || (codepoint >= 0xD800u && codepoint <= 0xDFFFu)) {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        std::string hex;
+        for (int shift = 28; shift >= 0; shift -= 4) {
+            const auto nib = (codepoint >> shift) & 0xFu;
+            if (nib != 0 || !hex.empty() || shift == 0) hex.push_back(kHex[nib]);
+        }
+        return "'\\u{" + hex + "}'";
+    }
+    return "'" + encode_utf8_scalar(codepoint) + "'";
 }
 
 bool text_parse_int_ok(std::string_view value, std::int32_t scalar_kind) {

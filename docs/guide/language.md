@@ -82,11 +82,11 @@ fn main() {
 42
 ```
 
-- Constants may hold integers, floats, their unit quantities, `bool`, `str`, [code values](safety.md#code-systems), and [range type](safety.md#range-types) values. Initializers may use literals, other constants, arithmetic and logical operators, integer-quantity unit conversions, and `constexpr fn` calls.
+- Constants may hold integers, floats, their unit quantities, `bool`, `char`, `str`, [code values](safety.md#code-systems), and [range type](safety.md#range-types) values. Initializers may use literals, other constants, arithmetic and logical operators, integer-quantity unit conversions, and `constexpr fn` calls.
 - A constant may reference constants declared later in the same module. Mutual cycles are diagnosed.
 - A `constexpr fn` may use scalar parameters and return values, immutable local bindings, conditional branches, early returns, and calls to other `constexpr fn` functions. It can also be called like a normal function at runtime.
 - Exporting with `export const MAX_RATE: ...` lets other modules read it as `limits::MAX_RATE` or import it selectively. Local bindings shadow module constants of the same name.
-- Local `const` declarations inside functions accept constant expressions of small unsigned integers and `i32[unit]`.
+- Local `const` declarations inside functions accept constant expressions of `i8`, `i16`, `u8`, `u16`, `u32`, `u64`, `usize`, `char`, `i32[unit]`, or a range type.
 
 [Execution and limits of constant functions](../prereg/p1a-doc-typecheck.md#constant-functions)
 
@@ -95,9 +95,10 @@ fn main() {
 | Type | Values | Notes |
 |---|---|---|
 | `i32` | Signed 32-bit integer | Default for integer arithmetic. Overflow and division by zero halt at runtime with `E_RUNTIME` |
-| `i64`, `u8`, `u16`, `u32` | Other integer widths | Literal ranges are checked. Lossless conversions use `as` (`count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u8`/`u16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
+| `i8`, `i16`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize` | Other integer widths | Literal ranges are checked, and `i8`/`i16`/`i32` may serve as bounded range bases. `usize` is fixed to unsigned 64-bit (`size_t`) on supported POSIX targets and cannot be a range base or implicit array index. Lossless conversions use `as` (`i8 as i16`/`i32`/`i64`, `count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u16`/`i16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
 | `f32`, `f64` | Single- and double-precision floats | Unconstrained numeric literals are `f64`. `let p: f32[%] = 98.0[%];` rounds directly from source text to binary32. Dynamic values of the two widths are never mixed implicitly |
 | `bool` | `true`, `false` | `&&` and `\|\|` short-circuit |
+| `char` | Unicode scalar value (`U+0000..=U+D7FF`, `U+E000..=U+10FFFF`) | Literals use `'a'`, escapes (`\0`, `\n`, `\r`, `\t`, `\'`, `\\`, `\u{...}`), and reject surrogates. `u8 as char` and `char as u32`/`u64`/`usize` widen losslessly. `char` is excluded from `extern "C"` signatures and `#[repr(C)]` pointers |
 | `str` | String value | Literals are `"..."`; interpolation is `f"..."` |
 | `String` | Owned string | Created with `String::from("...")` or `"...".into()` when `String` is expected. Use `.clone()` for a separate owned copy and `&name` to borrow |
 
@@ -131,7 +132,7 @@ Integer literals support decimal, `0x` hexadecimal, and `0b` binary forms, and m
 
 - Out-of-range literals such as `let n: i32 = 2147483648;` are rejected by `check` with `E_TYPE`.
 - Runtime arithmetic overflow (`2147483647 + 1`) halts at that operator with `E_RUNTIME`. Values never wrap silently.
-- The remainder operator `%` operates on two matching unitless integer values (`i32`, `i64`, `u32`, `u64`) and has the same precedence as `*` and `/`. Because `/` truncates toward zero, the sign of the remainder matches the left operand (`-7 % 3` is `-1`, `7 % -3` is `1`). Dividing by zero or evaluating `MIN % -1` on signed integers halts at that operator with `E_RUNTIME`, just like `/`. `%=` is also supported. `%` on `f64` or `f32` is `E_TYPE`, and `%` on integer unit quantities is `E_UNIT`.
+- The remainder operator `%` operates on two matching unitless integer values (`i8`, `i16`, `i32`, `i64`, `u32`, `u64`, `usize`) and has the same precedence as `*` and `/`. Because `/` truncates toward zero, the sign of the remainder matches the left operand (`-7 % 3` is `-1`, `7 % -3` is `1`). Dividing by zero or evaluating `MIN % -1` on signed integers halts at that operator with `E_RUNTIME`, just like `/`. `%=` is also supported. `%` on `f64` or `f32` is `E_TYPE`, and `%` on integer unit quantities is `E_UNIT`.
 
 Special `f64` values are written by name only. Unitless `f64` provides `f64::NAN` and `f64::INFINITY`; to attach a unit, write an explicit cast such as `f64::NAN as f64[mg]`.
 
@@ -245,6 +246,50 @@ fn main() {
 Use `var` for indexed writes such as `a[i] = x` and `a[i] += 1`. Earlier copies of a Copy array keep their values. The index and right-hand side can read the array or change a disjoint field. Mutably borrowing the same array through its enclosing struct during the write is rejected with `E_BORROW`.
 
 For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, overwrite elements with `values[i] = x` (on `var` or `&mut` `Vec<T>`), remove an element with `remove(index)` or `pop()`, clear with `clear()`, or transform with `retain`, `map`, `filter`, `fold`, `any`, and `all` (`map`/`filter`/`fold`/`any`/`all` currently require Copy element types). Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). See [Types for Safety](safety.md#owned-collection-vec) for an example.
+
+## Slices (`&[T]`, `&mut [T]`)
+
+Slices provide borrowed, zero-copy views (`&[T]` shared, `&mut [T]` mutable) into `[T; N]` arrays, `Vec<T>`, or existing slices without allocating a new container.
+
+```salus
+module slices;
+
+fn sum(items: &[i32]) -> i32 {
+    var acc: i32 = 0;
+    for x in items {
+        acc += x;
+    }
+    acc
+}
+
+fn zero_first(items: &mut [i32]) {
+    if !items.is_empty() {
+        items[0] = 0;
+    }
+}
+
+fn main() {
+    var a: [i32; 4] = [10, 20, 30, 40];
+    let head = &a[..2];
+    let mid = &a[1..=2];
+    io::println(sum(head));
+    io::println(mid.len());
+    io::println(mid.first() ?? -1);
+    zero_first(&mut a[2..]);
+    io::println(f"{a[2]} {a[3]}");
+}
+```
+
+```text
+30
+2
+20
+0 40
+```
+
+- Borrow a full array or vector via `&a`, `&mut a`, `&v`, or `&mut v` (including array fields such as `&w.arr`), or select a subrange with `&a[lo..hi]`, `&a[lo..=hi]`, `&a[lo..]`, `&a[..hi]`, `&a[..=hi]`, or `&a[..]`.
+- Read `.len()`, `.is_empty()`, `.get(i)`, `.first()`, and `.last()` (`Option<T>` for Copy elements), iterate with `for x in s`, index `s[i]`, or mutate in place via `m[i] = x` and `m[i].field = x` on `&mut [T]`. Out-of-bounds slice indices or ranges halt at runtime with `E_RUNTIME`, and slices cannot be formatted or printed directly (`E_TYPE`).
+- Return borrows are checked for parameter provenance (`E_BORROW`), slice elements are invariant, closures cannot return slices (`E_BORROW`), and slices cannot be stored in structs, enums, tuples, arrays, `Vec<T>`, `Result<T, E>`, `Phi<T>`, or `extern "C"` signatures (`E_TYPE`). Slicing `Phi<T>` directly produces `E_PHI`.
 
 ## Tuples
 
@@ -440,7 +485,7 @@ high
 - `_` ignores remaining values, while `other => ...` binds the entire remaining value to `other`. That binding is visible only in the arm's guard and body. An owned value can be read in the guard and moved in the body once the arm is selected.
 - Alternatives joined by `|` must bind the same names with the same types. Use `..` to ignore remaining fields.
 - When matching elements of a shared-borrowed `Vec` (`for a in &alarms { match a { ... } }`), pattern-bound `bool`, `i32`, `i64`, `f32`, and `f64` (including unit quantities) are treated as shared references and may be read with `*measured`. The result is a copy preserving any unit, and works identically in guards and bodies, though not inside closures (`move || *n` is `E_TYPE`, and `|| *n` is rejected as a capture with `E_BORROW`). Writing the bare name reads the same value. Applying `*` to a non-reference value is `E_TYPE`; applying `*` to a non-copy borrowed value such as a struct, string, or enum is `E_BORROW`; applying `*` to a borrowed binding of an unsupported type (other integers such as `u8`, range types, or `str`) is `E_TYPE`; and `*r = v` is not yet supported.
-- Integers match literals and ranges (`1..=3`), and strings match literals.
+- Signed integers (`i8`, `i16`, `i32`) and `char` match literals and ranges (`1..=3`, `'a'..='z'`), and strings match literals. Exhaustive `char` matches span the valid scalar ranges across the surrogate gap (`U+D800..=U+DFFF`).
 - Qualify variants with their enum name, as in `Job::Queued`. Writing `Idle =>` without qualification binds the entire remaining value to a variable named `Idle`, causing subsequent arms to trigger `unreachable match arm`.
 - Only `Option`'s `None` and `Some(...)` and `Result`'s `Ok(...)` and `Err(...)` may omit their qualifier. [Optional values and Result](safety.md#optional-values)
 
@@ -679,6 +724,8 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 - If the end of a dotted path resolves to a module, it creates a module qualifier; otherwise it selects an exported item from the preceding module. If both are possible, `E_NAME` is reported. Use `.{name}` to select an item explicitly.
 - Accessing unexported items or private fields from another module is rejected with `E_MODULE_PRIVATE`.
 - Structs with the same name defined in different modules are distinct types.
+- **General `type` aliases**: `type Alias = TargetType;` (module-level or block-local) creates a transparent alias to any non-closure type, supporting forward references and cycle detection (`E_TYPE`); `export type` aliases require every referenced target type to be `export` (`E_MODULE_PRIVATE`), and aliases unwrap transparently for struct literals, enum variants, associated calls, range constructors, coordinate markers, and `impl`.
+- **Test-only items (`#[test_only]`)**: Mark test/dev helper `fn`, `struct`, `enum`, `type`, `const`, or struct methods with `#[test_only]` to allow calls inside `#[test]`, other `#[test_only]`, `dev.*` modules, and the REPL while rejecting product-code references with `E_PROFILE` and excluding test-only items from `salus build --release` binaries (also exempted from `#[req]` in `salus trace` and Class B/C profile checks).
 - Errors inside an imported module are reported with that module file's line and column.
 
 A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#splitting-code-across-multiple-files-into-modules).

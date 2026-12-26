@@ -331,11 +331,11 @@ private:
                (u >= '0' && u <= '9') || c == '_' || c == '%' || u >= 0x80;
     }
 
-    // [degF] 같은 UCUM 대괄호 이름 안에 허용되는 문자다.
+    // [degF], [hnsf'U] 같은 UCUM 대괄호 이름 안에 허용되는 문자다.
     static bool is_bracket_name_char(char c) {
         const unsigned char u = static_cast<unsigned char>(c);
         return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
-               (u >= '0' && u <= '9') || c == '_' || u >= 0x80;
+               (u >= '0' && u <= '9') || c == '_' || c == '\'' || u >= 0x80;
     }
 
     std::string_view read_symbol() {
@@ -349,11 +349,16 @@ private:
             return text_.substr(start, index_ - start);
         }
         // 접미사가 등록된 원자에만 붙도록 한다. 다른 철자와 숫자 인자는
-        // 예전처럼 기호 전체를 진단한다. `cc`의 금지 진단에도 같은 규칙을 쓴다.
+        // 예전처럼 기호 전체를 진단한다. `cc` 등 금지 약어 진단에도 같은 규칙을 쓴다.
         std::size_t suffix = index_;
         while (suffix > start && is_digit(text_[suffix - 1])) --suffix;
         const auto prefix = text_.substr(start, suffix - start);
-        if (suffix < index_ && (find_atom(prefix) || prefix == "mcg" || prefix == "cc")) index_ = suffix;
+        if (suffix < index_ &&
+            (find_atom(prefix) || prefix == "mcg" || prefix == "mmHg" ||
+             prefix == "cc" || prefix == "CC" || prefix == "U" || prefix == "u" ||
+             prefix == "IU" || prefix == "Iu" || prefix == "iu")) {
+            index_ = suffix;
+        }
         return text_.substr(start, index_ - start);
     }
 
@@ -425,7 +430,23 @@ private:
         if (symbol == "cc") {
             fail(pos_, "forbidden unit abbreviation 'cc' " + location(offset) + "; use 'mL' instead");
         }
-        const Atom* atom = find_atom(symbol == "mcg" ? "ug" : symbol);
+        if (symbol == "CC") {
+            fail(pos_, "forbidden unit abbreviation 'CC' " + location(offset) + "; use 'mL' instead");
+        }
+        if (symbol == "U" || symbol == "u") {
+            fail(pos_, "forbidden ISMP unit abbreviation '" + std::string(symbol) + "' " + location(offset) +
+                           "; write an explicit UCUM unit instead (UCUM 'U' is enzyme katal umol/min, not insulin units)");
+        }
+        if (symbol == "IU" || symbol == "Iu" || symbol == "iu") {
+            fail(pos_, "forbidden ISMP unit abbreviation '" + std::string(symbol) + "' " + location(offset) +
+                           "; write an explicit UCUM unit instead");
+        }
+        const std::string_view canonical =
+            symbol == "mcg" ? std::string_view("ug") :
+            symbol == "mmHg" ? std::string_view("mm[Hg]") :
+            symbol == "[hnsf'U]" ? std::string_view("HU") :
+            symbol;
+        const Atom* atom = find_atom(canonical);
         if (atom == nullptr) {
             if (symbol.find_first_not_of("0123456789") == std::string_view::npos) {
                 fail(pos_, "numeric factor '" + display(symbol) + "' " +

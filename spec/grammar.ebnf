@@ -188,7 +188,10 @@ cast_type       = ( type_atom | type_prefix cast_type ) [ unit_annot ] ;
                      Vec<T?>처럼 구분자 안에 있는 타입은 일반 type으로 읽는다. *)
 unary_expr      = ( "-" | "!" | "*" | borrow_amp [ "mut" ] ) unary_expr | postfix_expr ;
 postfix_expr    = primary { postfix_op } ;
-postfix_op      = call_args | "[" expr "]" | "." IDENT [ turbofish ] | "." "await" | "." tuple_index | question_suffix ;
+postfix_op      = call_args | "[" index_arg "]" | "." IDENT [ turbofish ] | "." "await" | "." tuple_index | question_suffix ;
+index_arg       = [ or_expr ] ".." [ or_expr ]
+                | [ or_expr ] "..=" or_expr
+                | expr ;
 tuple_index     = INT ;                                 (* .0.1은 연속된 두 후위 인덱스다 *)
 question_suffix = "?" | "?." IDENT [ turbofish ] ;
 turbofish       = "::" generic_args ;

@@ -570,7 +570,8 @@ PROJECT_CASES = (
         ("project", "--check", "ghost.salproj"), 0, "", "", ("ghost.salproj",)),
     Cli("project-check-diagnostic", "선언 오류는 E_PROJECT와 1이다", "spec/diagnostics.md#프로젝트-파일과-검증-진단",
         ("project", "--check", "typo.salproj"), 1, "",
-        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks' or 'requirements'\n",
+        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks', 'requirements', "
+        "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n",
         ("typo.salproj",)),
     Cli("project-check-stdin-ok", "--check --stdin NAME은 표준 입력의 선언을 검사한다", f"{MAIN}:595",
         ("project", "--check", "--stdin", "buffer.salproj"), 0, "", "", stdin='entry "x.sal";\n'),
@@ -642,11 +643,13 @@ IO_CASES = (
         ("trace", "missing.salproj"), 2, "0 IDs, 1 issues (static links)\n", PROJECT_IO),
     Cli("run-project-diagnostic", "선언의 문법 오류는 E_PROJECT와 1이다", "spec/diagnostics.md#프로젝트-파일과-검증-진단",
         ("run", "typo.salproj"), 1, "",
-        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks' or 'requirements'\n",
+        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks', 'requirements', "
+        "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n",
         ("typo.salproj",)),
     Cli("test-project-diagnostic", "test의 선언 오류는 보고서의 오류 하나와 1이다", f"{TEST_CPP}:356",
         ("test", "typo.salproj"), 1, "0 passed, 0 failed, 1 errors\n",
-        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks' or 'requirements'\n",
+        "typo.salproj:2:1: [E_PROJECT] unknown manifest key 'chekcs'; expected 'entry', 'checks', 'requirements', "
+        "'runtime_backend', 'kcenon_adapters', 'report', or 'report_format'\n",
         ("typo.salproj",)),
     Cli("run-project-missing-entry", "선언은 읽었지만 entry가 없으면 그 절대 경로로 'cannot read'와 2다", f"{MAIN}:486",
         ("run", "ghost.salproj"), 2, "", "salus: cannot read '$DIR/ghost.sal'\n", ("ghost.salproj",)),

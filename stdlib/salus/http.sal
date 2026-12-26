@@ -955,3 +955,169 @@ export fn format_response(status_code: i32, reason: str, content_type: str, body
     }
     return f"HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {clen}\r\nConnection: close\r\n\r\n{body}";
 }
+
+export struct HttpError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed HTTP/HTTPS response handle that closes its response buffer automatically on drop.
+export struct HttpResponse {
+    handle: i32;
+
+    ~HttpResponse() {
+        if self.handle > 0 {
+            let _ = response_close(self.handle);
+        }
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn status(&self) -> i32 {
+        response_status(self.handle)
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn body(&self) -> str {
+        response_body(self.handle)
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn body_len(&self) -> i32 {
+        response_body_len(self.handle)
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn body_hex(&self) -> str {
+        response_body_hex(self.handle)
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn header(&self, name: str) -> str {
+        response_header(self.handle, name)
+    }
+
+    #[req("REQ-STD-HTTP")]
+    export fn headers(&self) -> str {
+        response_headers(self.handle)
+    }
+}
+
+#[req("REQ-STD-HTTP")]
+export fn request_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = request(method, host, port, path, content_type, body, timeout_ms);
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "request" });
+    }
+    return Ok(HttpResponse { handle: h });
+}
+
+#[req("REQ-STD-HTTP")]
+export fn https_request_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = https_request(
+        method, host, port, path, content_type, body,
+        ca_pem, client_cert_pem, client_key_pem, timeout_ms
+    );
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "https_request" });
+    }
+    return Ok(HttpResponse { handle: h });
+}
+
+#[req("REQ-STD-HTTP")]
+export fn request_ex_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = request_ex(
+        method, host, port, path, content_type,
+        extra_headers_crlf, body_or_hex, binary_body, timeout_ms
+    );
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "request_ex" });
+    }
+    return Ok(HttpResponse { handle: h });
+}
+
+#[req("REQ-STD-HTTP")]
+export fn https_request_ex_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = https_request_ex(
+        method, host, port, path, content_type,
+        extra_headers_crlf, body_or_hex, binary_body,
+        ca_pem, client_cert_pem, client_key_pem, timeout_ms
+    );
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "https_request_ex" });
+    }
+    return Ok(HttpResponse { handle: h });
+}
+
+#[req("REQ-STD-HTTP")]
+export fn https_request_profile_raii(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    extra_headers_crlf: str,
+    body_or_hex: str,
+    binary_body: bool,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    timeout_ms: i32
+) -> Result<HttpResponse, HttpError> {
+    let h = https_request_profile(
+        method, host, port, path, content_type,
+        extra_headers_crlf, body_or_hex, binary_body,
+        ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms
+    );
+    if h <= 0 {
+        return Err(HttpError { code: h, op: "https_request_profile" });
+    }
+    return Ok(HttpResponse { handle: h });
+}

@@ -21,8 +21,8 @@ Adopt a six-layer directory structure inside `compiler/prototype/` together with
    - `typeck/` (13 files): static analyzer, ownership/NLL checker, pattern coverage, AST interpreter, type/declaration/call checkers.
    - `mir/` (22 files): MIR definitions, MIR lowering, MIR VM, breakpoints/debugger/hot-reload interface, deterministic `.salrec` recording/replay/schedule tape.
    - `codegen/` (4 files): LLVM IR lowering (`mir_llvm.cpp`, `mir_llvm_support.*`) and native build/linker driver (`native_build.cpp`).
-   - `runtime/` (34 files): cooperative scheduler and CPU job pool, stackless executor, I/O reactor, `live_io`, scalar I/O, intrusive reference/sync/record/text primitives, `native_rt_pool.cpp`, and `native_rt_exec.cpp`.
-   - `cli/` (18 files): `main.cpp`, REPL, LSP, test/trace/impact/recording/pkg/SBOM commands, and git history helper.
+   - `runtime/` (33 files; originally 34 before `native_rt_exec.cpp` was retired in ADR-016): cooperative scheduler and CPU job pool, stackless executor, I/O reactor, `live_io`, scalar I/O, intrusive reference/sync/record/text primitives, and `native_rt_pool.cpp`.
+   - `cli/` (20 files; originally 18 before adding `git_history.{cpp,hpp}`): `main.cpp`, REPL, LSP, test/trace/impact/recording/pkg/SBOM commands, and git history helper.
    - Root retains only `version.hpp`, `CMakeLists.txt`, `Makefile`, and `third_party/`.
 
 2. **Build System and Packaging Parity**:

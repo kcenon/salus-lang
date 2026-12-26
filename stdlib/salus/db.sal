@@ -3,6 +3,7 @@ module salus.db;
 
 extern "C" {
     fn salus_sqlite_open_wal(path: str) -> i32;
+    fn salus_rt_db_open_wal_exclusive(path: str) -> i32;
     fn salus_sqlite_put(handle: i32, key: str, val: str, ts: i64) -> i32;
     fn salus_sqlite_get(handle: i32, key: str) -> str;
     fn salus_sqlite_count(handle: i32) -> i32;
@@ -60,6 +61,11 @@ fn db_has_nul(s: str) -> bool {
 }
 
 #[req("REQ-STD-DB")]
+export fn err_locked() -> i32 {
+    -9
+}
+
+#[req("REQ-STD-DB")]
 export fn open_wal(path: str) -> i32 {
     if db_has_nul(path) {
         return -7;
@@ -67,6 +73,17 @@ export fn open_wal(path: str) -> i32 {
     #[safety("sqlite_shim validates path and manages opaque integer DB handle table")]
     unsafe {
         salus_sqlite_open_wal(path)
+    }
+}
+
+#[req("REQ-STD-DB")]
+export fn open_wal_exclusive(path: str) -> i32 {
+    if db_has_nul(path) {
+        return -7;
+    }
+    #[safety("sqlite_shim acquires an exclusive non-blocking POSIX lock and manages opaque integer DB handle table")]
+    unsafe {
+        salus_rt_db_open_wal_exclusive(path)
     }
 }
 
@@ -345,6 +362,42 @@ export struct DbHandle {
     }
 
     #[req("REQ-STD-DB")]
+    export fn count(&self) -> Result<i32, DbError> {
+        let rc = count(self.handle);
+        if rc < 0 {
+            return Err(DbError { code: rc, op: "count" });
+        }
+        return Ok(rc);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn begin(&mut self) -> Result<i32, DbError> {
+        let rc = begin(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "begin" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn commit(&mut self) -> Result<i32, DbError> {
+        let rc = commit(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "commit" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
+    export fn rollback(&mut self) -> Result<i32, DbError> {
+        let rc = rollback(self.handle);
+        if rc != 0 {
+            return Err(DbError { code: rc, op: "rollback" });
+        }
+        return Ok(0);
+    }
+
+    #[req("REQ-STD-DB")]
     export fn journal_mark_done(&mut self, key: str) -> Result<i32, DbError> {
         let rc = journal_mark_done(self.handle, key);
         if rc != 0 {
@@ -362,6 +415,18 @@ export fn open_wal_raii(path: str) -> Result<DbHandle, DbError> {
     let h = open_wal(path);
     if h <= 0 {
         return Err(DbError { code: h, op: "open_wal" });
+    }
+    return Ok(DbHandle { handle: h });
+}
+
+#[req("REQ-STD-DB")]
+export fn open_wal_exclusive_raii(path: str) -> Result<DbHandle, DbError> {
+    if db_has_nul(path) {
+        return Err(DbError { code: -7, op: "open_wal_exclusive_nul" });
+    }
+    let h = open_wal_exclusive(path);
+    if h <= 0 {
+        return Err(DbError { code: h, op: "open_wal_exclusive" });
     }
     return Ok(DbHandle { handle: h });
 }

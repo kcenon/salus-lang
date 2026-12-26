@@ -921,15 +921,19 @@ bool emit_build_report(const BuildReportRequest& req, BuildReportOutcome& out, s
     const ReportPathNormalizer norm(base_dir, req.driver);
     const std::string entry_display = norm.normalize(req.entry_path);
 
-    const std::string cli_backend_arg = req.backend_cli_set ? req.backend.backend : "";
+    const std::string resolved_backend = req.backend.backend.empty() ? "standalone" : req.backend.backend;
+    const std::vector<std::string> resolved_adapters =
+        (resolved_backend == "kcenon") ? salus::mir::resolve_native_kcenon_adapters(req.mir_module, req.backend)
+                                       : std::vector<std::string>{};
     const cli_sub::AuditReport audit = normalize_audit_report(
-        cli_sub::collect_audit(req.program, req.analysis, req.files, req.entry_path, req.backend.backend), norm);
+        cli_sub::collect_audit(req.program, req.analysis, req.files, req.entry_path, resolved_backend), norm);
     const AuditBreakdown audit_bd = compute_audit_breakdown(audit, norm);
 
     cli_sub::SbomReport sbom;
     try {
         sbom = cli_sub::collect_sbom_report(
-            req.raw_arg, req.entry_path, req.program, req.files, cli_backend_arg, "", req.driver, "cyclonedx", false);
+            req.raw_arg, req.entry_path, req.program, req.files, resolved_backend, "", req.driver, "cyclonedx", false,
+            resolved_adapters);
     } catch (const std::exception& e) {
         error_out = std::string("failed to collect SBOM for build report: ") + e.what();
         return false;
@@ -1223,15 +1227,35 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
     const std::string checks_display = norm.normalize(req.manifest.checks);
     const std::string reqs_display = req.requirements_effective ? norm.normalize(*req.requirements_effective) : "";
 
+    const std::string resolved_backend = req.manifest.runtime_backend.value_or(
+        req.runtime_backend.empty() ? std::string("standalone") : req.runtime_backend);
+    salus::mir::BuildBackendOptions backend_opts;
+    backend_opts.backend = resolved_backend;
+    if (resolved_backend == "kcenon" && req.manifest.kcenon_adapters) {
+        backend_opts.kcenon_adapters.push_back(*req.manifest.kcenon_adapters);
+    }
+    std::vector<std::string> resolved_adapters;
+    if (resolved_backend == "kcenon") {
+        if (req.entry_mir) {
+            resolved_adapters = salus::mir::resolve_native_kcenon_adapters(*req.entry_mir, backend_opts);
+        } else {
+            std::vector<std::string> sources;
+            sources.reserve(req.entry_files.size());
+            for (const auto& f : req.entry_files) sources.push_back(f.path);
+            resolved_adapters = salus::mir::resolve_kcenon_adapters_for_sources(sources, false, backend_opts);
+        }
+    }
+
     const cli_sub::AuditReport audit = normalize_audit_report(
         cli_sub::collect_audit(req.entry_program, req.entry_analysis, req.entry_files, req.manifest.entry,
-                               req.runtime_backend), norm);
+                               resolved_backend), norm);
     const AuditBreakdown audit_bd = compute_audit_breakdown(audit, norm);
 
     cli_sub::SbomReport sbom;
     try {
         sbom = cli_sub::collect_sbom_report(
-            req.manifest_path, req.manifest.entry, req.entry_program, req.entry_files, "", "", req.driver, "cyclonedx", false);
+            req.manifest_path, req.manifest.entry, req.entry_program, req.entry_files, resolved_backend, "",
+            req.driver, "cyclonedx", false, resolved_adapters);
     } catch (const std::exception& e) {
         error_out = std::string("failed to collect SBOM for verification report: ") + e.what();
         return false;
@@ -1249,12 +1273,11 @@ bool emit_verify_report(const VerifyReportRequest& req, VerifyReportOutcome& out
         bin_size = bin_bytes->size();
         bin_digest = salus::replay::source_digest(*bin_bytes);
         if (req.entry_mir) {
-            salus::mir::BuildBackendOptions backend;
-            backend.backend = req.manifest.runtime_backend.value_or(req.runtime_backend);
+            backend_opts.kcenon_adapters = resolved_adapters;
             try {
                 prov = cli_sub::collect_provenance_report(
                     req.manifest_path, req.manifest.entry, req.entry_files, *req.entry_mir, *bin_bytes,
-                    backend, "", req.driver, req.verify_reproducible, true, false, entry_display);
+                    backend_opts, "", req.driver, req.verify_reproducible, true, false, entry_display);
                 out.reproducible = prov->reproducible;
             } catch (const std::exception& e) {
                 error_out = std::string("failed to collect provenance for verification report: ") + e.what();

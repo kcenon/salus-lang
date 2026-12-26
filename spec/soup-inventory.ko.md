@@ -48,7 +48,7 @@
 | 구성 요소 | 기준 버전 | 라이선스 | 바인딩 / 경계 | 역할 및 Fetch / 오프라인 통제 | 알려진 이상 |
 |---|---|---|---|---|---|
 | **ICU4C** | `74+` (호스트 `libicu-dev`) | `Unicode-3.0` | `pacs_system` / `salus_rt_kcenon_pacs` (`-licuuc -licudata`) | DICOM 문자셋 변환 및 다중 바이트 한글 문자열 처리(`ucnv_convert_*`). `SALUS_USE_KCENON_PACS=1` 활성 시에만 링크되는 호스트 시스템 라이브러리. | `docs/anomalies.ko.md` 미해결 0건 |
-| **simdutf** | `5.2.5` (`kcenon.lock.json` `transitive_soup` 커밋 `81dab16` 고정 또는 호스트 패키지 `>= 5.2.5`) | `Apache-2.0 OR MIT` | `thread_system` (`simdutf::validate_utf8`, `convert_utf32_to_utf8`) | `thread_system` 내부 UTF-8 / UTF-32 검증 및 변환. `runtime/adapters/CMakeLists.txt`는 `SALUS_ALLOW_FETCHCONTENT=OFF`(`FETCHCONTENT_FULLY_DISCONNECTED=ON`)를 기본값으로 적용해 명시적 허용 없이 비고정 원격 FetchContent 다운로드를 차단합니다. | `docs/anomalies.ko.md` 미해결 0건 |
+| **simdutf** | `5.2.5` (`kcenon.lock.json` `transitive_soup` 커밋 `81dab16` 고정 또는 `SALUS_ALLOW_SYSTEM_SIMDUTF=ON` 시 `find_package(simdutf 5.2.5 EXACT)` 호스트 패키지) | `Apache-2.0 OR MIT` | `thread_system` (`simdutf::validate_utf8`, `convert_utf32_to_utf8`) | `thread_system` 내부 UTF-8 / UTF-32 검증 및 변환. `runtime/adapters/CMakeLists.txt`는 시스템 패키지 사용 시 정확히 `5.2.5` 버전을 요구하며 `SALUS_ALLOW_FETCHCONTENT=OFF`(`FETCHCONTENT_FULLY_DISCONNECTED=ON`)를 기본값으로 적용해 명시적 허용 없이 비고정 원격 FetchContent 다운로드를 차단합니다. | `docs/anomalies.ko.md` 미해결 0건 |
 
 ---
 
@@ -59,6 +59,8 @@
 | 구성 요소 | 기준 버전 | 역할 및 범위 | 위치 |
 |---|---|---|---|
 | **DCMTK / pynetdicom / pydicom** | DCMTK `3.6.9` | DICOM 상호운용성 교차 검증을 위한 독립 외부 SCU/SCP 및 데이터셋 검사 피어 | `tests/dicom/test_dcmtk.sh`, `tests/dicom/requirements.txt` |
+| **simdutf (벤치마크 기준)** | `9.3.3` | 업스트림 `thread_system`과 함께 호스트 `review/thread-pool` 비교 측정 실행에서 링크되는 전이 의존성 | `review/thread-pool/CMakeLists.txt`, `docs/prereg/thread-pool-jobs.ko.md` |
+| **CharLS (선택적 코덱 검증)** | `2.4.5+` | 무손실 JPEG-LS 디코더 선택 비교 바이너리(`CHARLS_SOURCE_DIR`, BSD-3-Clause); 명시적으로 제공한 구성에서만 링크 | `review/thread-pool/CMakeLists.txt`, `review/thread-pool/jpeg_ls_review.cpp` |
 
 ---
 

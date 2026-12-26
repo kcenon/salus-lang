@@ -46,16 +46,26 @@ struct Value {
     double number = 0.0;
     float number32 = 0.0f;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    std::int8_t i8 = 0;
+    std::int16_t i16 = 0;
     std::uint8_t u8 = 0;
     std::uint16_t u16 = 0;
     std::uint32_t u32 = 0;
     std::uint64_t u64 = 0;
     std::int64_t i64 = 0;
+    std::uint32_t ch = 0;
     std::shared_ptr<Object> cell_box; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
     std::array<double, 3> xyz{};
+    struct SliceData {
+        std::shared_ptr<std::vector<Value>> items;
+        std::shared_ptr<Object> object;
+        std::int32_t offset = 0;
+        std::int32_t length = 0;
+    };
+    std::shared_ptr<SliceData> slice;
     // 소유 원소가 없는 배열은 공유 중에 불변이다.
     // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
     // 논리적 길이는 타입에 있다.
@@ -185,6 +195,8 @@ std::uint64_t unsigned_value(const Value& value, Kind kind) {
 }
 
 std::int64_t to_i64(const Value& value, Kind source) {
+    if (source == Kind::Int8) return value.i8;
+    if (source == Kind::Int16) return value.i16;
     if (source == Kind::Int64) return value.i64;
     if (source == Kind::Int32) return value.integer;
     return static_cast<std::int64_t>(unsigned_value(value, source));
@@ -213,12 +225,18 @@ std::string display(const Value& value, const Type& type) {
         }
         return s;
     }
+    case Kind::Int8:
+        return std::to_string(value.i8);
+    case Kind::Int16:
+        return std::to_string(value.i16);
     case Kind::Int32:
         return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Int64:
         return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
-    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::USize:
         return std::to_string(unsigned_value(value, type.kind));
+    case Kind::Char:
+        return encode_utf8_scalar(value.ch);
     case Kind::RangeValue:
         return display(value, type.structure->bounded_range->base);
     case Kind::Range:
@@ -239,9 +257,12 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
+    case Kind::Int8: case Kind::Int16: case Kind::USize:
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::Int64: case Kind::RangeValue:
     case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
+    case Kind::Char:
+        return format_char_literal(value.ch);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
     case Kind::RoundingMode: return "RoundingMode::" + std::string(rounding_mode_names.at(value.integer));
@@ -498,6 +519,8 @@ private:
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
+        if (sync_eval_depth_ < sync_expression_limit && is_sync_fn(fn))
+            co_return invoke_sync(fn, env, frame);
         co_return co_await invoke(fn, env, frame);
     }
 
@@ -769,10 +792,18 @@ private:
                 if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
             return true;
         }
+        case Pattern::Kind::Char:
         case Pattern::Kind::Boolean: case Pattern::Kind::Integer:
         case Pattern::Kind::JobPriority: case Pattern::Kind::RoundingMode: {
-            const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
-            return p.lo <= tag && tag <= p.hi;
+            std::int64_t tag = subject.integer;
+            if (p.kind == Pattern::Kind::Boolean) tag = subject.boolean ? 1 : 0;
+            else if (p.kind == Pattern::Kind::Char) tag = static_cast<std::int64_t>(subject.ch);
+            else if (p.kind == Pattern::Kind::Integer) {
+                const Kind kind = analysis_.patterns.at(&p).scalar_kind;
+                if (kind == Kind::Int8) tag = subject.i8;
+                else if (kind == Kind::Int16) tag = subject.i16;
+            }
+            return static_cast<std::int64_t>(p.lo) <= tag && tag <= static_cast<std::int64_t>(p.hi);
         }
         }
         return false;
@@ -812,9 +843,28 @@ private:
         co_return Value{};
     }
 
+    void notify_ast_panic() {
+        if (unwinding_ == 0 && ast_panic_notifier && *ast_panic_notifier) {
+            auto notifier = std::move(*ast_panic_notifier);
+            *ast_panic_notifier = {};
+            notifier();
+        }
+    }
+
+    template<class Fn>
+    auto run_checked_int(Fn&& fn) {
+        try {
+            return fn();
+        } catch (const Diagnostic& d) {
+            if (d.code == "E_RUNTIME") notify_ast_panic();
+            throw;
+        }
+    }
+
     void check_loop_bound(const Expr& e, std::int64_t& iter, std::size_t mark) {
         if (!e.loop_bound) return;
         if (iter >= *e.loop_bound) {
+            notify_ast_panic();
             drain(mark);
             throw Diagnostic{e.pos, "E_RUNTIME",
                              "bounded loop exceeded iteration limit " + std::to_string(*e.loop_bound)};
@@ -910,6 +960,7 @@ private:
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
         const Type& type = info(iterable).type;
+        const bool is_slice = type.kind == Kind::Slice;
         const bool shared = type.shared_structure;
         Value sequence = co_await eval(iterable, env);
         if (!shared) adopt_at(base, sequence);
@@ -917,15 +968,26 @@ private:
         drain(iteration);
         const auto& patterns = e.arms.front().patterns;
         const bool range = type.kind == Kind::Range;
-        if (shared) sequence.object->retain_gap.finish(sequence.object->slots);
-        const std::int64_t past = range ? sequence.range.past : shared ?
-            static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
+        if (is_slice) {
+            if (sequence.slice->object) sequence.slice->object->retain_gap.finish(sequence.slice->object->slots);
+        } else if (shared) {
+            sequence.object->retain_gap.finish(sequence.object->slots);
+        }
+        const std::int64_t past = range ? sequence.range.past
+            : is_slice ? static_cast<std::int64_t>(sequence.slice->length)
+            : shared ? static_cast<std::int64_t>(sequence.object->slots.size())
+                     : type.length;
         std::int64_t iter = 0;
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
             check_loop_bound(e, iter, base);
             Value item;
             if (range) {
                 item.integer = static_cast<std::int32_t>(i);
+            } else if (is_slice) {
+                const auto& sl = *sequence.slice;
+                const std::size_t idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(i);
+                if (sl.object) item = sl.object->slots.at(idx);
+                else item = sl.items->at(sl.items->size() == 1 ? 0 : idx);
             } else if (shared) {
                 item = sequence.object->slots.at(i);
             } else if (sequence.object) {
@@ -937,7 +999,7 @@ private:
             Env local{&env, {}};
             const Pattern* pattern = selected(patterns, item);
             if (!pattern) throw std::logic_error("checked for pattern did not match");
-            drain(project(*pattern, item, local, iteration, shared));
+            drain(project(*pattern, item, local, iteration, shared || is_slice));
             try {
                 co_await eval(e.args.back(), local);
             } catch (LoopJump jump) {
@@ -984,9 +1046,24 @@ private:
         const ExprInfo& meta = info(e);
         if (meta.variant) co_return co_await construct(e, meta, env);
         if (meta.unit_result_argument) co_return co_await eval(e.args.front(), env);
+        if (meta.i8_literal) {
+            Value v;
+            v.i8 = *meta.i8_literal;
+            co_return v;
+        }
+        if (meta.i16_literal) {
+            Value v;
+            v.i16 = *meta.i16_literal;
+            co_return v;
+        }
         if (meta.i64_literal) {
             Value v;
             v.i64 = *meta.i64_literal;
+            co_return v;
+        }
+        if (meta.char_literal) {
+            Value v;
+            v.ch = *meta.char_literal;
             co_return v;
         }
         if (meta.f32_literal) {
@@ -1033,6 +1110,11 @@ private:
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
+            co_return v;
+        }
+        case Expr::Kind::Char: {
+            Value v;
+            v.ch = e.char_value;
             co_return v;
         }
         case Expr::Kind::If: {
@@ -1164,6 +1246,8 @@ private:
         }
         case Expr::Kind::Unary: {
             if (e.text == "&" || e.text == "&mut") {
+                if (meta.type.kind == Kind::Slice || meta.slice_source != ExprInfo::SliceSource::None)
+                    co_return co_await eval_slice_borrow(e, meta, env);
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -1177,7 +1261,11 @@ private:
             if (e.text == "!") {
                 v.boolean = !v.boolean;
             } else if (e.text == "~") {
-                if (meta.type.kind == Kind::Int32) {
+                if (meta.type.kind == Kind::Int8) {
+                    v.i8 = static_cast<std::int8_t>(~v.i8);
+                } else if (meta.type.kind == Kind::Int16) {
+                    v.i16 = static_cast<std::int16_t>(~v.i16);
+                } else if (meta.type.kind == Kind::Int32) {
                     v.integer = ~v.integer;
                 } else if (meta.type.kind == Kind::Int64) {
                     v.i64 = ~v.i64;
@@ -1191,10 +1279,14 @@ private:
                     v.u64 = ~v.u64;
                 }
             } else if (e.text == "-") {
-                if (meta.type.kind == Kind::Int32) {
-                    v.integer = eval_i32('-', 0, v.integer, e.pos);
+                if (meta.type.kind == Kind::Int8) {
+                    v.i8 = run_checked_int([&] { return eval_i8('-', 0, v.i8, e.pos); });
+                } else if (meta.type.kind == Kind::Int16) {
+                    v.i16 = run_checked_int([&] { return eval_i16('-', 0, v.i16, e.pos); });
+                } else if (meta.type.kind == Kind::Int32) {
+                    v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
                 } else if (meta.type.kind == Kind::Int64) {
-                    v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                    v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 } else if (meta.type.kind == Kind::Float32) {
                     v.number32 = -v.number32;
                 } else {
@@ -1239,17 +1331,27 @@ private:
                 writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 co_return Value{};
             }
-            Value next;
-            if (e.text == "=") next = co_await eval(e.args[1], env);
-            else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = co_await borrow(target.args.front(), env);
                 auto& parent = *receiver.object;
+                const std::size_t field_idx = info(target).field_index;
+                Value next;
+                if (e.text == "=") {
+                    next = co_await eval(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots.at(field_idx);
+                    const Value rhs_val = co_await eval(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
                 if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                const Value old = std::exchange(parent.slots.at(field_idx), std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
+            Value next;
+            if (e.text == "=") next = co_await eval(e.args[1], env);
+            else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
             if (next.object) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
@@ -1268,19 +1370,39 @@ private:
                 co_return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 co_return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 co_return v;
             }
             if (is_unsigned_integer(source)) {
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) co_return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(value);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
+                if (meta.type.kind == Kind::Char) v.ch = static_cast<std::uint32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
+                co_return v;
+            }
+            if (source == Kind::Char) {
+                if (meta.type.kind == Kind::UInt32) v.u32 = v.ch;
+                if (meta.type.kind == Kind::UInt64 || meta.type.kind == Kind::USize) v.u64 = v.ch;
+                co_return v;
+            }
+            if (source == Kind::Int8) {
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(v.i8);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i8);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i8);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i8);
+                co_return v;
+            }
+            if (source == Kind::Int16) {
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i16);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i16);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i16);
                 co_return v;
             }
             if (source == Kind::Int32) {
@@ -1384,8 +1506,23 @@ private:
         co_return Value{};
     }
 
+    Value read_slice_element(const Expr& e, const Value::SliceData& slice, std::int32_t index) {
+        if (index < 0 || index >= slice.length) {
+            fail(e.pos, "E_RUNTIME", "slice index out of bounds");
+        }
+        const std::size_t idx = static_cast<std::size_t>(slice.offset) + static_cast<std::size_t>(index);
+        if (slice.object) {
+            slice.object->retain_gap.finish(slice.object->slots);
+            return slice.object->slots.at(idx);
+        }
+        return slice.items->at(slice.items->size() == 1 ? 0 : idx);
+    }
+
     Value read_indexed_element(const Expr& e, const Value& receiver, std::int32_t index) {
         const Type& sequence = info(e.args[0]).type;
+        if (sequence.kind == Kind::Slice) {
+            return read_slice_element(e, *receiver.slice, index);
+        }
         if (sequence.kind == Kind::Struct) {
             // Vec: retain이 남긴 빈 구간을 먼저 정리하고, 원소를 옮기지 않고 빌린다.
             auto& entries = receiver.object->slots;
@@ -1432,6 +1569,23 @@ private:
             }
             const std::int32_t idx = indices[k];
             const Type& seq_type = info(step.args.front()).type;
+            if (seq_type.kind == Kind::Slice) {
+                const auto& sl = *containers[k].slice;
+                if (idx < 0 || idx >= sl.length) {
+                    fail(step.pos, "E_RUNTIME", "slice index out of bounds");
+                }
+                const std::size_t pos_idx = static_cast<std::size_t>(sl.offset) + static_cast<std::size_t>(idx);
+                if (sl.object) {
+                    auto& parent = *sl.object;
+                    parent.retain_gap.finish(parent.slots);
+                    if (written.object) written.object->owner = parent.children;
+                    const Value old = std::exchange(parent.slots.at(pos_idx), std::move(written));
+                    if (old.object) release(Owned{old.object, parent.children});
+                    return;
+                }
+                sl.items->at(pos_idx) = std::move(written);
+                return;
+            }
             if (seq_type.kind == Kind::Struct) {
                 auto& parent = *containers[k].object;
                 parent.retain_gap.finish(parent.slots);
@@ -1479,6 +1633,96 @@ private:
         const Value receiver = co_await borrow(e.args[0], env);
         const Value index = co_await eval(e.args[1], env);
         co_return read_indexed_element(e, receiver, index.integer);
+    }
+
+    coop::Routine<Value> eval_slice_borrow(const Expr& e, const ExprInfo&, Env& env) {
+        const Expr& operand = e.args.front();
+        const bool has_range = operand.kind == Expr::Kind::Index && operand.args.size() == 2 &&
+                               operand.args[1].kind == Expr::Kind::Range;
+        const Expr& base = has_range ? operand.args[0] : operand;
+        const bool is_mut = e.text == "&mut";
+        const Type& base_type = info(base).type;
+        Value base_val;
+        if (is_mut && base_type.kind == Kind::Array && !is_owned(base_type)) {
+            const Expr* root_expr = nullptr;
+            const auto steps = index_assign_steps(base, root_expr);
+            const std::size_t len = static_cast<std::size_t>(base_type.length);
+            if (steps.empty()) {
+                Local* local = env.find(root_expr->text);
+                if (local->value.items->size() != len || local->value.items.use_count() > 1) {
+                    local->value.items = local->value.items->size() == 1
+                        ? std::make_shared<std::vector<Value>>(len, local->value.items->front())
+                        : std::make_shared<std::vector<Value>>(*local->value.items);
+                }
+                base_val = local->value;
+            } else {
+                std::vector<Value> containers(steps.size() + 1);
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = co_await borrow(*root_expr, env);
+                for (std::size_t k = 0; k < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        const Value idx_val = co_await eval(step.args[1], env);
+                        indices[k] = idx_val.integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const Value& leaf = containers.back();
+                Value updated;
+                updated.items = leaf.items->size() == 1
+                    ? std::make_shared<std::vector<Value>>(len, leaf.items->front())
+                    : std::make_shared<std::vector<Value>>(*leaf.items);
+                Value holder = updated;
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(holder));
+                base_val = std::move(updated);
+            }
+        } else {
+            base_val = co_await borrow(base, env);
+        }
+        std::shared_ptr<std::vector<Value>> items;
+        std::shared_ptr<Object> object;
+        std::int32_t base_offset = 0;
+        std::int32_t base_len = 0;
+        if (base_type.kind == Kind::Array) {
+            base_len = base_type.length;
+            object = base_val.object;
+            items = base_val.items;
+        } else if (base_type.kind == Kind::Struct && base_type.structure && base_type.structure->vector_element) {
+            object = base_val.object;
+            object->retain_gap.finish(object->slots);
+            base_len = static_cast<std::int32_t>(object->slots.size());
+        } else {
+            const auto& parent = *base_val.slice;
+            items = parent.items;
+            object = parent.object;
+            if (object) object->retain_gap.finish(object->slots);
+            base_offset = parent.offset;
+            base_len = parent.length;
+        }
+        std::int32_t lo = 0;
+        std::int32_t hi = base_len;
+        bool inclusive = false;
+        if (has_range) {
+            const Expr& range = operand.args[1];
+            inclusive = is_inclusive_range(range.text);
+            std::size_t arg_idx = 0;
+            if (!range.range_open_start) {
+                lo = (co_await eval(range.args[arg_idx++], env)).integer;
+            }
+            if (!range.range_open_end) {
+                hi = (co_await eval(range.args[arg_idx++], env)).integer;
+            }
+        }
+        const bool ok = inclusive ? (lo >= 0 && hi >= lo && hi < base_len)
+                                  : (lo >= 0 && hi >= lo && hi <= base_len);
+        if (!ok) fail(e.pos, "E_RUNTIME", "slice range out of bounds");
+        const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
+        Value out;
+        out.slice = std::make_shared<Value::SliceData>(
+            Value::SliceData{std::move(items), std::move(object), base_offset + lo, new_len});
+        co_return out;
     }
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -1972,11 +2216,17 @@ private:
             }
         }
         if (meta.discarded_async_call) co_return Value{};
+        if (sync_eval_depth_ < sync_expression_limit && is_sync_fn(*meta.callee))
+            co_return call_sync(*meta.callee, std::move(args), e.pos);
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
     coop::Routine<Value> clone_runtime_value(Value src, Type type, Position pos) {
-        if (!is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
+        if (type.kind == Kind::Phi) {
+            if (!type.element) co_return src;
+            co_return co_await clone_runtime_value(std::move(src), *type.element, pos);
+        }
+        if (type.kind == Kind::PatientId || !is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
             co_return src;
         }
         if (is_arc(type)) {
@@ -2040,8 +2290,7 @@ private:
             // 여기서 자식 호출을 평가하기 전에 가로챈다.
             co_return co_await eval_spawn(e, env);
         }
-        const bool consume_receiver = ((meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
-                                       is_owned(info(e.args[0]).type)) ||
+        const bool consume_receiver = meta.method == Method::PhiReveal || meta.method == Method::PhiMap ||
             meta.method == Method::CellIntoInner || meta.method == Method::MutexIntoInner ||
             meta.method == Method::RwLockIntoInner;
         Value receiver = consume_receiver ? co_await eval(e.args[0], env)
@@ -2056,7 +2305,8 @@ private:
                 receiver = receiver.object->arc->box->slots.front();
             }
         }
-        if (meta.method == Method::VecClone || meta.method == Method::OptionClone) {
+        if (meta.method == Method::VecClone || meta.method == Method::OptionClone ||
+            meta.method == Method::PhiClone) {
             const Type recv_type = info(e.args[0]).type;
             Value cloned = co_await clone_runtime_value(std::move(receiver), recv_type, e.pos);
             co_return cloned;
@@ -2538,9 +2788,40 @@ private:
         case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
         case Method::VecMap: case Method::VecFilter: case Method::VecClone: case Method::VecIsEmpty:
         case Method::VecPop: case Method::VecClear: case Method::VecFold:
-        case Method::VecAny: case Method::VecAll: case Method::OptionClone:
+        case Method::VecAny: case Method::VecAll: case Method::OptionClone: case Method::PhiClone:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
+        case Method::SliceLen: {
+            Value len;
+            len.integer = receiver.slice->length;
+            co_return len;
+        }
+        case Method::SliceIsEmpty: {
+            Value empty;
+            empty.boolean = receiver.slice->length == 0;
+            co_return empty;
+        }
+        case Method::SliceGet: {
+            const std::int32_t idx = args.front().integer;
+            const auto& sl = *receiver.slice;
+            if (idx < 0 || idx >= sl.length) {
+                co_return make_variant(meta.type.structure, 1, {});
+            }
+            Value elem = read_slice_element(e, sl, idx);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
+        case Method::SliceFirst: {
+            const auto& sl = *receiver.slice;
+            if (sl.length == 0) co_return make_variant(meta.type.structure, 1, {});
+            Value elem = read_slice_element(e, sl, 0);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
+        case Method::SliceLast: {
+            const auto& sl = *receiver.slice;
+            if (sl.length == 0) co_return make_variant(meta.type.structure, 1, {});
+            Value elem = read_slice_element(e, sl, sl.length - 1);
+            co_return make_variant(meta.type.structure, 0, {std::move(elem)});
+        }
         case Method::CheckedConvert:
         case Method::RoundConvert: {
             const bool round = meta.method == Method::RoundConvert;
@@ -2605,56 +2886,79 @@ private:
     }
 
     Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
-        Value v;
-        if (result == Kind::Int32) {
-            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
-                                          : eval_i32(op.front(), left.integer, right.integer, pos);
+        try {
+            Value v;
+            if (result == Kind::Int8) {
+                v.i8 = is_bitwise_op(op) ? eval_i8_bit(op, left.i8, right.i8, pos)
+                                         : eval_i8(op.front(), left.i8, right.i8, pos);
+                return v;
+            }
+            if (result == Kind::Int16) {
+                v.i16 = is_bitwise_op(op) ? eval_i16_bit(op, left.i16, right.i16, pos)
+                                          : eval_i16(op.front(), left.i16, right.i16, pos);
+                return v;
+            }
+            if (result == Kind::Int32) {
+                v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
+                                              : eval_i32(op.front(), left.integer, right.integer, pos);
+                return v;
+            }
+            if (result == Kind::Int64) {
+                v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
+                                          : eval_i64(op.front(), left.i64, right.i64, pos);
+                return v;
+            }
+            if (result == Kind::UInt8) {
+                v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
+                return v;
+            }
+            if (result == Kind::UInt16) {
+                v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
+                return v;
+            }
+            if (result == Kind::UInt32) {
+                v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
+                                          : eval_u32(op.front(), left.u32, right.u32, pos);
+                return v;
+            }
+            if (result == Kind::UInt64) {
+                v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
+                                          : eval_u64(op.front(), left.u64, right.u64, pos);
+                return v;
+            }
+            if (result == Kind::USize) {
+                v.u64 = is_bitwise_op(op) ? eval_usize_bit(op, left.u64, right.u64, pos)
+                                          : eval_usize(op.front(), left.u64, right.u64, pos);
+                return v;
+            }
+            if (result == Kind::Float32) {
+                if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
+                v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
+                                    "the result of `" + std::string(op) + "`");
+                return v;
+            }
+            if (op == "+") v.number = left.number + right.number;
+            else if (op == "-") v.number = left.number - right.number;
+            else if (op == "*") v.number = left.number * right.number;
+            else {
+                if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
+                v.number = left.number / right.number;
+            }
+            v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
             return v;
+        } catch (const Diagnostic& d) {
+            if (d.code == "E_RUNTIME") notify_ast_panic();
+            throw;
         }
-        if (result == Kind::Int64) {
-            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
-                                      : eval_i64(op.front(), left.i64, right.i64, pos);
-            return v;
-        }
-        if (result == Kind::UInt8) {
-            v.u8 = eval_u8_bit(op, left.u8, right.u8, pos);
-            return v;
-        }
-        if (result == Kind::UInt16) {
-            v.u16 = eval_u16_bit(op, left.u16, right.u16, pos);
-            return v;
-        }
-        if (result == Kind::UInt32) {
-            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
-                                      : eval_u32(op.front(), left.u32, right.u32, pos);
-            return v;
-        }
-        if (result == Kind::UInt64) {
-            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
-                                      : eval_u64(op.front(), left.u64, right.u64, pos);
-            return v;
-        }
-        if (result == Kind::Float32) {
-            if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
-            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
-                                "the result of `" + std::string(op) + "`");
-            return v;
-        }
-        if (op == "+") v.number = left.number + right.number;
-        else if (op == "-") v.number = left.number - right.number;
-        else if (op == "*") v.number = left.number * right.number;
-        else {
-            if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
-            v.number = left.number / right.number;
-        }
-        v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
-        return v;
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
+        if (kind == Kind::Int8) return compare_numbers(op, left.i8, right.i8);
+        if (kind == Kind::Int16) return compare_numbers(op, left.i16, right.i16);
         if (kind == Kind::Int32 || kind == Kind::JobPriority || kind == Kind::RoundingMode)
             return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64 || kind == Kind::RawPtr) return compare_numbers(op, left.i64, right.i64);
+        if (kind == Kind::Char) return compare_numbers(op, left.ch, right.ch);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
         if (kind == Kind::Float32) return compare_numbers(op, left.number32, right.number32);
@@ -2689,125 +2993,231 @@ private:
 
     // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
 
-    bool is_sync_expr(const Expr& e, std::unordered_set<const Function*>& visiting) {
-        switch (e.kind) {
-        case Expr::Kind::Scope:
-        case Expr::Kind::Timeout:
-        case Expr::Kind::Await:
-        case Expr::Kind::AsyncMove:
-            return false;
-        case Expr::Kind::For:
-            if (e.for_await) return false;
-            break;
-        default:
-            break;
-        }
-        const auto it = analysis_.exprs.find(&e);
-        if (it != analysis_.exprs.end()) {
-            const ExprInfo& meta = it->second;
-            if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
-                meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
-                meta.builtin == Builtin::RwLockNew ||
-                (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) return false;
-            if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef || meta.type.kind == Kind::Channel)
-                return false;
-            switch (meta.method) {
-            case Method::Spawn:
-            case Method::SpawnJob:
-            case Method::ChannelSend:
-            case Method::ChannelRecv:
-            case Method::CellGet:
-            case Method::CellSet:
-            case Method::CellReplace:
-            case Method::CellIntoInner:
-            case Method::VecSwapRemove:
-            case Method::MutexLock:
-            case Method::MutexTryLock:
-            case Method::MutexIsPoisoned:
-            case Method::MutexClearPoison:
-            case Method::MutexIntoInner:
-            case Method::RwLockRead:
-            case Method::RwLockTryRead:
-            case Method::RwLockWrite:
-            case Method::RwLockTryWrite:
-            case Method::RwLockIsPoisoned:
-            case Method::RwLockClearPoison:
-            case Method::RwLockIntoInner:
-            case Method::GuardGet:
-            case Method::GuardSet:
-            case Method::GuardReplace:
-            case Method::NextJob:
-            case Method::AtomicLoad:
-            case Method::AtomicStore:
-            case Method::VecRetain:
-            case Method::PhiMap:
-            case Method::OptionMap:
-            case Method::OptionIsSome:
-            case Method::OptionIsNone:
-            case Method::OptionUnwrapOr:
-            case Method::OptionAndThen:
-            case Method::ResultMap:
-            case Method::ResultMapOr:
-            case Method::ResultIsOk:
-            case Method::ResultIsErr:
-            case Method::ResultUnwrapOr:
-            case Method::ResultAndThen:
-            case Method::ResultMapErr:
-            case Method::VecMap:
-            case Method::VecFilter:
-            case Method::VecClone:
-            case Method::VecIsEmpty:
-            case Method::VecPop:
-            case Method::VecClear:
-            case Method::VecFold:
-            case Method::VecAny:
-            case Method::VecAll:
-            case Method::OptionClone:
-                return false;
-            default:
-                break;
-            }
-            if (meta.callee != nullptr) {
-                if (meta.callee->is_async) return false;
-                if (!visiting.contains(meta.callee) && !is_sync_fn_impl(*meta.callee, visiting)) return false;
-            }
-        }
-        for (const Expr& arg : e.args) {
-            if (!is_sync_expr(arg, visiting)) return false;
-        }
-        for (const Statement& st : e.body) {
-            if (!is_sync_stmt(st, visiting)) return false;
-        }
-        return true;
-    }
-
-    bool is_sync_stmt(const Statement& st, std::unordered_set<const Function*>& visiting) {
-        for (const Expr& v : st.values) {
-            if (!is_sync_expr(v, visiting)) return false;
-        }
-        return true;
-    }
-
-    bool is_sync_fn_impl(const Function& fn, std::unordered_set<const Function*>& visiting) {
-        if (fn.is_async) return false;
-        const auto cached = sync_fn_cache_.find(&fn);
-        if (cached != sync_fn_cache_.end()) return cached->second;
-        visiting.insert(&fn);
-        bool ok = true;
-        for (const Statement& st : fn.body) {
-            if (!is_sync_stmt(st, visiting)) { ok = false; break; }
-        }
-        visiting.erase(&fn);
-        sync_fn_cache_.emplace(&fn, ok);
-        return ok;
-    }
-
     bool is_sync_fn(const Function& fn) {
         if (fn.is_async) return false;
-        const auto cached = sync_fn_cache_.find(&fn);
-        if (cached != sync_fn_cache_.end()) return cached->second;
-        std::unordered_set<const Function*> visiting;
-        return is_sync_fn_impl(fn, visiting);
+        if (const auto cached = sync_fn_cache_.find(&fn); cached != sync_fn_cache_.end())
+            return cached->second;
+
+        struct SyncClassifier {
+            struct Frame {
+                const Function* node = nullptr;
+                std::size_t idx = 0;
+                std::size_t low = 0;
+                bool ok = true;
+                std::vector<const Function*> edges;
+                std::size_t edge_pos = 0;
+            };
+
+            Interpreter& self_;
+            std::size_t next_index_ = 0;
+            std::unordered_map<const Function*, std::size_t> index_;
+            std::unordered_map<const Function*, bool> node_ok_;
+            std::vector<const Function*> tarjan_stack_;
+            std::unordered_set<const Function*> on_stack_;
+            std::vector<Frame> dfs_frames_;
+
+            explicit SyncClassifier(Interpreter& self) : self_(self) {}
+
+            static bool is_async_method(Method method) {
+                switch (method) {
+                case Method::Spawn:
+                case Method::SpawnJob:
+                case Method::ChannelSend:
+                case Method::ChannelRecv:
+                case Method::CellGet:
+                case Method::CellSet:
+                case Method::CellReplace:
+                case Method::CellIntoInner:
+                case Method::VecSwapRemove:
+                case Method::MutexLock:
+                case Method::MutexTryLock:
+                case Method::MutexIsPoisoned:
+                case Method::MutexClearPoison:
+                case Method::MutexIntoInner:
+                case Method::RwLockRead:
+                case Method::RwLockTryRead:
+                case Method::RwLockWrite:
+                case Method::RwLockTryWrite:
+                case Method::RwLockIsPoisoned:
+                case Method::RwLockClearPoison:
+                case Method::RwLockIntoInner:
+                case Method::GuardGet:
+                case Method::GuardSet:
+                case Method::GuardReplace:
+                case Method::NextJob:
+                case Method::AtomicLoad:
+                case Method::AtomicStore:
+                case Method::VecRetain:
+                case Method::PhiMap:
+                case Method::OptionMap:
+                case Method::OptionIsSome:
+                case Method::OptionIsNone:
+                case Method::OptionUnwrapOr:
+                case Method::OptionAndThen:
+                case Method::ResultMap:
+                case Method::ResultMapOr:
+                case Method::ResultIsOk:
+                case Method::ResultIsErr:
+                case Method::ResultUnwrapOr:
+                case Method::ResultAndThen:
+                case Method::ResultMapErr:
+                case Method::VecMap:
+                case Method::VecFilter:
+                case Method::VecClone:
+                case Method::VecIsEmpty:
+                case Method::VecPop:
+                case Method::VecClear:
+                case Method::VecFold:
+                case Method::VecAny:
+                case Method::VecAll:
+                case Method::OptionClone:
+                case Method::PhiClone:
+                case Method::SliceLen:
+                case Method::SliceIsEmpty:
+                case Method::SliceGet:
+                case Method::SliceFirst:
+                case Method::SliceLast:
+                    return true;
+                default:
+                    return false;
+                }
+            }
+
+            void push_frame(const Function* node) {
+                const std::size_t idx = next_index_++;
+                index_.emplace(node, idx);
+                tarjan_stack_.push_back(node);
+                on_stack_.insert(node);
+
+                bool ok = !node->is_async;
+                if (const auto sig_it = self_.analysis_.signatures.find(node);
+                    sig_it != self_.analysis_.signatures.end()) {
+                    if (sig_it->second.result.kind == Kind::Slice ||
+                        std::ranges::any_of(sig_it->second.params,
+                                            [](const Type& p) { return p.kind == Kind::Slice; })) {
+                        ok = false;
+                    }
+                }
+
+                std::vector<const Function*> edges;
+                std::unordered_set<const Function*> seen_edges;
+                auto add_edge = [&](const Function* dep) {
+                    if (dep == nullptr) return;
+                    if (dep->is_async) {
+                        ok = false;
+                        return;
+                    }
+                    if (const auto cached = self_.sync_fn_cache_.find(dep);
+                        cached != self_.sync_fn_cache_.end()) {
+                        if (!cached->second) ok = false;
+                        return;
+                    }
+                    if (seen_edges.insert(dep).second) edges.push_back(dep);
+                };
+
+                std::vector<const Expr*> expr_worklist;
+                for (const Statement& st : node->body) {
+                    for (const Expr& v : st.values) expr_worklist.push_back(&v);
+                }
+                while (!expr_worklist.empty()) {
+                    const Expr* e = expr_worklist.back();
+                    expr_worklist.pop_back();
+                    if (e->closure_async) ok = false;
+                    switch (e->kind) {
+                    case Expr::Kind::Scope:
+                    case Expr::Kind::Timeout:
+                    case Expr::Kind::Await:
+                    case Expr::Kind::AsyncMove:
+                        ok = false;
+                        break;
+                    case Expr::Kind::For:
+                        if (e->for_await) ok = false;
+                        break;
+                    default:
+                        break;
+                    }
+                    const auto it = self_.analysis_.exprs.find(e);
+                    if (it != self_.analysis_.exprs.end()) {
+                        const ExprInfo& meta = it->second;
+                        if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise ||
+                            meta.builtin == Builtin::CellNew || meta.builtin == Builtin::MutexNew ||
+                            meta.builtin == Builtin::RwLockNew ||
+                            (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) {
+                            ok = false;
+                        }
+                        if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
+                            meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
+                            meta.slice_source != ExprInfo::SliceSource::None) {
+                            ok = false;
+                        }
+                        if (is_async_method(meta.method)) ok = false;
+                        add_edge(meta.callee);
+                        for (const auto& entry : meta.default_arguments) add_edge(entry.second);
+                    }
+                    for (const Expr& arg : e->args) expr_worklist.push_back(&arg);
+                    for (const Statement& st : e->body) {
+                        for (const Expr& v : st.values) expr_worklist.push_back(&v);
+                    }
+                }
+                dfs_frames_.push_back(Frame{node, idx, idx, ok, std::move(edges), 0});
+            }
+
+            void run(const Function& root) {
+                push_frame(&root);
+                while (!dfs_frames_.empty()) {
+                    Frame& top = dfs_frames_.back();
+                    if (top.edge_pos < top.edges.size()) {
+                        const Function* dep = top.edges[top.edge_pos++];
+                        if (const auto cached = self_.sync_fn_cache_.find(dep);
+                            cached != self_.sync_fn_cache_.end()) {
+                            if (!cached->second) top.ok = false;
+                            continue;
+                        }
+                        if (!index_.contains(dep)) {
+                            push_frame(dep);
+                            continue;
+                        }
+                        if (on_stack_.contains(dep)) {
+                            top.low = std::min(top.low, index_.at(dep));
+                        }
+                        continue;
+                    }
+                    const Function* node = top.node;
+                    const std::size_t idx = top.idx;
+                    const std::size_t low = top.low;
+                    const bool ok = top.ok;
+                    node_ok_[node] = ok;
+                    dfs_frames_.pop_back();
+                    if (low == idx) {
+                        std::vector<const Function*> scc;
+                        bool scc_ok = true;
+                        for (;;) {
+                            const Function* member = tarjan_stack_.back();
+                            tarjan_stack_.pop_back();
+                            on_stack_.erase(member);
+                            scc.push_back(member);
+                            if (!node_ok_.at(member)) scc_ok = false;
+                            if (member == node) break;
+                        }
+                        for (const Function* member : scc) self_.sync_fn_cache_.emplace(member, scc_ok);
+                    }
+                    if (!dfs_frames_.empty()) {
+                        Frame& parent = dfs_frames_.back();
+                        parent.low = std::min(parent.low, low);
+                        if (const auto cached = self_.sync_fn_cache_.find(node);
+                            cached != self_.sync_fn_cache_.end()) {
+                            if (!cached->second) parent.ok = false;
+                        } else if (!ok) {
+                            parent.ok = false;
+                        }
+                    }
+                }
+            }
+        };
+
+        SyncClassifier classifier(*this);
+        classifier.run(fn);
+        return sync_fn_cache_.at(&fn);
     }
 
     Value call_sync(const Function& fn, std::vector<Value> args, Position pos) {
@@ -3124,6 +3534,8 @@ private:
         case Kind::Int32: scalar_kind = 3; break;
         case Kind::Int64: scalar_kind = 4; break;
         case Kind::Float32: scalar_kind = 5; break;
+        case Kind::Int8: scalar_kind = 6; break;
+        case Kind::Int16: scalar_kind = 7; break;
         default: break;
         }
         const auto parsed = parse_decimal_scalar(input_text, scalar_kind);
@@ -3145,6 +3557,8 @@ private:
                                     {make_variant(parse_error_type().structure, 1, {})});
             }
             switch (range.base.kind) {
+            case Kind::Int8: scalar.i8 = static_cast<std::int8_t>(*parsed); break;
+            case Kind::Int16: scalar.i16 = static_cast<std::int16_t>(*parsed); break;
             case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
             case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
             case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
@@ -3156,7 +3570,52 @@ private:
         return make_variant(meta.type.structure, 0, {scalar});
     }
 
+    Value eval_live_io_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        live_io::Scalars scalars{};
+        live_io::Resources resources{};
+        std::array<std::shared_ptr<Object>, 4> kept_objects{};
+        std::string text;
+        std::string extra;
+        bool has_text = false;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            Value value = (i < meta.borrowed_args.size() && meta.borrowed_args[i])
+                ? borrow_sync(arg, env)
+                : eval_sync(arg, env);
+            scalars[i] = value.integer;
+            if (info(arg).type.kind == Kind::Text) {
+                if (!has_text) { text = std::move(value.text); has_text = true; }
+                else extra = std::move(value.text);
+            }
+            if (value.object) {
+                resources[i] = value.object->resource.get();
+                if (i < kept_objects.size()) kept_objects[i] = std::move(value.object);
+            }
+        }
+        if (live_io::may_block(meta.live_op)) out_.flush();
+        try {
+            auto result = live_io::call(meta.live_op, scalars, resources, text, extra);
+            if (result.resource) {
+                Value value = own(nullptr, {});
+                value.object->resource = std::move(result.resource);
+                return value;
+            }
+            Value value;
+            value.integer = result.integer;
+            if (result.has_i64) value.i64 = result.integer64;
+            if (result.text) value.text = std::move(*result.text);
+            return value;
+        } catch (const live_io::Error& error) {
+            fail(e.pos, "E_RUNTIME", error.what());
+        } catch (const std::bad_alloc&) {
+            fail(e.pos, "E_RUNTIME", "binary I/O allocation failed");
+        }
+    }
+
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.builtin == Builtin::LiveIo && !live_io::is_async_socket_op(meta.live_op)) {
+            return eval_live_io_sync(e, meta, env);
+        }
         if (meta.builtin == Builtin::CodeParse) {
             const Value input = eval_sync(e.args.front(), env);
             const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
@@ -3170,8 +3629,9 @@ private:
             const Value input = eval_sync(e.args.front(), env);
             return eval_bounded_range_from_str(meta, input.text);
         }
-        if (meta.builtin == Builtin::None && meta.callee != nullptr && !meta.closure &&
-            meta.default_arguments.empty() && !meta.arc_receiver && !meta.discarded_async_call) {
+        if (sync_eval_depth_ < sync_expression_limit && meta.builtin == Builtin::None &&
+            meta.callee != nullptr && !meta.closure && meta.default_arguments.empty() &&
+            !meta.arc_receiver && !meta.discarded_async_call) {
             std::vector<Value> args(e.args.size());
             for (std::size_t i = 0; i < e.args.size(); ++i) {
                 const Expr& arg = e.args[i];
@@ -3191,13 +3651,15 @@ private:
     Value eval_sync(const Expr& e, Env& env) {
         // 동기 평가 한 번에 여러 C++ 스택 프레임을 쓴다. 깊은 식이나 재귀 호출은
         // 코루틴으로 이어서 평가한다. Salus 호출 한도와 소멸자 예비는 Depth가 그대로 센다.
-        constexpr int sync_expression_limit = 128;
         if (sync_eval_depth_ >= sync_expression_limit) return eval(e, env).sync();
         const ScopedCount nesting(sync_eval_depth_);
         const ExprInfo& meta = info(e);
         if (meta.variant) return eval(e, env).sync();
         if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
+        if (meta.i8_literal) { Value v; v.i8 = *meta.i8_literal; return v; }
+        if (meta.i16_literal) { Value v; v.i16 = *meta.i16_literal; return v; }
         if (meta.i64_literal) { Value v; v.i64 = *meta.i64_literal; return v; }
+        if (meta.char_literal) { Value v; v.ch = *meta.char_literal; return v; }
         if (meta.f32_literal) { Value v; v.number32 = *meta.f32_literal; return v; }
         if (meta.unsigned_literal) return make_unsigned(*meta.unsigned_literal, scalar_storage_kind(meta.type));
         if (meta.i32_literal) { Value v; v.integer = *meta.i32_literal; return v; }
@@ -3215,6 +3677,11 @@ private:
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
+            return v;
+        }
+        case Expr::Kind::Char: {
+            Value v;
+            v.ch = e.char_value;
             return v;
         }
         case Expr::Kind::Number: {
@@ -3301,15 +3768,19 @@ private:
             if (e.text == "*") return v;
             if (e.text == "!") v.boolean = !v.boolean;
             else if (e.text == "~") {
-                if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
+                if (meta.type.kind == Kind::Int8) v.i8 = static_cast<std::int8_t>(~v.i8);
+                else if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(~v.i16);
+                else if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
                 else if (meta.type.kind == Kind::Int64) v.i64 = ~v.i64;
                 else if (meta.type.kind == Kind::UInt8) v.u8 = static_cast<std::uint8_t>(~v.u8);
                 else if (meta.type.kind == Kind::UInt16) v.u16 = static_cast<std::uint16_t>(~v.u16);
                 else if (meta.type.kind == Kind::UInt32) v.u32 = ~v.u32;
                 else v.u64 = ~v.u64;
             } else if (e.text == "-") {
-                if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
-                else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
+                if (meta.type.kind == Kind::Int8) v.i8 = run_checked_int([&] { return eval_i8('-', 0, v.i8, e.pos); });
+                else if (meta.type.kind == Kind::Int16) v.i16 = run_checked_int([&] { return eval_i16('-', 0, v.i16, e.pos); });
+                else if (meta.type.kind == Kind::Int32) v.integer = run_checked_int([&] { return eval_i32('-', 0, v.integer, e.pos); });
+                else if (meta.type.kind == Kind::Int64) v.i64 = run_checked_int([&] { return eval_i64('-', 0, v.i64, e.pos); });
                 else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
                 else v.number = -v.number;
             }
@@ -3350,17 +3821,27 @@ private:
                 writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 return Value{};
             }
-            Value next;
-            if (e.text == "=") next = eval_sync(e.args[1], env);
-            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = borrow_sync(target.args.front(), env);
                 auto& parent = *receiver.object;
+                const std::size_t field_idx = info(target).field_index;
+                Value next;
+                if (e.text == "=") {
+                    next = eval_sync(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots.at(field_idx);
+                    const Value rhs_val = eval_sync(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
                 if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                const Value old = std::exchange(parent.slots.at(field_idx), std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }
+            Value next;
+            if (e.text == "=") next = eval_sync(e.args[1], env);
+            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             Local& local = *env.find(target.text);
             if (next.object) {
                 release(std::exchange(owned_.at(local.owner_slot), Owned{}));
@@ -3377,19 +3858,39 @@ private:
                 return v;
             }
             if (meta.i32_scale != 1) {
-                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                v.integer = run_checked_int([&] { return eval_i32_scale(v.integer, meta.i32_scale, e.pos); });
                 return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                v.i64 = run_checked_int([&] { return eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos); });
                 return v;
             }
             if (is_unsigned_integer(source)) {
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(value);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
+                if (meta.type.kind == Kind::Char) v.ch = static_cast<std::uint32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
+                return v;
+            }
+            if (source == Kind::Char) {
+                if (meta.type.kind == Kind::UInt32) v.u32 = v.ch;
+                if (meta.type.kind == Kind::UInt64 || meta.type.kind == Kind::USize) v.u64 = v.ch;
+                return v;
+            }
+            if (source == Kind::Int8) {
+                if (meta.type.kind == Kind::Int16) v.i16 = static_cast<std::int16_t>(v.i8);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i8);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i8);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i8);
+                return v;
+            }
+            if (source == Kind::Int16) {
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(v.i16);
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.i16);
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(v.i16);
                 return v;
             }
             if (source == Kind::Int32) {
@@ -3417,6 +3918,7 @@ private:
     bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
+    static constexpr int sync_expression_limit = 128;
     int sync_eval_depth_ = 0;
     std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
     std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.

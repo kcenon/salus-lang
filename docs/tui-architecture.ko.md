@@ -42,7 +42,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 
 ### 3.2 Tier 1 — `salus::live_io` 최소 확장(`term::*`) 기반 인터랙티브 TUI
 
-`compiler/prototype/runtime/live_io.hpp`의 `salus::live_io::Op`와 `Kind`에 `Terminal` 선형 리소스 1종과 6개 내장 연산을 추가합니다. `live_io` 계층을 공유하므로 AST(`typeck/engine.cpp`), MIR(`mir/mir_vm.cpp`), LLVM 네이티브(`codegen/mir_llvm.cpp` + `runtime/native_live_io.cpp`) 세 실행 엔진에 일관된 ABI로 연결됩니다.
+`compiler/prototype/runtime/live_io.hpp`의 `salus::live_io::Op`와 `Kind`에 `Terminal` 선형 리소스 1종과 7개 내장 연산을 추가합니다. `live_io` 계층을 공유하므로 AST(`typeck/engine.cpp`), MIR(`mir/mir_vm.cpp`), LLVM 네이티브(`codegen/mir_llvm.cpp` + `runtime/native_live_io.cpp`) 세 실행 엔진에 일관된 ABI로 연결됩니다.
 
 ## 4. `term::*` 내장 API 명세
 
@@ -58,12 +58,13 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 |---|---|---|---|
 | `term::is_tty() -> i32` | `TermIsTty` | 아니오 | `stdin`과 `stdout`이 모두 대화형 TTY이면 `1`, 파이프/리다이렉션이면 `0`. |
 | `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` self-pipe 생성 및 단일 활성 `Terminal` 세션 가드 적용. TTY가 아니거나 이미 활성 세션이 있으면 런타임 오류. |
-| `term::cols(t: &mut Terminal) -> i32` | `TermCols` | 아니오 | 현재 터미널 가로 칸 수(`1..=1000`). 조회 실패 시 기본값 `80`. |
-| `term::rows(t: &mut Terminal) -> i32` | `TermRows` | 아니오 | 현재 터미널 세로 줄 수(`1..=500`). 조회 실패 시 기본값 `24`. |
+| `term::cols(t: &mut Terminal) -> i32` | `TermCols` | 아니오 | 현재 터미널 가로 칸 수(`1..=1000`, 기본값 `80`). `salus.tui::Buffer`는 셀 버퍼 크기를 `1..=240`으로 별도 클램핑합니다. |
+| `term::rows(t: &mut Terminal) -> i32` | `TermRows` | 아니오 | 현재 터미널 세로 줄 수(`1..=500`, 기본값 `24`). `salus.tui::Buffer`는 셀 버퍼 크기를 `1..=120`으로 별도 클램핑합니다. |
 | `term::write(t: &mut Terminal, buf: &mut Bytes) -> i32` | `TermWrite` | 예 (`may_block`) | `buf`의 바이트를 `stdout`에 개행 없이 기록하고 즉시 `flush`. 기록한 바이트 수 반환, 실패 시 음수 오류 코드. |
 | `term::read_event(t: &mut Terminal, timeout_ms: i32) -> i32` | `TermReadEvent` | 예 (`may_block`) | 최대 `timeout_ms` 밀리초 동안 `poll`로 입력·리사이즈를 대기하고 정규화된 이벤트 코드(`i32`)를 반환. |
+| `term::close(t: Terminal) -> void` | `TermClose` | 아니오 | 선형 `Terminal` 소유권을 소비해 명시적으로 종료하고 커서·주 화면·저장된 `termios`를 즉시 복구합니다. |
 
-자원 정리는 별도 `Op` 열거값 대신 결정론적 RAII 해제(`LiveDrop` / `~TerminalResource()`)로 수행되어 스코프 종료 또는 unwinding 시 커서(`\x1b[?25h`), 주 화면(`\x1b[?1049l`), 저장된 `termios`를 자동 복구합니다.
+명시적 종료(`term::close`) 외에 스코프 종료·조기 반환·unwinding 시에도 결정론적 RAII 해제(`LiveDrop` / `~TerminalResource()`)가 동작해 커서(`\x1b[?25h`), 주 화면(`\x1b[?1049l`), 저장된 `termios`를 자동 복구합니다.
 
 ### 4.3 `term::read_event` 정규화 이벤트 코드
 
@@ -110,7 +111,7 @@ Salus TUI는 **결정론적 UI 모델 계층**과 **얇은 터미널 백엔드 �
 | 단계 | 작업 내용 | 검증 기준 |
 |---|---|---|
 | **Phase 1 (Tier 0)** | 컴파일러 변경 없이 순수 Salus + ANSI 프레임 버퍼 기반 TUI 예제 3종 작성 (`med_ops_tui`, `icu_dashboard_tui`, `viewer_state_tui`) | `salus verify`, `test_examples.py` 3-엔진 일치, `doccheck --syntax` |
-| **Phase 2 (Tier 1 런타임)** | `compiler/prototype/runtime/live_io.{hpp,cpp}`, `typeck/engine.cpp`, `mir/mir_vm.cpp`, `codegen/mir_llvm.cpp`, `runtime/native_live_io.cpp`에 `term::*` 6개 연산과 `Terminal` 선형 리소스 추가 | AST/MIR/네이티브 단위·계약 테스트, 패닉 시 터미널 원복 검증 |
+| **Phase 2 (Tier 1 런타임)** | `compiler/prototype/runtime/live_io.{hpp,cpp}`, `typeck/engine.cpp`, `mir/mir_vm.cpp`, `codegen/mir_llvm.cpp`, `runtime/native_live_io.cpp`에 `term::*` 7개 연산과 `Terminal` 선형 리소스 추가 | AST/MIR/네이티브 단위·계약 테스트, 패닉 시 터미널 원복 검증 |
 | **Phase 3 (인터랙티브 TUI)** | `term::*` 기반 풀스크린 인터랙티브 TUI 샘플(`med_ops_tui` 확장, 실시간 모니터링 대시보드) 및 TTY smoke test 추가 | `salus verify` + 가상 PTY(`pty.openpty`) 통합 테스트 |
 
 ## 7. 풀스크린 고정 레이아웃 TUI 실행 화면

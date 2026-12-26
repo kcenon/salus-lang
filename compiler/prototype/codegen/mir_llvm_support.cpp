@@ -15,11 +15,13 @@ namespace salus::mir::llvm_detail {
 std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
-    case Type::I32: case Type::U32: return "i32";
-    case Type::I64: case Type::U64: return "i64";
-    case Type::RawPtr: return "ptr";
+    case Type::I8:
     case Type::U8: return "i8";
+    case Type::I16:
     case Type::U16: return "i16";
+    case Type::I32: case Type::U32: case Type::Char: return "i32";
+    case Type::I64: case Type::U64: case Type::USize: return "i64";
+    case Type::RawPtr: return "ptr";
     case Type::Range: return "[3 x i64]";
     case Type::F64: return "double";
     case Type::F32: return "float";
@@ -29,6 +31,7 @@ std::string llvm_type(Type type) {
     case Type::PatientId: return "ptr";
     case Type::CellRef: return "ptr";
     case Type::Array: return "ptr";
+    case Type::Slice: return "{ ptr, i32, i32 }";
     case Type::Struct: return "ptr";
     case Type::Channel:
     case Type::TaskScope:
@@ -166,6 +169,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
         {write_u32, "declare void @salus_write_u32(i32)"},
         {write_u64, "declare void @salus_write_u64(i64)"},
+        {write_char, "declare void @salus_write_char(i32)"},
         {write_i64, "declare void @salus_write_i64(i64)"},
         {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
         {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
@@ -197,10 +201,16 @@ void RuntimeUse::emit(std::ostream& out) const {
         {array_retain, "declare void @salus_array_retain(ptr)"},
         {array_release, "declare void @salus_array_release(ptr)"},
         {array_for_write, "declare ptr @salus_array_for_write(ptr, i32, i32)"},
+        {array_slice,
+         "declare ptr @salus_array_slice_data(ptr, i32, i32)\n"
+         "declare i32 @salus_array_slice_stride(ptr)"},
         {owned_new, "declare ptr @salus_owned_new(i32, ptr, ptr, i32, i32)"},
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
         {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+        {object_slice,
+         "declare ptr @salus_object_slice_data(ptr, i32, i32)\n"
+         "declare i32 @salus_object_slice_stride()"},
         {arc, "declare ptr @salus_arc_wrap(ptr)"},
         {arc, "declare ptr @salus_arc_clone(ptr)"},
         {arc, "declare ptr @salus_arc_borrow(ptr)"},
@@ -266,9 +276,11 @@ void RuntimeUse::emit(std::ostream& out) const {
         {native_main, "declare i32 @salus_native_main(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
         {tasks_main_native_result, "declare i32 @salus_tasks_main_native_result(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
         {native_main_result, "declare i32 @salus_native_main_result(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
+        {tasks_main_result, "declare i32 @salus_tasks_main_result(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr)"},
         {tasks_main_result_release, "declare i32 @salus_tasks_main_result_release(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr)"},
         {native_main_release, "declare i32 @salus_native_main_release(i32, ptr, ptr)"},
         {native_main_result_release, "declare i32 @salus_native_main_result_release(i32, ptr, ptr)"},
+        {release_harden, "declare void @salus_release_harden()"},
         {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
         {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
         {scope_expired, "declare i32 @salus_scope_expired(i32)"},

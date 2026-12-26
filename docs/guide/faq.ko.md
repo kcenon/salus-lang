@@ -25,7 +25,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 사용할 수 없습니다. 의료기기 소프트웨어, 실제 환자 데이터, 운영 환경에 사용해서는 안 됩니다. 근거는 다음과 같습니다.
 
 - 공식 단계가 P3(`G0`·`G1`·`G2` 통과, `G3`·`G3b`·`G4` 미완료)입니다.
-- `spec/claims.ko.md`의 보장 항목(Claim) 78개 중 프로토타입 범위에서 "증거 있음(Evidenced)" 상태가 19건, "시험함(범위 명시)"이 6건이며 53건은 "설계만" 상태입니다. "증거 있음" 역시 제품 인증 바이너리가 아니라 프로토타입 범위의 검증 기준입니다.
+- `spec/claims.ko.md`의 보장 항목(Claim) 78개 중 프로토타입 범위에서 "증거 확보(Evidenced)" 상태가 19건, "시험함(범위 명시)"이 6건이며 53건은 "설계만" 상태입니다. "증거 확보" 역시 제품 인증 바이너리가 아니라 프로토타입 범위의 검증 기준입니다.
 - 실제 참가자 실험과 의료 도메인·규제 전문가의 검토는 0건입니다.
 - 인증된 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`)는 아직 존재하지 않습니다(현재의 독립 C99 shim과 `kcenon` 어댑터는 합성 데이터용 프로토타입 런타임 계층입니다).
 - 문법과 동작에 대한 호환성 보장이 없습니다.
@@ -50,7 +50,7 @@ Salus를 처음 접할 때 자주 나오는 질문을 모았습니다. 세부 �
 
 ### `[CL-01]` 같은 태그는 무엇인가요?
 
-보장 항목(Claim)에 붙인 식별자입니다. "항상 이렇다"고 단정하는 보장 문장마다 [Claim Ledger](../../spec/claims.ko.md)에 조건, 한계, 검증 수단, 현재 상태를 기록해 둡니다. 태그가 붙은 문장은 제품이 만족하고자 하는 보장 항목이며, 현재 시점에 실제로 성립하는지는 Claim Ledger의 상태 열(설계만 → 시험함 → 증거 있음)을 통해 확인할 수 있습니다.
+보장 항목(Claim)에 붙인 식별자입니다. "항상 이렇다"고 단정하는 보장 문장마다 [Claim Ledger](../../spec/claims.ko.md)에 조건, 한계, 검증 수단, 현재 상태를 기록해 둡니다. 태그가 붙은 문장은 제품이 만족하고자 하는 보장 항목이며, 현재 시점에 실제로 성립하는지는 Claim Ledger의 상태 열(설계만 → 시험함 → 증거 확보)을 통해 확인할 수 있습니다.
 
 ### 라이선스는 무엇인가요?
 
@@ -122,7 +122,7 @@ MIR lowering 패스가 해당 구문을 아직 lowering하지 못하는 경우�
 
 인증된 제품용 의료 라이브러리는 아직 없습니다. README와 설계 문서의 `med.hl7`·`med.fhir`·`med.pacs` 예제는 설계 설명용 예시입니다. 프로토타이핑과 합성 데이터 검증을 위해 저장소에서는 다음 구성 요소를 제공합니다.
 
-- `runtime/abi/salus_rt_*.h` 8종 헤더 뒤의 독립 C99 런타임 shim(`stdlib/salus/*_shim.c`)과 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(`runtime/adapters/kcenon_*.cpp`): TLS/HTTPS, SQLite WAL, DICOM Part 10·PS3.15 비식별화, HL7 v2/MLLP, 프레이밍, 감사·로그 관찰성 지원. [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)
+- `runtime/abi/salus_rt_*.h` 9종 헤더 뒤의 독립 C99 런타임 shim(`stdlib/salus/*_shim.c`), 내장 암호화 C ABI(`libsalus_rt.a`), 선택형 `kcenon` C++20/C++23 정적 링크 어댑터(`runtime/adapters/kcenon_*.cpp`): TLS/HTTPS, SQLite WAL, DICOM Part 10·PS3.15 비식별화, HL7 v2/MLLP, 프레이밍, 감사·로그 관찰성 지원. [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)
 - HL7 ADT A01을 수신해 ACK·FHIR Patient·감사 기록을 생성하는 사전 점검(dry run). [M2 A01](../prereg/m2-a01-equivalence.ko.md)
 - DICOM 루프백 실습(C-ECHO, 비압축 CT C-STORE, Study Root C-FIND·C-MOVE·C-GET) 및 DICOM/FHIR/3D 수용 예제 7종. [예제 모음](../../examples/README.ko.md) · [`examples/dicom/`](../../examples/dicom/README.ko.md)
 

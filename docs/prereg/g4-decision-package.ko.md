@@ -24,8 +24,8 @@
 
 | 외부 검토 항목 | 제출 산출물 (`evidence/`) | 통과 기준 (G4) | 판정 입력란 |
 |---|---|---|---|
-| 외부 규제 전문가(RA) 검토 (G4 ①) | 안전 매뉴얼, 적격성 검증 키트(`tools/qualification_kit.py`), `evidence-manifest.json`, `sbom.cdx.json` | Class A/B SOUP·도구 근거 차단 사항 0건 | [ ] 통과 / [ ] 보완 |
-| 외부 침투 시험 (G4 ③) | [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) §2 (`PT-01..PT-05`), `salus build --release` 바이너리, `med.ops` 운영자 경계 API, HL7/FHIR/DICOM 수신기 | 미해결 치명·높음 취약점 0건 | [ ] 통과 / [ ] 보완 |
+| 외부 규제 전문가(RA) 검토 (G4 ①) | 안전 매뉴얼, 적격성 검증 키트(`tools/qualification_kit.py`), `manifest.json`, `sbom.cdx.json` | Class A/B SOUP·도구 근거 차단 사항 0건 | [ ] 통과 / [ ] 보완 |
+| 외부 침투 시험 (G4 ③) | [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) §2 (`PT-01..PT-05`), `salus build --release` 바이너리, `tools/quarantine_cli.py`, `salus audit`/`seal` 경계, HL7/FHIR/DICOM 수신기(비제품 Python `med.ops` 모형은 `#516`/`#531`에서 퇴역) | 미해결 치명·높음 취약점 0건 | [ ] 통과 / [ ] 보완 |
 | 도메인 검토자 승인 (G4 ④) | [g4-security-medical-review.ko.md](g4-security-medical-review.ko.md) §3 (`MED-01..MED-07`), A01 인터페이스 엔진·영상 게이트웨이 인수 근거, M5 볼륨 테스트 세트(`#28`) | v1 의료 기능 전체 승인 | [ ] 통과 / [ ] 보완 |
 
 ## 3. P1a ~ v1 전 단계 완료 근거 추적표 (`#32`)

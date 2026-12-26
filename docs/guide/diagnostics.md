@@ -100,6 +100,14 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 
 `check` and AST execution succeed, but `run --engine mir`, `build`, and `debug` cannot lower that construct yet. Use the AST interpreter (`salus run`), or rewrite the indicated construct into a supported form.
 
+### E_PROFILE — Safety class profile rule violation
+
+Triggered by `#![safety_class(A|B|C)]` profile rules:
+
+- Importing a lower safety-class module from a higher-class module (for example Class B importing Class A `salus.net`) — isolate lower-class boundaries in the permitted class or align module classes.
+- Calling `dev::*` or `#[test]` functions from product code — move development helpers behind tests or `dev` modules.
+- Class C profile restrictions: using `async fn`/`task::*`, explicit `panic()`, `.unwrap()`/`.expect()`, recursion, bare `f32`/`f64` fields in exported types, dynamic allocation/formatting outside `#[init]`, calling `#[init]` inside loops or non-`#[init]`/`main` functions, or loops without static bounds or `#[bounded(N)]`. Note that `unsafe` blocks inside Class C report `E_TYPE` and forbidden plaintext network primitives report `E_PHI`.
+
 ## Module and Project Diagnostics
 
 | Code | Cause | Fix |
@@ -109,10 +117,11 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 | `E_MODULE_CYCLE` | Modules import each other in a cycle | Extract the shared part into a third module |
 | `E_MODULE_PRIVATE` | Accessed a non-`export`ed item or private field of another module | Mark the definition `export` or go through a public function |
 | `E_MODULE_QUALIFIER` | A qualifier (alias or last segment) collides with another import or a built-in name (`io`, `text`, etc.) | Assign an alias with `import … as alias;` |
-| `E_PROJECT` | A `.salproj` directive is misspelled or duplicated | Specify `entry`, `checks`, and `requirements` at most once each |
+| `E_MODULE_UNSUPPORTED` | Unsupported module operation: aliasing/selective-importing/re-exporting built-in `std`/`med` libraries, using local imports on directory-less `--stdin` / `repl` / `trace --impact`, or outdated debug editor protocol | Remove alias/selective/re-export syntax on built-in modules, supply a real file/project root, or negotiate editor `sources` support |
+| `E_PROJECT` | A `.salproj` directive is misspelled, unknown, or duplicated | Use only supported directives (`entry`, `checks`, `requirements`, `runtime_backend`, `kcenon_adapters`, `report`, `report_format`) at most once each |
 | `E_PROJECT_IO` | Cannot read the `.salproj` file (exit code 2) | Check the file path |
 
-## Test and Traceability Diagnostics
+## Test, Traceability, Evidence & Sealed Diagnostics
 
 | Code | Cause | Fix |
 |---|---|---|
@@ -122,6 +131,22 @@ A value wrapped in `Phi::new(…)` was passed to `io::println`, `log::info`, `f"
 | `E_TRACE_TEST` | No test has `#[verifies]` for that ID | Annotate a test with `#[verifies]` |
 | `E_TRACE_PUBLIC` | A public implementation function lacks `#[req]` | Link it to a requirement |
 | `E_TRACE_CONFLICT` | The same ID was declared with conflicting kinds or hazards | Unify the declarations |
+| `E_TRACE_IO` · `E_TRACE_EMPTY` · `E_TRACE_INVENTORY` · `E_TRACE_DUPLICATE_TEST_ID` | Requirements/source file could not be read, contained no IDs, had invalid inventory syntax, or declared duplicate `test_id` | Fix file path, add trace IDs, fix inventory lines, or make `test_id` values unique |
+| `E_TRACE_EVIDENCE` · `E_TRACE_EVIDENCE_UNKNOWN_ID` · `E_TRACE_EVIDENCE_FAILED` | External `--evidence` report failed schema validation, referenced an unknown ID, or reported a non-passing result | Regenerate valid evidence JSON with known IDs and passing checks |
+| `E_IMPACT_GIT` | `salus trace --impact` failed to inspect Git history/diff | Run inside a valid Git worktree with accessible base commits |
+| `E_EVIDENCE_USABILITY` | `salus evidence` detected missing or invalid `usability_notes` fields (`formative_usability`, `representative_user_participants`, `residual_use_risks`, `manufacturer_duties`) | Provide complete IEC 62366 usability metadata in the evidence input |
+| `E_SEALED_TTL` · `E_SEALED_EXPIRED` | `salus seal`/`unseal` retention was outside `1..=90` days, metadata was malformed, or the sealed bundle's TTL expired | Specify `--retention` in `1..=90` days or purge the expired sealed diagnostic bundle |
+
+## Lint and Runtime Warnings
+
+| Code | Cause | Fix |
+|---|---|---|
+| `W_MED_UNSAFE_BLOCK` | `salus lint` flagged an `unsafe` block requiring clinical safety review before release | Review the FFI/pointer boundary and record sign-off in the release audit manifest |
+| `W_MED_FLOAT_EQ` | `salus lint` flagged direct `==` / `!=` comparison on floating-point values | Compare the absolute difference against an explicit tolerance |
+| `W_MED_PHI_REVEAL_TO_OUTPUT` | `salus lint` flagged `.reveal(...)` passed directly to `io::println` or `log::info` | Route through an explicit display/masking policy instead of logging revealed plaintext |
+| `W_MED_PLAINTEXT_NO_REASON` | `salus lint` flagged `#[allow(plaintext)]` with a missing or whitespace-only `reason = "..."` | Supply a non-empty `reason = "..."` explaining network isolation and device controls |
+| `W_MED_MIXED_SAFETY_CLASS` | `salus lint` flagged multiple IEC 62304 safety classes linked in one program (`CL-13`) | Segregate classes across OS/process boundaries or align `#![safety_class(...)]` directives |
+| `W_FP_ENV` | Native runtime detected that an `extern "C"` call mutated the x87/SSE/FPSR rounding mode or FTZ/DAZ state and restored the previous environment | Inspect the foreign C function and restore floating-point state before returning |
 
 ## Runtime Diagnostics: E_RUNTIME
 

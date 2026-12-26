@@ -45,8 +45,10 @@ breakpoint on line 9
 | `reload` | Hot-swap saved function bodies during execution |
 | `q` | Quit |
 
-- Strings and protected values are masked as `<masked>` in variable views so patient information is not exposed in the debugger UI.
-- Composite values such as tuples and `Option` show their type with `<opaque>` as the value (`maybe: Option<i32> = <opaque>`). Extract inner values into scalar locals to inspect them.
+- Stop and step messages include the active task and frame (`(task 1, frame 1)`) for inspecting concurrent execution; there is no separate CLI `threads` command.
+
+- Strings and protected values are masked as `<masked>` in variable views so patient information is not exposed in the debugger UI (including nested string fields; `--show-strings` reveals non-PHI strings while keeping `Phi<T>` masked).
+- Scalar types (`i64`, `u32`, `f32`), ranges, structs, enums, `Option`, `Result`, tuples, fixed arrays, `Vec`, and `Arc` display structurally in `locals`; only zero-field nominal markers/guards, closures, opaque runtime resources, and opaque synchronization primitives such as `AtomicI32` display as `<opaque>`.
 - Conditional breakpoint example: `b 4 hit 1 if n == 0` stops on the first visit where the condition is true.
 - To inspect values at the moment of a panic, enter `panic on` first and then `c`.
 
@@ -56,7 +58,7 @@ While paused at a breakpoint, you can edit and save a function's **body** and en
 
 ### In VS Code
 
-Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically. [Extension Guide](../../editors/vscode/README.md#inspecting-values-at-breakpoints)
+Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically when `salus.debug.reloadOnSave` is enabled (disabled by default; manual **Apply Modified Function Bodies** is also available). [Extension Guide](../../editors/vscode/README.md#inspecting-values-at-breakpoints)
 
 ## Recording and Replay
 

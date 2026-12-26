@@ -12,23 +12,24 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정론적 
 
 | 비교 기준 | 독립 C99 shim (`기본값`) | 선택형 `kcenon` C++20/C++23 어댑터 (`--backend kcenon`) |
 |---|---|---|
-| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | 정적 어댑터 아카이브 6종(`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
+| **정적 아카이브** | `libsalus_rt.a`(C++20 런타임 코어 소스 23개 + `monocypher.c`) + 자동 컴파일 `stdlib/salus/*_shim.c` 5종 | 정적 어댑터 아카이브 6종(`libsalus_rt_kcenon_{pool,container,observability,db,net,pacs}.a`) + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`, 전역 C++20 + `pacs_bridge` C++23) |
 | **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL `3.0+` / SQLite3 C 라이브러리만 사용) | `kcenon` 9개 저장소 (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`, `network`는 OpenSSL `>= 3.5` 필요) |
 | **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
 
-## 런타임 C ABI 표면 (`runtime/abi/` 헤더 8종)
+## 런타임 C ABI 표면 (`runtime/abi/` 헤더 9종)
 
 | 단계 | C ABI 헤더 | Salus 표준 라이브러리 / 역할 | 독립 기본 구현 | 선택형 `kcenon` 어댑터 |
 | --- | --- | --- | --- | --- |
 | R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
-| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
+| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` (`salus_rt_db_open_wal_exclusive` · `SALUS_DB_ERR_LOCKED = -9` 포함) | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL + POSIX `fcntl` 잠금) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 | R6 (문자셋) | `runtime/abi/salus_rt_ksx1001.h` | KS X 1001 (`ISO 2022 IR 149`) BMP 변환 도우미 | `pacs_bridge_shim.c`에서 직접 포함 | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` |
 | 공통 | `runtime/abi/salus_rt_sha256.h` | 공용 FIPS 180-4 SHA-256 및 RFC 2104 HMAC-SHA256 | 독립 C99 shim·컴파일러 코어에서 직접 포함 | `kcenon_logger_monitoring_adapter.cpp`, `kcenon_pacs_bridge_adapter.cpp` |
+| 내장 | `runtime/abi/salus_rt_crypto.h` | `stdlib/salus/crypto.sal`(BLAKE2b·SHA-256·HMAC·CSPRNG·XChaCha20-Poly1305 AEAD·`ct_eq`) | `compiler/prototype/runtime/native_text.cpp` (`libsalus_rt.a` + `monocypher.c`) | 내장 `libsalus_rt.a` C ABI 공유(별도 어댑터 불필요) |
 
 ## 브랜치 추적(`main` 기본값·SHA 고정) 및 SOUP 출처 증명(Provenance)
 
@@ -69,6 +70,7 @@ salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.s
 
 ## 공통 불변식
 
-1. **`extern "C"` 경계에서 C++ 예외 전파 완전 차단**: 모든 어댑터는 C++ 예외를 내부에서 포착해 단순한 음수 오류 코드로 변환합니다.
-2. **독립 기본 라이브러리 `libsalus_rt.a`**: 외부 라이브러리 없이 빌드되므로 CI, 크로스 컴파일, 결정론적 리플레이에 영향을 주지 않습니다.
-3. **의료 안전 경계와 주장 상태**: `CL-09`(필수 연산별 네트워크 타임아웃; 동기 연결 `getaddrinfo()` 및 P3 목표 유휴·keepalive 타이머 제외)는 `spec/claims.ko.md` 기준 `증거 확보(프로토타입 범위)` 상태입니다. 프로토타입 C ABI 경계 테스트에서는 로그 마스킹(`CL-04` 설계 목표), 감사·로그 채널 분리(`CL-10` 설계 목표), 원시 SQLite WAL `SIGKILL` 크래시 복구(`CL-29` 설계 목표)를 함께 검증하지만, `CL-04`·`CL-10`·`CL-29` 주장은 전체 언어·제품 종단 간 검증 완료 전까지 `설계만(Design only)` 상태를 유지합니다.
+1. **`extern "C"` 경계에서 C++ 예외 전파 완전 차단**: 모든 어댑터는 C++ 예외를 내부에서 포착해 단순한 음수 오류 코드로 변환합니다. 문자열을 반환하는 AEAD 보조 함수(`native_text.cpp`의 `salus_rt_crypto_aead_*`) 역시 `extern "C"` 내부에서 모든 C++ 예외를 포착하고 음수 길이와 길이가 양수인 널 associated-data·평문 포인터를 거부해(`ad == nullptr && ad_len == 0`은 빈 AD로 허용, 봉인 실패 시 `""`, 개봉 입력/할당 실패 시 `"0:invalid_input"` / `"0:oom"` 반환) 호출 간 스레드 로컬 평문 버퍼를 소거합니다.
+2. **결정론적 종료 정리 및 유계 future 회수 (`ADR-015`)**: 정상(비워커) 프로세스 종료 시 6개 `kcenon` 어댑터 모두 함수 지역 정적 레지스트리 소멸자에서 열린 핸들을 정리하며(스레드 풀·TLS 핸들·PACS 서버는 LIFO `std::atexit` 핸들러로 전역 런타임 종료 전에 우선 정리), `kcenon_thread_pool.cpp`와 독립 런타임 `native_rt_pool.cpp` / `CpuJobPool` 모두 풀 워커 스레드 자신이 `std::exit`를 호출한 경우(예: `spawn_parallel` 작업의 스택 풀기 중 이중 패닉) 자기 자신에 대한 join 교착을 막기 위해 레지스트리 소멸을 건너뛰며, 자기 자신의 워커 스레드에서 호출된 `salus_rt_pool_destroy` 및 `CpuJobPool::try_shut_down`을 `SALUS_RT_ERR_INVALID` / `false`로 거부하고 2단계 레지스트리 종료(배출된 모든 풀을 먼저 중지·join한 뒤 슬롯 객체 해제)를 수행하며 비자기(non-own) `salus_rt_pool_destroy` 호출에서는 슬롯 참조를 유지한 채 워커 스레드를 동기적으로 join해 동시 조회 워커가 소멸 후 풀에 접근하지 않도록 보장합니다. `CpuJobPool`은 `salus_rt_pool_wait`로 완료된 `kcenon::thread` job future를 회수해 무제한 누적을 방지합니다.
+3. **독립 기본 라이브러리 `libsalus_rt.a`**: 외부 라이브러리 없이 빌드되므로 CI, 크로스 컴파일, 결정론적 리플레이에 영향을 주지 않습니다.
+4. **의료 안전 경계와 주장 상태**: `CL-09`(필수 연산별 네트워크 타임아웃; 동기 연결 `getaddrinfo()` 및 P3 목표 유휴·keepalive 타이머 제외)는 `spec/claims.ko.md` 기준 `증거 확보(프로토타입 범위)` 상태입니다. 프로토타입 C ABI 경계 테스트에서는 로그 마스킹(`CL-04` 설계 목표), 감사·로그 채널 분리(`CL-10` 설계 목표), 원시 SQLite WAL `SIGKILL` 크래시 복구(`CL-29` 설계 목표)를 함께 검증하지만, `CL-04`·`CL-10`·`CL-29` 주장은 전체 언어·제품 종단 간 검증 완료 전까지 `설계만(Design only)` 상태를 유지합니다.

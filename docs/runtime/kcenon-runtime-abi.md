@@ -16,23 +16,24 @@ under `runtime/abi/`:
 
 | Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20/C++23 Adapters (`--backend kcenon`) |
 |---|---|---|
-| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | Six static adapter archives (`libsalus_rt_kcenon_{pool,container,observability,db,network,pacs}.a`) + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
+| **Static Archive** | `libsalus_rt.a` (23 C++20 runtime core `.cpp` sources + `monocypher.c`) + 5 auto-compiled `stdlib/salus/*_shim.c` files | Six static adapter archives (`libsalus_rt_kcenon_{pool,container,observability,db,net,pacs}.a`) + ecosystem archives (`runtime/adapters/kcenon_*.cpp`, global C++20 + C++23 for `pacs_bridge`) |
 | **External C++ Deps** | Zero external C++ dependencies (OpenSSL `3.0+` / SQLite3 C libs only) | 9 `kcenon` repos (`common`, `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`; OpenSSL `>= 3.5` for `network`) |
 | **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
 | **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
 
-## Runtime C ABI Surface (8 Headers under `runtime/abi/`)
+## Runtime C ABI Surface (9 Headers under `runtime/abi/`)
 
 | Phase | C ABI Header | Salus Stdlib / Role | Standalone Implementation | Opt-in `kcenon` Adapter |
 | --- | --- | --- | --- | --- |
 | R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/runtime/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
 | R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL `3.0+`) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`, OpenSSL `>= 3.5`) |
 | R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
-| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
+| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` (incl. `salus_rt_db_open_wal_exclusive` / `SALUS_DB_ERR_LOCKED = -9`) | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL + POSIX `fcntl` lock) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
 | R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
 | R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
 | R6 (Charset) | `runtime/abi/salus_rt_ksx1001.h` | KS X 1001 (`ISO 2022 IR 149`) BMP lookup helper | Included by `pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` |
 | Shared | `runtime/abi/salus_rt_sha256.h` | Shared FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 | Included by standalone C99 shims & compiler core | `kcenon_logger_monitoring_adapter.cpp`, `kcenon_pacs_bridge_adapter.cpp` |
+| Built-in | `runtime/abi/salus_rt_crypto.h` | `stdlib/salus/crypto.sal` (BLAKE2b, SHA-256, HMAC, CSPRNG, XChaCha20-Poly1305 AEAD, `ct_eq`) | `compiler/prototype/runtime/native_text.cpp` (`libsalus_rt.a` + `monocypher.c`) | Uses built-in `libsalus_rt.a` C ABI (no override needed) |
 
 ## Branch Tracking (`main` Default & Locked SHAs) & SOUP Provenance
 
@@ -78,7 +79,14 @@ Live-linked integration tests covering all 6 domains live in `tests/prototype/te
 ## Cross-Cutting Invariants
 
 1. **Zero C++ exceptions across `extern "C"`**: every adapter catches all C++
-   exceptions and translates them into negative flat status codes.
-2. **Default standalone `libsalus_rt.a`**: builds with zero external libraries
+   exceptions and translates them into negative flat status codes. String-returning
+   AEAD helpers (`salus_rt_crypto_aead_*` in `native_text.cpp`) likewise catch all
+   C++ exceptions inside `extern "C"`, reject negative lengths and non-zero null
+   associated-data/plaintext pointers (returning `""` on seal failure or
+   `"0:invalid_input"` / `"0:oom"` on open failure while allowing `ad == nullptr`
+   with `ad_len == 0`), and wipe thread-local plaintext buffers across
+   invocations.
+2. **Deterministic shutdown teardown & bounded futures (`ADR-015`)**: on normal (non-worker) process exit, all six `kcenon` adapters drain open handles cleanly through function-local static registry destructors (with LIFO `std::atexit` handlers stopping thread pools, TLS handles, and PACS servers before global runtime teardown). Both `kcenon_thread_pool.cpp` and standalone `native_rt_pool.cpp` / `CpuJobPool` guard worker-initiated `std::exit` (for example, a double panic while unwinding a `spawn_parallel` task) by leaving registry storage undestroyed so the exiting worker cannot self-join, reject `salus_rt_pool_destroy` and `CpuJobPool::try_shut_down` when invoked from a worker thread belonging to that pool (`SALUS_RT_ERR_INVALID` / `false`), perform two-pass registry teardown (stopping and joining all drained pools before releasing slot objects), and synchronously join pool workers inside non-own `salus_rt_pool_destroy` while retaining the slot reference so concurrent worker handle lookups cannot outlive teardown. `CpuJobPool` reaps completed `kcenon::thread` job futures via `salus_rt_pool_wait` without unbounded growth.
+3. **Default standalone `libsalus_rt.a`**: builds with zero external libraries
    so CI, cross-compilation, and deterministic replay remain unaffected.
-3. **Medical safety boundaries and claim status**: `CL-09` (mandatory per-operation network timeouts; excluding blocking `getaddrinfo()` in sync connect paths and target P3 idle/keepalive timers) is `Evidenced` (prototype scope) in `spec/claims.md`. Prototype C ABI boundary tests also exercise log redaction (`CL-04` design target), audit channel separation (`CL-10` design target), and raw SQLite WAL `SIGKILL` recovery (`CL-29` design target), while `CL-04`, `CL-10`, and `CL-29` remain `Design only` in `spec/claims.md` pending end-to-end language/product verification.
+4. **Medical safety boundaries and claim status**: `CL-09` (mandatory per-operation network timeouts; excluding blocking `getaddrinfo()` in sync connect paths and target P3 idle/keepalive timers) is `Evidenced` (prototype scope) in `spec/claims.md`. Prototype C ABI boundary tests also exercise log redaction (`CL-04` design target), audit channel separation (`CL-10` design target), and raw SQLite WAL `SIGKILL` recovery (`CL-29` design target), while `CL-04`, `CL-10`, and `CL-29` remain `Design only` in `spec/claims.md` pending end-to-end language/product verification.

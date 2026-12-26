@@ -1,0 +1,7 @@
+module slices_decl_reject;
+
+struct BadField {
+    s: &[i32]; // expect-error: E_TYPE a field cannot have slice type `&[i32]`
+}
+
+fn main() {}

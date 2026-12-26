@@ -63,6 +63,7 @@ struct RuntimeUse {
     bool write_i32_quantity = false;
     bool write_u32 = false;
     bool write_u64 = false;
+    bool write_char = false;
     bool write_i64 = false;
     bool write_i64_quantity = false;
     bool duration_from_seconds = false;
@@ -92,10 +93,12 @@ struct RuntimeUse {
     bool array_retain = false;
     bool array_release = false;
     bool array_for_write = false;
+    bool array_slice = false;
     bool owned_new = false;
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool object_slice = false;
     bool arc = false;
     bool vector_len = false;
     bool vector_append = false;
@@ -138,9 +141,11 @@ struct RuntimeUse {
     bool native_main = false;
     bool tasks_main_native_result = false;
     bool native_main_result = false;
+    bool tasks_main_result = false;
     bool tasks_main_result_release = false;
     bool native_main_release = false;
     bool native_main_result_release = false;
+    bool release_harden = false;
     bool result_checked = false;
     bool located = false;
     bool timed_open = false;

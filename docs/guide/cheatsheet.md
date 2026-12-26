@@ -25,9 +25,10 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Other primitive types | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | Conversions | `n as i64` when lossless; `u8::try_from(n)` (`Result`) when lossy |
 | Arrays | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
+| Slices | `&[T]` / `&mut [T]` · `&a[lo..hi]`, `&a[..=end]`, `&a[..]`, `&a`, `&mut v` · `len()`, `is_empty()`, `get(i)`, `first()`, `last()` |
 | Remainder | `a % b` · `n %= 10` (unitless `i32`, `i64`, `u32`, or `u64` of matching type; sign follows the left operand: `-7 % 3` is `-1`) |
 | Tuples | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
-| Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read-only), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
+| Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read/write via `var`/`&mut`), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | Optional values | `T?` or `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
 | Errors | `Result<T, E>` (`E` defaults to `Error`) · `Ok(v)`, `Err(e)` · `f()?` · `let _ = f();` |
 | String interpolation | `f"{name}: {count}"` |
@@ -61,6 +62,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Destructor | `~Guard() { … }` |
 | Type parameter | `struct Tagged<T> { value: T; }` → `Tagged::<i32> { value: 7 }` |
 | Enum | `enum Job { Idle, Queued(i32), Held { count: i32, retry: bool } }` → `Job::Queued(3)` |
+| Type alias | `type DoseMg = f64[mg];` · module or local alias to any non-closure type (supports forward refs; checks cycles) |
 
 ## Safety Types
 
@@ -73,7 +75,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Coordinate frames | `Point3::<Lps>::new(x, y, z)` · `Affine::<Ras, Lps>::flip_xy() * p` |
 | Range types | `type HeartRate = u16 in 0..=350;` · `HeartRate::new(v)` (`Result`) · `HeartRate::of(60)` (constant) |
 | Code systems | `loinc!("2345-7")` · `snomed!("22298006")` · `kcd!("I21.9", edition: 9)` |
-| Protected values | `Phi::new("…")`. Passing to output, logs, or interpolation triggers `E_PHI` |
+| Protected values | `Phi::new("…")` (non-`Copy`; explicit duplication via pure `.clone()`). Passing to output, logs, or interpolation triggers `E_PHI` |
 | Borrowing | `fn f(series: &Series)` → `f(&series)` |
 | Shared ownership | `Arc::new(v)` · `handle.clone()` |
 
@@ -108,6 +110,7 @@ Supported units (31 curated atoms + unitless `1`): `ug` (`mcg`), `mg`, `g`, `kg`
 | Attribute | Target |
 |---|---|
 | `#[test]` | Zero-argument test function |
+| `#[test_only]` | Test/dev-only `fn`, `struct`, `enum`, `type`, `const`, or method (blocked in product code; stripped in `--release`) |
 | `#[req("ID")]` | Function implementing a requirement |
 | `#[risk_control("ID", hazard = "HZ-…")]` | Function implementing a risk control |
 | `#[verifies("ID", …)]` | Test verifying those IDs |

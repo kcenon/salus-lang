@@ -55,7 +55,7 @@ constexpr unsigned help_interval = 4096;
 struct PoolExecution {
     const std::atomic_bool& stop;
     const ScheduleRun* schedule;
-    CpuJobPool* pool;
+    bool yield_ordered;
     unsigned worker;
     unsigned remaining = help_interval;
 };
@@ -80,11 +80,11 @@ struct JobChoice {
 void poll_pool_job() {
     if (!active_job) return;
     auto& job = *active_job;
-    if (job.stop.load(std::memory_order_relaxed)) throw DiscardedJob{};
-    if (job.pool && --job.remaining == 0) {
+    if (job.stop.load(std::memory_order_acquire)) throw DiscardedJob{};
+    if (job.yield_ordered && --job.remaining == 0) {
         job.remaining = help_interval;
-        job.pool->yield_for_awaited(job.worker);
-        if (job.stop.load(std::memory_order_relaxed)) throw DiscardedJob{};
+        CpuJobPool::yield_current_worker_for_awaited(job.worker);
+        if (job.stop.load(std::memory_order_acquire)) throw DiscardedJob{};
     }
 }
 
@@ -451,12 +451,12 @@ Scheduler::Task* Scheduler::next_pool_job() {
 }
 
 static auto kernel_callback(const std::shared_ptr<PoolTicket>& ticket, const std::shared_ptr<JobResult>& job,
-                            ScheduleRun* schedule, bool measure, CpuJobPool* ordered_pool,
+                            ScheduleRun* schedule, bool measure, bool ordered_pool,
                             std::atomic<std::size_t>& waiting) {
     return [fn = std::exchange(ticket->kernel, {}), ticket, job, schedule, measure, ordered_pool,
             &waiting](CpuJobPool::Claim claim) {
         PoolExecution execution{ticket->stop, ticket->allow_ahead ? nullptr : schedule,
-                                ticket->allow_ahead ? ordered_pool : nullptr, claim.worker};
+                                ticket->allow_ahead && ordered_pool, claim.worker};
         struct Restore {
             PoolExecution* previous;
             ~Restore() { active_job = previous; }
@@ -473,7 +473,7 @@ static auto kernel_callback(const std::shared_ptr<PoolTicket>& ticket, const std
 }
 
 void Scheduler::dispatch_pool_job(Task& t) {
-    auto callback = kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, nullptr, waiting_jobs_);
+    auto callback = kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, false, waiting_jobs_);
     t.pooled->result = pool_->submit([fn = std::move(callback)] { return fn({}); });
     t.pooled->dispatched = true;
     ++reserved_workers_;
@@ -489,7 +489,7 @@ void Scheduler::dispatch_by_worker_order(Task& selected) {
     auto enqueue = [&](Task& t) {
         tickets.push_back(t.pooled.get());
         jobs.push_back({t.id, t.job->priority,
-                        kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, pool_.get(), waiting_jobs_)});
+                        kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, true, waiting_jobs_)});
     };
     if (!selected.pooled->dispatched) enqueue(selected);
     for (const auto& lane : pending_jobs_) {
@@ -532,7 +532,7 @@ Routine<int> Scheduler::pooled_result() {
 void Scheduler::stop_pool_jobs() {
     if (!pool_) return;
     for (const auto& [id, t] : tasks_)
-        if (t->pooled) t->pooled->stop.store(true, std::memory_order_relaxed);
+        if (t->pooled) t->pooled->stop.store(true, std::memory_order_release);
     pool_->cancel_pending();
 }
 
@@ -672,7 +672,7 @@ void Scheduler::retire(TaskId id) {
     if (t->job) {
         if (t->pooled && t->pooled->dispatched) {
             if (t->pooled->result.valid()) {
-                t->pooled->stop.store(true, std::memory_order_relaxed);
+                t->pooled->stop.store(true, std::memory_order_release);
                 if (pool_ && !worker_priorities_.empty()) pool_->cancel_queued(id);
                 t->pooled->result.wait();
             }

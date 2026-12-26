@@ -10,6 +10,7 @@
 #endif
 #include "../../runtime/abi/salus_rt_db.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sqlite3.h>
@@ -36,6 +37,10 @@ typedef struct {
     int active_ops;
     int in_tx;
     pthread_t tx_owner;
+    int lock_fd;
+    dev_t lock_dev;
+    ino_t lock_ino;
+    int has_lock;
 } SalusDbSlot;
 
 typedef struct {
@@ -183,7 +188,8 @@ static int32_t encode_db_handle(int idx, uint32_t gen) {
 
 static int find_free_slot_locked(void) {
     for (int i = 0; i < SALUS_MAX_DB_HANDLES; ++i) {
-        if (g_slots[i].db == NULL && !g_slots[i].closing && g_slots[i].active_ops == 0) return i;
+        if (g_slots[i].db == NULL && !g_slots[i].closing && g_slots[i].active_ops == 0 && !g_slots[i].has_lock)
+            return i;
     }
     return -1;
 }
@@ -242,8 +248,7 @@ static void tighten_db_permissions(const char* path) {
     free(aux);
 }
 
-int32_t salus_sqlite_open_wal(const char* path) {
-    if (!path || path[0] == '\0') return SALUS_DB_ERR_INVALID;
+static sqlite3* open_wal_sqlite_internal(const char* path, int32_t* out_err) {
     int is_memory = (strcmp(path, ":memory:") == 0);
     if (!is_memory) {
         int pfd = open(path, O_RDWR | O_CREAT, 0600);
@@ -255,7 +260,8 @@ int32_t salus_sqlite_open_wal(const char* path) {
     sqlite3* db = NULL;
     if (sqlite3_open(path, &db) != SQLITE_OK) {
         if (db) sqlite3_close(db);
-        return SALUS_DB_ERR_OPEN;
+        *out_err = SALUS_DB_ERR_OPEN;
+        return NULL;
     }
     sqlite3_busy_timeout(db, 5000);
     sqlite3_stmt* wal_stmt = NULL;
@@ -271,7 +277,8 @@ int32_t salus_sqlite_open_wal(const char* path) {
     }
     if (!wal_ok) {
         sqlite3_close(db);
-        return SALUS_DB_ERR_SQL;
+        *out_err = SALUS_DB_ERR_SQL;
+        return NULL;
     }
     const char* setup_sql =
         "PRAGMA synchronous=FULL;"
@@ -288,7 +295,8 @@ int32_t salus_sqlite_open_wal(const char* path) {
         ");";
     if (sqlite3_exec(db, setup_sql, NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_close(db);
-        return SALUS_DB_ERR_SQL;
+        *out_err = SALUS_DB_ERR_SQL;
+        return NULL;
     }
     tighten_db_permissions(path);
     sqlite3_stmt* sync_stmt = NULL;
@@ -301,8 +309,18 @@ int32_t salus_sqlite_open_wal(const char* path) {
     }
     if (!sync_ok) {
         sqlite3_close(db);
-        return SALUS_DB_ERR_SQL;
+        *out_err = SALUS_DB_ERR_SQL;
+        return NULL;
     }
+    *out_err = SALUS_DB_OK;
+    return db;
+}
+
+int32_t salus_sqlite_open_wal(const char* path) {
+    if (!path || path[0] == '\0') return SALUS_DB_ERR_INVALID;
+    int32_t open_err = SALUS_DB_OK;
+    sqlite3* db = open_wal_sqlite_internal(path, &open_err);
+    if (!db) return open_err;
     ensure_db_init();
     pthread_mutex_lock(&g_db_mu);
     int idx = find_free_slot_locked();
@@ -311,6 +329,104 @@ int32_t salus_sqlite_open_wal(const char* path) {
         sqlite3_close(db);
         return SALUS_DB_ERR_FULL;
     }
+    uint32_t next_gen = (g_slots[idx].gen + 1u) & 0x7FFFFFu;
+    if (next_gen == 0) next_gen = 1u;
+    g_slots[idx].db = db;
+    g_slots[idx].gen = next_gen;
+    g_slots[idx].closing = 0;
+    g_slots[idx].active_ops = 0;
+    g_slots[idx].in_tx = 0;
+    g_slots[idx].lock_fd = -1;
+    g_slots[idx].lock_dev = 0;
+    g_slots[idx].lock_ino = 0;
+    g_slots[idx].has_lock = 0;
+    int32_t handle = encode_db_handle(idx, next_gen);
+    pthread_mutex_unlock(&g_db_mu);
+    return handle;
+}
+
+int32_t salus_rt_db_open_wal_exclusive(const char* path) {
+    if (!path || path[0] == '\0' || strcmp(path, ":memory:") == 0) return SALUS_DB_ERR_INVALID;
+    size_t plen = strlen(path);
+    char* lock_path = (char*)malloc(plen + 6u);
+    if (!lock_path) return SALUS_DB_ERR_OPEN;
+    snprintf(lock_path, plen + 6u, "%s.lock", path);
+
+    ensure_db_init();
+    pthread_mutex_lock(&g_db_mu);
+    int idx = find_free_slot_locked();
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_db_mu);
+        free(lock_path);
+        return SALUS_DB_ERR_FULL;
+    }
+    /* POSIX fcntl closes any duplicate fd on the same inode and drops the process's lock;
+     * always stat and check active slots BEFORE opening lock_path. */
+    struct stat st;
+    if (stat(lock_path, &st) == 0) {
+        for (int i = 0; i < SALUS_MAX_DB_HANDLES; ++i) {
+            if (g_slots[i].has_lock && g_slots[i].lock_dev == st.st_dev && g_slots[i].lock_ino == st.st_ino) {
+                pthread_mutex_unlock(&g_db_mu);
+                free(lock_path);
+                return SALUS_DB_ERR_LOCKED;
+            }
+        }
+    }
+    int open_flags = O_RDWR | O_CREAT;
+#ifdef O_CLOEXEC
+    open_flags |= O_CLOEXEC;
+#endif
+    int lfd = open(lock_path, open_flags, 0600);
+    free(lock_path);
+    if (lfd < 0) {
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_OPEN;
+    }
+#ifndef O_CLOEXEC
+    (void)fcntl(lfd, F_SETFD, FD_CLOEXEC);
+#endif
+    (void)fchmod(lfd, 0600);
+    struct stat fst;
+    if (fstat(lfd, &fst) != 0) {
+        close(lfd);
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_OPEN;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = 0;
+    fl.l_len = 0;
+    while (fcntl(lfd, F_SETLK, &fl) != 0) {
+        if (errno == EINTR) continue;
+        int err = (errno == EACCES || errno == EAGAIN) ? SALUS_DB_ERR_LOCKED : SALUS_DB_ERR_OPEN;
+        close(lfd);
+        pthread_mutex_unlock(&g_db_mu);
+        return err;
+    }
+    g_slots[idx].has_lock = 1;
+    g_slots[idx].lock_fd = lfd;
+    g_slots[idx].lock_dev = fst.st_dev;
+    g_slots[idx].lock_ino = fst.st_ino;
+    g_slots[idx].closing = 1;
+    pthread_mutex_unlock(&g_db_mu);
+
+    int32_t open_err = SALUS_DB_OK;
+    sqlite3* db = open_wal_sqlite_internal(path, &open_err);
+
+    if (!db) {
+        close(lfd);
+        pthread_mutex_lock(&g_db_mu);
+        g_slots[idx].has_lock = 0;
+        g_slots[idx].lock_fd = -1;
+        g_slots[idx].lock_dev = 0;
+        g_slots[idx].lock_ino = 0;
+        g_slots[idx].closing = 0;
+        pthread_mutex_unlock(&g_db_mu);
+        return open_err;
+    }
+    pthread_mutex_lock(&g_db_mu);
     uint32_t next_gen = (g_slots[idx].gen + 1u) & 0x7FFFFFu;
     if (next_gen == 0) next_gen = 1u;
     g_slots[idx].db = db;
@@ -415,9 +531,8 @@ int32_t salus_sqlite_close(int32_t handle) {
         pthread_cond_wait(&g_db_close_cv, &g_db_mu);
     }
     sqlite3* db = slot->db;
-    slot->db = NULL;
-    slot->closing = 0;
-    slot->in_tx = 0;
+    int lfd = slot->lock_fd;
+    int has_lock = slot->has_lock;
     pthread_mutex_unlock(&g_db_mu);
     SalusDbTlsState* st = get_db_tls_state(0);
     if (st) {
@@ -425,6 +540,18 @@ int32_t salus_sqlite_close(int32_t handle) {
         if (st->snap_handle == handle) clear_tls_snap(st);
     }
     int rc = sqlite3_close(db);
+    if (has_lock && lfd >= 0) {
+        close(lfd);
+    }
+    pthread_mutex_lock(&g_db_mu);
+    slot->db = NULL;
+    slot->closing = 0;
+    slot->in_tx = 0;
+    slot->has_lock = 0;
+    slot->lock_fd = -1;
+    slot->lock_dev = 0;
+    slot->lock_ino = 0;
+    pthread_mutex_unlock(&g_db_mu);
     return rc == SQLITE_OK ? SALUS_DB_OK : SALUS_DB_ERR_SQL;
 }
 

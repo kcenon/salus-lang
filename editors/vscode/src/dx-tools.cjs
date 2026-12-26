@@ -1,4 +1,5 @@
 const { execFile } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const NEW_TEMPLATES = ["basic", "minimal", "service", "gateway"];
@@ -18,15 +19,41 @@ function buildNewProjectArgs({ template = "basic", backend = "standalone", targe
   return ["new", "--template", template, "--backend", backend, targetDir];
 }
 
-function buildPkgArgs(subcommand, pkgArg) {
+function resolvePkgTargetPath(folderPath) {
+  if (!folderPath || typeof folderPath !== "string") return "";
+  try {
+    const entries = fs.readdirSync(folderPath, { withFileTypes: true });
+    const projs = entries.filter(e => e.isFile() && e.name.endsWith(".salproj")).map(e => e.name).sort();
+    if (projs.length > 0) return path.join(folderPath, projs[0]);
+  } catch {}
+  return path.join(folderPath, "salus.lock");
+}
+
+function buildPkgArgs(subcommand, targetPath, pkgArg) {
   if (!PKG_SUBCOMMANDS.includes(subcommand)) {
     throw new Error(`Unsupported salus pkg subcommand: ${subcommand}`);
   }
-  const args = ["pkg", subcommand];
-  if (typeof pkgArg === "string" && pkgArg.trim()) {
-    args.push(pkgArg.trim());
+  const target = typeof targetPath === "string" ? targetPath.trim() : "";
+  const extra = typeof pkgArg === "string" ? pkgArg.trim() : "";
+  if (subcommand === "lock") {
+    if (!extra) {
+      throw new Error("Package spec is required for salus pkg lock.");
+    }
+    return ["pkg", "lock", "-o", target || "salus.lock", ...extra.split(/\s+/)];
   }
-  return args;
+  if (!target) {
+    throw new Error(`Project or lockfile path is required for salus pkg ${subcommand}.`);
+  }
+  if (subcommand === "add" || subcommand === "remove") {
+    if (!extra) {
+      throw new Error(`Package argument is required for salus pkg ${subcommand}.`);
+    }
+    return ["pkg", subcommand, target, extra];
+  }
+  if (subcommand === "update") {
+    return extra ? ["pkg", "update", target, extra] : ["pkg", "update", target];
+  }
+  return ["pkg", subcommand, target];
 }
 
 function buildUnitsArgs({ mode, kind, value, unit, entry, allowAlias }) {
@@ -123,16 +150,25 @@ function activateDxTools(context) {
         if (!folder) return;
         const sub = await vscode.window.showQuickPick(PKG_SUBCOMMANDS, { title: t("Select Salus Package Subcommand") });
         if (!sub) return;
+        const targetPath = sub === "lock"
+          ? path.join(folder.uri.fsPath, "salus.lock")
+          : resolvePkgTargetPath(folder.uri.fsPath);
         let extra;
-        if (sub === "add" || sub === "remove") {
+        if (sub === "add" || sub === "lock" || sub === "remove") {
           extra = await vscode.window.showInputBox({
             title: t("Package Name or Local Path"),
             prompt: t("Enter package name or path for salus pkg {0}", sub)
           });
-          if (!extra) return;
+          if (!extra || !extra.trim()) return;
+        } else if (sub === "update") {
+          extra = await vscode.window.showInputBox({
+            title: t("Package Name or Local Path"),
+            prompt: t("Enter package name or path for salus pkg {0}", sub)
+          });
+          if (extra === undefined) return;
         }
         const compiler = await resolveCompiler({ uri: folder.uri, isUntitled: false }, context);
-        const args = buildPkgArgs(sub, extra);
+        const args = buildPkgArgs(sub, targetPath, extra);
         const res = await execCli(compiler, args, folder.uri.fsPath);
         output.appendLine(`$ salus ${args.join(" ")}`);
         if (res.stdout) output.appendLine(res.stdout.trimEnd());
@@ -206,6 +242,7 @@ module.exports = {
   NEW_TEMPLATES,
   NEW_BACKENDS,
   PKG_SUBCOMMANDS,
+  resolvePkgTargetPath,
   buildNewProjectArgs,
   buildPkgArgs,
   buildUnitsArgs,

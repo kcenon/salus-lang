@@ -8,7 +8,7 @@ Salus는 네이티브 GitHub Actions 러너(`ubuntu-latest` 및 `ubuntu-24.04-ar
 
 | 타깃 | 용도 | 포함 구성 요소 |
 | --- | --- | --- |
-| `cli` | Salus 프로그램 컴파일, 검사 및 실행(`--target cli`로 선택 빌드) | `salus`, `libsalus_rt.a`, `clang++`, `lld` |
+| `cli` | Salus 프로그램 컴파일, 검사 및 실행(`--target cli`로 선택 빌드) | `salus`, `libsalus_rt.a`, `clang++`, `lld`, `libsqlite3-dev`, `libssl-dev` |
 | `dev` (기본값) | 전체 개발 및 검증(`tools/verify.py`, 기본 진입점 `/bin/bash -l`) | `cli` + `libsalus_rt_sanitized.a`, `python3`, `make`, `git` |
 
 ## 빠른 시작
