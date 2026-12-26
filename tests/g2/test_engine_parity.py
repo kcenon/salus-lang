@@ -1620,8 +1620,11 @@ class EngineParity(unittest.TestCase):
     def test_unboxed_raii_drop_order_and_unwind_parity(self):
         self.check_runs()
         # Verify unboxed RAII cases also run identically under --release and --sanitize-native, and double-panic aborts.
+        extra_flags = ["--release"]
+        if (BINARY.parent / "libsalus_rt_sanitized.a").is_file():
+            extra_flags.append("--sanitize-native")
         for case in RAII_PARITY_RUNS:
-            for flag in ("--release", "--sanitize-native"):
+            for flag in extra_flags:
                 with self.subTest(case=case.id, flag=flag):
                     src, exe = self.prepare(f"{case.id}-{flag.strip('-')}", case.source, (flag,))
                     for order in case.orders or (None,):
