@@ -361,7 +361,7 @@ fn main() {
 }
 ```
 
-- Copyable values such as numbers, `bool`, `char`, unit quantities, and `str` are copied rather than moved, whereas all `Phi<T>` values (including `PatientId`) are non-`Copy` and move unless cloned explicitly with `.clone()`.
+- Copyable values such as numbers, `bool`, `char`, unit quantities, and `str` are copied rather than moved, whereas all `Phi<T>` values and `PatientId` are non-`Copy` and move unless cloned explicitly with `.clone()`.
 - Moving the same value inside a loop is rejected with `loop may move ... more than once`.
 - When execution halts with a panic, destructors of live values still run in reverse order. Panicking again inside a destructor (a double panic) aborts the process immediately, so avoid fallible operations in destructors. [Example](../../examples/cleanup_panic.sal)
 

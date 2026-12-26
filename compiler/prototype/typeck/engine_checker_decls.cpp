@@ -3632,6 +3632,7 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     if (same) {
         if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
+        if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
         return same->body;
     }
     auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(

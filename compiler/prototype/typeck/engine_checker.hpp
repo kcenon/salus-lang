@@ -64,6 +64,9 @@ public:
         // 셀은 모듈의 서명 표를 기준으로 컴파일한다. 셀의 식 제한과 로워링은
         // 이미 로드한 함수 본문에는 적용하지 않는다.
         std::erase_if(analysis_.exprs, [](const auto& entry) { return !entry.second.parameter_default; });
+        if (!analysis_.method_instances.empty() || !analysis_.closures.empty()) {
+            has_cell_specializations_ = true;
+        }
     }
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,

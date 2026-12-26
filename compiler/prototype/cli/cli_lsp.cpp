@@ -2100,6 +2100,17 @@ std::vector<std::string> build_dot_shadow_variants(
     return variants;
 }
 
+inline bool is_owned_completion_type(const salus::detail::Type& type) {
+    using salus::detail::Kind;
+    const salus::detail::Type* cur = &type;
+    while (cur->kind == Kind::Array && cur->element) cur = cur->element.get();
+    return cur->owned_text || cur->kind == Kind::Phi || cur->kind == Kind::PatientId ||
+           cur->kind == Kind::Struct || cur->kind == Kind::Cell ||
+           cur->kind == Kind::Closure || cur->kind == Kind::Bytes ||
+           cur->kind == Kind::TcpListener || cur->kind == Kind::TcpStream ||
+           cur->kind == Kind::Terminal || cur->kind == Kind::StrMap;
+}
+
 template <class PushFn>
 void emit_member_completions_for_type(const salus::detail::Type& type, const salus::Program& prog,
                                       const salus::detail::Analysis& analysis, const PushFn& push, int depth = 0) {
@@ -2256,14 +2267,18 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         break;
     case Kind::Array:
         push("len", 2, "fn len(&self) -> i32");
-        push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+        if (!type.element || !is_owned_completion_type(*type.element)) {
+            push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+        }
         break;
     case Kind::Slice:
         push("len", 2, "fn len(&self) -> i32");
         push("is_empty", 2, "fn is_empty(&self) -> bool");
-        push("get", 2, "fn get(&self, index: i32) -> Option");
-        push("first", 2, "fn first(&self) -> Option");
-        push("last", 2, "fn last(&self) -> Option");
+        if (!type.element || !is_owned_completion_type(*type.element)) {
+            push("get", 2, "fn get(&self, index: i32) -> Option");
+            push("first", 2, "fn first(&self) -> Option");
+            push("last", 2, "fn last(&self) -> Option");
+        }
         break;
     case Kind::Point:
         push("distance", 2, "fn distance(self, other) -> f64[mm]");
@@ -2318,9 +2333,30 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             }
             return;
         }
-        if (base.starts_with('[') && base.ends_with(']') && base.find(';') == std::string_view::npos) {
-            for (const char* m : {"len", "is_empty", "get", "first", "last"}) {
-                push(m, 2, "Slice method");
+        auto is_owned_fallback_elem = [](std::string_view elem) {
+            while (!elem.empty() && elem.front() == ' ') elem.remove_prefix(1);
+            while (!elem.empty() && elem.back() == ' ') elem.remove_suffix(1);
+            return elem.starts_with("Phi<") || elem == "Phi" || elem == "PatientId" ||
+                   elem == "String" || elem.starts_with("Vec<") ||
+                   elem.starts_with("Option<") || elem.starts_with("Result<") ||
+                   elem.starts_with("Arc<") || elem.starts_with("Cell<");
+        };
+        if (base.starts_with('[') && base.ends_with(']')) {
+            const std::string_view inner = base.substr(1, base.size() - 2);
+            const std::size_t semi = inner.find(';');
+            if (semi == std::string_view::npos) {
+                push("len", 2, "Slice method");
+                push("is_empty", 2, "Slice method");
+                if (!is_owned_fallback_elem(inner)) {
+                    for (const char* m : {"get", "first", "last"}) {
+                        push(m, 2, "Slice method");
+                    }
+                }
+            } else {
+                push("len", 2, "fn len(&self) -> i32");
+                if (!is_owned_fallback_elem(inner.substr(0, semi))) {
+                    push("clone", 2, "fn clone(&self) -> " + std::string(base));
+                }
             }
             return;
         }

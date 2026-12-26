@@ -878,45 +878,37 @@ void enforce_function_safety_class(
     const std::unordered_map<const Function*, const Function*>& method_origins,
     std::vector<std::pair<std::string, Position>>& callees_out);
 
+struct InitCloneHit {
+    const Function* callee = nullptr;
+    bool in_implicit_loop = false;
+};
+
 template <class OriginFn>
-const Function* find_init_element_clone_callee(const detail::Type& type,
-                                               const detail::Analysis& analysis,
-                                               const OriginFn& origin_of,
-                                               std::unordered_set<const detail::StructInfo*>& seen) {
+InitCloneHit find_init_element_clone_callee(const detail::Type& type,
+                                            const detail::Analysis& analysis,
+                                            const OriginFn& origin_of,
+                                            std::unordered_set<const detail::StructInfo*>& seen,
+                                            bool in_implicit_loop = false) {
     if (type.kind == Kind::Phi && type.element) {
-        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen);
+        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen, in_implicit_loop);
     }
-    if (type.kind == Kind::Array && type.element) {
-        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen);
-    }
-    if (type.kind != Kind::Struct || !type.structure) return nullptr;
+    if (type.kind != Kind::Struct || !type.structure) return {};
     const auto* s = type.structure;
-    if (!seen.insert(s).second) return nullptr;
+    if (!seen.insert(s).second) return {};
+    if (s->vector_element) {
+        return find_init_element_clone_callee(*s->vector_element, analysis, origin_of, seen, true);
+    }
+    if (s->optional && !s->variants.empty() && !s->variants.front().fields.empty()) {
+        return find_init_element_clone_callee(
+            s->variants.front().fields.front(), analysis, origin_of, seen, in_implicit_loop);
+    }
     if (const auto cit = analysis.element_clone_methods.find(s);
         cit != analysis.element_clone_methods.end()) {
         if (const Function* origin = origin_of(cit->second); origin && origin->is_init) {
-            return origin;
+            return {origin, in_implicit_loop};
         }
     }
-    if (s->vector_element) {
-        if (const Function* hit =
-                find_init_element_clone_callee(*s->vector_element, analysis, origin_of, seen)) {
-            return hit;
-        }
-    }
-    for (const auto& f : s->fields) {
-        if (const Function* hit = find_init_element_clone_callee(f, analysis, origin_of, seen)) {
-            return hit;
-        }
-    }
-    for (const auto& v : s->variants) {
-        for (const auto& f : v.fields) {
-            if (const Function* hit = find_init_element_clone_callee(f, analysis, origin_of, seen)) {
-                return hit;
-            }
-        }
-    }
-    return nullptr;
+    return {};
 }
 
 void enforce_expr_and_stmt_safety_class(
@@ -979,6 +971,7 @@ void enforce_expr_and_stmt_safety_class(
                 }
                 if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method) {
                     const Function* resolved_callee = nullptr;
+                    bool init_clone_in_loop = false;
                     if (analysis) {
                         if (const auto it = analysis->exprs.find(&e); it != analysis->exprs.end()) {
                             resolved_callee = origin_of(it->second.callee);
@@ -987,8 +980,10 @@ void enforce_expr_and_stmt_safety_class(
                                  it->second.method == Method::OptionClone ||
                                  it->second.method == Method::VecClone)) {
                                 std::unordered_set<const detail::StructInfo*> seen;
-                                resolved_callee =
+                                const InitCloneHit hit =
                                     find_init_element_clone_callee(it->second.type, *analysis, origin_of, seen);
+                                resolved_callee = hit.callee;
+                                init_clone_in_loop = hit.in_implicit_loop;
                             }
                         }
                     }
@@ -997,7 +992,7 @@ void enforce_expr_and_stmt_safety_class(
                         (!resolved_callee && e.kind == Expr::Kind::Call && init_fns.contains(e.text));
                     if (target_is_init) {
                         const std::string& callee_label = resolved_callee ? resolved_callee->name : e.text;
-                        if (in_loop) {
+                        if (in_loop || init_clone_in_loop) {
                             throw Diagnostic{
                                 e.pos, "E_PROFILE",
                                 "calling #[init] function `" + callee_label +

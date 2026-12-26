@@ -568,9 +568,8 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     let p: Phi<i32> = Phi::new(1);
                     let _ = p.map(|v| {
                         let e = Phi::new(Evil { x: v });
-                        let c = e.clone();
-                        let _ = e;
-                        c.reveal("n")
+                        let _ = e.clone();
+                        v
                     });
                 }
                 """,
@@ -600,6 +599,8 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     self.assertNotEqual(r.returncode, 0, name)
                     self.assertIn("[E_PHI]", r.stderr, f"{name}: {r.stderr}")
                     self.assertIn("[CL-72]", r.stderr, f"{name}: {r.stderr}")
+                    if "nested_phi_map" in name:
+                        self.assertIn("Phi.clone", r.stderr, f"{name}: {r.stderr}")
 
             async_clone = self.write_case(
                 tmp,
@@ -635,6 +636,70 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertIn("[E_MOVE]", r_arr.stderr)
             self.assertIn("cannot derive `Clone` for non-Copy array field", r_arr.stderr)
 
+            derive_tup = self.write_case(
+                tmp,
+                "derive_phi_tuple_reject.sal",
+                """
+                module derive_phi_tuple_reject;
+                #[derive(Clone)]
+                struct PairRec {
+                    pair: (Phi<i32>, i32);
+                }
+                fn main() {}
+                """,
+            )
+            r_tup = self.run_salus("check", str(derive_tup))
+            self.assertNotEqual(r_tup.returncode, 0)
+            self.assertIn("[E_MOVE]", r_tup.stderr)
+            self.assertIn("cannot derive `Clone` for non-Copy tuple field", r_tup.stderr)
+
+            derive_cell = self.write_case(
+                tmp,
+                "derive_cell_error_preserved.sal",
+                """
+                module derive_cell_error_preserved;
+                #[derive(Clone)]
+                struct Bad {
+                    cell: Cell<i32>;
+                }
+                fn main() {}
+                """,
+            )
+            r_cell = self.run_salus("check", str(derive_cell))
+            self.assertNotEqual(r_cell.returncode, 0)
+            self.assertIn("[E_MOVE] cannot move 'self.cell': it is only borrowed here", r_cell.stderr)
+
+            priv_dir = tmp / "cross_priv"
+            priv_dir.mkdir()
+            (priv_dir / "hidden_clone.sal").write_text(
+                """
+                module hidden_clone;
+                export struct SecretWrap {
+                    val: i32;
+                    fn clone(&self) -> SecretWrap { SecretWrap { val: self.val } }
+                }
+                export fn make_wrap(v: i32) -> Phi<SecretWrap> {
+                    Phi::new(SecretWrap { val: v })
+                }
+                """,
+                encoding="utf-8",
+            )
+            priv_main = priv_dir / "main.sal"
+            priv_main.write_text(
+                """
+                module main;
+                import hidden_clone;
+                fn main() {
+                    let p = hidden_clone::make_wrap(7);
+                    let _ = p.clone();
+                }
+                """,
+                encoding="utf-8",
+            )
+            r_priv = self.run_salus("check", str(priv_main))
+            self.assertNotEqual(r_priv.returncode, 0)
+            self.assertIn("[E_MODULE_PRIVATE]", r_priv.stderr)
+
     def test_phi_class_c_static_no_alloc(self):
         ok_code = """
         #![safety_class(C)]
@@ -646,6 +711,13 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             fn clone(&self) -> InitBox {
                 let tag = String::from("ok");
                 InitBox { val: self.val + text::byte_len(&tag) }
+            }
+        }
+
+        struct ManualOuter {
+            inner: InitBox;
+            fn clone(&self) -> ManualOuter {
+                ManualOuter { inner: InitBox { val: self.inner.val } }
             }
         }
 
@@ -671,10 +743,13 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             let ps2 = ps.clone();
             let pb2 = pb.clone();
             let pmg2 = pmg.clone();
+            let mo = Phi::new(ManualOuter { inner: InitBox { val: 4 } });
+            let mo2 = mo.clone();
             var small: [Phi<i32>; 4] = [Phi::new(1), Phi::new(2), Phi::new(3), Phi::new(4)];
             small[0] = Phi::new(9);
             let _ = (ps2.reveal("c-ok1"), pb2.reveal("c-ok2"), pmg2.reveal("c-ok3"), pi.reveal("c-ok4"));
             let _ = (small[0].clone().reveal("c-ok5"), small[1].clone().reveal("c-ok6"), small[2].clone().reveal("c-ok7"), small[3].clone().reveal("c-ok8"));
+            let _ = (mo.reveal("c-mo1"), mo2.reveal("c-mo2").inner.val);
             pi2.reveal("c-ok9")
         }
 
@@ -758,6 +833,27 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                         i += 1;
                     }
                 }
+                """,
+            ),
+            (
+                "phi_vec_init_clone_inside_init",
+                "inside a loop is forbidden",
+                """
+                #![safety_class(C)]
+                module c_vec_init_loop;
+                struct InitClone {
+                    x: i32;
+                    #[init]
+                    fn clone(&self) -> InitClone {
+                        let s = String::from("tmp");
+                        InitClone { x: self.x + text::byte_len(&s) }
+                    }
+                }
+                #[init]
+                fn setup(v: Phi<Vec<InitClone>>) {
+                    let _ = v.clone();
+                }
+                fn main() {}
                 """,
             ),
             (
@@ -906,6 +1002,14 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                         ImpureBox::<T> { val: self.val.clone() }
                     }
                 }
+                fn prime_generic_cache() -> Result<_> {
+                    let b = ImpureBox::<i32> { val: 1 };
+                    let _ = b.clone();
+                    Result::Ok(1)
+                }
+                export fn make_impure_box(v: i32) -> ImpureBox<i32> {
+                    ImpureBox::<i32> { val: v }
+                }
                 export fn make_impure_phi(v: i32) -> Phi<ImpureBox<i32>> {
                     Phi::new(ImpureBox::<i32> { val: v })
                 }
@@ -962,18 +1066,49 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertIn("[E_TYPE]", r_nat.stderr)
             self.assertIn("[E_PHI] protected data cannot be used here", r_nat.stderr)
 
+            src_warm = self.write_case(
+                tmp,
+                "repl_warm.sal",
+                """
+                module repl_warm;
+                struct WarmBox<T> {
+                    val: T;
+                    fn clone(&self) -> WarmBox<T> {
+                        io::println("warm-impure-clone");
+                        WarmBox::<T> { val: self.val.clone() }
+                    }
+                }
+                fn clone_warm_box() -> Result<_> {
+                    let b = WarmBox::<i32> { val: 1 };
+                    let _ = b.clone();
+                    Result::Ok(1)
+                }
+                export fn make_phi(v: i32) -> Phi<WarmBox<i32>> { Phi::new(WarmBox::<i32> { val: v }) }
+                fn main() {}
+                """,
+            )
+            warm_cmds = "make_phi(1).clone()\n:quit\n"
+            r_warm_ast = self.run_salus("repl", str(src_warm), input_data=warm_cmds)
+            self.assertEqual(r_warm_ast.returncode, 0, r_warm_ast.stderr)
+            self.assertIn("[E_PHI] protected data cannot be used here", r_warm_ast.stderr)
+            r_warm_nat = self.run_salus("repl", "--engine", "native", str(src_warm), input_data=warm_cmds)
+            self.assertEqual(r_warm_nat.returncode, 0, r_warm_nat.stderr)
+            self.assertIn("[E_PHI] protected data cannot be used here", r_warm_nat.stderr)
+
     def test_lsp_phi_and_patient_id_completions(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td).resolve()
             path = tmp / "lsp_phi.sal"
             src = (
                 "module lsp_phi;\n"
-                "fn check_phi(p_str: Phi<str>, p_int: Phi<i32>, bphi: &Phi<str>, pid: PatientId, bpid: &PatientId) {\n"
+                "fn check_phi(p_str: Phi<str>, p_int: Phi<i32>, bphi: &Phi<str>, pid: PatientId, bpid: &PatientId, arr: [Phi<i32>; 2], sl: &[Phi<i32>]) {\n"
                 "    p_str.\n"
                 "    p_int.\n"
                 "    bphi.\n"
                 "    pid.\n"
                 "    bpid.\n"
+                "    arr.\n"
+                "    sl.\n"
                 "}\n"
             )
             path.write_text(src, encoding="utf-8")
@@ -1015,7 +1150,19 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     "method": "textDocument/completion",
                     "params": {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 9}},
                 },
-                {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 8}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 7}},
+                },
+                {"jsonrpc": "2.0", "id": 9, "method": "shutdown", "params": None},
                 {"jsonrpc": "2.0", "method": "exit", "params": None},
             ]
             res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in reqs))
@@ -1032,6 +1179,59 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 items = by_id[req_id]["items"] if isinstance(by_id[req_id], dict) else by_id[req_id]
                 labels = {item["label"] for item in items}
                 self.assertIn("clone", labels, f"id={req_id}: {labels}")
+            arr_items = by_id[7]["items"] if isinstance(by_id[7], dict) else by_id[7]
+            self.assertEqual({item["label"] for item in arr_items}, {"len"})
+            sl_items = by_id[8]["items"] if isinstance(by_id[8], dict) else by_id[8]
+            self.assertEqual({item["label"] for item in sl_items}, {"len", "is_empty"})
+
+            sem_path = tmp / "lsp_phi_semantic.sal"
+            sem_src = (
+                "module lsp_phi_semantic;\n"
+                "fn f(sl: &[Phi<i32>]) {\n"
+                "    var arr: [Phi<i32>; 2] = [Phi::new(1), Phi::new(2)];\n"
+                "    arr.\n"
+                "}\n"
+            )
+            sem_path.write_text(sem_src, encoding="utf-8")
+            sem_uri = sem_path.as_uri()
+            sem_sl_path = tmp / "lsp_slice_semantic.sal"
+            sem_sl_src = "module lsp_slice_semantic;\nfn f(sl: &[Phi<i32>]) {\n    sl.\n}\n"
+            sem_sl_path.write_text(sem_sl_src, encoding="utf-8")
+            sem_sl_uri = sem_sl_path.as_uri()
+            sem_reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}},
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": sem_uri, "languageId": "salus", "version": 1, "text": sem_src}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": sem_uri}, "position": {"line": 3, "character": 8}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": sem_sl_uri, "languageId": "salus", "version": 1, "text": sem_sl_src}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": sem_sl_uri}, "position": {"line": 2, "character": 7}},
+                },
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            sem_res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in sem_reqs))
+            self.assertEqual(sem_res.returncode, 0, sem_res.stderr.decode("utf-8", errors="replace"))
+            sem_by_id = {m["id"]: m["result"] for m in _read_lsp_messages(sem_res.stdout) if "id" in m}
+            sem_arr = sem_by_id[2]["items"] if isinstance(sem_by_id[2], dict) else sem_by_id[2]
+            self.assertEqual({item["label"] for item in sem_arr}, {"len"})
+            sem_sl = sem_by_id[3]["items"] if isinstance(sem_by_id[3], dict) else sem_by_id[3]
+            self.assertEqual({item["label"] for item in sem_sl}, {"len", "is_empty"})
 
 
 if __name__ == "__main__":

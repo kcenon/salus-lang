@@ -1859,8 +1859,13 @@ void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context
             fail(pos, "E_TYPE", "`.clone()` on `" + type_text(t) + "` cannot be `async`");
         }
         const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
-        if (t.structure->decl->pos.file != pos.file &&
-            (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl))) {
+        const bool foreign_decl_private =
+            t.structure->decl->pos.file != pos.file &&
+            (!t.structure->decl->exported || (!clone_fn->exported && !is_concept_impl));
+        const bool foreign_method_private =
+            t.structure->decl->pos.file == pos.file &&
+            clone_fn->pos.file != pos.file && !clone_fn->exported && !is_concept_impl;
+        if (foreign_decl_private || foreign_method_private) {
             fail(pos, "E_MODULE_PRIVATE",
                  "method `.clone()` on `" + type_text(t) + "` is private to its defining module");
         }
