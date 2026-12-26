@@ -221,7 +221,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, CellReplace, CellIntoInner,
                     Into, VecLen, VecPush, VecRemove, VecSwapRemove, VecRetain, ArcClone,
-                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
+                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap, PhiClone,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
                     VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll, VecClone, OptionClone,
@@ -400,6 +400,7 @@ struct Analysis {
     std::unordered_set<const Function*> concept_impl_methods;
     std::unordered_map<const Function*, const ImplDecl*> impl_method_decl;
     std::unordered_map<const StructInfo*, const Function*> element_clone_methods;
+    std::unordered_map<const StructInfo*, const Function*> editor_clone_methods;
     std::map<std::string, const Function*> functions;
     std::map<std::string, Signature> extern_functions;
     std::map<std::string, const ConceptDecl*> concepts;
@@ -418,6 +419,7 @@ struct Analysis {
     const Function* main = nullptr;
     bool live_io = false;
     std::set<std::pair<std::uint32_t, std::string>> effectful_functions;
+    std::unordered_set<const Function*> phi_impure_functions;
 };
 
 // 셀의 식 트리와 실제로 선택된 기본식이다.

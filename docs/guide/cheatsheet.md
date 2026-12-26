@@ -75,7 +75,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Coordinate frames | `Point3::<Lps>::new(x, y, z)` · `Affine::<Ras, Lps>::flip_xy() * p` |
 | Range types | `type HeartRate = u16 in 0..=350;` · `HeartRate::new(v)` (`Result`) · `HeartRate::of(60)` (constant) |
 | Code systems | `loinc!("2345-7")` · `snomed!("22298006")` · `kcd!("I21.9", edition: 9)` |
-| Protected values | `Phi::new("…")`. Passing to output, logs, or interpolation triggers `E_PHI` |
+| Protected values | `Phi::new("…")` (non-`Copy`; explicit duplication via pure `.clone()`). Passing to output, logs, or interpolation triggers `E_PHI` |
 | Borrowing | `fn f(series: &Series)` → `f(&series)` |
 | Shared ownership | `Arc::new(v)` · `handle.clone()` |
 

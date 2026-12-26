@@ -64,6 +64,9 @@ public:
         // 셀은 모듈의 서명 표를 기준으로 컴파일한다. 셀의 식 제한과 로워링은
         // 이미 로드한 함수 본문에는 적용하지 않는다.
         std::erase_if(analysis_.exprs, [](const auto& entry) { return !entry.second.parameter_default; });
+        if (!analysis_.method_instances.empty() || !analysis_.closures.empty()) {
+            has_cell_specializations_ = true;
+        }
     }
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
@@ -77,7 +80,8 @@ public:
     }
 
     FunctionSet required_pure(const Effects& loaded) const {
-        if (!uses_frozen_defaults_) return reaching_callers(loaded.callees, restricted_targets());
+        if (!uses_frozen_defaults_ && !has_cell_specializations_)
+            return reaching_callers(loaded.callees, restricted_targets());
         Callers callees = loaded.callees;
         add_callees(callees);
         return reaching_callers(callees, restricted_targets());
@@ -525,7 +529,8 @@ private:
     ExprInfo fold_constant(const Expr& e, const ConstantScope& scope, std::size_t& remaining) const;
 
     static GenericEnumKey generic_enum_key(const Type& payload, const StructInfo* error = nullptr) {
-        const auto& leaf = leaf_type(payload);
+        const auto& raw_leaf = leaf_type(payload);
+        const auto& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
         // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
         return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};
@@ -725,7 +730,7 @@ private:
 
     void collect_signatures();
     static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
-    void check_cloneable_type(const Type& t, Position pos);
+    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false);
     bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
                               std::vector<Type>& matched_out) const;
     std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
@@ -2086,6 +2091,8 @@ private:
     const Analysis* compiled_cell_;
     FunctionSet checking_defaults_;
     bool uses_frozen_defaults_ = false;
+    bool checking_cell_ = false;
+    bool has_cell_specializations_ = false;
     bool doc_omissions_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;

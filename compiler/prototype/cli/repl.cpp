@@ -158,10 +158,11 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
     const auto* leaf = &type;
     while (leaf->kind == Kind::Array) leaf = leaf->element.get();
     const auto kind = leaf->kind;
+    if (kind == Kind::Phi) return !leaf->element || is_native_value(*leaf->element, allow_owned);
     return (allow_owned && kind == Kind::Struct) ||
            kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
            detail::is_terminology_code(kind) ||
-           kind == Kind::Point || kind == Kind::Affine || kind == Kind::Phi || kind == Kind::PatientId;
+           kind == Kind::Point || kind == Kind::Affine || kind == Kind::PatientId;
 }
 
 void check_native_cell_support(const Statement& cell, const detail::Analysis& analysis) {

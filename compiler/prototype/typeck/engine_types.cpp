@@ -355,8 +355,8 @@ std::optional<Kind> live_handle_type(std::string_view name) {
 
 bool is_owned(const Type& type) {
     const auto& leaf = leaf_type(type);
-    if (leaf.kind == Kind::Phi && leaf.element) return is_owned(*leaf.element);
-    return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
+    return leaf.owned_text || leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId ||
+        leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
         is_live_handle(leaf.kind);
 }
 
@@ -690,7 +690,8 @@ std::string type_text(const Type& t) {
     case Kind::Affine:
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
-        return "Phi<" + (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
+        return (t.shared_structure ? "&Phi<" : "Phi<") +
+               (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
     case Kind::RawPtr:
         return std::string(t.mutable_ptr ? "*mut " : "*const ") +
             (t.element ? type_text(*t.element) : std::string("void"));

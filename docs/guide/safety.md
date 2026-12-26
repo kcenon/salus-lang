@@ -283,10 +283,30 @@ fn main() {
 ```
 
 - `io::println(id)`, `log::info(f"... {id}")`, passing a protected value to ordinary string functions, and matching it against string patterns all produce `E_PHI`.
+- All `Phi<T>` values and `PatientId` are **non-`Copy` owned values** subject to move semantics: reusing a moved value, repeating it in `[x; N]`, or calling `.reveal()` / `.map()` twice on a `Phi<T>` without duplicating triggers `E_MOVE`. (`PatientId` is a distinct nominal type without `.reveal()` or `.map()`.)
+- Call `.clone()` to duplicate a `Phi<T>` or `PatientId` explicitly, or derive `#[derive(Clone)]` on structs holding cloneable protected fields (fixed-size non-`Copy` array and tuple fields such as `[Phi<T>; N]` do not derive `Clone`; clone elements individually or use `Vec<Phi<T>>`). `.clone()` on `Phi<T>` must stay pure (impure `.clone()` paths are rejected with `E_PHI` `[CL-72]`).
 - A named identifier can be borrowed as `&id` for a `&PatientId` parameter. For an `async` function, await it directly at the call site as `lookup(&id).await`. When forwarding an already-borrowed parameter to another `&PatientId` parameter, pass `id` directly. Passing a borrowed parameter by value, returning it, or storing it produces `E_BORROW`.
 - The debugger and REPL mask strings and protected values as `<masked>`.
 - Calling `.reveal(reason)` unwraps `Phi<T>` after emitting an `audit:<reason>` entry; empty or whitespace-only reasons are rejected at compile time for string literals (`[E_PHI]`) and at runtime across AST, MIR VM, and native (`[E_RUNTIME]`, `[CL-10]`). **Prototype ceiling (`CL-10`)**: at the language level, `.reveal()` writes to the process audit stream rather than binding to a cryptographically tamper-evident external audit store; `Secret<T>` remains `Design only`.
 - This mechanism prevents accidental explicit flows; it is not a security barrier against intentional exfiltration.
+
+```salus
+module phi_clone;
+
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    let dup = id.clone();
+    if id.reveal("primary") == dup.reveal("backup") {
+        log::info("cloned");
+    }
+}
+```
+
+```text
+audit:primary
+audit:backup
+cloned
+```
 
 ## Ownership and Move
 
@@ -341,7 +361,7 @@ fn main() {
 }
 ```
 
-- Copyable values such as numbers, `bool`, unit quantities, and `str` are copied rather than moved.
+- Copyable values such as numbers, `bool`, `char`, unit quantities, and `str` are copied rather than moved, whereas all `Phi<T>` values and `PatientId` are non-`Copy` and move unless cloned explicitly with `.clone()`.
 - Moving the same value inside a loop is rejected with `loop may move ... more than once`.
 - When execution halts with a panic, destructors of live values still run in reverse order. Panicking again inside a destructor (a double panic) aborts the process immediately, so avoid fallible operations in destructors. [Example](../../examples/cleanup_panic.sal)
 

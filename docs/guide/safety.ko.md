@@ -283,10 +283,30 @@ fn main() {
 ```
 
 - `io::println(id)`, `log::info(f"… {id}")`, PHI 보호 값을 일반 문자열 함수에 넘기기, 문자열 패턴 매칭은 모두 `E_PHI` 오류를 발생시킵니다.
+- 모든 `Phi<T>` 값과 `PatientId`는 이동(move) 규칙이 적용되는 **non-`Copy` 소유 값**입니다. 이미 이동한 값을 다시 사용하거나 `[x; N]` 반복 배열에 넣거나 `Phi<T>`에서 `.reveal()`·`.map()`을 복제 없이 두 번 호출하면 `E_MOVE` 오류가 발생합니다(`PatientId`는 `.reveal()`·`.map()`이 없는 별도의 nominal 타입입니다).
+- `Phi<T>`나 `PatientId`를 명시적으로 복제하려면 `.clone()`을 호출하거나 복제 가능한 보호 필드를 포함한 구조체에 `#[derive(Clone)]`을 적용합니다(`[Phi<T>; N]`처럼 non-`Copy` 고정 배열·튜플 필드는 `Clone` 파생을 지원하지 않으므로 원소별 `.clone()`이나 `Vec<Phi<T>>`를 사용하세요). `Phi<T>`의 `.clone()`은 순수해야 하며 비순수 `.clone()` 경로는 `E_PHI`(`[CL-72]`)로 거부됩니다.
 - 함수의 `&PatientId` 매개변수에는 이름 있는 식별자를 `&id`로 borrow하여 넘길 수 있습니다. 비동기 함수라면 `lookup(&id).await`처럼 호출 지점에서 바로 `await`해야 합니다. 이미 borrow된 매개변수를 다른 함수의 `&PatientId`에 전달할 때는 `id`만 그대로 넘깁니다. borrow된 매개변수를 값 인자로 전달하거나 반환·저장하면 `E_BORROW` 오류가 발생합니다.
 - 디버거와 REPL에서는 문자열과 PHI 보호 값을 `<masked>`로 마스킹해 표시합니다.
 - `.reveal(reason)`은 `audit:<reason>` 기록을 남긴 뒤 `Phi<T>`를 해제합니다. 빈 문자열 또는 공백 사유는 문자열 리터럴에 대해 컴파일 시점(`[E_PHI]`), 동적 문자열에 대해 AST·MIR VM·네이티브 런타임(`[E_RUNTIME]`, `[CL-10]`)에서 모두 거부됩니다. **프로토타입 한계(`CL-10`)**: 현재 언어 수준의 `.reveal()`은 위변조 방지 외부 암호화 감사 저장소가 아니라 프로세스 감사 스트림에 기록하며, `Secret<T>`는 아직 `설계만(Design only)` 상태입니다.
 - 이 장치는 실수로 인한 명시적 정보 흐름을 막기 위한 것이며, 악의적이고 의도적인 유출까지 막는 보안 경계는 아닙니다.
+
+```salus
+module phi_clone;
+
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    let dup = id.clone();
+    if id.reveal("primary") == dup.reveal("backup") {
+        log::info("cloned");
+    }
+}
+```
+
+```text
+audit:primary
+audit:backup
+cloned
+```
 
 ## 소유권과 이동
 
@@ -341,7 +361,7 @@ fn main() {
 }
 ```
 
-- 숫자, `bool`, 단위 수량, `str` 같은 값은 복사되므로 이동 규칙이 적용되지 않습니다.
+- 숫자, `bool`, `char`, 단위 수량, `str` 같은 값은 복사되므로 이동 규칙이 적용되지 않지만, 모든 `Phi<T>` 값과 `PatientId`는 non-`Copy` 소유 값으로 `.clone()` 없이는 이동합니다.
 - 루프 안에서 같은 값을 반복마다 이동시키면 `loop may move … more than once` 오류로 거부됩니다.
 - 패닉으로 실행이 중단될 때도 살아 있는 값의 소멸자가 역순으로 실행됩니다. 소멸자 안에서 다시 패닉이 발생하면(이중 패닉) 프로세스가 즉시 강제 종료되므로, 소멸자 내부에는 실패할 수 있는 연산을 두지 않아야 합니다. [예제](../../examples/cleanup_panic.sal)
 

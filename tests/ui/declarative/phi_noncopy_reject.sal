@@ -1,0 +1,231 @@
+module phi_noncopy_reject;
+
+struct NonClone {
+    tag: str;
+}
+
+struct HasDtor {
+    p: Phi<i32>;
+    ~HasDtor() { trace::audit("dtor"); }
+}
+
+struct ErrMsg {
+    msg: str;
+}
+
+struct Holder {
+    tag: i32;
+    p: Phi<str>;
+}
+
+fn c01_phi_str_uam() {
+    let p: Phi<str> = Phi::new("SYN");
+    let _a = p;
+    let _b = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c02_phi_i32_uam() {
+    let p: Phi<i32> = Phi::new(42);
+    let _a = p;
+    let _b = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c03_phi_f64_uam() {
+    let p: Phi<f64> = Phi::new(98.6);
+    let _a = p;
+    let _b = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c04_phi_bool_uam() {
+    let p: Phi<bool> = Phi::new(true);
+    let _a = p;
+    let _b = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c05_phi_char_uam() {
+    let p: Phi<char> = Phi::new('A');
+    let _a = p;
+    let _b = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c06_patient_id_uam(id: PatientId) {
+    let _a = id;
+    let _b = id; // expect-error: E_MOVE use of moved value
+}
+
+fn c07_double_reveal_str() {
+    let p: Phi<str> = Phi::new("SYN");
+    let _a = p.reveal("audit-one");
+    let _b = p.reveal("audit-two"); // expect-error: E_MOVE use of moved value
+}
+
+fn c08_map_then_reveal_i32() {
+    let p: Phi<i32> = Phi::new(10);
+    let _m = p.map(|v| v + 1);
+    let _r = p.reveal("audit-two"); // expect-error: E_MOVE use of moved value
+}
+
+fn c09_move_in_loop() {
+    let p: Phi<i32> = Phi::new(7);
+    var i: i32 = 0;
+    while i < 2 { // expect-error: E_MOVE loop may move
+        let _x = p;
+        i += 1;
+    }
+}
+
+fn c10_if_branch_move(flag: bool) {
+    let p: Phi<str> = Phi::new("SYN");
+    if flag {
+        let _x = p;
+    }
+    let _y = p; // expect-error: E_MOVE use of moved value
+}
+
+fn c11_partial_move_field_reuse() {
+    let h = Holder { tag: 1, p: Phi::new("SYN") };
+    let _x = h.p;
+    let _y = h.p; // expect-error: E_MOVE use of moved value
+}
+
+fn c12_partial_move_whole_struct_reuse() {
+    let h = Holder { tag: 1, p: Phi::new("SYN") };
+    let _x = h.p;
+    let _y = h; // expect-error: E_MOVE use of partially moved value
+}
+
+fn c13_move_out_of_dtor_struct() {
+    let d = HasDtor { p: Phi::new(5) };
+    let _x = d.p; // expect-error: E_MOVE cannot move field
+}
+
+fn c14_move_out_of_borrowed_holder_field(h: &Holder) {
+    let _x = h.p; // expect-error: E_MOVE cannot move
+}
+
+fn c15_reveal_out_of_borrowed_holder_field(h: &Holder) {
+    let _x = h.p.reveal("audit-borrow"); // expect-error: E_MOVE cannot move
+}
+
+fn c16_struct_update_moves_phi() {
+    let base = Holder { tag: 1, p: Phi::new("SYN") };
+    let _next = Holder { tag: 2, ..base };
+    let _x = base.p; // expect-error: E_MOVE use of moved value
+}
+
+fn c17_repeat_array_phi_str() {
+    let _a = [Phi::new("SYN"); 2]; // expect-error: E_MOVE array repetition would copy move-only
+}
+
+fn c18_repeat_array_phi_i32() {
+    let _a = [Phi::<i32>::new(1); 2]; // expect-error: E_MOVE array repetition would copy move-only
+}
+
+fn c19_index_array_move() {
+    let a: [Phi<i32>; 1] = [Phi::new(1)];
+    let _x = a[0]; // expect-error: E_MOVE cannot move a non-Copy element out of an indexed array
+}
+
+fn c20_index_vec_move() {
+    var v = Vec::<Phi<i32>>::new();
+    v.push(Phi::new(1));
+    let _x = v[0]; // expect-error: E_MOVE cannot move a non-Copy element out of an indexed Vec
+}
+
+fn c21_index_slice_move(s: &[Phi<i32>]) {
+    let _x = s[0]; // expect-error: E_MOVE cannot move a non-Copy element out of an indexed slice
+}
+
+fn c22_slice_get_phi(s: &[Phi<i32>]) {
+    let _x = s.get(0); // expect-error: E_TYPE slice
+}
+
+fn c23_slice_first_last_phi(s: &[Phi<i32>]) {
+    let _a = s.first(); // expect-error: E_TYPE slice
+}
+
+fn c24_slice_last_phi(s: &[Phi<i32>]) {
+    let _b = s.last(); // expect-error: E_TYPE slice
+}
+
+fn c25_cell_get_phi() {
+    let c = Cell::new(Phi::<i32>::new(1));
+    let _x = c.get(); // expect-error: E_MOVE cannot copy move-only
+}
+
+fn c26_mutex_guard_get_phi() {
+    let m = Mutex::new(Phi::<i32>::new(1));
+    if let Ok(g) = m.lock() {
+        let _x = g.get(); // expect-error: E_MOVE cannot copy move-only
+    }
+}
+
+fn c27_rwlock_guard_get_phi() {
+    let rw = RwLock::new(Phi::<i32>::new(1));
+    if let Ok(g) = rw.read() {
+        let _x = g.get(); // expect-error: E_MOVE cannot copy move-only
+    }
+}
+
+fn c28_for_shared_vec_reveal(v: Vec<Phi<i32>>) {
+    for p in &v {
+        let _x = p.reveal("audit-borrowed"); // expect-error: E_MOVE cannot move borrowed
+    }
+}
+
+fn c29_for_shared_vec_map(v: Vec<Phi<i32>>) {
+    for p in &v {
+        let _x = p.map(|x| x); // expect-error: E_MOVE cannot move borrowed
+    }
+}
+
+fn c30_for_shared_vec_copy(v: Vec<Phi<i32>>) {
+    for p in &v {
+        let _x = p; // expect-error: E_BORROW
+    }
+}
+
+fn c31_for_slice_reveal(s: &[Phi<i32>]) {
+    for p in s {
+        let _x = p.reveal("audit-borrowed"); // expect-error: E_MOVE cannot move borrowed
+    }
+}
+
+fn c32_for_slice_map(s: &[Phi<i32>]) {
+    for p in s {
+        let _x = p.map(|x| x); // expect-error: E_MOVE cannot move borrowed
+    }
+}
+
+fn c33_for_slice_copy(s: &[Phi<i32>]) {
+    for p in s {
+        let _x = p; // expect-error: E_BORROW
+    }
+}
+
+fn c34_phi_nonclone_clone(p: Phi<NonClone>) {
+    let _x = p.clone(); // expect-error: E_MOVE cannot clone
+}
+
+fn c35_vec_phi_nonclone_clone(v: Vec<Phi<NonClone>>) {
+    let _x = v.clone(); // expect-error: E_MOVE cannot clone
+}
+
+fn c36_option_phi_nonclone_clone(o: Option<Phi<NonClone>>) {
+    let _x = o.clone(); // expect-error: E_MOVE cannot clone
+}
+
+fn c37_result_map_or_moves_phi() {
+    let res: Result<Phi<i32>, ErrMsg> = Result::Ok(Phi::new(7));
+    let _x = res.map_or(0, |p| p.reveal("audit-ok"));
+    let _y = res.is_ok(); // expect-error: E_MOVE use of moved value
+}
+
+async fn c38_async_move_captures_phi() {
+    let p: Phi<str> = Phi::new("SYN");
+    let fut = async move { p.reveal("audit-async") };
+    let _u = p; // expect-error: E_MOVE use of moved value
+    let _ = fut.await;
+}
+
+fn main() {}

@@ -56,12 +56,19 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
     if (mode == ModuleCheck::Program ||
         ((mode == ModuleCheck::Library || mode == ModuleCheck::DocLibrary) && analysis_.functions.contains("main")))
         independent([&] { check_main(); });
+    std::unordered_set<const Function*> failed_bodies;
     for (const Function& fn : program_.functions) {
         if (full()) return;
         if (fn.type_parameter) continue;
         independent([&] {
-            if (!analysis_.inferred_results.contains(&fn)) check_function_body(fn);
-            else if (!inference_.contains(&fn)) infer_result(fn, fn.result.pos);
+            try {
+                if (!analysis_.inferred_results.contains(&fn)) check_function_body(fn);
+                else if (!inference_.contains(&fn)) infer_result(fn, fn.result.pos);
+                if (!prefix_diagnostics_.empty()) failed_bodies.insert(&fn);
+            } catch (const Diagnostic&) {
+                failed_bodies.insert(&fn);
+                throw;
+            }
         });
     }
     for (const Structure& structure : program_.structures) {
@@ -79,6 +86,68 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
                 independent([&] { check_generic_definition(fn); });
             }
         }
+    } else {
+        std::vector<const StructInfo*> candidates;
+        auto push_candidate = [&](const StructInfo* st) {
+            if (!st || !st->decl || st->state != StructInfo::State::Ready || st->decl->variants ||
+                st->decl->type_alias || st->decl->range_type || st->decl->marker || st->tuple ||
+                st->arc || st->vector_element || st->optional ||
+                st->result_kind != StructInfo::ResultKind::None ||
+                st->sync_kind != StructInfo::SyncKind::None || st->owned_future || st->bounded_range) {
+                return;
+            }
+            candidates.push_back(st);
+        };
+        for (const auto& entry : analysis_.structures) {
+            if (!entry.second.decl || entry.second.decl->type_parameter) continue;
+            push_candidate(&entry.second);
+        }
+        for (const auto& outer : analysis_.structure_instances) {
+            for (const auto& entry : outer.second) {
+                push_candidate(&entry.second);
+            }
+        }
+        for (const StructInfo* st : candidates) {
+            prefix_diagnostics_.clear();
+            local_body_recovery_limit_ = 0;
+            sort_body_diagnostics_ = false;
+            diagnostic_origin_ = nullptr;
+            try {
+                Type t;
+                t.kind = Kind::Struct;
+                t.structure = st;
+                const Function* clone_fn = receiver_method(t, "clone");
+                if (!clone_fn || !clone_fn->borrowed_receiver() || clone_fn->mutable_receiver() ||
+                    clone_fn->params.size() != 1 || clone_fn->is_async) {
+                    continue;
+                }
+                const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
+                const bool foreign_decl_private =
+                    st->decl->pos.file != 0 && (!st->decl->exported || (!clone_fn->exported && !is_concept_impl));
+                const bool foreign_method_private =
+                    st->decl->pos.file == 0 && clone_fn->pos.file != 0 && !clone_fn->exported && !is_concept_impl;
+                if (foreign_decl_private || foreign_method_private) continue;
+                const Function* chosen = clone_fn;
+                if (clone_fn->type_parameter) {
+                    if (!clone_fn->uses_receiver_type_parameter) continue;
+                    std::vector<Type> type_args;
+                    if (const auto impl_it = analysis_.impl_method_decl.find(clone_fn);
+                        impl_it != analysis_.impl_method_decl.end()) {
+                        if (!match_impl_type_args(*impl_it->second, *st, type_args)) continue;
+                    } else {
+                        type_args = st->all_type_arguments();
+                    }
+                    if (type_args.empty()) continue;
+                    chosen = &specialize_method(*clone_fn, std::move(type_args), clone_fn->pos);
+                } else if (!analysis_.signatures.contains(chosen) || failed_bodies.contains(chosen)) {
+                    continue;
+                }
+                const auto sig_it = analysis_.signatures.find(chosen);
+                if (sig_it == analysis_.signatures.end() || !same_type(sig_it->second.result, t)) continue;
+                analysis_.editor_clone_methods[st] = chosen;
+            } catch (const Diagnostic&) {
+            }
+        }
     }
     if (!analysis_.live_io && !live_io_effects_.empty()) {
         const auto reached = reaching_callers(callers_, live_io_effects_);
@@ -86,8 +155,15 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
     }
     // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
     const bool check_module_effects = mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty());
-    if (check_module_effects || effects) {
+    if (check_module_effects || effects || mode == ModuleCheck::Editor) {
         auto checked = module_effects();
+        for (const auto* category :
+             {&checked.live_io, &checked.output, &checked.input, &checked.cell_writes, &checked.tasks, &checked.ffi,
+              &checked.phi_reveals, &checked.assertions, &checked.debug_hooks, &checked.unsafe_blocks}) {
+            for (const Function* fn : *category) {
+                if (!fn->parameter_default) analysis_.phi_impure_functions.insert(fn);
+            }
+        }
         if (check_module_effects) {
             check_effects(&checked);
             for (const auto* category : {&checked.output, &checked.input, &checked.tasks, &checked.live_io, &checked.cell_writes, &checked.ffi})
@@ -106,6 +182,12 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
 
 Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
                     const Effects* loaded_effects) {
+    struct CheckingCellScope {
+        bool& flag;
+        bool previous;
+        explicit CheckingCellScope(bool& f) : flag(f), previous(std::exchange(f, true)) {}
+        ~CheckingCellScope() { flag = previous; }
+    } cell_scope(checking_cell_);
     local_declarations_.clear();
     binding_uses_.clear();
     checked_vars_.clear();
@@ -863,16 +945,21 @@ const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) 
 }
 
 const StructInfo* Checker::vector_type_of(const Type& element, Position pos) const {
-    const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
-        widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
-        element.kind == Kind::USize || element.kind == Kind::Char ||
-        (element.kind == Kind::Text && !element.text_view);
-    const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
-        element.structure->sync_kind == StructInfo::SyncKind::None &&
-        !element.structure->vector_element && !element.structure->tuple &&
-        !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
-        !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
-    if (!scalar && !nominal_element)
+    const auto is_valid_element = [&](const Type& el) {
+        const bool scalar = el.kind == Kind::Number || el.kind == Kind::Bool ||
+            widens_to_i64(el.kind) || el.kind == Kind::UInt64 ||
+            el.kind == Kind::USize || el.kind == Kind::Char ||
+            (el.kind == Kind::Text && !el.text_view);
+        const bool nominal_element = el.kind == Kind::Struct && !is_arc(el) &&
+            el.structure->sync_kind == StructInfo::SyncKind::None &&
+            !el.structure->vector_element && !el.structure->tuple &&
+            !is_checked_result(el) && !is_option(el) && el.structure != checked_error_type().structure &&
+            !(el.structure->coordinate_marker && el.structure->coordinate_marker->local);
+        return scalar || nominal_element;
+    };
+    const bool allowed = is_valid_element(element) || element.kind == Kind::PatientId ||
+        (element.kind == Kind::Phi && (!element.element || is_valid_element(*element.element)));
+    if (!allowed)
         fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
     // 같은 타입을 가리키는 모듈 경로·별칭은 하나의 Vec를 공유한다. 원소가
     // 같은 철자의 다른 명목 선언이면 서로 다른 컨테이너가 된다.
@@ -885,7 +972,8 @@ const StructInfo* Checker::vector_type_of(const Type& element, Position pos) con
         vector.info.decl = &vector.declaration;
         vector.info.vector_element = element;
     }
-    if (!element.structure || element.structure->state == StructInfo::State::Ready) {
+    const Type& layout_leaf = (element.kind == Kind::Phi && element.element) ? *element.element : element;
+    if (!layout_leaf.structure || layout_leaf.structure->state == StructInfo::State::Ready) {
         try { resolve_layout(vector.info, 0); }
         catch (...) {
             if (added) analysis_.vectors.erase(entry);
@@ -1403,7 +1491,8 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         info.destructors.push_back(&*info.decl->destructor);
     }
     const auto include = [&](const Type& field) {
-        const Type& leaf = leaf_type(field);
+        const Type& raw_leaf = leaf_type(field);
+        const Type& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
         int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete || info.optional);
         if (leaf.kind == Kind::Struct) {
@@ -2812,6 +2901,28 @@ void Checker::check_body(const Function& fn) try {
     const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
     const Signature& sig = analysis_.signatures.at(&fn);
+    if (&fn != probe_body_ && fn.params.size() == 1 && !fn.associated_type.empty() &&
+        (fn.name == fn.associated_type + "::clone" || fn.name.starts_with(fn.associated_type + "::clone::<")) &&
+        sig.params[0].kind == Kind::Struct && sig.params[0].structure && sig.params[0].structure->decl) {
+        const StructInfo& st = *sig.params[0].structure;
+        const bool is_derived_clone = std::ranges::any_of(st.decl->derives, [&](const FieldName& derive) {
+            return derive.name == "Clone" && derive.pos == fn.pos;
+        });
+        if (is_derived_clone) {
+            for (std::size_t i = 0; i < st.fields.size() && i < st.decl->fields.size(); ++i) {
+                const Type& field_type = st.fields[i];
+                const bool is_tuple_field =
+                    field_type.kind == Kind::Struct && field_type.structure && field_type.structure->tuple;
+                if ((field_type.kind == Kind::Array || is_tuple_field) && is_owned(field_type)) {
+                    fail(st.decl->fields[i].pos, "E_MOVE",
+                         "cannot derive `Clone` for non-Copy " +
+                             std::string(field_type.kind == Kind::Array ? "array" : "tuple") + " field `" +
+                             st.decl->fields[i].name + "` of type `" + type_text(field_type) +
+                             "`; use `Vec<...>` or implement `.clone()` manually");
+                }
+            }
+        }
+    }
     uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
         return is_owned(type) || type.shared_structure;
     });
@@ -2975,7 +3086,7 @@ void Checker::infer_result(const Function& fn, Position at) try {
 
 void Checker::check_effects(const Effects* loaded_effects) {
     if (restricted_calls_.empty() && supervised_children_.empty()) return;
-    const bool reuse = loaded_effects && !uses_frozen_defaults_;
+    const bool reuse = loaded_effects && !uses_frozen_defaults_ && !has_cell_specializations_;
     const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
     const auto& effects = reuse ? *loaded_effects : checked;
     // 문서에서 생략한 본문은 서명으로 호출을 검사할 수 있지만, 순수하다는 근거는 없다.
@@ -2988,41 +3099,60 @@ void Checker::check_effects(const Effects* loaded_effects) {
             if (fn->omitted_body) omitted_bodies.insert(fn);
     }
     const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
-    for (const auto& [pos, callee, context, name] : restricted_calls_) {
+    const auto check_restricted_call = [&](const RestrictedCall& entry) {
+        const auto& [pos, callee, context, name] = entry;
+        const bool is_phi_clone = std::string_view(context) == "Phi.clone";
         const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
         const std::string who = target + ", which can ";
-        if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
-        if (std::string_view(context) == "REPL call") continue;
+        if (effects.live_io.contains(callee))
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "perform binary I/O [CL-72]" : "perform binary I/O"));
+        if (std::string_view(context) == "REPL call") return;
         if (effects.output.contains(callee)) {
-            fail(pos, "E_TYPE", who + "write output");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "write output [CL-72]" : "write output"));
         }
         if (effects.input.contains(callee)) {
-            fail(pos, "E_TYPE", who + "read input");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "read input [CL-72]" : "read input"));
         }
-        if (effects.cell_writes.contains(callee)) fail(pos, "E_TYPE", who + "modify a Cell");
+        if (effects.cell_writes.contains(callee))
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "modify a Cell [CL-72]" : "modify a Cell"));
         if (effects.tasks.contains(callee)) {
-            fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "run tasks, create channels, access atomics or read the clock [CL-72]"
+                                     : "run tasks, create channels, access atomics or read the clock"));
         }
         if (effects.ffi.contains(callee)) {
-            fail(pos, "E_TYPE", who + "call extern \"C\" FFI");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "call extern \"C\" FFI [CL-72]" : "call extern \"C\" FFI"));
         }
         if (effects.phi_reveals.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
                  who + "reveal PHI [CL-72]");
         }
-        if (std::string_view(context) == "Phi.map closure" && effects.assertions.contains(callee)) {
+        if ((std::string_view(context) == "Phi.map closure" || is_phi_clone) && effects.assertions.contains(callee)) {
             fail(pos, "E_PHI", who + "invoke `assert` [CL-72]");
         }
         if (effects.debug_hooks.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
-                 who + "invoke dev instrumentation");
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "invoke dev instrumentation [CL-72]" : "invoke dev instrumentation"));
         }
         if (effects.unsafe_blocks.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
-                 who + "execute an unsafe block");
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "execute an unsafe block [CL-72]" : "execute an unsafe block"));
         }
         if (unknown_effects.contains(callee))
-            fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 target + ", whose effects cannot be verified because a function body is omitted" +
+                     (is_phi_clone ? " [CL-72]" : ""));
+    };
+    for (const auto& entry : restricted_calls_) {
+        if (std::string_view(entry.context) == "Phi.clone") check_restricted_call(entry);
+    }
+    for (const auto& entry : restricted_calls_) {
+        if (std::string_view(entry.context) != "Phi.clone") check_restricted_call(entry);
     }
     for (const auto& [pos, callee, name] : supervised_children_) {
         if (effects.phi_maps.contains(callee)) {
@@ -3392,6 +3522,60 @@ bool Checker::match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& 
             if (actual.kind != Kind::Slice || actual.mutable_slice != is_mut || !actual.element) return false;
             return self(self, pat.substr(prefix, pat.size() - prefix - 1), pat_pos, *actual.element);
         }
+        if (pat.starts_with('(') && pat.ends_with(')') && pat.size() >= 2) {
+            if (actual.kind != Kind::Struct || !actual.structure || !actual.structure->tuple) return false;
+            const std::string_view inner = pat.substr(1, pat.size() - 2);
+            std::vector<std::string_view> elems;
+            int angle = 0;
+            int bracket = 0;
+            int paren = 0;
+            std::size_t start = 0;
+            for (std::size_t i = 0; i < inner.size(); ++i) {
+                const char ch = inner[i];
+                if (ch == '<') ++angle;
+                else if (ch == '>' && !(i > 0 && inner[i - 1] == '-') && angle > 0) --angle;
+                else if (ch == '[') ++bracket;
+                else if (ch == ']' && bracket > 0) --bracket;
+                else if (ch == '(') ++paren;
+                else if (ch == ')' && paren > 0) --paren;
+                else if (ch == ',' && angle == 0 && bracket == 0 && paren == 0) {
+                    elems.push_back(trim_sv(inner.substr(start, i - start)));
+                    start = i + 1;
+                }
+            }
+            if (!trim_sv(inner.substr(start)).empty()) {
+                elems.push_back(trim_sv(inner.substr(start)));
+            }
+            if (elems.size() != actual.structure->fields.size()) return false;
+            for (std::size_t k = 0; k < elems.size(); ++k) {
+                if (!self(self, elems[k], pat_pos, actual.structure->fields[k])) return false;
+            }
+            return true;
+        }
+        if (pat.starts_with('[') && pat.ends_with(']') && pat.size() >= 2) {
+            if (actual.kind != Kind::Array || !actual.element) return false;
+            const std::string_view inner = pat.substr(1, pat.size() - 2);
+            int angle = 0;
+            int bracket = 0;
+            int paren = 0;
+            std::size_t semi = std::string_view::npos;
+            for (std::size_t i = 0; i < inner.size(); ++i) {
+                const char ch = inner[i];
+                if (ch == '<') ++angle;
+                else if (ch == '>' && !(i > 0 && inner[i - 1] == '-') && angle > 0) --angle;
+                else if (ch == '[') ++bracket;
+                else if (ch == ']' && bracket > 0) --bracket;
+                else if (ch == '(') ++paren;
+                else if (ch == ')' && paren > 0) --paren;
+                else if (ch == ';' && angle == 0 && bracket == 0 && paren == 0) {
+                    semi = i;
+                    break;
+                }
+            }
+            if (semi == std::string_view::npos) return false;
+            if (compact(inner.substr(semi + 1)) != std::to_string(actual.length)) return false;
+            return self(self, inner.substr(0, semi), pat_pos, *actual.element);
+        }
         std::string base;
         std::string rest;
         std::vector<std::string> arg_views;
@@ -3578,89 +3762,91 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     if (same) {
         if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
+        if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
         return same->body;
     }
     auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
         MethodInstance{&declaration, key, make_type_binding(tps, arguments), declaration}));
+    if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
     auto& fn = instance.body;
-    std::string suffix;
-    for (std::size_t i = 0; i < tps.size(); ++i) {
-        if (i) suffix += ",";
-        suffix += definition_probe ? tps[i].name : type_identity(arguments[i]);
-    }
-    fn.name += "::<" + suffix + ">";
-    fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
-    if (const auto impl_it = analysis_.impl_method_decl.find(&declaration);
-        impl_it != analysis_.impl_method_decl.end()) {
-        const ImplDecl& impl_decl = *impl_it->second;
-        const StructInfo* base_target = nullptr;
-        if (impl_decl.target_type.find("::") != std::string::npos) {
-            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
-        } else if (const auto tit = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
-                   tit != analysis_.structures.end()) {
-            base_target = &tit->second;
-        } else {
-            base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+    try {
+        std::string suffix;
+        for (std::size_t i = 0; i < tps.size(); ++i) {
+            if (i) suffix += ",";
+            suffix += definition_probe ? tps[i].name : type_identity(arguments[i]);
         }
-        if (base_target) {
-            const StructInfo* self_target = base_target;
-            if (!impl_decl.target_type_args.empty()) {
-                std::vector<Type> resolved_target_args;
-                resolved_target_args.reserve(impl_decl.target_type_args.size());
-                const StructureFieldContext bind_ctx(*this, instance.binding);
-                for (const auto& arg_ref : impl_decl.target_type_args) {
-                    resolved_target_args.push_back(resolve_type(arg_ref));
+        fn.name += "::<" + suffix + ">";
+        fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
+        if (const auto impl_it = analysis_.impl_method_decl.find(&declaration);
+            impl_it != analysis_.impl_method_decl.end()) {
+            const ImplDecl& impl_decl = *impl_it->second;
+            const StructInfo* base_target = nullptr;
+            if (impl_decl.target_type.find("::") != std::string::npos) {
+                base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+            } else if (const auto tit = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
+                       tit != analysis_.structures.end()) {
+                base_target = &tit->second;
+            } else {
+                base_target = nominal(impl_decl.target_type, impl_decl.target_pos);
+            }
+            if (base_target) {
+                const StructInfo* self_target = base_target;
+                if (!impl_decl.target_type_args.empty()) {
+                    std::vector<Type> resolved_target_args;
+                    resolved_target_args.reserve(impl_decl.target_type_args.size());
+                    const StructureFieldContext bind_ctx(*this, instance.binding);
+                    for (const auto& arg_ref : impl_decl.target_type_args) {
+                        resolved_target_args.push_back(resolve_type(arg_ref));
+                    }
+                    self_target = &structure_instance(*base_target, std::move(resolved_target_args), call);
                 }
-                self_target = &structure_instance(*base_target, std::move(resolved_target_args), call);
-            }
-            const auto resolved_assocs =
-                resolve_impl_assoc_types(impl_decl, &instance.binding, self_target, call);
-            instance.binding.extra.emplace_back("Self", struct_type(*self_target));
-            for (const auto& [aname, atype] : resolved_assocs) {
-                instance.binding.extra.emplace_back("Self::" + aname, atype);
+                const auto resolved_assocs =
+                    resolve_impl_assoc_types(impl_decl, &instance.binding, self_target, call);
+                instance.binding.extra.emplace_back("Self", struct_type(*self_target));
+                for (const auto& [aname, atype] : resolved_assocs) {
+                    instance.binding.extra.emplace_back("Self::" + aname, atype);
+                }
             }
         }
-    }
-    if (!definition_probe || concept_probe_) {
-        const auto bounds = declaration.all_type_bounds();
-        for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
-            if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
-            const std::string ckey = resolve_concept_key(declaration.pos.file, bounds[i]->name, bounds[i]->pos);
-            const ImplDecl* matched_impl = nullptr;
-            if (const auto it = analysis_.concept_impls.find(std::pair{ckey, arguments[i].structure});
-                it != analysis_.concept_impls.end()) {
-                matched_impl = it->second;
-            } else if (arguments[i].structure->type_argument) {
-                const auto base_it = analysis_.structures.find(
-                    scoped_name(arguments[i].structure->decl->pos.file, arguments[i].structure->decl->name));
-                if (base_it != analysis_.structures.end()) {
-                    if (const auto bit = analysis_.concept_impls.find(std::pair{ckey, &base_it->second});
-                        bit != analysis_.concept_impls.end()) {
-                        std::vector<Type> dummy_matched;
-                        if (match_impl_type_args(*bit->second, *arguments[i].structure, dummy_matched)) {
-                            matched_impl = bit->second;
+        if (!definition_probe || concept_probe_) {
+            const auto bounds = declaration.all_type_bounds();
+            for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
+                if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
+                const std::string ckey = resolve_concept_key(declaration.pos.file, bounds[i]->name, bounds[i]->pos);
+                const ImplDecl* matched_impl = nullptr;
+                if (const auto it = analysis_.concept_impls.find(std::pair{ckey, arguments[i].structure});
+                    it != analysis_.concept_impls.end()) {
+                    matched_impl = it->second;
+                } else if (arguments[i].structure->type_argument) {
+                    const auto base_it = analysis_.structures.find(
+                        scoped_name(arguments[i].structure->decl->pos.file, arguments[i].structure->decl->name));
+                    if (base_it != analysis_.structures.end()) {
+                        if (const auto bit = analysis_.concept_impls.find(std::pair{ckey, &base_it->second});
+                            bit != analysis_.concept_impls.end()) {
+                            std::vector<Type> dummy_matched;
+                            if (match_impl_type_args(*bit->second, *arguments[i].structure, dummy_matched)) {
+                                matched_impl = bit->second;
+                            }
                         }
                     }
                 }
-            }
-            if (!matched_impl) continue;
-            std::vector<Type> matched_impl_args;
-            std::optional<MethodTypeBinding> impl_ctx_binding;
-            if (!matched_impl->type_parameters.empty()) {
-                if (!match_impl_type_args(*matched_impl, *arguments[i].structure, matched_impl_args)) continue;
-                impl_ctx_binding = make_type_binding(matched_impl->type_parameters, matched_impl_args);
-            }
-            const auto resolved_assocs = resolve_impl_assoc_types(
-                *matched_impl, impl_ctx_binding ? &*impl_ctx_binding : nullptr, arguments[i].structure, call);
-            for (const auto& [aname, atype] : resolved_assocs) {
-                instance.binding.extra.emplace_back(tps[i].name + "::" + aname, atype);
+                if (!matched_impl) continue;
+                std::vector<Type> matched_impl_args;
+                std::optional<MethodTypeBinding> impl_ctx_binding;
+                if (!matched_impl->type_parameters.empty()) {
+                    if (!match_impl_type_args(*matched_impl, *arguments[i].structure, matched_impl_args)) continue;
+                    impl_ctx_binding = make_type_binding(matched_impl->type_parameters, matched_impl_args);
+                }
+                const auto resolved_assocs = resolve_impl_assoc_types(
+                    *matched_impl, impl_ctx_binding ? &*impl_ctx_binding : nullptr, arguments[i].structure, call);
+                for (const auto& [aname, atype] : resolved_assocs) {
+                    instance.binding.extra.emplace_back(tps[i].name + "::" + aname, atype);
+                }
             }
         }
-    }
-    bind_method_tree(fn, instance.binding);
-    if (definition_probe) probe_body_ = &fn;
-    analysis_.local_functions.push_back(&fn);
-    try {
+        bind_method_tree(fn, instance.binding);
+        if (definition_probe) probe_body_ = &fn;
+        analysis_.local_functions.push_back(&fn);
         {
             FunctionBodyContext context(*this, fn);
             collect_signature(fn);
@@ -4177,6 +4363,8 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                         const auto* method = receiver_method(arc_receiver_type(*receiver), e.text);
                         borrow_arg = method ? method->borrowed_receiver() :
                             (is_arc(*receiver) && e.text == "clone") ||
+                            (receiver->kind == Kind::Phi && e.text == "clone") ||
+                            (receiver->kind == Kind::PatientId && e.text == "clone") ||
                             (receiver->kind == Kind::Text && e.text == "clone") ||
                             (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                             (receiver->kind == Kind::Array && e.text == "len") ||
@@ -4311,6 +4499,7 @@ Type Checker::check_future_return(const Expr& e, const Scope& scope, bool tail) 
 Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     if (current_function_->parameter_default || in_cell_)
         fail(e.pos, "E_TYPE", "an async move block requires a function body");
+    if (checking_cell_) has_cell_specializations_ = true;
     auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
     auto& fn = closure.body;
     fn.pos = e.pos;
@@ -4376,6 +4565,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     if (e.closure_async) check_async_captures(e, outer);
     if (e.closure_invocation)
         require_arity(e, "closure", e.params.size(), e.args.size());
+    if (checking_cell_) has_cell_specializations_ = true;
     auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
     auto& fn = closure.body;
     fn.pos = e.pos;

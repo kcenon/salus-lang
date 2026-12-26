@@ -9,7 +9,7 @@ fn ratio(a: [f64[1]; 1]) -> [f64[1]; 1] { a }
 fn main() {
     let p = [Phi::new("PRIVATE-SENTINEL")];
     io::println(p.len());
-    let _q: Phi<str> = p.clone()[0];
+    let _q: Phi<str> = p[0].clone();
     let a: [f64; 1] = [0.25[1]];
     io::println(ratio(a)[0] as f64[%]);
 }

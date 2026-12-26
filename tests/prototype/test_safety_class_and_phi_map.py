@@ -234,7 +234,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "module clinic.phi_map;\n"
                 "fn main() {\n"
                 "    let name = Phi::new(\"Jane\");\n"
-                "    let nonempty = name.map(|s| text::byte_len(s) > 0);\n"
+                "    let nonempty = name.clone().map(|s| text::byte_len(s) > 0);\n"
                 "    let same = name.map(|s| s);\n"
                 "    let birth = Phi::<i32>::new(1955);\n"
                 "    let older = birth.map(|y| y < 1960);\n"

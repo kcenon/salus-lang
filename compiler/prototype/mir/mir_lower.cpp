@@ -1099,15 +1099,24 @@ private:
     static bool is_owned_detail(const detail::Type& type) {
         const detail::Type* cur = &type;
         while (cur->kind == detail::Kind::Array && cur->element) cur = cur->element.get();
-        if (cur->kind == detail::Kind::Phi && cur->element) return is_owned_detail(*cur->element);
-        return cur->owned_text || cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
+        return cur->owned_text || cur->kind == detail::Kind::Phi || cur->kind == detail::Kind::PatientId ||
+               cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
                cur->kind == detail::Kind::Closure || cur->kind == detail::Kind::Bytes ||
                cur->kind == detail::Kind::TcpListener || cur->kind == detail::Kind::TcpStream ||
                cur->kind == detail::Kind::Terminal || cur->kind == detail::Kind::StrMap;
     }
 
     Index emit_clone_value(Index src_slot, const detail::Type& type, Position pos) {
-        if (!is_owned_detail(type) || (type.kind == detail::Kind::Text && type.owned_text)) {
+        if (type.kind == detail::Kind::Phi) {
+            if (!type.element) {
+                const Index out = slot(Type::Phi);
+                copy(out, src_slot, pos);
+                return out;
+            }
+            return emit_clone_value(src_slot, *type.element, pos);
+        }
+        if (type.kind == detail::Kind::PatientId || !is_owned_detail(type) ||
+            (type.kind == detail::Kind::Text && type.owned_text)) {
             const Index out = slot(types_.lower(type, pos));
             copy(out, src_slot, pos);
             return out;
@@ -2935,7 +2944,8 @@ private:
         if (meta.method == detail::Method::ResultMapErr) return result_map_err(e, scope, meta);
         if (meta.method == detail::Method::VecMap) return vector_map(e, scope, meta);
         if (meta.method == detail::Method::VecFilter) return vector_filter(e, scope, meta);
-        if (meta.method == detail::Method::VecClone || meta.method == detail::Method::OptionClone)
+        if (meta.method == detail::Method::VecClone || meta.method == detail::Method::OptionClone ||
+            meta.method == detail::Method::PhiClone)
             return cloned_receiver(e, scope);
         if (meta.method == detail::Method::VecIsEmpty) return vector_is_empty(e, scope);
         if (meta.method == detail::Method::VecPop) return vector_pop(e, scope, meta);
@@ -3020,8 +3030,7 @@ private:
         args.resize(hidden + e.args.size() + meta.default_arguments.size());
         const bool projection = e.kind == K::Field || e.kind == K::Index;
         const bool borrowed_method = e.kind == K::Method &&
-            !(meta.method == detail::Method::PhiReveal &&
-              is_owned_detail(analysis_.exprs.at(&e.args.front()).type)) &&
+            meta.method != detail::Method::PhiReveal &&
             meta.method != detail::Method::MutexIntoInner &&
             meta.method != detail::Method::RwLockIntoInner &&
             (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
@@ -3132,6 +3141,7 @@ private:
             case detail::Method::VecFilter:
             case detail::Method::VecClone:
             case detail::Method::OptionClone:
+            case detail::Method::PhiClone:
             case detail::Method::VecIsEmpty:
             case detail::Method::VecPop:
             case detail::Method::VecClear:

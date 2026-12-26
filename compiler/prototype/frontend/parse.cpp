@@ -608,14 +608,14 @@ private:
         if (type_name == "i32" || type_name == "i64" || type_name == "u8" || type_name == "u16" ||
             type_name == "u32" || type_name == "u64" || type_name == "f32" || type_name == "f64" ||
             type_name == "bool" || type_name == "str" || type_name == "&str" || type_name == "void" ||
-            type_name == "usize" || type_name == "Duration" || type_name == "PatientId" ||
+            type_name == "usize" || type_name == "Duration" ||
             type_name == "RoundingMode" || type_name == "task::Priority" ||
             type_name == "LoincCode" || type_name == "SnomedCode" || type_name == "AtomicI32" ||
             is_live_handle_name(type_name)) {
             return false;
         }
         static constexpr std::string_view kNonClonePrefixes[] = {
-            "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<", "Phi<",
+            "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<",
             "*const ", "*mut ", "&", "[", "(", "Cell<", "Channel<", "Weak<", "Mutex<", "RwLock<",
             "MutexGuard<", "RwLockReadGuard<", "RwLockWriteGuard<", "Future<"};
         for (const auto prefix : kNonClonePrefixes) {

@@ -75,7 +75,7 @@
 | 좌표계 | `Point3::<Lps>::new(x, y, z)` · `Affine::<Ras, Lps>::flip_xy() * p` |
 | 범위 타입 | `type HeartRate = u16 in 0..=350;` · `HeartRate::new(v)` (`Result`) · `HeartRate::of(60)` (상수) |
 | 코드 체계 | `loinc!("2345-7")` · `snomed!("22298006")` · `kcd!("I21.9", edition: 9)` |
-| PHI 보호 값(`Phi<T>`) | `Phi::new("…")` (출력·로그·보간에 전달 시 `E_PHI` 발생) |
+| PHI 보호 값(`Phi<T>`) | `Phi::new("…")` (non-`Copy` 이동 타입; 순수 `.clone()`으로 명시적 복제, 출력·로그·보간 전달 시 `E_PHI` 발생) |
 | borrow | `fn f(series: &Series)` → `f(&series)` |
 | 공유 소유권 | `Arc::new(v)` · `handle.clone()` |
 

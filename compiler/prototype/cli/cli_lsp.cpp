@@ -2100,6 +2100,610 @@ std::vector<std::string> build_dot_shadow_variants(
     return variants;
 }
 
+inline std::string_view trim_completion_view(std::string_view s) {
+    while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+    while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+    return s;
+}
+
+inline std::string compact_type_spelling(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    auto is_ident = [](char ch) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        return std::isalnum(u) || ch == '_';
+    };
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (!std::isspace(static_cast<unsigned char>(raw[i]))) {
+            out.push_back(raw[i]);
+            continue;
+        }
+        if (!out.empty() && is_ident(out.back())) {
+            std::size_t j = i;
+            while (j < raw.size() && std::isspace(static_cast<unsigned char>(raw[j]))) ++j;
+            if (j < raw.size() && is_ident(raw[j])) out.push_back(' ');
+            i = j - 1;
+        }
+    }
+    return out;
+}
+
+inline std::string stripped_receiver_spelling(const salus::Function& fn) {
+    std::string_view s;
+    if (!fn.params.empty()) s = trim_completion_view(fn.params.front().type.name);
+    if (s.starts_with("&mut ")) s = trim_completion_view(s.substr(5));
+    else if (s.starts_with('&')) s = trim_completion_view(s.substr(1));
+    if (s.empty()) {
+        s = fn.associated_receiver_type.empty() ? std::string_view(fn.associated_type)
+                                                : std::string_view(fn.associated_receiver_type);
+    }
+    return std::string(trim_completion_view(s));
+}
+
+inline std::string resolve_impl_result_spelling(const salus::Function& fn, const salus::ImplDecl* impl_decl) {
+    const std::string_view res = trim_completion_view(fn.result.name);
+    if (res == "Self") return stripped_receiver_spelling(fn);
+    if (res.starts_with("Self::") && impl_decl) {
+        const std::string_view assoc = trim_completion_view(res.substr(6));
+        for (const auto& [fname, tref] : impl_decl->associated_types) {
+            if (fname.name == assoc) {
+                const std::string_view bound = trim_completion_view(tref.name);
+                if (bound == "Self") return stripped_receiver_spelling(fn);
+                return std::string(bound);
+            }
+        }
+    }
+    return std::string(res);
+}
+
+inline std::size_t find_top_level_semicolon(std::string_view text) {
+    int angle = 0;
+    int bracket = 0;
+    int paren = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '<') ++angle;
+        else if (ch == '>' && !(i > 0 && text[i - 1] == '-') && angle > 0) --angle;
+        else if (ch == '[') ++bracket;
+        else if (ch == ']' && bracket > 0) --bracket;
+        else if (ch == '(') ++paren;
+        else if (ch == ')' && paren > 0) --paren;
+        else if (ch == ';' && angle == 0 && bracket == 0 && paren == 0) return i;
+    }
+    return std::string_view::npos;
+}
+
+inline std::vector<std::string_view> split_top_level_comma(std::string_view inner) {
+    std::vector<std::string_view> out;
+    if (trim_completion_view(inner).empty()) return out;
+    int angle = 0;
+    int bracket = 0;
+    int paren = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < inner.size(); ++i) {
+        const char ch = inner[i];
+        if (ch == '<') ++angle;
+        else if (ch == '>' && !(i > 0 && inner[i - 1] == '-') && angle > 0) --angle;
+        else if (ch == '[') ++bracket;
+        else if (ch == ']' && bracket > 0) --bracket;
+        else if (ch == '(') ++paren;
+        else if (ch == ')' && paren > 0) --paren;
+        else if (ch == ',' && angle == 0 && bracket == 0 && paren == 0) {
+            out.push_back(trim_completion_view(inner.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    out.push_back(trim_completion_view(inner.substr(start)));
+    return out;
+}
+
+inline std::vector<std::string_view> split_top_level_type_args(std::string_view type_text) {
+    const std::size_t lt = type_text.find('<');
+    if (lt == std::string_view::npos) return {};
+    std::size_t gt = std::string_view::npos;
+    int angle = 0;
+    int bracket = 0;
+    int paren = 0;
+    for (std::size_t i = lt; i < type_text.size(); ++i) {
+        const char ch = type_text[i];
+        if (ch == '<') ++angle;
+        else if (ch == '>' && !(i > 0 && type_text[i - 1] == '-') && angle > 0) {
+            --angle;
+            if (angle == 0 && bracket == 0 && paren == 0) {
+                gt = i;
+                break;
+            }
+        } else if (ch == '[') ++bracket;
+        else if (ch == ']' && bracket > 0) --bracket;
+        else if (ch == '(') ++paren;
+        else if (ch == ')' && paren > 0) --paren;
+    }
+    if (gt == std::string_view::npos || gt <= lt + 1) return {};
+    return split_top_level_comma(type_text.substr(lt + 1, gt - lt - 1));
+}
+
+inline bool extract_type_param_bindings(std::string_view pattern, std::string_view concrete,
+                                        const std::unordered_set<std::string>& type_params,
+                                        std::unordered_map<std::string, std::string>& out, int depth = 0) {
+    if (depth > 8) return false;
+    pattern = trim_completion_view(pattern);
+    concrete = trim_completion_view(concrete);
+    if (pattern.empty() || concrete.empty()) return false;
+    if (type_params.contains(std::string(pattern))) {
+        if (const auto it = out.find(std::string(pattern)); it != out.end()) {
+            return it->second == concrete;
+        }
+        out.emplace(std::string(pattern), std::string(concrete));
+        return true;
+    }
+    if (pattern == concrete) return true;
+    const std::size_t plt = pattern.find('<');
+    const std::size_t clt = concrete.find('<');
+    if (plt != std::string_view::npos && clt != std::string_view::npos &&
+        pattern.ends_with('>') && concrete.ends_with('>')) {
+        if (trim_completion_view(pattern.substr(0, plt)) != trim_completion_view(concrete.substr(0, clt))) {
+            return false;
+        }
+        const auto pargs = split_top_level_type_args(pattern);
+        const auto cargs = split_top_level_type_args(concrete);
+        if (pargs.size() != cargs.size() || pargs.empty()) return false;
+        for (std::size_t i = 0; i < pargs.size(); ++i) {
+            if (!extract_type_param_bindings(pargs[i], cargs[i], type_params, out, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (pattern.starts_with('[') && pattern.ends_with(']') && concrete.starts_with('[') &&
+        concrete.ends_with(']')) {
+        const std::string_view pi = pattern.substr(1, pattern.size() - 2);
+        const std::string_view ci = concrete.substr(1, concrete.size() - 2);
+        const std::size_t ps = find_top_level_semicolon(pi);
+        const std::size_t cs = find_top_level_semicolon(ci);
+        if (ps == std::string_view::npos && cs == std::string_view::npos) {
+            return extract_type_param_bindings(pi, ci, type_params, out, depth + 1);
+        }
+        if (ps != std::string_view::npos && cs != std::string_view::npos) {
+            if (trim_completion_view(pi.substr(ps + 1)) != trim_completion_view(ci.substr(cs + 1))) return false;
+            return extract_type_param_bindings(pi.substr(0, ps), ci.substr(0, cs), type_params, out, depth + 1);
+        }
+    }
+    if (pattern.starts_with('(') && pattern.ends_with(')') && concrete.starts_with('(') &&
+        concrete.ends_with(')')) {
+        const auto pargs = split_top_level_comma(pattern.substr(1, pattern.size() - 2));
+        const auto cargs = split_top_level_comma(concrete.substr(1, concrete.size() - 2));
+        if (pargs.size() != cargs.size()) return false;
+        for (std::size_t i = 0; i < pargs.size(); ++i) {
+            if (!extract_type_param_bindings(pargs[i], cargs[i], type_params, out, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+inline std::string substitute_type_params(std::string_view type_text,
+                                          const std::unordered_map<std::string, std::string>& subst) {
+    auto is_ident = [](char ch) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        return std::isalnum(u) || ch == '_';
+    };
+    std::string out;
+    out.reserve(type_text.size());
+    for (std::size_t i = 0; i < type_text.size();) {
+        if (!is_ident(type_text[i])) {
+            out.push_back(type_text[i++]);
+            continue;
+        }
+        const std::size_t start = i;
+        while (i < type_text.size() && is_ident(type_text[i])) ++i;
+        const std::string_view tok = type_text.substr(start, i - start);
+        const bool preceded_by_scope = start >= 2 && type_text[start - 1] == ':' && type_text[start - 2] == ':';
+        if (!preceded_by_scope) {
+            if (const auto it = subst.find(std::string(tok)); it != subst.end()) {
+                out += it->second;
+                continue;
+            }
+        }
+        out.append(tok);
+    }
+    return out;
+}
+
+inline bool matches_generic_clone_return(const salus::Function& fn, const salus::ImplDecl* impl_decl,
+                                         std::string_view concrete_target, std::string_view unqual_target = {},
+                                         std::unordered_map<std::string, std::string>* subst_out = nullptr) {
+    const std::string recv_spelling = compact_type_spelling(stripped_receiver_spelling(fn));
+    const std::string resolved_ret = compact_type_spelling(resolve_impl_result_spelling(fn, impl_decl));
+    std::unordered_set<std::string> tp_names;
+    for (const auto& tp : fn.all_type_parameters()) {
+        tp_names.insert(tp.name);
+    }
+    std::unordered_map<std::string, std::string> subst;
+    bool unified = extract_type_param_bindings(recv_spelling, concrete_target, tp_names, subst);
+    if (!unified && !unqual_target.empty()) {
+        subst.clear();
+        unified = extract_type_param_bindings(recv_spelling, unqual_target, tp_names, subst);
+    }
+    if (!unified) return false;
+    const std::string sub_ret = compact_type_spelling(substitute_type_params(resolved_ret, subst));
+    if (sub_ret != concrete_target && (unqual_target.empty() || sub_ret != unqual_target)) {
+        return false;
+    }
+    if (subst_out) *subst_out = std::move(subst);
+    return true;
+}
+
+// Single-file degraded purity heuristic for unparseable LSP fallback buffers (pos.file == 0).
+inline bool fn_has_obvious_phi_impurity(const salus::Function& fn, const salus::Program& prog,
+                                        const std::unordered_map<std::string, std::string>* initial_subst = nullptr) {
+    struct LocalFnEntry {
+        const salus::Function* fn = nullptr;
+        std::unordered_map<std::string, std::size_t> fns;
+    };
+    struct LexicalScope {
+        std::unordered_map<std::string, std::size_t> fns;
+        std::unordered_map<std::string, std::string> var_types;
+    };
+    struct ResolvedTypeName {
+        std::string full_type;
+        std::string base;
+    };
+    std::vector<LocalFnEntry> local_arena;
+    std::map<std::pair<const salus::Function*, std::string>, int> min_depth;
+    auto make_subst_key = [](const std::unordered_map<std::string, std::string>* subst) -> std::string {
+        if (!subst || subst->empty()) return {};
+        std::vector<std::pair<std::string_view, std::string_view>> items;
+        items.reserve(subst->size());
+        for (const auto& [k, v] : *subst) items.emplace_back(k, v);
+        std::ranges::sort(items);
+        std::string key;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i) key.push_back(';');
+            key.append(items[i].first);
+            key.push_back('=');
+            key.append(items[i].second);
+        }
+        return key;
+    };
+    auto strip_call_generics = [](std::string_view text) -> std::string {
+        std::string out;
+        out.reserve(text.size());
+        int angle = 0;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '<') {
+                if (out.ends_with("::")) out.resize(out.size() - 2);
+                ++angle;
+                continue;
+            }
+            if (text[i] == '>' && angle > 0) {
+                --angle;
+                continue;
+            }
+            if (angle == 0) out.push_back(text[i]);
+        }
+        return out;
+    };
+    auto short_method_name = [](const salus::Function& f) -> std::string_view {
+        const auto sep = f.name.rfind("::");
+        return sep == std::string::npos ? std::string_view(f.name) : std::string_view(f.name).substr(sep + 2);
+    };
+    auto is_cell_like_type = [](std::string_view base) {
+        return base == "Cell" || base == "MutexGuard" || base == "RwLockWriteGuard" || base == "Phi";
+    };
+    auto full_type_of_annotation = [](std::string_view raw) -> std::string {
+        std::string_view s = trim_completion_view(raw);
+        if (s.starts_with("&mut ")) s = trim_completion_view(s.substr(5));
+        else if (s.starts_with('&')) s = trim_completion_view(s.substr(1));
+        std::string compacted = compact_type_spelling(s);
+        std::string out;
+        out.reserve(compacted.size());
+        for (std::size_t i = 0; i < compacted.size(); ++i) {
+            if (i + 2 < compacted.size() && compacted[i] == ':' && compacted[i + 1] == ':' &&
+                compacted[i + 2] == '<') {
+                out.push_back('<');
+                i += 2;
+                continue;
+            }
+            out.push_back(compacted[i]);
+        }
+        return out;
+    };
+    auto base_name_of_type = [](std::string_view full) -> std::string {
+        const std::size_t lt = full.find('<');
+        return std::string(trim_completion_view(lt == std::string_view::npos ? full : full.substr(0, lt)));
+    };
+    auto erase_pattern_bindings = [](const auto& self_pat, LexicalScope& scope, const salus::Pattern& pat) -> void {
+        if (pat.kind == salus::Pattern::Kind::Binding && !pat.path.empty()) {
+            scope.var_types.erase(pat.path);
+        }
+        for (const salus::PatternField& pf : pat.fields) {
+            self_pat(self_pat, scope, pf.pattern);
+        }
+    };
+
+    auto check_fn = [&](const auto& self_fn, const salus::Function& cur_fn, int depth,
+                        const std::unordered_map<std::string, std::size_t>* decl_fns = nullptr,
+                        const std::unordered_map<std::string, std::string>* active_subst = nullptr) -> bool {
+        if (depth > 16) return false;
+        const std::pair<const salus::Function*, std::string> depth_key{&cur_fn, make_subst_key(active_subst)};
+        if (const auto it = min_depth.find(depth_key); it != min_depth.end() && it->second <= depth) return false;
+        min_depth[depth_key] = depth;
+
+        auto apply_active_subst = [&](std::string_view raw) -> std::string {
+            if (active_subst && !active_subst->empty()) {
+                return full_type_of_annotation(substitute_type_params(raw, *active_subst));
+            }
+            return full_type_of_annotation(raw);
+        };
+        auto apply_stmt_binding_with_subst = [&](LexicalScope& scope, const salus::Statement& st) {
+            if (st.kind == salus::Statement::Kind::Let || st.kind == salus::Statement::Kind::LetElse) {
+                for (const salus::Pattern& pat : st.patterns) {
+                    erase_pattern_bindings(erase_pattern_bindings, scope, pat);
+                }
+                if (!st.name.empty()) {
+                    if (!st.annotation.name.empty()) {
+                        scope.var_types.insert_or_assign(st.name, apply_active_subst(st.annotation.name));
+                    } else {
+                        scope.var_types.erase(st.name);
+                    }
+                }
+            }
+        };
+        auto resolve_expr_with_subst = [&](const auto& self_expr_ty, const salus::Expr& expr, const LexicalScope& scope,
+                                           const salus::Function& owner_fn, int expr_depth) -> ResolvedTypeName {
+            using K = salus::Expr::Kind;
+            if (expr_depth > 8) return {};
+            if (expr.kind == K::Name) {
+                if (expr.text == "self" && !owner_fn.associated_type.empty()) {
+                    std::string full = apply_active_subst(stripped_receiver_spelling(owner_fn));
+                    std::string base = base_name_of_type(full);
+                    return {std::move(full), std::move(base)};
+                }
+                if (const auto vit = scope.var_types.find(expr.text); vit != scope.var_types.end()) {
+                    return {vit->second, base_name_of_type(vit->second)};
+                }
+                return {};
+            }
+            if (expr.kind == K::Construct && !expr.text.empty()) {
+                std::string full = apply_active_subst(expr.text);
+                std::string base = base_name_of_type(full);
+                return {std::move(full), std::move(base)};
+            }
+            if (expr.kind == K::Field && !expr.args.empty()) {
+                const ResolvedTypeName owner =
+                    self_expr_ty(self_expr_ty, expr.args.front(), scope, owner_fn, expr_depth + 1);
+                if (owner.base.empty()) return {};
+                const salus::Structure* st = nullptr;
+                for (const auto& candidate : prog.structures) {
+                    if (candidate.pos.file == 0 && candidate.name == owner.base) {
+                        st = &candidate;
+                        break;
+                    }
+                }
+                if (!st) return {};
+                for (const auto& field : st->fields) {
+                    if (field.name == expr.text && !field.type.name.empty()) {
+                        std::string field_ty = full_type_of_annotation(field.type.name);
+                        if (st->type_parameter && owner.full_type.find('<') != std::string::npos) {
+                            const auto tps = st->all_type_parameters();
+                            std::string pattern = st->name + "<";
+                            std::unordered_set<std::string> tp_names;
+                            for (std::size_t i = 0; i < tps.size(); ++i) {
+                                if (i) pattern += ",";
+                                pattern += tps[i].name;
+                                tp_names.insert(tps[i].name);
+                            }
+                            pattern += ">";
+                            std::unordered_map<std::string, std::string> subst;
+                            if (extract_type_param_bindings(pattern, owner.full_type, tp_names, subst)) {
+                                field_ty = full_type_of_annotation(substitute_type_params(field_ty, subst));
+                            }
+                        }
+                        std::string base = base_name_of_type(field_ty);
+                        return {std::move(field_ty), std::move(base)};
+                    }
+                }
+            }
+            return {};
+        };
+
+        LexicalScope root_scope;
+        if (decl_fns) root_scope.fns = *decl_fns;
+        for (const auto& p : cur_fn.params) {
+            if (!p.type.name.empty()) {
+                root_scope.var_types.insert_or_assign(p.name, apply_active_subst(p.type.name));
+            }
+        }
+
+        auto resolve_call_targets = [&](std::string_view call_text, const LexicalScope& scope) {
+            struct CallTarget {
+                const salus::Function* fn = nullptr;
+                std::optional<std::size_t> local_id{};
+            };
+            std::vector<CallTarget> out;
+            if (const auto lit = scope.fns.find(std::string(call_text)); lit != scope.fns.end()) {
+                out.push_back({local_arena[lit->second].fn, lit->second});
+                return out;
+            }
+            const std::string canon = strip_call_generics(call_text);
+            const auto sep = canon.find("::");
+            const std::string_view type_part = sep == std::string::npos ? std::string_view{}
+                                                                      : std::string_view(canon).substr(0, sep);
+            const std::string_view method_part =
+                sep == std::string::npos ? std::string_view{} : std::string_view(canon).substr(sep + 2);
+            for (const auto& cand : prog.functions) {
+                if (cand.pos.file != 0) continue;
+                if (cand.name == call_text || cand.name == canon) {
+                    out.push_back({&cand, std::nullopt});
+                    continue;
+                }
+                if (sep != std::string::npos && !cand.associated_type.empty() &&
+                    cand.associated_type == type_part && short_method_name(cand) == method_part) {
+                    out.push_back({&cand, std::nullopt});
+                }
+            }
+            return out;
+        };
+
+        auto expr_impure = [&](const auto& self_expr, const auto& walk_blk, const salus::Expr& e,
+                               const LexicalScope& scope) -> bool {
+            using K = salus::Expr::Kind;
+            if (e.is_unsafe || e.closure_async || e.kind == K::Await || e.kind == K::AsyncMove ||
+                e.kind == K::Scope || e.kind == K::Timeout) {
+                return true;
+            }
+            if (e.kind == K::Call) {
+                if (e.text == "assert" || e.text.starts_with("io::") || e.text.starts_with("log::") ||
+                    e.text.starts_with("trace::") || e.text.starts_with("task::") || e.text.starts_with("dev::")) {
+                    return true;
+                }
+                for (const auto& ext : prog.extern_functions) {
+                    if (ext.name == e.text) return true;
+                }
+                for (const auto& target : resolve_call_targets(e.text, scope)) {
+                    if (!target.fn) continue;
+                    const auto* next_fns = target.local_id ? &local_arena[*target.local_id].fns : nullptr;
+                    const auto* next_subst = target.local_id ? active_subst : nullptr;
+                    if (self_fn(self_fn, *target.fn, depth + 1, next_fns, next_subst)) return true;
+                }
+            }
+            if (e.kind == K::Method) {
+                if (e.text == "reveal") return true;
+                const ResolvedTypeName recv = e.args.empty()
+                    ? ResolvedTypeName{}
+                    : resolve_expr_with_subst(resolve_expr_with_subst, e.args.front(), scope, cur_fn, 0);
+                bool resolved_method = false;
+                if (!recv.base.empty() && !is_cell_like_type(recv.base)) {
+                    for (const auto& cand : prog.functions) {
+                        if (cand.pos.file != 0 || !cand.has_receiver() || cand.associated_type != recv.base) continue;
+                        if (short_method_name(cand) != e.text) continue;
+                        resolved_method = true;
+                        std::unordered_map<std::string, std::string> child_subst;
+                        const std::unordered_map<std::string, std::string>* child_subst_ptr = nullptr;
+                        if (cand.type_parameter && recv.full_type.find('<') != std::string::npos) {
+                            const std::string cand_recv = full_type_of_annotation(stripped_receiver_spelling(cand));
+                            std::unordered_set<std::string> cand_tps;
+                            for (const auto& tp : cand.all_type_parameters()) cand_tps.insert(tp.name);
+                            if (extract_type_param_bindings(cand_recv, recv.full_type, cand_tps, child_subst)) {
+                                child_subst_ptr = &child_subst;
+                            }
+                        }
+                        if (self_fn(self_fn, cand, depth + 1, nullptr, child_subst_ptr)) return true;
+                    }
+                }
+                if ((e.text == "set" || e.text == "replace") && !resolved_method) return true;
+            }
+            if (!e.arms.empty() && !e.args.empty()) {
+                std::vector<bool> handled(e.args.size(), false);
+                handled[0] = true;
+                if (self_expr(self_expr, walk_blk, e.args[0], scope)) return true;
+                for (const salus::MatchArm& arm : e.arms) {
+                    LexicalScope arm_scope = scope;
+                    for (const salus::Pattern& pat : arm.patterns) {
+                        erase_pattern_bindings(erase_pattern_bindings, arm_scope, pat);
+                    }
+                    if (arm.guard && *arm.guard < e.args.size() && !handled[*arm.guard]) {
+                        handled[*arm.guard] = true;
+                        if (self_expr(self_expr, walk_blk, e.args[*arm.guard], arm_scope)) return true;
+                    }
+                    if (arm.value < e.args.size() && !handled[arm.value]) {
+                        handled[arm.value] = true;
+                        if (self_expr(self_expr, walk_blk, e.args[arm.value], arm_scope)) return true;
+                    }
+                }
+                for (std::size_t ai = 0; ai < e.args.size(); ++ai) {
+                    if (!handled[ai] && self_expr(self_expr, walk_blk, e.args[ai], scope)) return true;
+                }
+            } else {
+                for (const salus::Expr& arg : e.args) {
+                    if (self_expr(self_expr, walk_blk, arg, scope)) return true;
+                }
+            }
+            if (!e.body.empty()) {
+                LexicalScope block_scope = scope;
+                for (const salus::Parameter& cp : e.params) {
+                    if (!cp.name.empty()) {
+                        if (!cp.type.name.empty()) {
+                            block_scope.var_types.insert_or_assign(cp.name, apply_active_subst(cp.type.name));
+                        } else {
+                            block_scope.var_types.erase(cp.name);
+                        }
+                    }
+                }
+                if (walk_blk(walk_blk, e.body, std::move(block_scope))) return true;
+            }
+            return false;
+        };
+
+        auto walk_block = [&](const auto& self_blk, const std::vector<salus::Statement>& stmts,
+                              LexicalScope scope) -> bool {
+            std::vector<std::size_t> added_locals;
+            for (const salus::Statement& st : stmts) {
+                if (st.kind == salus::Statement::Kind::LocalFunction && st.function) {
+                    const std::size_t id = local_arena.size();
+                    local_arena.push_back(LocalFnEntry{st.function.get(), {}});
+                    scope.fns.insert_or_assign(st.function->name, id);
+                    added_locals.push_back(id);
+                }
+            }
+            for (const std::size_t id : added_locals) {
+                local_arena[id].fns = scope.fns;
+            }
+            for (const salus::Statement& st : stmts) {
+                for (const salus::Expr& v : st.values) {
+                    if (expr_impure(expr_impure, self_blk, v, scope)) return true;
+                }
+                apply_stmt_binding_with_subst(scope, st);
+            }
+            return false;
+        };
+
+        return walk_block(walk_block, cur_fn.body, std::move(root_scope));
+    };
+    return check_fn(check_fn, fn, 0, nullptr, initial_subst);
+}
+
+inline bool is_owned_completion_type(const salus::detail::Type& type) {
+    using salus::detail::Kind;
+    const salus::detail::Type* cur = &type;
+    while (cur->kind == Kind::Array && cur->element) cur = cur->element.get();
+    return cur->owned_text || cur->kind == Kind::Phi || cur->kind == Kind::PatientId ||
+           cur->kind == Kind::Struct || cur->kind == Kind::Cell ||
+           cur->kind == Kind::Closure || cur->kind == Kind::Bytes ||
+           cur->kind == Kind::TcpListener || cur->kind == Kind::TcpStream ||
+           cur->kind == Kind::Terminal || cur->kind == Kind::StrMap;
+}
+
+inline bool is_cloneable_completion_type(const salus::detail::Type& type, const salus::detail::Analysis& analysis,
+                                         bool phi_context = false, int depth = 0) {
+    using salus::detail::Kind;
+    using salus::detail::StructInfo;
+    if (depth > 8) return false;
+    if (type.kind == Kind::PatientId) return true;
+    if (type.kind == Kind::Phi) {
+        return !type.element || is_cloneable_completion_type(*type.element, analysis, true, depth + 1);
+    }
+    if (!is_owned_completion_type(type) || type.owned_text) return true;
+    if (type.kind == Kind::Struct && type.structure) {
+        const StructInfo* st = type.structure;
+        if (st->arc) return true;
+        if (st->vector_element) {
+            return is_cloneable_completion_type(*st->vector_element, analysis, phi_context, depth + 1);
+        }
+        if (st->optional && !st->variants.empty() && !st->variants.front().fields.empty()) {
+            return is_cloneable_completion_type(st->variants.front().fields.front(), analysis, phi_context,
+                                                 depth + 1);
+        }
+        const auto it = analysis.editor_clone_methods.find(st);
+        if (it == analysis.editor_clone_methods.end() || !it->second) return false;
+        if (phi_context && analysis.phi_impure_functions.contains(it->second)) return false;
+        return true;
+    }
+    return false;
+}
+
 template <class PushFn>
 void emit_member_completions_for_type(const salus::detail::Type& type, const salus::Program& prog,
                                       const salus::detail::Analysis& analysis, const PushFn& push, int depth = 0) {
@@ -2123,7 +2727,9 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("fold", 2, "fn fold(self, init, f)");
             push("any", 2, "fn any(&self, predicate) -> bool");
             push("all", 2, "fn all(&self, predicate) -> bool");
-            push("clone", 2, "fn clone(&self) -> Vec<" + elem + ">");
+            if (is_cloneable_completion_type(*st->vector_element, analysis)) {
+                push("clone", 2, "fn clone(&self) -> Vec<" + elem + ">");
+            }
             return;
         }
         if (st->optional) {
@@ -2132,7 +2738,10 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("unwrap_or", 2, "fn unwrap_or(self, fallback)");
             push("map", 2, "fn map(self, f) -> Option");
             push("and_then", 2, "fn and_then(self, f) -> Option");
-            push("clone", 2, "fn clone(&self) -> Option");
+            if (!st->variants.empty() && !st->variants.front().fields.empty() &&
+                is_cloneable_completion_type(st->variants.front().fields.front(), analysis)) {
+                push("clone", 2, "fn clone(&self) -> Option");
+            }
             return;
         }
         if (st->result_kind != StructInfo::ResultKind::None) {
@@ -2211,8 +2820,16 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     }
     switch (type.kind) {
     case Kind::Phi:
-        push("reveal", 2, "fn reveal(self, reason: str)");
-        push("map", 2, "fn map(self, f) -> Phi");
+        if (!type.shared_structure) {
+            push("reveal", 2, "fn reveal(self, reason: str)");
+            push("map", 2, "fn map(self, f) -> Phi");
+        }
+        if (!type.element || is_cloneable_completion_type(*type.element, analysis, true)) {
+            push("clone", 2, "fn clone(&self) -> Self");
+        }
+        break;
+    case Kind::PatientId:
+        push("clone", 2, "fn clone(&self) -> PatientId");
         break;
     case Kind::Cell:
     case Kind::CellRef:
@@ -2250,14 +2867,18 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         break;
     case Kind::Array:
         push("len", 2, "fn len(&self) -> i32");
-        push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+        if (!type.element || !is_owned_completion_type(*type.element)) {
+            push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+        }
         break;
     case Kind::Slice:
         push("len", 2, "fn len(&self) -> i32");
         push("is_empty", 2, "fn is_empty(&self) -> bool");
-        push("get", 2, "fn get(&self, index: i32) -> Option");
-        push("first", 2, "fn first(&self) -> Option");
-        push("last", 2, "fn last(&self) -> Option");
+        if (!type.element || !is_owned_completion_type(*type.element)) {
+            push("get", 2, "fn get(&self, index: i32) -> Option");
+            push("first", 2, "fn first(&self) -> Option");
+            push("last", 2, "fn last(&self) -> Option");
+        }
         break;
     case Kind::Point:
         push("distance", 2, "fn distance(self, other) -> f64[mm]");
@@ -2268,6 +2889,108 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     default:
         break;
     }
+}
+
+inline bool is_copy_syntax_type(std::string_view raw, int depth = 0) {
+    if (depth > 8) return false;
+    const std::string_view s = trim_completion_view(raw);
+    if (s.empty()) return false;
+    if (s.starts_with("&mut ")) return false;
+    if (s.starts_with('&') || s.starts_with("*const ") || s.starts_with("*mut ")) return true;
+    if (s.starts_with('[') && s.ends_with(']') && s.size() >= 2) {
+        const std::string_view inner = s.substr(1, s.size() - 2);
+        const std::size_t semi = find_top_level_semicolon(inner);
+        if (semi == std::string_view::npos) return false;
+        return is_copy_syntax_type(inner.substr(0, semi), depth + 1);
+    }
+    if (s.starts_with('(') && s.ends_with(')') && s.size() >= 2) {
+        return trim_completion_view(s.substr(1, s.size() - 2)).empty();
+    }
+    static constexpr std::string_view kCopyNames[] = {
+        "i8",   "i16",        "i32",          "i64",           "u8",         "u16",       "u32",
+        "u64",  "usize",      "f32",          "f64",           "bool",       "char",      "str",
+        "void", "Duration",   "RoundingMode", "task::Priority","LoincCode",  "SnomedCode","AtomicI32",
+    };
+    for (const auto name : kCopyNames) {
+        if (s == name) return true;
+    }
+    static constexpr std::string_view kCopyPrefixes[] = {
+        "f64[", "f32[", "i32[", "i64[", "Code<", "Kcd<", "Point3<", "Affine<", "Range<",
+    };
+    for (const auto prefix : kCopyPrefixes) {
+        if (s.starts_with(prefix)) return true;
+    }
+    return false;
+}
+
+inline bool is_cloneable_syntax_type(std::string_view raw, const salus::Program& prog, bool phi_context = false,
+                                     int depth = 0) {
+    if (depth > 8) return false;
+    const std::string_view s = trim_completion_view(raw);
+    if (s.empty()) return false;
+    if (is_copy_syntax_type(s, depth)) return true;
+    if (s == "PatientId" || s == "String" || (s.starts_with("Arc<") && s.ends_with('>'))) return true;
+    if (s.starts_with("Phi<") && s.ends_with('>') && s.size() > 5) {
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, true, depth + 1);
+    }
+    if (s.starts_with("Vec<") && s.ends_with('>') && s.size() > 5) {
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, phi_context, depth + 1);
+    }
+    if (s.starts_with("Option<") && s.ends_with('>') && s.size() > 8) {
+        return is_cloneable_syntax_type(s.substr(7, s.size() - 8), prog, phi_context, depth + 1);
+    }
+    if (s.ends_with('?') && s.size() > 1) {
+        return is_cloneable_syntax_type(s.substr(0, s.size() - 1), prog, phi_context, depth + 1);
+    }
+    static constexpr std::string_view kNonCloneSyntaxPrefixes[] = {
+        "[", "(", "Cell<", "Mutex<", "RwLock<", "Channel<", "Result<",
+    };
+    for (const auto prefix : kNonCloneSyntaxPrefixes) {
+        if (s.starts_with(prefix)) return false;
+    }
+    const std::string full_target = compact_type_spelling(s);
+    const std::size_t lt = s.find('<');
+    const std::string_view base_name = trim_completion_view(lt == std::string_view::npos ? s : s.substr(0, lt));
+    if (base_name.empty()) return false;
+    const std::string direct_target = std::string(base_name) + "::clone";
+    auto find_impl_decl = [&](const salus::Function& fn) -> const salus::ImplDecl* {
+        for (const auto& impl_decl : prog.impls) {
+            if (impl_decl.pos.file != fn.pos.file || impl_decl.target_type != base_name) continue;
+            for (std::size_t i = 0; i < impl_decl.method_names.size() && i < impl_decl.method_positions.size(); ++i) {
+                if (impl_decl.method_names[i] == "clone" && impl_decl.method_positions[i] == fn.pos) {
+                    return &impl_decl;
+                }
+            }
+        }
+        return nullptr;
+    };
+    auto is_eligible_clone_fn = [&](const salus::Function& fn, const salus::ImplDecl* impl_decl) {
+        if (!(fn.has_receiver() && fn.borrowed_receiver() && !fn.mutable_receiver() &&
+              fn.params.size() == 1 && !fn.is_async)) {
+            return false;
+        }
+        if (fn.type_parameter && !fn.uses_receiver_type_parameter) return false;
+        if (fn.pos.file != 0 && !fn.exported && !impl_decl) return false;
+        const std::string recv_spelling = compact_type_spelling(stripped_receiver_spelling(fn));
+        std::unordered_map<std::string, std::string> clone_subst;
+        if (!fn.type_parameter) {
+            const std::string resolved_ret = compact_type_spelling(resolve_impl_result_spelling(fn, impl_decl));
+            if (recv_spelling != full_target || resolved_ret != full_target) return false;
+        } else {
+            if (!matches_generic_clone_return(fn, impl_decl, full_target, {}, &clone_subst)) return false;
+        }
+        if (phi_context && fn_has_obvious_phi_impurity(fn, prog, fn.type_parameter ? &clone_subst : nullptr)) {
+            return false;
+        }
+        return true;
+    };
+    for (const auto& fn : prog.functions) {
+        const salus::ImplDecl* impl_decl = find_impl_decl(fn);
+        const bool is_inherent_match = (fn.name == direct_target);
+        if (!is_inherent_match && !impl_decl) continue;
+        if (is_eligible_clone_fn(fn, impl_decl)) return true;
+    }
+    return false;
 }
 
 template <class PushFn>
@@ -2300,26 +3023,48 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
         }
         if (type_name.empty()) return;
         std::string_view base = type_name;
+        const bool is_borrowed = base.starts_with('&');
         if (base.starts_with("&mut ")) base.remove_prefix(5);
         else if (base.starts_with('&')) base.remove_prefix(1);
         while (!base.empty() && base.front() == ' ') base.remove_prefix(1);
 
         if (base.starts_with("Vec<") || base == "Vec") {
             for (const char* m : {"len", "is_empty", "push", "pop", "clear", "remove", "retain",
-                                  "map", "filter", "fold", "any", "all", "clone"}) {
+                                  "map", "filter", "fold", "any", "all"}) {
                 push(m, 2, "Vec method");
+            }
+            if (base == "Vec" || (base.ends_with('>') && base.size() > 5 &&
+                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog, false))) {
+                push("clone", 2, "Vec method");
             }
             return;
         }
-        if (base.starts_with('[') && base.ends_with(']') && base.find(';') == std::string_view::npos) {
-            for (const char* m : {"len", "is_empty", "get", "first", "last"}) {
-                push(m, 2, "Slice method");
+        if (base.starts_with('[') && base.ends_with(']') && base.size() >= 2) {
+            const std::string_view inner = base.substr(1, base.size() - 2);
+            const std::size_t semi = find_top_level_semicolon(inner);
+            if (semi == std::string_view::npos) {
+                push("len", 2, "Slice method");
+                push("is_empty", 2, "Slice method");
+                if (is_copy_syntax_type(inner)) {
+                    for (const char* m : {"get", "first", "last"}) {
+                        push(m, 2, "Slice method");
+                    }
+                }
+            } else {
+                push("len", 2, "fn len(&self) -> i32");
+                if (is_copy_syntax_type(inner.substr(0, semi))) {
+                    push("clone", 2, "fn clone(&self) -> " + std::string(base));
+                }
             }
             return;
         }
         if (base.starts_with("Option<") || base == "Option") {
-            for (const char* m : {"is_some", "is_none", "unwrap_or", "map", "and_then", "clone"}) {
+            for (const char* m : {"is_some", "is_none", "unwrap_or", "map", "and_then"}) {
                 push(m, 2, "Option method");
+            }
+            if (base == "Option" || (base.ends_with('>') && base.size() > 8 &&
+                                     is_cloneable_syntax_type(base.substr(7, base.size() - 8), prog, false))) {
+                push("clone", 2, "Option method");
             }
             return;
         }
@@ -2330,8 +3075,18 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             return;
         }
         if (base.starts_with("Phi<") || base == "Phi") {
-            push("reveal", 2, "fn reveal(self, reason: str)");
-            push("map", 2, "fn map(self, f) -> Phi");
+            if (!is_borrowed) {
+                push("reveal", 2, "fn reveal(self, reason: str)");
+                push("map", 2, "fn map(self, f) -> Phi");
+            }
+            if (base == "Phi" || (base.ends_with('>') && base.size() > 5 &&
+                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog, true))) {
+                push("clone", 2, "fn clone(&self) -> Self");
+            }
+            return;
+        }
+        if (base == "PatientId") {
+            push("clone", 2, "fn clone(&self) -> PatientId");
             return;
         }
         if (base.starts_with("Cell<") || base == "Cell") {

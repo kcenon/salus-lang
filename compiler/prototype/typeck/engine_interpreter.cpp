@@ -2217,7 +2217,11 @@ private:
     }
 
     coop::Routine<Value> clone_runtime_value(Value src, Type type, Position pos) {
-        if (!is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
+        if (type.kind == Kind::Phi) {
+            if (!type.element) co_return src;
+            co_return co_await clone_runtime_value(std::move(src), *type.element, pos);
+        }
+        if (type.kind == Kind::PatientId || !is_owned(type) || (type.kind == Kind::Text && type.owned_text)) {
             co_return src;
         }
         if (is_arc(type)) {
@@ -2281,8 +2285,7 @@ private:
             // 여기서 자식 호출을 평가하기 전에 가로챈다.
             co_return co_await eval_spawn(e, env);
         }
-        const bool consume_receiver = ((meta.method == Method::PhiReveal || meta.method == Method::PhiMap) &&
-                                       is_owned(info(e.args[0]).type)) ||
+        const bool consume_receiver = meta.method == Method::PhiReveal || meta.method == Method::PhiMap ||
             meta.method == Method::CellIntoInner || meta.method == Method::MutexIntoInner ||
             meta.method == Method::RwLockIntoInner;
         Value receiver = consume_receiver ? co_await eval(e.args[0], env)
@@ -2297,7 +2300,8 @@ private:
                 receiver = receiver.object->arc->box->slots.front();
             }
         }
-        if (meta.method == Method::VecClone || meta.method == Method::OptionClone) {
+        if (meta.method == Method::VecClone || meta.method == Method::OptionClone ||
+            meta.method == Method::PhiClone) {
             const Type recv_type = info(e.args[0]).type;
             Value cloned = co_await clone_runtime_value(std::move(receiver), recv_type, e.pos);
             co_return cloned;
@@ -2779,7 +2783,7 @@ private:
         case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
         case Method::VecMap: case Method::VecFilter: case Method::VecClone: case Method::VecIsEmpty:
         case Method::VecPop: case Method::VecClear: case Method::VecFold:
-        case Method::VecAny: case Method::VecAll: case Method::OptionClone:
+        case Method::VecAny: case Method::VecAll: case Method::OptionClone: case Method::PhiClone:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         case Method::SliceLen: {
@@ -3057,6 +3061,7 @@ private:
             case Method::VecAny:
             case Method::VecAll:
             case Method::OptionClone:
+            case Method::PhiClone:
             case Method::SliceLen:
             case Method::SliceIsEmpty:
             case Method::SliceGet:
