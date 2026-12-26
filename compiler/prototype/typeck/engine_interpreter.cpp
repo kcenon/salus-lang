@@ -65,7 +65,7 @@ struct Value {
         std::int32_t offset = 0;
         std::int32_t length = 0;
     };
-    std::optional<SliceData> slice;
+    std::shared_ptr<SliceData> slice;
     // 소유 원소가 없는 배열은 공유 중에 불변이다.
     // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
     // 논리적 길이는 타입에 있다.
@@ -519,6 +519,7 @@ private:
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
+        if (is_sync_fn(fn)) co_return invoke_sync(fn, env, frame);
         co_return co_await invoke(fn, env, frame);
     }
 
@@ -1718,7 +1719,8 @@ private:
         if (!ok) fail(e.pos, "E_RUNTIME", "slice range out of bounds");
         const std::int32_t new_len = inclusive ? ((hi - lo) + 1) : (hi - lo);
         Value out;
-        out.slice = Value::SliceData{std::move(items), std::move(object), base_offset + lo, new_len};
+        out.slice = std::make_shared<Value::SliceData>(
+            Value::SliceData{std::move(items), std::move(object), base_offset + lo, new_len});
         co_return out;
     }
 
@@ -2213,6 +2215,7 @@ private:
             }
         }
         if (meta.discarded_async_call) co_return Value{};
+        if (is_sync_fn(*meta.callee)) co_return call_sync(*meta.callee, std::move(args), e.pos);
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
@@ -2881,8 +2884,8 @@ private:
     }
 
     Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
-        Value v;
-        return run_checked_int([&]() -> Value {
+        try {
+            Value v;
             if (result == Kind::Int8) {
                 v.i8 = is_bitwise_op(op) ? eval_i8_bit(op, left.i8, right.i8, pos)
                                          : eval_i8(op.front(), left.i8, right.i8, pos);
@@ -2941,7 +2944,10 @@ private:
             }
             v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
             return v;
-        });
+        } catch (const Diagnostic& d) {
+            if (d.code == "E_RUNTIME") notify_ast_panic();
+            throw;
+        }
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
@@ -2985,7 +2991,8 @@ private:
 
     // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
 
-    bool is_sync_expr(const Expr& e, std::unordered_set<const Function*>& visiting) {
+    bool is_sync_expr(const Expr& e, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
+        if (e.closure_async) return false;
         switch (e.kind) {
         case Expr::Kind::Scope:
         case Expr::Kind::Timeout:
@@ -3073,26 +3080,33 @@ private:
             }
             if (meta.callee != nullptr) {
                 if (meta.callee->is_async) return false;
-                if (!visiting.contains(meta.callee) && !is_sync_fn_impl(*meta.callee, visiting)) return false;
+                if (visiting.contains(meta.callee)) {
+                    hit_cycle = true;
+                } else if (!is_sync_fn_impl(*meta.callee, visiting, hit_cycle)) {
+                    return false;
+                }
+            }
+            for (const auto& [_, param] : meta.default_arguments) {
+                if (!is_sync_expr(param->default_expression(), visiting, hit_cycle)) return false;
             }
         }
         for (const Expr& arg : e.args) {
-            if (!is_sync_expr(arg, visiting)) return false;
+            if (!is_sync_expr(arg, visiting, hit_cycle)) return false;
         }
         for (const Statement& st : e.body) {
-            if (!is_sync_stmt(st, visiting)) return false;
+            if (!is_sync_stmt(st, visiting, hit_cycle)) return false;
         }
         return true;
     }
 
-    bool is_sync_stmt(const Statement& st, std::unordered_set<const Function*>& visiting) {
+    bool is_sync_stmt(const Statement& st, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
         for (const Expr& v : st.values) {
-            if (!is_sync_expr(v, visiting)) return false;
+            if (!is_sync_expr(v, visiting, hit_cycle)) return false;
         }
         return true;
     }
 
-    bool is_sync_fn_impl(const Function& fn, std::unordered_set<const Function*>& visiting) {
+    bool is_sync_fn_impl(const Function& fn, std::unordered_set<const Function*>& visiting, bool& hit_cycle) {
         if (fn.is_async) return false;
         const auto cached = sync_fn_cache_.find(&fn);
         if (cached != sync_fn_cache_.end()) return cached->second;
@@ -3104,12 +3118,14 @@ private:
             }
         }
         visiting.insert(&fn);
+        bool local_cycle = false;
         bool ok = true;
         for (const Statement& st : fn.body) {
-            if (!is_sync_stmt(st, visiting)) { ok = false; break; }
+            if (!is_sync_stmt(st, visiting, local_cycle)) { ok = false; break; }
         }
         visiting.erase(&fn);
-        sync_fn_cache_.emplace(&fn, ok);
+        if (local_cycle) hit_cycle = true;
+        if (!ok || !local_cycle) sync_fn_cache_.emplace(&fn, ok);
         return ok;
     }
 
@@ -3118,7 +3134,10 @@ private:
         const auto cached = sync_fn_cache_.find(&fn);
         if (cached != sync_fn_cache_.end()) return cached->second;
         std::unordered_set<const Function*> visiting;
-        return is_sync_fn_impl(fn, visiting);
+        bool hit_cycle = false;
+        const bool ok = is_sync_fn_impl(fn, visiting, hit_cycle);
+        sync_fn_cache_.emplace(&fn, ok);
+        return ok;
     }
 
     Value call_sync(const Function& fn, std::vector<Value> args, Position pos) {
@@ -3471,7 +3490,52 @@ private:
         return make_variant(meta.type.structure, 0, {scalar});
     }
 
+    Value eval_live_io_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        live_io::Scalars scalars{};
+        live_io::Resources resources{};
+        std::array<std::shared_ptr<Object>, 4> kept_objects{};
+        std::string text;
+        std::string extra;
+        bool has_text = false;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            Value value = (i < meta.borrowed_args.size() && meta.borrowed_args[i])
+                ? borrow_sync(arg, env)
+                : eval_sync(arg, env);
+            scalars[i] = value.integer;
+            if (info(arg).type.kind == Kind::Text) {
+                if (!has_text) { text = std::move(value.text); has_text = true; }
+                else extra = std::move(value.text);
+            }
+            if (value.object) {
+                resources[i] = value.object->resource.get();
+                if (i < kept_objects.size()) kept_objects[i] = std::move(value.object);
+            }
+        }
+        if (live_io::may_block(meta.live_op)) out_.flush();
+        try {
+            auto result = live_io::call(meta.live_op, scalars, resources, text, extra);
+            if (result.resource) {
+                Value value = own(nullptr, {});
+                value.object->resource = std::move(result.resource);
+                return value;
+            }
+            Value value;
+            value.integer = result.integer;
+            if (result.has_i64) value.i64 = result.integer64;
+            if (result.text) value.text = std::move(*result.text);
+            return value;
+        } catch (const live_io::Error& error) {
+            fail(e.pos, "E_RUNTIME", error.what());
+        } catch (const std::bad_alloc&) {
+            fail(e.pos, "E_RUNTIME", "binary I/O allocation failed");
+        }
+    }
+
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.builtin == Builtin::LiveIo && !live_io::is_async_socket_op(meta.live_op)) {
+            return eval_live_io_sync(e, meta, env);
+        }
         if (meta.builtin == Builtin::CodeParse) {
             const Value input = eval_sync(e.args.front(), env);
             const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
