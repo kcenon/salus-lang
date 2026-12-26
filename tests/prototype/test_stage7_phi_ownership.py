@@ -1164,6 +1164,18 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    b: B;\n"
                 "    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n"
                 "}\n"
+                "fn leaf() { io::println(\"mod-leaf\"); }\n"
+                "fn call_mod_leaf() { leaf(); }\n"
+                "struct LocalShadow {\n"
+                "    x: i32;\n"
+                "    fn clone(&self) -> LocalShadow {\n"
+                "        fn leaf() {}\n"
+                "        leaf();\n"
+                "        call_mod_leaf();\n"
+                "        LocalShadow { x: self.x }\n"
+                "    }\n"
+                "}\n"
+                "struct Slot<T> { value: T; }\n"
                 "struct InnerImpure {\n"
                 "    x: i32;\n"
                 "    fn poke(&self) { io::println(\"inner\"); }\n"
@@ -1174,6 +1186,18 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "        self.inner.poke();\n"
                 "        FieldImpure { inner: InnerImpure { x: self.inner.x } }\n"
                 "    }\n"
+                "}\n"
+                "struct FieldGenImpure {\n"
+                "    slot: Slot<InnerImpure>;\n"
+                "    fn clone(&self) -> FieldGenImpure {\n"
+                "        self.slot.value.poke();\n"
+                "        FieldGenImpure { slot: Slot::<InnerImpure> { value: InnerImpure { x: self.slot.value.x } } }\n"
+                "    }\n"
+                "}\n"
+                "struct WrapBox<T> { val: T; }\n"
+                "impl<T> AssocClone for WrapBox<(T, i32)> {\n"
+                "    type Cloned = WrapBox<(T, i32)>;\n"
+                "    fn clone(&self) -> Self::Cloned { WrapBox::<(T, i32)> { val: self.val } }\n"
                 "}\n"
                 "struct ScopeLeak {\n"
                 "    x: i32;\n"
@@ -1213,6 +1237,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_pair_ok: Phi<PairPartial<bool, i32>>,\n"
                 "    p_pair_bad: Phi<PairPartial<bool, bool>>,\n"
                 "    p_field_impure: Phi<FieldImpure>,\n"
+                "    p_field_gen: Phi<FieldGenImpure>,\n"
+                "    p_wrap_tup_ok: Phi<WrapBox<(bool, i32)>>,\n"
+                "    p_wrap_tup_bad: Phi<WrapBox<(bool, bool)>>,\n"
+                "    p_local_shadow: Phi<LocalShadow>,\n"
                 "    p_scope_leak: Phi<ScopeLeak>,\n"
                 "    tup_arr: [(i32, i32); 2]\n"
                 ") {\n"
@@ -1244,6 +1272,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    p_pair_ok.\n"
                 "    p_pair_bad.\n"
                 "    p_field_impure.\n"
+                "    p_field_gen.\n"
+                "    p_wrap_tup_ok.\n"
+                "    p_wrap_tup_bad.\n"
+                "    p_local_shadow.\n"
                 "    p_scope_leak.\n"
                 "    tup_arr.\n"
                 "}\n"
@@ -1278,6 +1310,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "p_pair_ok.",
                 "p_pair_bad.",
                 "p_field_impure.",
+                "p_field_gen.",
+                "p_wrap_tup_ok.",
+                "p_wrap_tup_bad.",
+                "p_local_shadow.",
                 "p_scope_leak.",
                 "tup_arr.",
             ]
@@ -1353,6 +1389,10 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertEqual(by_tok["p_pair_ok."], {"clone", "map", "reveal"})
             self.assertEqual(by_tok["p_pair_bad."], {"map", "reveal"})
             self.assertEqual(by_tok["p_field_impure."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_field_gen."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_wrap_tup_ok."], {"clone", "map", "reveal"})
+            self.assertEqual(by_tok["p_wrap_tup_bad."], {"map", "reveal"})
+            self.assertEqual(by_tok["p_local_shadow."], {"map", "reveal"})
             self.assertEqual(by_tok["p_scope_leak."], {"map", "reveal"})
             self.assertEqual(by_tok["tup_arr."], {"len"})
 
@@ -1404,6 +1444,29 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 """,
                 encoding="utf-8",
             )
+            (tmp / "clean_inner.sal").write_text(
+                """
+                module clean_inner;
+                export struct Inner {
+                    x: i32;
+                    export fn make() -> Inner { Inner { x: 1 } }
+                    export fn dup(&self) -> Inner { Inner { x: self.x } }
+                    export fn poke(&self) {}
+                }
+                """,
+                encoding="utf-8",
+            )
+            (tmp / "dirty_inner.sal").write_text(
+                """
+                module dirty_inner;
+                export struct Inner {
+                    x: i32;
+                    export fn make() -> Inner { Inner { x: 1 } }
+                    export fn poke(&self) { io::println("dirty"); }
+                }
+                """,
+                encoding="utf-8",
+            )
 
             sem_cases = [
                 ("sem_inferred_arr.sal", "module sem_inferred_arr;\nfn f() {\n    let arr = [Phi::new(1), Phi::new(2)];\n    arr.\n}\n", 3, 8, {"len"}, set()),
@@ -1434,6 +1497,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 ("sem_pair_partial_ok.sal", "module sem_pair_partial_ok;\nstruct PairPartial<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n}\nfn f(p: Phi<PairPartial<bool, i32>>) {\n    p.\n}\n", 7, 6, {"clone", "map", "reveal"}, set()),
                 ("sem_pair_partial_bad.sal", "module sem_pair_partial_bad;\nstruct PairPartial<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairPartial<A, i32> { PairPartial::<A, i32> { a: self.a, b: 1 } }\n}\nfn f(p: Phi<PairPartial<bool, bool>>) {\n    p.\n}\n", 7, 6, {"map", "reveal"}, set()),
                 ("sem_mod_qual_clean.sal", "module sem_mod_qual_clean;\nimport clean_mod;\nimport dirty_mod;\nstruct CleanGen<T> {\n    val: T;\n    fn clone(&self) -> CleanGen<T> {\n        let _ = clean_mod::helper();\n        CleanGen::<T> { val: self.val }\n    }\n}\nfn f() {\n    let p = Phi::new(CleanGen::<i32> { val: dirty_mod::helper() });\n    p.\n}\n", 12, 6, {"clone", "map", "reveal"}, set()),
+                ("sem_mod_qual_dirty.sal", "module sem_mod_qual_dirty;\nimport dirty_mod;\nstruct ImpureQualGen<T> {\n    val: T;\n    fn clone(&self) -> ImpureQualGen<T> {\n        let _ = dirty_mod::helper();\n        ImpureQualGen::<T> { val: self.val }\n    }\n}\nfn f(p: Phi<ImpureQualGen<i32>>) {\n    p.\n}\n", 10, 6, {"map", "reveal"}, set()),
+                ("sem_mod_select_dirty.sal", "module sem_mod_select_dirty;\nimport dirty_mod.{helper};\nstruct ImpureSelGen<T> {\n    val: T;\n    fn clone(&self) -> ImpureSelGen<T> {\n        let _ = helper();\n        ImpureSelGen::<T> { val: self.val }\n    }\n}\nfn f(p: Phi<ImpureSelGen<i32>>) {\n    p.\n}\n", 10, 6, {"map", "reveal"}, set()),
+                ("sem_pair_fail_bad.sal", "module sem_pair_fail_bad;\nstruct NonClone { x: i32; }\nstruct PairFail<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairFail<A, B> { PairFail::<A, B> { a: self.a, b: self.b } }\n}\nfn warm_ok(ok: PairFail<i32, i32>) -> i32 { ok.a }\nfn f(p: Phi<PairFail<i32, NonClone>>) {\n    p.\n}\n", 9, 6, {"map", "reveal"}, set()),
+                ("sem_pair_fail_ok.sal", "module sem_pair_fail_ok;\nstruct NonClone { x: i32; }\nstruct PairFail<A, B> {\n    a: A;\n    b: B;\n    fn clone(&self) -> PairFail<A, B> { PairFail::<A, B> { a: self.a, b: self.b } }\n}\nfn warm_bad(bad: PairFail<i32, NonClone>) -> i32 { bad.a }\nfn f(p: Phi<PairFail<i32, i32>>) {\n    p.\n}\n", 9, 6, {"clone", "map", "reveal"}, set()),
+                ("sem_mod_inner_collision.sal", "module sem_mod_inner_collision;\nimport clean_inner;\nimport dirty_inner;\nstruct CleanFieldGen<T> {\n    inner: clean_inner::Inner;\n    val: T;\n    fn clone(&self) -> CleanFieldGen<T> {\n        self.inner.poke();\n        CleanFieldGen::<T> { inner: self.inner.dup(), val: self.val }\n    }\n}\nfn use_dirty(d: dirty_inner::Inner) { d.poke(); }\nfn f(p: Phi<CleanFieldGen<i32>>) {\n    p.\n}\n", 13, 6, {"clone", "map", "reveal"}, set()),
+                ("sem_field_gen_impure.sal", "module sem_field_gen_impure;\nstruct Slot<T> { value: T; }\nstruct InnerImpure {\n    x: i32;\n    fn poke(&self) { io::println(\"p\"); }\n}\nstruct FieldGenImpure<T> {\n    slot: Slot<InnerImpure>;\n    val: T;\n    fn clone(&self) -> FieldGenImpure<T> {\n        self.slot.value.poke();\n        FieldGenImpure::<T> { slot: Slot::<InnerImpure> { value: InnerImpure { x: self.slot.value.x } }, val: self.val }\n    }\n}\nfn f(p: Phi<FieldGenImpure<i32>>) {\n    p.\n}\n", 15, 6, {"map", "reveal"}, set()),
             ]
             sem_reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}}]
             for idx, (fname, code, line, ch, _, _) in enumerate(sem_cases, start=2):

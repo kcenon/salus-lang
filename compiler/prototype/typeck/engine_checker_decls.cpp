@@ -79,6 +79,68 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
                 independent([&] { check_generic_definition(fn); });
             }
         }
+    } else {
+        std::vector<const StructInfo*> candidates;
+        auto push_candidate = [&](const StructInfo* st) {
+            if (!st || !st->decl || st->state != StructInfo::State::Ready || st->decl->variants ||
+                st->decl->type_alias || st->decl->range_type || st->decl->marker || st->tuple ||
+                st->arc || st->vector_element || st->optional ||
+                st->result_kind != StructInfo::ResultKind::None ||
+                st->sync_kind != StructInfo::SyncKind::None || st->owned_future || st->bounded_range) {
+                return;
+            }
+            candidates.push_back(st);
+        };
+        for (const auto& entry : analysis_.structures) {
+            if (!entry.second.decl || entry.second.decl->type_parameter) continue;
+            push_candidate(&entry.second);
+        }
+        for (const auto& outer : analysis_.structure_instances) {
+            for (const auto& entry : outer.second) {
+                push_candidate(&entry.second);
+            }
+        }
+        for (const StructInfo* st : candidates) {
+            prefix_diagnostics_.clear();
+            local_body_recovery_limit_ = 0;
+            sort_body_diagnostics_ = false;
+            diagnostic_origin_ = nullptr;
+            try {
+                Type t;
+                t.kind = Kind::Struct;
+                t.structure = st;
+                const Function* clone_fn = receiver_method(t, "clone");
+                if (!clone_fn || !clone_fn->borrowed_receiver() || clone_fn->mutable_receiver() ||
+                    clone_fn->params.size() != 1 || clone_fn->is_async) {
+                    continue;
+                }
+                const bool is_concept_impl = analysis_.concept_impl_methods.contains(clone_fn);
+                const bool foreign_decl_private =
+                    st->decl->pos.file != 0 && (!st->decl->exported || (!clone_fn->exported && !is_concept_impl));
+                const bool foreign_method_private =
+                    st->decl->pos.file == 0 && clone_fn->pos.file != 0 && !clone_fn->exported && !is_concept_impl;
+                if (foreign_decl_private || foreign_method_private) continue;
+                const Function* chosen = clone_fn;
+                if (clone_fn->type_parameter) {
+                    if (!clone_fn->uses_receiver_type_parameter) continue;
+                    std::vector<Type> type_args;
+                    if (const auto impl_it = analysis_.impl_method_decl.find(clone_fn);
+                        impl_it != analysis_.impl_method_decl.end()) {
+                        if (!match_impl_type_args(*impl_it->second, *st, type_args)) continue;
+                    } else {
+                        type_args = st->all_type_arguments();
+                    }
+                    if (type_args.empty()) continue;
+                    chosen = &specialize_method(*clone_fn, std::move(type_args), clone_fn->pos);
+                } else if (!analysis_.signatures.contains(chosen)) {
+                    continue;
+                }
+                const auto sig_it = analysis_.signatures.find(chosen);
+                if (sig_it == analysis_.signatures.end() || !same_type(sig_it->second.result, t)) continue;
+                analysis_.editor_clone_methods[st] = chosen;
+            } catch (const Diagnostic&) {
+            }
+        }
     }
     if (!analysis_.live_io && !live_io_effects_.empty()) {
         const auto reached = reaching_callers(callers_, live_io_effects_);

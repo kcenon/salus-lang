@@ -400,6 +400,7 @@ struct Analysis {
     std::unordered_set<const Function*> concept_impl_methods;
     std::unordered_map<const Function*, const ImplDecl*> impl_method_decl;
     std::unordered_map<const StructInfo*, const Function*> element_clone_methods;
+    std::unordered_map<const StructInfo*, const Function*> editor_clone_methods;
     std::map<std::string, const Function*> functions;
     std::map<std::string, Signature> extern_functions;
     std::map<std::string, const ConceptDecl*> concepts;
