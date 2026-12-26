@@ -9,7 +9,7 @@ Answers to common questions from people encountering Salus for the first time. S
 | Question | Short Answer |
 |---|---|
 | **Production / Patient Data Ready?** | **No.** Prototype in P3 (`G0`–`G2` passed; `G3`, `G3b`, `G4` and external reviews pending); synthetic data & experimentation only (`med.*` libs not yet certified). |
-| **Why `7 / 2 == 3.5`?** | Untyped numeric literals default to `f64`; annotate `i32` when integer division is intended. |
+| **What are the default number types (`7 / 2` vs `7.0 / 2.0`)?** | Unconstrained bare integer literals default to `i32` (`7 / 2 == 3`); decimal/exponent literals and integer unit literals (`5[mg]`) default to `f64`. |
 | **Why no auto `mg <-> g` conversion?** | Explicit `as f64[mg]` prevents hidden scale mistakes; `cc` is rejected (`E_UNIT`). |
 | **Does `Phi<T>` provide security?** | Stops **accidental** explicit output/logging (`E_PHI`); not a guard against memory dumps or malicious exfiltration. |
 | **Which engine should I run?** | `salus run` (AST) for speed, `--engine mir` for debugging/replay, `test --engines=both` before commits. |
@@ -80,9 +80,9 @@ Only a VS Code extension exists. In other editors, run `salus check --max-errors
 
 ## Using the Language
 
-### Why is `7 / 2` equal to 3.5?
+### Why is `7 / 2` equal to `3` while `7.0 / 2.0` is `3.5`?
 
-Untyped numeric literals default to `f64`. When you want integer division, establish an `i32` context with a type annotation such as `let n: i32 = 7;`. The `E_TYPE` diagnostic `operator … needs two i32 operands … got f64 and i32` has the same cause. [Integers and Floats](language.md#integers-and-floats)
+Unconstrained bare integer literals default to `i32` (and adapt to constrained local integer or float types within a function body). Literals with a decimal point or exponent (`7.0`, `2e3`) default to `f64`. Mixing a dynamic `f64` binding or decimal literal with an `i32` operand produces `E_TYPE` (`operator … needs two i32 operands … got f64 and i32`). [Integers and Floats](language.md#integers-and-floats)
 
 ### Why does Salus not convert `mg` and `g` automatically?
 

@@ -197,12 +197,14 @@ Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, cons
     restricted_calls_.clear();
     supervised_children_.clear();
     if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
+    InferScope infer_scope(*this);
     const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
                         st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
                         st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
                         check_expr(single_value(st), scope);
+    finalize_inference(&scope);
     check_effects(loaded_effects);
-    return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
+    return st.kind == Statement::Kind::Let ? resolve_type_vars(scope.locals.at(st.name)) : resolve_type_vars(result);
 }
 
 namespace {
@@ -598,6 +600,7 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
     if (remaining == 0) fail(e.pos, "E_TYPE", "constexpr evaluation exceeds 100000 expressions");
     --remaining;
     ExprInfo info = analysis_.exprs.at(&e);
+    info.type = resolve_type_vars(info.type);
     if (info.constant) {
         if (!info.constant->initializer)
             fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
@@ -3032,9 +3035,12 @@ void Checker::check_default(const Function& value, const Function& owner, std::s
     const TestOnlyDeclScope test_scope(
         *this, owner.is_test || owner.is_test_only || test_only_locals_.contains(&owner));
     const FunctionBodyContext boundary(*this, value, false, owner.local);
+    InferScope infer_scope(*this);
     const Expr& expression = value.default_expression();
-    const Type actual = check_expected(expression, Scope{}, expected);
-    require_signature_type(expected, actual, expression.pos, value.name);
+    const Type raw_actual = check_expected(expression, Scope{}, expected);
+    require_signature_type(expected, raw_actual, expression.pos, value.name);
+    finalize_inference();
+    const Type actual = resolve_type_vars(raw_actual);
     if (actual.kind == Kind::Number) {
         using K = Expr::Kind;
         const Expr& magnitude = expression.kind == K::Unary && expression.text == "-" ? expression.args.front() : expression;
@@ -3066,6 +3072,7 @@ void Checker::check_function_body(const Function& fn) {
 void Checker::check_body(const Function& fn) try {
     const TestOnlyDeclScope test_scope(*this, fn.is_test || fn.is_test_only || test_only_locals_.contains(&fn));
     const FunctionBodyContext boundary(*this, fn);
+    InferScope infer_scope(*this);
     const Signature& sig = analysis_.signatures.at(&fn);
     const Type* self_param_val = !sig.params.empty() ? &sig.params[0].referent() : nullptr;
     if (&fn != probe_body_ && fn.params.size() == 1 && !fn.associated_type.empty() &&
@@ -3114,6 +3121,7 @@ void Checker::check_body(const Function& fn) try {
     };
     for (const Contract& clause : fn.contracts)
         if (!inferred || clause.kind == Contract::Kind::Pre) predicate(clause, scope);
+    if (!fn.contracts.empty()) finalize_inference();
     if (fn.omitted_body) {
         if (inferred)
             fail(fn.result.pos, "E_TYPE", "an omitted function body requires an explicit result type");
@@ -3125,8 +3133,7 @@ void Checker::check_body(const Function& fn) try {
         const bool probing = &fn == probe_body_;
         if (probing) probe_phase_ = ProbePhase::Statements;
         try {
-            result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
-                                      &sig.result, &checked_prefix);
+            result = check_statements(fn.body, scope, true, &sig.result, &checked_prefix);
         } catch (const Diagnostic&) {
             if (probing) probe_statement_ = checked_prefix;
             // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
@@ -3148,6 +3155,7 @@ void Checker::check_body(const Function& fn) try {
         }
         if (post_scope) for (const Contract& clause : fn.contracts)
             if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
+        finalize_inference();
     }
     if (&fn == probe_body_) probe_phase_ = ProbePhase::Moves;
     if (uses_owned_ || !analysis_.structures.empty()) {
@@ -3404,10 +3412,8 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
 }
 
 Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
-                          bool want_i32, bool function_body,
-                          const Type* expect, std::size_t* checked_prefix,
-                          bool defer_tail_literal, bool* statements_exited,
-                          const Expr* prelim_block_owner) {
+                          bool function_body, const Type* expect,
+                          std::size_t* checked_prefix) {
     LocalDeclarations type_scope(local_types_);
     LocalDeclarations function_scope(local_functions_);
     const Function& fn = *current_function_;
@@ -3454,19 +3460,6 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             break;
         case Statement::Kind::Tail: {
             const Expr& expr = single_value(st);
-            if (defer_tail_literal) {
-                if (exits) {
-                    prelim_envs_[&expr] = snapshot_prelim_env(scope);
-                    ExprInfo deferred_info;
-                    deferred_info.type = number_type(Unit{}, false);
-                    deferred_info.prelim_deferred = true;
-                    record(expr, std::move(deferred_info));
-                    tail = simple_type(Kind::Never);
-                } else {
-                    tail = prelim_check_literal_tree(expr, scope);
-                }
-                break;
-            }
             if (function_body && fn.owned_future_body) {
                 tail = check_future_return(expr, scope, true);
                 break;
@@ -3490,7 +3483,10 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
                 require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
-            tail = check_expr(expr, scope, want_i32, expect);
+            tail = check_expr(expr, scope, expect);
+            if (exits && expect && contains_infer_var(tail)) {
+                (void)try_unify(*expect, tail, expr.pos);
+            }
             if (function_body && !(tail.kind == Kind::Void && (is_unit_result(sig.result) || unresolved_result(sig.result))))
                 require_function_result(fn, sig, tail, expr.pos);
             break;
@@ -3499,13 +3495,7 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
         if (value.kind == Kind::Never) exits = true;
         if (checked_prefix) ++*checked_prefix;
     }
-    if (defer_tail_literal && prelim_block_owner) {
-        prelim_envs_[prelim_block_owner] = snapshot_prelim_env(scope);
-    }
-    if (!(defer_tail_literal && !statements.empty() && statements.back().kind == Statement::Kind::Tail)) {
-        for (const Statement& st : statements) check_binding_use(st, scope);
-    }
-    if (statements_exited) *statements_exited = exits;
+    for (const Statement& st : statements) check_binding_use(st, scope);
     return exits ? simple_type(Kind::Never) : tail;
 }
 
@@ -3525,7 +3515,7 @@ void Checker::check_binding_use(const Statement& st, const Scope& scope) {
     use->second = BindingUse::Reported;
 }
 
-Type Checker::binding_type(const Statement& st, const Scope& scope, bool want_i32) {
+Type Checker::binding_type(const Statement& st, const Scope& scope) {
     const Expr& value = st.values.front();
     const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
     if (st.annotation.name.empty()) {
@@ -3533,19 +3523,21 @@ Type Checker::binding_type(const Statement& st, const Scope& scope, bool want_i3
                                   (value.kind == Expr::Kind::Call || value.kind == Expr::Kind::Method);
         const Expr* previous = std::exchange(discarded_call_, discard_call ? &value : nullptr);
         Type type;
-        try { type = check_expr(value, scope, want_i32); }
+        try { type = check_expr(value, scope); }
         catch (...) { discarded_call_ = previous; throw; }
         discarded_call_ = previous;
         if (type.kind == Kind::Void && !analysis_.exprs.at(&value).discarded_async_call)
             fail(value.pos, "E_TYPE", "`" + label + "` cannot bind a void value; the expression produces no result");
-        return type;
+        return resolve_type_vars(type);
     }
     Type bound = resolve_type(st.annotation);
     if (bound.kind == Kind::Void)
         fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
     const Type actual = check_expected(value, scope, bound);
     require_assignable(bound, actual, value.pos, label);
-    return bound.kind == Kind::Array || bound.is_text() || st.is_mutable ? join_types(bound, actual) : bound;
+    const Type resolved = resolve_type_vars(actual);
+    return resolve_type_vars(bound.kind == Kind::Array || bound.is_text() || st.is_mutable
+        ? join_types(bound, resolved) : bound);
 }
 
 void Checker::borrow_vector_element(Type& type, const FieldName& binding, std::size_t level) {
@@ -4615,21 +4607,29 @@ void Checker::add_closure_capture(ClosureCaptureContext& context, Signature& sig
     if (!context.moving)
         fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
             "`; pass it as a parameter");
-    const auto& source = *context.outer.find(use.name);
+    const auto& source_binding = *context.outer.find(use.name);
+    Type source = resolve_type_vars(source_binding);
     const bool future = context.future_parent != nullptr;
     if (future && (!source.text_loans.empty() || source.is_borrowed() ||
-                   source.kind == Kind::TaskScope || borrowed_live_capture(source, *context.future_parent)))
+                   source.kind == Kind::TaskScope || borrowed_live_capture(source_binding, *context.future_parent)))
         fail(context.closure.body.pos, "E_BORROW", "an async move block cannot capture a borrow of `" + use.name + "`");
     require_storable_text(source, use.pos);
     if (!future && source.is_borrowed_value() && source.referent().kind == Kind::Struct)
         fail(use.pos, "E_BORROW", "a move closure must own its captured structure");
+    if (!future && source.is_numeric_var() && !source.quantity &&
+        infer_ctx_ && !infer_ctx_->vars[find_var(source.infer_var)].float_var &&
+        allows_infer_kind(infer_ctx_->vars[find_var(source.infer_var)], Kind::Int32)) {
+        if (try_unify(simple_type(Kind::Int32), source, use.pos)) {
+            source = resolve_type_vars(source);
+        }
+    }
     const bool owned = future ? is_owned(source) : source.kind == Kind::Cell || source.kind == Kind::Struct;
     if (future && !storable_option_payload(source))
-        fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + type_text(source));
+        fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + display_type(source));
     if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
-        fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
+        fail(use.pos, "E_TYPE", "a move closure cannot capture " + display_type(source) +
              "; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures");
-    read_binding(source);
+    read_binding(source_binding);
     const bool borrowed_cell = source.kind == Kind::Cell && !future;
     Type param = borrowed_cell ? cell_ref_type(cell_element(source)) : static_cast<const Type&>(source);
     if (!future && is_arc(source)) {
@@ -4722,7 +4722,7 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     {
         FunctionBodyContext boundary(*this, fn, true);
         closure_captures_ = &captures;
-        const Type body = check_statements(fn.body, locals, false, true);
+        const Type body = check_statements(fn.body, locals, true);
         if (checked.result.kind == Kind::Never) checked.result = void_type();
         if (unresolved_result(checked.result)) finish_result(void_type(), e.pos);
         if (body.kind == Kind::Void && checked.result.kind != Kind::Void && !is_unit_result(checked.result))
@@ -4750,6 +4750,10 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     if (storage.info.depth > max_array_rank)
         fail(e.pos, "E_TYPE", "async move capture storage is nested too deeply");
     note_drops(struct_type(storage.info), e.pos);
+    if (infer_ctx_) {
+        infer_ctx_->recorded_closures.push_back(&closure);
+        infer_ctx_->recorded_future_structs.push_back(&storage.info);
+    }
     ExprInfo info;
     info.type = struct_type(storage.info);
     info.closure = &closure;
@@ -4870,8 +4874,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
                      "a closure cannot return a borrowed reference or slice `" +
                          type_text(checked_signature.result) + "`; use a named function instead");
         }
-        const Type result = check_statements(fn.body, scope,
-                                             annotated && checked_signature.result.kind == Kind::Int32, annotated,
+        const Type result = check_statements(fn.body, scope, annotated,
                                              annotated ? &checked_signature.result : nullptr);
         if (annotated) {
             if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
@@ -4883,7 +4886,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             if (result.is_borrowed_value())
                 fail(e.pos, "E_BORROW",
                      "a closure cannot return a borrowed reference or slice `" +
-                         type_text(result) + "`; use a named function instead");
+                         display_type(result) + "`; use a named function instead");
             reject_local_text_escape(result, 0, e.pos);
         }
         if (uses_owned_ || !analysis_.structures.empty() || !closure.captures.empty()) {
@@ -4906,6 +4909,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
                 capture = ref_type(std::move(capture), Mutability::Shared);
         }
     }
+    if (infer_ctx_) infer_ctx_->recorded_closures.push_back(&closure);
     return closure;
 }
 
@@ -5064,6 +5068,7 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
                                       : check_expr(*sample_arg, scope);
             if (borrowed_param) inferred = strip_borrow(std::move(inferred));
         }
+        inferred = materialize_default(inferred, sample_arg->pos);
         if (inferred.kind != Kind::Void && !storable_option_payload(inferred))
             fail(sample_arg->pos, "E_TYPE", "a generic type argument must be a storable value type or void");
         require_type_bound(declaration, k, inferred, sample_arg->pos);
@@ -5131,7 +5136,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         }
     } else if (st.annotation.is_slice()) {
         require_reference_binding();
-        bound = binding_type(st, scope, false);
+        bound = binding_type(st, scope);
         require_signature_type(resolve_type(st.annotation), bound, value.pos, "let " + st.name);
     } else if (st.annotation.is_shared_structure_param() ||
                ((is_mut_borrow(value) || cell_address(value)) &&
@@ -5176,7 +5181,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
             }
         }
     } else {
-        bound = binding_type(st, scope, false);
+        bound = binding_type(st, scope);
         // 호출이나 분기에서 추론된 &T도 명시한 참조와 같은 규칙을 따른다.
         if (bound.is_borrowed_value()) require_reference_binding();
     }
@@ -5197,8 +5202,10 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         }
         return false;
     }();
+    mark_bound_to_local(bound);
     bound.type_id = analysis_.types.intern_type(bound);
     analysis_.locals.insert_or_assign(&st, bound);
+    if (infer_ctx_) infer_ctx_->recorded_locals.push_back(&st);
     auto& binding = scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos)).first->second;
     binding.param_borrow = derived_param_borrow;
     binding.constant_i8 = constant.i8_literal;
@@ -5208,11 +5215,12 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     binding.constant_i64 = constant.i64_literal;
     binding.constant_char = constant.char_literal;
     binding.constant_f32 = constant.f32_literal;
-    return analysis_.exprs.at(&st.values.front()).type;
+    return resolve_type_vars(analysis_.exprs.at(&st.values.front()).type);
 }
 
-void Checker::require_function_result(const Function& fn, const Signature& sig, const Type& actual,
+void Checker::require_function_result(const Function& fn, const Signature& sig, const Type& actual_raw,
                                  Position pos) {
+    const Type actual = resolve_type_vars(actual_raw);
     if (actual.kind == Kind::Never) return;
     reject_local_text_escape(actual, 0, pos);
     merge_text_loans(analysis_.signatures.at(&fn).returned_text, actual.text_loans);
@@ -5220,8 +5228,8 @@ void Checker::require_function_result(const Function& fn, const Signature& sig, 
     if (sig.result.kind == Kind::Void) {
         if (actual.kind != Kind::Void) {
             fail(pos, "E_TYPE",
-                 "`" + fn.name + "` returns void but this produces " + type_text(actual) +
-                     "; remove the value or declare `-> " + type_text(actual) + "`");
+                 "`" + fn.name + "` returns void but this produces " + display_type(actual) +
+                     "; remove the value or declare `-> " + display_type(actual) + "`");
         }
         return;
     }
@@ -5244,11 +5252,35 @@ std::string Checker::unit_advice(const Type& want, const Type& have, Position po
            type_text(want) + "`";
 }
 
-void Checker::require_assignable(const Type& expected, const Type& actual, Position pos,
+void Checker::require_assignable(const Type& raw_expected, const Type& raw_actual, Position pos,
                             const std::string& what) const {
+    Type expected = resolve_type_vars(raw_expected);
+    Type actual = resolve_type_vars(raw_actual);
     if (actual.kind == Kind::Never || same_type(expected, actual)) {
         require_text_representation(expected, actual, pos);
         return;
+    }
+    if (contains_infer_var(expected) || contains_infer_var(actual)) {
+        bool unit_mismatch = false;
+        if (try_unify(expected, actual, pos, &unit_mismatch)) {
+            const Type unified_exp = resolve_type_vars(expected);
+            const Type unified_act = resolve_type_vars(actual);
+            require_text_representation(unified_exp, unified_act, pos);
+            return;
+        }
+        if (unit_mismatch && actual.is_numeric_var() && !expected.is_numeric_var() &&
+            (expected.kind == Kind::Float32 || expected.kind == Kind::Number ||
+             expected.kind == Kind::Int32 || expected.kind == Kind::Int64)) {
+            actual.kind = expected.kind;
+            actual.infer_var = 0;
+        } else {
+            if (contains_infer_var(expected)) expected = materialize_default(expected, pos);
+            if (contains_infer_var(actual)) actual = materialize_default(actual, pos);
+            if (same_type(expected, actual)) {
+                require_text_representation(expected, actual, pos);
+                return;
+            }
+        }
     }
     if (actual.kind == Kind::Void) {
         fail(pos, "E_TYPE",
@@ -5390,27 +5422,27 @@ void Checker::require_signature_type(const Type& expected, const Type& actual, P
     }
 }
 
-void Checker::require_displayable(const Type& t, Position pos, const std::string& what) {
+void Checker::require_displayable(const Type& t, Position pos, const std::string& what) const {
     const Type& tv = t.referent();
-    if (tv.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+    if (tv.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + display_type(t));
     if (tv.kind == Kind::Cell)
         fail(pos, "E_TYPE", what + " cannot display opaque Cell<i32>; display its value with `.get()`");
     if (tv.kind == Kind::Atomic) {
         fail(pos, "E_TYPE",
-             what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
+             what + " cannot display opaque " + display_type(t) + "; display its value with `.load()`");
     }
     if (tv.kind == Kind::Channel || tv.kind == Kind::TaskScope || tv.kind == Kind::JobPriority ||
         tv.kind == Kind::RoundingMode) {
-        fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
+        fail(pos, "E_TYPE", what + " cannot display opaque " + display_type(t));
     }
     if (tv.kind == Kind::Array) {
         fail(pos, "E_TYPE",
-             what + " cannot display " + type_text(t) +
+             what + " cannot display " + display_type(t) +
                  " directly; display an element such as `values[0]` or the length `values.len()`");
     }
     if (tv.kind == Kind::Slice) {
         fail(pos, "E_TYPE",
-             what + " cannot display " + type_text(t) +
+             what + " cannot display " + display_type(t) +
                  " directly; display an element such as `values[0]` or the length `values.len()`");
     }
 }
@@ -5419,9 +5451,8 @@ Type Checker::record(const Expr& e, ExprInfo info) {
     info.parameter_default = current_function_ && current_function_->parameter_default;
     uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.is_borrowed_value();
     // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
-    if (!info.prelim_deferred &&
-        (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
-         e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct)) {
+    if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+        e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
         for (const Expr& arg : e.args) {
             if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
                 info.type = simple_type(Kind::Never);
@@ -5439,6 +5470,7 @@ Type Checker::record(const Expr& e, ExprInfo info) {
     info.type.type_id = analysis_.types.intern_type(info.type);
     Type t = info.type;
     analysis_.exprs[&e] = std::move(info);
+    if (infer_ctx_ && !infer_ctx_->finalizing) infer_ctx_->recorded_exprs.push_back(&e);
     return t;
 }
 

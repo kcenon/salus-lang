@@ -414,7 +414,8 @@ bool is_signed_integer(Kind kind) {
 
 bool ordered_scalar(Kind kind) {
     return is_signed_integer(kind) || kind == Kind::Number || kind == Kind::Float32 ||
-        is_unsigned_integer(kind) || kind == Kind::Char;
+        is_unsigned_integer(kind) || kind == Kind::Char ||
+        kind == Kind::IntVar || kind == Kind::FloatVar;
 }
 
 bool equatable(const Type& type) {
@@ -453,15 +454,6 @@ const Type& duration_type() {
     return type;
 }
 
-const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || t.kind == Kind::Int8 || t.kind == Kind::Int16 ||
-        t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
-        is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
-        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
-        t.kind == Kind::Channel || t.kind == Kind::Cell || is_mutex(t) || is_rwlock(t) ||
-        t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->is_tuple()) ? &t : nullptr;
-}
-
 bool same_type(const Type& a, const Type& b) {
     if (a.is_text() && b.is_text()) {
         return true;
@@ -470,6 +462,10 @@ bool same_type(const Type& a, const Type& b) {
         return false;
     }
     switch (a.kind) {
+    case Kind::IntVar:
+    case Kind::FloatVar:
+        return a.infer_var != 0 && a.infer_var == b.infer_var &&
+            a.quantity == b.quantity && a.unit == b.unit;
     case Kind::Number:
         return a.unit == b.unit;
     case Kind::Int32: case Kind::Int64: case Kind::Float32:
@@ -622,6 +618,10 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Float32:
         return t.quantity ? "f32[" + unit_text(t.unit) + "]" : "f32";
+    case Kind::IntVar:
+        return t.quantity ? "f64[" + unit_text(t.unit) + "]" : "i32";
+    case Kind::FloatVar:
+        return t.quantity ? "f64[" + unit_text(t.unit) + "]" : "f64";
     case Kind::Int32:
         return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
     case Kind::Int64: return t.quantity ? "i64[" + unit_text(t.unit) + "]" : "i64";
@@ -1044,193 +1044,6 @@ bool is_diverging_expr(const Expr& e) {
     return diverges_expr_impl<false>(e);
 }
 
-// 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
-// 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
-bool is_integer_literal_tree(const Expr& e) {
-    if (e.kind == Expr::Kind::Unary) {
-        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
-               is_integer_literal_tree(e.args.front());
-    }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
-        return e.args.size() == 2 && is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
-    }
-    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
-        return !e.body.back().values.empty() && is_integer_literal_tree(e.body.back().values.front());
-    }
-    if (e.kind == Expr::Kind::Loop) {
-        return loop_breaks_match(
-            e, [](const Expr& v) { return is_integer_literal_tree(v); },
-            [](const Expr& v) { return is_diverging_expr(v); });
-    }
-    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        const bool a = is_integer_literal_tree(e.args[1]);
-        const bool b = is_integer_literal_tree(e.args[2]);
-        return (a && b) || (a && is_diverging_expr(e.args[2])) || (is_diverging_expr(e.args[1]) && b);
-    }
-    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        if (e.implicit_else || e.arms.empty()) return false;
-        bool any_lit = false;
-        for (const MatchArm& arm : e.arms) {
-            if (arm.value >= e.args.size()) return false;
-            const Expr& val = e.args[arm.value];
-            if (is_integer_literal_tree(val)) any_lit = true;
-            else if (!is_diverging_expr(val)) return false;
-        }
-        return any_lit;
-    }
-    return is_bare_integer(e);
-}
-
-bool is_float_literal_tree(const Expr& e) {
-    if (e.kind == Expr::Kind::Unary) {
-        return (e.text == "-" || e.text == "+") && !e.args.empty() &&
-               is_float_literal_tree(e.args.front());
-    }
-    if (e.kind == Expr::Kind::Binary &&
-        (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/")) {
-        return e.args.size() == 2 && is_float_literal_tree(e.args[0]) && is_float_literal_tree(e.args[1]);
-    }
-    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
-        return !e.body.back().values.empty() && is_float_literal_tree(e.body.back().values.front());
-    }
-    if (e.kind == Expr::Kind::Loop) {
-        return loop_breaks_match(
-            e, [](const Expr& v) { return is_float_literal_tree(v); },
-            [](const Expr& v) { return is_diverging_expr(v); });
-    }
-    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        const bool a = is_float_literal_tree(e.args[1]);
-        const bool b = is_float_literal_tree(e.args[2]);
-        return (a && b) || (a && is_diverging_expr(e.args[2])) || (is_diverging_expr(e.args[1]) && b);
-    }
-    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        if (e.implicit_else || e.arms.empty()) return false;
-        bool any_lit = false;
-        for (const MatchArm& arm : e.arms) {
-            if (arm.value >= e.args.size()) return false;
-            const Expr& val = e.args[arm.value];
-            if (is_float_literal_tree(val)) any_lit = true;
-            else if (!is_diverging_expr(val)) return false;
-        }
-        return any_lit;
-    }
-    return e.kind == Expr::Kind::Number;
-}
-
-bool may_be_retypable_literal_tree(const Expr& e) {
-    if (e.kind == Expr::Kind::Unary) {
-        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
-               may_be_retypable_literal_tree(e.args.front());
-    }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
-        return e.args.size() == 2 && may_be_retypable_literal_tree(e.args[0]) &&
-               may_be_retypable_literal_tree(e.args[1]);
-    }
-    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
-        return !e.body.back().values.empty() &&
-               may_be_retypable_literal_tree(e.body.back().values.front());
-    }
-    if (e.kind == Expr::Kind::Loop) {
-        bool has_bad = false;
-        bool any_lit = false;
-        auto visit = [&](auto& self, const Expr& node) -> void {
-            if (has_bad) return;
-            switch (node.kind) {
-            case Expr::Kind::Loop:
-            case Expr::Kind::While:
-            case Expr::Kind::WhileLet:
-            case Expr::Kind::Closure:
-            case Expr::Kind::MoveClosure:
-            case Expr::Kind::AsyncMove:
-            case Expr::Kind::Scope:
-                return;
-            case Expr::Kind::For:
-            case Expr::Kind::Timeout:
-                if (!node.args.empty()) self(self, node.args.front());
-                return;
-            case Expr::Kind::Break:
-                if (node.args.empty()) {
-                    has_bad = true;
-                    return;
-                }
-                if (may_be_retypable_literal_tree(node.args.front())) {
-                    any_lit = true;
-                } else if (!may_diverge_expr(node.args.front())) {
-                    has_bad = true;
-                    return;
-                }
-                for (const Expr& arg : node.args) self(self, arg);
-                return;
-            default:
-                break;
-            }
-            for (const Expr& arg : node.args) self(self, arg);
-            for (const Statement& st : node.body) {
-                if (st.kind == Statement::Kind::LocalFunction) continue;
-                for (const Expr& v : st.values) self(self, v);
-            }
-        };
-        if (!e.args.empty()) visit(visit, e.args.front());
-        return !has_bad && any_lit;
-    }
-    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
-        const bool then_lit = may_be_retypable_literal_tree(e.args[1]);
-        const bool else_lit = may_be_retypable_literal_tree(e.args[2]);
-        if (!then_lit && !else_lit) return false;
-        return (then_lit || may_diverge_expr(e.args[1])) &&
-               (else_lit || may_diverge_expr(e.args[2]));
-    }
-    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
-        if (e.implicit_else || e.arms.empty()) return false;
-        bool any_lit = false;
-        const bool all_ok = std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
-            if (arm.value >= e.args.size()) return false;
-            if (may_be_retypable_literal_tree(e.args[arm.value])) {
-                any_lit = true;
-                return true;
-            }
-            return may_diverge_expr(e.args[arm.value]);
-        });
-        return all_ok && any_lit;
-    }
-    return e.kind == Expr::Kind::Number;
-}
-
-bool is_pure_integer_literal_tree(const Expr& e) {
-    if (e.kind == Expr::Kind::Unary) {
-        return (e.text == "-" || e.text == "+" || e.text == "~") && !e.args.empty() &&
-               is_pure_integer_literal_tree(e.args.front());
-    }
-    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text) && !is_short_circuit(e.text)) {
-        return e.args.size() == 2 && is_pure_integer_literal_tree(e.args[0]) &&
-               is_pure_integer_literal_tree(e.args[1]);
-    }
-    if (e.kind == Expr::Kind::Block && !e.is_unsafe && e.body.size() == 1 &&
-        e.body.back().kind == Statement::Kind::Tail) {
-        return e.body.back().values.size() == 1 &&
-               is_pure_integer_literal_tree(e.body.back().values.front());
-    }
-    return is_bare_integer(e);
-}
-
-bool is_pure_float_literal_tree(const Expr& e) {
-    if (e.kind == Expr::Kind::Unary) {
-        return (e.text == "-" || e.text == "+") && !e.args.empty() &&
-               is_pure_float_literal_tree(e.args.front());
-    }
-    if (e.kind == Expr::Kind::Binary &&
-        (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/")) {
-        return e.args.size() == 2 && is_pure_float_literal_tree(e.args[0]) &&
-               is_pure_float_literal_tree(e.args[1]);
-    }
-    if (e.kind == Expr::Kind::Block && !e.is_unsafe && e.body.size() == 1 &&
-        e.body.back().kind == Statement::Kind::Tail) {
-        return e.body.back().values.size() == 1 &&
-               is_pure_float_literal_tree(e.body.back().values.front());
-    }
-    return e.kind == Expr::Kind::Number;
-}
-
 } // namespace salus::engine_detail
 
 namespace salus::detail {
@@ -1474,7 +1287,47 @@ TypeId TypeInterner::closure(const ClosureInfo* info) {
     return intern(std::move(node));
 }
 
+namespace {
+
+bool contains_numeric_var(const Type& type, std::unordered_set<const StructInfo*>* seen = nullptr) {
+    if (type.is_numeric_var()) return true;
+    if (type.element && contains_numeric_var(*type.element, seen)) return true;
+    if (type.kind != Kind::Struct && type.kind != Kind::Closure && type.kind != Kind::RangeValue)
+        return false;
+    if (!type.structure) return false;
+    std::unordered_set<const StructInfo*> local_seen;
+    if (!seen) seen = &local_seen;
+    if (!seen->insert(type.structure).second) return false;
+    const StructInfo& info = *type.structure;
+    for (const Type& f : info.fields) {
+        if (contains_numeric_var(f, seen)) return true;
+    }
+    if (const Type* vec_elem = info.vector_element()) {
+        if (contains_numeric_var(*vec_elem, seen)) return true;
+    }
+    if (const Type* sync = info.sync_payload()) {
+        if (contains_numeric_var(*sync, seen)) return true;
+    }
+    if (const ClosureInfo* future = info.owned_future()) {
+        if (contains_numeric_var(future->future_result, seen)) return true;
+    }
+    if (info.type_argument) {
+        for (const Type& a : info.all_type_arguments()) {
+            if (contains_numeric_var(a, seen)) return true;
+        }
+    }
+    for (const auto& v : info.variants) {
+        for (const Type& f : v.fields) {
+            if (contains_numeric_var(f, seen)) return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 TypeId TypeInterner::intern_type(const Type& type) {
+    if (contains_numeric_var(type)) return {};
     switch (type.kind) {
     case Kind::Ref: {
         const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);

@@ -1,5 +1,5 @@
 // engines: both
-// expect-stdout: 3.5
+// expect-stdout: 3
 // expect-stdout: 13
 // expect-stdout: 13
 // expect-stdout: -6

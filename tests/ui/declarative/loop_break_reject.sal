@@ -11,6 +11,6 @@ fn c05() { let x = loop { if true { break 1; } break "one"; }; } // expect-error
 fn c06() { let x = loop { break io::println(1); }; } // expect-error: E_TYPE needs a value
 fn c07() { let g = Guard { label: "g" }; loop { take(g); } } // expect-error: E_MOVE loop may move 'g' more than once
 fn c08() { let s = loop { let local = String::from("x"); break label(&local); }; } // expect-error: E_LIFETIME outlives
-fn c09() { let x = loop { break 1; }; let y: str = x; } // expect-error: E_TYPE f64
+fn c09() { let x = loop { break 1; }; let y: str = x; } // expect-error: E_TYPE i32
 
 fn main() {}

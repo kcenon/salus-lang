@@ -375,7 +375,7 @@ TYPE_CASES = (
          (1, "", "$SRC:2:17: [E_TYPE] bare `return;` in `f`, which must return i32; return a value of that type\n")),
     Case("E_TYPE-void-function-value", "void 함수 본문이 값을 낸다",
          "compiler/prototype/engine.cpp:1044", "module m;\nfn f() { 1 }\nfn main() {}\n",
-         (1, "", "$SRC:2:10: [E_TYPE] `f` returns void but this produces f64; remove the value or declare `-> f64`\n")),
+         (1, "", "$SRC:2:10: [E_TYPE] `f` returns void but this produces i32; remove the value or declare `-> i32`\n")),
     Case("E_TYPE-contract-output", "계약 조건식에서 출력하면 정적 오류다",
          "spec/diagnostics.md:24 (조건식에서 출력하면 E_TYPE); compiler/prototype/engine.cpp:1927",
          "module m;\nfn f(n: i32) -> i32 pre(io::println(n) == 1) { n }\nfn main() {}\n",
@@ -396,9 +396,9 @@ TYPE_CASES = (
     Case("E_TYPE-builtin-argument-count", "내장 함수 text::field의 인자 개수",
          "docs/usage.md:494 (text::field(value, separator, index)); compiler/prototype/engine.cpp:1178", in_main('let x = text::field("a", "|");'),
          (1, "", "$SRC:3:9: [E_TYPE] `text::field` expects 3 arguments but 2 were given\n")),
-    Case("E_TYPE-display-array", "배열은 직접 출력하지 않고 원소나 길이를 안내한다(정수 리터럴은 f64다)",
+    Case("E_TYPE-display-array", "배열은 직접 출력하지 않고 원소나 길이를 안내한다(기본 정수 리터럴은 i32다)",
          "compiler/prototype/engine.cpp:1169", in_main("let xs = [1, 2]; io::println(xs);"),
-         (1, "", "$SRC:3:30: [E_TYPE] `io::println` cannot display [f64; 2] directly; display an element such as "
+         (1, "", "$SRC:3:30: [E_TYPE] `io::println` cannot display [i32; 2] directly; display an element such as "
                  "`values[0]` or the length `values.len()`\n")),
     Case("E_TYPE-display-atomic", "AtomicI32는 불투명하며 .load()를 안내한다",
          "compiler/prototype/engine.cpp:1162", in_main("let a = AtomicI32::new(1); io::println(a);"),
@@ -423,7 +423,7 @@ TYPE_CASES = (
          (1, "", "$SRC:3:25: [E_TYPE] expected a bool pattern\n")),
     Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32>, 슬라이스 또는 공유 대여한 Vec를 순회한다",
          "examples/cpu_jobs.sal (5:18 주석); compiler/prototype/engine.cpp:1544", in_main("for x in 5 {}"),
-         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32>, slice (&[T]/&mut [T]), or shared Vec (`&values`), found f64\n")),
+         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32>, slice (&[T]/&mut [T]), or shared Vec (`&values`), found i32\n")),
     Case("E_TYPE-match-subject", "match 대상 타입은 bool, i8, i16, i32, char, str, 열거형이다",
          "compiler/prototype/engine.cpp:1597", in_main("let x = 1.5; match x { _ => {} }"),
          (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i8, i16, i32, char, str or an enum, got f64\n")),
@@ -538,11 +538,11 @@ TYPE_CASES = (
          (1, "", "$SRC:3:14: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]\n")),
     Case("E_TYPE-if-condition", "if 조건은 bool이다",
          "spec/diagnostics.md (E_TYPE: if의 bool 조건); compiler/prototype/engine.cpp:1123", in_main("if 1 { }"),
-         (1, "", "$SRC:3:4: [E_TYPE] `if` condition expects bool but receives f64\n")),
+         (1, "", "$SRC:3:4: [E_TYPE] `if` condition expects bool but receives i32\n")),
     Case("E_TYPE-if-branches", "if 두 분기의 결과 타입이 다르면 else 분기를 가리킨다",
          "spec/diagnostics.md (E_TYPE: 분기 결과 타입); compiler/prototype/engine.cpp:1123",
          in_main('let x = if true { 1 } else { "a" };'),
-         (1, "", "$SRC:3:28: [E_TYPE] `else` branch expects f64 but receives str\n")),
+         (1, "", "$SRC:3:28: [E_TYPE] `else` branch expects i32 but receives str\n")),
     Case("E_TYPE-generic-method-unused-body", "한 번도 부르지 않은 제네릭 메서드 본문의 `T`와 무관한 타입 오류를 정의 지점에서 "
          "거부한다(docs/anomalies.md ANO-008)",
          "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
@@ -1636,14 +1636,14 @@ MAX_ERRORS_CASES = (
          "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x = undeclared_name; v } }\n"
          "fn main() { let probe = Probe {}; let y = probe.echo::<i32>(7); }\nfn other() { let z: bool = 3; }\n",
          (1, "", "$SRC:2:55: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"
-                 "$SRC:4:28: [E_TYPE] let z expects bool but receives f64\n"), ("check --max-errors 5",)),
+                 "$SRC:4:28: [E_TYPE] let z expects bool but receives i32\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-generic-nested-once", "부르지 않은 제네릭 메서드(call)가 다른 제네릭 메서드(inner)를 부르면 "
          "inner 본문의 오류는 inner의 정의 지점 진단으로 한 번만 나온다. 정의 지점 진단은 다른 본문의 진단 뒤에 나온다",
          "compiler/prototype/engine.cpp (definition_taint의 type_argument)",
          "module m;\nstruct Probe {\n    fn call<T>(&self, v: T) -> T { self.inner::<T>(v) }\n"
          "    fn inner<T>(&self, v: T) -> T { let x = undeclared_name; v }\n}\n"
          "fn main() { let probe = Probe {}; }\nfn other() { let z: bool = 3; }\n",
-         (1, "", "$SRC:7:28: [E_TYPE] let z expects bool but receives f64\n"
+         (1, "", "$SRC:7:28: [E_TYPE] let z expects bool but receives i32\n"
                  "$SRC:4:45: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"),
          ("check --max-errors 5",)),
     Case("E_NAME-max-errors-generic-after-probe", "시험 타입 하나만 닿는 문장을 통과하면 그 시험 타입에서 뒤 문장의 "
@@ -1674,19 +1674,19 @@ MAX_ERRORS_CASES = (
          (1, "", "$SRC:2:36: [E_NAME] unknown name `missing`" + "; declare it with `let` or as a parameter before use\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-per-function", "타입 진단은 함수마다 첫 오류 하나이며 선언 순서(b, a)로 나온다",
          "docs/usage.md#여러-진단을-한-번에-확인하기 (함수별 정적 오류)", TYPE_ERRORS,
-         (1, "", "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"
+         (1, "", "$SRC:3:24: [E_TYPE] let y expects bool but receives i32\n"
                  "$SRC:4:23: [E_TYPE] let x expects i32 but receives bool\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-truncates", "함수별 진단도 N개에서 자른다. 세 번째(E_NAME)는 나오지 않는다",
          "docs/usage.md#여러-진단을-한-번에-확인하기",
          "module m;\nfn a() { let x: i32 = true; }\nfn b() { let y: bool = 1; }\nfn main() { undefined(); }\n",
          (1, "", "$SRC:2:23: [E_TYPE] let x expects i32 but receives bool\n"
-                 "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"), ("check --max-errors 2",)),
+                 "$SRC:3:24: [E_TYPE] let y expects bool but receives i32\n"), ("check --max-errors 2",)),
     Case("E_NAME-max-errors-mixed-codes", "코드가 다른 함수별 진단(E_NAME, E_TYPE)도 소스 순서로 이어지고, N=3이 진단 수(2)보다 "
          "커도 그 두 개로 끝난다",
          "docs/usage.md#여러-진단을-한-번에-확인하기",
          "module m;\nfn main() { undefined(); }\nfn b() { let y: bool = 1; }\n",
          (1, "", "$SRC:2:13: [E_NAME] unknown function `undefined`; define it with `fn undefined(...)` or check the "
-                 "spelling\n$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"), ("check --max-errors 3",)),
+                 "spelling\n$SRC:3:24: [E_TYPE] let y expects bool but receives i32\n"), ("check --max-errors 3",)),
 )
 
 # ----- E_MIR: MIR 낮춤이 받아야 하는 구성(세 엔진 동등 실행) -------------------------------------------------
@@ -1702,6 +1702,9 @@ MAX_ERRORS_CASES = (
 MIR_BASIS = "compiler/prototype/mir_lower.cpp (unsupported → E_MIR, type.kind·e.kind·meta.method·meta.builtin 분기)"
 
 MIR_CASES = (
+    Case("OK-mir-local-numeric-inference", "함수 내 비제약 정수와 실수 추론 변수가 각각 i32·f64로 구체화되어 세 엔진에서 실행된다", MIR_BASIS,
+         in_main("let x = 1; let y = 2.5; io::println(x + 2); io::println(y);"),
+         (0, "3\n2.5\n", ""), RUNTIME, mir=(("type.kind", "IntVar FloatVar"),)),
     Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 세 엔진이 실행한다", MIR_BASIS,
          in_main("assert(f64::NAN.min(4.0).is_nan()); assert(4.0[mg].is_finite()); io::println(2.0.max(4.0));"),
          (0, "4\n", ""), RUNTIME, mir=(("meta.method", "FloatMin FloatMax FloatIsNan FloatIsFinite"),)),

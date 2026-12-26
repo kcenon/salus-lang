@@ -23,7 +23,7 @@ python3 tools/verify.py
 | Behavior to verify | Expected result |
 |---|---|
 | Fibonacci recursion | Selects the base case with `match` and returns two consecutive terms in a struct. AST execution outputs `fib(10) = 55`, `fib(46) = 1836311903`. |
-| Integer context | Integer division, untyped division, and addition whose right-hand operand is `i32` print `-3`, `-3.5`, and `13` in order. |
+| Integer context | Integer division, decimal float division, and addition whose right-hand operand is `i32` print `-3`, `-3.5`, and `13` in order. |
 | Boolean branching | Passes 1 and 0 to the same function. Outputs a `then` line followed by `return=1`, and an `else` line followed by `return=-1`, respectively. |
 | Logical operators | Skips division when the group count is 0. Passing 0, 3, and 6 in order prints `false`, `true`, and `false`, one per line. |
 | Pattern branching | The queue example prints `empty`, `paused`, `ready`. In a copy with the last pattern removed, `check` and `run` report the missing value `5` at line 4, column 5. |
@@ -521,7 +521,7 @@ salus> :quit
 
 A module can be opened without an entry point `main`. The native prompt accepts expressions containing calls, arithmetic and boolean operations, comparisons, and interpolated strings (`f"…"`). For example, you can enter `adjust(1 + 1, !false) + adjust(4, false)`. All expressions are type-checked before execution. `:type EXPR` checks the expression against the currently accepted module and prompt bindings and prints only its type without executing code, re-reading saved files, or invoking Clang.
 
-The prompt handles expressions returning `i32`, `f64` and `f64[unit]`, `bool`, strings and protected values, coordinates and transforms, fixed-length arrays, and `unit`. For example, `:type 1 + 2` prints `f64` and `1 + 2` prints `3`. `:type 20[Cel] + 5[K]` prints `f64[Cel]` and evaluating it prints `25 Cel`. `f64[1]` keeps its unit annotation in the type while printing the value without a suffix. String and protected-value results are printed as `<masked>`. Expressions returning `unit` or ending in a semicolon suppress result printing; a semicolon does not hide I/O already performed. Points and coordinate transforms are also displayed as results. Module function argument types may be `i32`, `f64` and `f64[unit]`, `bool`, `str`, `Phi<str>`, `PatientId`, `Point3`, `Affine`, and fixed-length arrays of those values; return types may also be `unit`. Structs, enums, and arrays thereof can also be passed to and returned from functions. Integer ranges can be used in loops. Tasks are outside the scope of this mode.
+The prompt handles expressions returning `i32`, `f64` and `f64[unit]`, `bool`, strings and protected values, coordinates and transforms, fixed-length arrays, and `unit`. For example, `:type 1 + 2` prints `i32` and `1 + 2` prints `3`. `:type 20[Cel] + 5[K]` prints `f64[Cel]` and evaluating it prints `25 Cel`. `f64[1]` keeps its unit annotation in the type while printing the value without a suffix. String and protected-value results are printed as `<masked>`. Expressions returning `unit` or ending in a semicolon suppress result printing; a semicolon does not hide I/O already performed. Points and coordinate transforms are also displayed as results. Module function argument types may be `i32`, `f64` and `f64[unit]`, `bool`, `str`, `Phi<str>`, `PatientId`, `Point3`, `Affine`, and fixed-length arrays of those values; return types may also be `unit`. Structs, enums, and arrays thereof can also be passed to and returned from functions. Integer ranges can be used in loops. Tasks are outside the scope of this mode.
 
 `text::field`, `text::field_count`, `text::byte_len`, and `text::contains_only` work in both function bodies and prompt expressions. [Classifying responses with string patterns](#classifying-responses-with-string-patterns)
 
@@ -929,20 +929,20 @@ compiler/prototype/build/salus run "$salus_work/mass.sal"
 
 ## Computing with Signed 32-Bit Integers
 
-Using `i32` in function parameter/return types or `let` annotations evaluates decimal integer literals and arithmetic in integer mode. The program below can be run directly from the repository. [Integer example](../examples/integers.sal)
+Using `i32` annotations or unconstrained integer literals evaluates decimal integer literals and arithmetic in integer mode. The program below can be run directly from the repository. [Integer example](../examples/integers.sal)
 
 ```salus
 module integers;
 fn half(n: i32) -> i32 { n / 2 }
 fn main() {
     io::println(half(-7));
-    io::println(-7 / 2); // Without an integer context type, prints -3.5.
+    io::println(-7.0 / 2.0); // Decimal literals evaluate as f64 and print -3.5.
     let n: i32 = 10;
     io::println((7 / 2) + n);
 }
 ```
 
-Running `compiler/prototype/build/salus run examples/integers.sal` prints `-3`, `-3.5`, and `13` in order. Integer division truncates toward zero. Expressions of untyped numbers without an integer context continue to evaluate as `f64`.
+Running `compiler/prototype/build/salus run examples/integers.sal` prints `-3`, `-3.5`, and `13` in order. Integer division truncates toward zero. Unconstrained bare integer literals default to `i32`, while literals with a decimal point or exponent evaluate as `f64`.
 
 When one operand is already `i32`, an integer literal expression on the other side adopts the same type, so `(7 / 2) + n` after `let n: i32 = 10;` yields `13`. `n as f64` preserves the value exactly, and `n as f64[mg]` attaches `mg` to it. Assigning a literal with a decimal point or exponent, or an already-`f64` binding, to `i32` emits `E_TYPE`.
 

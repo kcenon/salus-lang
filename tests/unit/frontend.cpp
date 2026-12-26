@@ -3300,7 +3300,7 @@ void test_type_id_core() {
     const Type& bare_type = analysis.locals.at(&let_bare);
     const bool locals_ok =
         r_type.type_id == res.type_id && r_type.is_borrowed_value() && !r_type.is_exclusive_borrow() &&
-        bare_type.type_id.valid() && bare_type.kind == Kind::Number && !bare_type.quantity;
+        bare_type.type_id.valid() && bare_type.kind == Kind::Int32 && !bare_type.quantity;
     table.check("type-id/analyze-locals-and-exprs",
                 "Analyzed locals receive canonical TypeIds and match signature borrows",
                 "true", yes(locals_ok));
@@ -3329,8 +3329,8 @@ void test_type_id_core() {
                 scalar_ref_diag);
 
     table.check("type-id/preserve-bare-int-default",
-                "Bare integer literal still defaults to f64 (Kind::Number) in Phase 2A",
-                "true", yes(bare_type.kind == Kind::Number && !bare_type.quantity));
+                "Bare integer literal defaults to i32 (Kind::Int32) in Phase 2B",
+                "true", yes(bare_type.kind == Kind::Int32 && !bare_type.quantity));
 }
 
 void test_struct_meta_and_spec_cache() {
@@ -3533,6 +3533,315 @@ void test_struct_meta_and_spec_cache() {
                 "true", yes(trunc_ok));
 }
 
+void test_local_int_float_inference() {
+    Table table("local_int_float_inference",
+                "compiler/prototype/typeck/{engine_checker.hpp,engine_checker_expr.cpp,engine_checker_decls.cpp,engine_checker_calls.cpp}");
+    using namespace salus::detail;
+
+    const auto no_infer_leak = [](const Analysis& a) {
+        for (const auto& [_, ei] : a.exprs) {
+            if (ei.type.is_numeric_var()) return false;
+        }
+        for (const auto& [_, lt] : a.locals) {
+            if (lt.is_numeric_var() || (lt.kind != Kind::Void && lt.kind != Kind::Never && !lt.type_id.valid()))
+                return false;
+        }
+        for (const auto& [_, pi] : a.patterns) {
+            for (const auto& b : pi.bindings) {
+                if (b.type.is_numeric_var()) return false;
+            }
+        }
+        for (const auto& [_, sig] : a.signatures) {
+            if (sig.result.is_numeric_var()) return false;
+            for (const auto& p : sig.params) {
+                if (p.is_numeric_var()) return false;
+            }
+        }
+        return true;
+    };
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_defaults;\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    let a = [1, 2, 3];\n"
+            "    let d = -7 / 2;\n"
+            "    let hx = 0xff;\n"
+            "    let _used = (x, a[0], d, hx);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const Type& tx = a.locals.at(&body.at(0));
+        const Type& ta = a.locals.at(&body.at(1));
+        const Type& td = a.locals.at(&body.at(2));
+        const Type& thx = a.locals.at(&body.at(3));
+        const bool ok = no_infer_leak(a) &&
+            tx.kind == Kind::Int32 && !tx.quantity &&
+            ta.kind == Kind::Array && ta.element && ta.element->kind == Kind::Int32 && ta.length == 3 &&
+            td.kind == Kind::Int32 && thx.kind == Kind::Int32;
+        table.check("infer/unconstrained-int-i32",
+                    "Unconstrained bare integers default to i32 / [i32; 3]",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_bounds;\n"
+            "fn main() {\n"
+            "    let x8 = -128;\n"
+            "    let y8: i8 = x8;\n"
+            "    let x32 = -2147483648;\n"
+            "    let y32: i32 = x32;\n"
+            "    let x64 = -9223372036854775808;\n"
+            "    let y64: i64 = x64;\n"
+            "    let _u = (y8, y32, y64);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Int8 &&
+            a.locals.at(&body.at(2)).kind == Kind::Int32 &&
+            a.locals.at(&body.at(4)).kind == Kind::Int64;
+        const std::string bad_i8 = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = -129; let _y: i8 = x; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/negative-literal-bounds",
+                    "Negative literal propagation checks min bounds of i8, i32, and i64",
+                    "true", yes(ok && bad_i8.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_flow;\n"
+            "fn pick(flag: bool) -> (u8, u16, u64, f32) {\n"
+            "    let x = 1;\n"
+            "    let y = if flag { x } else { 2 };\n"
+            "    let z: u16 = y;\n"
+            "    let k = loop { if flag { break 4; } break 5; };\n"
+            "    let m: u64 = k;\n"
+            "    let t = (255, 1.5);\n"
+            "    let pair: (u8, f32) = t;\n"
+            "    (pair.0, z, m, pair.1)\n"
+            "}\n"
+            "fn main() { let _ = pick(true); }\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::UInt16 &&
+            a.locals.at(&body.at(1)).kind == Kind::UInt16 &&
+            a.locals.at(&body.at(3)).kind == Kind::UInt64 &&
+            a.locals.at(&body.at(5)).structure &&
+            a.locals.at(&body.at(5)).structure->fields.at(0).kind == Kind::UInt8 &&
+            a.locals.at(&body.at(5)).structure->fields.at(1).kind == Kind::Float32;
+        table.check("infer/cross-stmt-branch-loop-tuple",
+                    "Constraints unify across let, if-else, loop break, and tuples",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_wrappers;\n"
+            "fn res() -> Result<i64> { Ok(42) }\n"
+            "fn main() {\n"
+            "    let opt = Some(7);\n"
+            "    let typed_opt: Option<i16> = opt;\n"
+            "    var v: Vec<i64> = Vec::<i64>::new();\n"
+            "    v.push(10);\n"
+            "    let folded: i64 = v.fold(0, |acc, x| acc + x);\n"
+            "    let r = res();\n"
+            "    let _ = (typed_opt, folded, r);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(1).body;
+        const Type& opt_t = a.locals.at(&body.at(0));
+        const Type& fold_t = a.locals.at(&body.at(4));
+        const bool ok = no_infer_leak(a) &&
+            opt_t.structure && opt_t.structure->variants.at(0).fields.at(0).kind == Kind::Int16 &&
+            fold_t.kind == Kind::Int64;
+        table.check("infer/option-result-vec-fold",
+                    "Numeric vars unify through Option, Result, and Vec.fold closures",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_float;\n"
+            "fn main() {\n"
+            "    let a = 1.5;\n"
+            "    let b = 2e3;\n"
+            "    let c = 5.0[mg];\n"
+            "    let d = 3.25[mg];\n"
+            "    let d32: f32[mg] = d;\n"
+            "    let _ = (a, b, c, d32);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number &&
+            a.locals.at(&body.at(1)).kind == Kind::Number &&
+            a.locals.at(&body.at(2)).kind == Kind::Number && a.locals.at(&body.at(2)).quantity &&
+            a.locals.at(&body.at(3)).kind == Kind::Float32 && a.locals.at(&body.at(3)).quantity;
+        const std::string bad_int = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let a = 1.5; let _b: i32 = a; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/float-literals-and-rejects",
+                    "FloatVar defaults to f64, adapts to f32, and rejects integer targets",
+                    "true", yes(ok && bad_int.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_unit_int;\n"
+            "fn main() {\n"
+            "    let def_mg = 5[mg];\n"
+            "    let i32_src = 5[mg];\n"
+            "    let i32_dst: i32[mg] = i32_src;\n"
+            "    let dur: Duration = 5[s];\n"
+            "    let _ = (def_mg, i32_dst, dur);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number && a.locals.at(&body.at(0)).quantity &&
+            a.locals.at(&body.at(1)).kind == Kind::Int32 && a.locals.at(&body.at(1)).quantity &&
+            a.locals.at(&body.at(3)).kind == Kind::Int64 && a.locals.at(&body.at(3)).quantity;
+        const std::string bad_dur = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let s = 5[s]; let _d: Duration = s; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/unit-int-duration-rules",
+                    "Integer unit literals default to f64[U], adapt to i32[U]/direct Duration, and block indirect Duration scaling",
+                    "true", yes(ok && bad_dur.find("[E_UNIT]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_float_width_link;\n"
+            "fn main() {\n"
+            "    let m = 10[m];\n"
+            "    let s = 2[s];\n"
+            "    let v = m / s;\n"
+            "    let v32: f32[m/s] = v;\n"
+            "    let def_w = 10[m] / 2[s];\n"
+            "    let _ = (v32, def_w);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(1)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(2)).kind == Kind::Float32 &&
+            a.locals.at(&body.at(4)).kind == Kind::Number;
+        table.check("infer/unit-mul-div-float-width-link",
+                    "Unit multiplication/division propagates f32 backwards via FloatWidthLink",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_cast_separate;\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    let y = x as f64;\n"
+            "    let _ = (x, y);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Int32 &&
+            a.locals.at(&body.at(1)).kind == Kind::Number;
+        table.check("infer/cast-preserves-local-i32",
+                    "Explicit `x as f64` keeps unconstrained local `x` as i32",
+                    "true", yes(ok));
+    }
+
+    {
+        const std::string bad_mod = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 7 % 2; let _f: f64 = x; }\n"));
+            return std::string("accepted");
+        });
+        const std::string bad_bit = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 1 << 2; let _f: f32 = x; }\n"));
+            return std::string("accepted");
+        });
+        const std::string bad_not = attempt([&] {
+            salus::check(salus::parse("module u;\nfn main() { let x = 1; let y = ~x; let _f: f64 = y; }\n"));
+            return std::string("accepted");
+        });
+        table.check("infer/int-only-rejects-float",
+                    "Remainder and bitwise ops mark IntVar int_only and reject float unification",
+                    "true",
+                    yes(bad_mod.find("[E_TYPE]") != std::string::npos &&
+                        bad_bit.find("[E_TYPE]") != std::string::npos &&
+                        bad_not.find("[E_TYPE]") != std::string::npos));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_mixed_arith;\n"
+            "fn main() {\n"
+            "    let x = 1 + 2.0;\n"
+            "    let a = 1;\n"
+            "    let b = a + 2.0;\n"
+            "    let z: f32 = 1 + 2.0;\n"
+            "    let _ = (x, b, z);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        const auto& body = p.functions.at(0).body;
+        const bool ok = no_infer_leak(a) &&
+            a.locals.at(&body.at(0)).kind == Kind::Number &&
+            a.locals.at(&body.at(1)).kind == Kind::Number &&
+            a.locals.at(&body.at(2)).kind == Kind::Number &&
+            a.locals.at(&body.at(3)).kind == Kind::Float32;
+        table.check("infer/mixed-int-float-arithmetic",
+                    "Bare IntVar without int_only unifies cleanly with FloatVar/f32/f64",
+                    "true", yes(ok));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_no_leak;\n"
+            "fn main() {\n"
+            "    let x = -7 / 2;\n"
+            "    let f = |n: i32| { let k = 3; n + k };\n"
+            "    let r: Result<i64> = Ok(42);\n"
+            "    let a = [1, 2];\n"
+            "    let y = match r { Ok(v) => v, Err(_) => 0 };\n"
+            "    let _ = (x, f(1), a[0], y);\n"
+            "}\n");
+        const Analysis a = analyze(p);
+        table.check("infer/zero-leak-to-analysis",
+                    "No IntVar or FloatVar remains in Analysis after check",
+                    "true", yes(no_infer_leak(a)));
+    }
+
+    {
+        const auto p = salus::parse(
+            "module u_inf_parity;\n"
+            "fn main() {\n"
+            "    let x = -7 / 2;\n"
+            "    let a = [10, 20, 30];\n"
+            "    let y = 1 + 2.0;\n"
+            "    let d: f32[m/s] = 10[m] / 2[s];\n"
+            "    io::println(x);\n"
+            "    io::println(a[1]);\n"
+            "    io::println(y);\n"
+            "    io::println(d);\n"
+            "}\n");
+        salus::check(p);
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(p, ast_out, audit);
+        salus::mir::run(salus::mir::lower(p), mir_out, audit, nullptr, {});
+        const std::string want = "-3\n20\n3\n5 m/s\n";
+        table.check("infer/ast-mir-parity",
+                    "AST and MIR VM execute local int/float inference identically",
+                    "true", yes(ast_out.str() == want && mir_out.str() == want));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3569,6 +3878,7 @@ int main() {
     test_type_expr_ast();
     test_type_id_core();
     test_struct_meta_and_spec_cache();
+    test_local_int_float_inference();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }
