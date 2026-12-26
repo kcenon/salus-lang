@@ -1011,7 +1011,7 @@ class NativeLspTests(unittest.TestCase):
 
             self.assertTrue({"len", "push", "pop"}.issubset({x["label"] for x in by_id[5]}))
             self.assertTrue({"is_some", "unwrap_or"}.issubset({x["label"] for x in by_id[6]}))
-            self.assertTrue({"reveal", "map"}.issubset({x["label"] for x in by_id[7]}))
+            self.assertTrue({"reveal", "map", "clone"}.issubset({x["label"] for x in by_id[7]}))
 
             io_labels = {x["label"] for x in by_id[8]}
             self.assertTrue({"println", "eprintln", "read_line"}.issubset(io_labels))

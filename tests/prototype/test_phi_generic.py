@@ -179,7 +179,7 @@ fn main() {
             f = Path(td) / "main.sal"
             f.write_text(src, encoding="utf-8")
 
-            repl_cmds = "let p: Phi<i32> = Phi::new(987654);\np\nlet arr = [Phi::new(\"SYN\"); 2];\narr\n"
+            repl_cmds = "let p: Phi<i32> = Phi::new(987654);\np\nlet arr = [Phi::new(\"SYN\"), Phi::new(\"SYN\")];\narr\n"
             for engine in ("ast", "native"):
                 with self.subTest(repl_engine=engine):
                     cmd = [str(SALUS), "repl"]

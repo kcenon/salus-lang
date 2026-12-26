@@ -6165,7 +6165,7 @@ text::byte_len(io::read_line())
             self.native_pause(child, "run()\n", "sample::leaf", 2)
             console(":continue\n", "22")
 
-            console('let forgotten = [Phi::new("private"); 2];\n', "forgotten : [Phi<str>; 2]")
+            console('let forgotten = [Phi::new("private"), Phi::new("private")];\n', "forgotten : [Phi<str>; 2]")
             # 두 소스에 지역 leaf가 있으므로 중단점을 지우지 않았다면 여기서 또 멈춘다.
             console(f":load {project}\nrun()\n", "33")
             self.native_repl_diagnostic(child, ":own forgotten\n", b"[E_NAME]")
@@ -6837,7 +6837,7 @@ export fn pick(value: Phi<str>, literal: bool) -> Phi<str> {
         worker.write_text(first)
         with self.live_native_repl(self.source) as (child, console, mode, _):
             console('var token = Phi::new(f"PRIVATE-HEAP-{7}");\n', "token : Phi<str>")
-            cell = 'let saved = { token = Phi::new("PRIVATE-STAGED"); handoff(token, false) };\n'
+            cell = 'let saved = { token = Phi::new("PRIVATE-STAGED"); handoff(token.clone(), false) };\n'
             self.native_pause(child, ":break api::pick\n" + cell, "worker::pick", 2)
             worker.write_text(first.replace("-> Phi<str>", "-> str").replace(
                 'if literal { Phi::new("PRIVATE-LITERAL") } else { value.clone() }', '"PRIVATE-CHANGED"'))
@@ -7234,9 +7234,9 @@ var masses = [9[mg], 10[mg]];
 masses = [3[g], 4[g]];
 masses = [3[mg]; 1];
 at(masses, 0)
-let guarded = [Phi::new("PRIVATE-ARRAY"); 2];
-guarded
-protected(guarded)
+let guarded = [Phi::new("PRIVATE-ARRAY"), Phi::new("PRIVATE-ARRAY")];
+[guarded[0].clone(), guarded[1].clone()]
+protected([guarded[0].clone(), guarded[1].clone()])
 { io::read_line(); io::println(guarded) }
 f"{guarded[0]}"
 log::info(guarded[1])

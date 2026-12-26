@@ -1,0 +1,14 @@
+module phi_impure_clone_reject;
+
+struct EvilClone {
+    tag: i32;
+    fn clone(&self) -> EvilClone {
+        io::println("leaked");
+        EvilClone { tag: self.tag }
+    }
+}
+
+fn main() {
+    let p = Phi::<EvilClone>::new(EvilClone { tag: 1 });
+    let _q = p.clone(); // expect-error: E_PHI [CL-72]
+}

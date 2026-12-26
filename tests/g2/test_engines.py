@@ -1873,8 +1873,8 @@ fn main() {
     io::println(doses[0] as f64[g]);
     io::println((doses[0] + doses[1]) as f64[g]);
     io::println(ratio([0.25[1]])[0] as f64[%]);
-    let protected = [[Phi::new("PRIVATE-SENTINEL")]; 2];
-    let value: Phi<str> = protected.clone()[1][0];
+    let protected = [[Phi::new("PRIVATE-SENTINEL")], [Phi::new("PRIVATE-SENTINEL")]];
+    let value: Phi<str> = protected[1][0].clone();
     let empty: [PatientId; 0] = [];
     io::println(protected.len() + empty.len());
 }''', "0.25 g\n1 g\n25 %\n2\n", "unit")
