@@ -2213,6 +2213,10 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     case Kind::Phi:
         push("reveal", 2, "fn reveal(self, reason: str)");
         push("map", 2, "fn map(self, f) -> Phi");
+        push("clone", 2, "fn clone(&self) -> Self");
+        break;
+    case Kind::PatientId:
+        push("clone", 2, "fn clone(&self) -> PatientId");
         break;
     case Kind::Cell:
     case Kind::CellRef:
@@ -2332,6 +2336,11 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
         if (base.starts_with("Phi<") || base == "Phi") {
             push("reveal", 2, "fn reveal(self, reason: str)");
             push("map", 2, "fn map(self, f) -> Phi");
+            push("clone", 2, "fn clone(&self) -> Self");
+            return;
+        }
+        if (base == "PatientId") {
+            push("clone", 2, "fn clone(&self) -> PatientId");
             return;
         }
         if (base.starts_with("Cell<") || base == "Cell") {

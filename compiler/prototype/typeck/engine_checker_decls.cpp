@@ -2989,40 +2989,52 @@ void Checker::check_effects(const Effects* loaded_effects) {
     }
     const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
     for (const auto& [pos, callee, context, name] : restricted_calls_) {
+        const bool is_phi_clone = std::string_view(context) == "Phi.clone";
         const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
         const std::string who = target + ", which can ";
-        if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
+        if (effects.live_io.contains(callee))
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "perform binary I/O [CL-72]" : "perform binary I/O"));
         if (std::string_view(context) == "REPL call") continue;
         if (effects.output.contains(callee)) {
-            fail(pos, "E_TYPE", who + "write output");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "write output [CL-72]" : "write output"));
         }
         if (effects.input.contains(callee)) {
-            fail(pos, "E_TYPE", who + "read input");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "read input [CL-72]" : "read input"));
         }
-        if (effects.cell_writes.contains(callee)) fail(pos, "E_TYPE", who + "modify a Cell");
+        if (effects.cell_writes.contains(callee))
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "modify a Cell [CL-72]" : "modify a Cell"));
         if (effects.tasks.contains(callee)) {
-            fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "run tasks, create channels, access atomics or read the clock [CL-72]"
+                                     : "run tasks, create channels, access atomics or read the clock"));
         }
         if (effects.ffi.contains(callee)) {
-            fail(pos, "E_TYPE", who + "call extern \"C\" FFI");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "call extern \"C\" FFI [CL-72]" : "call extern \"C\" FFI"));
         }
         if (effects.phi_reveals.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
                  who + "reveal PHI [CL-72]");
         }
-        if (std::string_view(context) == "Phi.map closure" && effects.assertions.contains(callee)) {
+        if ((std::string_view(context) == "Phi.map closure" || is_phi_clone) && effects.assertions.contains(callee)) {
             fail(pos, "E_PHI", who + "invoke `assert` [CL-72]");
         }
         if (effects.debug_hooks.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
-                 who + "invoke dev instrumentation");
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "invoke dev instrumentation [CL-72]" : "invoke dev instrumentation"));
         }
         if (effects.unsafe_blocks.contains(callee)) {
-            fail(pos, std::string_view(context) == "Phi.map closure" ? "E_PHI" : "E_TYPE",
-                 who + "execute an unsafe block");
+            fail(pos, (std::string_view(context) == "Phi.map closure" || is_phi_clone) ? "E_PHI" : "E_TYPE",
+                 who + (is_phi_clone ? "execute an unsafe block [CL-72]" : "execute an unsafe block"));
         }
         if (unknown_effects.contains(callee))
-            fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
+            fail(pos, is_phi_clone ? "E_PHI" : "E_TYPE",
+                 target + ", whose effects cannot be verified because a function body is omitted" +
+                     (is_phi_clone ? " [CL-72]" : ""));
     }
     for (const auto& [pos, callee, name] : supervised_children_) {
         if (effects.phi_maps.contains(callee)) {
@@ -4177,6 +4189,8 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                         const auto* method = receiver_method(arc_receiver_type(*receiver), e.text);
                         borrow_arg = method ? method->borrowed_receiver() :
                             (is_arc(*receiver) && e.text == "clone") ||
+                            (receiver->kind == Kind::Phi && e.text == "clone") ||
+                            (receiver->kind == Kind::PatientId && e.text == "clone") ||
                             (receiver->kind == Kind::Text && e.text == "clone") ||
                             (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                             (receiver->kind == Kind::Array && e.text == "len") ||

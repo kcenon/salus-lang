@@ -1487,6 +1487,28 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         info.type = struct_type(*receiver.structure);
         return record(e, std::move(info));
     }
+    if (receiver.kind == Kind::Phi && name == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        check_cloneable_type(phi_inner(receiver), e.pos, true);
+        ExprInfo info;
+        info.method = Method::PhiClone;
+        Type out = receiver;
+        out.shared_structure = false;
+        out.exclusive_structure = false;
+        info.type = std::move(out);
+        return record(e, std::move(info));
+    }
+    if (receiver.kind == Kind::PatientId && name == "clone") {
+        require_arity(e, ".clone", 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = Method::Clone;
+        info.type = simple_type(Kind::PatientId);
+        return record(e, std::move(info));
+    }
+    if (receiver.kind == Kind::Phi && receiver.shared_structure && (name == "reveal" || name == "map")) {
+        fail(e.pos, "E_MOVE",
+             "cannot move borrowed " + type_text(receiver) + " into `." + name + "()`; call `.clone()` first");
+    }
     if (receiver.shared_structure)
         fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
     // 명시한 같은 문서용 픽스처에서 가져온 명목 타입과 선택한 함수만 대상이다.
@@ -1812,15 +1834,20 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
 }
 
-void Checker::check_cloneable_type(const Type& t, Position pos) {
+void Checker::check_cloneable_type(const Type& t, Position pos, bool phi_context) {
+    if (t.kind == Kind::PatientId) return;
+    if (t.kind == Kind::Phi) {
+        check_cloneable_type(phi_inner(t), pos, true);
+        return;
+    }
     if (!is_owned(t) || (t.kind == Kind::Text && t.owned_text) || is_arc(t)) return;
     if (t.kind == Kind::Struct && t.structure) {
         if (t.structure->vector_element) {
-            check_cloneable_type(*t.structure->vector_element, pos);
+            check_cloneable_type(*t.structure->vector_element, pos, phi_context);
             return;
         }
         if (is_option(t)) {
-            check_cloneable_type(option_payload(*t.structure), pos);
+            check_cloneable_type(option_payload(*t.structure), pos, phi_context);
             return;
         }
         const Function* clone_fn = receiver_method(t, "clone");
@@ -1855,6 +1882,9 @@ void Checker::check_cloneable_type(const Type& t, Position pos) {
             fail(pos, "E_MOVE", "`.clone()` on `" + type_text(t) + "` must return `" + type_text(t) + "`");
         }
         note_call(*chosen, pos);
+        if (phi_context) {
+            restricted_calls_.push_back({pos, chosen, "Phi.clone", chosen->name});
+        }
         analysis_.element_clone_methods[t.structure] = chosen;
         return;
     }

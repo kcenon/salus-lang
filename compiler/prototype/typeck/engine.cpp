@@ -328,7 +328,8 @@ bool is_dynamic_alloc_expr(const Expr& e, const detail::Analysis* analysis) {
                 info.method == Method::VecFilter || info.method == Method::VecClone ||
                 info.method == Method::ArcClone)
                 return true;
-            if (info.method == Method::OptionClone && contains_heap_clone_type(info.type))
+            if ((info.method == Method::OptionClone || info.method == Method::PhiClone) &&
+                contains_heap_clone_type(info.type))
                 return true;
             if (info.method == Method::Into && info.type.owned_text) return true;
             if ((info.method == Method::Clone || (e.kind == Expr::Kind::Method && e.text == "clone")) &&
@@ -659,6 +660,13 @@ void check_class_c_static_boxing_stmt(StaticClassCBoxClassifier& classifier,
     }
 }
 
+bool is_runtime_owned_array(const detail::Type& type) {
+    const detail::Type* leaf = &leaf_type(type);
+    if (leaf->kind == Kind::Phi && leaf->element) leaf = &leaf_type(*leaf->element);
+    return leaf->kind == Kind::Struct || leaf->kind == Kind::Closure || leaf->kind == Kind::Cell ||
+           is_live_handle(leaf->kind);
+}
+
 void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
                                       const detail::Analysis& analysis,
                                       const std::function<char(const Position&)>& safety_class_of,
@@ -706,7 +714,7 @@ void check_class_c_static_boxing_expr(StaticClassCBoxClassifier& classifier,
             const Expr& arr_expr = e.args.front().args.front();
             if (const auto it = analysis.exprs.find(&arr_expr); it != analysis.exprs.end()) {
                 const detail::Type& arr_ty = it->second.type;
-                if (arr_ty.kind == Kind::Array && !is_owned(arr_ty) && classifier.is_boxed(arr_ty)) {
+                if (arr_ty.kind == Kind::Array && !is_runtime_owned_array(arr_ty) && classifier.is_boxed(arr_ty)) {
                     throw Diagnostic{
                         e.pos, "E_PROFILE",
                         "implicit dynamic allocation (array copy-on-write allocation) is forbidden outside #[init] in IEC 62304 Class C [CL-13]"};

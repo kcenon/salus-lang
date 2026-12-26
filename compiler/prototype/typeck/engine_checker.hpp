@@ -725,7 +725,7 @@ private:
 
     void collect_signatures();
     static std::string impl_receiver_spelling(const ImplDecl& impl_decl);
-    void check_cloneable_type(const Type& t, Position pos);
+    void check_cloneable_type(const Type& t, Position pos, bool phi_context = false);
     bool match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& target,
                               std::vector<Type>& matched_out) const;
     std::vector<std::pair<std::string, Type>> resolve_impl_assoc_types(
