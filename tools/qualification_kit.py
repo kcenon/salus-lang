@@ -227,8 +227,8 @@ def _require(ok: bool, reason: str) -> None:
 
 
 def _exercise(compiler: Path, work: Path) -> dict:
-    def run(*args: str, expected: int = 0) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(args, cwd=work, capture_output=True, text=True, timeout=90)
+    def run(*args: str, expected: int = 0, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, timeout=90)
         detail = result.stderr or result.stdout
         _require(result.returncode == expected,
                  f"{Path(args[0]).name} {' '.join(args[1:])} exited {result.returncode}: {detail[:1000]}")
@@ -382,12 +382,22 @@ def _exercise(compiler: Path, work: Path) -> dict:
     artifact = work / "sample_infusion_guard.bin"
     salus("build", "--release", "-o", artifact.name, source.name)
     artifact_hash = _sha256(artifact)
-    artifact_run = run(str(artifact))
+    artifact_phi_audit = work / "sample_phi_audit.jsonl"
+    artifact_env = dict(os.environ, SALUS_AUDIT_LOG=str(artifact_phi_audit))
+    artifact_run = run(str(artifact), env=artifact_env)
     _require(artifact_run.stdout == traced.stdout == "sample passed\n", "unexpected sample output")
     _require("audit:qual-kit-mrn-check" in artifact_run.stderr, "missing Phi.reveal audit event in native run")
     _require(
         "SYN-MRN-9001" not in artifact_run.stdout and "SYN-MRN-9001" not in artifact_run.stderr,
         "synthetic PHI leaked in infusion guard output",
+    )
+    _require(artifact_phi_audit.is_file(), "missing structured Phi.reveal audit log for release sample")
+    artifact_phi_audit_text = artifact_phi_audit.read_text(encoding="utf-8")
+    _require(
+        '"event":"phi_reveal"' in artifact_phi_audit_text
+        and '"detail":"qual-kit-mrn-check"' in artifact_phi_audit_text
+        and "SYN-MRN-9001" not in artifact_phi_audit_text,
+        "sample release Phi.reveal structured audit log check failed",
     )
 
     prov = json.loads(salus("provenance", "-b", artifact.name, "--json", source.name).stdout)
@@ -482,14 +492,24 @@ def _exercise(compiler: Path, work: Path) -> dict:
     boundary_bin = work / "sample_native_runtime_boundary.bin"
     salus("build", "--release", "-o", boundary_bin.name, boundary_src.name)
     boundary_audit_log = work / "qual_audit.log"
-    boundary_run = run(str(boundary_bin), str(boundary_audit_log))
+    boundary_phi_audit = work / "boundary_phi_audit.jsonl"
+    boundary_env = dict(os.environ, SALUS_AUDIT_LOG=str(boundary_phi_audit))
+    boundary_run = run(str(boundary_bin), str(boundary_audit_log), env=boundary_env)
     _require(
         "boundary passed sha256=" in boundary_run.stdout
         and "audit:qual-kit-boundary-check" in boundary_run.stderr
         and "SYN-MRN-9002" not in boundary_run.stdout
         and "SYN-MRN-9002" not in boundary_run.stderr
-        and boundary_audit_log.is_file(),
+        and boundary_audit_log.is_file()
+        and boundary_phi_audit.is_file(),
         "native boundary executable failed runtime verification",
+    )
+    boundary_phi_audit_text = boundary_phi_audit.read_text(encoding="utf-8")
+    _require(
+        '"event":"phi_reveal"' in boundary_phi_audit_text
+        and '"detail":"qual-kit-boundary-check"' in boundary_phi_audit_text
+        and "SYN-MRN-9002" not in boundary_phi_audit_text,
+        "native boundary Phi.reveal structured audit log check failed",
     )
     audit_log_text = boundary_audit_log.read_text(encoding="utf-8")
     _require(
@@ -585,9 +605,11 @@ def _exercise(compiler: Path, work: Path) -> dict:
         unit_mismatch,
         phi_leak,
         tampered_artifact,
+        artifact_phi_audit,
         boundary_src,
         boundary_bin,
         boundary_audit_log,
+        boundary_phi_audit,
     ):
         tmp_path.unlink()
     return {
