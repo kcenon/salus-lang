@@ -649,13 +649,13 @@ private:
         if (pred(t)) return true;
         if (t.element && type_contains_matching(*t.element, pred, seen)) return true;
         if (!t.structure || !seen.insert(t.structure).second) return false;
-        if (t.structure->vector_element && type_contains_matching(*t.structure->vector_element, pred, seen))
+        if (const Type* vec_elem = t.structure->vector_element(); vec_elem && type_contains_matching(*vec_elem, pred, seen))
             return true;
-        if (t.structure->sync_payload && type_contains_matching(*t.structure->sync_payload, pred, seen))
+        if (const Type* sp = t.structure->sync_payload(); sp && type_contains_matching(*sp, pred, seen))
             return true;
-        if (t.structure->aliased_type && type_contains_matching(*t.structure->aliased_type, pred, seen))
+        if (const Type* aliased = t.structure->aliased_type(); aliased && type_contains_matching(*aliased, pred, seen))
             return true;
-        if (t.structure->bounded_range && type_contains_matching(t.structure->bounded_range->base, pred, seen))
+        if (const BoundedRange* br = t.structure->bounded_range(); br && type_contains_matching(br->base, pred, seen))
             return true;
         for (const Type& f : t.structure->fields)
             if (type_contains_matching(f, pred, seen)) return true;
@@ -758,7 +758,7 @@ private:
 
     static bool unresolved_result(const Type& type) {
         const Type& r = type.referent();
-        return is_checked_result(r) && r.structure->result_kind == StructInfo::ResultKind::Inferred;
+        return is_checked_result(r) && r.structure->is_inferred_result();
     }
 
     static bool bare_result_variant(std::string_view name) { return name == "Ok" || name == "Err"; }
@@ -865,7 +865,7 @@ private:
 
     static bool is_owned_future(const Type& type) {
         const Type& r = type.referent();
-        return r.kind == Kind::Struct && r.structure->owned_future;
+        return r.kind == Kind::Struct && r.structure->owned_future() != nullptr;
     }
 
     static const Pattern* whole_binding_pattern(const Statement& st, const Type& type) {
@@ -1084,8 +1084,8 @@ private:
     // Fn callback methods require a concrete closure argument and remain deferred until call sites.
     bool unspecialized_generic_method(const Function& fn) const {
         if (!fn.type_parameter || is_fn_callback_bound(fn)) return false;
-        return std::ranges::none_of(analysis_.method_instances,
-                                    [&](const auto& instance) { return instance->origin == &fn; });
+        const auto it = analysis_.method_instance_counts.find(&fn);
+        return it == analysis_.method_instance_counts.end() || it->second == 0;
     }
 
     bool has_bounded_generic_for_probe(const Function& fn) const {

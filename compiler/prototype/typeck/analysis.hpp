@@ -230,6 +230,7 @@ public:
                            const StructInfo* nominal = nullptr, bool is_inferred_result = false);
     TypeId closure(const ClosureInfo* info);
     TypeId intern_type(const Type& type);
+    void truncate(std::size_t prev_size);
 
     const TypeNode* get(TypeId id) const noexcept {
         if (id.raw == 0 || id.raw > nodes_.size()) return nullptr;
@@ -296,33 +297,152 @@ struct BoundedRange {
     std::variant<RangeBounds<std::int64_t>, RangeBounds<float>> bounds;
 };
 
+enum class SyncKind : std::uint8_t {
+    None,
+    Mutex,
+    MutexGuard,
+    RwLock,
+    RwLockReadGuard,
+    RwLockWriteGuard
+};
+
+struct NominalMeta {};
+
+struct FrameMarkerMeta {
+    std::shared_ptr<const CoordinateMarker> marker;
+    std::optional<Frame::Builtin> standard_frame;
+};
+
+struct ResultMeta {
+    enum class Mode : std::uint8_t { Inferred, Concrete } mode = Mode::Concrete;
+};
+
+struct OptionMeta {};
+struct TupleMeta {};
+
+struct VectorMeta {
+    Type element;
+};
+
+struct ArcMeta {};
+
+struct SyncMeta {
+    SyncKind kind = SyncKind::Mutex;
+    Type payload;
+};
+
+struct OwnedFutureMeta {
+    const ClosureInfo* closure = nullptr;
+};
+
+struct TypeAliasMeta {
+    enum class State : std::uint8_t { Resolving, Resolved } state = State::Resolving;
+    std::optional<Type> target{};
+};
+
+using StructMeta = std::variant<
+    NominalMeta,
+    FrameMarkerMeta,
+    ResultMeta,
+    OptionMeta,
+    TupleMeta,
+    VectorMeta,
+    ArcMeta,
+    SyncMeta,
+    OwnedFutureMeta,
+    BoundedRange,
+    TypeAliasMeta
+>;
+
 struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
     // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
     // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
     std::string module;
-    std::shared_ptr<const CoordinateMarker> coordinate_marker;
-    std::optional<Frame::Builtin> standard_frame;
-    enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
-    bool optional = false;
-    bool tuple = false;
-    bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
-    enum class SyncKind : std::uint8_t {
-        None,
-        Mutex,
-        MutexGuard,
-        RwLock,
-        RwLockReadGuard,
-        RwLockWriteGuard
-    } sync_kind = SyncKind::None;
-    std::optional<Type> sync_payload;
-    const ClosureInfo* owned_future = nullptr;
-    std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
     std::vector<Type> extra_type_arguments{};
     const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
-    enum class AliasState : std::uint8_t { None, Resolving, Resolved } alias_state = AliasState::None;
-    std::optional<Type> aliased_type{};
+    std::vector<VariantInfo> variants;
+    std::unordered_map<std::string, std::size_t> variant_indices;
+    std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
+    bool protected_fields = false;
+    bool repr_c = false;
+    enum class State { New, Resolving, Ready } state = State::New;
+    int depth = 0;
+    StructMeta meta = NominalMeta{};
+
+    bool is_nominal() const noexcept { return std::holds_alternative<NominalMeta>(meta); }
+    bool is_builtin_or_special() const noexcept { return !is_nominal(); }
+
+    const FrameMarkerMeta* frame_meta() const noexcept { return std::get_if<FrameMarkerMeta>(&meta); }
+    std::shared_ptr<const CoordinateMarker> coordinate_marker() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->marker : nullptr;
+    }
+    const CoordinateMarker* coordinate_marker_ptr() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->marker.get() : nullptr;
+    }
+    std::optional<Frame::Builtin> standard_frame() const noexcept {
+        const auto* fm = frame_meta();
+        return fm ? fm->standard_frame : std::nullopt;
+    }
+
+    const ResultMeta* result_meta() const noexcept { return std::get_if<ResultMeta>(&meta); }
+    bool is_result() const noexcept { return result_meta() != nullptr; }
+    bool is_inferred_result() const noexcept {
+        const auto* rm = result_meta();
+        return rm && rm->mode == ResultMeta::Mode::Inferred;
+    }
+    bool is_concrete_result() const noexcept {
+        const auto* rm = result_meta();
+        return rm && rm->mode == ResultMeta::Mode::Concrete;
+    }
+
+    bool is_option() const noexcept { return std::holds_alternative<OptionMeta>(meta); }
+    bool is_tuple() const noexcept { return std::holds_alternative<TupleMeta>(meta); }
+    bool is_arc() const noexcept { return std::holds_alternative<ArcMeta>(meta); }
+
+    const VectorMeta* vector_meta() const noexcept { return std::get_if<VectorMeta>(&meta); }
+    const Type* vector_element() const noexcept {
+        const auto* vm = vector_meta();
+        return vm ? &vm->element : nullptr;
+    }
+    bool is_vector() const noexcept { return vector_meta() != nullptr; }
+
+    const SyncMeta* sync_meta() const noexcept { return std::get_if<SyncMeta>(&meta); }
+    SyncKind sync_kind() const noexcept {
+        const auto* sm = sync_meta();
+        return sm ? sm->kind : SyncKind::None;
+    }
+    const Type* sync_payload() const noexcept {
+        const auto* sm = sync_meta();
+        return sm ? &sm->payload : nullptr;
+    }
+    bool is_sync() const noexcept { return sync_meta() != nullptr; }
+
+    const OwnedFutureMeta* owned_future_meta() const noexcept { return std::get_if<OwnedFutureMeta>(&meta); }
+    const ClosureInfo* owned_future() const noexcept {
+        const auto* om = owned_future_meta();
+        return om ? om->closure : nullptr;
+    }
+
+    const BoundedRange* bounded_range() const noexcept { return std::get_if<BoundedRange>(&meta); }
+    BoundedRange* bounded_range() noexcept { return std::get_if<BoundedRange>(&meta); }
+
+    const TypeAliasMeta* alias_meta() const noexcept { return std::get_if<TypeAliasMeta>(&meta); }
+    const Type* aliased_type() const noexcept {
+        const auto* am = alias_meta();
+        return (am && am->target) ? &*am->target : nullptr;
+    }
+    bool is_alias_resolving() const noexcept {
+        const auto* am = alias_meta();
+        return am && am->state == TypeAliasMeta::State::Resolving;
+    }
+    bool is_alias_resolved() const noexcept {
+        const auto* am = alias_meta();
+        return am && am->state == TypeAliasMeta::State::Resolved;
+    }
 
     const Function* effective_destructor() const {
         if (specialized_destructor) return specialized_destructor;
@@ -335,19 +455,11 @@ struct StructInfo : FieldLayout {
         out.insert(out.end(), extra_type_arguments.begin(), extra_type_arguments.end());
         return out;
     }
-    std::vector<VariantInfo> variants;
-    std::unordered_map<std::string, std::size_t> variant_indices;
-    std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
-    bool protected_fields = false;
-    bool repr_c = false;
-    std::optional<BoundedRange> bounded_range;
-    enum class State { New, Resolving, Ready } state = State::New;
-    int depth = 0;
 };
 
 inline Kind scalar_storage_kind(const Type& type) {
     const Type& r = type.referent();
-    return r.kind == Kind::RangeValue ? r.structure->bounded_range->base.kind : r.kind;
+    return r.kind == Kind::RangeValue ? r.structure->bounded_range()->base.kind : r.kind;
 }
 
 using StructTable = std::map<std::string, StructInfo>;
@@ -362,7 +474,7 @@ struct BuiltinEnum {
     StructInfo info;
 
     BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members,
-                StructInfo::ResultKind result_kind = StructInfo::ResultKind::None);
+                std::optional<ResultMeta::Mode> result_mode = std::nullopt);
 };
 
 // 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
@@ -546,11 +658,25 @@ struct MethodTypeBinding {
 
 struct MethodInstance {
     const Function* origin;
-    std::vector<GenericEnumKey> key;
+    std::vector<TypeId> key;
     MethodTypeBinding binding;
     Function body;
     bool checking = true;
     bool failed = false;
+};
+
+struct MethodSpecKey {
+    const Function* origin = nullptr;
+    std::vector<TypeId> type_args;
+    bool operator==(const MethodSpecKey&) const = default;
+};
+
+struct MethodSpecKeyHash {
+    std::size_t operator()(const MethodSpecKey& key) const noexcept {
+        std::size_t h = std::hash<const void*>{}(key.origin);
+        h ^= TypeIdTupleHash{}(key.type_args) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return h;
+    }
 };
 
 struct TupleHash {
@@ -581,6 +707,9 @@ struct Analysis {
     std::unordered_set<const ClosureInfo*> passed_callbacks;
     std::vector<const Function*> local_functions;
     std::vector<std::unique_ptr<MethodInstance>> method_instances;
+    std::unordered_map<MethodSpecKey, MethodInstance*, MethodSpecKeyHash> method_instance_cache;
+    std::unordered_map<const Function*, std::size_t> method_instance_counts;
+    std::unordered_map<const Function*, const MethodInstance*> active_method_specializations;
     std::deque<MethodTypeBinding> impl_assoc_bindings;
     std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::unordered_map<const StructInfo*, std::vector<const Function*>> impl_methods;

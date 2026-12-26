@@ -90,10 +90,7 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
         std::vector<const StructInfo*> candidates;
         auto push_candidate = [&](const StructInfo* st) {
             if (!st || !st->decl || st->state != StructInfo::State::Ready || st->decl->variants ||
-                st->decl->type_alias || st->decl->range_type || st->decl->marker || st->tuple ||
-                st->arc || st->vector_element || st->optional ||
-                st->result_kind != StructInfo::ResultKind::None ||
-                st->sync_kind != StructInfo::SyncKind::None || st->owned_future || st->bounded_range) {
+                st->decl->type_alias || st->decl->range_type || st->decl->marker || !st->is_nominal()) {
                 return;
             }
             candidates.push_back(st);
@@ -215,7 +212,7 @@ bool contains_sync_guard(const Type& t, std::unordered_set<const StructInfo*>& s
     if (t.element) return contains_sync_guard(*t.element, seen);
     if (t.kind == Kind::Struct && t.structure) {
         if (!seen.insert(t.structure).second) return false;
-        if (t.structure->vector_element && contains_sync_guard(*t.structure->vector_element, seen)) return true;
+        if (const Type* vec_elem = t.structure->vector_element(); vec_elem && contains_sync_guard(*vec_elem, seen)) return true;
         for (const Type& f : t.structure->fields)
             if (contains_sync_guard(f, seen)) return true;
         for (const VariantInfo& v : t.structure->variants)
@@ -859,7 +856,7 @@ const StructInfo& Checker::tuple_type(std::vector<Type> fields, Position pos) co
     tuple.declaration.name = "(";
     tuple.declaration.exported = true;
     tuple.info.decl = &tuple.declaration;
-    tuple.info.tuple = true;
+    tuple.info.meta = TupleMeta{};
     tuple.info.fields = std::move(fields);
     bool ready = true;
     for (std::size_t i = 0; i < tuple.info.fields.size(); ++i) {
@@ -882,8 +879,8 @@ const StructInfo& Checker::tuple_type(std::vector<Type> fields, Position pos) co
 
 const StructInfo* Checker::explicit_result(const Type& success, const Type& error, Position pos) const {
     if (error.kind != Kind::Struct || error.is_borrowed() ||
-        is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->vector_element ||
-        error.structure->tuple)
+        is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->is_vector() ||
+        error.structure->is_tuple())
         fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
     const auto& leaf = leaf_type(success);
     if (leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope || leaf.is_borrowed())
@@ -901,7 +898,7 @@ const StructInfo* Checker::explicit_result(const Type& success, const Type& erro
     std::vector<std::pair<std::string, std::vector<Type>>> variants{
         {"Ok", success.kind == Kind::Void ? std::vector<Type>{} : std::vector<Type>{success}}, {"Err", {error}}};
     auto entry = analysis_.explicit_results.try_emplace(key, name, std::move(variants),
-                                                         StructInfo::ResultKind::Concrete).first;
+                                                         ResultMeta::Mode::Concrete).first;
     auto& result = entry->second;
     result.decl.pos = pos;
     result.info.state = StructInfo::State::New;
@@ -931,7 +928,7 @@ const StructInfo& Checker::option_type(const Type& payload, Position pos) const 
     auto& option = entry->second;
     option.decl.pos = pos;
     option.decl.variants->front().fields.front().pos = pos;
-    option.info.optional = true;
+    option.info.meta = OptionMeta{};
     option.info.state = StructInfo::State::New;
     if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) {
         try { resolve_layout(option.info, 0); }
@@ -950,10 +947,10 @@ const StructInfo* Checker::vector_type_of(const Type& element, Position pos) con
             el.kind == Kind::USize || el.kind == Kind::Char ||
             el.kind == Kind::Text;
         const bool nominal_element = el.kind == Kind::Struct && !is_arc(el) &&
-            el.structure->sync_kind == StructInfo::SyncKind::None &&
-            !el.structure->vector_element && !el.structure->tuple &&
+            !el.structure->is_sync() &&
+            !el.structure->is_vector() && !el.structure->is_tuple() &&
             !is_checked_result(el) && !is_option(el) && el.structure != checked_error_type().structure &&
-            !(el.structure->coordinate_marker && el.structure->coordinate_marker->local);
+            !(el.structure->coordinate_marker_ptr() && el.structure->coordinate_marker_ptr()->local);
         return scalar || nominal_element;
     };
     const bool allowed = is_valid_element(element) || element.kind == Kind::PatientId ||
@@ -969,7 +966,7 @@ const StructInfo* Checker::vector_type_of(const Type& element, Position pos) con
         vector.declaration.name = "Vec<" + (element.owned_text ? std::string("String") : type_text(element)) + ">";
         vector.declaration.exported = true;
         vector.info.decl = &vector.declaration;
-        vector.info.vector_element = element;
+        vector.info.meta = VectorMeta{element};
     }
     const Type& layout_leaf = (element.kind == Kind::Phi && element.element) ? *element.element : element;
     if (!layout_leaf.structure || layout_leaf.structure->state == StructInfo::State::Ready) {
@@ -993,7 +990,7 @@ const StructInfo& Checker::arc_type(const Type& payload, Position pos) const {
         arc.declaration.exported = true;
         arc.declaration.fields.push_back({pos, "", type_expr_from_type(payload, pos)});
         arc.info.decl = &arc.declaration;
-        arc.info.arc = true;
+        arc.info.meta = ArcMeta{};
         arc.info.fields.push_back(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1011,8 +1008,7 @@ const StructInfo& Checker::mutex_type(const Type& payload, Position pos) const {
         mutex.declaration.name = "Mutex<" + payload_spelling(payload) + ">";
         mutex.declaration.exported = true;
         mutex.info.decl = &mutex.declaration;
-        mutex.info.sync_kind = StructInfo::SyncKind::Mutex;
-        mutex.info.sync_payload = payload;
+        mutex.info.meta = SyncMeta{SyncKind::Mutex, payload};
         mutex.info.protected_fields = is_protected(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1030,8 +1026,7 @@ const StructInfo& Checker::mutex_guard_type(const Type& payload, Position pos) c
         guard.declaration.name = "MutexGuard<" + payload_spelling(payload) + ">";
         guard.declaration.exported = true;
         guard.info.decl = &guard.declaration;
-        guard.info.sync_kind = StructInfo::SyncKind::MutexGuard;
-        guard.info.sync_payload = payload;
+        guard.info.meta = SyncMeta{SyncKind::MutexGuard, payload};
         guard.info.protected_fields = is_protected(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1049,8 +1044,7 @@ const StructInfo& Checker::rwlock_type(const Type& payload, Position pos) const 
         lock.declaration.name = "RwLock<" + payload_spelling(payload) + ">";
         lock.declaration.exported = true;
         lock.info.decl = &lock.declaration;
-        lock.info.sync_kind = StructInfo::SyncKind::RwLock;
-        lock.info.sync_payload = payload;
+        lock.info.meta = SyncMeta{SyncKind::RwLock, payload};
         lock.info.protected_fields = is_protected(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1068,8 +1062,7 @@ const StructInfo& Checker::rwlock_read_guard_type(const Type& payload, Position 
         guard.declaration.name = "RwLockReadGuard<" + payload_spelling(payload) + ">";
         guard.declaration.exported = true;
         guard.info.decl = &guard.declaration;
-        guard.info.sync_kind = StructInfo::SyncKind::RwLockReadGuard;
-        guard.info.sync_payload = payload;
+        guard.info.meta = SyncMeta{SyncKind::RwLockReadGuard, payload};
         guard.info.protected_fields = is_protected(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1087,8 +1080,7 @@ const StructInfo& Checker::rwlock_write_guard_type(const Type& payload, Position
         guard.declaration.name = "RwLockWriteGuard<" + payload_spelling(payload) + ">";
         guard.declaration.exported = true;
         guard.info.decl = &guard.declaration;
-        guard.info.sync_kind = StructInfo::SyncKind::RwLockWriteGuard;
-        guard.info.sync_payload = payload;
+        guard.info.meta = SyncMeta{SyncKind::RwLockWriteGuard, payload};
         guard.info.protected_fields = is_protected(payload);
     }
     const Type& leaf = leaf_type(payload);
@@ -1490,15 +1482,15 @@ void Checker::require_visible(const Type& type, Position at, const std::string& 
         return;
     }
     const auto* structure = leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue ? leaf.structure : nullptr;
-    if (structure && structure->tuple) {
+    if (structure && structure->is_tuple()) {
         for (const Type& field : structure->fields) require_visible(field, at, what);
         return;
     }
-    if (structure && structure->vector_element) {
-        require_visible(*structure->vector_element, at, what);
+    if (const Type* vec_elem = structure ? structure->vector_element() : nullptr) {
+        require_visible(*vec_elem, at, what);
         return;
     }
-    if (structure && structure->arc) {
+    if (structure && structure->is_arc()) {
         require_visible(structure->fields.front(), at, what);
         return;
     }
@@ -1560,22 +1552,22 @@ void Checker::require_exported_alias_target_visible(const Type& type, Position a
     }
     const auto* structure = (leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue) ? leaf.structure : nullptr;
     if (!structure) return;
-    if (structure->tuple) {
+    if (structure->is_tuple()) {
         for (const Type& field : structure->fields)
             require_exported_alias_target_visible(field, at, alias_name);
         return;
     }
-    if (structure->vector_element) {
-        require_exported_alias_target_visible(*structure->vector_element, at, alias_name);
+    if (const Type* vec_elem = structure->vector_element()) {
+        require_exported_alias_target_visible(*vec_elem, at, alias_name);
         return;
     }
-    if (structure->arc) {
+    if (structure->is_arc()) {
         require_exported_alias_target_visible(structure->fields.front(), at, alias_name);
         return;
     }
-    if (structure->sync_kind != StructInfo::SyncKind::None) {
-        if (structure->sync_payload)
-            require_exported_alias_target_visible(*structure->sync_payload, at, alias_name);
+    if (structure->is_sync()) {
+        if (const Type* sp = structure->sync_payload())
+            require_exported_alias_target_visible(*sp, at, alias_name);
         return;
     }
     if (structure == checked_error_type().structure ||
@@ -1605,18 +1597,18 @@ const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) cons
             resolve_layout(const_cast<StructInfo&>(*leaf.structure), 0);
         }
     };
-    if (info.alias_state == StructInfo::AliasState::Resolved) {
-        ensure_target_layout(*info.aliased_type);
-        return *info.aliased_type;
+    if (info.is_alias_resolved()) {
+        ensure_target_layout(*info.aliased_type());
+        return *info.aliased_type();
     }
-    if (info.alias_state == StructInfo::AliasState::Resolving)
+    if (info.is_alias_resolving())
         fail(use_pos, "E_TYPE", "cyclic type alias `" + info.decl->name + "`");
-    info.alias_state = StructInfo::AliasState::Resolving;
+    info.meta = TypeAliasMeta{TypeAliasMeta::State::Resolving, std::nullopt};
     struct AliasAttempt {
         StructInfo& info;
         ~AliasAttempt() {
-            if (info.alias_state != StructInfo::AliasState::Resolved)
-                info.alias_state = StructInfo::AliasState::None;
+            if (!info.is_alias_resolved())
+                info.meta = NominalMeta{};
         }
     } attempt{info};
     const TestOnlyDeclScope test_scope(*this, info.decl->is_test_only);
@@ -1640,12 +1632,11 @@ const Type& Checker::resolve_type_alias(StructInfo& info, Position use_pos) cons
         fail(info.decl->type_alias->pos, "E_TYPE", "a type alias cannot refer to a slice type");
     if (info.decl->exported)
         require_exported_alias_target_visible(resolved, info.decl->type_alias->pos, info.decl->name);
-    info.aliased_type = std::move(resolved);
-    info.alias_state = StructInfo::AliasState::Resolved;
+    info.meta = TypeAliasMeta{TypeAliasMeta::State::Resolved, std::move(resolved)};
     info.state = StructInfo::State::Ready;
     info.depth = 1;
-    ensure_target_layout(*info.aliased_type);
-    return *info.aliased_type;
+    ensure_target_layout(*info.aliased_type());
+    return *info.aliased_type();
 }
 
 const StructInfo* Checker::unwrap_alias_struct(const StructInfo* info, Position pos) const {
@@ -1684,26 +1675,26 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         const Type& raw_leaf = leaf_type(field);
         const Type& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
-        int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete || info.optional);
+        int levels = field.rank + 1 + (info.is_concrete_result() || info.is_option());
         if (leaf.kind == Kind::Struct) {
             const StructInfo& child = *leaf.structure;
             if (child.state != StructInfo::State::Ready) {
-                if (child.tuple) {
+                if (child.is_tuple()) {
                     resolve_layout(analysis_.tuples.at(tuple_key(child.fields)).info, nesting + 1);
-                } else if (child.arc) {
+                } else if (child.is_arc()) {
                     resolve_layout(analysis_.arcs.at(generic_enum_key(child.fields.front())).info, nesting + 1);
-                } else if (child.sync_kind == StructInfo::SyncKind::Mutex) {
-                    resolve_layout(analysis_.mutexes.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
-                } else if (child.sync_kind == StructInfo::SyncKind::MutexGuard) {
-                    resolve_layout(analysis_.mutex_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
-                } else if (child.sync_kind == StructInfo::SyncKind::RwLock) {
-                    resolve_layout(analysis_.rwlocks.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
-                } else if (child.sync_kind == StructInfo::SyncKind::RwLockReadGuard) {
-                    resolve_layout(analysis_.rwlock_read_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
-                } else if (child.sync_kind == StructInfo::SyncKind::RwLockWriteGuard) {
-                    resolve_layout(analysis_.rwlock_write_guards.at(generic_enum_key(*child.sync_payload)).info, nesting + 1);
-                } else if (child.vector_element) {
-                    resolve_layout(analysis_.vectors.at(generic_enum_key(*child.vector_element)).info, nesting + 1);
+                } else if (child.sync_kind() == SyncKind::Mutex) {
+                    resolve_layout(analysis_.mutexes.at(generic_enum_key(*child.sync_payload())).info, nesting + 1);
+                } else if (child.sync_kind() == SyncKind::MutexGuard) {
+                    resolve_layout(analysis_.mutex_guards.at(generic_enum_key(*child.sync_payload())).info, nesting + 1);
+                } else if (child.sync_kind() == SyncKind::RwLock) {
+                    resolve_layout(analysis_.rwlocks.at(generic_enum_key(*child.sync_payload())).info, nesting + 1);
+                } else if (child.sync_kind() == SyncKind::RwLockReadGuard) {
+                    resolve_layout(analysis_.rwlock_read_guards.at(generic_enum_key(*child.sync_payload())).info, nesting + 1);
+                } else if (child.sync_kind() == SyncKind::RwLockWriteGuard) {
+                    resolve_layout(analysis_.rwlock_write_guards.at(generic_enum_key(*child.sync_payload())).info, nesting + 1);
+                } else if (const Type* vec_elem = child.vector_element()) {
+                    resolve_layout(analysis_.vectors.at(generic_enum_key(*vec_elem)).info, nesting + 1);
                 } else if (is_checked_result(leaf)) {
                     const auto key = generic_enum_key(result_success_type(child), result_error_type(child).structure);
                     resolve_layout(analysis_.explicit_results.at(key).info, nesting + 1);
@@ -1728,8 +1719,8 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
         }
     };
     for (const Type& field : info.fields) include(field);
-    if (info.vector_element) include(*info.vector_element);
-    if (info.sync_payload) include(*info.sync_payload);
+    if (const Type* vec_elem = info.vector_element()) include(*vec_elem);
+    if (const Type* sp = info.sync_payload()) include(*sp);
     for (const VariantInfo& variant : info.variants)
         for (const Type& field : variant.fields) include(field);
     info.state = StructInfo::State::Ready;
@@ -1817,8 +1808,8 @@ void Checker::finalize_deferred_destructors() {
             }
         };
         for (const Type& field : info.fields) include_field(field);
-        if (info.vector_element) include_field(*info.vector_element);
-        if (info.sync_payload) include_field(*info.sync_payload);
+        if (const Type* vec_elem = info.vector_element()) include_field(*vec_elem);
+        if (const Type* sp = info.sync_payload()) include_field(*sp);
         for (const VariantInfo& variant : info.variants) {
             for (const Type& field : variant.fields) include_field(field);
         }
@@ -1915,11 +1906,12 @@ void Checker::collect_structures() {
         if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
             entry->second.module = program_.modules[decl.pos.file].name;
         if (program_.standard_geometry == decl.pos.file && (decl.name == "Lps" || decl.name == "Ras")) {
-            entry->second.standard_frame = decl.name == "Lps" ? Frame::Lps : Frame::Ras;
+            entry->second.meta = FrameMarkerMeta{nullptr, decl.name == "Lps" ? Frame::Lps : Frame::Ras};
         } else if (decl.marker && !decl.type_parameter) {
             const auto& owner = decl.pos.file == 0 ? program_.module_name : entry->second.module;
-            entry->second.coordinate_marker = std::make_shared<CoordinateMarker>(
-                CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file});
+            entry->second.meta = FrameMarkerMeta{
+                std::make_shared<CoordinateMarker>(CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file}),
+                std::nullopt};
         }
     }
     for (const Structure& decl : program_.structures) {
@@ -1938,7 +1930,7 @@ void Checker::collect_structures() {
             (void)resolve_type_alias(info, decl.pos);
             continue;
         }
-        if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
+        if (decl.range_type) info.meta = resolve_bounded_range(*decl.range_type);
         collect_fields(info, decl.fields, decl.name);
         if (!decl.variants) continue;
         for (const EnumVariant& variant : *decl.variants) {
@@ -2026,8 +2018,8 @@ void Checker::collect_structures() {
                     return {stride * len, eal};
                 }
                 case Kind::Struct: {
-                    if (!t.structure || !t.structure->repr_c || t.structure->vector_element ||
-                        t.structure->arc || t.structure->tuple || !t.structure->variants.empty()) {
+                    if (!t.structure || !t.structure->repr_c || t.structure->is_vector() ||
+                        t.structure->is_arc() || t.structure->is_tuple() || !t.structure->variants.empty()) {
                         fail(fpos, "E_TYPE",
                              "#[repr(C)] field `" + std::string(fname) + "` has non-C-ABI type `" + type_text(t) + "`");
                     }
@@ -2108,10 +2100,10 @@ void Checker::declare_local_structure(const Statement& statement, LocalTypes& sc
     marker.declaration.omitted_body = statement.omitted_structure_body;
     marker.declaration.range_type = statement.range_type;
     marker.declaration.type_alias = statement.type_alias;
-    marker.info.bounded_range = range;
-    if (aliased) {
-        marker.info.alias_state = StructInfo::AliasState::Resolved;
-        marker.info.aliased_type = std::move(aliased);
+    if (range) {
+        marker.info.meta = *range;
+    } else if (aliased) {
+        marker.info.meta = TypeAliasMeta{TypeAliasMeta::State::Resolved, std::move(aliased)};
     }
     const std::string& module = statement.pos.file == 0 ? program_.module_name :
                                 program_.modules.at(statement.pos.file).name;
@@ -2121,13 +2113,15 @@ void Checker::declare_local_structure(const Statement& statement, LocalTypes& sc
     marker.info.depth = 1;
     if (is_marker) {
         const std::string identity = module + "::" + statement.name + "@" + position_text(statement.pos);
+        std::shared_ptr<const CoordinateMarker> coord_marker;
         if (marker_identities_ && !in_cell_) {
             const auto previous = marker_identities_->find(identity);
-            if (previous != marker_identities_->end()) marker.info.coordinate_marker = previous->second;
+            if (previous != marker_identities_->end()) coord_marker = previous->second;
         }
-        if (!marker.info.coordinate_marker)
-            marker.info.coordinate_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
+        if (!coord_marker)
+            coord_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
                 identity, statement.name, statement.pos.file, true});
+        marker.info.meta = FrameMarkerMeta{std::move(coord_marker), std::nullopt};
     }
     definition->second = &marker.info;
     scope.locals.emplace(statement.name, &marker.info);
@@ -2918,7 +2912,7 @@ void Checker::collect_signature(const Function& fn) {
         fn.result.args[0].base == "_") {
         std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Ok", {}}, {"Err", {checked_error_type()}}};
         auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
-                                                            StructInfo::ResultKind::Inferred).first;
+                                                            ResultMeta::Mode::Inferred).first;
         sig.result = struct_type(result->second.info);
     } else if (fn.result.is_slice()) {
         if (fn.result.is_mutable_slice()) {
@@ -3086,7 +3080,7 @@ void Checker::check_body(const Function& fn) try {
             for (std::size_t i = 0; i < st.fields.size() && i < st.decl->fields.size(); ++i) {
                 const Type& field_type = st.fields[i];
                 const bool is_tuple_field =
-                    field_type.kind == Kind::Struct && field_type.structure && field_type.structure->tuple;
+                    field_type.kind == Kind::Struct && field_type.structure && field_type.structure->is_tuple();
                 if ((field_type.kind == Kind::Array || is_tuple_field) && is_owned(field_type)) {
                     fail(st.decl->fields[i].pos, "E_MOVE",
                          "cannot derive `Clone` for non-Copy " +
@@ -3237,7 +3231,7 @@ void Checker::finish_result(const Type& success, Position pos) {
     const Type& error = result.info.variants.back().fields.front();
     result.decl.name = "Result<" + type_text(success) +
         (error.structure == checked_error_type().structure ? "" : ", " + type_text(error)) + ">";
-    result.info.result_kind = StructInfo::ResultKind::Concrete;
+    result.info.meta = ResultMeta{ResultMeta::Mode::Concrete};
 }
 
 void Checker::infer_result(const Function& fn, Position at) try {
@@ -3686,7 +3680,7 @@ bool Checker::match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& 
             return self(self, *pat.inner, pat_pos, *actual.element);
         }
         if (pat.kind == K::Tuple) {
-            if (actual.kind != Kind::Struct || !actual.structure || !actual.structure->tuple) return false;
+            if (actual.kind != Kind::Struct || !actual.structure || !actual.structure->is_tuple()) return false;
             if (pat.args.size() != actual.structure->fields.size()) return false;
             for (std::size_t k = 0; k < pat.args.size(); ++k) {
                 if (!self(self, pat.args[k], pat_pos, actual.structure->fields[k])) return false;
@@ -3709,8 +3703,9 @@ bool Checker::match_impl_type_args(const ImplDecl& impl_decl, const StructInfo& 
             }
             if (actual.kind != Kind::Struct || !actual.structure || !actual.structure->type_argument) return false;
             if (pat.base == "Vec") {
-                if (!actual.structure->vector_element || pat.args.size() != 1) return false;
-                return self(self, pat.args[0], pat_pos, *actual.structure->vector_element);
+                const Type* vec_elem = actual.structure->vector_element();
+                if (!vec_elem || pat.args.size() != 1) return false;
+                return self(self, pat.args[0], pat_pos, *vec_elem);
             }
             if (pat.base == "Option") {
                 if (!is_option(actual) || pat.args.size() != 1) return false;
@@ -3872,23 +3867,40 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
              "generic function `" + declaration.name + "` expects " + std::to_string(tps.size()) +
                  " type argument(s), got " + std::to_string(arguments.size()));
     }
-    const auto key = generic_args_key(arguments);
+    std::vector<TypeId> type_args;
+    type_args.reserve(arguments.size());
+    for (const Type& arg : arguments) {
+        type_args.push_back(analysis_.types.intern_type(arg));
+    }
+    MethodSpecKey spec_key{&declaration, type_args};
     const MethodInstance* same = nullptr;
-    for (const auto& existing : analysis_.method_instances) {
-        if (existing->origin != &declaration) continue;
-        if (existing->key == key) same = existing.get();
-        else if (existing->checking) {
-            if (probe_root_ && &declaration == probe_root_) probe_foreign_failure_ = true;
-            fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
-        }
+    if (const auto it = analysis_.method_instance_cache.find(spec_key);
+        it != analysis_.method_instance_cache.end()) {
+        same = it->second;
+    }
+    if (const auto active = analysis_.active_method_specializations.find(&declaration);
+        active != analysis_.active_method_specializations.end() && active->second != same) {
+        if (probe_root_ && &declaration == probe_root_) probe_foreign_failure_ = true;
+        fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
     }
     if (same) {
         if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
         if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
         return same->body;
     }
-    auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
-        MethodInstance{&declaration, key, make_type_binding(tps, arguments), declaration}));
+    auto owned = std::make_unique<MethodInstance>(
+        MethodInstance{&declaration, std::move(type_args), make_type_binding(tps, arguments), declaration});
+    MethodInstance* raw_inst = owned.get();
+    analysis_.method_instances.push_back(std::move(owned));
+    analysis_.method_instance_cache.emplace(std::move(spec_key), raw_inst);
+    ++analysis_.method_instance_counts[&declaration];
+    analysis_.active_method_specializations[&declaration] = raw_inst;
+    struct ActiveSpecGuard {
+        std::unordered_map<const Function*, const MethodInstance*>& map;
+        const Function* fn;
+        ~ActiveSpecGuard() { map.erase(fn); }
+    } active_guard{analysis_.active_method_specializations, &declaration};
+    auto& instance = *raw_inst;
     if (checking_cell_ && !definition_probe) has_cell_specializations_ = true;
     auto& fn = instance.body;
     try {
@@ -4378,7 +4390,7 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         if (recv_val.kind != Kind::Struct) return std::nullopt;
         const auto& structure = *recv_val.structure;
         const bool numbered = !e.text.empty() && is_integer_literal(e.text);
-        if (numbered && !structure.tuple)
+        if (numbered && !structure.is_tuple())
             return AsyncMemberDiagnostic{e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver)};
         if (structure.field_indices.contains(field_key(e.text))) return std::nullopt;
         if (structure.decl->omitted_body)
@@ -4401,7 +4413,7 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     const Type arc_recv = arc_receiver_type(receiver);
     if ((recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
-        (recv_val.kind == Kind::Struct && recv_val.structure->vector_element &&
+        (recv_val.kind == Kind::Struct && recv_val.structure->is_vector() &&
          (name == "len" || name == "push" || name == "remove" || name == "swap_remove" ||
           name == "retain" || name == "map" || name == "filter" || name == "clone")) ||
         (is_option(receiver) &&
@@ -4416,16 +4428,16 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
          (name == "get" || name == "set" || name == "replace" ||
           (!receiver.is_cell_ref() && name == "into_inner"))) ||
         ((arc_recv.kind == Kind::Struct &&
-         ((arc_recv.structure->sync_kind == StructInfo::SyncKind::Mutex &&
+         ((arc_recv.structure->sync_kind() == SyncKind::Mutex &&
            (name == "lock" || name == "try_lock" || name == "is_poisoned" || name == "clear_poison" ||
             (!is_arc(receiver) && name == "into_inner"))) ||
-          (arc_recv.structure->sync_kind == StructInfo::SyncKind::RwLock &&
+          (arc_recv.structure->sync_kind() == SyncKind::RwLock &&
            (name == "read" || name == "try_read" || name == "write" || name == "try_write" ||
             name == "is_poisoned" || name == "clear_poison" || (!is_arc(receiver) && name == "into_inner"))) ||
-          ((arc_recv.structure->sync_kind == StructInfo::SyncKind::MutexGuard ||
-            arc_recv.structure->sync_kind == StructInfo::SyncKind::RwLockWriteGuard) &&
+          ((arc_recv.structure->sync_kind() == SyncKind::MutexGuard ||
+            arc_recv.structure->sync_kind() == SyncKind::RwLockWriteGuard) &&
            (name == "get" || name == "set" || name == "replace")) ||
-          (arc_recv.structure->sync_kind == StructInfo::SyncKind::RwLockReadGuard &&
+          (arc_recv.structure->sync_kind() == SyncKind::RwLockReadGuard &&
            name == "get"))) ||
          (recv_val.kind == Kind::Slice && Checker::is_slice_method_name(name))) ||
         receiver.is_cell_ref())
@@ -4559,7 +4571,7 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                             (recv_val.kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                             (recv_val.kind == Kind::Array && e.text == "len") ||
                             (recv_val.kind == Kind::Slice && Checker::is_slice_method_name(e.text)) ||
-                            (recv_val.kind == Kind::Struct && recv_val.structure->vector_element &&
+                            (recv_val.kind == Kind::Struct && recv_val.structure->is_vector() &&
                              (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain" ||
                               e.text == "map" || e.text == "filter" || e.text == "clone")) ||
                             (is_option(recv_val) &&
@@ -4662,7 +4674,7 @@ void Checker::start_future_result(const Type& error, Position at) {
     if (!fn.owned_future_body || signature.result.kind != Kind::Never) return;
     auto& result = analysis_.inferred_results.try_emplace(&fn, "Result<_>",
         std::vector<std::pair<std::string, std::vector<Type>>>{{"Ok", {}}, {"Err", {error}}},
-        StructInfo::ResultKind::Inferred).first->second;
+        ResultMeta::Mode::Inferred).first->second;
     result.decl.pos = at;
     result.info.protected_fields = is_protected(error);
     if (const auto* drops = destructors_of(error)) result.info.destructors = *drops;
@@ -4725,7 +4737,7 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     storage.declaration.fields = fn.params;
     storage.info.decl = &storage.declaration;
     storage.info.state = StructInfo::State::Ready;
-    storage.info.owned_future = &closure;
+    storage.info.meta = OwnedFutureMeta{&closure};
     storage.info.fields = checked.params;
     for (const auto& param : checked.params) {
         storage.info.protected_fields |= is_protected(param);
@@ -5037,8 +5049,8 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
                     inferred = *raw_val.element;
                 } else if (raw_val.kind == Kind::Slice && raw_val.element) {
                     inferred = *raw_val.element;
-                } else if (raw_val.kind == Kind::Struct && raw_val.structure && raw_val.structure->vector_element) {
-                    inferred = *raw_val.structure->vector_element;
+                } else if (raw_val.kind == Kind::Struct && raw_val.structure && raw_val.structure->vector_element()) {
+                    inferred = *raw_val.structure->vector_element();
                 } else {
                     inferred = check_expected(*sample_arg, scope, expect_slice);
                     if (inferred.kind == Kind::Slice && inferred.element) inferred = *inferred.element;
@@ -5345,11 +5357,11 @@ std::string Checker::distinct_note(const StructInfo& expected, const StructInfo&
     if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
     if (expected.decl == actual.decl && expected.type_argument && actual.type_argument)
         return "; the struct type arguments must match";
-    if (expected.vector_element && actual.vector_element) {
-        const Type& want = *expected.vector_element;
-        const Type& have = *actual.vector_element;
-        return want.kind == Kind::Struct && have.kind == Kind::Struct
-            ? distinct_note(*want.structure, *have.structure) : std::string();
+    if (const Type* want = expected.vector_element()) {
+        if (const Type* have = actual.vector_element()) {
+            return want->kind == Kind::Struct && have->kind == Kind::Struct
+                ? distinct_note(*want->structure, *have->structure) : std::string();
+        }
     }
     return "; these are distinct types declared in " + module_of(expected) + " (line " +
            std::to_string(expected.decl->pos.line) + ") and " + module_of(actual) + " (line " +

@@ -2693,11 +2693,11 @@ inline bool is_cloneable_completion_type(const salus::detail::Type& raw_type, co
     if (!is_owned_completion_type(type) || type.owned_text) return true;
     if (type.kind == Kind::Struct && type.structure) {
         const StructInfo* st = type.structure;
-        if (st->arc) return true;
-        if (st->vector_element) {
-            return is_cloneable_completion_type(*st->vector_element, analysis, phi_context, depth + 1);
+        if (st->is_arc()) return true;
+        if (const salus::detail::Type* vec_elem = st->vector_element()) {
+            return is_cloneable_completion_type(*vec_elem, analysis, phi_context, depth + 1);
         }
-        if (st->optional && !st->variants.empty() && !st->variants.front().fields.empty()) {
+        if (st->is_option() && !st->variants.empty() && !st->variants.front().fields.empty()) {
             return is_cloneable_completion_type(st->variants.front().fields.front(), analysis, phi_context,
                                                  depth + 1);
         }
@@ -2715,11 +2715,12 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     if (depth > 2) return;
     using salus::detail::Kind;
     using salus::detail::StructInfo;
+    using salus::detail::SyncKind;
     const salus::detail::Type& val = type.referent();
     if (val.kind == Kind::Struct && val.structure) {
         const StructInfo* st = val.structure;
-        if (st->vector_element) {
-            const std::string elem = salus::detail::type_spelling(*st->vector_element);
+        if (const salus::detail::Type* vec_elem = st->vector_element()) {
+            const std::string elem = salus::detail::type_spelling(*vec_elem);
             push("len", 2, "fn len(&self) -> i32");
             push("is_empty", 2, "fn is_empty(&self) -> bool");
             push("push", 2, "fn push(&mut self, value: " + elem + ") -> void");
@@ -2733,12 +2734,12 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("fold", 2, "fn fold(self, init, f)");
             push("any", 2, "fn any(&self, predicate) -> bool");
             push("all", 2, "fn all(&self, predicate) -> bool");
-            if (is_cloneable_completion_type(*st->vector_element, analysis)) {
+            if (is_cloneable_completion_type(*vec_elem, analysis)) {
                 push("clone", 2, "fn clone(&self) -> Vec<" + elem + ">");
             }
             return;
         }
-        if (st->optional) {
+        if (st->is_option()) {
             push("is_some", 2, "fn is_some(&self) -> bool");
             push("is_none", 2, "fn is_none(&self) -> bool");
             push("unwrap_or", 2, "fn unwrap_or(self, fallback)");
@@ -2750,7 +2751,7 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             }
             return;
         }
-        if (st->result_kind != StructInfo::ResultKind::None) {
+        if (st->is_result()) {
             push("is_ok", 2, "fn is_ok(&self) -> bool");
             push("is_err", 2, "fn is_err(&self) -> bool");
             push("unwrap_or", 2, "fn unwrap_or(self, fallback)");
@@ -2760,14 +2761,14 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("map_err", 2, "fn map_err(self, f) -> Result");
             return;
         }
-        if (st->arc) {
+        if (st->is_arc()) {
             push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
             if (!st->fields.empty()) {
                 emit_member_completions_for_type(st->fields[0], prog, analysis, push, depth + 1);
             }
             return;
         }
-        if (st->sync_kind == StructInfo::SyncKind::Mutex) {
+        if (st->sync_kind() == SyncKind::Mutex) {
             push("lock", 2, "fn lock(&self) -> Result<MutexGuard, LockError>");
             push("try_lock", 2, "fn try_lock(&self) -> Result<MutexGuard, LockError>");
             push("is_poisoned", 2, "fn is_poisoned(&self) -> bool");
@@ -2775,7 +2776,7 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("into_inner", 2, "fn into_inner(self) -> Result");
             return;
         }
-        if (st->sync_kind == StructInfo::SyncKind::RwLock) {
+        if (st->sync_kind() == SyncKind::RwLock) {
             push("read", 2, "fn read(&self) -> Result<RwLockReadGuard, LockError>");
             push("try_read", 2, "fn try_read(&self) -> Result<RwLockReadGuard, LockError>");
             push("write", 2, "fn write(&self) -> Result<RwLockWriteGuard, LockError>");
@@ -2785,18 +2786,18 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("into_inner", 2, "fn into_inner(self) -> Result");
             return;
         }
-        if (st->sync_kind == StructInfo::SyncKind::MutexGuard ||
-            st->sync_kind == StructInfo::SyncKind::RwLockWriteGuard) {
+        if (st->sync_kind() == SyncKind::MutexGuard ||
+            st->sync_kind() == SyncKind::RwLockWriteGuard) {
             push("get", 2, "fn get(&self)");
             push("set", 2, "fn set(&self, value) -> void");
             push("replace", 2, "fn replace(&self, value)");
             return;
         }
-        if (st->sync_kind == StructInfo::SyncKind::RwLockReadGuard) {
+        if (st->sync_kind() == SyncKind::RwLockReadGuard) {
             push("get", 2, "fn get(&self)");
             return;
         }
-        if (st->decl && !st->decl->variants && !st->tuple && !st->bounded_range) {
+        if (st->decl && !st->decl->variants && !st->is_tuple() && !st->bounded_range()) {
             for (std::size_t fi = 0; fi < st->fields.size() && fi < st->decl->fields.size(); ++fi) {
                 if (!st->module.empty() && !st->decl->fields[fi].exported) continue;
                 push(st->decl->fields[fi].name, 5, salus::detail::type_spelling(st->fields[fi]));

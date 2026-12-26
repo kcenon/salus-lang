@@ -503,7 +503,7 @@ private:
             if (receiver) {
                 if (const auto* st = receiver->type.struct_info()) {
                     const Structure& decl = *st->decl;
-                    if (st->tuple && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+                    if (st->is_tuple() && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
                     else if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
                     else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
                                        foreign_field(decl, info->field_index));

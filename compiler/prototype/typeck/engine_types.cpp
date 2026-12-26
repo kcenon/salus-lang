@@ -173,7 +173,7 @@ std::string plural_arguments(std::size_t count) {
 // ---------------------------------------------------------------------------
 
 Type struct_type(const StructInfo& structure) {
-    if (structure.aliased_type) return *structure.aliased_type;
+    if (const Type* aliased = structure.aliased_type()) return *aliased;
     Type t;
     t.kind = structure.decl->range_type ? Kind::RangeValue : Kind::Struct;
     t.structure = &structure;
@@ -187,7 +187,7 @@ bool is_enum(const Type& type) {
 
 bool is_arc(const Type& type) {
     const Type& r = type.referent();
-    return r.kind == Kind::Struct && r.structure->arc;
+    return r.kind == Kind::Struct && r.structure->is_arc();
 }
 
 const Type& arc_receiver_type(const Type& receiver) {
@@ -198,25 +198,25 @@ const Type& arc_receiver_type(const Type& receiver) {
 
 bool is_mutex(const Type& type) {
     const Type& r = type.referent();
-    return r.kind == Kind::Struct && r.structure->sync_kind == StructInfo::SyncKind::Mutex;
+    return r.kind == Kind::Struct && r.structure->sync_kind() == SyncKind::Mutex;
 }
 
 bool is_rwlock(const Type& type) {
     const Type& r = type.referent();
-    return r.kind == Kind::Struct && r.structure->sync_kind == StructInfo::SyncKind::RwLock;
+    return r.kind == Kind::Struct && r.structure->sync_kind() == SyncKind::RwLock;
 }
 
 bool is_sync_guard(const Type& type) {
     const Type& r = type.referent();
     if (r.kind != Kind::Struct) return false;
-    const auto kind = r.structure->sync_kind;
-    return kind == StructInfo::SyncKind::MutexGuard ||
-           kind == StructInfo::SyncKind::RwLockReadGuard ||
-           kind == StructInfo::SyncKind::RwLockWriteGuard;
+    const auto kind = r.structure->sync_kind();
+    return kind == SyncKind::MutexGuard ||
+           kind == SyncKind::RwLockReadGuard ||
+           kind == SyncKind::RwLockWriteGuard;
 }
 
 const Type& sync_payload(const Type& type) {
-    return *type.referent().structure->sync_payload;
+    return *type.referent().structure->sync_payload();
 }
 
 Type channel_type(Type element) {
@@ -459,7 +459,7 @@ const Type* literal_context(const Type& t) {
         is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
         t.kind == Kind::Channel || t.kind == Kind::Cell || is_mutex(t) || is_rwlock(t) ||
-        t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
+        t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->is_tuple()) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -516,16 +516,16 @@ bool same_type(const Type& a, const Type& b) {
         return a.structure == b.structure;
     case Kind::Struct:
         if (a.structure == b.structure) return true;
-        if (a.structure->tuple || b.structure->tuple) {
-            return a.structure->tuple && b.structure->tuple &&
+        if (a.structure->is_tuple() || b.structure->is_tuple()) {
+            return a.structure->is_tuple() && b.structure->is_tuple() &&
                 std::ranges::equal(a.structure->fields, b.structure->fields, [](const Type& x, const Type& y) {
                     return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
                         leaf_type(x).owned_text == leaf_type(y).owned_text;
                 });
         }
         if (!(is_option(a) && is_option(b))) {
-            if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
-                b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
+            if (!a.structure->is_concrete_result() ||
+                !b.structure->is_concrete_result()) return false;
             if (!same_type(result_error_type(*a.structure), result_error_type(*b.structure))) return false;
         }
         return std::ranges::equal(a.structure->variants.front().fields, b.structure->variants.front().fields,
@@ -680,8 +680,8 @@ std::string type_text(const Type& t) {
     case Kind::Slice:
         return std::string(t.is_mutable_slice() ? "&mut [" : "&[") + type_text(*t.element) + "]";
     case Kind::Struct: {
-        if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
-            return t.structure->coordinate_marker->qualified_name;
+        if (const auto* marker = t.structure->coordinate_marker_ptr(); marker && marker->local)
+            return marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
         const auto& structure = *t.structure;
         std::string spelling = structure.module.empty() ? structure.decl->name
@@ -717,19 +717,20 @@ std::string payload_spelling(const Type& type) {
 // nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
     if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
-        if (declaration->aliased_type) {
-            const Type& target = *declaration->aliased_type;
+        if (const Type* aliased = declaration->aliased_type()) {
+            const Type& target = *aliased;
             if (target.kind != Kind::Struct || !target.structure) {
                 fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
                      declaration->decl->name + ";`");
             }
             declaration = target.structure;
         }
-        if (declaration->standard_frame) return *declaration->standard_frame;
-        if (!declaration->coordinate_marker)
+        if (const auto std_frame = declaration->standard_frame()) return *std_frame;
+        const auto marker = declaration->coordinate_marker();
+        if (!marker)
             fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
                  declaration->decl->name + ";`");
-        return Frame(declaration->coordinate_marker);
+        return Frame(marker);
     }
     if (name == "Lps") {
         return Frame::Lps;
@@ -811,16 +812,16 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
     case Kind::Struct: {
         if (!t.structure) return TypeExpr::named(pos, type_text(t));
         const StructInfo& info = *t.structure;
-        if (info.tuple) {
+        if (info.is_tuple()) {
             std::vector<TypeExpr> elems;
             elems.reserve(info.fields.size());
             for (const Type& f : info.fields) elems.push_back(type_expr_from_type(f, pos));
             return TypeExpr::tuple(pos, std::move(elems));
         }
-        if (info.optional) {
+        if (info.is_option()) {
             return TypeExpr::generic(pos, "Option", {type_expr_from_type(option_payload(info), pos)});
         }
-        if (info.result_kind == StructInfo::ResultKind::Concrete) {
+        if (info.is_concrete_result()) {
             const Type& err = result_error_type(info);
             std::vector<TypeExpr> args;
             args.push_back(type_expr_from_type(result_success_type(info), pos));
@@ -829,26 +830,26 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
             }
             return TypeExpr::generic(pos, "Result", std::move(args));
         }
-        if (info.vector_element) {
-            return TypeExpr::generic(pos, "Vec", {type_expr_from_type(*info.vector_element, pos)});
+        if (const Type* vec_elem = info.vector_element()) {
+            return TypeExpr::generic(pos, "Vec", {type_expr_from_type(*vec_elem, pos)});
         }
-        if (info.arc) {
+        if (info.is_arc()) {
             return TypeExpr::generic(pos, "Arc", {type_expr_from_type(info.fields.front(), pos)});
         }
-        if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
+        if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             const char* wrapper = "Mutex";
-            switch (info.sync_kind) {
-            case StructInfo::SyncKind::Mutex: wrapper = "Mutex"; break;
-            case StructInfo::SyncKind::MutexGuard: wrapper = "MutexGuard"; break;
-            case StructInfo::SyncKind::RwLock: wrapper = "RwLock"; break;
-            case StructInfo::SyncKind::RwLockReadGuard: wrapper = "RwLockReadGuard"; break;
-            case StructInfo::SyncKind::RwLockWriteGuard: wrapper = "RwLockWriteGuard"; break;
-            case StructInfo::SyncKind::None: break;
+            switch (info.sync_kind()) {
+            case SyncKind::Mutex: wrapper = "Mutex"; break;
+            case SyncKind::MutexGuard: wrapper = "MutexGuard"; break;
+            case SyncKind::RwLock: wrapper = "RwLock"; break;
+            case SyncKind::RwLockReadGuard: wrapper = "RwLockReadGuard"; break;
+            case SyncKind::RwLockWriteGuard: wrapper = "RwLockWriteGuard"; break;
+            case SyncKind::None: break;
             }
-            return TypeExpr::generic(pos, wrapper, {type_expr_from_type(*info.sync_payload, pos)});
+            return TypeExpr::generic(pos, wrapper, {type_expr_from_type(*info.sync_payload(), pos)});
         }
-        if (info.coordinate_marker && info.coordinate_marker->local) {
-            return TypeExpr::named(pos, info.coordinate_marker->qualified_name);
+        if (const auto* marker = info.coordinate_marker_ptr(); marker && marker->local) {
+            return TypeExpr::named(pos, marker->qualified_name);
         }
         std::string base = info.module.empty() ? info.decl->name : info.module + "::" + info.decl->name;
         if (info.type_argument) {
@@ -1370,6 +1371,14 @@ TypeId TypeInterner::intern(TypeNode node) {
     return id;
 }
 
+void TypeInterner::truncate(std::size_t prev_size) {
+    if (prev_size >= nodes_.size()) return;
+    for (std::size_t i = prev_size; i < nodes_.size(); ++i) {
+        index_.erase(nodes_[i]);
+    }
+    nodes_.resize(prev_size);
+}
+
 TypeId TypeInterner::prim(Kind kind, const Unit& unit, bool quantity, bool owned_text,
                           Frame frame, Frame target) {
     TypeNode node;
@@ -1496,44 +1505,44 @@ TypeId TypeInterner::intern_type(const Type& type) {
     case Kind::Struct: {
         if (!type.structure) return nominal(nullptr);
         const StructInfo& info = *type.structure;
-        if (info.tuple) {
+        if (info.is_tuple()) {
             std::vector<TypeId> elems;
             elems.reserve(info.fields.size());
             for (const Type& f : info.fields) elems.push_back(intern_type(f));
             return tuple(std::move(elems), type.structure);
         }
-        if (info.optional && !info.variants.empty() && !info.variants.front().fields.empty()) {
+        if (info.is_option() && !info.variants.empty() && !info.variants.front().fields.empty()) {
             return builtin_wrapper(BuiltinWrapperKind::Option,
                                    {intern_type(option_payload(info))}, type.structure);
         }
-        if (info.result_kind != StructInfo::ResultKind::None && info.variants.size() >= 2) {
+        if (info.is_result() && info.variants.size() >= 2) {
             return builtin_wrapper(BuiltinWrapperKind::Result,
                                    {intern_type(result_success_type(info)), intern_type(result_error_type(info))},
-                                   type.structure, info.result_kind == StructInfo::ResultKind::Inferred);
+                                   type.structure, info.is_inferred_result());
         }
-        if (info.vector_element) {
-            return builtin_wrapper(BuiltinWrapperKind::Vec, {intern_type(*info.vector_element)}, type.structure);
+        if (const Type* vec_elem = info.vector_element()) {
+            return builtin_wrapper(BuiltinWrapperKind::Vec, {intern_type(*vec_elem)}, type.structure);
         }
-        if (info.arc && !info.fields.empty()) {
+        if (info.is_arc() && !info.fields.empty()) {
             return builtin_wrapper(BuiltinWrapperKind::Arc, {intern_type(info.fields.front())}, type.structure);
         }
-        if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
+        if (info.sync_kind() != SyncKind::None && info.sync_payload()) {
             BuiltinWrapperKind wk = BuiltinWrapperKind::Mutex;
-            switch (info.sync_kind) {
-            case StructInfo::SyncKind::Mutex: wk = BuiltinWrapperKind::Mutex; break;
-            case StructInfo::SyncKind::MutexGuard: wk = BuiltinWrapperKind::MutexGuard; break;
-            case StructInfo::SyncKind::RwLock: wk = BuiltinWrapperKind::RwLock; break;
-            case StructInfo::SyncKind::RwLockReadGuard: wk = BuiltinWrapperKind::RwLockReadGuard; break;
-            case StructInfo::SyncKind::RwLockWriteGuard: wk = BuiltinWrapperKind::RwLockWriteGuard; break;
-            case StructInfo::SyncKind::None: break;
+            switch (info.sync_kind()) {
+            case SyncKind::Mutex: wk = BuiltinWrapperKind::Mutex; break;
+            case SyncKind::MutexGuard: wk = BuiltinWrapperKind::MutexGuard; break;
+            case SyncKind::RwLock: wk = BuiltinWrapperKind::RwLock; break;
+            case SyncKind::RwLockReadGuard: wk = BuiltinWrapperKind::RwLockReadGuard; break;
+            case SyncKind::RwLockWriteGuard: wk = BuiltinWrapperKind::RwLockWriteGuard; break;
+            case SyncKind::None: break;
             }
-            return builtin_wrapper(wk, {intern_type(*info.sync_payload)}, type.structure);
+            return builtin_wrapper(wk, {intern_type(*info.sync_payload())}, type.structure);
         }
-        if (info.owned_future) {
+        if (const ClosureInfo* future = info.owned_future()) {
             std::vector<TypeId> caps;
             caps.reserve(info.fields.size() + 1);
             for (const Type& f : info.fields) caps.push_back(intern_type(f));
-            caps.push_back(intern_type(info.owned_future->future_result));
+            caps.push_back(intern_type(future->future_result));
             return builtin_wrapper(BuiltinWrapperKind::OwnedFuture, std::move(caps), type.structure);
         }
         std::vector<TypeId> args;

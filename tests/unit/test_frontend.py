@@ -72,6 +72,7 @@ EXPECTED_STDOUT = (
     "stage4_ucum_and_release_hardening: 6 passed\n"
     "type_expr_ast: 10 passed\n"
     "type_id_core: 10 passed\n"
+    "struct_meta_and_spec_cache: 10 passed\n"
     "OK\n"
 )
 
