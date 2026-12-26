@@ -3164,6 +3164,175 @@ void test_type_expr_ast() {
                        "module m;\nfn f(x: Option<i32>) -> void {}\nfn main() {}\n"));
 }
 
+void test_type_id_core() {
+    Table table("type_id_core",
+                "compiler/prototype/typeck/{analysis.hpp,ownership.hpp,engine_types.cpp}");
+    using namespace salus::detail;
+
+    TypeInterner interner;
+    const salus::Unit u_mg = salus::parse_unit("mg", Position{});
+    const TypeId i32_a = interner.prim(Kind::Int32);
+    const TypeId i32_b = interner.prim(Kind::Int32);
+    const TypeId f64_bare = interner.prim(Kind::Number);
+    const TypeId f64_dimless = interner.prim(Kind::Number, salus::Unit{}, true);
+    const TypeId f64_mg_a = interner.prim(Kind::Number, u_mg, true);
+    const TypeId f64_mg_b = interner.prim(Kind::Number, u_mg, true);
+    const TypeId pt_lps = interner.prim(Kind::Point, salus::Unit{}, false, false, Frame::Lps);
+    const TypeId pt_ras = interner.prim(Kind::Point, salus::Unit{}, false, false, Frame::Ras);
+    const bool prim_ok =
+        i32_a.valid() && i32_a == i32_b && f64_mg_a == f64_mg_b &&
+        f64_bare != f64_dimless && f64_dimless != f64_mg_a && pt_lps != pt_ras &&
+        interner.borrow_kind(i32_a) == BorrowKind::None &&
+        interner.peel_ref(i32_a) == i32_a;
+    table.check("type-id/interner-prim", "Prim nodes deduplicate identically and distinguish units/frames",
+                "true", yes(prim_ok));
+
+    const TypeId str_id = interner.prim(Kind::Text);
+    const TypeId ref_sh_a = interner.ref(Mutability::Shared, str_id);
+    const TypeId ref_sh_b = interner.ref(Mutability::Shared, str_id);
+    const TypeId ref_mut = interner.ref(Mutability::Mutable, str_id);
+    const bool ref_ok =
+        ref_sh_a == ref_sh_b && ref_sh_a != ref_mut &&
+        interner.is_ref(ref_sh_a) && interner.is_ref(ref_mut) &&
+        interner.borrow_kind(ref_sh_a) == BorrowKind::Shared &&
+        interner.borrow_kind(ref_mut) == BorrowKind::Mutable &&
+        interner.peel_ref(ref_sh_a) == str_id && interner.peel_ref(ref_mut) == str_id;
+    table.check("type-id/interner-ref", "Ref(Mut, TypeId) interns canonical shared/mutable borrows",
+                "true", yes(ref_ok));
+
+    const TypeId bool_id = interner.prim(Kind::Bool);
+    const TypeId sl_sh = interner.slice(Mutability::Shared, i32_a);
+    const TypeId sl_mut = interner.slice(Mutability::Mutable, i32_a);
+    const TypeId ptr_c = interner.raw_ptr(Mutability::Shared, bool_id);
+    const TypeId ptr_m = interner.raw_ptr(Mutability::Mutable, bool_id);
+    const bool slice_ptr_ok =
+        sl_sh != sl_mut && interner.is_slice(sl_sh) &&
+        interner.borrow_kind(sl_sh) == BorrowKind::Shared &&
+        interner.borrow_kind(sl_mut) == BorrowKind::Mutable &&
+        ptr_c != ptr_m && interner.is_raw_ptr(ptr_c) &&
+        interner.borrow_kind(ptr_c) == BorrowKind::None &&
+        interner.slice(Mutability::Shared, i32_b) == sl_sh &&
+        interner.raw_ptr(Mutability::Mutable, bool_id) == ptr_m;
+    table.check("type-id/interner-slice-raw-ptr", "Slice and RawPtr nodes intern with mutability",
+                "true", yes(slice_ptr_ok));
+
+    const TypeId arr_a = interner.array(i32_a, 3, 1);
+    const TypeId arr_b = interner.array(i32_b, 3, 1);
+    const TypeId arr_c = interner.array(i32_a, 4, 1);
+    const TypeId tup_a = interner.tuple({i32_a, bool_id});
+    const TypeId tup_b = interner.tuple({i32_b, bool_id});
+    const TypeId fn_a = interner.fn_ptr({i32_a, ref_sh_a}, bool_id);
+    const TypeId fn_b = interner.fn_ptr({i32_b, ref_sh_b}, bool_id);
+    const TypeId fn_c = interner.fn_ptr({i32_a}, bool_id);
+    const bool comp_ok =
+        arr_a == arr_b && arr_a != arr_c &&
+        tup_a == tup_b && fn_a == fn_b && fn_a != fn_c &&
+        interner.get(fn_a)->ctor == TypeCtor::FnPtr;
+    table.check("type-id/interner-array-tuple-fnptr", "Array, Tuple, and FnPtr intern structurally",
+                "true", yes(comp_ok));
+
+    StructInfo dummy_a;
+    StructInfo dummy_b;
+    const ClosureInfo* dummy_clos_a = reinterpret_cast<const ClosureInfo*>(std::uintptr_t{0x1000});
+    const ClosureInfo* dummy_clos_b = reinterpret_cast<const ClosureInfo*>(std::uintptr_t{0x2000});
+    const TypeId nom_a = interner.nominal(&dummy_a);
+    const TypeId nom_b = interner.nominal(&dummy_a);
+    const TypeId nom_c = interner.nominal(&dummy_b);
+    const TypeId wrap_phi = interner.builtin_wrapper(BuiltinWrapperKind::Phi, {str_id});
+    const TypeId wrap_vec = interner.builtin_wrapper(BuiltinWrapperKind::Vec, {i32_a});
+    const TypeId clos_a = interner.closure(dummy_clos_a);
+    const TypeId clos_b = interner.closure(dummy_clos_b);
+    const bool nom_ok =
+        nom_a == nom_b && nom_a != nom_c &&
+        wrap_phi != wrap_vec &&
+        interner.builtin_wrapper(BuiltinWrapperKind::Vec, {i32_b}) == wrap_vec &&
+        clos_a != clos_b && interner.closure(dummy_clos_a) == clos_a &&
+        interner.get(nom_a)->ctor == TypeCtor::Nominal &&
+        interner.get(wrap_phi)->ctor == TypeCtor::BuiltinWrapper &&
+        interner.get(clos_a)->ctor == TypeCtor::Closure;
+    table.check("type-id/interner-nominal-wrapper-closure",
+                "Nominal, BuiltinWrapper, and Closure constructors intern canonically",
+                "true", yes(nom_ok));
+
+    const auto parsed = salus::parse(
+        "module u_type_id;\n"
+        "struct Item { value: i32; }\n"
+        "fn take(a: &Item, b: &mut Item, c: &str, d: &[i32], e: &mut [i32]) -> &Item { a }\n"
+        "fn read_cell(c: &Cell<i32>) -> i32 { c.get() }\n"
+        "fn main() {\n"
+        "    let x = Item { value: 1 };\n"
+        "    var y = Item { value: 2 };\n"
+        "    let a0 = [1 as i32; 2];\n"
+        "    var a1 = [1 as i32; 2];\n"
+        "    let r = take(&x, &mut y, \"ok\", &a0, &mut a1);\n"
+        "    let c = Cell::new(3 as i32);\n"
+        "    let _cv = read_cell(&c);\n"
+        "    let bare = 1;\n"
+        "    let _u = r.value;\n"
+        "    let _b = bare;\n"
+        "}\n");
+    const Analysis analysis = analyze(parsed);
+    const auto& take_fn = parsed.functions.at(0);
+    const auto& take_sig = analysis.signatures.at(&take_fn);
+    const auto& p0 = take_sig.params.at(0);
+    const auto& p1 = take_sig.params.at(1);
+    const auto& p2 = take_sig.params.at(2);
+    const auto& p3 = take_sig.params.at(3);
+    const auto& p4 = take_sig.params.at(4);
+    const auto& res = take_sig.result;
+    const bool sig_ok =
+        p0.is_ref() && p0.is_borrowed_value() && !p0.is_exclusive_borrow() && p0.type_id.valid() &&
+        p1.is_ref() && p1.is_exclusive_borrow() && p1.type_id.valid() && p1.type_id != p0.type_id &&
+        analysis.types.peel_ref(p1.type_id) == analysis.types.peel_ref(p0.type_id) &&
+        p2.is_ref() && p2.is_str_ref() && !p2.is_borrowed_value() && p2.is_text() && p2.type_id.valid() &&
+        p3.is_slice() && !p3.is_mutable_slice() && p3.borrow_kind() == BorrowKind::Shared &&
+        p4.is_slice() && p4.is_mutable_slice() && p4.borrow_kind() == BorrowKind::Mutable &&
+        p4.type_id != p3.type_id &&
+        res.type_id == p0.type_id;
+    table.check("type-id/analyze-signatures",
+                "Analyzed signatures populate interned TypeIds with unified Ref and Slice",
+                "true", yes(sig_ok));
+
+    const auto& main_fn = parsed.functions.at(2);
+    const salus::Statement& let_r = main_fn.body.at(4);
+    const salus::Statement& let_bare = main_fn.body.at(7);
+    const Type& r_type = analysis.locals.at(&let_r);
+    const Type& bare_type = analysis.locals.at(&let_bare);
+    const bool locals_ok =
+        r_type.type_id == res.type_id && r_type.is_borrowed_value() && !r_type.is_exclusive_borrow() &&
+        bare_type.type_id.valid() && bare_type.kind == Kind::Number && !bare_type.quantity;
+    table.check("type-id/analyze-locals-and-exprs",
+                "Analyzed locals receive canonical TypeIds and match signature borrows",
+                "true", yes(locals_ok));
+
+    const auto& cell_fn = parsed.functions.at(1);
+    const Type& cell_ref_p = analysis.signatures.at(&cell_fn).params.at(0);
+    const TypeNode* cell_ref_node = analysis.types.get(cell_ref_p.type_id);
+    const TypeNode* cell_inner_node = cell_ref_node ? analysis.types.get(cell_ref_node->inner) : nullptr;
+    const bool cell_ok =
+        cell_ref_p.is_ref() && cell_ref_p.is_cell_ref() && !cell_ref_p.is_borrowed_value() &&
+        cell_ref_node && cell_ref_node->ctor == TypeCtor::Ref &&
+        cell_inner_node && cell_inner_node->ctor == TypeCtor::BuiltinWrapper &&
+        cell_inner_node->wrapper == BuiltinWrapperKind::Cell;
+    table.check("type-id/analyze-cell-ref",
+                "&Cell<i32> unifies under Ref(Shared, BuiltinWrapper(Cell))",
+                "true", yes(cell_ok));
+
+    const std::string scalar_ref_diag = attempt([&] {
+        const auto bad = salus::parse("module u;\nfn bad(x: &i32) {}\nfn main() {}\n");
+        static_cast<void>(analyze(bad));
+        return std::string("accepted");
+    });
+    table.check("type-id/preserve-scalar-ref-reject",
+                "Scalar &i32 parameter rejection is preserved unchanged in PR 2",
+                "2:11: [E_TYPE] a shared structure parameter needs a named struct type",
+                scalar_ref_diag);
+
+    table.check("type-id/preserve-bare-int-default",
+                "Bare integer literal still defaults to f64 (Kind::Number) in Phase 2A",
+                "true", yes(bare_type.kind == Kind::Number && !bare_type.quantity));
+}
+
 } // namespace
 
 int main() {
@@ -3198,6 +3367,7 @@ int main() {
     test_test_only_and_type_aliases();
     test_stage4_features();
     test_type_expr_ast();
+    test_type_id_core();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

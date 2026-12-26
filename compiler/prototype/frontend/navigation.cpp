@@ -500,12 +500,14 @@ private:
             }
         } else if (e.kind == K::Field) {
             const auto* receiver = checked(e.args.front());
-            if (receiver && receiver->type.kind == detail::Kind::Struct) {
-                const Structure& decl = *receiver->type.structure->decl;
-                if (receiver->type.structure->tuple && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
-                else if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
-                else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
-                                   foreign_field(decl, info->field_index));
+            if (receiver) {
+                if (const auto* st = receiver->type.struct_info()) {
+                    const Structure& decl = *st->decl;
+                    if (st->tuple && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+                    else if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
+                    else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
+                                       foreign_field(decl, info->field_index));
+                }
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;

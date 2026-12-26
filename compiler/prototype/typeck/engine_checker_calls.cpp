@@ -60,10 +60,11 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
     }
     const std::string path = compact(e.text);
     capture_contextual_none(e, scope);
-    if (const auto* local = scope.find(path); local && local->closure) {
-        if (in_contract_ && local->closure->access != CaptureAccess::Read && predicate_outer_->find(path) == local)
+    if (const auto* local = scope.find(path); local && local->referent().closure) {
+        const ClosureInfo* cl = local->referent().closure;
+        if (in_contract_ && cl->access != CaptureAccess::Read && predicate_outer_->find(path) == local)
             fail(e.pos, "E_TYPE", "a contract or assert cannot call a FnMut or FnOnce closure");
-        return check_user_call(e, local->closure->body, path, scope, local->closure);
+        return check_user_call(e, cl->body, path, scope, cl);
     }
     if (local_functions_)
         if (const auto* local = local_functions_->find(path))
@@ -112,14 +113,14 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         std::vector<BorrowedPlace> borrowed_places;
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
             const Type& expected = sig.params[i];
-            const Type actual = expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
-                                expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
-                                                            check_expected(e.args[i], scope, expected);
-            if (expected.exclusive_structure) {
+            const Type actual = expected.is_exclusive_borrow() ? check_exclusive_structure_argument(e.args[i], scope) :
+                                expected.is_borrowed_value() ? check_shared_structure_argument(e.args[i], scope) :
+                                                               check_expected(e.args[i], scope, expected);
+            if (expected.is_exclusive_borrow()) {
                 info.exclusive_structure_args.resize(e.args.size());
                 info.exclusive_structure_args[i] = true;
             }
-            if (expected.shared_structure) {
+            if (expected.is_borrowed_value()) {
                 const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                     ? e.args[i].args.front()
                     : e.args[i];
@@ -128,13 +129,13 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
                     if (const auto* root_binding = scope.find(root_ptr->text)) {
                         for (const auto& prev : borrowed_places) {
                             if (prev.root == root_binding && paths_overlap(prev.path, field_path) &&
-                                (prev.exclusive || expected.exclusive_structure)) {
+                                (prev.exclusive || expected.is_exclusive_borrow())) {
                                 fail(e.args[i].pos, "E_BORROW",
                                      "cannot borrow `" + root_ptr->text +
                                          "` as mutable while it is already borrowed in the same call");
                             }
                         }
-                        borrowed_places.push_back({root_binding, field_path, expected.exclusive_structure});
+                        borrowed_places.push_back({root_binding, field_path, expected.is_exclusive_borrow()});
                     }
                 }
             }
@@ -214,7 +215,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             : (expect && match_expect(*expect)) ? &extract_expect(*expect) : nullptr;
         const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope);
         if (actual.kind == Kind::Never) return record(e, actual);
-        if (actual.shared_structure || actual.exclusive_structure)
+        if (actual.is_borrowed_value())
             fail(arg.pos, "E_BORROW", std::string(type_name) + "::new needs an owned value");
         if (expected) require_signature_type(*expected, actual, arg.pos, std::string(type_name) + " payload");
         require_storable_text(actual, arg.pos);
@@ -349,7 +350,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
                          " to a supervised child task; supervised tasks must be restartable with copyable arguments");
             }
             if (!is_send_type(pt)) {
-                const std::string ty = pt.text_view ? "&str" : type_text(pt);
+                const std::string ty = pt.is_str_ref() ? "&str" : type_text(pt);
                 fail(child.pos, "E_TYPE",
                      "cannot send non-Send type `" + ty + "` to a supervised child task");
             }
@@ -534,7 +535,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             Type target = resolve_type(arg_expr, e.pos);
             if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
             if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
-            if (target.kind == Kind::Slice || target.shared_structure || target.exclusive_structure)
+            if (target.is_borrowed_value())
                 fail(e.pos, "E_TYPE", "Phi<T> cannot wrap a borrowed or slice type");
             check_protect_constructor(e, path, scope, &target);
             info.builtin = Builtin::PhiNew;
@@ -627,7 +628,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
         const Type* expected = expected_storage ? &*expected_storage : nullptr;
         const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope, true);
         if (actual.kind == Kind::Never) return record(e, actual);
-        if (actual.shared_structure || actual.exclusive_structure)
+        if (actual.is_borrowed_value())
             fail(arg.pos, "E_BORROW", "Cell::new needs an owned value");
         if (expected) require_signature_type(*expected, actual, arg.pos, "initial value of `Cell::new`");
         require_storable_text(actual, arg.pos);
@@ -872,7 +873,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
     const Signature& sig = analysis_.signatures.at(&fn);
     // 공유 구조체를 빌리는 퓨처는 수신자와 같이 그 자리에서 기다려야 하며 폐기하거나 태스크로 보낼 수 없다.
     const bool borrows = fn.borrowed_receiver() ||
-        std::ranges::any_of(sig.params, [](const Type& t) { return t.shared_structure; });
+        std::ranges::any_of(sig.params, [](const Type& t) { return t.is_borrowed_value(); });
     info.discarded_async_call = fn.is_async && discarded_call_ == &e && !borrows && hidden == 0;
     if (fn.is_async && immediate_ != &e && !info.discarded_async_call) {
         fail(e.pos, "E_TYPE",
@@ -915,13 +916,13 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         const Type t = e.closure_invocation && e.params[i].type.name.empty()
             ? analysis_.exprs.at(&e.args[i]).type
             : i == 0 && checked_receiver ? *checked_receiver :
-            expected.kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
+            expected.referent().kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
             expected.kind == Kind::Slice ? check_expected(e.args[i], scope, expected) :
-            expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
-            expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
-            expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
-                                           : check_expected(e.args[i], scope, expected);
-        if (expected.exclusive_structure && !(i == 0 && checked_receiver)) {
+            expected.is_exclusive_borrow() ? check_exclusive_structure_argument(e.args[i], scope) :
+            expected.is_borrowed_value() ? check_shared_structure_argument(e.args[i], scope) :
+            expected.is_cell_ref() ? check_cell_reference(e.args[i], scope)
+                                   : check_expected(e.args[i], scope, expected);
+        if (expected.is_exclusive_borrow() && !(i == 0 && checked_receiver)) {
             info.exclusive_structure_args.resize(e.args.size());
             info.exclusive_structure_args[i] = true;
             if (in_contract_) {
@@ -938,7 +939,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
                 }
             }
         }
-        if (expected.shared_structure && !(i == 0 && checked_receiver)) {
+        if (expected.is_borrowed_value() && !(i == 0 && checked_receiver)) {
             const Expr& stripped = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
                 : e.args[i];
@@ -951,13 +952,13 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
                 if (const auto* root_binding = scope.find(root_ptr->text)) {
                     for (const auto& prev : borrowed_places) {
                         if (prev.root == root_binding && paths_overlap(prev.path, field_path) &&
-                            (prev.exclusive || expected.exclusive_structure)) {
+                            (prev.exclusive || expected.is_exclusive_borrow())) {
                             fail(e.args[i].pos, "E_BORROW",
                                  "cannot borrow `" + root_ptr->text +
                                      "` as mutable while it is already borrowed in the same call");
                         }
                     }
-                    borrowed_places.push_back({root_binding, field_path, expected.exclusive_structure});
+                    borrowed_places.push_back({root_binding, field_path, expected.is_exclusive_borrow()});
                 }
             }
         }
@@ -994,7 +995,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
     info.type = sig.result;
     // 반환한 형식 매개변수의 출처를 현재 호출의 실제 인자 출처로 바꾼다. 출처를
     // 확정하지 못하면 모든 대여 인자를 남긴다. 제외한 슬롯은 리로드 검사에 기록한다.
-    if (info.type.kind == Kind::Text && !borrowed_text.empty()) {
+    if (info.type.is_text() && !borrowed_text.empty()) {
         check_function_body(fn);
         for (const auto& [param, loans] : borrowed_text) {
             if (!text_bodies_.at(&fn) || std::ranges::any_of(sig.returned_text, [&](const TextLoan& loan) {
@@ -1005,14 +1006,14 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
                 info.excluded_text_sources.push_back(param);
             }
         }
-        if (!info.type.text_loans.empty()) info.type.owned_text = false;
+        if (!info.type.text_loans.empty() && info.type.is_owned_text()) info.type.owned_text = false;
     }
     if (info.type.kind == Kind::Slice && !closure) {
         bool any_borrowed = false;
         bool all_param = true;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const std::size_t param = hidden + info.argument_slot(i);
-            if (param < sig.params.size() && sig.params[param].shared_structure) {
+            if (param < sig.params.size() && sig.params[param].is_borrowed_value()) {
                 any_borrowed = true;
                 const auto it = analysis_.exprs.find(&e.args[i]);
                 if (it == analysis_.exprs.end() || (!it->second.param_borrow && it->second.type.kind != Kind::Never)) {
@@ -1295,7 +1296,7 @@ Type Checker::check_cell_method(const Expr& e, const Scope& scope) {
     const bool setter = e.text == "set";
     const bool replacer = e.text == "replace";
     const bool into_inner = e.text == "into_inner";
-    if (into_inner && recv_type.kind == Kind::CellRef)
+    if (into_inner && recv_type.is_cell_ref())
         fail(e.pos, "E_TYPE", "cannot move out of a shared Cell reference with .into_inner()");
     require_arity(e, "." + e.text, (setter || replacer) ? 1 : 0, e.args.size() - 1);
     ExprInfo info;
@@ -1335,7 +1336,7 @@ Type Checker::check_protect_constructor(const Expr& e, const std::string& path, 
     }
     if (t.kind == Kind::Never) return t;
     require_value(t, e.args[0].pos, "`" + path + "`");
-    if (t.kind == Kind::Slice || t.shared_structure || t.exclusive_structure) {
+    if (t.is_borrowed_value()) {
         fail(e.args[0].pos, "E_TYPE",
              "`" + path + "` cannot wrap a borrowed or slice type `" + type_text(t) + "`");
     }
@@ -1380,7 +1381,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             fail(e.method_type_argument->pos, "E_TYPE", "a task scope method does not take a type argument");
         return check_scope_method(e, scope, *bound);
     }
-    const Type receiver = bound && (bound->kind == Kind::CellRef || bound->shared_structure)
+    const Type receiver = bound && (bound->is_cell_ref() || bound->is_borrowed_value())
         ? check_name(target, scope, true)
         : check_expr(target, scope);
     require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
@@ -1390,35 +1391,36 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         require_arity(e, ".clone", 0, e.args.size() - 1);
         ExprInfo info;
         info.method = Method::ArcClone;
-        info.type = struct_type(*receiver.structure);
+        info.type = struct_type(*receiver.struct_info());
         return record(e, std::move(info));
     }
     const Type& target_type = arc_receiver_type(receiver);
-    if ((receiver.kind == Kind::Int32 || receiver.kind == Kind::Int64) &&
+    const Type& recv_val = receiver.referent();
+    if ((recv_val.kind == Kind::Int32 || recv_val.kind == Kind::Int64) &&
         (name == "checked_convert" || name == "round_convert"))
-        return check_integer_unit_convert(e, scope, receiver);
+        return check_integer_unit_convert(e, scope, recv_val);
     const Function* selected = receiver_method(target_type, name);
     if (e.method_type_argument && !selected)
         fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
-    if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
-        return check_float_method(e, scope, receiver);
-    if (receiver.kind == Kind::Slice)
-        return check_slice_method(e, scope, receiver);
-    if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
+    if (recv_val.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
+        return check_float_method(e, scope, recv_val);
+    if (recv_val.kind == Kind::Slice)
+        return check_slice_method(e, scope, recv_val);
+    if (recv_val.kind == Kind::Struct && recv_val.structure->vector_element &&
         (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
          name == "remove" || name == "swap_remove" || name == "retain" || name == "map" || name == "filter" ||
          name == "fold" || name == "any" || name == "all" || name == "clone"))
-        return check_vector_method(e, scope, receiver);
-    if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
+        return check_vector_method(e, scope, recv_val);
+    if (recv_val.kind == Kind::Channel && (name == "send" || name == "recv")) {
         return check_channel_method(e, scope);
     }
-    if (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) {
+    if (recv_val.kind == Kind::Atomic && (name == "load" || name == "store")) {
         return check_atomic_method(e, scope);
     }
-    if (receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) {
+    if (recv_val.kind == Kind::Cell) {
         if (name == "get" || name == "set" || name == "replace" || name == "into_inner")
             return check_cell_method(e, scope);
-        if (receiver.kind == Kind::CellRef)
+        if (receiver.is_cell_ref())
             fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get(), .set() and .replace()");
     }
     if (target_type.kind == Kind::Struct && target_type.structure->sync_kind != StructInfo::SyncKind::None) {
@@ -1468,19 +1470,17 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             auto& checked = analysis_.exprs.at(&e);
             checked.arc_receiver = shared_owner;
             if (selected->type_parameter) checked.method_template = selected;
-            if (shared_owner && (result.text_view || result.shared_structure || !result.text_loans.empty()))
+            if (shared_owner && (result.is_borrowed() || !result.text_loans.empty()))
                 fail(e.pos, "E_BORROW", "a borrow may not escape an Arc receiver method");
             return result;
         };
         if (!method.borrowed_receiver())
             return invoke(receiver);
-        Type reference = target_type;
-        reference.shared_structure = true;
-        reference.exclusive_structure = method.mutable_receiver();
-        if (reference.exclusive_structure) {
+        Type reference = with_borrow(target_type, method.mutable_receiver() ? Mutability::Mutable : Mutability::Shared);
+        if (reference.is_exclusive_borrow()) {
             const Expr& root = field_root(target);
             const auto* owner = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
-            if (!owner || !(owner->is_mutable || owner->exclusive_structure))
+            if (!owner || !(owner->is_mutable || owner->is_exclusive_borrow()))
                 fail(target.pos, "E_BORROW", "a mutable method receiver requires a named var or a mutable receiver field");
             if (in_contract_ && predicate_outer_->find(root.text) == owner)
                 fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
@@ -1489,35 +1489,32 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     }
     if (is_option(receiver) && name == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
-        check_cloneable_type(option_payload(*receiver.structure), e.pos);
+        check_cloneable_type(option_payload(*receiver.struct_info()), e.pos);
         ExprInfo info;
         info.method = Method::OptionClone;
-        info.type = struct_type(*receiver.structure);
+        info.type = struct_type(*receiver.struct_info());
         return record(e, std::move(info));
     }
-    if (receiver.kind == Kind::Phi && name == "clone") {
+    if (recv_val.kind == Kind::Phi && name == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
-        check_cloneable_type(phi_inner(receiver), e.pos, true);
+        check_cloneable_type(phi_inner(recv_val), e.pos, true);
         ExprInfo info;
         info.method = Method::PhiClone;
-        Type out = receiver;
-        out.shared_structure = false;
-        out.exclusive_structure = false;
-        info.type = std::move(out);
+        info.type = recv_val;
         return record(e, std::move(info));
     }
-    if (receiver.kind == Kind::PatientId && name == "clone") {
+    if (recv_val.kind == Kind::PatientId && name == "clone") {
         require_arity(e, ".clone", 0, e.args.size() - 1);
         ExprInfo info;
         info.method = Method::Clone;
         info.type = simple_type(Kind::PatientId);
         return record(e, std::move(info));
     }
-    if (receiver.kind == Kind::Phi && receiver.shared_structure && (name == "reveal" || name == "map")) {
+    if (recv_val.kind == Kind::Phi && receiver.is_borrowed_value() && (name == "reveal" || name == "map")) {
         fail(e.pos, "E_MOVE",
              "cannot move borrowed " + type_text(receiver) + " into `." + name + "()`; call `.clone()` first");
     }
-    if (receiver.shared_structure)
+    if (receiver.is_borrowed_value())
         fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
     // 명시한 같은 문서용 픽스처에서 가져온 명목 타입과 선택한 함수만 대상이다.
     // 일반 메서드와 지역 타입은 기존 경로로 해석한다.
@@ -1826,8 +1823,8 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     }
     if (name == "into") {
         require_arity(e, ".into", 0, args.size());
-        if (receiver.kind == Kind::Text && !receiver.owned_text) {
-            if (!expect || expect->kind != Kind::Text || !expect->owned_text)
+        if (receiver.is_text() && !receiver.is_owned_text()) {
+            if (!expect || !expect->is_owned_text())
                 fail(e.pos, "E_TYPE", ".into() on str needs an expected String type");
             return check_owned_text_copy(e, receiver);
         }
@@ -2063,7 +2060,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
                 fail(target.pos, "E_BORROW", "cannot change a Vec while it is borrowed for iteration");
         }
     }
-    if (binding && binding->shared_structure && !binding->exclusive_structure) {
+    if (binding && binding->is_borrowed_value() && !binding->is_exclusive_borrow()) {
         if (e.text == "retain")
             fail(target.pos, "E_BORROW", "cannot retain Vec elements through a shared structure reference");
         if (remove || swap_remove)
@@ -2072,7 +2069,7 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
             fail(target.pos, "E_BORROW", "cannot push into a Vec through a shared structure parameter");
         fail(target.pos, "E_BORROW", "cannot mutate a Vec through a shared structure reference");
     }
-    if (!binding || !(binding->is_mutable || binding->exclusive_structure))
+    if (!binding || !(binding->is_mutable || binding->is_exclusive_borrow()))
         fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
     if (in_contract_ && predicate_outer_->find(root.text) == binding)
         fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
@@ -2253,7 +2250,7 @@ Type Checker::check_sync_method(const Expr& e, const Scope& scope, const Type& r
                 info.type = void_type();
                 return record(e, std::move(info));
             }
-            if (shared_owner || receiver.shared_structure || receiver.exclusive_structure)
+            if (shared_owner || receiver.is_borrowed_value())
                 fail(e.pos, "E_BORROW", "cannot move out of a shared lock handle with .into_inner()");
             info.method = is_mtx ? Method::MutexIntoInner : Method::RwLockIntoInner;
             info.type = struct_type(*explicit_result(payload, lock_error_type(), e.pos));
@@ -2395,13 +2392,13 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
     const auto check_argument = [&](std::size_t param, Position at) {
         const Type& param_type = sig.params[param];
         const Kind leaf = leaf_type(param_type).kind;
-        if (param_type.shared_structure) {
+        if (param_type.is_borrowed_value()) {
             if (job && !is_sync_type(param_type))
                 fail(at, "E_TYPE",
                      "a CPU job cannot share non-Sync type `" + type_text(param_type) + "` across threads");
             fail(at, "E_BORROW", "a child task cannot capture a shared structure reference");
         }
-        if (job && leaf == Kind::CellRef)
+        if (job && param_type.is_cell_ref())
             fail(at, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
         if (job && inner.callee->params[param].type.name.find('&') != std::string::npos)
             fail(at, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
@@ -2417,7 +2414,7 @@ Type Checker::check_scope_method(const Expr& e, const Scope& scope, const Type& 
                             " to a spawned task; spawned tasks receive copies only"));
         }
         if (!job && !is_send_type(param_type)) {
-            const std::string ty = param_type.text_view ? "&str" : type_text(param_type);
+            const std::string ty = param_type.is_str_ref() ? "&str" : type_text(param_type);
             fail(at, "E_TYPE",
                  "cannot send non-Send type `" + ty + "` to a spawned task");
         }
@@ -2454,7 +2451,7 @@ struct Checker::SendSyncMemo {
 
 bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) {
     if (want_sync) {
-        if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope ||
+        if (t.kind == Kind::Cell || t.kind == Kind::TaskScope ||
             t.kind == Kind::Closure || t.kind == Kind::RawPtr || t.kind == Kind::Slice ||
             is_live_handle(t.kind) || is_sync_guard(t)) {
             return false;
@@ -2466,9 +2463,9 @@ bool Checker::eval_send_sync(const Type& t, bool want_sync, SendSyncMemo& memo) 
             return eval_send_sync(*t.element, true, memo);
         }
     } else {
-        if (t.shared_structure || t.exclusive_structure || t.text_view) return false;
-        if (t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure ||
-            t.kind == Kind::RawPtr || t.kind == Kind::Slice || is_sync_guard(t)) {
+        if (t.is_borrowed()) return false;
+        if (t.kind == Kind::TaskScope || t.kind == Kind::Closure ||
+            t.kind == Kind::RawPtr || is_sync_guard(t)) {
             return false;
         }
         if (t.kind == Kind::Cell) {

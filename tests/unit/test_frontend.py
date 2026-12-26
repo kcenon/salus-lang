@@ -71,6 +71,7 @@ EXPECTED_STDOUT = (
     "test_only_and_type_aliases: 8 passed\n"
     "stage4_ucum_and_release_hardening: 6 passed\n"
     "type_expr_ast: 10 passed\n"
+    "type_id_core: 10 passed\n"
     "OK\n"
 )
 

@@ -215,13 +215,14 @@ using coop::Halt;
 
 // 한 줄에 감사 이벤트 하나다. 백슬래시와 모든 제어 바이트를 이스케이프한다.
 std::string display(const Value& value, const Type& type) {
-    switch (type.kind) {
+    const Type& t = type.referent();
+    switch (t.kind) {
     case Kind::Float32:
-        return format_float32(value.number32) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
+        return format_float32(value.number32) + (t.unit.symbols.empty() ? "" : " " + unit_text(t.unit));
     case Kind::Number: {
         std::string s = format_number(value.number);
-        if (!type.unit.symbols.empty()) {
-            s += " " + unit_text(type.unit);
+        if (!t.unit.symbols.empty()) {
+            s += " " + unit_text(t.unit);
         }
         return s;
     }
@@ -230,15 +231,15 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Int16:
         return std::to_string(value.i16);
     case Kind::Int32:
-        return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
+        return std::to_string(value.integer) + (t.unit.symbols.empty() ? "" : " " + unit_text(t.unit));
     case Kind::Int64:
-        return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
+        return std::to_string(value.i64) + (t.unit.symbols.empty() ? "" : " " + unit_text(t.unit));
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::USize:
-        return std::to_string(unsigned_value(value, type.kind));
+        return std::to_string(unsigned_value(value, t.kind));
     case Kind::Char:
         return encode_utf8_scalar(value.ch);
     case Kind::RangeValue:
-        return display(value, type.structure->bounded_range->base);
+        return display(value, t.structure->bounded_range->base);
     case Kind::Range:
         return value.range.text();
     case Kind::Bool:
@@ -246,9 +247,9 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode: case Kind::Kcd8Code: case Kind::Kcd9Code:
         return value.text;
     case Kind::Point:
-        return format_point(type_text(type), value.xyz);
+        return format_point(type_text(t), value.xyz);
     case Kind::Affine:
-        return "Affine<" + frame_name(type.frame) + "," + frame_name(type.target) + ">::flip_xy";
+        return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">::flip_xy";
     default:
         // 검사된 프로그램에서는 도달할 수 없다. 보호된 내용을 절대 드러내지 않는다.
         return "<redacted>";
@@ -256,11 +257,12 @@ std::string display(const Value& value, const Type& type) {
 }
 
 std::string console_value(const Value& value, const Type& type) {
-    switch (type.kind) {
+    const Type& t = type.referent();
+    switch (t.kind) {
     case Kind::Int8: case Kind::Int16: case Kind::USize:
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::Int64: case Kind::RangeValue:
     case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
-        return display(value, type);
+        return display(value, t);
     case Kind::Char:
         return format_char_literal(value.ch);
     case Kind::Void: return {};
@@ -515,7 +517,7 @@ private:
         Env env;
         const auto& parameters = analysis_.signatures.at(&fn).params;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].shared_structure)
+            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].is_borrowed_value())
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
@@ -569,7 +571,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
-            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.is_borrowed_value();
             Value result;
             try {
                 Env body{&env, {}};
@@ -618,7 +620,7 @@ private:
 
     void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
         const auto local_it = analysis_.locals.find(&st);
-        const bool borrowed_local = local_it != analysis_.locals.end() && local_it->second.shared_structure;
+        const bool borrowed_local = local_it != analysis_.locals.end() && local_it->second.is_borrowed_value();
         if (!borrowed_local) adopt_at(mark, v);
         drain(mark + (!borrowed_local && v.object ? 1 : 0));
         env.locals.emplace(st.name, Local(std::move(v), mark));
@@ -659,7 +661,7 @@ private:
             }
             const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
                 analysis_.exprs.contains(&statements.back().values.front()) &&
-                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+                analysis_.exprs.at(&statements.back().values.front()).type.is_borrowed_value();
             if (!borrowed_tail) adopt_at(mark, result);
             drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             co_return result;
@@ -711,7 +713,7 @@ private:
     coop::Routine<Value> eval_return(const std::vector<Expr>& values, Env& env) {
         Value value;
         const bool borrowed = !values.empty() && analysis_.exprs.contains(&values.front()) &&
-            analysis_.exprs.at(&values.front()).type.shared_structure;
+            analysis_.exprs.at(&values.front()).type.is_borrowed_value();
         if (!values.empty()) value = co_await eval(values.front(), env);
         return_value(std::move(value), borrowed);
     }
@@ -961,7 +963,7 @@ private:
         const Expr& iterable = e.args.front();
         const Type& type = info(iterable).type;
         const bool is_slice = type.kind == Kind::Slice;
-        const bool shared = type.shared_structure;
+        const bool shared = type.is_borrowed_value();
         Value sequence = co_await eval(iterable, env);
         if (!shared) adopt_at(base, sequence);
         const std::size_t iteration = base + (sequence.object && !shared ? 1 : 0);
@@ -1017,7 +1019,7 @@ private:
         const std::size_t head = owned_.size();
         Value subject = co_await eval(e.args.front(), env);
         const bool conditional = e.kind == Expr::Kind::IfLet;
-        const bool shared = info(e.args.front()).type.shared_structure;
+        const bool shared = info(e.args.front()).type.is_borrowed_value();
         for (const MatchArm& arm : e.arms) {
             const Pattern* p = selected(arm.patterns, subject);
             if (!p) continue;
@@ -1144,7 +1146,7 @@ private:
             if (!e.args.empty()) {
                 // return과 같이 값의 소유권을 따로 보관해, 빠져나가는 블록의 정리가 값을 해제하지 않게 한다.
                 Value value = co_await eval(e.args.front(), env);
-                if (value.object && !info(e.args.front()).type.shared_structure)
+                if (value.object && !info(e.args.front()).type.is_borrowed_value())
                     break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
@@ -1168,7 +1170,7 @@ private:
         }
         case Expr::Kind::Name: {
             Value v = co_await borrow(e, env);
-            if (!meta.type.shared_structure) adopt(v); // 소유 값만 바인딩에서 이동해 나간다.
+            if (!meta.type.is_borrowed_value()) adopt(v); // 소유 값만 바인딩에서 이동해 나간다.
             co_return v;
         }
         case Expr::Kind::Field: {
@@ -1248,8 +1250,8 @@ private:
             if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Slice || meta.slice_source != ExprInfo::SliceSource::None)
                     co_return co_await eval_slice_borrow(e, meta, env);
-                if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
-                if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
+                if (meta.type.is_str_ref() || meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
+                if (meta.type.is_borrowed_value()) co_return co_await borrow(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
                 reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;
@@ -1519,7 +1521,7 @@ private:
     }
 
     Value read_indexed_element(const Expr& e, const Value& receiver, std::int32_t index) {
-        const Type& sequence = info(e.args[0]).type;
+        const Type& sequence = info(e.args[0]).type.referent();
         if (sequence.kind == Kind::Slice) {
             return read_slice_element(e, *receiver.slice, index);
         }
@@ -1568,7 +1570,7 @@ private:
                 return;
             }
             const std::int32_t idx = indices[k];
-            const Type& seq_type = info(step.args.front()).type;
+            const Type& seq_type = info(step.args.front()).type.referent();
             if (seq_type.kind == Kind::Slice) {
                 const auto& sl = *containers[k].slice;
                 if (idx < 0 || idx >= sl.length) {
@@ -1641,7 +1643,7 @@ private:
                                operand.args[1].kind == Expr::Kind::Range;
         const Expr& base = has_range ? operand.args[0] : operand;
         const bool is_mut = e.text == "&mut";
-        const Type& base_type = info(base).type;
+        const Type& base_type = info(base).type.referent();
         Value base_val;
         if (is_mut && base_type.kind == Kind::Array && !is_owned(base_type)) {
             const Expr* root_expr = nullptr;
@@ -1812,7 +1814,7 @@ private:
                 else value = co_await eval(arg, env);
                 scalars[i] = value.integer;
                 if (value.object) resources[i] = value.object->resource.get();
-                if (info(arg).type.kind == Kind::Text) {
+                if (info(arg).type.is_text()) {
                     if (!has_text) { text = value.text; has_text = true; }
                     else extra = value.text;
                 }
@@ -2121,7 +2123,7 @@ private:
             eval_args.reserve(e.args.size());
             for (const Expr& arg : e.args) {
                 const Type& arg_type = info(arg).type;
-                if (arg_type.shared_structure) {
+                if (arg_type.is_borrowed_value()) {
                     eval_args.push_back(co_await borrow(arg, env));
                 } else {
                     eval_args.push_back(co_await eval(arg, env));
@@ -2143,12 +2145,12 @@ private:
                 }
             };
             salus::native::CryptoArgKind res_kind = salus::native::CryptoArgKind::Text;
-            if (to_crypto_kind(meta.type.kind, res_kind)) {
+            if (to_crypto_kind(meta.type.referent().kind, res_kind)) {
                 std::vector<salus::native::BuiltinCryptoArg> crypto_args(eval_args.size());
                 bool args_ok = true;
                 for (std::size_t i = 0; i < eval_args.size(); ++i) {
                     salus::native::CryptoArgKind ak = salus::native::CryptoArgKind::Text;
-                    if (!to_crypto_kind(info(e.args[i]).type.kind, ak)) {
+                    if (!to_crypto_kind(info(e.args[i]).type.referent().kind, ak)) {
                         args_ok = false;
                         break;
                     }
@@ -2187,7 +2189,7 @@ private:
             const Expr& arg = e.args[i];
             Value value;
             const Type& type = info(arg).type;
-            if ((i == 0 && meta.callee->borrowed_receiver()) || (type.kind == Kind::Closure && type.shared_structure) ||
+            if ((i == 0 && meta.callee->borrowed_receiver()) || (type.is_ref() && type.referent().kind == Kind::Closure) ||
                 (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
             if (i == 0 && meta.arc_receiver) {
@@ -2207,12 +2209,12 @@ private:
         for (std::size_t i = 0; i < hidden; ++i) {
             auto& captured = captures->slots[i];
             const Type& parameter = signature.params[i];
-            if (parameter.kind == Kind::CellRef) {
+            if (parameter.is_cell_ref()) {
                 Value reference;
                 reference.cell_box = captured.object;
                 args[i] = std::move(reference);
             } else {
-                args[i] = consume && !parameter.shared_structure ? take_field(captured) : captured;
+                args[i] = consume && !parameter.is_borrowed_value() ? take_field(captured) : captured;
             }
         }
         if (meta.discarded_async_call) co_return Value{};
@@ -2221,7 +2223,8 @@ private:
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
-    coop::Routine<Value> clone_runtime_value(Value src, Type type, Position pos) {
+    coop::Routine<Value> clone_runtime_value(Value src, const Type& raw_type, Position pos) {
+        const Type& type = raw_type.referent();
         if (type.kind == Kind::Phi) {
             if (!type.element) co_return src;
             co_return co_await clone_runtime_value(std::move(src), *type.element, pos);
@@ -2966,7 +2969,8 @@ private:
         return equal == (op == "==");
     }
 
-    static bool equal_values(const Type& type, const Value& left, const Value& right) {
+    static bool equal_values(const Type& raw_type, const Value& left, const Value& right) {
+        const Type& type = raw_type.referent();
         if (is_option(type)) {
             const auto tag = left.object->slots.front().integer;
             if (tag != right.object->slots.front().integer) return false;
@@ -3145,7 +3149,7 @@ private:
                             (meta.builtin == Builtin::LiveIo && live_io::is_async_socket_op(meta.live_op))) {
                             ok = false;
                         }
-                        if (meta.type.kind == Kind::Cell || meta.type.kind == Kind::CellRef ||
+                        if (meta.type.kind == Kind::Cell || meta.type.is_cell_ref() ||
                             meta.type.kind == Kind::Channel || meta.type.kind == Kind::Slice ||
                             meta.slice_source != ExprInfo::SliceSource::None) {
                             ok = false;
@@ -3226,7 +3230,7 @@ private:
         Env env;
         const auto& parameters = analysis_.signatures.at(&fn).params;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].shared_structure)
+            if (!fn.params[i].type.is_live_handle_borrow() && !parameters[i].is_borrowed_value())
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
@@ -3245,7 +3249,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
-            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.is_borrowed_value();
             Value result;
             try {
                 Env body{&env, {}};
@@ -3316,7 +3320,7 @@ private:
                 case Statement::Kind::Return: {
                     Value value;
                     const bool borrowed = !st.values.empty() && analysis_.exprs.contains(&st.values.front()) &&
-                        analysis_.exprs.at(&st.values.front()).type.shared_structure;
+                        analysis_.exprs.at(&st.values.front()).type.is_borrowed_value();
                     if (!st.values.empty()) value = eval_sync(st.values.front(), env);
                     return_value(std::move(value), borrowed);
                 }
@@ -3327,7 +3331,7 @@ private:
             }
             const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
                 analysis_.exprs.contains(&statements.back().values.front()) &&
-                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+                analysis_.exprs.at(&statements.back().values.front()).type.is_borrowed_value();
             if (!borrowed_tail) adopt_at(mark, result);
             drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             return result;
@@ -3396,7 +3400,7 @@ private:
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
         const Type& type = info(iterable).type;
-        const bool shared = type.shared_structure;
+        const bool shared = type.is_borrowed_value();
         Value sequence = eval_sync(iterable, env);
         if (!shared) adopt_at(base, sequence);
         const std::size_t iteration = base + (sequence.object && !shared ? 1 : 0);
@@ -3462,7 +3466,7 @@ private:
         const std::size_t head = owned_.size();
         Value subject = eval_sync(e.args.front(), env);
         const bool conditional = e.kind == Expr::Kind::IfLet;
-        const bool shared = info(e.args.front()).type.shared_structure;
+        const bool shared = info(e.args.front()).type.is_borrowed_value();
         for (const MatchArm& arm : e.arms) {
             const Pattern* p = selected(arm.patterns, subject);
             if (!p) continue;
@@ -3583,7 +3587,7 @@ private:
                 ? borrow_sync(arg, env)
                 : eval_sync(arg, env);
             scalars[i] = value.integer;
-            if (info(arg).type.kind == Kind::Text) {
+            if (info(arg).type.is_text()) {
                 if (!has_text) { text = std::move(value.text); has_text = true; }
                 else extra = std::move(value.text);
             }
@@ -3636,7 +3640,7 @@ private:
             for (std::size_t i = 0; i < e.args.size(); ++i) {
                 const Expr& arg = e.args[i];
                 const Type& type = info(arg).type;
-                if ((i == 0 && meta.callee->borrowed_receiver()) || (type.kind == Kind::Closure && type.shared_structure) ||
+                if ((i == 0 && meta.callee->borrowed_receiver()) || (type.is_ref() && type.referent().kind == Kind::Closure) ||
                     (i < meta.borrowed_args.size() && meta.borrowed_args[i])) {
                     args[meta.argument_slot(i)] = borrow_sync(arg, env);
                 } else {
@@ -3698,7 +3702,7 @@ private:
         }
         case Expr::Kind::Name: {
             Value v = borrow_sync(e, env);
-            if (!meta.type.shared_structure) adopt(v);
+            if (!meta.type.is_borrowed_value()) adopt(v);
             return v;
         }
         case Expr::Kind::Field: {
@@ -3729,7 +3733,7 @@ private:
         case Expr::Kind::Break:
             if (!e.args.empty()) {
                 Value value = eval_sync(e.args.front(), env);
-                if (value.object && !info(e.args.front()).type.shared_structure)
+                if (value.object && !info(e.args.front()).type.is_borrowed_value())
                     break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
@@ -3739,7 +3743,7 @@ private:
         case Expr::Kind::Return: {
             Value value;
             const bool borrowed = !e.args.empty() && analysis_.exprs.contains(&e.args.front()) &&
-                analysis_.exprs.at(&e.args.front()).type.shared_structure;
+                analysis_.exprs.at(&e.args.front()).type.is_borrowed_value();
             if (!e.args.empty()) value = eval_sync(e.args.front(), env);
             return_value(std::move(value), borrowed);
         }
@@ -3757,8 +3761,8 @@ private:
         }
         case Expr::Kind::Unary: {
             if (e.text == "&" || e.text == "&mut") {
-                if (meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
-                if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
+                if (meta.type.is_str_ref() || meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
+                if (meta.type.is_borrowed_value()) return borrow_sync(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
                 reference.cell_box = owner.cell_box ? owner.cell_box : owner.object;

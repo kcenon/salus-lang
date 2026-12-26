@@ -2669,6 +2669,10 @@ inline bool is_owned_completion_type(const salus::detail::Type& type) {
     using salus::detail::Kind;
     const salus::detail::Type* cur = &type;
     while (cur->kind == Kind::Array && cur->element) cur = cur->element.get();
+    if (cur->kind == Kind::Ref) {
+        if (cur->is_cell_ref() || cur->is_str_ref()) return false;
+        cur = &cur->referent();
+    }
     return cur->owned_text || cur->kind == Kind::Phi || cur->kind == Kind::PatientId ||
            cur->kind == Kind::Struct || cur->kind == Kind::Cell ||
            cur->kind == Kind::Closure || cur->kind == Kind::Bytes ||
@@ -2676,11 +2680,12 @@ inline bool is_owned_completion_type(const salus::detail::Type& type) {
            cur->kind == Kind::Terminal || cur->kind == Kind::StrMap;
 }
 
-inline bool is_cloneable_completion_type(const salus::detail::Type& type, const salus::detail::Analysis& analysis,
+inline bool is_cloneable_completion_type(const salus::detail::Type& raw_type, const salus::detail::Analysis& analysis,
                                          bool phi_context = false, int depth = 0) {
     using salus::detail::Kind;
     using salus::detail::StructInfo;
     if (depth > 8) return false;
+    const salus::detail::Type& type = raw_type.referent();
     if (type.kind == Kind::PatientId) return true;
     if (type.kind == Kind::Phi) {
         return !type.element || is_cloneable_completion_type(*type.element, analysis, true, depth + 1);
@@ -2710,8 +2715,9 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
     if (depth > 2) return;
     using salus::detail::Kind;
     using salus::detail::StructInfo;
-    if (type.kind == Kind::Struct && type.structure) {
-        const StructInfo* st = type.structure;
+    const salus::detail::Type& val = type.referent();
+    if (val.kind == Kind::Struct && val.structure) {
+        const StructInfo* st = val.structure;
         if (st->vector_element) {
             const std::string elem = salus::detail::type_spelling(*st->vector_element);
             push("len", 2, "fn len(&self) -> i32");
@@ -2818,13 +2824,13 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         }
         return;
     }
-    switch (type.kind) {
+    switch (val.kind) {
     case Kind::Phi:
-        if (!type.shared_structure) {
+        if (!type.is_borrowed_value()) {
             push("reveal", 2, "fn reveal(self, reason: str)");
             push("map", 2, "fn map(self, f) -> Phi");
         }
-        if (!type.element || is_cloneable_completion_type(*type.element, analysis, true)) {
+        if (!val.element || is_cloneable_completion_type(*val.element, analysis, true)) {
             push("clone", 2, "fn clone(&self) -> Self");
         }
         break;
@@ -2832,11 +2838,10 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         push("clone", 2, "fn clone(&self) -> PatientId");
         break;
     case Kind::Cell:
-    case Kind::CellRef:
         push("get", 2, "fn get(&self)");
         push("set", 2, "fn set(&self, value) -> void");
         push("replace", 2, "fn replace(&self, value)");
-        if (type.kind == Kind::Cell) push("into_inner", 2, "fn into_inner(self)");
+        if (!type.is_cell_ref()) push("into_inner", 2, "fn into_inner(self)");
         break;
     case Kind::Atomic:
         push("load", 2, "fn load(&self) -> i32");
@@ -2853,7 +2858,7 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         break;
     case Kind::Number:
     case Kind::Float32: {
-        const std::string sp = salus::detail::type_spelling(type);
+        const std::string sp = salus::detail::type_spelling(val);
         push("min", 2, "fn min(self, other: " + sp + ") -> " + sp);
         push("max", 2, "fn max(self, other: " + sp + ") -> " + sp);
         push("is_nan", 2, "fn is_nan(self) -> bool");
@@ -2867,14 +2872,14 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
         break;
     case Kind::Array:
         push("len", 2, "fn len(&self) -> i32");
-        if (!type.element || !is_owned_completion_type(*type.element)) {
-            push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(type));
+        if (!val.element || !is_owned_completion_type(*val.element)) {
+            push("clone", 2, "fn clone(&self) -> " + salus::detail::type_spelling(val));
         }
         break;
     case Kind::Slice:
         push("len", 2, "fn len(&self) -> i32");
         push("is_empty", 2, "fn is_empty(&self) -> bool");
-        if (!type.element || !is_owned_completion_type(*type.element)) {
+        if (!val.element || !is_owned_completion_type(*val.element)) {
             push("get", 2, "fn get(&self, index: i32) -> Option");
             push("first", 2, "fn first(&self) -> Option");
             push("last", 2, "fn last(&self) -> Option");

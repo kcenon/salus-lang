@@ -16,7 +16,8 @@ namespace {
 }
 
 // 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
-std::string unit_suffix(const detail::Type& type) {
+std::string unit_suffix(const detail::Type& raw) {
+    const detail::Type& type = raw.referent();
     const auto& unit = type.kind == detail::Kind::RangeValue ? type.structure->bounded_range->base.unit : type.unit;
     if (!unit.symbols.empty()) return unit_text(unit);
     return {};
@@ -50,7 +51,9 @@ public:
             i32_type.kind = Kind::Int32;
             return lower(type.element ? *type.element : i32_type, pos);
         }
-        case Kind::CellRef: return Type::CellRef;
+        case Kind::Ref:
+            if (type.is_cell_ref()) return Type::CellRef;
+            return type.element ? lower(*type.element, pos) : Type::Unit;
         case Kind::Int8: return Type::I8;
         case Kind::Int16: return Type::I16;
         case Kind::UInt8: return Type::U8;
@@ -64,10 +67,11 @@ public:
             const Type mir_elem = lower(elem, pos);
             const std::string elem_unit = unit_suffix(elem);
             const bool elem_protected = detail::is_protected_type(elem);
+            const bool mut_slice = type.is_mutable_slice();
             const auto [it, added] =
-                slices_.try_emplace({mir_elem, elem_unit, elem_protected, type.mutable_slice}, module_.slices.size());
+                slices_.try_emplace({mir_elem, elem_unit, elem_protected, mut_slice}, module_.slices.size());
             if (added) {
-                module_.slices.push_back(SliceShape{mir_elem, elem_unit, elem_protected, type.mutable_slice});
+                module_.slices.push_back(SliceShape{mir_elem, elem_unit, elem_protected, mut_slice});
             }
             return {Type::Slice, it->second};
         }
@@ -419,8 +423,8 @@ private:
         }
         for (const Contract& clause : decl.contracts)
             if (clause.kind == Contract::Kind::Post) has_post_ = true;
-        const bool owned_result = types_.owns(fn_.result) && !signature.result.shared_structure;
-        if (has_post_ || owned_result) result_ = slot(fn_.result, signature.result.shared_structure);
+        const bool owned_result = types_.owns(fn_.result) && !signature.result.is_borrowed_value();
+        if (has_post_ || owned_result) result_ = slot(fn_.result, signature.result.is_borrowed_value());
         if (owned_result) {
             fn_.protected_result = result_;
             active_.clear(); // 본문 정리와 사후조건을 거치는 동안 유지된다.
@@ -434,7 +438,7 @@ private:
              analysis_.exprs.at(&decl.body.back().values.front()).type.kind == detail::Kind::Void);
         Index tail = statements(
             decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos,
-            !implicit_ok && signature.result.shared_structure);
+            !implicit_ok && signature.result.is_borrowed_value());
         if (live_) {
             const Position pos = decl.body.empty() ? decl.pos : decl.body.back().pos;
             if (implicit_ok) tail = make_variant(fn_.result, 0, {}, pos);
@@ -769,7 +773,7 @@ private:
         if (sequence.kind == detail::Kind::Never) return expression(iterable, scope);
         const bool range = sequence.kind == detail::Kind::Range;
         const bool is_slice = sequence.kind == detail::Kind::Slice;
-        const bool shared = sequence.shared_structure;
+        const bool shared = sequence.is_borrowed_value();
 
         const Index base = active_.size();
         Index snapshot = shared ? none : slot(types_.lower(sequence, iterable.pos));
@@ -811,9 +815,10 @@ private:
             Scope body{&scope, {}};
             step_bounded_loop(e, bound_slots);
             const auto& patterns = e.arms.front().patterns;
+            const detail::Type& seq_val = sequence.referent();
             const detail::Type* element =
-                is_slice ? sequence.element.get()
-                         : (shared ? &*sequence.structure->vector_element : sequence.element.get());
+                is_slice ? seq_val.element.get()
+                         : (shared ? &*seq_val.structure->vector_element : seq_val.element.get());
             const Type element_type = range ? Type(Type::I32) : types_.lower(*element, e.pos);
             // 소유 반복에서는 바인딩 슬롯이 임시 원소보다 오래 살아야 한다.
             const bool borrowed_elements = shared || is_slice;
@@ -1062,7 +1067,7 @@ private:
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& mapper = *info.closure;
-        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Type out_elem = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
@@ -1099,6 +1104,9 @@ private:
     static bool is_owned_detail(const detail::Type& type) {
         const detail::Type* cur = &type;
         while (cur->kind == detail::Kind::Array && cur->element) cur = cur->element.get();
+        if (cur->kind == detail::Kind::Ref) {
+            return !cur->is_cell_ref() && !cur->is_str_ref() && cur->element && is_owned_detail(*cur->element);
+        }
         return cur->owned_text || cur->kind == detail::Kind::Phi || cur->kind == detail::Kind::PatientId ||
                cur->kind == detail::Kind::Struct || cur->kind == detail::Kind::Cell ||
                cur->kind == detail::Kind::Closure || cur->kind == detail::Kind::Bytes ||
@@ -1106,7 +1114,8 @@ private:
                cur->kind == detail::Kind::Terminal || cur->kind == detail::Kind::StrMap;
     }
 
-    Index emit_clone_value(Index src_slot, const detail::Type& type, Position pos) {
+    Index emit_clone_value(Index src_slot, const detail::Type& raw_type, Position pos) {
+        const detail::Type& type = raw_type.referent();
         if (type.kind == detail::Kind::Phi) {
             if (!type.element) {
                 const Index out = slot(Type::Phi);
@@ -1211,7 +1220,7 @@ private:
         const Index out_vec = slot(out_vec_type);
         append(Op::MakeStruct, e.pos, out_vec, {});
         const auto& predicate = *info.closure;
-        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1459,7 +1468,7 @@ private:
         const Index one = integer(Type::I32, 1, e.pos);
         const Index last = slot(Type::I32);
         fn_.code[append(Op::Binary, e.pos, last, {len, one})].text = "-";
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Index removed = slot(elem_type);
         append(Op::VecRemove, e.pos, removed, {vector, last});
         const Index some_val = make_variant(result_type, 0, {removed}, e.pos);
@@ -1570,7 +1579,7 @@ private:
                                operand.args[1].kind == Expr::Kind::Range;
         const Expr& base = has_range ? operand.args[0] : operand;
         const bool is_mut = e.text == "&mut";
-        const detail::Type& base_detail = analysis_.exprs.at(&base).type;
+        const detail::Type& base_detail = analysis_.exprs.at(&base).type.referent();
         const Type base_mir = types_.lower(base_detail, base.pos);
         Index base_slot = none;
         if (base.kind == Expr::Kind::Name) {
@@ -1601,7 +1610,7 @@ private:
                 } else {
                     indices[k] = expression(step.args[1], scope);
                     if (!live_) return none;
-                    const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                    const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                     const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
                                     : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
                                            ? Op::VecIndex
@@ -1621,7 +1630,7 @@ private:
                             step_info.field_index;
                         break;
                     }
-                    const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                    const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                     if (seq.kind == detail::Kind::Slice) {
                         append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
                         break;
@@ -1649,7 +1658,7 @@ private:
                     if (step.kind == Expr::Kind::Field) {
                         fn_.code[append(Op::Field, step.pos, next_slot, {cur})].target = step_info.field_index;
                     } else {
-                        const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                        const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                         const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
                                         : (seq.kind == detail::Kind::Struct && seq.structure->vector_element
                                                ? Op::VecIndex
@@ -1703,7 +1712,7 @@ private:
     Index vector_clear(const Expr& e, Scope& scope) {
         const Index vector = expression(e.args.front(), scope, true);
         if (!live_) return none;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Index zero = integer(Type::I32, 0, e.pos);
         const Index one = integer(Type::I32, 1, e.pos);
         const Index head = fn_.code.size();
@@ -1731,7 +1740,7 @@ private:
         const Index acc = slot(acc_type);
         copy(acc, init_val, e.pos);
         const auto& cb = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1771,7 +1780,7 @@ private:
         const Index res = slot(Type::Bool);
         fn_.code[append(Op::Boolean, e.pos, res)].integer = !is_any ? 1 : 0;
         const auto& predicate = *info.closure;
-        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type elem_type = types_.lower(*analysis_.exprs.at(&e.args.front()).type.referent().structure->vector_element, e.pos);
         const Index index = slot(Type::I32);
         const Index one = slot(Type::I32);
         const Index end = slot(Type::I32);
@@ -1873,7 +1882,7 @@ private:
                     continue;
                 }
             }
-            const bool borrowed_let = st.kind == Statement::Kind::Let && analysis_.locals.at(&st).shared_structure;
+            const bool borrowed_let = st.kind == Statement::Kind::Let && analysis_.locals.at(&st).is_borrowed_value();
             if (st.kind == Statement::Kind::Let && !borrowed_let) {
                 const auto& init = st.values.front();
                 const auto& local_type = analysis_.locals.at(&st);
@@ -2031,7 +2040,8 @@ private:
         return pattern_tag(analysis_.exprs.at(&init).type, subject, init.pos);
     }
 
-    Index pattern_tag(const detail::Type& t, Index subject, Position pos) {
+    Index pattern_tag(const detail::Type& raw_t, Index subject, Position pos) {
+        const detail::Type& t = raw_t.referent();
         if (t.kind != detail::Kind::Struct || t.structure->variants.empty()) return subject;
         const Index tag = slot(Type::I32);
         fn_.code[append(Op::Field, pos, tag, {subject})].target = 0;
@@ -2114,7 +2124,7 @@ private:
 
     Index match(const Expr& e, Scope& scope, Type type, bool borrowed_result = false) {
         const bool conditional = e.kind == Expr::Kind::IfLet;
-        const bool shared = analysis_.exprs.at(&e.args.front()).type.shared_structure;
+        const bool shared = analysis_.exprs.at(&e.args.front()).type.is_borrowed_value();
         Index result = conditional ? slot(type, borrowed_result) : none;
         const Index head = active_.size();
         const Index subject = expression(e.args.front(), scope);
@@ -2474,7 +2484,8 @@ private:
         return result;
     }
 
-    void emit_value_equal(const detail::Type& type, Index a, Index b, Index result, Position pos, bool equal_op) {
+    void emit_value_equal(const detail::Type& raw_type, Index a, Index b, Index result, Position pos, bool equal_op) {
+        const detail::Type& type = raw_type.referent();
         if (detail::is_unit_enum(type)) {
             const Index ta = pattern_tag(type, a, pos);
             const Index tb = pattern_tag(type, b, pos);
@@ -2634,7 +2645,7 @@ private:
                 const Expr& base = e.args.back();
                 const Index source = expression(base, scope, true);
                 if (!live_) return none;
-                const auto& layout = analysis_.exprs.at(&base).type.structure->fields;
+                const auto& layout = analysis_.exprs.at(&base).type.referent().structure->fields;
                 for (const auto index : meta.inherited_fields) {
                     const Type field_type = types_.lower(layout.at(index), base.pos);
                     const Index field = slot(field_type);
@@ -2691,7 +2702,7 @@ private:
         switch (e.kind) {
         case K::Block: {
             Scope local{&scope, {}};
-            return statements(e.body, local, type, e.pos, meta.type.shared_structure);
+            return statements(e.body, local, type, e.pos, meta.type.is_borrowed_value());
         }
         case K::Assign: {
             const Expr& target = e.args.front();
@@ -2722,7 +2733,7 @@ private:
                     } else {
                         indices[k] = expression(step.args[1], scope);
                         if (!live_) return none;
-                        const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                        const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                         const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
                             : ((seq.kind == detail::Kind::Struct && seq.structure->vector_element)
                                 ? Op::VecIndex : Op::IndexArray);
@@ -2736,7 +2747,7 @@ private:
                 Index left = none;
                 if (e.text != "=") {
                     left = slot(bound, true);
-                    const auto& seq = analysis_.exprs.at(&target.args.front()).type;
+                    const auto& seq = analysis_.exprs.at(&target.args.front()).type.referent();
                     const Op get_op = seq.kind == detail::Kind::Slice ? Op::SliceIndex
                         : ((seq.kind == detail::Kind::Struct && seq.structure->vector_element)
                             ? Op::VecIndex : Op::IndexArray);
@@ -2757,7 +2768,7 @@ private:
                         fn_.code[append(Op::StoreField, e.pos, none, {containers[k], written})].target = step_info.field_index;
                         break;
                     }
-                    const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                    const auto& seq = analysis_.exprs.at(&step.args.front()).type.referent();
                     if (seq.kind == detail::Kind::Slice) {
                         append(Op::SliceSet, step.pos, none, {containers[k], indices[k], written});
                         break;
@@ -2808,24 +2819,24 @@ private:
             append(Op::Bind, e.pos, local, {value});
             return none;
         }
-        case K::If: return branch(e, scope, type, meta.type.shared_structure);
+        case K::If: return branch(e, scope, type, meta.type.is_borrowed_value());
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
-        case K::Loop: return loop_expression(e, scope, type, meta.type.shared_structure);
+        case K::Loop: return loop_expression(e, scope, type, meta.type.is_borrowed_value());
         case K::Break: case K::Continue: return loop_jump(e, scope);
         case K::Return: {
             const Index value = e.args.empty() ? none : expression(e.args.front(), scope);
             if (live_) exit(value, e.pos);
             return none;
         }
-        case K::Match: case K::IfLet: return match(e, scope, type, meta.type.shared_structure);
+        case K::Match: case K::IfLet: return match(e, scope, type, meta.type.is_borrowed_value());
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
             // Copy var를 쓸 수 있는 이후 피연산자를 평가하기 전에 그 값을 포착한다.
-            if (types_.owns(type) ? !borrow && !meta.type.shared_structure : meta.mutable_binding) {
+            if (types_.owns(type) ? !borrow && !meta.type.is_borrowed_value() : meta.mutable_binding) {
                 const Index value = slot(type);
                 copy(value, *local, e.pos);
                 return value;
@@ -2878,7 +2889,7 @@ private:
             if (meta.type.kind == detail::Kind::Slice ||
                 meta.slice_source != detail::ExprInfo::SliceSource::None)
                 return lower_slice_borrow(e, scope, meta);
-            if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
+            if (meta.type.is_text() || meta.type.is_borrowed_value())
                 return expression(e.args.front(), scope, true);
             const Index local = *scope.find(e.args.front().text);
             if (fn_.slots.at(local) == Type::CellRef) return local; // 캡처한 Cell의 기존 저장 위치다.
@@ -3041,11 +3052,11 @@ private:
             Index value = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;
             if (n == 0 && meta.arc_receiver) {
-                const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type;
+                const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type.referent();
                 while (inside->kind == detail::Kind::Struct && inside->structure->arc) {
                     const Index box = slot(fn_.slots.at(value), true);
                     append(Op::ArcBorrow, e.pos, box, {value});
-                    inside = &inside->structure->fields.front();
+                    inside = &inside->structure->fields.front().referent();
                     value = slot(types_.lower(*inside, e.pos), true);
                     fn_.code[append(Op::Field, e.pos, value, {box})].target = 0;
                 }
@@ -3068,13 +3079,13 @@ private:
             const auto* storage = boxed ? nullptr : &closure_slots_.at(meta.closure);
             const auto& signatures = analysis_.signatures.at(meta.callee).params;
             for (Index i = 0; i < hidden; ++i) {
-                if (signatures[i].kind == detail::Kind::CellRef) {
+                if (signatures[i].is_cell_ref()) {
                     const Index address = slot(Type::CellRef);
                     fn_.code[append(Op::CellAddress, e.pos, address, {boxed ? environment : (*storage)[i]})].target = boxed ? i : none;
                     args[i] = address;
                 } else if (boxed) {
                     const Type parameter = types_.lower(signatures[i], e.pos);
-                    const bool take = consume && types_.owns(parameter) && !signatures[i].shared_structure;
+                    const bool take = consume && types_.owns(parameter) && !signatures[i].is_borrowed_value();
                     const Index value = slot(parameter, !take);
                     fn_.code[append(take ? Op::TakeField : Op::Field, e.pos, value, {environment})].target = i;
                     args[i] = value;
@@ -3098,7 +3109,7 @@ private:
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
-            const auto& sequence = analysis_.exprs.at(&e.args.front()).type;
+            const auto& sequence = analysis_.exprs.at(&e.args.front()).type.referent();
             op = sequence.kind == detail::Kind::Slice ? Op::SliceIndex
                 : (sequence.kind == detail::Kind::Struct && sequence.structure->vector_element ? Op::VecIndex : Op::IndexArray);
         } else if (e.kind == K::Binary &&
@@ -3273,7 +3284,7 @@ private:
             }
         }
         const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex ||
-                                         op == Op::SliceIndex || meta.type.shared_structure);
+                                         op == Op::SliceIndex || meta.type.is_borrowed_value());
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
         if (meta.builtin == B::TextParseI32Ok || meta.builtin == B::TextParseI32) i.integer = 3;
@@ -3345,7 +3356,7 @@ void collect_param_ranges(const detail::Signature& sig, Function& fn) {
     const Index count = std::min<Index>(fn.parameters, sig.params.size());
     for (Index i = 0; i < count; ++i) {
         const auto& param = sig.params[i];
-        if (param.shared_structure || param.exclusive_structure ||
+        if (param.is_borrowed_value() ||
             param.kind != detail::Kind::RangeValue || !param.structure || !param.structure->bounded_range) {
             continue;
         }
@@ -3411,8 +3422,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         decl.name = name;
         for (const auto& p : sig.params) {
             decl.params.push_back(types.lower(p, Position{}));
-            decl.param_borrowed.push_back(p.shared_structure);
-            decl.param_exclusive.push_back(p.exclusive_structure);
+            decl.param_borrowed.push_back(p.is_borrowed_value());
+            decl.param_exclusive.push_back(p.is_exclusive_borrow());
         }
         decl.result = types.lower(sig.result, Position{});
         module.externs.push_back(std::move(decl));
@@ -3451,7 +3462,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
                                !f.is_test_only);
         fn.block_local = f.local;
         fn.method_specialization = f.type_parameter.has_value();
-        fn.result_borrowed = sig.result.shared_structure;
+        fn.result_borrowed = sig.result.is_borrowed_value();
         fn.is_async = f.is_async;
         fn.phi_map_body = std::ranges::any_of(analysis.closures, [&](const auto& c) {
             return c->is_phi_map && &c->body == &f;
@@ -3460,7 +3471,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
-            if (types.owns(type) && !f.name.starts_with('~') && !sig.params[i].shared_structure &&
+            if (types.owns(type) && !f.name.starts_with('~') && !sig.params[i].is_borrowed_value() &&
                 !f.params[i].type.is_live_handle_borrow())
                 fn.owners.push_back(i);
         }
@@ -3493,7 +3504,7 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
         fn.method_specialization = decl->type_parameter.has_value();
-        fn.result_borrowed = signature.result.shared_structure;
+        fn.result_borrowed = signature.result.is_borrowed_value();
         fn.is_async = decl->is_async;
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));

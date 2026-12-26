@@ -612,8 +612,8 @@ private:
         case Kind::Int64:
         case Kind::UInt64:
         case Kind::Number:
-        case Kind::CellRef:
         case Kind::RawPtr:
+        case Kind::Ref:
             return {false, 8, 8};
         case Kind::Slice:
             return {false, 16, 8};
@@ -770,7 +770,7 @@ bool is_runtime_owned_array(const detail::Type& type) {
 }
 
 bool contains_boxed_option_clone(StaticClassCBoxClassifier& classifier, const detail::Type& t) {
-    const detail::Type* cur = &t;
+    const detail::Type* cur = &t.referent();
     while (cur->kind == Kind::Phi && cur->element) cur = cur->element.get();
     return cur->kind == Kind::Struct && cur->structure && cur->structure->optional &&
            classifier.is_boxed(*cur);
@@ -991,11 +991,12 @@ InitCloneHit find_init_element_clone_callee(const detail::Type& type,
                                             const OriginFn& origin_of,
                                             std::unordered_set<const detail::StructInfo*>& seen,
                                             bool in_implicit_loop = false) {
-    if (type.kind == Kind::Phi && type.element) {
-        return find_init_element_clone_callee(*type.element, analysis, origin_of, seen, in_implicit_loop);
+    const detail::Type& base = type.referent();
+    if (base.kind == Kind::Phi && base.element) {
+        return find_init_element_clone_callee(*base.element, analysis, origin_of, seen, in_implicit_loop);
     }
-    if (type.kind != Kind::Struct || !type.structure) return {};
-    const auto* s = type.structure;
+    if (base.kind != Kind::Struct || !base.structure) return {};
+    const auto* s = base.structure;
     if (!seen.insert(s).second) return {};
     if (s->vector_element) {
         return find_init_element_clone_callee(*s->vector_element, analysis, origin_of, seen, true);
@@ -1659,17 +1660,20 @@ detail::Type detail::checked_result_type(bool has_byte) {
 }
 
 bool detail::is_checked_result(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->result_kind != StructInfo::ResultKind::None;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->result_kind != StructInfo::ResultKind::None;
 }
 
 bool detail::is_option(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->optional;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->optional;
 }
 
 bool detail::is_unit_enum(const Type& type) {
-    return type.kind == Kind::Struct && !type.structure->variants.empty() &&
-        !is_option(type) && !is_checked_result(type) &&
-        std::ranges::all_of(type.structure->variants, [](const VariantInfo& v) { return v.fields.empty(); });
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && !r.structure->variants.empty() &&
+        !is_option(r) && !is_checked_result(r) &&
+        std::ranges::all_of(r.structure->variants, [](const VariantInfo& v) { return v.fields.empty(); });
 }
 
 const detail::Type& detail::option_payload(const StructInfo& option) {
@@ -1677,12 +1681,14 @@ const detail::Type& detail::option_payload(const StructInfo& option) {
 }
 
 bool detail::is_unit_result(const Type& type) {
-    return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Concrete &&
-        type.structure->variants.front().fields.empty();
+    const Type& r = type.referent();
+    return is_checked_result(r) && r.structure->result_kind == StructInfo::ResultKind::Concrete &&
+        r.structure->variants.front().fields.empty();
 }
 
 bool detail::is_main_result(const Type& type) {
-    return type.kind == Kind::Struct && type.structure == checked_result_type(false).structure;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure == checked_result_type(false).structure;
 }
 
 const detail::Type& detail::result_success_type(const StructInfo& result) {
@@ -1992,6 +1998,15 @@ bool detail::is_protected_type(const Type& type) {
 }
 
 std::string detail::type_identity(const Type& type) {
+    if (type.kind == Kind::Ref) {
+        if (type.is_str_ref()) return "str";
+        if (type.is_cell_ref()) {
+            return "&Cell<" + (type.referent().element ? type_identity(*type.referent().element) : std::string("i32")) + ">";
+        }
+        if (type.element && type.element->kind == Kind::Closure) return type_identity(*type.element);
+        return std::string(type.is_mut() ? "&mut " : "&") +
+            (type.element ? type_identity(*type.element) : std::string("void"));
+    }
     if (type.kind == Kind::Closure) {
         const auto& fn = type.closure->body;
         return std::to_string(fn.pos.file) + ":" + fn.name;
@@ -2051,17 +2066,15 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";
     if (type.kind == Kind::RawPtr)
-        return std::string(type.mutable_ptr ? "*mut " : "*const ") +
+        return std::string(type.is_mutable_ptr() ? "*mut " : "*const ") +
             (type.element ? type_identity(*type.element) : std::string("void"));
     if (type.kind == Kind::Slice)
-        return std::string(type.mutable_slice ? "&mut [" : "&[") +
+        return std::string(type.is_mutable_slice() ? "&mut [" : "&[") +
             (type.element ? type_identity(*type.element) : std::string("void")) + "]";
     if (type.kind == Kind::Channel)
         return "Channel<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.kind == Kind::Cell)
         return "Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
-    if (type.kind == Kind::CellRef)
-        return "&Cell<" + (type.element ? type_identity(*type.element) : std::string("i32")) + ">";
     if (type.owned_text) return "String";
     return type_text(type);
 }
