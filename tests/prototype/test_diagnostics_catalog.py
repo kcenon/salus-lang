@@ -1847,7 +1847,7 @@ MIR_CASES = (
          "compiler/prototype/mir_lower.cpp (CellAddress/CellRead/CellWrite); review/p1a-semantics/README.md",
          "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
          "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
-         (0, "7\n", ""), RUNTIME, mir=(("type.kind", "CellRef"),)),
+         (0, "7\n", ""), RUNTIME, mir=(("type.kind", "Ref"),)),
     Case("OK-mir-vec-swap-remove", "Vec::swap_remove extracts an element in O(1) across three engines",
          MIR_BASIS,
          "module m;\nfn main() {\n    var xs = Vec::<i32>::new();\n"

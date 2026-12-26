@@ -181,37 +181,42 @@ Type struct_type(const StructInfo& structure) {
 }
 
 bool is_enum(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->decl->variants.has_value();
 }
 
 bool is_arc(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->arc;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->arc;
 }
 
 const Type& arc_receiver_type(const Type& receiver) {
-    const Type* type = &receiver;
-    while (is_arc(*type)) type = &type->structure->fields.front();
+    const Type* type = &receiver.referent();
+    while (is_arc(*type)) type = &type->referent().structure->fields.front();
     return *type;
 }
 
 bool is_mutex(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->sync_kind == StructInfo::SyncKind::Mutex;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->sync_kind == StructInfo::SyncKind::Mutex;
 }
 
 bool is_rwlock(const Type& type) {
-    return type.kind == Kind::Struct && type.structure->sync_kind == StructInfo::SyncKind::RwLock;
+    const Type& r = type.referent();
+    return r.kind == Kind::Struct && r.structure->sync_kind == StructInfo::SyncKind::RwLock;
 }
 
 bool is_sync_guard(const Type& type) {
-    if (type.kind != Kind::Struct) return false;
-    const auto kind = type.structure->sync_kind;
+    const Type& r = type.referent();
+    if (r.kind != Kind::Struct) return false;
+    const auto kind = r.structure->sync_kind;
     return kind == StructInfo::SyncKind::MutexGuard ||
            kind == StructInfo::SyncKind::RwLockReadGuard ||
            kind == StructInfo::SyncKind::RwLockWriteGuard;
 }
 
 const Type& sync_payload(const Type& type) {
-    return *type.structure->sync_payload;
+    return *type.referent().structure->sync_payload;
 }
 
 Type channel_type(Type element) {
@@ -222,7 +227,8 @@ Type channel_type(Type element) {
 }
 
 Type channel_element(const Type& channel) {
-    return channel.element ? *channel.element : simple_type(Kind::Int32);
+    const Type& r = channel.referent();
+    return r.element ? *r.element : simple_type(Kind::Int32);
 }
 
 Type cell_type(Type element) {
@@ -233,23 +239,19 @@ Type cell_type(Type element) {
 }
 
 Type cell_ref_type(Type element) {
-    Type t = simple_type(Kind::CellRef);
-    if (element.kind != Kind::Int32 || element.quantity || !element.unit.symbols.empty())
-        t.element = std::make_shared<const Type>(std::move(element));
-    return t;
+    return ref_type(cell_type(std::move(element)), Mutability::Shared);
 }
 
 Type cell_element(const Type& cell) {
-    return cell.element ? *cell.element : simple_type(Kind::Int32);
+    const Type& r = cell.referent();
+    return r.element ? *r.element : simple_type(Kind::Int32);
 }
 
 bool is_storable_element(const Type& type) {
     const Type& leaf = leaf_type(type);
     if (leaf.kind == Kind::Void || leaf.kind == Kind::Never ||
-        leaf.kind == Kind::TaskScope || leaf.kind == Kind::CellRef ||
-        leaf.kind == Kind::Closure || leaf.kind == Kind::Slice || leaf.text_view ||
-        leaf.shared_structure || leaf.exclusive_structure ||
-        is_sync_guard(leaf)) {
+        leaf.kind == Kind::TaskScope || leaf.kind == Kind::Closure ||
+        leaf.is_borrowed() || is_sync_guard(leaf)) {
         return false;
     }
     if (leaf.kind == Kind::Phi) return !leaf.element || is_storable_element(*leaf.element);
@@ -277,15 +279,47 @@ std::optional<Kind> live_handle_type(std::string_view name) {
 
 bool is_owned(const Type& type) {
     const auto& leaf = leaf_type(type);
+    if (leaf.kind == Kind::Ref) {
+        return !leaf.is_cell_ref() && !leaf.is_str_ref() && leaf.element && is_owned(*leaf.element);
+    }
     return leaf.owned_text || leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId ||
         leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
         is_live_handle(leaf.kind);
 }
 
+Type ref_type(Type inner, Mutability mut) {
+    std::vector<TextLoan> loans = std::move(inner.text_loans);
+    inner.text_loans.clear();
+    Type t;
+    t.kind = Kind::Ref;
+    t.mutability = mut;
+    t.element = std::make_shared<const Type>(std::move(inner));
+    t.text_loans = std::move(loans);
+    return t;
+}
+
+Type with_borrow(Type type, Mutability mut) {
+    if (type.kind == Kind::Ref || type.kind == Kind::Slice) {
+        type.mutability = mut;
+        type.type_id = {};
+        return type;
+    }
+    return ref_type(std::move(type), mut);
+}
+
+Type strip_borrow(Type type) {
+    if (type.kind == Kind::Ref && type.element) {
+        Type stripped = *type.element;
+        stripped.text_loans = std::move(type.text_loans);
+        return stripped;
+    }
+    return type;
+}
+
 Type raw_ptr_type(Type pointee, bool is_mut) {
     Type t;
     t.kind = Kind::RawPtr;
-    t.mutable_ptr = is_mut;
+    t.mutability = is_mut ? Mutability::Mutable : Mutability::Shared;
     t.element = std::make_shared<const Type>(std::move(pointee));
     return t;
 }
@@ -293,9 +327,7 @@ Type raw_ptr_type(Type pointee, bool is_mut) {
 Type slice_type(Type element, bool is_mut) {
     Type t;
     t.kind = Kind::Slice;
-    t.mutable_slice = is_mut;
-    t.shared_structure = true;
-    t.exclusive_structure = is_mut;
+    t.mutability = is_mut ? Mutability::Mutable : Mutability::Shared;
     t.element = std::make_shared<const Type>(std::move(element));
     return t;
 }
@@ -303,16 +335,15 @@ Type slice_type(Type element, bool is_mut) {
 Type phi_type(Type inner) {
     Type t;
     t.kind = Kind::Phi;
-    if (inner.kind != Kind::Text || inner.owned_text || inner.text_view)
+    if (!inner.is_text() || inner.owned_text || inner.is_str_ref())
         t.element = std::make_shared<const Type>(std::move(inner));
     return t;
 }
 
 Type phi_inner(const Type& phi) {
-    if (phi.element) return *phi.element;
-    Type s;
-    s.kind = Kind::Text;
-    return s;
+    const Type& r = phi.referent();
+    if (r.element) return *r.element;
+    return simple_type(Kind::Text);
 }
 
 Type void_type() { return Type{}; }
@@ -338,9 +369,7 @@ Type owned_string_type() {
 }
 
 Type string_view_type() {
-    Type type = simple_type(Kind::Text);
-    type.text_view = true;
-    return type;
+    return ref_type(simple_type(Kind::Text), Mutability::Shared);
 }
 
 // 분기마다 결과가 다른 소유자를 빌릴 수 있다. 뒤의 수명 검사는 가능한 출처를 모두 본다.
@@ -389,16 +418,17 @@ bool ordered_scalar(Kind kind) {
 }
 
 bool equatable(const Type& type) {
-    if (is_option(type)) return equatable(option_payload(*type.structure));
-    if (is_checked_result(type)) {
-        const Type& ok = result_success_type(*type.structure);
-        const Type& err = result_error_type(*type.structure);
+    const Type& r = type.referent();
+    if (is_option(r)) return equatable(option_payload(*r.structure));
+    if (is_checked_result(r)) {
+        const Type& ok = result_success_type(*r.structure);
+        const Type& err = result_error_type(*r.structure);
         return (ok.kind == Kind::Void || equatable(ok)) && equatable(err);
     }
-    if (is_unit_enum(type)) return true;
-    return ordered_scalar(type.kind) || type.kind == Kind::Bool ||
-        type.kind == Kind::Text || is_terminology_code(type.kind) || type.kind == Kind::JobPriority ||
-        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue || type.kind == Kind::RawPtr;
+    if (is_unit_enum(r)) return true;
+    return ordered_scalar(r.kind) || r.kind == Kind::Bool ||
+        r.kind == Kind::Text || is_terminology_code(r.kind) || r.kind == Kind::JobPriority ||
+        r.kind == Kind::RoundingMode || r.kind == Kind::RangeValue || r.kind == Kind::RawPtr;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -433,6 +463,9 @@ const Type* literal_context(const Type& t) {
 }
 
 bool same_type(const Type& a, const Type& b) {
+    if (a.is_text() && b.is_text()) {
+        return true;
+    }
     if (a.kind != b.kind) {
         return false;
     }
@@ -447,6 +480,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame && a.target == b.target;
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::Ref:
+        return a.mutability == b.mutability && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::Phi: {
         const Type ia = phi_inner(a);
         const Type ib = phi_inner(b);
@@ -459,29 +494,27 @@ bool same_type(const Type& a, const Type& b) {
         return same_type(ea, eb) && leaf_type(ea).quantity == leaf_type(eb).quantity &&
             leaf_type(ea).owned_text == leaf_type(eb).owned_text;
     }
-    case Kind::Cell:
-    case Kind::CellRef: {
+    case Kind::Cell: {
         const Type ea = cell_element(a);
         const Type eb = cell_element(b);
         return same_type(ea, eb) && leaf_type(ea).quantity == leaf_type(eb).quantity &&
             leaf_type(ea).owned_text == leaf_type(eb).owned_text;
     }
     case Kind::RawPtr:
-        return a.mutable_ptr == b.mutable_ptr && a.element && b.element && same_type(*a.element, *b.element);
+        return a.mutability == b.mutability && a.element && b.element && same_type(*a.element, *b.element);
     case Kind::Slice:
-        return a.mutable_slice == b.mutable_slice && a.element && b.element &&
+        return a.mutability == b.mutability && a.element && b.element &&
             same_type(*a.element, *b.element) &&
             leaf_type(*a.element).quantity == leaf_type(*b.element).quantity &&
             leaf_type(*a.element).owned_text == leaf_type(*b.element).owned_text &&
-            leaf_type(*a.element).text_view == leaf_type(*b.element).text_view;
+            leaf_type(*a.element).is_str_ref() == leaf_type(*b.element).is_str_ref();
     case Kind::PatientId:
-        return a.shared_structure == b.shared_structure;
+        return true;
     case Kind::Closure:
-        return a.closure == b.closure && a.shared_structure == b.shared_structure;
+        return a.closure == b.closure;
     case Kind::RangeValue:
         return a.structure == b.structure;
     case Kind::Struct:
-        if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
         if (a.structure->tuple || b.structure->tuple) {
             return a.structure->tuple && b.structure->tuple &&
@@ -508,32 +541,51 @@ bool same_type(const Type& a, const Type& b) {
 // 이미 같다고 알려진 두 타입을 결합하되, 어느 한쪽에서라도 양(quantity)인
 // 모든 무차원 수의 quantity 플래그를 유지한다.
 Type join_types(Type a, const Type& b) {
+    if (a.is_text() && b.is_text()) {
+        const bool either_ref = a.is_str_ref() || b.is_str_ref();
+        const bool either_owned = a.is_owned_text() || b.is_owned_text();
+        std::vector<TextLoan> loans = std::move(a.text_loans);
+        merge_text_loans(loans, b.text_loans);
+        if (either_ref && !either_owned) {
+            Type res = string_view_type();
+            res.text_loans = std::move(loans);
+            return res;
+        }
+        Type res = simple_type(Kind::Text);
+        res.owned_text = either_owned;
+        res.text_loans = std::move(loans);
+        return res;
+    }
     if (a.kind != b.kind) return a; // 다른 분기는 조기에 반환할 수 있다.
     if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
-    if (a.kind == Kind::Text) {
-        a.owned_text |= b.owned_text;
-        a.text_view |= b.text_view;
-        merge_text_loans(a.text_loans, b.text_loans);
-    }
     if (a.kind == Kind::Array && a.element != b.element) {
         a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+        a.type_id = {};
+    }
+    if (a.kind == Kind::Ref) {
+        if (a.mutability != b.mutability) a.mutability = Mutability::Shared;
+        if (a.element && b.element && a.element != b.element) {
+            a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+        }
+        merge_text_loans(a.text_loans, b.text_loans);
+        a.type_id = {};
     }
     if (a.kind == Kind::Slice) {
-        if (a.mutable_slice != b.mutable_slice) {
-            a.mutable_slice = false;
-            a.exclusive_structure = false;
+        if (a.mutability != b.mutability) {
+            a.mutability = Mutability::Shared;
         }
         if (a.element && b.element && a.element != b.element) {
             a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
         }
+        a.type_id = {};
     }
     return a;
 }
 
 bool is_protected(const Type& t) {
-    const Type& leaf = leaf_type(t);
+    const Type& leaf = leaf_type(t).referent();
     if ((leaf.kind == Kind::RawPtr || leaf.kind == Kind::Slice) && leaf.element) return is_protected(*leaf.element);
-    if ((leaf.kind == Kind::Cell || leaf.kind == Kind::CellRef || leaf.kind == Kind::Channel) && leaf.element)
+    if ((leaf.kind == Kind::Cell || leaf.kind == Kind::Channel) && leaf.element)
         return is_protected(*leaf.element);
     if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
     return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
@@ -582,8 +634,13 @@ std::string type_text(const Type& t) {
     case Kind::USize: return "usize";
     case Kind::Char: return "char";
     case Kind::Cell: return "Cell<" + payload_spelling(cell_element(t)) + ">";
-    case Kind::CellRef: return "&Cell<" + payload_spelling(cell_element(t)) + ">";
     case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
+    case Kind::Ref: {
+        if (t.is_str_ref()) return "str";
+        if (t.element && t.element->kind == Kind::Closure) return type_text(*t.element);
+        return std::string(t.is_mut() ? "&mut " : "&") +
+            (t.element ? type_text(*t.element) : std::string("void"));
+    }
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
@@ -612,25 +669,23 @@ std::string type_text(const Type& t) {
     case Kind::Affine:
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
-        return (t.shared_structure ? "&Phi<" : "Phi<") +
-               (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
+        return "Phi<" + (t.element ? payload_spelling(*t.element) : std::string("str")) + ">";
     case Kind::RawPtr:
-        return std::string(t.mutable_ptr ? "*mut " : "*const ") +
+        return std::string(t.is_mutable_ptr() ? "*mut " : "*const ") +
             (t.element ? type_text(*t.element) : std::string("void"));
     case Kind::PatientId:
-        return t.shared_structure ? "&PatientId" : "PatientId";
+        return "PatientId";
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Slice:
-        return std::string(t.mutable_slice ? "&mut [" : "&[") + type_text(*t.element) + "]";
+        return std::string(t.is_mutable_slice() ? "&mut [" : "&[") + type_text(*t.element) + "]";
     case Kind::Struct: {
-        const std::string prefix = t.exclusive_structure ? "&mut " : t.shared_structure ? "&" : "";
         if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
-            return prefix + t.structure->coordinate_marker->qualified_name;
+            return t.structure->coordinate_marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
         const auto& structure = *t.structure;
-        std::string spelling = prefix + (structure.module.empty() ? structure.decl->name
-                                       : structure.module + "::" + structure.decl->name);
+        std::string spelling = structure.module.empty() ? structure.decl->name
+                                       : structure.module + "::" + structure.decl->name;
         if (structure.type_argument) {
             spelling += "<";
             const auto args = structure.all_type_arguments();
@@ -731,56 +786,56 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
             TypeExpr::named(pos, frame_name(t.target)),
         });
     case Kind::Text:
-        if (t.owned_text) return TypeExpr::named(pos, "String");
-        if (t.text_view) return TypeExpr::ref(pos, TypeExpr::named(pos, "str"), false);
-        return TypeExpr::named(pos, "str");
+        return t.owned_text ? TypeExpr::named(pos, "String") : TypeExpr::named(pos, "str");
     case Kind::Phi: {
         TypeExpr inner = t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::named(pos, "str");
-        TypeExpr base = TypeExpr::generic(pos, "Phi", {std::move(inner)});
-        return t.shared_structure ? TypeExpr::ref(pos, std::move(base), false) : base;
+        return TypeExpr::generic(pos, "Phi", {std::move(inner)});
     }
-    case Kind::PatientId: {
-        TypeExpr base = TypeExpr::named(pos, "PatientId");
-        return t.shared_structure ? TypeExpr::ref(pos, std::move(base), false) : base;
-    }
+    case Kind::PatientId:
+        return TypeExpr::named(pos, "PatientId");
     case Kind::Cell:
         return TypeExpr::generic(pos, "Cell", {type_expr_from_type(cell_element(t), pos)});
-    case Kind::CellRef:
-        return TypeExpr::ref(pos, TypeExpr::generic(pos, "Cell", {type_expr_from_type(cell_element(t), pos)}), false);
+    case Kind::Ref:
+        return TypeExpr::ref(
+            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.is_mut());
     case Kind::Channel:
         return TypeExpr::generic(pos, "Channel", {type_expr_from_type(channel_element(t), pos)});
     case Kind::RawPtr:
         return TypeExpr::raw_ptr(
-            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.mutable_ptr);
+            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.is_mutable_ptr());
     case Kind::Slice:
         return TypeExpr::slice(
-            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.mutable_slice);
+            pos, t.element ? type_expr_from_type(*t.element, pos) : TypeExpr::unit_type(pos), t.is_mutable_slice());
     case Kind::Array:
         return TypeExpr::array(pos, type_expr_from_type(*t.element, pos), std::to_string(t.length));
     case Kind::Struct: {
         if (!t.structure) return TypeExpr::named(pos, type_text(t));
         const StructInfo& info = *t.structure;
-        TypeExpr val;
         if (info.tuple) {
             std::vector<TypeExpr> elems;
             elems.reserve(info.fields.size());
             for (const Type& f : info.fields) elems.push_back(type_expr_from_type(f, pos));
-            val = TypeExpr::tuple(pos, std::move(elems));
-        } else if (info.optional) {
-            val = TypeExpr::generic(pos, "Option", {type_expr_from_type(option_payload(info), pos)});
-        } else if (info.result_kind == StructInfo::ResultKind::Concrete) {
+            return TypeExpr::tuple(pos, std::move(elems));
+        }
+        if (info.optional) {
+            return TypeExpr::generic(pos, "Option", {type_expr_from_type(option_payload(info), pos)});
+        }
+        if (info.result_kind == StructInfo::ResultKind::Concrete) {
             const Type& err = result_error_type(info);
             std::vector<TypeExpr> args;
             args.push_back(type_expr_from_type(result_success_type(info), pos));
             if (err.structure != checked_error_type().structure) {
                 args.push_back(type_expr_from_type(err, pos));
             }
-            val = TypeExpr::generic(pos, "Result", std::move(args));
-        } else if (info.vector_element) {
-            val = TypeExpr::generic(pos, "Vec", {type_expr_from_type(*info.vector_element, pos)});
-        } else if (info.arc) {
-            val = TypeExpr::generic(pos, "Arc", {type_expr_from_type(info.fields.front(), pos)});
-        } else if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
+            return TypeExpr::generic(pos, "Result", std::move(args));
+        }
+        if (info.vector_element) {
+            return TypeExpr::generic(pos, "Vec", {type_expr_from_type(*info.vector_element, pos)});
+        }
+        if (info.arc) {
+            return TypeExpr::generic(pos, "Arc", {type_expr_from_type(info.fields.front(), pos)});
+        }
+        if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
             const char* wrapper = "Mutex";
             switch (info.sync_kind) {
             case StructInfo::SyncKind::Mutex: wrapper = "Mutex"; break;
@@ -790,22 +845,20 @@ TypeExpr type_expr_from_type(const Type& t, Position pos) {
             case StructInfo::SyncKind::RwLockWriteGuard: wrapper = "RwLockWriteGuard"; break;
             case StructInfo::SyncKind::None: break;
             }
-            val = TypeExpr::generic(pos, wrapper, {type_expr_from_type(*info.sync_payload, pos)});
-        } else if (info.coordinate_marker && info.coordinate_marker->local) {
-            val = TypeExpr::named(pos, info.coordinate_marker->qualified_name);
-        } else {
-            std::string base = info.module.empty() ? info.decl->name : info.module + "::" + info.decl->name;
-            if (info.type_argument) {
-                const auto raw_args = info.all_type_arguments();
-                std::vector<TypeExpr> args;
-                args.reserve(raw_args.size());
-                for (const Type& arg : raw_args) args.push_back(type_expr_from_type(arg, pos));
-                val = TypeExpr::generic(pos, std::move(base), std::move(args));
-            } else {
-                val = TypeExpr::named(pos, std::move(base));
-            }
+            return TypeExpr::generic(pos, wrapper, {type_expr_from_type(*info.sync_payload, pos)});
         }
-        return t.shared_structure ? TypeExpr::ref(pos, std::move(val), t.exclusive_structure) : val;
+        if (info.coordinate_marker && info.coordinate_marker->local) {
+            return TypeExpr::named(pos, info.coordinate_marker->qualified_name);
+        }
+        std::string base = info.module.empty() ? info.decl->name : info.module + "::" + info.decl->name;
+        if (info.type_argument) {
+            const auto raw_args = info.all_type_arguments();
+            std::vector<TypeExpr> args;
+            args.reserve(raw_args.size());
+            for (const Type& arg : raw_args) args.push_back(type_expr_from_type(arg, pos));
+            return TypeExpr::generic(pos, std::move(base), std::move(args));
+        }
+        return TypeExpr::named(pos, std::move(base));
     }
     default:
         return TypeExpr::named(pos, type_text(t));
@@ -1178,3 +1231,322 @@ bool is_pure_float_literal_tree(const Expr& e) {
 }
 
 } // namespace salus::engine_detail
+
+namespace salus::detail {
+namespace {
+
+void mix_hash(std::size_t& seed, std::size_t value) noexcept {
+    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+}
+
+std::size_t hash_unit(const Unit& unit) {
+    std::size_t h = unit.symbols.size();
+    for (const auto& [sym, power] : unit.symbols) {
+        mix_hash(h, std::hash<std::string>{}(sym));
+        mix_hash(h, std::hash<int>{}(power));
+    }
+    return h;
+}
+
+std::size_t hash_frame(const Frame& frame) {
+    if (frame.marker) {
+        if (frame.marker->local) return std::hash<const void*>{}(frame.marker.get());
+        return std::hash<std::string>{}(frame.marker->qualified_name);
+    }
+    return static_cast<std::size_t>(frame.builtin);
+}
+
+bool uses_unit_fields(Kind k) noexcept {
+    return k == Kind::Number || k == Kind::Float32 || k == Kind::Int32 || k == Kind::Int64 ||
+           k == Kind::Int8 || k == Kind::Int16 || k == Kind::UInt8 || k == Kind::UInt16 ||
+           k == Kind::UInt32 || k == Kind::UInt64 || k == Kind::USize;
+}
+
+} // namespace
+
+std::size_t TypeIdTupleHash::operator()(const std::vector<TypeId>& ids) const noexcept {
+    std::size_t h = ids.size();
+    for (TypeId id : ids) mix_hash(h, TypeIdHash{}(id));
+    return h;
+}
+
+bool TypeNode::operator==(const TypeNode& other) const {
+    if (ctor != other.ctor) return false;
+    switch (ctor) {
+    case TypeCtor::Prim:
+        if (prim != other.prim) return false;
+        if (uses_unit_fields(prim)) return quantity == other.quantity && unit == other.unit;
+        if (prim == Kind::Text) return owned_text == other.owned_text;
+        if (prim == Kind::Point) return frame == other.frame;
+        if (prim == Kind::Affine) return frame == other.frame && target == other.target;
+        return true;
+    case TypeCtor::Ref:
+    case TypeCtor::Slice:
+    case TypeCtor::RawPtr:
+        return mutability == other.mutability && inner == other.inner;
+    case TypeCtor::Array:
+        return length == other.length && inner == other.inner;
+    case TypeCtor::Tuple:
+        return args == other.args;
+    case TypeCtor::FnPtr:
+        return inner == other.inner && args == other.args;
+    case TypeCtor::Nominal:
+        return is_range_value == other.is_range_value && nominal == other.nominal && args == other.args;
+    case TypeCtor::BuiltinWrapper:
+        if (wrapper != other.wrapper || is_inferred_result != other.is_inferred_result || args != other.args) {
+            return false;
+        }
+        if (wrapper == BuiltinWrapperKind::OwnedFuture || is_inferred_result) {
+            return nominal == other.nominal;
+        }
+        return true;
+    case TypeCtor::Closure:
+        return closure == other.closure;
+    }
+    return false;
+}
+
+std::size_t TypeNodeHash::operator()(const TypeNode& node) const {
+    std::size_t h = static_cast<std::size_t>(node.ctor);
+    switch (node.ctor) {
+    case TypeCtor::Prim:
+        mix_hash(h, static_cast<std::size_t>(node.prim));
+        if (uses_unit_fields(node.prim)) {
+            mix_hash(h, node.quantity ? 1u : 0u);
+            mix_hash(h, hash_unit(node.unit));
+        } else if (node.prim == Kind::Text) {
+            mix_hash(h, node.owned_text ? 1u : 0u);
+        } else if (node.prim == Kind::Point) {
+            mix_hash(h, hash_frame(node.frame));
+        } else if (node.prim == Kind::Affine) {
+            mix_hash(h, hash_frame(node.frame));
+            mix_hash(h, hash_frame(node.target));
+        }
+        return h;
+    case TypeCtor::Ref:
+    case TypeCtor::Slice:
+    case TypeCtor::RawPtr:
+        mix_hash(h, static_cast<std::size_t>(node.mutability));
+        mix_hash(h, TypeIdHash{}(node.inner));
+        return h;
+    case TypeCtor::Array:
+        mix_hash(h, TypeIdHash{}(node.inner));
+        mix_hash(h, static_cast<std::size_t>(node.length));
+        return h;
+    case TypeCtor::Tuple:
+        mix_hash(h, TypeIdTupleHash{}(node.args));
+        return h;
+    case TypeCtor::FnPtr:
+        mix_hash(h, TypeIdTupleHash{}(node.args));
+        mix_hash(h, TypeIdHash{}(node.inner));
+        return h;
+    case TypeCtor::Nominal:
+        mix_hash(h, node.is_range_value ? 1u : 0u);
+        mix_hash(h, std::hash<const void*>{}(node.nominal));
+        mix_hash(h, TypeIdTupleHash{}(node.args));
+        return h;
+    case TypeCtor::BuiltinWrapper:
+        mix_hash(h, static_cast<std::size_t>(node.wrapper));
+        mix_hash(h, node.is_inferred_result ? 1u : 0u);
+        mix_hash(h, TypeIdTupleHash{}(node.args));
+        if (node.wrapper == BuiltinWrapperKind::OwnedFuture || node.is_inferred_result) {
+            mix_hash(h, std::hash<const void*>{}(node.nominal));
+        }
+        return h;
+    case TypeCtor::Closure:
+        mix_hash(h, std::hash<const void*>{}(node.closure));
+        return h;
+    }
+    return h;
+}
+
+TypeId TypeInterner::intern(TypeNode node) {
+    if (const auto it = index_.find(node); it != index_.end()) {
+        return it->second;
+    }
+    const TypeId id{static_cast<std::uint32_t>(nodes_.size() + 1)};
+    nodes_.push_back(std::move(node));
+    index_.emplace(nodes_.back(), id);
+    return id;
+}
+
+TypeId TypeInterner::prim(Kind kind, const Unit& unit, bool quantity, bool owned_text,
+                          Frame frame, Frame target) {
+    TypeNode node;
+    node.ctor = TypeCtor::Prim;
+    node.prim = kind;
+    if (uses_unit_fields(kind)) {
+        node.unit = unit;
+        node.quantity = quantity;
+    } else if (kind == Kind::Text) {
+        node.owned_text = owned_text;
+    } else if (kind == Kind::Point) {
+        node.frame = std::move(frame);
+    } else if (kind == Kind::Affine) {
+        node.frame = std::move(frame);
+        node.target = std::move(target);
+    }
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::ref(Mutability mutability, TypeId inner) {
+    TypeNode node;
+    node.ctor = TypeCtor::Ref;
+    node.mutability = mutability;
+    node.inner = inner;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::slice(Mutability mutability, TypeId inner) {
+    TypeNode node;
+    node.ctor = TypeCtor::Slice;
+    node.mutability = mutability;
+    node.inner = inner;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::raw_ptr(Mutability mutability, TypeId inner) {
+    TypeNode node;
+    node.ctor = TypeCtor::RawPtr;
+    node.mutability = mutability;
+    node.inner = inner;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::array(TypeId elem, std::int32_t length, int rank) {
+    TypeNode node;
+    node.ctor = TypeCtor::Array;
+    node.inner = elem;
+    node.length = length;
+    node.rank = rank;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::tuple(std::vector<TypeId> elems, const StructInfo* nominal_info) {
+    TypeNode node;
+    node.ctor = TypeCtor::Tuple;
+    node.args = std::move(elems);
+    node.nominal = nominal_info;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::fn_ptr(std::vector<TypeId> params, TypeId result) {
+    TypeNode node;
+    node.ctor = TypeCtor::FnPtr;
+    node.args = std::move(params);
+    node.inner = result;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::nominal(const StructInfo* info, std::vector<TypeId> args, bool is_range_value) {
+    TypeNode node;
+    node.ctor = TypeCtor::Nominal;
+    node.nominal = info;
+    node.args = std::move(args);
+    node.is_range_value = is_range_value;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::builtin_wrapper(BuiltinWrapperKind kind, std::vector<TypeId> args,
+                                     const StructInfo* nominal_info, bool is_inferred_result) {
+    TypeNode node;
+    node.ctor = TypeCtor::BuiltinWrapper;
+    node.wrapper = kind;
+    node.args = std::move(args);
+    node.nominal = nominal_info;
+    node.is_inferred_result = is_inferred_result;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::closure(const ClosureInfo* info) {
+    TypeNode node;
+    node.ctor = TypeCtor::Closure;
+    node.closure = info;
+    return intern(std::move(node));
+}
+
+TypeId TypeInterner::intern_type(const Type& type) {
+    switch (type.kind) {
+    case Kind::Ref: {
+        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
+        return ref(type.mutability, elem);
+    }
+    case Kind::Slice: {
+        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
+        return slice(type.mutability, elem);
+    }
+    case Kind::RawPtr: {
+        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
+        return raw_ptr(type.mutability, elem);
+    }
+    case Kind::Array: {
+        const TypeId elem = type.element ? intern_type(*type.element) : prim(Kind::Void);
+        return array(elem, type.length, type.rank);
+    }
+    case Kind::Phi:
+        return builtin_wrapper(BuiltinWrapperKind::Phi, {intern_type(engine_detail::phi_inner(type))});
+    case Kind::Channel:
+        return builtin_wrapper(BuiltinWrapperKind::Channel, {intern_type(engine_detail::channel_element(type))});
+    case Kind::Cell:
+        return builtin_wrapper(BuiltinWrapperKind::Cell, {intern_type(engine_detail::cell_element(type))});
+    case Kind::Closure:
+        return closure(type.closure);
+    case Kind::RangeValue:
+        return nominal(type.structure, {}, true);
+    case Kind::Struct: {
+        if (!type.structure) return nominal(nullptr);
+        const StructInfo& info = *type.structure;
+        if (info.tuple) {
+            std::vector<TypeId> elems;
+            elems.reserve(info.fields.size());
+            for (const Type& f : info.fields) elems.push_back(intern_type(f));
+            return tuple(std::move(elems), type.structure);
+        }
+        if (info.optional && !info.variants.empty() && !info.variants.front().fields.empty()) {
+            return builtin_wrapper(BuiltinWrapperKind::Option,
+                                   {intern_type(option_payload(info))}, type.structure);
+        }
+        if (info.result_kind != StructInfo::ResultKind::None && info.variants.size() >= 2) {
+            return builtin_wrapper(BuiltinWrapperKind::Result,
+                                   {intern_type(result_success_type(info)), intern_type(result_error_type(info))},
+                                   type.structure, info.result_kind == StructInfo::ResultKind::Inferred);
+        }
+        if (info.vector_element) {
+            return builtin_wrapper(BuiltinWrapperKind::Vec, {intern_type(*info.vector_element)}, type.structure);
+        }
+        if (info.arc && !info.fields.empty()) {
+            return builtin_wrapper(BuiltinWrapperKind::Arc, {intern_type(info.fields.front())}, type.structure);
+        }
+        if (info.sync_kind != StructInfo::SyncKind::None && info.sync_payload) {
+            BuiltinWrapperKind wk = BuiltinWrapperKind::Mutex;
+            switch (info.sync_kind) {
+            case StructInfo::SyncKind::Mutex: wk = BuiltinWrapperKind::Mutex; break;
+            case StructInfo::SyncKind::MutexGuard: wk = BuiltinWrapperKind::MutexGuard; break;
+            case StructInfo::SyncKind::RwLock: wk = BuiltinWrapperKind::RwLock; break;
+            case StructInfo::SyncKind::RwLockReadGuard: wk = BuiltinWrapperKind::RwLockReadGuard; break;
+            case StructInfo::SyncKind::RwLockWriteGuard: wk = BuiltinWrapperKind::RwLockWriteGuard; break;
+            case StructInfo::SyncKind::None: break;
+            }
+            return builtin_wrapper(wk, {intern_type(*info.sync_payload)}, type.structure);
+        }
+        if (info.owned_future) {
+            std::vector<TypeId> caps;
+            caps.reserve(info.fields.size() + 1);
+            for (const Type& f : info.fields) caps.push_back(intern_type(f));
+            caps.push_back(intern_type(info.owned_future->future_result));
+            return builtin_wrapper(BuiltinWrapperKind::OwnedFuture, std::move(caps), type.structure);
+        }
+        std::vector<TypeId> args;
+        if (info.type_argument) {
+            const auto raw_args = info.all_type_arguments();
+            args.reserve(raw_args.size());
+            for (const Type& a : raw_args) args.push_back(intern_type(a));
+        }
+        return nominal(type.structure, std::move(args), false);
+    }
+    default:
+        return prim(type.kind, type.unit, type.quantity, type.owned_text, type.frame, type.target);
+    }
+}
+
+} // namespace salus::detail

@@ -157,6 +157,7 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
     using detail::Kind;
     const auto* leaf = &type;
     while (leaf->kind == Kind::Array) leaf = leaf->element.get();
+    leaf = &leaf->referent();
     const auto kind = leaf->kind;
     if (kind == Kind::Phi) return !leaf->element || is_native_value(*leaf->element, allow_owned);
     return (allow_owned && kind == Kind::Struct) ||

@@ -1060,7 +1060,7 @@ private:
     }
 
     bool is_tracked_ref(const Expr& e) const {
-        return facts_(e).shared_structure && !facts_(e).shared_cell_reference;
+        return facts_(e).is_borrowed() && !facts_(e).shared_cell_reference;
     }
 
     const std::vector<Scope::LocalBorrow>* borrows_of(const Expr& e) const {
@@ -1218,7 +1218,7 @@ private:
                 propagated = *vb;
             }
             const int id = declare(s.name, any_struct_ref, s.pos,
-                                     (local_struct_ref && value.text == "&mut") || facts_(value).exclusive_structure,
+                                     (local_struct_ref && value.text == "&mut") || facts_(value).is_exclusive_borrow(),
                                      liveness_.var_of(&s));
             bindings_[id].loan_owner = owner;
             bindings_[id].holds_sync_guard = facts_(value).returns_sync_guard;
@@ -1559,7 +1559,7 @@ private:
             state_.live = false;
             return;
         case K::Match: case K::IfLet: {
-            const bool shared = facts_(e.args.front()).shared_structure;
+            const bool shared = facts_(e.args.front()).is_borrowed();
             expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);
             State completed{false, {}, {}, {}};
             std::vector<Scope::LocalBorrow> match_borrows;
@@ -1798,7 +1798,7 @@ private:
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
             const bool exclusive_structure_arg =
                 exclusive_structure_args && !exclusive_structure_args->empty() && exclusive_structure_args->at(i);
-            const bool shared_structure = facts_(argument).shared_structure;
+            const bool shared_structure = facts_(argument).is_borrowed();
             const bool receiver = i == 0 && checked.borrowed_receiver;
             const bool moved_arg = !(exclusive || shared_structure || receiver || checked.reads_text);
             expr(argument, moved_arg ? Mode::Move : Mode::Borrow);
@@ -2045,7 +2045,7 @@ private:
     // 반복문은 한 번도 실행되지 않을 수 있다. 가능한 종료 경로의 이동 상태를 합쳐 이후에 안전하게 쓸 수 있는 값만 남긴다.
     void for_loop(const Expr& e) {
         const Expr& iterable = e.args.front();
-        const bool shared = facts_(iterable).shared_structure;
+        const bool shared = facts_(iterable).is_borrowed();
         expr(iterable, shared ? Mode::Borrow : Mode::Move);
         const auto length = facts_(iterable).iterations;
         if (!state_.live || length == 0) return;

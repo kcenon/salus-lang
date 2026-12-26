@@ -948,11 +948,17 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
                 fail(else_arm.pos, "E_PHI", "both branches of an `if` must keep patient data protected");
             }
             if (second.kind == Kind::Slice && first.kind == Kind::Slice &&
-                (!expect || !expect->mutable_slice) && first.mutable_slice && !second.mutable_slice &&
+                (!expect || !expect->is_mutable_slice()) && first.is_mutable_slice() && !second.is_mutable_slice() &&
                 first.element && second.element &&
                 same_type(slice_type(*first.element, false), slice_type(*second.element, false))) {
-                first.mutable_slice = false;
-                first.exclusive_structure = false;
+                first.mutability = Mutability::Shared;
+                first.type_id = {};
+            }
+            if (second.is_ref() && first.is_ref() &&
+                (!expect || !expect->is_exclusive_borrow()) && first.is_mut() && !second.is_mut() &&
+                first.element && second.element && same_type(*first.element, *second.element)) {
+                first.mutability = Mutability::Shared;
+                first.type_id = {};
             }
             require_assignable(first, second, else_arm.pos, "`else` branch");
             result = join_types(first, second);
@@ -970,22 +976,23 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
 }
 
 void Checker::check_scalar_pattern(const Pattern& p, const Type& t) {
-    if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
-        (t.kind == Kind::Char && p.kind == Pattern::Kind::Char) ||
-        (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
-        (t.kind == Kind::RoundingMode && p.kind == Pattern::Kind::RoundingMode) ||
-        ((t.kind == Kind::Int8 || t.kind == Kind::Int16 || (t.kind == Kind::Int32 && !t.quantity)) &&
+    const Type& tv = t.referent();
+    if ((tv.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
+        (tv.kind == Kind::Char && p.kind == Pattern::Kind::Char) ||
+        (tv.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
+        (tv.kind == Kind::RoundingMode && p.kind == Pattern::Kind::RoundingMode) ||
+        ((tv.kind == Kind::Int8 || tv.kind == Kind::Int16 || (tv.kind == Kind::Int32 && !tv.quantity)) &&
          p.kind == Pattern::Kind::Integer) ||
-        (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) {
-        if (t.kind == Kind::Int8 && (p.lo < std::numeric_limits<std::int8_t>::min() ||
-                                     p.hi > std::numeric_limits<std::int8_t>::max())) {
+        (tv.kind == Kind::Text && p.kind == Pattern::Kind::String)) {
+        if (tv.kind == Kind::Int8 && (p.lo < std::numeric_limits<std::int8_t>::min() ||
+                                      p.hi > std::numeric_limits<std::int8_t>::max())) {
             fail(p.pos, "E_TYPE", "i8 pattern is out of range [-128, 127]");
         }
-        if (t.kind == Kind::Int16 && (p.lo < std::numeric_limits<std::int16_t>::min() ||
-                                      p.hi > std::numeric_limits<std::int16_t>::max())) {
+        if (tv.kind == Kind::Int16 && (p.lo < std::numeric_limits<std::int16_t>::min() ||
+                                       p.hi > std::numeric_limits<std::int16_t>::max())) {
             fail(p.pos, "E_TYPE", "i16 pattern is out of range [-32768, 32767]");
         }
-        analysis_.patterns[&p].scalar_kind = t.kind;
+        analysis_.patterns[&p].scalar_kind = tv.kind;
         return;
     }
     if (is_protected(t) && !is_enum(t))
@@ -993,13 +1000,13 @@ void Checker::check_scalar_pattern(const Pattern& p, const Type& t) {
     require_result_pattern(p, t);
     require_option_pattern(p, t);
     fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
-         t.kind == Kind::Bool ? "expected a bool pattern" :
-         t.kind == Kind::Char ? "expected a character pattern" :
-         is_i32_quantity(t) ? "integer quantity patterns require a binding or wildcard" :
-         t.kind == Kind::Int8 ? "expected an i8 pattern" :
-         t.kind == Kind::Int16 ? "expected an i16 pattern" :
-         t.kind == Kind::Int32 ? "expected an i32 pattern" :
-         t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
+         tv.kind == Kind::Bool ? "expected a bool pattern" :
+         tv.kind == Kind::Char ? "expected a character pattern" :
+         is_i32_quantity(tv) ? "integer quantity patterns require a binding or wildcard" :
+         tv.kind == Kind::Int8 ? "expected an i8 pattern" :
+         tv.kind == Kind::Int16 ? "expected an i16 pattern" :
+         tv.kind == Kind::Int32 ? "expected an i32 pattern" :
+         tv.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
 }
 
 PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
@@ -1073,7 +1080,7 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
             if (!is_enum(type))
                 fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
                      "a nested variant pattern needs an enum payload, got " + type_text(type));
-            auto nested = resolve_variant_pattern(child, *type.structure, names);
+            auto nested = resolve_variant_pattern(child, *type.referent().structure, names);
             for (auto& binding : nested.bindings) {
                 binding.path.insert(binding.path.begin(), PatternStep{&v, index});
                 info.bindings.push_back(std::move(binding));
@@ -1091,9 +1098,10 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
 }
 
 PatternInfo Checker::resolve_tuple_pattern(const Pattern& pattern, const Type& subject, Scope& names) {
-    if (subject.kind != Kind::Struct || !subject.structure->tuple)
+    const Type& subj = subject.referent();
+    if (subj.kind != Kind::Struct || !subj.structure->tuple)
         fail(pattern.pos, "E_TYPE", "a tuple pattern needs a tuple value, got " + type_text(subject));
-    const auto& tuple = *subject.structure;
+    const auto& tuple = *subj.structure;
     if (pattern.fields.size() != tuple.fields.size())
         fail(pattern.pos, "E_TYPE", "tuple pattern has " + std::to_string(pattern.fields.size()) +
              " slots but its value has " + std::to_string(tuple.fields.size()) + " elements");
@@ -1150,11 +1158,11 @@ Checker::Scope Checker::check_alternatives(const std::vector<Pattern>& patterns,
     for (const Pattern& p : patterns) {
         Scope names{&outer, {}};
         auto lo = domain.low, hi = domain.high;
-        const Type& t = domain.type;
+        const Type& t = domain.type.referent();
         const bool none_variant = p.contextual_none && is_option(t);
         if (p.kind == Pattern::Kind::Binding && !none_variant) {
             // 일반 패턴 바인딩은 값을 소유한다. 빌린 Vec 원소의 패턴은 아래에서 따로 처리한다.
-            if (t.shared_structure && !borrowed_subject)
+            if (domain.type.is_borrowed_value() && !borrowed_subject)
                 fail(p.pos, "E_BORROW", "bind a returned reference with a plain `let` instead of a pattern");
             names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
             analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
@@ -1388,7 +1396,7 @@ Type Checker::check_while(const Expr& e, const Scope& scope) {
 }
 
 const Function& Checker::check_async_producer(const Type& producer, const Expr& source, const Scope& scope) {
-    if (producer.shared_structure || shared_structure_place(source, scope))
+    if (producer.is_borrowed_value() || shared_structure_place(source, scope))
         fail(source.pos, "E_BORROW", "`for await` needs an owned producer; it cannot iterate a borrowed value");
     const Function* next = receiver_method(producer, "next");
     if (!next || !next->is_async || !next->borrowed_receiver() || next->mutable_receiver() ||
@@ -1396,8 +1404,9 @@ const Function& Checker::check_async_producer(const Type& producer, const Expr& 
         fail(source.pos, is_protected(producer) ? "E_PHI" : "E_TYPE",
              "`for await` needs a producer with `async fn next(&self) -> Option<T>`, found " + type_text(producer));
     }
+    const Type& prod_val = producer.referent();
     if (next->pos.file != source.pos.file) {
-        if (!producer.structure->decl->exported || !next->exported)
+        if (!prod_val.structure->decl->exported || !next->exported)
             fail(source.pos, "E_MODULE_PRIVATE", "method `.next()` is private to its defining module");
         require_imported_signature(*next, source.pos, ".next");
     }
@@ -1420,12 +1429,12 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
           iterable.args.front().args[1].kind == Expr::Kind::Range)) {
         const Expr& owner = iterable.args.front();
         const Type source = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
-        if (source.kind == Kind::Struct && source.structure->vector_element) {
+        const Type& src_val = source.referent();
+        if (src_val.kind == Kind::Struct && src_val.structure->vector_element) {
             loan = vector_place(owner, scope);
             if (!loan->root)
                 fail(owner.pos, "E_BORROW", "shared Vec iteration requires a named Vec or a field of a named value");
-            sequence = source;
-            sequence.shared_structure = true;
+            sequence = with_borrow(source, Mutability::Shared);
             record(iterable, sequence);
         } else {
             sequence = check_expr(iterable, scope);
@@ -1436,16 +1445,17 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
     const auto& patterns = e.arms.front().patterns;
     Type element;
     ExprInfo info;
+    const Type& seq_val = sequence.referent();
     if (e.for_await && sequence.kind != Kind::Never) {
         info.callee = &check_async_producer(sequence, iterable, scope);
         const Type& result = analysis_.signatures.at(info.callee).result;
         element = option_payload(*result.structure);
     } else if (loan) {
-        element = *sequence.structure->vector_element;
-    } else if (sequence.kind == Kind::Array) {
-        element = *sequence.element;
-    } else if (sequence.kind == Kind::Slice) {
-        element = *sequence.element;
+        element = *seq_val.structure->vector_element;
+    } else if (seq_val.kind == Kind::Array) {
+        element = *seq_val.element;
+    } else if (seq_val.kind == Kind::Slice) {
+        element = *seq_val.element;
         const Expr* target = &iterable;
         while (target->kind == Expr::Kind::Unary && (target->text == "&" || target->text == "&mut")) {
             target = &target->args.front();
@@ -1456,13 +1466,14 @@ Type Checker::check_for(const Expr& e, const Scope& scope) {
         }
         const Expr& root_expr = place_root(*target);
         if (root_expr.kind == Expr::Kind::Name) {
-            if (const Type* base_t = analysis_.exprs.contains(target) ? &analysis_.exprs.at(target).type : nullptr;
-                base_t && base_t->kind == Kind::Struct && base_t->structure && base_t->structure->vector_element) {
+            const Type* base_t = analysis_.exprs.contains(target) ? &analysis_.exprs.at(target).type : nullptr;
+            const Type* base_val = base_t ? &base_t->referent() : nullptr;
+            if (base_val && base_val->kind == Kind::Struct && base_val->structure && base_val->structure->vector_element) {
                 VectorLoan candidate = vector_place(*target, scope);
                 if (candidate.root) loan = std::move(candidate);
             }
         }
-    } else if (sequence.kind == Kind::Range) {
+    } else if (seq_val.kind == Kind::Range) {
         element = simple_type(Kind::Int32);
     } else if (sequence.kind == Kind::Never) {
         element = simple_type(Kind::Int32);
@@ -1619,16 +1630,17 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     }
     const Expr& input = e.args.front();
     const auto* bound = input.kind == Expr::Kind::Name ? scope.find(input.text) : nullptr;
-    const bool shared = bound && bound->shared_structure && is_enum(*bound);
+    const bool shared = bound && bound->is_borrowed_value() && is_enum(*bound);
     const Type subject = shared ? check_name(input, scope, true) :
         check_expr(input, scope, !conditional || integer_patterns(e.arms.front().patterns));
-    const bool tuple = subject.kind == Kind::Struct && subject.structure->tuple;
+    const Type& subj_val = subject.referent();
+    const bool tuple = subj_val.kind == Kind::Struct && subj_val.structure->tuple;
     if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
-    if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int8 &&
-        subject.kind != Kind::Int16 && subject.kind != Kind::Int32 && subject.kind != Kind::Char &&
-        subject.kind != Kind::Text && subject.kind != Kind::Never && subject.kind != Kind::JobPriority &&
-        subject.kind != Kind::RoundingMode && !is_enum(subject) && !tuple)
+    if (!conditional && subj_val.kind != Kind::Bool && subj_val.kind != Kind::Int8 &&
+        subj_val.kind != Kind::Int16 && subj_val.kind != Kind::Int32 && subj_val.kind != Kind::Char &&
+        subj_val.kind != Kind::Text && subject.kind != Kind::Never && subj_val.kind != Kind::JobPriority &&
+        subj_val.kind != Kind::RoundingMode && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_TYPE",
              "match subject must be bool, i8, i16, i32, char, str or an enum, got " + type_text(subject));
     if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
@@ -1650,7 +1662,7 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     if (!conditional) {
         if (const auto missing = domain.missing())
             fail(e.pos, "E_MATCH", (missing->uncertain ? "cannot prove match covers " : "non-exhaustive match: missing ") +
-                 domain.witness(*missing) + (missing->uncertain || type.kind == Kind::Text ?
+                 domain.witness(*missing) + (missing->uncertain || type.is_text() ?
                  "; add an unguarded `_` arm" : "; add an unguarded arm"));
     }
     if (defer_arms) {
@@ -1776,11 +1788,17 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
             fail(arm.pos, "E_PHI", conditional ? "both branches of an `if let` must keep patient data protected" :
                                                "all match arms must keep patient data protected");
         if (result.kind == Kind::Slice && value.kind == Kind::Slice &&
-            (!expect || !expect->mutable_slice) && result.mutable_slice && !value.mutable_slice &&
+            (!expect || !expect->is_mutable_slice()) && result.is_mutable_slice() && !value.is_mutable_slice() &&
             result.element && value.element &&
             same_type(slice_type(*result.element, false), slice_type(*value.element, false))) {
-            result.mutable_slice = false;
-            result.exclusive_structure = false;
+            result.mutability = Mutability::Shared;
+            result.type_id = {};
+        }
+        if (result.is_ref() && value.is_ref() &&
+            (!expect || !expect->is_exclusive_borrow()) && result.is_mut() && !value.is_mut() &&
+            result.element && value.element && same_type(*result.element, *value.element)) {
+            result.mutability = Mutability::Shared;
+            result.type_id = {};
         }
         require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
         result = join_types(result, value);
@@ -2011,10 +2029,10 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
     if (const auto* type = scope.find(e.text)) {
         if (read) read_binding(*type);
-        if (type->kind == Kind::Closure && type->shared_structure)
+        if (type->is_ref() && type->referent().kind == Kind::Closure)
             fail(e.pos, "E_BORROW", "a Fn callback can only be called or passed to a scoped Fn parameter");
-        if (type->shared_structure && type->kind != Kind::Slice && !shared_observation) {
-            if (type->kind == Kind::PatientId)
+        if (type->is_borrowed_value() && type->kind != Kind::Slice && !shared_observation) {
+            if (type->referent().kind == Kind::PatientId)
                 fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
             fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
         }
@@ -2029,10 +2047,10 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         }
         ExprInfo info;
         info.type = *type;
-        if (in_contract_ && predicate_outer_ && info.type.exclusive_structure &&
+        if (in_contract_ && predicate_outer_ && info.type.is_exclusive_borrow() &&
             predicate_outer_->find(e.text) == type) {
-            info.type.exclusive_structure = false;
-            if (info.type.kind == Kind::Slice) info.type.mutable_slice = false;
+            info.type.mutability = Mutability::Shared;
+            info.type.type_id = {};
         }
         info.param_borrow = type->param_borrow;
         info.mutable_binding = type->is_mutable;
@@ -2098,9 +2116,9 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
         const bool shared = shared_structure_place(base, scope);
         Type base_type = shared && base.kind == Expr::Kind::Name
             ? check_name(base, scope, true) : check_expected(base, scope, info.type);
-        base_type.shared_structure = base_type.exclusive_structure = false;
+        base_type = strip_borrow(std::move(base_type));
         require_signature_type(info.type, base_type, base.pos, "struct update base");
-        if (analysis_.exprs.at(&place_root(base)).type.shared_structure) {
+        if (analysis_.exprs.at(&place_root(base)).type.is_borrowed_value()) {
             for (const auto index : info.inherited_fields) {
                 const Kind kind = leaf_type(structure.fields.at(index)).kind;
                 if (kind == Kind::Atomic || kind == Kind::Channel)
@@ -2207,11 +2225,12 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
     const Type receiver = shared && target.kind == Expr::Kind::Name
         ? check_name(target, scope, true) : check_expr(target, scope);
     if (receiver.kind == Kind::Never) return record(e, receiver);
-    if (receiver.kind != Kind::Struct) {
+    const Type& recv_val = receiver.referent();
+    if (recv_val.kind != Kind::Struct) {
         fail(e.pos, is_protected(receiver) ? "E_PHI" : "E_TYPE",
              "field `" + e.text + "` is not available on " + type_text(receiver));
     }
-    const auto& structure = *receiver.structure;
+    const auto& structure = *recv_val.structure;
     const bool numbered = !e.text.empty() && is_integer_literal(e.text);
     if (numbered && !structure.tuple)
         fail(e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver));
@@ -2236,7 +2255,7 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
     const Kind leaf = leaf_type(info.type).kind;
     // 이름으로 빌린 값과 호출 결과로 빌린 값 모두 중첩 필드의 뿌리 타입을 본다.
     if ((leaf == Kind::Atomic || leaf == Kind::Channel) &&
-        analysis_.exprs.at(&place_root(target)).type.shared_structure)
+        analysis_.exprs.at(&place_root(target)).type.is_borrowed_value())
         fail(e.pos, "E_BORROW", "a shared structure parameter cannot expose a mutable shared handle");
     return record(e, std::move(info));
 }
@@ -2271,14 +2290,14 @@ Type Checker::check_dereference(const Expr& e, const Scope& scope) {
         fail(e.pos, "E_BORROW", "cannot move " + what + " out of a shared borrow with `*`; only a " +
              std::string(supported) + " value bound by a pattern on a borrowed value can be dereferenced");
     };
-    if (bound && (bound->shared_structure || bound->text_view || bound->kind == Kind::Cell))
+    if (bound && (bound->is_borrowed_value() || bound->is_str_ref() || bound->kind == Kind::Cell))
         borrowed("`" + operand.text + "` (" + (bound->borrowed_string ? std::string("String") : type_text(*bound)) + ")");
     if (bound && bound->borrowed_pattern)
         fail(e.pos, "E_TYPE", "dereferencing borrowed `" + operand.text + "` of type " + type_text(*bound) +
              " is not supported yet; `*` reads only a " + std::string(supported) +
              " binding of a pattern on a borrowed value");
     const Type value = check_expr(operand, scope);
-    if (value.shared_structure || value.text_view) borrowed("a " + type_text(value));
+    if (value.is_borrowed_value() || value.is_str_ref()) borrowed("a " + type_text(value));
     fail(e.pos, "E_TYPE", "cannot dereference a value of type " + type_text(value) +
          " that is not a reference; `*` applies to a " + std::string(supported) +
          " binding of a pattern on a borrowed value");
@@ -2294,14 +2313,15 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
     const Type base_type = base.kind == Expr::Kind::Name && shared_structure_place(base, scope)
         ? check_name(base, scope, true)
         : check_expr(base, scope);
-    if (base_type.kind == Kind::Phi) {
+    const Type& base_val = base_type.referent();
+    if (base_val.kind == Kind::Phi) {
         fail(e.pos, "E_PHI",
              "protected " + type_text(base_type) +
                  " cannot be sliced; patient data cannot be extracted or inspected");
     }
-    const bool is_array = base_type.kind == Kind::Array;
-    const bool is_vec = base_type.kind == Kind::Struct && base_type.structure && base_type.structure->vector_element;
-    const bool is_slice = base_type.kind == Kind::Slice;
+    const bool is_array = base_val.kind == Kind::Array;
+    const bool is_vec = base_val.kind == Kind::Struct && base_val.structure && base_val.structure->vector_element;
+    const bool is_slice = base_val.kind == Kind::Slice;
     if (base_type.kind != Kind::Never && !is_array && !is_vec && !is_slice) {
         fail(e.pos, "E_TYPE",
              "cannot take a slice of `" + type_text(base_type) +
@@ -2312,11 +2332,11 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
         fail(e.pos, "E_BORROW", "cannot take a slice of a temporary value");
     }
     if (is_mut) {
-        if (is_slice && !base_type.mutable_slice) {
+        if (is_slice && !base_type.is_mutable_slice()) {
             fail(e.pos, "E_BORROW",
                  "cannot mutably borrow shared slice `" + type_text(base_type) + "`");
         }
-        if (!is_slice && !binding->is_mutable && !binding->exclusive_structure) {
+        if (!is_slice && !binding->is_mutable && !binding->is_exclusive_borrow()) {
             fail(e.pos, "E_BORROW",
                  "cannot mutably borrow immutable binding `" + root.text + "`; declare it with `var`");
         }
@@ -2346,7 +2366,7 @@ Type Checker::check_slice_borrow(const Expr& e, const Scope& scope, bool is_mut,
         info.slice_coercion = !has_range;
         return record(e, std::move(info));
     }
-    const Type elem = is_vec ? *base_type.structure->vector_element : *base_type.element;
+    const Type elem = is_vec ? *base_val.structure->vector_element : *base_val.element;
     Type result = slice_type(elem, is_mut);
     if (has_range) {
         ExprInfo idx_info;
@@ -2376,12 +2396,13 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, cons
             const Type target_t = operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
                 ? check_name(operand, scope, true)
                 : check_expr(operand, scope);
-            if (target_t.kind == Kind::Array || target_t.kind == Kind::Slice ||
+            const Type& target_val = target_t.referent();
+            if (target_val.kind == Kind::Array || target_val.kind == Kind::Slice ||
                 (expect && expect->kind == Kind::Slice &&
-                 target_t.kind == Kind::Struct && target_t.structure && target_t.structure->vector_element)) {
+                 target_val.kind == Kind::Struct && target_val.structure && target_val.structure->vector_element)) {
                 return check_slice_borrow(e, scope, true, expect);
             }
-            if (target_t.kind == Kind::Struct && !is_enum(target_t)) {
+            if (target_val.kind == Kind::Struct && !is_enum(target_val)) {
                 fail(e.pos, "E_BORROW", "a mutable &mut reference is only allowed as an argument or local reference binding");
             }
             if (expect && expect->kind == Kind::Slice) {
@@ -2393,18 +2414,19 @@ Type Checker::check_unary(const Expr& e, const Scope& scope, bool want_i32, cons
                 operand.kind == Expr::Kind::Name && shared_structure_place(operand, scope)
             ? check_name(operand, scope, true)
             : check_expr(operand, scope);
-        if (value.kind == Kind::Array || value.kind == Kind::Slice ||
+        const Type& val = value.referent();
+        if (val.kind == Kind::Array || val.kind == Kind::Slice ||
             (expect && expect->kind == Kind::Slice &&
-             value.kind == Kind::Struct && value.structure && value.structure->vector_element)) {
+             val.kind == Kind::Struct && val.structure && val.structure->vector_element)) {
             return check_slice_borrow(e, scope, false, expect);
         }
-        if (value.kind == Kind::PatientId)
+        if (val.kind == Kind::PatientId)
             fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as an argument for a shared parameter");
-        if (value.kind == Kind::Struct)
+        if (val.kind == Kind::Struct)
             fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as an argument for a shared parameter");
         if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)
             fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
-        if (!value.owned_text)
+        if (!value.is_owned_text())
             fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
         if (in_cell_) fail(e.pos, "E_BORROW", "a shared string borrow requires a function scope");
         if (operand.kind != Expr::Kind::Name)
@@ -2496,7 +2518,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
         fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
-    if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->exclusive_structure))
+    if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->is_exclusive_borrow()))
         fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
     // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
     if (target.kind == Expr::Kind::Unary && target.text == "*")
@@ -2506,20 +2528,21 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && binding && binding->closure_capture)
         fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
-    if (field && !(binding && (binding->exclusive_structure || binding->is_mutable)))
+    if (field && !(binding && (binding->is_exclusive_borrow() || binding->is_mutable)))
         fail(target.pos, "E_TYPE", "field assignment requires a mutable `var` binding or `&mut` receiver");
     if (indexed) {
         const Expr& seq_expr = target.args.front();
         const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
             ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
-        const bool is_vec = seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element;
-        const bool is_array = seq_type.kind == Kind::Array;
-        const bool is_slice = seq_type.kind == Kind::Slice;
+        const Type& seq_val = seq_type.referent();
+        const bool is_vec = seq_val.kind == Kind::Struct && seq_val.structure && seq_val.structure->vector_element;
+        const bool is_array = seq_val.kind == Kind::Array;
+        const bool is_slice = seq_val.kind == Kind::Slice;
         if (!is_vec && !is_array && !is_slice)
             fail(target.pos, "E_TYPE", "indexed assignment requires a mutable array `[T; N]`, `Vec<T>`, or `&mut [T]`");
-        if (is_slice && !seq_type.mutable_slice)
+        if (is_slice && !seq_type.is_mutable_slice())
             fail(target.pos, "E_BORROW", "cannot assign to element of shared slice `&[T]`; use `&mut [T]`");
-        if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
+        if (!binding || (!binding->is_mutable && !binding->is_exclusive_borrow()))
             fail(target.pos, "E_TYPE",
                  is_array ? "cannot assign to element of immutable array; declare it with `var`"
                           : "cannot assign to element of immutable Vec; declare it with `var`");
@@ -2615,9 +2638,8 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
             : check_expr(rhs, scope);
     }
     Type expected_carrier;
-    const auto strip_borrow = [&](const Type& value) -> const Type& {
-        expected_carrier = value;
-        expected_carrier.shared_structure = expected_carrier.exclusive_structure = false;
+    const auto unwrap_borrow = [&](const Type& value) -> const Type& {
+        expected_carrier = strip_borrow(value);
         return expected_carrier;
     };
     const auto integer_side_context = [&](const Type& t) {
@@ -2632,15 +2654,15 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     };
     Type left;
     if (right_first && equality && (is_option(right) || is_checked_result(right))) {
-        const Type& exp = strip_borrow(right);
+        const Type& exp = unwrap_borrow(right);
         left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else if (literal_right_first && integer_side_context(right) &&
                (lhs_is_int_lit || is_i32_quantity(right) || is_i64_quantity(right))) {
-        const Type& exp = strip_borrow(right);
+        const Type& exp = unwrap_borrow(right);
         left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else if (literal_right_first && right.kind == Kind::Float32 &&
                (lhs_is_flt_lit || lhs_is_int_lit)) {
-        const Type& exp = strip_borrow(right);
+        const Type& exp = unwrap_borrow(right);
         left = check_lhs(exp.kind == Kind::Int32, &exp);
     } else {
         left = check_lhs(integer_context, quantity_context);
@@ -2652,7 +2674,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
         right = (!provisional_left_int &&
                  (integer_side_context(left) || left.kind == Kind::Float32 ||
                   (equality && (is_option(left) || is_checked_result(left)))))
-            ? check_expected(rhs, scope, strip_borrow(left))
+            ? check_expected(rhs, scope, unwrap_borrow(left))
             : check_expr(rhs, scope, integer_context || (!provisional_left_int && left.kind == Kind::Int32),
                          quantity_context);
     }
@@ -2711,8 +2733,8 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
              (is_checked_result(left) && is_checked_result(right)) ||
              (is_unit_enum(left) && is_unit_enum(right)))) {
             // 동등성은 값을 관찰한다. 바깥 대여 방식과 페이로드의 타입은 별개다.
-            left.shared_structure = left.exclusive_structure = false;
-            right.shared_structure = right.exclusive_structure = false;
+            left = strip_borrow(std::move(left));
+            right = strip_borrow(std::move(right));
         }
         require_assignable(left, right, e.pos, "comparison `" + op + "`");
         if (!ordered_scalar(left.kind) && !(equality && equatable(left))) {
@@ -2880,7 +2902,7 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (left.kind != Kind::Number || right.kind != Kind::Number) {
         fail(e.pos, "E_TYPE",
              "operator `" + op + "` requires f64 operands but got " + type_text(left) + " and " +
-                 type_text(right) + (left.kind == Kind::Text || right.kind == Kind::Text
+                 type_text(right) + (left.is_text() || right.is_text()
                                          ? "; build text with an f-string instead"
                                          : ""));
     }
@@ -2979,7 +3001,7 @@ Type Checker::check_array(const Expr& e, const Scope& scope, const Type* expect)
         const Expr& arg = e.args[i];
         const Type* peer = element.kind == Kind::Never ? nullptr : &element;
         const Type t = check_element(arg, scope, peer);
-        if (t.shared_structure)
+        if (t.is_borrowed_value())
             fail(arg.pos, "E_BORROW", "an array cannot store a structure reference");
         if (t.kind == Kind::Never) {
             exits = true;
@@ -3026,9 +3048,10 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         ? check_name(target, scope, true) : check_expr(target, scope);
     const Type index = check_expr(e.args[1], scope, true);
     require_value(receiver, e.args[0].pos, "indexing");
-    const bool vector = receiver.kind == Kind::Struct && receiver.structure->vector_element;
-    const bool slice = receiver.kind == Kind::Slice;
-    if (receiver.kind != Kind::Never && receiver.kind != Kind::Array && !vector && !slice) {
+    const Type& recv_val = receiver.referent();
+    const bool vector = recv_val.kind == Kind::Struct && recv_val.structure->vector_element;
+    const bool slice = recv_val.kind == Kind::Slice;
+    if (receiver.kind != Kind::Never && recv_val.kind != Kind::Array && !vector && !slice) {
         if (is_protected(receiver)) {
             fail(e.pos, "E_PHI",
                  "protected " + type_text(receiver) +
@@ -3043,7 +3066,7 @@ Type Checker::check_index(const Expr& e, const Scope& scope) {
         return record(e, simple_type(Kind::Never));
     }
     // 배열과 같이 원소를 빌려 읽는다. 복사 가능한 원소만 값으로 꺼낼 수 있고, 이동 전용 원소의 이동은 이동 검사가 거부한다.
-    return record(e, vector ? *receiver.structure->vector_element : *receiver.element);
+    return record(e, vector ? *recv_val.structure->vector_element : *recv_val.element);
 }
 
 Type Checker::check_cast(const Expr& e, const Scope& scope) {
@@ -3103,7 +3126,7 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     if (source.kind == Kind::RawPtr || target.kind == Kind::RawPtr) {
         if (source.kind == Kind::RawPtr && target.kind == Kind::RawPtr &&
             source.element && target.element && same_type(*source.element, *target.element) &&
-            (source.mutable_ptr == target.mutable_ptr || (source.mutable_ptr && !target.mutable_ptr))) {
+            (source.is_mutable_ptr() == target.is_mutable_ptr() || (source.is_mutable_ptr() && !target.is_mutable_ptr()))) {
             return record(e, std::move(info));
         }
         fail(e.pos, "E_TYPE",
@@ -3190,7 +3213,7 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     }
     if (source.kind == Kind::Range || target.kind == Kind::Range ||
         source.kind == Kind::Array || target.kind == Kind::Array ||
-        source.kind == Kind::Struct || target.kind == Kind::Struct) {
+        source.referent().kind == Kind::Struct || target.referent().kind == Kind::Struct) {
         require_assignable(target, source, e.pos, "aggregate cast");
         info.type = join_types(target, source);
         return record(e, std::move(info));
@@ -3297,12 +3320,17 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
         return record(e, std::move(info));
     }
 
-    if (source.kind == target.kind) {
-        if (source.kind == Kind::Text) {
-            require_text_representation(target, source, e.pos);
-            info.type.text_loans = source.text_loans;
-            info.type.owned_text = info.type.text_loans.empty() && (source.owned_text || target.owned_text);
+    if (source.is_text() && target.is_text()) {
+        require_text_representation(target, source, e.pos);
+        info.type.text_loans = source.text_loans;
+        if (info.type.kind == Kind::Text) {
+            info.type.owned_text = info.type.text_loans.empty() && (source.is_owned_text() || target.is_owned_text());
+        } else if (info.type.text_loans.empty() && (source.is_owned_text() || target.is_owned_text())) {
+            info.type = owned_string_type();
         }
+        return record(e, std::move(info));
+    }
+    if (source.kind == target.kind) {
         return record(e, std::move(info)); // str as String처럼 내부 타입 종류가 같은 변환이다.
     }
 

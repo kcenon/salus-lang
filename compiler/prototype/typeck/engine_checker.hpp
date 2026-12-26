@@ -390,7 +390,7 @@ private:
     }
 
     bool is_constexpr_cast_target(const Type& target, const Expr& operand) const {
-        if (target.shared_structure || target.exclusive_structure || target.kind == Kind::Phi) return false;
+        if (target.is_borrowed_value() || target.kind == Kind::Phi) return false;
         switch (target.kind) {
         case Kind::Int8:
         case Kind::Int16:
@@ -437,7 +437,7 @@ private:
                type.kind == Kind::Bool || type.kind == Kind::Char ||
                type.kind == Kind::Number || type.kind == Kind::Float32 ||
                type.kind == Kind::RangeValue || is_terminology_code(type.kind) ||
-               (type.kind == Kind::Text && !type.owned_text && !type.text_view);
+               (type.kind == Kind::Text && !type.owned_text);
     }
 
     void require_constexpr_statements(const std::vector<Statement>& body) const {
@@ -532,7 +532,7 @@ private:
         const auto& leaf = (raw_leaf.kind == Kind::Phi && raw_leaf.element) ? leaf_type(*raw_leaf.element) : raw_leaf;
         // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
         // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
-        return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};
+        return {type_identity(payload), leaf.struct_info(), leaf.frame.marker.get(), leaf.target.marker.get(), error};
     }
 
     static std::vector<GenericEnumKey> tuple_key(const std::vector<Type>& fields) {
@@ -548,9 +548,9 @@ private:
 
     static bool storable_option_payload(const Type& payload) {
         const Type& leaf = leaf_type(payload);
-        return leaf.kind != Kind::Void && leaf.kind != Kind::Never && leaf.kind != Kind::CellRef &&
-            leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope && !leaf.text_view &&
-            !leaf.shared_structure && !leaf.exclusive_structure && !is_sync_guard(leaf) &&
+        return leaf.kind != Kind::Void && leaf.kind != Kind::Never &&
+            leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope &&
+            !leaf.is_borrowed() && !is_sync_guard(leaf) &&
             !unresolved_result(leaf);
     }
 
@@ -757,7 +757,8 @@ private:
     }
 
     static bool unresolved_result(const Type& type) {
-        return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Inferred;
+        const Type& r = type.referent();
+        return is_checked_result(r) && r.structure->result_kind == StructInfo::ResultKind::Inferred;
     }
 
     static bool bare_result_variant(std::string_view name) { return name == "Ok" || name == "Err"; }
@@ -791,9 +792,9 @@ private:
 
     void infer_result_from(const Type& expected, const Type& actual, Position at) {
         if (!unresolved_result(expected) || !is_checked_result(actual) || unresolved_result(actual)) return;
-        require_signature_type(result_error_type(*expected.structure), result_error_type(*actual.structure), at,
+        require_signature_type(result_error_type(*expected.struct_info()), result_error_type(*actual.struct_info()), at,
                                "inferred Result error type");
-        finish_result(result_success_type(*actual.structure), at);
+        finish_result(result_success_type(*actual.struct_info()), at);
     }
 
     // 서명과 먼저 확인한 식이 같은 임시 Result를 가리킨다. 그 레이아웃을 제자리에서
@@ -863,7 +864,8 @@ private:
                           const Expr* prelim_block_owner = nullptr);
 
     static bool is_owned_future(const Type& type) {
-        return type.kind == Kind::Struct && type.structure->owned_future;
+        const Type& r = type.referent();
+        return r.kind == Kind::Struct && r.structure->owned_future;
     }
 
     static const Pattern* whole_binding_pattern(const Statement& st, const Type& type) {
@@ -927,7 +929,7 @@ private:
     static bool cell_alias(const Expr& e, const Scope& scope) {
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
-        return binding && binding->kind == Kind::CellRef && !binding->captured_cell;
+        return binding && binding->is_cell_ref() && !binding->captured_cell;
     }
 
     bool cell_address(const Expr& e, const Scope& scope) {
@@ -963,14 +965,14 @@ private:
 
     static void borrow_vector_element(Type& type, const FieldName& binding, std::size_t level);
 
-    // String과 &str은 둘 다 Kind::Text다. 일반 대입 가능성만 확인하면 명시적인
+    // String과 &str은 둘 다 텍스트다. 일반 대입 가능성만 확인하면 명시적인
     // 대여나 소유 복사가 필요한 변환까지 통과하므로 텍스트 표현도 대조한다.
     static void require_text_representation(const Type& expected, const Type& actual, Position pos) {
         const Type& want = leaf_type(expected);
         const Type& have = leaf_type(actual);
-        if (want.text_view && have.owned_text)
+        if (want.is_str_ref() && have.is_owned_text())
             fail(pos, "E_TYPE", "an owned String needs an explicit borrow to use it as &str. Use &owner or keep the String type");
-        if (want.owned_text && !have.text_loans.empty())
+        if (want.is_owned_text() && !have.text_loans.empty())
             fail(pos, "E_BORROW", "a borrowed string needs String::from to make an owned copy");
     }
 
@@ -1001,7 +1003,7 @@ private:
 
     static bool shared_structure_place(const Expr& e, const Scope& scope) {
         const auto* binding = place_binding(e, scope);
-        return binding && binding->shared_structure;
+        return binding && binding->is_borrowed_value();
     }
 
     const Function* receiver_method(const Type& type, const std::string& name) const;
@@ -1182,7 +1184,7 @@ private:
     }
 
     bool borrowed_async_capture(const BindingType& binding) const {
-        return binding.shared_structure || binding.text_view || !binding.text_loans.empty() ||
+        return binding.is_borrowed() || !binding.text_loans.empty() ||
             !is_owned(binding) || borrowed_live_capture(binding, *current_function_);
     }
 
@@ -1243,7 +1245,7 @@ private:
         if (e.kind == Expr::Kind::Name) capture_contextual_none(*closure_captures_, {e.pos, e.text});
         else if (e.kind == Expr::Kind::Call) {
             const auto* outer = closure_captures_->outer.find(e.text);
-            if (outer && outer->kind == Kind::Closure) capture_contextual_none(*closure_captures_, {e.pos, e.text});
+            if (outer && outer->referent().kind == Kind::Closure) capture_contextual_none(*closure_captures_, {e.pos, e.text});
         }
     }
 
@@ -1473,9 +1475,10 @@ private:
 
         PatternDomain(Type t, std::string enum_spelling, const Analysis& checked)
             : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
-            if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
-            else std::tie(low, high) = scalar_bounds(type.kind);
-            if (type.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
+            const Type& val = type.referent();
+            if (is_enum(val)) high = static_cast<std::int32_t>(val.structure->variants.size()) - 1;
+            else std::tie(low, high) = scalar_bounds(val.kind);
+            if (val.kind == Kind::Char) covered.add(0xD800, 0xDFFF);
         }
 
         Row row(const Pattern* p, const VariantInfo& v) const {
@@ -1525,7 +1528,7 @@ private:
                 return uncovered(expand(candidate), matching, fields, work, depth + 1);
             };
             const Pattern* chosen = candidate[col];
-            const Type& subject = *types[col];
+            const Type& subject = types[col]->referent();
             if (is_enum(subject)) {
                 const auto test = [&](const VariantInfo& v) {
                     return specialize([&](const Pattern& p) { return &variant(&p) == &v; }, &v);
@@ -1610,7 +1613,7 @@ private:
             for (auto first = covered.first_missing(low, high); first; first = covered.first_missing(*first + 1, high)) {
                 const auto it = payloads.find(*first);
                 if (it == payloads.end()) return Gap{*first};
-                const auto& v = type.structure->variants.at(*first);
+                const auto& v = type.referent().structure->variants.at(*first);
                 const auto result = coverage(row(nullptr, v), it->second, v);
                 if (result != Coverage::Covered) return Gap{*first, result == Coverage::Unknown};
                 if (*first == high) break;
@@ -1620,13 +1623,14 @@ private:
 
         std::string witness(Gap gap) const {
             const auto value = gap.value;
-            if (is_enum(type)) {
-                const auto name = spelling + "::" + type.structure->variants.at(value).decl->name.name;
+            const Type& r = type.referent();
+            if (is_enum(r)) {
+                const auto name = spelling + "::" + r.structure->variants.at(value).decl->name.name;
                 const auto it = payloads.find(value);
                 return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
             }
-            if (type.kind == Kind::Bool) return value ? "true" : "false";
-            if (type.kind == Kind::Char) {
+            if (r.kind == Kind::Bool) return value ? "true" : "false";
+            if (r.kind == Kind::Char) {
                 const auto cp = static_cast<std::uint32_t>(value);
                 if (cp >= 0x20 && cp <= 0x7E) {
                     if (cp == '\'' || cp == '\\') return std::string("'\\") + static_cast<char>(cp) + "'";
@@ -1640,18 +1644,18 @@ private:
                 }
                 return "'\\u{" + hex + "}'";
             }
-            if (type.kind == Kind::JobPriority)
+            if (r.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
-            if (type.kind == Kind::RoundingMode)
+            if (r.kind == Kind::RoundingMode)
                 return "RoundingMode::" + std::string(rounding_mode_names.at(value));
-            if (type.kind == Kind::Text) return "other strings";
+            if (r.kind == Kind::Text) return "other strings";
             return std::to_string(value);
         }
     };
 
     // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
     PatternDomain domain_for(Type type, Position at) const {
-        std::string spelling = is_enum(type) ? spelled(*type.structure, at.file) : std::string();
+        std::string spelling = is_enum(type) ? spelled(*type.struct_info(), at.file) : std::string();
         return PatternDomain(std::move(type), std::move(spelling), analysis_);
     }
 
@@ -1725,7 +1729,7 @@ private:
     Type check_none(const Expr& e, const Scope& scope, const Type* expect) {
         if (!expect || !is_option(*expect))
             fail(e.pos, "E_TYPE", "`" + e.text + "` needs an expected Option type");
-        return check_variant(e, scope, *expect->structure, VariantForm::Unit);
+        return check_variant(e, scope, *expect->struct_info(), VariantForm::Unit);
     }
 
     bool is_builtin_none(const Expr& e, const Scope& scope) {
@@ -1936,7 +1940,7 @@ private:
     // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라
     // (bool, i32, i64, f32, f64와 단위 수량)만 받는다. 범위 타입과 그 밖의 값은 아직 받지 않는다.
     static bool dereferenceable_copy(const Type& type) {
-        if (type.shared_structure || type.text_view || type.owned_text || type.structure) return false;
+        if (type.is_borrowed() || type.owned_text || type.structure) return false;
         return type.kind == Kind::Bool || type.kind == Kind::Int32 || type.kind == Kind::Int64 ||
                type.kind == Kind::Float32 || type.kind == Kind::Number;
     }
