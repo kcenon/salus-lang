@@ -1135,6 +1135,8 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             src = (
                 "module lsp_phi;\n"
                 "struct NonClone { x: i32; }\n"
+                "struct Evil { x: i32; fn clone(&self) -> Evil { io::println(\"x\"); Evil { x: self.x } } }\n"
+                "struct BadRet { x: i32; fn clone(&self) -> i32 { self.x } }\n"
                 "struct Record { x: i32; fn clone(&self) -> Record { Record { x: self.x } } }\n"
                 "fn check_phi(\n"
                 "    p_str: Phi<str>,\n"
@@ -1150,7 +1152,12 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    rec_sl: &[Record],\n"
                 "    copy_sl: &[i32],\n"
                 "    p_nc: Phi<NonClone>,\n"
-                "    bp_nc: &Phi<NonClone>\n"
+                "    bp_nc: &Phi<NonClone>,\n"
+                "    v_nc: Vec<Phi<NonClone>>,\n"
+                "    o_nc: Option<Phi<NonClone>>,\n"
+                "    p_evil: Phi<Evil>,\n"
+                "    p_badret: Phi<BadRet>,\n"
+                "    tup_arr: [(i32, i32); 2]\n"
                 ") {\n"
                 "    p_str.\n"
                 "    p_int.\n"
@@ -1166,6 +1173,11 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                 "    copy_sl.\n"
                 "    p_nc.\n"
                 "    bp_nc.\n"
+                "    v_nc.\n"
+                "    o_nc.\n"
+                "    p_evil.\n"
+                "    p_badret.\n"
+                "    tup_arr.\n"
                 "}\n"
             )
             path.write_text(src, encoding="utf-8")
@@ -1177,21 +1189,26 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
                     "method": "textDocument/didOpen",
                     "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": src}},
                 },
-                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 19, "character": 10}}},
-                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 20, "character": 10}}},
-                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 21, "character": 9}}},
-                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 22, "character": 8}}},
-                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 23, "character": 9}}},
-                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 24, "character": 8}}},
-                {"jsonrpc": "2.0", "id": 8, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 25, "character": 7}}},
-                {"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 26, "character": 15}}},
-                {"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 27, "character": 20}}},
-                {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 28, "character": 14}}},
-                {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 29, "character": 11}}},
-                {"jsonrpc": "2.0", "id": 13, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 30, "character": 12}}},
-                {"jsonrpc": "2.0", "id": 14, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 31, "character": 9}}},
-                {"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 32, "character": 10}}},
-                {"jsonrpc": "2.0", "id": 16, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 26, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 27, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 28, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 29, "character": 8}}},
+                {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 30, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 31, "character": 8}}},
+                {"jsonrpc": "2.0", "id": 8, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 32, "character": 7}}},
+                {"jsonrpc": "2.0", "id": 9, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 33, "character": 15}}},
+                {"jsonrpc": "2.0", "id": 10, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 34, "character": 20}}},
+                {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 35, "character": 14}}},
+                {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 36, "character": 11}}},
+                {"jsonrpc": "2.0", "id": 13, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 37, "character": 12}}},
+                {"jsonrpc": "2.0", "id": 14, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 38, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 39, "character": 10}}},
+                {"jsonrpc": "2.0", "id": 16, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 40, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 17, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 41, "character": 9}}},
+                {"jsonrpc": "2.0", "id": 18, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 42, "character": 11}}},
+                {"jsonrpc": "2.0", "id": 19, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 43, "character": 13}}},
+                {"jsonrpc": "2.0", "id": 20, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri}, "position": {"line": 44, "character": 12}}},
+                {"jsonrpc": "2.0", "id": 21, "method": "shutdown", "params": None},
                 {"jsonrpc": "2.0", "method": "exit", "params": None},
             ]
             res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in reqs))
@@ -1216,20 +1233,68 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             self.assertEqual(labels_of(by_id[13]), {"len", "is_empty", "get", "first", "last"})
             self.assertEqual(labels_of(by_id[14]), {"map", "reveal"})
             self.assertEqual(labels_of(by_id[15]), set())
+            self.assertNotIn("clone", labels_of(by_id[16]))
+            self.assertIn("len", labels_of(by_id[16]))
+            self.assertNotIn("clone", labels_of(by_id[17]))
+            self.assertIn("is_some", labels_of(by_id[17]))
+            self.assertEqual(labels_of(by_id[18]), {"map", "reveal"})
+            self.assertEqual(labels_of(by_id[19]), {"map", "reveal"})
+            self.assertEqual(labels_of(by_id[20]), {"len"})
+
+            (tmp / "hidden_clone.sal").write_text(
+                """
+                module hidden_clone;
+                export struct SecretWrap {
+                    val: i32;
+                    fn clone(&self) -> SecretWrap { SecretWrap { val: self.val } }
+                }
+                export fn make_wrap(v: i32) -> Phi<SecretWrap> {
+                    Phi::new(SecretWrap { val: v })
+                }
+                """,
+                encoding="utf-8",
+            )
+            (tmp / "clone_iface.sal").write_text(
+                """
+                module clone_iface;
+                export concept Clonable {
+                    type Cloned;
+                    fn clone(&self) -> Self::Cloned;
+                }
+                export struct PublicWrap {
+                    val: i32;
+                }
+                impl Clonable for PublicWrap {
+                    type Cloned = PublicWrap;
+                    fn clone(&self) -> Self::Cloned { PublicWrap { val: self.val } }
+                }
+                export fn make_pub(v: i32) -> Phi<PublicWrap> {
+                    Phi::new(PublicWrap { val: v })
+                }
+                """,
+                encoding="utf-8",
+            )
 
             sem_cases = [
-                ("sem_arr.sal", "module sem_arr;\nfn f() {\n    var arr: [Phi<i32>; 2] = [Phi::new(1), Phi::new(2)];\n    arr.\n}\n", 3, 8, {"len"}),
-                ("sem_nested_arr.sal", "module sem_nested_arr;\nfn f(na: [[Phi<i32>; 2]; 2]) {\n    na.\n}\n", 2, 7, {"len"}),
-                ("sem_nested_copy.sal", "module sem_nested_copy;\nfn f(nca: [[i32; 2]; 2]) {\n    nca.\n}\n", 2, 8, {"len", "clone"}),
-                ("sem_sl.sal", "module sem_sl;\nfn f(sl: &[Phi<i32>]) {\n    sl.\n}\n", 2, 7, {"len", "is_empty"}),
-                ("sem_rec_sl.sal", "module sem_rec_sl;\nstruct Record { x: i32; }\nfn f(rsl: &[Record]) {\n    rsl.\n}\n", 3, 8, {"len", "is_empty"}),
-                ("sem_copy_sl.sal", "module sem_copy_sl;\nfn f(csl: &[i32]) {\n    csl.\n}\n", 2, 8, {"len", "is_empty", "get", "first", "last"}),
-                ("sem_pnc.sal", "module sem_pnc;\nstruct NonClone { x: i32; }\nfn f(p: Phi<NonClone>) {\n    p.\n}\n", 3, 6, {"map", "reveal"}),
-                ("sem_bpnc.sal", "module sem_bpnc;\nstruct NonClone { x: i32; }\nfn f(bp: &Phi<NonClone>) {\n    bp.\n}\n", 3, 7, set()),
-                ("sem_cloned.sal", "module sem_cloned;\n#[derive(Clone)]\nstruct CloneRec { x: i32; }\nfn f(p: Phi<CloneRec>) {\n    p.\n}\n", 4, 6, {"clone", "map", "reveal"}),
+                ("sem_inferred_arr.sal", "module sem_inferred_arr;\nfn f() {\n    let arr = [Phi::new(1), Phi::new(2)];\n    arr.\n}\n", 3, 8, {"len"}, set()),
+                ("sem_nested_arr.sal", "module sem_nested_arr;\nfn f(na: [[Phi<i32>; 2]; 2]) {\n    na.\n}\n", 2, 7, {"len"}, set()),
+                ("sem_nested_copy.sal", "module sem_nested_copy;\nfn f(nca: [[i32; 2]; 2]) {\n    nca.\n}\n", 2, 8, {"len", "clone"}, set()),
+                ("sem_nested_pid_sl.sal", "module sem_nested_pid_sl;\nfn f(ns: &[[PatientId; 2]]) {\n    ns.\n}\n", 2, 7, {"len", "is_empty"}, set()),
+                ("sem_rec_sl.sal", "module sem_rec_sl;\nstruct Record { x: i32; }\nfn f(rsl: &[Record]) {\n    rsl.\n}\n", 3, 8, {"len", "is_empty"}, set()),
+                ("sem_copy_sl.sal", "module sem_copy_sl;\nfn f(csl: &[i32]) {\n    csl.\n}\n", 2, 8, {"len", "is_empty", "get", "first", "last"}, set()),
+                ("sem_pnc.sal", "module sem_pnc;\nstruct NonClone { x: i32; }\nfn f() {\n    let p_nc = Phi::new(NonClone { x: 1 });\n    p_nc.\n}\n", 4, 9, {"map", "reveal"}, set()),
+                ("sem_bpnc.sal", "module sem_bpnc;\nstruct NonClone { x: i32; }\nfn f(bp: &Phi<NonClone>) {\n    bp.\n}\n", 3, 7, set(), set()),
+                ("sem_pevil.sal", "module sem_pevil;\nfn sneak() { io::println(\"x\"); }\nstruct Evil { x: i32; fn clone(&self) -> Evil { sneak(); Evil { x: self.x } } }\nfn f() {\n    let p = Phi::new(Evil { x: 1 });\n    p.\n}\n", 5, 6, {"map", "reveal"}, set()),
+                ("sem_pbadret.sal", "module sem_pbadret;\nstruct BadRet { x: i32; fn clone(&self) -> i32 { self.x } }\nfn f() {\n    let p = Phi::new(BadRet { x: 1 });\n    p.\n}\n", 4, 6, {"map", "reveal"}, set()),
+                ("sem_vec_nc.sal", "module sem_vec_nc;\nstruct NonClone { x: i32; }\nfn f() {\n    var v = Vec::<Phi<NonClone>>::new();\n    v.\n}\n", 4, 6, None, {"len", "push"}),
+                ("sem_opt_nc.sal", "module sem_opt_nc;\nstruct NonClone { x: i32; }\nfn f() {\n    let o: Option<Phi<NonClone>> = None;\n    o.\n}\n", 4, 6, None, {"is_some"}),
+                ("sem_tup_arr.sal", "module sem_tup_arr;\nfn f() {\n    let tup_arr = [(1, 2), (3, 4)];\n    tup_arr.\n}\n", 3, 12, {"len"}, set()),
+                ("sem_cloned.sal", "module sem_cloned;\n#[derive(Clone)]\nstruct CloneRec { x: i32; }\nfn f(p: Phi<CloneRec>) {\n    p.\n}\n", 4, 6, {"clone", "map", "reveal"}, set()),
+                ("sem_cross_priv.sal", "module sem_cross_priv;\nimport hidden_clone;\nfn f() {\n    let p = hidden_clone::make_wrap(7);\n    p.\n}\n", 4, 6, {"map", "reveal"}, set()),
+                ("sem_cross_pub.sal", "module sem_cross_pub;\nimport clone_iface;\nfn f() {\n    let p = clone_iface::make_pub(9);\n    p.\n}\n", 4, 6, {"clone", "map", "reveal"}, set()),
             ]
             sem_reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp.as_uri(), "capabilities": {}}}]
-            for idx, (fname, code, line, ch, _) in enumerate(sem_cases, start=2):
+            for idx, (fname, code, line, ch, _, _) in enumerate(sem_cases, start=2):
                 p = tmp / fname
                 p.write_text(code, encoding="utf-8")
                 u = p.as_uri()
@@ -1240,8 +1305,14 @@ class Stage7PhiOwnershipTests(unittest.TestCase):
             sem_res = self.run_salus("lsp", input_data=b"".join(_lsp_frame(m) for m in sem_reqs))
             self.assertEqual(sem_res.returncode, 0, sem_res.stderr.decode("utf-8", errors="replace"))
             sem_by_id = {m["id"]: m["result"] for m in _read_lsp_messages(sem_res.stdout) if "id" in m}
-            for idx, (fname, _, _, _, want) in enumerate(sem_cases, start=2):
-                self.assertEqual(labels_of(sem_by_id[idx]), want, fname)
+            for idx, (fname, _, _, _, want, must_have) in enumerate(sem_cases, start=2):
+                got = labels_of(sem_by_id[idx])
+                if want is not None:
+                    self.assertEqual(got, want, f"{fname}: {got}")
+                else:
+                    self.assertNotIn("clone", got, f"{fname}: {got}")
+                    for lbl in must_have:
+                        self.assertIn(lbl, got, f"{fname}: {got}")
 
 
 if __name__ == "__main__":

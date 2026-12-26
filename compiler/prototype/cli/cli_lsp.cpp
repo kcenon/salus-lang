@@ -2100,6 +2100,39 @@ std::vector<std::string> build_dot_shadow_variants(
     return variants;
 }
 
+inline bool fn_has_obvious_phi_impurity(const salus::Function& fn) {
+    auto expr_impure = [](const auto& self, const salus::Expr& e) -> bool {
+        using K = salus::Expr::Kind;
+        if (e.is_unsafe || e.kind == K::Await || e.kind == K::AsyncMove || e.kind == K::Scope ||
+            e.kind == K::Timeout) {
+            return true;
+        }
+        if (e.kind == K::Call &&
+            (e.text == "assert" || e.text.starts_with("io::") || e.text.starts_with("log::") ||
+             e.text.starts_with("trace::") || e.text.starts_with("task::") || e.text.starts_with("dev::"))) {
+            return true;
+        }
+        if (e.kind == K::Method && (e.text == "reveal" || e.text == "set" || e.text == "replace")) {
+            return true;
+        }
+        for (const salus::Expr& arg : e.args) {
+            if (self(self, arg)) return true;
+        }
+        for (const salus::Statement& st : e.body) {
+            for (const salus::Expr& v : st.values) {
+                if (self(self, v)) return true;
+            }
+        }
+        return false;
+    };
+    for (const salus::Statement& st : fn.body) {
+        for (const salus::Expr& v : st.values) {
+            if (expr_impure(expr_impure, v)) return true;
+        }
+    }
+    return false;
+}
+
 inline bool is_owned_completion_type(const salus::detail::Type& type) {
     using salus::detail::Kind;
     const salus::detail::Type* cur = &type;
@@ -2112,35 +2145,84 @@ inline bool is_owned_completion_type(const salus::detail::Type& type) {
 }
 
 inline bool is_cloneable_completion_type(const salus::detail::Type& type, const salus::Program& prog,
-                                         const salus::detail::Analysis& analysis, int depth = 0) {
+                                         const salus::detail::Analysis& analysis, bool phi_context = false,
+                                         int depth = 0) {
     using salus::detail::Kind;
     using salus::detail::StructInfo;
     if (depth > 8) return false;
     if (type.kind == Kind::PatientId) return true;
     if (type.kind == Kind::Phi) {
-        return !type.element || is_cloneable_completion_type(*type.element, prog, analysis, depth + 1);
+        return !type.element || is_cloneable_completion_type(*type.element, prog, analysis, true, depth + 1);
     }
     if (!is_owned_completion_type(type) || type.owned_text) return true;
     if (type.kind == Kind::Struct && type.structure) {
         const StructInfo* st = type.structure;
         if (st->arc) return true;
         if (st->vector_element) {
-            return is_cloneable_completion_type(*st->vector_element, prog, analysis, depth + 1);
+            return is_cloneable_completion_type(*st->vector_element, prog, analysis, phi_context, depth + 1);
         }
         if (st->optional && !st->variants.empty() && !st->variants.front().fields.empty()) {
-            return is_cloneable_completion_type(st->variants.front().fields.front(), prog, analysis, depth + 1);
+            return is_cloneable_completion_type(st->variants.front().fields.front(), prog, analysis, phi_context,
+                                                 depth + 1);
         }
-        auto has_sync_clone = [](const salus::Function* fn) {
-            return fn && fn->has_receiver() && fn->borrowed_receiver() && !fn->mutable_receiver() &&
-                   fn->params.size() == 1 && !fn->is_async &&
-                   (fn->name == "clone" || fn->name.ends_with("::clone"));
+        const std::string target_id = salus::detail::type_identity(type);
+        auto clone_candidate_eligible = [&](const salus::Function* fn) -> bool {
+            if (!fn || !fn->has_receiver() || !fn->borrowed_receiver() || fn->mutable_receiver() ||
+                fn->params.size() != 1 || fn->is_async ||
+                !(fn->name == "clone" || fn->name.ends_with("::clone"))) {
+                return false;
+            }
+            const bool is_concept_impl = analysis.concept_impl_methods.contains(fn);
+            if (st->decl) {
+                if (st->decl->pos.file != 0 && (!st->decl->exported || (!fn->exported && !is_concept_impl))) {
+                    return false;
+                }
+                if (st->decl->pos.file == 0 && fn->pos.file != 0 && !fn->exported && !is_concept_impl) {
+                    return false;
+                }
+            }
+            if (fn->type_parameter) {
+                if (!fn->uses_receiver_type_parameter) return false;
+                if (st->decl &&
+                    !(fn->result.name == st->decl->name || fn->result.name.starts_with(st->decl->name + "<") ||
+                      fn->result.name == "Self" || fn->result.name.starts_with("Self::"))) {
+                    return false;
+                }
+                for (const auto& inst : analysis.method_instances) {
+                    if (!inst || inst->origin != fn) continue;
+                    const auto sit = analysis.signatures.find(&inst->body);
+                    if (sit == analysis.signatures.end() || salus::detail::type_identity(sit->second.result) != target_id)
+                        continue;
+                    if (inst->failed) return false;
+                    if (phi_context &&
+                        (analysis.phi_impure_functions.contains(&inst->body) ||
+                         fn_has_obvious_phi_impurity(inst->body))) {
+                        return false;
+                    }
+                    return true;
+                }
+                if (phi_context &&
+                    (analysis.phi_impure_functions.contains(fn) || fn_has_obvious_phi_impurity(*fn))) {
+                    return false;
+                }
+                return true;
+            }
+            const auto sit = analysis.signatures.find(fn);
+            if (sit == analysis.signatures.end() || salus::detail::type_identity(sit->second.result) != target_id) {
+                return false;
+            }
+            if (phi_context && (analysis.phi_impure_functions.contains(fn) || fn_has_obvious_phi_impurity(*fn))) {
+                return false;
+            }
+            return true;
         };
         if (const auto mit = analysis.impl_methods.find(st); mit != analysis.impl_methods.end()) {
-            if (std::ranges::any_of(mit->second, has_sync_clone)) return true;
+            if (std::ranges::any_of(mit->second, clone_candidate_eligible)) return true;
         }
         if (st->type_argument && st->decl) {
             for (const auto& [impl_st, methods] : analysis.impl_methods) {
-                if (impl_st && impl_st->decl == st->decl && std::ranges::any_of(methods, has_sync_clone)) {
+                if (impl_st && impl_st->decl == st->decl &&
+                    std::ranges::any_of(methods, clone_candidate_eligible)) {
                     return true;
                 }
             }
@@ -2148,7 +2230,9 @@ inline bool is_cloneable_completion_type(const salus::detail::Type& type, const 
         if (st->decl) {
             const std::string target = st->decl->name + "::clone";
             for (const auto& fn : prog.functions) {
-                if (fn.pos.file == st->decl->pos.file && fn.name == target && has_sync_clone(&fn)) return true;
+                if (fn.pos.file == st->decl->pos.file && fn.name == target && clone_candidate_eligible(&fn)) {
+                    return true;
+                }
             }
         }
     }
@@ -2178,7 +2262,9 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("fold", 2, "fn fold(self, init, f)");
             push("any", 2, "fn any(&self, predicate) -> bool");
             push("all", 2, "fn all(&self, predicate) -> bool");
-            push("clone", 2, "fn clone(&self) -> Vec<" + elem + ">");
+            if (is_cloneable_completion_type(*st->vector_element, prog, analysis)) {
+                push("clone", 2, "fn clone(&self) -> Vec<" + elem + ">");
+            }
             return;
         }
         if (st->optional) {
@@ -2187,7 +2273,10 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("unwrap_or", 2, "fn unwrap_or(self, fallback)");
             push("map", 2, "fn map(self, f) -> Option");
             push("and_then", 2, "fn and_then(self, f) -> Option");
-            push("clone", 2, "fn clone(&self) -> Option");
+            if (!st->variants.empty() && !st->variants.front().fields.empty() &&
+                is_cloneable_completion_type(st->variants.front().fields.front(), prog, analysis)) {
+                push("clone", 2, "fn clone(&self) -> Option");
+            }
             return;
         }
         if (st->result_kind != StructInfo::ResultKind::None) {
@@ -2270,7 +2359,7 @@ void emit_member_completions_for_type(const salus::detail::Type& type, const sal
             push("reveal", 2, "fn reveal(self, reason: str)");
             push("map", 2, "fn map(self, f) -> Phi");
         }
-        if (!type.element || is_cloneable_completion_type(*type.element, prog, analysis)) {
+        if (!type.element || is_cloneable_completion_type(*type.element, prog, analysis, true)) {
             push("clone", 2, "fn clone(&self) -> Self");
         }
         break;
@@ -2373,28 +2462,7 @@ inline bool is_copy_syntax_type(std::string_view raw, int depth = 0) {
         return is_copy_syntax_type(inner.substr(0, semi), depth + 1);
     }
     if (s.starts_with('(') && s.ends_with(')') && s.size() >= 2) {
-        const std::string_view inner = trim_completion_view(s.substr(1, s.size() - 2));
-        if (inner.empty()) return true;
-        int angle = 0;
-        int bracket = 0;
-        int paren = 0;
-        std::size_t start = 0;
-        for (std::size_t i = 0; i <= inner.size(); ++i) {
-            if (i == inner.size() || (inner[i] == ',' && angle == 0 && bracket == 0 && paren == 0)) {
-                const std::string_view part = trim_completion_view(inner.substr(start, i - start));
-                if (!part.empty() && !is_copy_syntax_type(part, depth + 1)) return false;
-                start = i + 1;
-            } else {
-                const char ch = inner[i];
-                if (ch == '<') ++angle;
-                else if (ch == '>' && !(i > 0 && inner[i - 1] == '-') && angle > 0) --angle;
-                else if (ch == '[') ++bracket;
-                else if (ch == ']' && bracket > 0) --bracket;
-                else if (ch == '(') ++paren;
-                else if (ch == ')' && paren > 0) --paren;
-            }
-        }
-        return true;
+        return trim_completion_view(s.substr(1, s.size() - 2)).empty();
     }
     static constexpr std::string_view kCopyNames[] = {
         "i8",   "i16",        "i32",          "i64",           "u8",         "u16",       "u32",
@@ -2413,23 +2481,24 @@ inline bool is_copy_syntax_type(std::string_view raw, int depth = 0) {
     return false;
 }
 
-inline bool is_cloneable_syntax_type(std::string_view raw, const salus::Program& prog, int depth = 0) {
+inline bool is_cloneable_syntax_type(std::string_view raw, const salus::Program& prog, bool phi_context = false,
+                                     int depth = 0) {
     if (depth > 8) return false;
     const std::string_view s = trim_completion_view(raw);
     if (s.empty()) return false;
     if (is_copy_syntax_type(s, depth)) return true;
     if (s == "PatientId" || s == "String" || (s.starts_with("Arc<") && s.ends_with('>'))) return true;
     if (s.starts_with("Phi<") && s.ends_with('>') && s.size() > 5) {
-        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, depth + 1);
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, true, depth + 1);
     }
     if (s.starts_with("Vec<") && s.ends_with('>') && s.size() > 5) {
-        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, depth + 1);
+        return is_cloneable_syntax_type(s.substr(4, s.size() - 5), prog, phi_context, depth + 1);
     }
     if (s.starts_with("Option<") && s.ends_with('>') && s.size() > 8) {
-        return is_cloneable_syntax_type(s.substr(7, s.size() - 8), prog, depth + 1);
+        return is_cloneable_syntax_type(s.substr(7, s.size() - 8), prog, phi_context, depth + 1);
     }
     if (s.ends_with('?') && s.size() > 1) {
-        return is_cloneable_syntax_type(s.substr(0, s.size() - 1), prog, depth + 1);
+        return is_cloneable_syntax_type(s.substr(0, s.size() - 1), prog, phi_context, depth + 1);
     }
     static constexpr std::string_view kNonCloneSyntaxPrefixes[] = {
         "[", "(", "Cell<", "Mutex<", "RwLock<", "Channel<", "Result<",
@@ -2441,18 +2510,26 @@ inline bool is_cloneable_syntax_type(std::string_view raw, const salus::Program&
     const std::string_view base_name = trim_completion_view(lt == std::string_view::npos ? s : s.substr(0, lt));
     if (base_name.empty()) return false;
     const std::string direct_target = std::string(base_name) + "::clone";
-    auto is_sync_clone_fn = [](const salus::Function& fn) {
-        return fn.has_receiver() && fn.borrowed_receiver() && !fn.mutable_receiver() &&
-               fn.params.size() == 1 && !fn.is_async;
+    auto is_eligible_clone_fn = [&](const salus::Function& fn) {
+        if (!(fn.has_receiver() && fn.borrowed_receiver() && !fn.mutable_receiver() &&
+              fn.params.size() == 1 && !fn.is_async)) {
+            return false;
+        }
+        if (!(fn.result.name == base_name || fn.result.name.starts_with(std::string(base_name) + "<") ||
+              fn.result.name == "Self" || fn.result.name.starts_with("Self::"))) {
+            return false;
+        }
+        if (phi_context && fn_has_obvious_phi_impurity(fn)) return false;
+        return true;
     };
     for (const auto& fn : prog.functions) {
-        if (fn.name == direct_target && is_sync_clone_fn(fn)) return true;
+        if (fn.name == direct_target && is_eligible_clone_fn(fn)) return true;
     }
     for (const auto& impl_decl : prog.impls) {
         if (impl_decl.target_type != base_name) continue;
         if (std::ranges::find(impl_decl.method_names, "clone") == impl_decl.method_names.end()) continue;
         for (const auto& fn : prog.functions) {
-            if (fn.pos.file == impl_decl.pos.file && fn.name.ends_with("::clone") && is_sync_clone_fn(fn)) {
+            if (fn.pos.file == impl_decl.pos.file && fn.name.ends_with("::clone") && is_eligible_clone_fn(fn)) {
                 return true;
             }
         }
@@ -2497,8 +2574,12 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
 
         if (base.starts_with("Vec<") || base == "Vec") {
             for (const char* m : {"len", "is_empty", "push", "pop", "clear", "remove", "retain",
-                                  "map", "filter", "fold", "any", "all", "clone"}) {
+                                  "map", "filter", "fold", "any", "all"}) {
                 push(m, 2, "Vec method");
+            }
+            if (base == "Vec" || (base.ends_with('>') && base.size() > 5 &&
+                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog, false))) {
+                push("clone", 2, "Vec method");
             }
             return;
         }
@@ -2522,8 +2603,12 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
             return;
         }
         if (base.starts_with("Option<") || base == "Option") {
-            for (const char* m : {"is_some", "is_none", "unwrap_or", "map", "and_then", "clone"}) {
+            for (const char* m : {"is_some", "is_none", "unwrap_or", "map", "and_then"}) {
                 push(m, 2, "Option method");
+            }
+            if (base == "Option" || (base.ends_with('>') && base.size() > 8 &&
+                                     is_cloneable_syntax_type(base.substr(7, base.size() - 8), prog, false))) {
+                push("clone", 2, "Option method");
             }
             return;
         }
@@ -2539,7 +2624,7 @@ void emit_completions_from_syntax_fallback(const std::string& text, std::string_
                 push("map", 2, "fn map(self, f) -> Phi");
             }
             if (base == "Phi" || (base.ends_with('>') && base.size() > 5 &&
-                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog))) {
+                                  is_cloneable_syntax_type(base.substr(4, base.size() - 5), prog, true))) {
                 push("clone", 2, "fn clone(&self) -> Self");
             }
             return;

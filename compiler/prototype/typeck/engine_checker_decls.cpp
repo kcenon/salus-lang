@@ -86,8 +86,15 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
     }
     // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
     const bool check_module_effects = mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty());
-    if (check_module_effects || effects) {
+    if (check_module_effects || effects || mode == ModuleCheck::Editor) {
         auto checked = module_effects();
+        for (const auto* category :
+             {&checked.live_io, &checked.output, &checked.input, &checked.cell_writes, &checked.tasks, &checked.ffi,
+              &checked.phi_reveals, &checked.assertions, &checked.debug_hooks, &checked.unsafe_blocks}) {
+            for (const Function* fn : *category) {
+                if (!fn->parameter_default) analysis_.phi_impure_functions.insert(fn);
+            }
+        }
         if (check_module_effects) {
             check_effects(&checked);
             for (const auto* category : {&checked.output, &checked.input, &checked.tasks, &checked.live_io, &checked.cell_writes, &checked.ffi})

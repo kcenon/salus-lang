@@ -418,6 +418,7 @@ struct Analysis {
     const Function* main = nullptr;
     bool live_io = false;
     std::set<std::pair<std::uint32_t, std::string>> effectful_functions;
+    std::unordered_set<const Function*> phi_impure_functions;
 };
 
 // 셀의 식 트리와 실제로 선택된 기본식이다.
